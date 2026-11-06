@@ -1,10 +1,13 @@
 # Retro
 
-Turns the ledger into proposed rule changes. Runs monthly or on request; the owner approves every change.
+Turns review findings into proposed rule changes. Runs on request (the `retro` skill); the owner approves every change.
 
 ## Steps
 
-1. Take the records added since the previous retro, plus all records still unresolved.
+1. Run `python3 -I scripts/collect.py` to fetch new human comments, then
+   `python3 -I scripts/collect.py --status` for what is unassessed. Record each unassessed human comment
+   (with its thread replies as context, not as records) and each unassessed agent round in the ledger,
+   then take those records plus all records still unresolved.
 2. Assess every record without a verdict on the merits against the anchor (README, "Anchor"): is the
    defect real, and is the requested fix right. Only `accepted` records count below; `disputed` ones are
    reported as possible gaps in reviewers' or the team's understanding.

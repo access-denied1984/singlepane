@@ -48,8 +48,9 @@ stay comparable; a new kind of finding goes to the closest category and is raise
 
 ## Recording
 
-- After each pre-PR review round, the implementer records every finding with its verdict, including
-  observations the reviewer listed as fine that a rule says are defects (`suppressed`).
-- After each human review of our PR, the implementer records each comment once the response to it is
-  decided. `scripts/collect-review-comments.sh` fetches the comments; classification uses this file.
+- Records are made at the retro, from `raw/`: the rounds of agent review saved by the implementer
+  (`core/review.md`, "Output") and the human comments `scripts/collect.py` fetched for the repositories in
+  `ledger/sources.json`. A record carries the comment's `url` or the round's file name in `run`; that is how
+  `scripts/collect.py --status` tells what is still unassessed.
+- Observations a reviewer listed as fine that a rule says are defects are recorded as `suppressed`.
 - Records are appended, never rewritten, except to fill `verdict`, `rule_existed` or `fix` later.
