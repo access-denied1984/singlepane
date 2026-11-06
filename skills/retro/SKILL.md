@@ -14,6 +14,6 @@ link). Run every command from its root.
    `scripts/collect.py --status`.
 3. Assessment and classification run on Sonnet subagents in batches when there are more than a few dozen
    records; check a sample of their verdicts yourself. Never a stronger model unless the user asks.
-4. Write the report to `retro/<date>.md` and show the user the proposals as numbered items, each with its
+4. Write the report to `retro/<date>.md` in the data repository (README, "Review data") and show the user the proposals as numbered items, each with its
    basis and a recommendation, so one reply can accept or change them. Apply only approved changes; commit
-   the playbook only on the user's command.
+   the playbook and the data repository only on the user's command.

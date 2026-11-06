@@ -1,7 +1,8 @@
 # Findings ledger
 
-`findings.jsonl` holds one JSON object per finding. Categories change only through a retro, so trends
-stay comparable; a new kind of finding goes to the closest category and is raised at the next retro.
+`ledger/findings.jsonl` in the data repository (README, "Review data") holds one JSON object per finding.
+Categories change only through a retro, so trends stay comparable; a new kind of finding goes to the
+closest category and is raised at the next retro.
 
 ## Record
 
@@ -48,7 +49,7 @@ stay comparable; a new kind of finding goes to the closest category and is raise
 
 ## Recording
 
-- Records are made at the retro, from `raw/`: the rounds of agent review saved by the implementer
+- Records are made at the retro, from the data repository's `raw/`: the rounds of agent review saved by the implementer
   (`core/review.md`, "Output") and the human comments `scripts/collect.py` fetched for the repositories in
   `ledger/sources.json`. A record carries the comment's `url` or the round's file name in `run`; that is how
   `scripts/collect.py --status` tells what is still unassessed.

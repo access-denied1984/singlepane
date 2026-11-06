@@ -4,6 +4,9 @@
     collect.py [--repo OWNER/NAME]       fetch new comments of every source in ledger/sources.json
     collect.py --status [--project P]    what waits for the retro; one GitHub search per repository
 
+Paths are in the data repository: $AGENT_DATA_DIR, or agent-data next to the playbook. Review data stays
+on the machine where the work happens; the playbook holds only rules and tools.
+
 A comment is stored once, keyed by its URL, so a run can be repeated or interrupted safely. A run fetches
 the pull requests updated since the previous run of that repository, because comments keep arriving on
 old pull requests. "Assessed" is derived, not stored: a human comment is assessed once a ledger record
@@ -12,17 +15,19 @@ carries its URL; an agent review run once a ledger record names its file in `run
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SOURCES = ROOT / "ledger" / "sources.json"
-LEDGER = ROOT / "ledger" / "findings.jsonl"
-RAW_HUMAN = ROOT / "raw" / "human"
-RAW_AGENT = ROOT / "raw" / "agent"
+DATA = Path(os.environ.get("AGENT_DATA_DIR") or Path(__file__).resolve().parents[2] / "agent-data")
+SOURCES = DATA / "ledger" / "sources.json"
+LEDGER = DATA / "ledger" / "findings.jsonl"
+RAW_HUMAN = DATA / "raw" / "human"
+RAW_AGENT = DATA / "raw" / "agent"
+NO_DATA = 3
 
 
 def gh_json(*args):
@@ -91,7 +96,7 @@ def collect(repo, source):
                 record = {**row, "project": source["project"], "stack": source["stack"]}
                 file.write(json.dumps(record, ensure_ascii=False) + "\n")
     source["collected_at"] = started
-    print(f"{repo}: {len(prs)} pull requests updated, {len(new)} new comments -> {out.relative_to(ROOT)}")
+    print(f"{repo}: {len(prs)} pull requests updated, {len(new)} new comments -> {out}")
 
 
 def status(sources, project):
@@ -105,8 +110,7 @@ def status(sources, project):
         raw = [row for path in RAW_HUMAN.glob("*.jsonl") for row in read_jsonl(path)]
         pending = sum(
             1 for row in raw
-            if row.get("repo", repo) == repo and not row["reply"] and row["url"] not in assessed_urls
-            and _project_of(row, sources) == source["project"]
+            if row["repo"] == repo and not row["reply"] and row["url"] not in assessed_urls
         )
         runs = sorted(p.stem for p in (RAW_AGENT / source["project"]).glob("*.jsonl") if p.stem not in assessed_runs)
         updated = None
@@ -122,13 +126,6 @@ def status(sources, project):
     return result
 
 
-def _project_of(row, sources):
-    if row.get("project"):
-        return row["project"]
-    # Rows collected before the project field existed come from app-repo.
-    return sources["repos"].get(row.get("repo", "example-org/acme-cc"), {}).get("project", "app-repo")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo")
@@ -137,6 +134,9 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
+    if not SOURCES.is_file():
+        print(f"no {SOURCES}: set AGENT_DATA_DIR or create the data repository next to the playbook", file=sys.stderr)
+        sys.exit(NO_DATA)
     sources = load_sources()
     if args.status:
         result = status(sources, args.project)

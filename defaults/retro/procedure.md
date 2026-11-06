@@ -1,6 +1,7 @@
 # Retro
 
-Turns review findings into proposed rule changes. Runs on request (the `retro` skill); the owner approves every change.
+Turns review findings into proposed rule changes. Findings, the ledger and reports live in the data
+repository (README, "Review data"); this folder holds only the procedure. Runs on request (the `retro` skill); the owner approves every change.
 
 ## Steps
 
@@ -28,7 +29,7 @@ Turns review findings into proposed rule changes. Runs on request (the `retro` s
    one stack → `stacks/<stack>/`; in one project only → that project's own guides.
 7. Where possible, check a proposal by replay: an independent reviewer with the old and with the new
    rules on three to five commits whose human findings are in the ledger; report what each caught.
-8. Write the report to `retro/<date>.md`: counts, proposals as diffs, replay results, and what was
+8. Write the report to `retro/<date>.md` in the data repository: counts, proposals as diffs, replay results, and what was
    left and why. Apply only the changes the owner approves.
 
 ## Budget
