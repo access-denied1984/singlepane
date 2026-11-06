@@ -21,7 +21,8 @@ PREVIOUS = 1500
 BODY = 4000
 ROLE_START = re.compile(r"(?:Ты исполняешь роль|You run the role) '([\w-]+)'")
 NOT_OWNER = ("<", "Caveat:", "[Request interrupted", "# AGENTS.md instructions", "Stop hook feedback",
-             "Another Claude session sent a message", "[SYSTEM NOTIFICATION")
+             "Another Claude session sent a message", "[SYSTEM NOTIFICATION",
+             "This session is being continued from a previous conversation")
 # A background agent's report arrives later as a notification naming its task id.
 NOTICE = re.compile(r"<task-id>([\w-]+)</task-id>.*?<result>(.*?)</result>", re.S)
 
