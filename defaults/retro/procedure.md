@@ -36,3 +36,23 @@ repository (README, "Review data"); this folder holds only the procedure. Runs o
 
 Rules are read by agents with limited attention. A proposal that adds text names what it replaces or
 why the added length is worth it; a guide that grows past its budget gets a removal proposal first.
+
+## Projects reviewed in sessions
+
+A project without pull requests (`sessions` in `sources.json`) has two raw sources instead: the owner's
+messages to agents (`raw/session/<project>.jsonl`, each with the end of the agent message before it) and the
+reports of reviewer roles (`raw/role/<project>.jsonl`). The steps above apply with these changes:
+
+- Triage first: most owner messages are assignments, answers, approvals or automation prompts
+  (`entrypoint` `sdk-cli` is usually a pipeline). Only a message that corrects what the agent did or said
+  (a wrong result, a skipped step, a guess, an unwanted action, a rule broken) becomes a human finding,
+  `reviewer` `owner`, `pr` null, `body` its text without identifiers; the rest are recorded as "Not a
+  defect" so they stop counting as unassessed. Triage runs on Sonnet subagents in batches of about 100.
+- Many corrections are about how the agent works, not about code. Record them in the closest category with
+  `proposed_category` naming the missing one; the retro proposes the new category with its count.
+- Count distinct tasks (an ID in the session) or, without one, distinct sessions where the steps say PRs.
+- Role reports show what the project's own reviewers catch: compare their findings with the owner's
+  corrections in the same sessions; a kind the owner keeps catching after a role said GO is a gap in that
+  role's brief.
+- Raw messages may hold paths, addresses or credentials: the report, the ledger `summary` and proposed
+  rules carry only generalized wording.
