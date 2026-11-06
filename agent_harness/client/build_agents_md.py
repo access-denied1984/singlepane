@@ -1,32 +1,50 @@
 #!/usr/bin/env python3
 """Builds a project's AGENTS.md from the playbook's working rules and the project's own section.
 
-    build-agents-md.py [project root]     default: the current directory
+    build-agents-md.py [--agents-dir DIR] [project root]     default root: the current directory
 
-Reads `<root>/docs/agents/project.json` (`title`), the playbook's `workflow/rules.md` and
-`<root>/docs/agents/project-rules.md`, and writes `<root>/AGENTS.md`. Both clients load AGENTS.md at the
-start of a session and Codex cannot include other files from it, so the rules are copied in rather than
-linked. Edit the two sources and rebuild; never edit AGENTS.md itself.
+The project's agent directory is `docs/agents` or `.agents`, whichever holds `project.json` (or
+--agents-dir). Reads its `project.json` (`title`), the playbook's `workflow/rules.md` and its
+`project-rules.md`, and writes `<root>/AGENTS.md`. In the rules, `{playbook}` becomes the agent directory's
+`playbook` link and `{agents}` the agent directory. Both clients load AGENTS.md at the start of a session
+and Codex cannot include other files from it, so the rules are copied in rather than linked. Edit the two
+sources and rebuild; never edit AGENTS.md itself.
 """
 
+import argparse
 import json
-import sys
 from pathlib import Path
 
 PLAYBOOK = Path(__file__).resolve().parent.parent
+AGENT_DIRS = ["docs/agents", ".agents"]
+
+
+def find_agents_dir(root, given=None):
+    if given:
+        return given.strip("/")
+    for name in AGENT_DIRS:
+        if (root / name / "project.json").is_file():
+            return name
+    raise SystemExit(f"no project.json in {' or '.join(AGENT_DIRS)} under {root}")
 
 
 def main():
-    root = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
-    agents = root / "docs" / "agents"
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("root", nargs="?", default=".")
+    parser.add_argument("--agents-dir")
+    args = parser.parse_args()
+    root = Path(args.root).resolve()
+    agents_dir = find_agents_dir(root, args.agents_dir)
+    agents = root / agents_dir
     project = json.loads((agents / "project.json").read_text())
     rules = (PLAYBOOK / "workflow" / "rules.md").read_text().strip()
+    rules = rules.replace("{playbook}", f"{agents_dir}/playbook").replace("{agents}", agents_dir)
     project_rules = (agents / "project-rules.md").read_text().strip()
 
     text = "\n\n".join([
         f"# {project['title']} — Codex / Claude Code",
-        "<!-- Built by docs/agents/playbook/scripts/build-agents-md.py from the playbook's workflow/rules.md "
-        "and docs/agents/project-rules.md. Edit those and rebuild; changes made here are lost. -->",
+        f"<!-- Built by {agents_dir}/playbook/scripts/build-agents-md.py from the playbook's workflow/rules.md "
+        f"and {agents_dir}/project-rules.md. Edit those and rebuild; changes made here are lost. -->",
         rules,
         project_rules,
     ]) + "\n"
