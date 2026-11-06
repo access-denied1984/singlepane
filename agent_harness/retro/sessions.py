@@ -2,14 +2,17 @@
 
 For a project without pull requests the owner is the reviewer: corrections arrive as messages in agent
 sessions. Each owner message is kept with the end of the agent's message before it, so the retro can tell
-a correction from an assignment. A reviewer role's report is kept whole. Every row has a stable `url`
-(`session:<client>:<session>:<message>` or `role:...`), which the ledger records cite like a comment URL.
+a correction from an assignment. A reviewer role's report is kept whole. Every row has a stable `url`,
+which the ledger records cite like a comment URL. A resumed or forked session copies earlier messages into
+its own journal, so the key names the message, not the session: Claude's message `uuid` or background
+agent id; for Codex, the time and a hash of the text.
 
 Claude: `<projects>/<prefix>*/*.jsonl`, one file per session; subagent journals live in subfolders and are
 not read. Codex: `<sessions>/**/*.jsonl`; sessions spawned as subagents are skipped, a session whose first
 message starts a role run ("Ты исполняешь роль 'x'", "You run the role 'x'") yields that role's report.
 """
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -17,7 +20,8 @@ from pathlib import Path
 PREVIOUS = 1500
 BODY = 4000
 ROLE_START = re.compile(r"(?:Ты исполняешь роль|You run the role) '([\w-]+)'")
-NOT_OWNER = ("<", "Caveat:", "[Request interrupted", "# AGENTS.md instructions")
+NOT_OWNER = ("<", "Caveat:", "[Request interrupted", "# AGENTS.md instructions", "Stop hook feedback",
+             "Another Claude session sent a message", "[SYSTEM NOTIFICATION")
 # A background agent's report arrives later as a notification naming its task id.
 NOTICE = re.compile(r"<task-id>([\w-]+)</task-id>.*?<result>(.*?)</result>", re.S)
 
@@ -51,7 +55,7 @@ def notified(text, background, session, at):
     """Reports of background agents whose completion notice is in `text`."""
     for agent, report in NOTICE.findall(text):
         if agent in background:
-            yield {"kind": "role", "url": f"role:claude:{session}:{agent}", "client": "claude", "session": session,
+            yield {"kind": "role", "url": f"role:claude:{agent}", "client": "claude", "session": session,
                    "at": at, "role": background.pop(agent), "body": report.strip()[:BODY * 2]}
 
 
@@ -86,24 +90,28 @@ def claude_session(path):
                         continue
                     report = texts(part.get("content")) if not isinstance(part.get("content"), str) else part["content"]
                     if report.strip():
-                        yield {"kind": "role", "url": f"role:claude:{session}:{record.get('uuid')}",
+                        yield {"kind": "role", "url": f"role:claude:{record.get('uuid')}",
                                "client": "claude", "session": session, "at": record.get("timestamp"),
                                "role": role, "body": report[:BODY * 2]}
             text = texts(content)
             yield from notified(text, background, session, record.get("timestamp"))
             text = owner_text(text)
             if text:
-                yield {"kind": "owner", "url": f"session:claude:{session}:{record.get('uuid')}",
+                yield {"kind": "owner", "url": f"session:claude:{record.get('uuid')}",
                        "client": "claude", "session": session, "at": record.get("timestamp"),
                        "cwd": record.get("cwd"), "entrypoint": record.get("entrypoint"),
                        "previous": previous[-PREVIOUS:], "body": text[:BODY]}
                 previous = ""
 
 
+def codex_key(record, text):
+    return f"{record.get('timestamp')}:{hashlib.sha1(text[:BODY].encode()).hexdigest()[:12]}"
+
+
 def codex_session(path, cwd_prefix):
     """Owner messages of one Codex session, or the report of the role it ran."""
     session, previous, role, report, started = path.stem, "", None, None, None
-    for number, record in records(path):
+    for _, record in records(path):
         payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
         if record.get("type") == "session_meta":
             source = payload.get("source")
@@ -119,7 +127,7 @@ def codex_session(path, cwd_prefix):
             said = texts(payload.get("content"), ("output_text",))
             if said.strip():
                 previous = said
-                report = (number, record.get("timestamp"), said)
+                report = (record.get("timestamp"), said)
         elif payload.get("role") == "user":
             text = owner_text(texts(payload.get("content"), ("input_text",)))
             if not text:
@@ -130,14 +138,14 @@ def codex_session(path, cwd_prefix):
             if role:
                 started = True
                 continue
-            yield {"kind": "owner", "url": f"session:codex:{session}:{number}", "client": "codex",
+            yield {"kind": "owner", "url": f"session:codex:{codex_key(record, text)}", "client": "codex",
                    "session": session, "at": record.get("timestamp"), "previous": previous[-PREVIOUS:],
                    "body": text[:BODY]}
             previous = ""
             started = True
     if role and report:
-        number, at, said = report
-        yield {"kind": "role", "url": f"role:codex:{session}:{number}", "client": "codex", "session": session,
+        at, said = report
+        yield {"kind": "role", "url": f"role:codex:{session}", "client": "codex", "session": session,
                "at": at, "role": role, "body": said[:BODY * 2]}
 
 
