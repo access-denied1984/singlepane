@@ -1,0 +1,52 @@
+# Findings ledger
+
+`findings.jsonl` holds one JSON object per finding. Categories change only through a retro, so trends
+stay comparable; a new kind of finding goes to the closest category and is raised at the next retro.
+
+## Record
+
+| Field | Meaning |
+| --- | --- |
+| `id` | `<project-prefix>-h<n>` for a human finding, `<project-prefix>-a<n>` for an agent finding. |
+| `project`, `repo`, `stack` | Where it was found. `stack`: `ts-node`, `ts-react`, `go`, `python`, `ops`, or null. |
+| `pr`, `path` | Pull request and file; `path` is null for a review summary. |
+| `source`, `reviewer`, `lens` | `human` or `agent`; the reviewer's login or `subagent`; the review round for an agent (`pre-pr-1`..`pre-pr-3`, or the round's name). |
+| `category`, `kind` | Category below; `S`, `T` or `O` (below); null for "Not a defect". |
+| `confidence` | `high`, or `low` when the classification is a judgement call. A retro shows low-confidence records to the owner before building on them. |
+| `summary` | One English line: what the defect is. |
+| `verdict` | Agent findings: `accepted`, `rejected` (not a real defect), `deferred` (real, left on purpose), `suppressed` (the reviewer saw it but did not report it). Human findings: `accepted`, `disputed`, or null when unknown. |
+| `rule_existed` | Whether a written rule already covered it: true, false or null when not yet checked. |
+| `fix` | Commit that fixed it, if any. |
+| `body` | Verbatim human comment; null for agent findings. |
+| `recorded` | Date the record was added. |
+
+## Kinds
+
+- `S` — mechanically self-checkable: grep, the nearest sibling file, or re-reading one's own diff finds it.
+- `T` — needs deliberate thinking: failure paths, timing, security, resource use, UX consequences.
+- `O` — needs an outside view: design taste, product decisions.
+
+## Categories
+
+| Category | Typical form |
+| --- | --- |
+| Design/simplification | More layers or mechanism than needed; an existing mechanism or library does it. |
+| Unhandled failure or edge case | Swallowed or misclassified error, a flow failing partway, a flag combination with no way back. |
+| Breaks a local convention | Differs from how the project does the same thing elsewhere (helpers, layering, naming, visibility). |
+| Duplicates an existing helper, constant or rule | Re-implements or hardcodes something that already exists. |
+| Performance or resource use | Unbounded memory, repeated work, missing streaming or backpressure. |
+| Change not carried to all affected paths | A changed concept still used the old way by another consumer. |
+| Unclear name, comment or doc | Stale, misplaced or misleading wording; text describing a removed version. |
+| Test quality or coverage | A test that cannot fail, overlaps another, or a branch with no test. |
+| Frontend UX or form defect | Form state, input handling, feedback the user does not get. |
+| Security, authz or abuse | Who can call it, input limits, what leaks. |
+| Timing, race or stale state | State between async steps, concurrent work, stale data shown. |
+| Not a defect | Question, clarification, praise. |
+
+## Recording
+
+- After each pre-PR review round, the implementer records every finding with its verdict, including
+  observations the reviewer listed as fine that a rule says are defects (`suppressed`).
+- After each human review of our PR, the implementer records each comment once the response to it is
+  decided. `scripts/collect-review-comments.sh` fetches the comments; classification uses this file.
+- Records are appended, never rewritten, except to fill `verdict`, `rule_existed` or `fix` later.
