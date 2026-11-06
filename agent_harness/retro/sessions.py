@@ -18,6 +18,8 @@ PREVIOUS = 1500
 BODY = 4000
 ROLE_START = re.compile(r"(?:Ты исполняешь роль|You run the role) '([\w-]+)'")
 NOT_OWNER = ("<", "Caveat:", "[Request interrupted", "# AGENTS.md instructions")
+# A background agent's report arrives later as a notification naming its task id.
+NOTICE = re.compile(r"<task-id>([\w-]+)</task-id>.*?<result>(.*?)</result>", re.S)
 
 
 def records(path):
@@ -45,14 +47,26 @@ def owner_text(text):
     return "" if not text or text.startswith(NOT_OWNER) else text
 
 
+def notified(text, background, session, at):
+    """Reports of background agents whose completion notice is in `text`."""
+    for agent, report in NOTICE.findall(text):
+        if agent in background:
+            yield {"kind": "role", "url": f"role:claude:{session}:{agent}", "client": "claude", "session": session,
+                   "at": at, "role": background.pop(agent), "body": report.strip()[:BODY * 2]}
+
+
 def claude_session(path):
     """Owner messages and role reports of one Claude Code session."""
-    session, previous, roles = path.stem, "", {}
+    session, previous, roles, background = path.stem, "", {}, {}
     for _, record in records(path):
         if record.get("isSidechain") or record.get("isMeta"):
             continue
         message = record.get("message") if isinstance(record.get("message"), dict) else {}
         content = message.get("content")
+        attachment = record.get("attachment") if isinstance(record.get("attachment"), dict) else {}
+        if record.get("type") == "attachment" and attachment.get("type") == "queued_command":
+            yield from notified(texts(attachment.get("prompt")), background, session, record.get("timestamp"))
+            continue
         if record.get("type") == "assistant":
             said = texts(content)
             if said.strip():
@@ -63,14 +77,21 @@ def claude_session(path):
                     if role:
                         roles[part.get("id")] = role
         elif record.get("type") == "user":
+            launched = record.get("toolUseResult") if isinstance(record.get("toolUseResult"), dict) else {}
             for part in content if isinstance(content, list) else []:
                 if isinstance(part, dict) and part.get("type") == "tool_result" and part.get("tool_use_id") in roles:
+                    role = roles[part["tool_use_id"]]
+                    if launched.get("isAsync") and launched.get("agentId"):
+                        background[launched["agentId"]] = role  # the report comes later in a notification
+                        continue
                     report = texts(part.get("content")) if not isinstance(part.get("content"), str) else part["content"]
                     if report.strip():
                         yield {"kind": "role", "url": f"role:claude:{session}:{record.get('uuid')}",
                                "client": "claude", "session": session, "at": record.get("timestamp"),
-                               "role": roles[part["tool_use_id"]], "body": report[:BODY * 2]}
-            text = owner_text(texts(content))
+                               "role": role, "body": report[:BODY * 2]}
+            text = texts(content)
+            yield from notified(text, background, session, record.get("timestamp"))
+            text = owner_text(text)
             if text:
                 yield {"kind": "owner", "url": f"session:claude:{session}:{record.get('uuid')}",
                        "client": "claude", "session": session, "at": record.get("timestamp"),
