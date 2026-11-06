@@ -14,7 +14,7 @@ stay comparable; a new kind of finding goes to the closest category and is raise
 | `category`, `kind` | Category below; `S`, `T` or `O` (below); null for "Not a defect". |
 | `confidence` | `high`, or `low` when the classification is a judgement call. A retro shows low-confidence records to the owner before building on them. |
 | `summary` | One English line: what the defect is. |
-| `verdict` | Agent findings: `accepted`, `rejected` (not a real defect), `deferred` (real, left on purpose), `suppressed` (the reviewer saw it but did not report it). Human findings: `accepted`, `disputed`, or null when unknown. |
+| `verdict` | Agent findings: `accepted`, `rejected` (not a real defect), `deferred` (real, left on purpose), `suppressed` (the reviewer saw it but did not report it). Human findings: `accepted` (the defect is real on the merits, not merely fixed because it was asked), `disputed` (the comment is wrong or its fix is worse than an alternative), or null when not yet assessed. A human comment is a claim like an agent finding: retros and replay count only assessed records as defects. |
 | `rule_existed` | Whether a written rule already covered it: true, false or null when not yet checked. |
 | `target` | The kind of guidance that would prevent it (`core/knowledge-kinds.md`): `style`, `automation`, `work-rule`, `checklist`, `decision` or `preference`. |
 | `rule_ref` | The id of the guide item that covers it (`BE-11`), or null. |
