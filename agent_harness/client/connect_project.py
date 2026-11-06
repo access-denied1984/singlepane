@@ -11,8 +11,8 @@ clients from one source:
 - skill links in `.claude/skills/` and `.agents/skills/`: the playbook's skills and the project's own;
 - the reviewer roles: links in `.claude/agents/`, and `.codex/agents/<role>.toml` generated from the
   same files;
-- the git add guard as a PreToolUse hook: `.codex/hooks.json` is written; `.claude/settings.local.json`
-  is only checked, since it also holds the project's permissions.
+- the playbook's hooks (HOOKS below) in `.codex/hooks.json` and in the `hooks` of
+  `.claude/settings.local.json`; hooks that run other files and the files' other settings are kept.
 
 With `--canonical`, the root is a task worktree: `AGENTS.md`, `docs/agents`, the clients' settings and the
 files listed in `project.json` `worktree_links` are first linked to the canonical checkout's.
@@ -26,7 +26,14 @@ from pathlib import Path
 
 PLAYBOOK = Path(__file__).resolve().parent.parent
 ROLES = ["reviewer-conformance", "reviewer-failures", "reviewer-colleague", "review-verifier"]
-GUARD = PLAYBOOK / "hooks" / "guard_git_add.py"
+HOOKS_DIR = PLAYBOOK / "hooks"
+# event, matcher, command after the hooks directory; {client} is "claude" or "codex".
+HOOKS = [
+    ("PreToolUse", "Bash", "command_gate.py git-add wait"),
+    ("PreToolUse", "Read", "output_gate.py {client}"),
+    ("PostToolUse", "Bash", "output_gate.py {client}"),
+    ("Stop", None, "no_empty_promise.sh"),
+]
 
 
 def link(target, path):
@@ -95,22 +102,43 @@ def connect_roles(root):
         target.write_text(toml)
 
 
-def connect_hooks(root):
-    hooks_file = root / ".codex" / "hooks.json"
-    config = json.loads(hooks_file.read_text()) if hooks_file.exists() and not hooks_file.is_symlink() else {}
-    guard = {"type": "command", "command": f"python3 -I {GUARD}", "timeout": 10}
-    groups = [g for g in config.setdefault("hooks", {}).get("PreToolUse", [])
-              if not any(str(GUARD.name) in h.get("command", "") for h in g.get("hooks", []))]
-    groups.append({"matcher": "^Bash$", "hooks": [guard]})
-    config["hooks"]["PreToolUse"] = groups
-    if not hooks_file.is_symlink():
-        hooks_file.parent.mkdir(parents=True, exist_ok=True)
-        hooks_file.write_text(json.dumps(config, indent=2) + "\n")
+def playbook_hooks(client):
+    config = {}
+    for event, matcher, command in HOOKS:
+        script, *args = command.format(client=client).split()
+        runner = "python3 -I " if script.endswith(".py") else ""
+        hook = {"type": "command", "command": " ".join([f"{runner}{HOOKS_DIR / script}", *args]), "timeout": 10}
+        if client == "claude" and script == "command_gate.py":
+            hook["onFailure"] = "block"  # a broken gate must not let `git add -A` through
+        group = {"hooks": [hook]} if matcher is None else {"matcher": matcher, "hooks": [hook]}
+        config.setdefault(event, []).append(group)
+    return config
 
-    settings = root / ".claude" / "settings.local.json"
-    claude = settings.read_text() if settings.exists() else ""
-    if "playbook/hooks/guard_git_add.py" not in claude:
-        print(f"warning: {settings} has no PreToolUse hook running docs/agents/playbook/hooks/guard_git_add.py")
+
+def is_playbook_hook(hook):
+    command = " ".join([hook.get("command", ""), *hook.get("args", [])])
+    return str(HOOKS_DIR) in command or "playbook/hooks/" in command
+
+
+def merge_hooks(path, client):
+    """Replaces the playbook's hook groups in a client's JSON settings, keeping everything else."""
+    if path.is_symlink():
+        return
+    config = json.loads(path.read_text()) if path.exists() else {}
+    hooks = config.setdefault("hooks", {})
+    for event in list(hooks):
+        hooks[event] = [g for g in hooks[event] if not any(is_playbook_hook(h) for h in g.get("hooks", []))]
+        if not hooks[event]:
+            del hooks[event]
+    for event, groups in playbook_hooks(client).items():
+        hooks.setdefault(event, []).extend(groups)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+
+
+def connect_hooks(root):
+    merge_hooks(root / ".codex" / "hooks.json", "codex")
+    merge_hooks(root / ".claude" / "settings.local.json", "claude")
 
 
 def main():
@@ -132,7 +160,8 @@ def main():
     connect_hooks(root)
     if not args.canonical:
         os.system(f"{sys.executable} -I {PLAYBOOK / 'scripts' / 'build-agents-md.py'} {root}")
-    print(f"skills: {', '.join(skills)}; roles: {', '.join(ROLES)}; Codex hook and agents written")
+    print(f"skills: {', '.join(skills)}; roles: {', '.join(ROLES)}; hooks and Codex agents written; "
+          "approve changed hooks once in an interactive Codex session")
 
 
 if __name__ == "__main__":
