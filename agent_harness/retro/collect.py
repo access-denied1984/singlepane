@@ -4,6 +4,10 @@
     collect.py [--repo OWNER/NAME]       fetch new comments of every source in ledger/sources.json
     collect.py --status [--project P]    what waits for the retro; one GitHub search per repository
 
+`sources.json` lists `repos` (pull request comments, by GitHub repository) and `sessions` (for a project
+without pull requests, where the owner reviews in agent sessions: their messages and the reports of
+reviewer roles, read from session journals on this machine by sessions.py into raw/session/ and raw/role/).
+
 Paths are in the data repository: $AGENT_DATA_DIR, or agent-data next to the playbook. Review data stays
 on the machine where the work happens; the playbook holds only rules and tools.
 
@@ -22,11 +26,16 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sessions import session_rows  # noqa: E402
+
 DATA = Path(os.environ.get("AGENT_DATA_DIR") or Path(__file__).resolve().parents[2] / "agent-data")
 SOURCES = DATA / "ledger" / "sources.json"
 LEDGER = DATA / "ledger" / "findings.jsonl"
 RAW_HUMAN = DATA / "raw" / "human"
 RAW_AGENT = DATA / "raw" / "agent"
+RAW_SESSION = DATA / "raw" / "session"
+RAW_ROLE = DATA / "raw" / "role"
 NO_DATA = 3
 
 
@@ -99,12 +108,38 @@ def collect(repo, source):
     print(f"{repo}: {len(prs)} pull requests updated, {len(new)} new comments -> {out}")
 
 
+def collect_sessions(project, source):
+    started = datetime.now(timezone.utc).replace(microsecond=0)
+    since = datetime.fromisoformat(source["collected_at"]).timestamp() if source.get("collected_at") else None
+    outputs = {"owner": RAW_SESSION / f"{project}.jsonl", "role": RAW_ROLE / f"{project}.jsonl"}
+    known = {row["url"] for path in outputs.values() for row in read_jsonl(path)}
+    counts = {"owner": 0, "role": 0}
+    files = {}
+    try:
+        for row in session_rows(source, since):
+            if row["url"] in known:
+                continue
+            known.add(row["url"])
+            kind = row.pop("kind")
+            if kind not in files:
+                outputs[kind].parent.mkdir(parents=True, exist_ok=True)
+                files[kind] = outputs[kind].open("a")
+            files[kind].write(json.dumps({**row, "project": project, "stack": source["stack"]}, ensure_ascii=False) + "\n")
+            counts[kind] += 1
+    finally:
+        for file in files.values():
+            file.close()
+    source["collected_at"] = started.isoformat()
+    print(f"{project}: {counts['owner']} new owner messages -> {outputs['owner']}, "
+          f"{counts['role']} new role reports -> {outputs['role']}")
+
+
 def status(sources, project):
     ledger = read_jsonl(LEDGER)
     assessed_urls = {record["url"] for record in ledger if record.get("url")}
     assessed_runs = {record["run"] for record in ledger if record.get("run")}
     result = []
-    for repo, source in sources["repos"].items():
+    for repo, source in sources.get("repos", {}).items():
         if project and source["project"] != project:
             continue
         raw = [row for path in RAW_HUMAN.glob("*.jsonl") for row in read_jsonl(path)]
@@ -123,6 +158,13 @@ def status(sources, project):
                 updated = None
         result.append({"repo": repo, "project": source["project"], "collected_at": source.get("collected_at"),
                        "pending_comments": pending, "pending_agent_runs": runs, "prs_updated_since": updated})
+    for name, source in sources.get("sessions", {}).items():
+        if project and name != project:
+            continue
+        owner = [row for row in read_jsonl(RAW_SESSION / f"{name}.jsonl") if row["url"] not in assessed_urls]
+        roles = [row for row in read_jsonl(RAW_ROLE / f"{name}.jsonl") if row["url"] not in assessed_urls]
+        result.append({"sessions": name, "project": name, "collected_at": source.get("collected_at"),
+                       "pending_owner_messages": len(owner), "pending_role_reports": len(roles)})
     return result
 
 
@@ -144,16 +186,26 @@ def main():
             print(json.dumps(result))
             return
         for item in result:
+            if "sessions" in item:
+                print(f"{item['project']}: {item['pending_owner_messages']} owner messages and "
+                      f"{item['pending_role_reports']} role reports not assessed; sessions collected "
+                      f"{item['collected_at'] or 'never'}")
+                continue
             updated = "unknown" if item["prs_updated_since"] is None else item["prs_updated_since"]
             print(f"{item['project']}: {item['pending_comments']} comments and {len(item['pending_agent_runs'])} "
                   f"agent review runs not assessed; {updated} pull requests updated since "
                   f"{item['collected_at'] or 'never'}")
         return
 
-    for repo, source in sources["repos"].items():
-        if args.repo and repo != args.repo:
+    for repo, source in sources.get("repos", {}).items():
+        if args.repo and repo != args.repo or args.project and source["project"] != args.project:
             continue
         collect(repo, source)
+        save_sources(sources)
+    for name, source in sources.get("sessions", {}).items():
+        if args.repo or args.project and name != args.project:
+            continue
+        collect_sessions(name, source)
         save_sources(sources)
 
 
