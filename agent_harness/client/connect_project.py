@@ -38,7 +38,8 @@ HOOKS = [
     ("PreToolUse", "Bash", "command_gate.py git-add wait"),
     ("PreToolUse", "Read", "output_gate.py {client}"),
     ("PostToolUse", "Bash", "output_gate.py {client}"),
-    ("Stop", None, "no_empty_promise.sh"),
+    ("Stop", None, "no_empty_promise.sh {client}"),
+    ("UserPromptSubmit", None, "question_first.py"),
 ]
 # Where a committed hook finds the working tree.
 TREE = {"claude": '"$CLAUDE_PROJECT_DIR"', "codex": '"$(git rev-parse --show-toplevel)"'}
