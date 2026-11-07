@@ -24,6 +24,7 @@ class QuestionFirst(unittest.TestCase):
 
     def test_no_question_adds_nothing(self):
         for prompt in ("сделай отчёт", "открой https://example.com/page?id=1", "запусти `ls ?*`",
+                       "<task-notification>что дальше?</task-notification>", "[SYSTEM NOTIFICATION] done?",
                        "смотри:\n```\nif a?b:c\n```"):
             with self.subTest(prompt=prompt):
                 result = run({"hook_event_name": "UserPromptSubmit", "prompt": prompt})
