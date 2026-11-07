@@ -22,8 +22,10 @@ WRAPPER_VALUE_OPTIONS = {
     "command": set(), "exec": {"-a"}, "time": {"-f", "-o"}, "nohup": set(),
     "nice": {"-n", "--adjustment"},
     "timeout": {"-k", "--kill-after", "-s", "--signal"},
-    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-U", "-r", "-t", "-T"},
-    "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"},
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-U", "-r", "-t", "-T", "--user", "--group", "--close-from",
+             "--chdir", "--host", "--prompt", "--other-user", "--role", "--type", "--command-timeout"},
+    "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args", "--max-procs", "--arg-file",
+              "--max-lines", "--max-chars", "--delimiter", "--eof", "--process-slot-var"},
     "unshare": {"-S", "--setuid", "-G", "--setgroups", "--map-user", "--map-group", "-R", "--root", "-w", "--wd"},
     "setsid": set(), "stdbuf": {"-i", "-o", "-e"},
     "run-until": {"--fail", "--ok", "--silence", "--deadline", "--log"},
@@ -155,6 +157,8 @@ def simple_commands(words):
         if word and all(c in PUNCT for c in word):
             if ("<" in word or ">" in word) and "(" not in word:
                 skip = True
+                if len(current) == 1 and current[0].isdigit():
+                    current = []  # the descriptor of a redirect before the command ("2>/dev/null cmd")
                 continue
             if current:
                 yield current
@@ -205,8 +209,8 @@ def walk_command(words, inherited, visit):
             if ASSIGNMENT.match(word):
                 key, value = word.split("=", 1)
                 env[key] = value
-            elif word in values and words:
-                words = words[1:]
+            elif (word in values or not word.startswith("--") and len(word) > 2 and "-" + word[-1] in values) and words:
+                words = words[1:]  # a value option, alone or ending a cluster of short options ("-nu root")
         if wrapper == "timeout" and words:
             words = words[1:]
         skip = WRAPPER_POSITIONALS.get(wrapper, 0)

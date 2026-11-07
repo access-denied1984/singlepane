@@ -20,10 +20,17 @@ class UnderXargs(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIn(("rm", True), commands(text))
         self.assertIn(("rm", True), commands("ls | xargs -I X sh -c 'echo; rm -r X'"))
+        for text in ("ls | xargs --max-args 1 rm -r", "xargs --arg-file l rm -r", "xargs -0I X rm -r X",
+                     "sudo --user root xargs rm -r < l", "sudo -nu root xargs rm -r < l",
+                     "2>/dev/null xargs -I X rm -r X"):
+            with self.subTest(text=text):
+                self.assertIn(("rm", True), commands(text))
 
     def test_other_commands_are_not_marked(self):
         self.assertEqual(commands("ls | grep x; rm -r y"), [("ls", False), ("grep", False), ("rm", False)])
         self.assertEqual(commands("A=1 rm -r y"), [("rm", False)])
+        self.assertEqual(commands("ls | xargs echo; rm -r y"), [("ls", False), ("echo", True), ("rm", False)])
+        self.assertEqual(commands("echo 2 > f"), [("echo", False)])
 
 
 if __name__ == "__main__":
