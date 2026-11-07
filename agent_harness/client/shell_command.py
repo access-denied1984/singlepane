@@ -4,7 +4,8 @@ walk_text(text, {}, visit) calls visit(name, args, env) for every command word a
 sudo, nice, xargs, ...), shell keywords, `sh -c`/`bash -c` bodies, `eval`, `find -exec` and command
 substitutions. Quoted text, heredoc bodies, comments and other commands' arguments are not commands. A
 visitor refuses by raising Refused; a line that cannot be parsed raises Refused too. Text sent to a
-shell's stdin is not parsed.
+shell's stdin is not parsed. A command run by xargs gets env[UNDER_XARGS] set, also inside its `sh -c`
+body: its arguments come from input the visitor cannot see.
 """
 
 import os
@@ -37,6 +38,7 @@ WRAPPER_COMMAND_OPTIONS = {"script": {"-c", "--command"}, "flock": {"-c", "--com
 KEYWORDS = {"do", "then", "else", "elif", "while", "until", "if", "!", "{", "}", "time", "function"}
 SHELLS = {"sh", "bash", "dash", "zsh"}
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+UNDER_XARGS = "xargs:"  # not a shell variable name, so no assignment can set it
 
 
 class Refused(Exception):
@@ -191,6 +193,8 @@ def walk_command(words, inherited, visit):
         return
     while words and os.path.basename(words[0]) in WRAPPER_VALUE_OPTIONS:
         wrapper, words = os.path.basename(words[0]), words[1:]
+        if wrapper == "xargs":
+            env[UNDER_XARGS] = "1"
         values = WRAPPER_VALUE_OPTIONS[wrapper]
         command_options = WRAPPER_COMMAND_OPTIONS.get(wrapper, set()) | ({"-S", "--split-string"} if wrapper == "env" else set())
         while words and (words[0].startswith("-") or (wrapper == "env" and ASSIGNMENT.match(words[0]))):
