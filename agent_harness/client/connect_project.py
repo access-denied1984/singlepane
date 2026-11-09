@@ -39,6 +39,7 @@ HOOKS = [
     ("PreToolUse", "Read", "output_gate.py {client}"),
     ("PostToolUse", "Bash", "output_gate.py {client}"),
     ("UserPromptSubmit", None, "question_first.py"),
+    ("SessionStart", None, "rebuild_agents_md.py"),
 ]
 # Where a committed hook finds the working tree.
 TREE = {"claude": '"$CLAUDE_PROJECT_DIR"', "codex": '"$(git rev-parse --show-toplevel)"'}
