@@ -1,0 +1,227 @@
+# Harness
+
+The harness runs an epic end to end with separate Claude Code and Codex sessions: an architect designs, a
+critic checks the design, an orchestrator leads the work, workers implement one task at a time, reviewers
+check each diff. It is a deterministic program and the only loop: no session waits for another, the harness
+runs one turn of the right session per event and reads its structured result. This file is the protocol;
+the code follows it.
+
+One codebase, one set of rules for every project. Differences between projects (tracker, delivery target)
+and machines (accounts, paths, owner channel) are configuration, not separate rules. An instance runs on
+the machine that holds the repository: work repositories on the work laptop, home server repositories on the
+home server. Both instances share the same subscription accounts.
+
+## Roles
+
+| Role | Does | Decides | Tier |
+| --- | --- | --- | --- |
+| architect | Designs the epic: the Epic and its task cards with contracts, a before → after table (each entity of the request → the file, table or interface where it physically appears) and, for every extensible part, how a second variant is added without changing the core. Short session. | Contract and scope, together with the critic. | strong |
+| critic | Gets only the owner's epic text and the created cards, never the architect's reasoning. Finds cut corners: old behaviour under a new name, hardcode where the epic asks for extension, requirements without a card. Checks the delivered result against the epic at the end. | Blocks the start until `APPROVE`. | strong, other model family than the architect when available |
+| orchestrator | Leads the epic: dispatches tasks in order, answers workers' technical questions within the contract, accepts or rejects a task, records decisions as ADR entries in the Epic. | Technical choices inside a contract. Never forwards a question of its own level to the owner. | standard |
+| worker | One task in its own worktree: red test from the card, code, affected tests, review to `GO`, commit. | Everything inside the card's contract. | standard |
+| reviewer | One review of the task diff; a project reviewer as well where the project names one for the changed paths. Read-only. | `must` / `nit`; a `nit` never blocks. | standard |
+| owner | — | Product meaning, money, keys and infrastructure, a dead end after the architect. | — |
+
+Escalation goes one level at a time: worker → orchestrator → architect (with critic) → owner. A question
+answered by a lower level never reaches a higher one.
+
+Rules that answer observed failures:
+
+- A worker after `NO_GO` first states the root cause and rereads the affected module, then changes code.
+- A worker does not edit its own red tests while making them pass, unless a reviewer found a flaw in them.
+- A reviewer reports every finding in one pass. Round 2 sees only the fix diff and its own previous
+  findings; a new `must` there is allowed only on changed lines. After two `NO_GO` rounds the task goes to
+  the orchestrator.
+- Deterministic checks (lint, types, affected tests) run before any model review. Reviewer lenses
+  (`agents/reviewer-*.md`) are not used by default; one is added when a replay over past PRs shows the single
+  reviewer misses a defect class.
+
+## Epic lifecycle
+
+```
+DESIGN ──► CRITIQUE ──► RUN ──► FINAL_AUDIT ──► DELIVER ──► DONE
+   ▲  └───────┘  ≤2 rounds, then the owner
+   └── a contract change from RUN (only the changed cards go back to the critic)
+```
+
+After `APPROVE` the workers start at once; the owner gets the plan as a notification and can pause.
+
+Tasks run one at a time:
+
+```
+queued → dispatched → working ⇄ (question | review) → submitted → accepted → integrated
+                                                          └─ rejected → working
+```
+
+Delivery: the epic has its own branch `epic/<id>` cut from the delivery target; accepted tasks merge into
+it. The epic branch goes into the target only on the owner's command after the final audit. The target is
+project configuration: `master` on the home server; at work the newest `release-*` branch on `origin` (after a
+fetch; highest version in the name, commit date as tie-break), fixed for the epic at its start. A newer
+release appearing mid-epic is a notification, never a silent retarget. A merge conflict goes to the
+orchestrator, which has the worker update its branch.
+
+## Turn results
+
+Every role ends its turn with one JSON object that matches its schema; the client validates it (Claude
+Code `-p --json-schema '<schema>' --output-format json` → `structured_output`; Codex `exec --output-schema
+FILE`). An invalid or missing result is asked for once more, then the task becomes `BLOCKED`.
+
+```jsonc
+// architect
+{"status": "DESIGNED", "epic": {...}, "tasks": [{...}]}       // cards as data; the harness writes the tracker
+{"status": "REVISED",  "tasks": [{...}], "change": "what changed in the contract"}
+{"status": "QUESTION", "question": "...", "options": ["..."], "recommendation": "..."}
+// critic
+{"status": "APPROVE"}
+{"status": "MISMATCH", "items": [{"card": "ACME-122", "requirement": "quote of the epic", "problem": "..."}]}
+// orchestrator — one action per turn
+{"action": "DISPATCH", "task": "ACME-121", "brief": "..."}
+{"action": "ANSWER",   "decision": "...", "adr": "text to append to the Epic, or null"}
+{"action": "ACCEPT",   "task": "ACME-121"}
+{"action": "REJECT",   "task": "ACME-121", "remarks": ["..."]}
+{"action": "ESCALATE", "to": "architect | owner", "question": "...", "options": ["..."], "recommendation": "..."}
+{"action": "EPIC_DONE"}
+// worker
+{"status": "REVIEW_REQUEST", "range": "epic/ACME-120...HEAD"}
+{"status": "DONE", "branch": "...", "sha": "...", "red_runs": ["quoted line"], "affected": "summary line",
+ "unclear": "..."}
+{"status": "QUESTION", "question": "...", "options": ["..."], "recommendation": "..."}
+{"status": "BLOCKED",  "reason": "...", "evidence": "quoted output"}
+// reviewer
+{"verdict": "GO | NO_GO", "findings": [ /* agents/reviewer-output.md lines */ ]}
+```
+
+A worker never starts a reviewer itself: it asks with `REVIEW_REQUEST`, so every launch passes the budget
+governor and the harness enforces the round limit. `DONE` without a `GO` recorded by the harness is refused.
+
+## Routing
+
+| Event | Next turn | Checkpoint |
+| --- | --- | --- |
+| `epic.start` (owner) | architect | |
+| architect `DESIGNED` / `REVISED` | critic (only the changed cards on `REVISED`) | |
+| critic `MISMATCH`, round ≤ 2 | architect | |
+| critic `MISMATCH`, round > 2 | owner | |
+| critic `APPROVE` | orchestrator; plan notification to the owner | ✔ |
+| `DISPATCH` | harness creates the worktree from the epic branch, starts the worker | |
+| `REVIEW_REQUEST` | reviewer: round 1 a new session, round 2 resumed with the fix diff | |
+| reviewer verdict | worker | |
+| second `NO_GO` | orchestrator | |
+| worker `QUESTION` / `BLOCKED` | orchestrator | |
+| `ANSWER` | worker (resumed) | ✔ |
+| `ESCALATE` → architect | architect → critic → orchestrator → worker | ✔ |
+| `ESCALATE` → owner | owner channel; the epic waits | |
+| worker `DONE` | orchestrator | |
+| `ACCEPT` | harness merges into the epic branch, updates the tracker | ✔ |
+| `REJECT` | worker (resumed); after two rejections `ESCALATE` | |
+| `EPIC_DONE` | critic, final audit | |
+| audit `APPROVE` | owner: report and the delivery command | |
+
+## State
+
+- The tracker owns the Epic, the tasks and the ADR entries; Git owns the code. The harness keeps only
+  operational state in `<git common dir>/harness/`: `state.json` (slots, mailbox, epic phase, the fixed
+  delivery target) and `journal.jsonl` (every event, for recovery after a crash).
+- Tracker cache: at the epic start the harness reads the Epic and its cards once. Agents never query the
+  tracker: cards come in their prompts. Every tracker write is a harness action derived from a turn result
+  (the architect returns cards as data, `ACCEPT` becomes a status change, an ADR is appended to the Epic),
+  written to the tracker first and to the cache second. At each checkpoint the harness compares `updated_at`;
+  an outside edit becomes an event for the orchestrator with the diff. When the tracker is down, writes queue.
+  The cache is dropped after the epic and can be rebuilt from the tracker at any time.
+
+A slot:
+
+```json
+{"id": "w-7", "role": "worker", "client": "codex", "pool": "codex", "model": "...", "session_id": "...",
+ "worktree": "...", "branch": "task/ACME-121", "epic": "ACME-120", "task": "ACME-121",
+ "status": "running | waiting_answer | waiting_budget | closed",
+ "context": {"tokens": 81000, "window": 200000, "pct": 40},
+ "review_round": 1, "reject_count": 0, "turns": 9, "created": "...", "last_event": "..."}
+```
+
+Context use comes from the session stream (Claude `usage` per turn, Codex `token_count`), never from the
+model's own estimate.
+
+## Rotation and handoff
+
+At each checkpoint the harness checks the orchestrator's `context.pct`. Above the threshold (about 55%):
+
+1. It asks the orchestrator for a handoff note (≤ 2 KB): phase, current task and its state, promises made
+   to workers, decisions with the place each is recorded, risks, next step. A decision without a
+   `recorded_in` is refused: what the tracker does not hold is a defect, not something to hand over.
+2. A new orchestrator starts from the harness snapshot (slots, mailbox, `git log` of the epic branch), the
+   Epic from the cache and the note, and answers with an acknowledgement and its next step.
+3. The old session is closed.
+
+The state is complete when an epic survives a rotation at every checkpoint; that is how the harness is
+tested. The same mechanism moves a worker whose context is full (note: done, left, last red or green run;
+same worktree), replaces a crashed session (the note comes from the journal) and moves a session to
+another pool.
+
+Moving a Claude session to the other account: each `CLAUDE_CONFIG_DIR` keeps its own `projects/`; copying
+`<account>/projects/<cwd slug>/<session id>.jsonl` into the other account's same directory lets
+`--resume <session id>` continue there with the full context. A handoff note is the fallback.
+
+## Budget governor
+
+No limit window may be exceeded on any account: neither the 5-hour one nor the weekly one. Before every
+turn, a resume included:
+
+1. The role names a tier; the machine configuration maps tiers to `pool:model` candidates.
+2. A pool qualifies when its 5-hour use is below the threshold (85%), its weekly use is at most the elapsed
+   fraction of the week plus a small buffer, and the provider has not refused it.
+3. Use is read from the provider, so the other machine's spend counts too; no turn is spent on it:
+   - Claude Code: `CLAUDE_CONFIG_DIR=<account> claude -p "/usage" --output-format json` (0 turns); parse
+     "Current session: N% used" (5 hours) and "Current week (all models): N% used".
+   - Codex: `codex app-server` over stdio JSON-RPC: `initialize`, `initialized`, then
+     `account/rateLimits/read` → `rateLimits.primary` (5 hours) and `.secondary` (week): `usedPercent`,
+     `resetsAt`. A free rate-limit reset credit, when offered, is the owner's to spend.
+4. A resume goes to its own pool; when that pool is closed the harness waits for the reset or moves the
+   session to an open pool, whichever comes first within the configured wait.
+5. The critic prefers the other model family; otherwise a fresh session on the other Claude account.
+6. No pool qualifies: the slot is `waiting_budget` until the earliest reset, and the owner is told.
+7. A limit hit mid-turn (`rate_limit_event`, Codex `rate_limits`) sets `waiting_budget`; the same session
+   resumes after the reset.
+
+## Configuration
+
+Machine, `~/.config/agent-harness/machine.toml`:
+
+```toml
+[pools.claude-personal]  client = "claude"  env = { CLAUDE_CONFIG_DIR = "~/.claude" }
+[pools.claude-work]      client = "claude"  env = { CLAUDE_CONFIG_DIR = "~/.claude-work" }
+[pools.codex]            client = "codex"
+
+[tiers]
+strong   = ["claude:opus", "codex:<strong model>"]
+standard = ["claude:sonnet", "codex:<standard model>"]
+cheap    = ["claude:haiku"]
+
+[limits]   five_hour_max = 85   weekly_buffer = 5   rotate_after_wait_min = 30
+[rotation] context_pct = 55
+[owner]    channel = "telegram:<chat id>"   detail = "full | minimal"
+```
+
+Project, `project.json` → `harness`:
+
+```json
+{"tracker": "forgejo | shortcut | github", "target": "master | release-*", "affected_tests": "tools/test-affected --range {range}",
+ "project_reviewers": [{"role": "addon-reviewer", "paths": ["addon/**"]}]}
+```
+
+## Owner channel
+
+- Questions and reports go to Telegram through `hermes send -t telegram:<chat id>` (no agent turn, the
+  Hermes gateway runs as a service on the home server; the laptop reaches it over Tailscale).
+- `detail = "minimal"` (work projects): project, task ID, the question, the options and how to answer, no
+  code, logs or card text. `detail = "full"` (home server): adds the epic, the task and the evidence
+  (`file:line`, the failing test).
+- Answers: the owner replies to Hermes (`12 B`); a Hermes skill turns it into `harness answer 12 B` on the
+  instance that asked. CLI: `harness start <epic>`, `status`, `answer <id> <text>`, `pause`, `resume`,
+  `stop`.
+
+## Hooks in harness runs
+
+The client hooks were written for interactive sessions. In harness runs the question tool does not exist
+(a question is a turn result) and every turn ends with a result, so hooks split into two sets: those that
+guard commands and output (both modes) and those that police interactive turns (interactive only).
