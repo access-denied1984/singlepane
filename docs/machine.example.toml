@@ -23,3 +23,18 @@ cheap = ["claude-work:haiku", "claude-personal:haiku", "codex:luna"]
 five_hour_max = 85
 weekly_max = 95
 weekly_buffer = 10
+
+[owner]
+channel = "telegram:<chat id>"   # hermes send -t <channel>
+
+# One table per project whose issues this machine runs as epics (`harness epic start <project> <issue>`).
+[projects.study-app]
+repo = "~/work/study-app"
+key = "EC"                       # issue 7 is epic EC-7; commits end with `Task: EC-7`
+target = "main"                  # the delivery branch
+identity = "anon <anon@localhost>"
+utc = true
+detail = "full"                  # "minimal" for work projects: no titles in owner messages
+tracker = "forgejo"              # the API comes from the repository's origin remote
+token_file = "~/.config/forgejo/harness-token"
+ca_file = "~/.config/forgejo/local-ca.pem"

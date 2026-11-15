@@ -1,13 +1,12 @@
 """The harness command line."""
 import argparse
 import json
+import subprocess
 import sys
 from datetime import datetime, timezone
-
 from pathlib import Path
-import subprocess
 
-from . import config, task_loop, usage
+from . import config, epic, task_loop, tracker, turn, usage
 from .governor import verdict
 
 
@@ -50,11 +49,16 @@ def print_table(rows):
               f"{at(r['week_resets']):<12} {state}")
 
 
-def run_task_command(args, machine):
-    repo = Path(args.repo).resolve()
+def state_dir_of(repo):
+    """`<git common dir>/harness`: operational state stays with the repository, outside its worktrees."""
     common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                             check=True, capture_output=True, text=True).stdout.strip()
-    state_dir = Path(common) / "harness"
+    return Path(common) / "harness"
+
+
+def run_task_command(args, machine):
+    repo = Path(args.repo).resolve()
+    state_dir = state_dir_of(repo)
     task = task_loop.Task(id=args.id, card=Path(args.card).read_text(), base=args.base,
                           trailer=args.trailer or f"Task: {args.id}", identity=args.identity, utc=args.utc)
     pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl")
@@ -63,6 +67,51 @@ def run_task_command(args, machine):
                "result": outcome.data}, sys.stdout, indent=2, ensure_ascii=False)
     print()
     return 0 if outcome.status == "DONE" else 1
+
+
+def tracker_for(project):
+    if project.tracker != "forgejo":
+        raise config.ConfigError(f"project {project.name}: tracker {project.tracker} is not supported yet")
+    if not project.token_file:
+        raise config.ConfigError(f"project {project.name}: token_file is required")
+    remote = subprocess.run(["git", "-C", project.repo, "remote", "get-url", "origin"], check=True,
+                            capture_output=True, text=True).stdout.strip()
+    token = Path(project.token_file).read_text().strip()
+    return tracker.Forgejo.from_remote(remote, token, project.ca_file)
+
+
+def notifier(machine):
+    def notify(text):
+        if not machine.owner_channel:
+            print(f"[owner] {text}", file=sys.stderr)
+            return
+        sent = subprocess.run(["hermes", "send", "-q", "-t", machine.owner_channel, text], capture_output=True,
+                              text=True, timeout=60)
+        if sent.returncode:
+            print(f"harness: owner message not sent ({sent.stderr.strip()[-200:]}):\n{text}", file=sys.stderr)
+    return notify
+
+
+def run_epic_command(args, machine):
+    if args.action == "start":
+        project = machine.projects.get(args.project)
+        if project is None:
+            raise config.ConfigError(f"no project {args.project} in the machine config")
+    else:
+        project = config.project_for_epic(machine, args.epic)
+    state_dir = state_dir_of(project.repo)
+    pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl")
+    parts = dict(state_dir=state_dir, tracker=tracker_for(project), pick=pick, notify=notifier(machine))
+    if args.action == "start":
+        status = epic.Epic(project, args.issue, **parts).start()
+    else:
+        run = epic.Epic.load(project, args.epic, **parts)
+        if args.action == "show":
+            print(json.dumps(run.s, indent=2, ensure_ascii=False))
+            return 0
+        status = run.answer(" ".join(args.text)) if args.action == "answer" else run.deliver()
+    print(status)
+    return 0
 
 
 def main(argv=None):
@@ -79,14 +128,27 @@ def main(argv=None):
     task.add_argument("--trailer", help="line every commit message ends with (default: Task: <id>)")
     task.add_argument("--identity", help='commit identity, "name <mail>"')
     task.add_argument("--utc", action="store_true", help="commit dates must be +0000")
+    epic_parser = commands.add_parser("epic", help="run a tracker issue as an epic with an orchestrator")
+    actions = epic_parser.add_subparsers(dest="action", required=True)
+    start = actions.add_parser("start", help="start the epic of an issue")
+    start.add_argument("project")
+    start.add_argument("issue", type=int)
+    answer = actions.add_parser("answer", help="answer the epic's question to the owner")
+    answer.add_argument("epic")
+    answer.add_argument("text", nargs="+")
+    for name, text in (("deliver", "merge the ready epic into its target, push, close the issue"),
+                       ("show", "the epic's state")):
+        actions.add_parser(name, help=text).add_argument("epic")
     args = parser.parse_args(argv)
 
     try:
         machine = config.load(args.config)
-    except config.ConfigError as error:
+        if args.command == "task":
+            return run_task_command(args, machine)
+        if args.command == "epic":
+            return run_epic_command(args, machine)
+    except (config.ConfigError, epic.EpicError, tracker.TrackerError, turn.TurnError) as error:
         parser.exit(2, f"harness: {error}\n")
-    if args.command == "task":
-        return run_task_command(args, machine)
     rows = pool_status(machine, datetime.now(timezone.utc))
     if args.json:
         json.dump(rows, sys.stdout, indent=2)

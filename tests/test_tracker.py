@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""The Forgejo tracker client against a recording HTTP server."""
+import json
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_harness import tracker  # noqa: E402
+
+REQUESTS = []
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def record(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length)) if length else None
+        REQUESTS.append((self.command, self.path, self.headers.get("Authorization"), body))
+
+    def do_GET(self):
+        self.record()
+        if self.path == "/api/v1/repos/anon/ec/issues/7":
+            self.reply(200, {"number": 7, "title": "Median", "body": "card", "state": "open",
+                             "updated_at": "2026-11-15T10:00:00Z", "user": {"login": "anon"}})
+        else:
+            self.reply(404, {"message": "not found"})
+
+    def do_POST(self):
+        self.record()
+        self.reply(201, {"id": 1})
+
+    def do_PATCH(self):
+        self.record()
+        self.reply(201, {"number": 7, "state": "closed"})
+
+
+class Forgejo(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        REQUESTS.clear()
+        self.client = tracker.Forgejo.from_remote(f"{self.base}/anon/ec.git", token="t0k")
+
+    def test_api_url_from_the_git_remote(self):
+        for remote in ("https://h:3000/anon/ec.git", "https://h:3000/anon/ec", "https://h:3000/anon/ec/"):
+            self.assertEqual(tracker.Forgejo.from_remote(remote, token="x").api, "https://h:3000/api/v1/repos/anon/ec")
+
+    def test_issue(self):
+        issue = self.client.issue(7)
+        self.assertEqual({k: issue[k] for k in ("number", "title", "body", "state", "updated_at")},
+                         {"number": 7, "title": "Median", "body": "card", "state": "open",
+                          "updated_at": "2026-11-15T10:00:00Z"})
+        self.assertEqual(REQUESTS[0][2], "token t0k")
+
+    def test_comment_and_close(self):
+        self.client.comment(7, "Accepted.")
+        self.client.close(7)
+        self.assertEqual(REQUESTS, [("POST", "/api/v1/repos/anon/ec/issues/7/comments", "token t0k",
+                                     {"body": "Accepted."}),
+                                    ("PATCH", "/api/v1/repos/anon/ec/issues/7", "token t0k", {"state": "closed"})])
+
+    def test_errors_carry_the_status(self):
+        with self.assertRaises(tracker.TrackerError) as caught:
+            self.client.issue(8)
+        self.assertIn("404", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
