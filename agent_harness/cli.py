@@ -100,6 +100,10 @@ def run_epic_command(args, machine):
     else:
         project = config.project_for_epic(machine, args.epic)
     state_dir = state_dir_of(project.repo)
+    if args.action == "pause":
+        epic.request_pause(state_dir, args.epic)
+        print(f"{args.epic}: pauses before its next step")
+        return 0
     pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl")
     parts = dict(state_dir=state_dir, tracker=tracker_for(project), pick=pick, notify=notifier(machine))
     if args.action == "start":
@@ -144,8 +148,9 @@ def main(argv=None):
     answer = actions.add_parser("answer", help="answer the epic's question to the owner")
     answer.add_argument("epic")
     answer.add_argument("text", nargs="+")
-    resume = actions.add_parser("resume", help="take the step a closed pool held back")
+    resume = actions.add_parser("resume", help="take the step a closed pool or a pause held back")
     resume.add_argument("epic")
+    actions.add_parser("pause", help="stop the epic before its next step").add_argument("epic")
     for parser_ in (start, answer, resume):
         parser_.add_argument("--wait", type=float, default=0, metavar="HOURS",
                              help="when no pool is open, sleep until one reopens if within HOURS, then go on")

@@ -40,7 +40,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.record()
-        self.reply(201, {"id": 1})
+        self.reply(201, {"id": 1, "number": 12})
 
     def do_PATCH(self):
         self.record()
@@ -80,6 +80,12 @@ class Forgejo(unittest.TestCase):
         self.assertEqual(REQUESTS, [("POST", "/api/v1/repos/anon/ec/issues/7/comments", "token t0k",
                                      {"body": "Accepted."}),
                                     ("PATCH", "/api/v1/repos/anon/ec/issues/7", "token t0k", {"state": "closed"})])
+
+    def test_create_and_edit(self):
+        self.assertEqual(self.client.create("Median", "card"), 12)
+        self.client.edit(12, "new card")
+        self.assertEqual(REQUESTS, [("POST", "/api/v1/repos/anon/ec/issues", "token t0k", {"title": "Median", "body": "card"}),
+                                    ("PATCH", "/api/v1/repos/anon/ec/issues/12", "token t0k", {"body": "new card"})])
 
     def test_errors_carry_the_status(self):
         with self.assertRaises(tracker.TrackerError) as caught:
