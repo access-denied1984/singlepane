@@ -34,6 +34,7 @@ class Project:
     tracker: str = "forgejo"
     token_file: str | None = None
     ca_file: str | None = None
+    notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks
 
 
 @dataclass(frozen=True)
