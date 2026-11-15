@@ -165,7 +165,7 @@ def main(argv=None):
     epics = commands.add_parser("epics", help="every open epic of every project: phase, question, tasks")
     epics.add_argument("--json", action="store_true")
     epics.add_argument("--all", action="store_true", help="finished epics too")
-    spend = commands.add_parser("report", help="tokens per 1% of each limit window, per pool and model")
+    spend = commands.add_parser("report", help="tokens per 1%% of each limit window, per pool and model")
     spend.add_argument("projects", nargs="*", help="projects of the machine config (default: all)")
     spend.add_argument("--days", type=float, default=7, help="span to count (default: 7 days)")
     epic_parser = commands.add_parser("epic", help="run a tracker issue as an epic with an orchestrator")
