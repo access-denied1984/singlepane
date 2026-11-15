@@ -57,6 +57,26 @@ def state_dir_of(repo):
 
 
 FINISHED = {"DONE"}
+CRITIC_MODES = {"card": "card check", "design": "design review", "revision": "revised cards",
+                "audit": "final audit"}
+
+
+def current_step(s):
+    """Who works on a running epic now, in words: `reviewer: EC-9, round 2`."""
+    step = s.get("pending")
+    if s.get("phase") != "RUN" or not step:
+        return None
+    kind = step.get("type")
+    if kind == "worker":
+        task = next((t for t in s.get("tasks", []) if t["id"] == step.get("task")), None) or {}
+        state = task.get("task") or {}
+        role = (state.get("next") or {}).get("role", "worker")
+        return f"{role}: {step['task']}" + (f", round {state.get('rounds')}" if role == "reviewer" else "")
+    if kind == "critic":
+        return f"critic: {CRITIC_MODES.get(step.get('mode'), step.get('mode'))}"
+    if kind == "architect":
+        return "architect: " + ("revision" if step.get("revision") else "design")
+    return f"orchestrator: {step.get('kind')}"
 
 
 def epics_overview(machine, include_finished=False):
@@ -76,6 +96,7 @@ def epics_overview(machine, include_finished=False):
                          "title": s.get("title"), "current": s.get("current"),
                          "question": waiting.get("question"), "question_from": waiting.get("from"),
                          "budget": s.get("budget"), "resets_at": s.get("resets_at"),
+                         "step": current_step(s), "step_since": s.get("pending_at") if current_step(s) else None,
                          "tasks": [{"id": t["id"], "title": t["title"], "status": t["status"]}
                                    for t in s.get("tasks", [])]})
     return rows
