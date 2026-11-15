@@ -1,0 +1,25 @@
+# Machine configuration for the harness: copy to ~/.config/agent-harness/machine.toml and adjust.
+# Every pool is one subscription account; both machines list the same accounts, the provider counts usage.
+
+[pools.claude-personal]
+client = "claude"
+env = { CLAUDE_CONFIG_DIR = "~/.claude" }
+
+[pools.claude-work]
+client = "claude"
+env = { CLAUDE_CONFIG_DIR = "~/.claude-work" }
+
+[pools.codex]
+client = "codex"
+# binary = "/path/to/codex"   # default: codex on PATH
+
+# Candidates per tier, tried in order: "<pool>:<model>"; Codex names a family, the launcher takes its newest.
+[tiers]
+strong = ["claude-work:opus", "claude-personal:opus", "codex:sol"]
+standard = ["claude-work:sonnet", "claude-personal:sonnet", "codex:terra"]
+cheap = ["claude-work:haiku", "claude-personal:haiku", "codex:luna"]
+
+[limits]
+five_hour_max = 85
+weekly_max = 95
+weekly_buffer = 10
