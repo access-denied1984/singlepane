@@ -268,3 +268,11 @@ Automatic instruction loading is not reliable for this (a `~/.claude/CLAUDE.md` 
 harness appends the project's `AGENTS.md` and the role to the system prompt itself. The project's guard
 hooks do not run there; what they guard (explicit staging, no attribution, the commit identity) the
 harness checks on the worker's commits before `DONE` reaches the orchestrator.
+
+Every role session gets its own `HOME` (`<git common dir>/harness/home`, kept between tasks for caches),
+and its commands lose `CLAUDE_CONFIG_DIR` and `CODEX_HOME` (Claude Code sources `CLAUDE_ENV_FILE`, which
+unsets them, before each Bash command); the client itself still logs in from the account directory. A
+project's tests and installers therefore cannot write the owner's `~/.claude*`, `~/.codex` or other
+dotfiles through `~` or those variables. The commit identity and `TZ=UTC` come from the project
+configuration as `GIT_AUTHOR_*`/`GIT_COMMITTER_*` and `TZ`. This is not a sandbox: an absolute path still
+reaches the owner's files.
