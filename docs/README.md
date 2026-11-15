@@ -261,3 +261,10 @@ guard commands and output (both modes) and those that police interactive turns (
 Role sessions do not load the owner's personal layer (user `CLAUDE.md`, `~/.codex/AGENTS.md`, user hooks such
 as Study App): their prompts are written by the harness, not the owner. The harness sets
 `AGENT_HARNESS_ROLE=<role>` in every session it starts so user-level hooks can stay silent.
+
+Claude Code role sessions run in `--safe-mode`: no `CLAUDE.md` of any level, no hooks, MCP servers or skills.
+Automatic instruction loading is not reliable for this (a `~/.claude/CLAUDE.md` counts as a parent
+`.claude/CLAUDE.md` for every project under the home directory and switches `AGENTS.md` off), so the
+harness appends the project's `AGENTS.md` and the role to the system prompt itself. The project's guard
+hooks do not run there; what they guard (explicit staging, no attribution, the commit identity) the
+harness checks on the worker's commits before `DONE` reaches the orchestrator.
