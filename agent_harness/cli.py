@@ -95,6 +95,8 @@ def epics_overview(machine, include_finished=False):
             rows.append({"id": s.get("id", path.stem), "project": name, "phase": s.get("phase"),
                          "title": s.get("title"), "current": s.get("current"),
                          "question": waiting.get("question"), "question_from": waiting.get("from"),
+                         "options": waiting.get("options"), "recommendation": waiting.get("recommendation"),
+                         "last": s.get("last"),
                          "budget": s.get("budget"), "resets_at": s.get("resets_at"),
                          "step": current_step(s), "step_since": s.get("pending_at") if current_step(s) else None,
                          "tasks": [{"id": t["id"], "title": t["title"], "status": t["status"]}
