@@ -219,14 +219,14 @@ turn, a resume included:
    Every pick journals the usage it read; `harness report [--days N]` turns the journal into tokens per 1%
    of each window per pool and model, each token kind apart (the account's other use in the same span is
    counted in too; a temporary limit raise shows as a jump between spans).
+7. A limit hit mid-turn (`rate_limit_event`, Codex `rate_limits`) sets `waiting_budget`; the same session
+   resumes after the reset.
 8. Never beyond the subscription: past the plan's limits both providers bill credits (Claude extra usage,
    Codex credits), which cost money. A Claude pool is open only while `/usage` says it runs on the
    subscription; a Codex pool only while `ordinaryUsageAllowed` holds and neither `rateLimitReachedType` nor
    `spendControlReached` is set. A turn whose result carries a `fallback_credit` stops the epic (`STOPPED`)
    and tells the owner; nothing resumes it automatically. The thresholds (85% of 5 hours, the even weekly
    pace) leave room for a turn in flight.
-7. A limit hit mid-turn (`rate_limit_event`, Codex `rate_limits`) sets `waiting_budget`; the same session
-   resumes after the reset.
 
 ## Configuration
 
