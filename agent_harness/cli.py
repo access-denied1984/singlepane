@@ -56,6 +56,31 @@ def state_dir_of(repo):
     return Path(common) / "harness"
 
 
+FINISHED = {"DONE"}
+
+
+def epics_overview(machine, include_finished=False):
+    """Every epic of every project of the machine: phase, open question, current task, tasks."""
+    rows = []
+    for name, project in machine.projects.items():
+        try:
+            folder = state_dir_of(project.repo) / "epics"
+        except (subprocess.CalledProcessError, OSError):
+            continue
+        for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            s = json.loads(path.read_text())
+            if s.get("phase") in FINISHED and not include_finished:
+                continue
+            waiting = s.get("waiting") or {}
+            rows.append({"id": s.get("id", path.stem), "project": name, "phase": s.get("phase"),
+                         "title": s.get("title"), "current": s.get("current"),
+                         "question": waiting.get("question"), "question_from": waiting.get("from"),
+                         "budget": s.get("budget"), "resets_at": s.get("resets_at"),
+                         "tasks": [{"id": t["id"], "title": t["title"], "status": t["status"]}
+                                   for t in s.get("tasks", [])]})
+    return rows
+
+
 def run_task_command(args, machine):
     repo = Path(args.repo).resolve()
     state_dir = state_dir_of(repo)
@@ -137,6 +162,9 @@ def main(argv=None):
     task.add_argument("--trailer", help="line every commit message ends with (default: Task: <id>)")
     task.add_argument("--identity", help='commit identity, "name <mail>"')
     task.add_argument("--utc", action="store_true", help="commit dates must be +0000")
+    epics = commands.add_parser("epics", help="every open epic of every project: phase, question, tasks")
+    epics.add_argument("--json", action="store_true")
+    epics.add_argument("--all", action="store_true", help="finished epics too")
     spend = commands.add_parser("report", help="tokens per 1% of each limit window, per pool and model")
     spend.add_argument("projects", nargs="*", help="projects of the machine config (default: all)")
     spend.add_argument("--days", type=float, default=7, help="span to count (default: 7 days)")
@@ -165,6 +193,16 @@ def main(argv=None):
             return run_task_command(args, machine)
         if args.command == "epic":
             return run_epic_command(args, machine)
+        if args.command == "epics":
+            rows = epics_overview(machine, include_finished=args.all)
+            if args.json:
+                print(json.dumps(rows, indent=2, ensure_ascii=False))
+            else:
+                for r in rows:
+                    tasks = ", ".join(f"{t['id']} {t['status']}" for t in r["tasks"])
+                    print(f"{r['id']:<10}{r['phase']:<16}{r['title'] or ''}  [{tasks}]"
+                          + (f"\n          question: {r['question']}" if r["question"] else ""))
+            return 0
         if args.command == "report":
             names = args.projects or list(machine.projects)
             journals = [state_dir_of(machine.projects[n].repo) / "journal.jsonl" for n in names]
