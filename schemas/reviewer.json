@@ -1,0 +1,77 @@
+{
+  "title": "reviewer turn result",
+  "type": "object",
+  "properties": {
+    "verdict": {
+      "enum": [
+        "GO",
+        "NO_GO"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": {
+            "enum": [
+              "must",
+              "nit",
+              "question"
+            ]
+          },
+          "category": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "rule_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "counterexample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failure_scenario": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "severity",
+          "category",
+          "file",
+          "line",
+          "quote",
+          "summary",
+          "rule_ref",
+          "counterexample",
+          "failure_scenario"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "verdict",
+    "findings"
+  ],
+  "additionalProperties": false
+}

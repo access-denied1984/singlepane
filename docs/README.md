@@ -22,6 +22,12 @@ home server. Both instances share the same subscription accounts.
 | reviewer | One review of the task diff; a project reviewer as well where the project names one for the changed paths. Read-only. | `must` / `nit`; a `nit` never blocks. | standard |
 | owner | — | Product meaning, money, keys and infrastructure, a dead end after the architect. | — |
 
+Each role's definition is `roles/<role>.md`: its frontmatter names the tier, the preferred model family, the
+reasoning effort per event and what the role may write; the body is its instructions. Effort starts at the
+role's base and rises on the events its frontmatter names (a revision, a second review round, a
+rejection). Tiers map to models in the machine configuration; the starting values are measured per role
+(review rounds, rejections, critic findings, limit spent) and changed only on those numbers.
+
 Escalation goes one level at a time: worker → orchestrator → architect (with critic) → owner. A question
 answered by a lower level never reaches a higher one.
 
@@ -45,6 +51,10 @@ DESIGN ──► CRITIQUE ──► RUN ──► FINAL_AUDIT ──► DELIVER 
 ```
 
 After `APPROVE` the workers start at once; the owner gets the plan as a notification and can pause.
+
+The harness works through a queue of epics and single tasks, one at a time. A single task is an epic of
+one card: when the owner's card already has the card layout, the architect is skipped and the critic checks
+the card alone (one short turn) before the worker starts; otherwise it goes through the full design.
 
 Tasks run one at a time:
 
@@ -93,6 +103,29 @@ FILE`). An invalid or missing result is asked for once more, then the task becom
 
 A worker never starts a reviewer itself: it asks with `REVIEW_REQUEST`, so every launch passes the budget
 governor and the harness enforces the round limit. `DONE` without a `GO` recorded by the harness is refused.
+
+## Messages between sessions
+
+Sessions never see each other's transcripts. What passes between them is a turn result or a brief built
+by the harness from tracker records, each with a fixed shape (`harness/schemas/<role>.json`) and a size cap
+the harness checks (a longer one is sent back to be shortened):
+
+| Message | Holds | Cap |
+| --- | --- | --- |
+| brief (orchestrator → worker) | the card, the decisions that concern it, the paths it names | the card's size + 1 KB |
+| question / blocked (worker → orchestrator) | the question, options, recommendation, quoted evidence | 1 KB |
+| answer (orchestrator → worker) | the decision, the ADR line if any | 0.5 KB |
+| done (worker → orchestrator) | branch, commit, red lines, affected-tests line, open points | 1.5 KB |
+| findings (reviewer → worker) | `agents/reviewer-output.md` lines | 4 KB |
+| handoff note (orchestrator → its successor) | phase, current task, promises, recorded decisions, risks, next step | 2 KB |
+
+- A worker's turn ends only with `REVIEW_REQUEST`, `DONE`, `QUESTION` or `BLOCKED`. Progress reports and
+  "waiting" do not exist: a long action is waited for inside the turn. A turn that ends without a valid
+  result is resumed by the harness ("continue") and never reaches the orchestrator.
+- The orchestrator wakes only on a routed event, and its turn input is that event plus the snapshot, not
+  the worker's or reviewer's session. It never asks a worker for status: the harness state is the status.
+- Cached prefixes: a resumed session keeps its own context, so a turn adds only the new message; nobody
+  rereads the epic per event.
 
 ## Routing
 
@@ -192,10 +225,10 @@ Machine, `~/.config/agent-harness/machine.toml`:
 [pools.claude-work]      client = "claude"  env = { CLAUDE_CONFIG_DIR = "~/.claude-work" }
 [pools.codex]            client = "codex"
 
-[tiers]
-strong   = ["claude:opus", "codex:<strong model>"]
-standard = ["claude:sonnet", "codex:<standard model>"]
-cheap    = ["claude:haiku"]
+[tiers]   # Codex names a family; the launcher takes its newest listed version
+strong   = ["claude:opus", "codex:sol"]
+standard = ["claude:sonnet", "codex:terra"]
+cheap    = ["claude:haiku", "codex:luna"]
 
 [limits]   five_hour_max = 85   weekly_buffer = 5   rotate_after_wait_min = 30
 [rotation] context_pct = 55
@@ -225,3 +258,6 @@ Project, `project.json` → `harness`:
 The client hooks were written for interactive sessions. In harness runs the question tool does not exist
 (a question is a turn result) and every turn ends with a result, so hooks split into two sets: those that
 guard commands and output (both modes) and those that police interactive turns (interactive only).
+Role sessions do not load the owner's personal layer (user `CLAUDE.md`, `~/.codex/AGENTS.md`, user hooks such
+as Study App): their prompts are written by the harness, not the owner. The harness sets
+`AGENT_HARNESS_ROLE=<role>` in every session it starts so user-level hooks can stay silent.

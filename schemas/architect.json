@@ -1,0 +1,149 @@
+{
+  "title": "architect turn result",
+  "type": "object",
+  "properties": {
+    "status": {
+      "enum": [
+        "DESIGNED",
+        "REVISED",
+        "QUESTION"
+      ]
+    },
+    "epic": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string"
+            },
+            "scope": {
+              "type": "string"
+            },
+            "before_after": {
+              "type": "string"
+            },
+            "decisions": {
+              "type": "string"
+            },
+            "out_of_scope": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "outcome",
+            "scope",
+            "before_after",
+            "decisions",
+            "out_of_scope"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "intended_result": {
+            "type": "string"
+          },
+          "contract": {
+            "type": "string"
+          },
+          "extension": {
+            "type": "string"
+          },
+          "acceptance": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "live_check": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "problem",
+          "intended_result",
+          "contract",
+          "extension",
+          "acceptance",
+          "live_check",
+          "depends_on"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "change": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "question": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "options": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "recommendation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "status",
+    "epic",
+    "tasks",
+    "change",
+    "question",
+    "options",
+    "recommendation"
+  ],
+  "additionalProperties": false
+}

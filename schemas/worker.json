@@ -1,0 +1,109 @@
+{
+  "title": "worker turn result",
+  "type": "object",
+  "properties": {
+    "status": {
+      "enum": [
+        "REVIEW_REQUEST",
+        "DONE",
+        "QUESTION",
+        "BLOCKED"
+      ]
+    },
+    "range": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "branch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sha": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "red_runs": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "affected": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "unclear": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "question": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "options": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "recommendation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evidence": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "status",
+    "range",
+    "branch",
+    "sha",
+    "red_runs",
+    "affected",
+    "unclear",
+    "question",
+    "options",
+    "recommendation",
+    "reason",
+    "evidence"
+  ],
+  "additionalProperties": false
+}

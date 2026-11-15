@@ -1,0 +1,47 @@
+{
+  "title": "critic turn result",
+  "type": "object",
+  "properties": {
+    "status": {
+      "enum": [
+        "APPROVE",
+        "MISMATCH"
+      ]
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "card": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requirement": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "card",
+          "requirement",
+          "problem",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "status",
+    "items"
+  ],
+  "additionalProperties": false
+}
