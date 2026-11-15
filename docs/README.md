@@ -212,7 +212,12 @@ turn, a resume included:
 4. A resume goes to its own pool; when that pool is closed the harness waits for the reset or moves the
    session to an open pool, whichever comes first within the configured wait.
 5. The critic prefers the other model family; otherwise a fresh session on the other Claude account.
-6. No pool qualifies: the slot is `waiting_budget` until the earliest reset, and the owner is told.
+6. No pool qualifies: the epic parks as `WAITING_BUDGET` with its pending step (the orchestrator's event or
+   the worker's next turn, both on disk) and the time the pool reopens (a window's reset, or when the even
+   weekly pace catches up), and the owner is told. `harness epic resume <id>` takes that step;
+   `--wait HOURS` on `start`, `answer` and `resume` sleeps until the reopening when it is within HOURS.
+   Every pick journals the usage it read; `harness report` turns the journal into spend per 1% of each
+   window per pool and model (the account's other use in the same span is counted in too).
 7. A limit hit mid-turn (`rate_limit_event`, Codex `rate_limits`) sets `waiting_budget`; the same session
    resumes after the reset.
 

@@ -42,3 +42,20 @@ def choose(candidates, usage, now, limits, avoid_client=None, clients=None):
         ordered = ([c for c in candidates if clients.get(c[0]) != avoid_client] +
                    [c for c in candidates if clients.get(c[0]) == avoid_client])
     return next((c for c in ordered if open_pool(c[0])), None)
+
+
+def opens_at(five_hour, week, now, limits):
+    """When a closed pool opens again: the later of its closing windows' reopening; None when open or unknown."""
+    times = []
+    if five_hour.used_pct >= limits.five_hour_max:
+        times.append(five_hour.resets_at)
+    if week.used_pct >= limits.weekly_max:
+        times.append(week.resets_at)
+    elif week.resets_at is not None:
+        start = week.resets_at - WEEK
+        elapsed = min(max((now - start) / WEEK, 0.0), 1.0)
+        if week.used_pct > elapsed * 100 + limits.weekly_buffer:
+            times.append(start + WEEK * ((week.used_pct - limits.weekly_buffer) / 100))
+    if not times or None in times:
+        return None
+    return max(times)

@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Spend per 1% of a limit window, from the journal: usage readings bracket the turns between them."""
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_harness import report  # noqa: E402
+
+
+def pick(at, pool, five_hour, week):
+    return {"at": at, "event": "pick", "tier": "standard", "chosen": f"{pool}:sonnet",
+            "usage": {pool: [five_hour, week]}}
+
+
+def turn(at, pool, model, output, cost, cache_write=0):
+    return {"at": at, "role": "worker", "pool": pool, "model": model, "outcome": "DONE", "cost_usd": cost,
+            "tokens": {"input": 1, "cache_write": cache_write, "cache_read": 100, "output": output}}
+
+
+class Report(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="harness-report-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+
+    def journal(self, lines):
+        path = self.dir / "journal.jsonl"
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return path
+
+    def test_turns_between_two_readings_get_the_difference(self):
+        rows = report.spend([self.journal([
+            pick("t1", "work", 10, 50),
+            turn("t2", "work", "sonnet", 1000, 0.2, cache_write=3000),
+            turn("t3", "work", "sonnet", 1000, 0.2),
+            pick("t4", "work", 14, 51),
+        ])])
+        row = rows[("work", "sonnet")]
+        self.assertEqual((row["turns"], row["output"], row["cache_write"]), (2, 2000, 3000))
+        self.assertEqual((row["five_hour_pct"], row["week_pct"]), (4, 1))
+        self.assertAlmostEqual(row["cost_usd"], 0.4)
+
+    def test_a_reset_between_readings_drops_that_segment(self):
+        rows = report.spend([self.journal([
+            pick("t1", "work", 80, 50), turn("t2", "work", "sonnet", 500, 0.1), pick("t3", "work", 3, 51),
+            turn("t4", "work", "sonnet", 700, 0.3), pick("t5", "work", 5, 52),
+        ])])
+        row = rows[("work", "sonnet")]
+        self.assertEqual((row["turns"], row["output"], row["five_hour_pct"]), (1, 700, 2))
+        self.assertEqual(row["dropped_turns"], 1)
+
+    def test_turns_after_the_last_reading_are_not_counted(self):
+        rows = report.spend([self.journal([pick("t1", "w", 1, 1), turn("t2", "w", "m", 9, 0.1)])])
+        self.assertEqual(rows.get(("w", "m"), {}).get("turns", 0), 0)
+
+    def test_table(self):
+        rows = report.spend([self.journal([pick("t1", "work", 10, 50), turn("t2", "work", "sonnet", 1000, 0.2),
+                                           pick("t3", "work", 12, 50)])])
+        text = report.table(rows)
+        self.assertIn("work", text)
+        self.assertIn("0.10", text)   # $ per 1% of the 5h window
+
+
+if __name__ == "__main__":
+    unittest.main()

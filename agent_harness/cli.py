@@ -3,10 +3,10 @@ import argparse
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import config, epic, task_loop, tracker, turn, usage
+from . import config, epic, report, task_loop, tracker, turn, usage
 from .governor import verdict
 
 
@@ -103,13 +103,18 @@ def run_epic_command(args, machine):
     pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl")
     parts = dict(state_dir=state_dir, tracker=tracker_for(project), pick=pick, notify=notifier(machine))
     if args.action == "start":
-        status = epic.Epic(project, args.issue, **parts).start()
+        run = epic.Epic(project, args.issue, **parts)
+        status = run.start()
     else:
         run = epic.Epic.load(project, args.epic, **parts)
         if args.action == "show":
             print(json.dumps(run.s, indent=2, ensure_ascii=False))
             return 0
-        status = run.answer(" ".join(args.text)) if args.action == "answer" else run.deliver()
+        status = {"answer": lambda: run.answer(" ".join(args.text)), "resume": run.resume,
+                  "deliver": run.deliver}[args.action]()
+    if getattr(args, "wait", 0):
+        status = epic.settle(status, lambda: epic.Epic.load(project, run.id, **parts),
+                             max_wait=timedelta(hours=args.wait))
     print(status)
     return 0
 
@@ -128,6 +133,8 @@ def main(argv=None):
     task.add_argument("--trailer", help="line every commit message ends with (default: Task: <id>)")
     task.add_argument("--identity", help='commit identity, "name <mail>"')
     task.add_argument("--utc", action="store_true", help="commit dates must be +0000")
+    spend = commands.add_parser("report", help="spend per 1% of each limit window, per pool and model")
+    spend.add_argument("projects", nargs="*", help="projects of the machine config (default: all)")
     epic_parser = commands.add_parser("epic", help="run a tracker issue as an epic with an orchestrator")
     actions = epic_parser.add_subparsers(dest="action", required=True)
     start = actions.add_parser("start", help="start the epic of an issue")
@@ -136,6 +143,11 @@ def main(argv=None):
     answer = actions.add_parser("answer", help="answer the epic's question to the owner")
     answer.add_argument("epic")
     answer.add_argument("text", nargs="+")
+    resume = actions.add_parser("resume", help="take the step a closed pool held back")
+    resume.add_argument("epic")
+    for parser_ in (start, answer, resume):
+        parser_.add_argument("--wait", type=float, default=0, metavar="HOURS",
+                             help="when no pool is open, sleep until one reopens if within HOURS, then go on")
     for name, text in (("deliver", "merge the ready epic into its target, push, close the issue"),
                        ("show", "the epic's state")):
         actions.add_parser(name, help=text).add_argument("epic")
@@ -147,6 +159,11 @@ def main(argv=None):
             return run_task_command(args, machine)
         if args.command == "epic":
             return run_epic_command(args, machine)
+        if args.command == "report":
+            names = args.projects or list(machine.projects)
+            journals = [state_dir_of(machine.projects[n].repo) / "journal.jsonl" for n in names]
+            print(report.table(report.spend([j for j in journals if j.exists()])))
+            return 0
     except (config.ConfigError, epic.EpicError, tracker.TrackerError, turn.TurnError) as error:
         parser.exit(2, f"harness: {error}\n")
     rows = pool_status(machine, datetime.now(timezone.utc))

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.governor import Limits, choose, verdict  # noqa: E402
+from agent_harness.governor import Limits, choose, opens_at, verdict  # noqa: E402
 from agent_harness.usage import Window  # noqa: E402
 
 NOW = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
@@ -70,3 +70,23 @@ class Choose(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpensAt(unittest.TestCase):
+    def test_open_pool_has_no_time(self):
+        self.assertIsNone(opens_at(Window(10, None), week(30, 4), NOW, LIMITS))
+
+    def test_five_hour_window_opens_at_its_reset(self):
+        reset = NOW + timedelta(hours=2)
+        self.assertEqual(opens_at(Window(90, reset), week(10, 6), NOW, LIMITS), reset)
+
+    def test_week_ahead_of_pace_opens_when_the_pace_catches_up(self):
+        # week started 1 day ago; 30% used is allowed at elapsed 20% (+10 buffer): 1.4 days into the week
+        self.assertEqual(opens_at(Window(10, None), week(30, 6), NOW, LIMITS), NOW + timedelta(days=0.4))
+
+    def test_both_closed_waits_for_the_later(self):
+        self.assertEqual(opens_at(Window(90, NOW + timedelta(hours=2)), week(96, 3), NOW, LIMITS),
+                         NOW + timedelta(days=3))
+
+    def test_unknown_reset_is_none(self):
+        self.assertIsNone(opens_at(Window(90, None), week(10, 6), NOW, LIMITS))
