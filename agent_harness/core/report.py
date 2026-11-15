@@ -1,9 +1,13 @@
-"""Spend per 1% of a limit window, per pool and model, from harness journals.
+"""Tokens per 1% of a limit window, per pool and model, from harness journals.
+
+The unit is the provider's own: what share of a window the work took. Token kinds are kept apart (an output
+token weighs far more against a limit than a cache read, and the weights are not published), and the span is
+recent (`since`): a provider's temporary limit raise changes tokens per 1%, an average over months hides it.
 
 Every pick reads the pools' usage; the turns journaled between two readings of a pool caused the rise
 between them (plus whatever else used the account meanwhile: the other machine, the owner's own sessions,
 Hermes on the same account). A segment where a window went down was cut by a reset and is dropped. Turns of
-several models in one segment share its rise by their list-price cost.
+several models in one segment share its rise by their output tokens.
 """
 import json
 from collections import defaultdict
@@ -21,26 +25,27 @@ def entries(journals):
     return sorted(lines, key=lambda line: line["at"])
 
 
-def spend(journals):
-    rows = defaultdict(lambda: {"turns": 0, "cost_usd": 0.0, "five_hour_pct": 0.0, "week_pct": 0.0,
+def spend(journals, since=None):
+    rows = defaultdict(lambda: {"turns": 0, "five_hour_pct": 0.0, "week_pct": 0.0,
                                 "dropped_turns": 0, **{k: 0 for k in TOKENS}})
     last = {}                         # pool -> (five_hour, week)
     pending = defaultdict(list)       # pool -> turns since its last reading
     for line in entries(journals):
+        if since and line["at"] < since:
+            continue
         if line.get("event") == "pick":
             for pool, (five_hour, week) in line.get("usage", {}).items():
                 turns, pending[pool] = pending[pool], []
                 if pool in last and turns:
                     d5, dw = five_hour - last[pool][0], week - last[pool][1]
-                    total = sum(t.get("cost_usd") or 0 for t in turns)
+                    total = sum((t.get("tokens") or {}).get("output", 0) for t in turns)
                     for t in turns:
                         row = rows[(pool, t["model"])]
                         if d5 < 0 or dw < 0:
                             row["dropped_turns"] += 1
                             continue
-                        share = (t.get("cost_usd") or 0) / total if total else 1 / len(turns)
+                        share = (t.get("tokens") or {}).get("output", 0) / total if total else 1 / len(turns)
                         row["turns"] += 1
-                        row["cost_usd"] += t.get("cost_usd") or 0
                         row["five_hour_pct"] += d5 * share
                         row["week_pct"] += dw * share
                         for k in TOKENS:
@@ -52,13 +57,15 @@ def spend(journals):
 
 
 def table(rows):
+    """Per pool and model: the windows' rise, then each token kind per 1% of the 5h window and of the week."""
     def per(value, pct):
-        return f"{value / pct:.2f}" if pct else "-"
+        return f"{value / pct:.0f}" if pct else "-"
 
-    out = [f"{'pool':<16}{'model':<8}{'turns':>6}{'$ list':>8}{'5h %':>7}{'week %':>8}{'$/1% 5h':>9}"
-           f"{'$/1% wk':>9}{'out tok/1% 5h':>15}"]
+    out = [f"{'pool':<16}{'model':<8}{'turns':>6}{'5h %':>7}{'week %':>8}   per 1% of 5h: "
+           f"{'out':>7}{'cache_w':>9}{'input':>7}{'cache_r':>10}   per 1% of week: {'out':>7}"]
     for (pool, model), r in sorted(rows.items()):
-        out.append(f"{pool:<16}{model:<8}{r['turns']:>6}{r['cost_usd']:>8.2f}{r['five_hour_pct']:>7.1f}"
-                   f"{r['week_pct']:>8.1f}{per(r['cost_usd'], r['five_hour_pct']):>9}"
-                   f"{per(r['cost_usd'], r['week_pct']):>9}{per(r['output'], r['five_hour_pct']):>15}")
+        d5, dw = r["five_hour_pct"], r["week_pct"]
+        out.append(f"{pool:<16}{model:<8}{r['turns']:>6}{d5:>7.1f}{dw:>8.1f}{'':>17}"
+                   f"{per(r['output'], d5):>7}{per(r['cache_write'], d5):>9}{per(r['input'], d5):>7}"
+                   f"{per(r['cache_read'], d5):>10}{'':>19}{per(r['output'], dw):>7}")
     return "\n".join(out)

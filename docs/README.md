@@ -216,8 +216,15 @@ turn, a resume included:
    the worker's next turn, both on disk) and the time the pool reopens (a window's reset, or when the even
    weekly pace catches up), and the owner is told. `harness epic resume <id>` takes that step;
    `--wait HOURS` on `start`, `answer` and `resume` sleeps until the reopening when it is within HOURS.
-   Every pick journals the usage it read; `harness report` turns the journal into spend per 1% of each
-   window per pool and model (the account's other use in the same span is counted in too).
+   Every pick journals the usage it read; `harness report [--days N]` turns the journal into tokens per 1%
+   of each window per pool and model, each token kind apart (the account's other use in the same span is
+   counted in too; a temporary limit raise shows as a jump between spans).
+8. Never beyond the subscription: past the plan's limits both providers bill credits (Claude extra usage,
+   Codex credits), which cost money. A Claude pool is open only while `/usage` says it runs on the
+   subscription; a Codex pool only while `ordinaryUsageAllowed` holds and neither `rateLimitReachedType` nor
+   `spendControlReached` is set. A turn whose result carries a `fallback_credit` stops the epic (`STOPPED`)
+   and tells the owner; nothing resumes it automatically. The thresholds (85% of 5 hours, the even weekly
+   pace) leave room for a turn in flight.
 7. A limit hit mid-turn (`rate_limit_event`, Codex `rate_limits`) sets `waiting_budget`; the same session
    resumes after the reset.
 

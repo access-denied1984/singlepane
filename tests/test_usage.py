@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent_harness import usage  # noqa: E402
 
 NOW = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
-
+SUB = "You are currently using your subscription to power your Claude Code usage\n\n"
 
 class ClaudeUsageText(unittest.TestCase):
     def test_session_and_week_with_resets(self):
@@ -28,7 +28,7 @@ class ClaudeUsageText(unittest.TestCase):
         self.assertEqual(week.resets_at, datetime(2026, 11, 15, 14, 59, tzinfo=timezone.utc))
 
     def test_window_without_reset_and_hour_without_minutes(self):
-        text = ("Current session: 0% used\n"
+        text = (SUB + "Current session: 0% used\n"
                 "Current week (all models): 51% used · resets Nov 21, 9pm (UTC)\n")
         five, week = usage.parse_claude_usage(text, NOW)
         self.assertEqual((five.used_pct, five.resets_at), (0, None))
@@ -37,16 +37,23 @@ class ClaudeUsageText(unittest.TestCase):
     def test_reset_in_january_seen_in_december_is_next_year(self):
         december = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
         _, week = usage.parse_claude_usage(
-            "Current session: 1% used\nCurrent week (all models): 5% used · resets Jan 2, 9am (UTC)\n", december)
+            SUB + "Current session: 1% used\nCurrent week (all models): 5% used · resets Jan 2, 9am (UTC)\n", december)
         self.assertEqual(week.resets_at, datetime(2027, 1, 2, 9, 0, tzinfo=timezone.utc))
 
     def test_missing_line_or_foreign_zone_is_an_error(self):
         with self.assertRaises(usage.UsageError):
-            usage.parse_claude_usage("Current session: 1% used\n", NOW)
+            usage.parse_claude_usage(SUB + "Current session: 1% used\n", NOW)
         with self.assertRaises(usage.UsageError):
-            usage.parse_claude_usage("Current session: 1% used · resets Nov 15, 4pm (CET)\n"
+            usage.parse_claude_usage(SUB + "Current session: 1% used · resets Nov 15, 4pm (CET)\n"
                                      "Current week (all models): 2% used\n", NOW)
 
+
+    def test_anything_but_the_subscription_closes_the_pool(self):
+        # extra usage or API billing costs money: the harness never runs on it
+        for head in ("", "You are currently using extra usage to power your Claude Code usage\n\n"):
+            with self.subTest(head=head), self.assertRaises(usage.UsageError) as caught:
+                usage.parse_claude_usage(head + "Current session: 1% used\nCurrent week (all models): 2% used\n", NOW)
+            self.assertIn("subscription", str(caught.exception))
 
 class CodexRateLimits(unittest.TestCase):
     def fake_codex(self, reply):
@@ -63,7 +70,7 @@ for line in sys.stdin:
         print(json.dumps({{"method": "remoteControl/status/changed", "params": {{}}}}), flush=True)
         print(json.dumps({{"id": msg["id"], "result": {{}}}}), flush=True)
     elif msg.get("method") == "account/rateLimits/read":
-        print(json.dumps({{"id": msg["id"], "result": {json.dumps(reply)}}}), flush=True)
+        print(json.dumps({{"id": msg["id"], "result": json.loads({json.dumps(json.dumps(reply))})}}), flush=True)
         break
 """)
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -76,6 +83,14 @@ for line in sys.stdin:
         five, week = usage.codex_usage(binary)
         self.assertEqual((five.used_pct, week.used_pct), (38, 93))
         self.assertEqual(week.resets_at, datetime.fromtimestamp(1794741600, timezone.utc))
+
+    def test_codex_outside_ordinary_usage_is_an_error(self):
+        windows = {"primary": {"usedPercent": 1, "resetsAt": None}, "secondary": {"usedPercent": 2, "resetsAt": None}}
+        for reply in ({"ordinaryUsageAllowed": False, "rateLimits": windows},
+                      {"rateLimits": {**windows, "rateLimitReachedType": "primary"}},
+                      {"rateLimits": {**windows, "spendControlReached": True}}):
+            with self.subTest(reply=reply), self.assertRaises(usage.UsageError):
+                usage.codex_usage(self.fake_codex(reply))
 
     def test_reply_without_limits_is_an_error(self):
         with self.assertRaises(usage.UsageError):

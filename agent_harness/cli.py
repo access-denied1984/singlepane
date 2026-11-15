@@ -133,8 +133,9 @@ def main(argv=None):
     task.add_argument("--trailer", help="line every commit message ends with (default: Task: <id>)")
     task.add_argument("--identity", help='commit identity, "name <mail>"')
     task.add_argument("--utc", action="store_true", help="commit dates must be +0000")
-    spend = commands.add_parser("report", help="spend per 1% of each limit window, per pool and model")
+    spend = commands.add_parser("report", help="tokens per 1% of each limit window, per pool and model")
     spend.add_argument("projects", nargs="*", help="projects of the machine config (default: all)")
+    spend.add_argument("--days", type=float, default=7, help="span to count (default: 7 days)")
     epic_parser = commands.add_parser("epic", help="run a tracker issue as an epic with an orchestrator")
     actions = epic_parser.add_subparsers(dest="action", required=True)
     start = actions.add_parser("start", help="start the epic of an issue")
@@ -162,7 +163,8 @@ def main(argv=None):
         if args.command == "report":
             names = args.projects or list(machine.projects)
             journals = [state_dir_of(machine.projects[n].repo) / "journal.jsonl" for n in names]
-            print(report.table(report.spend([j for j in journals if j.exists()])))
+            since = (datetime.now(timezone.utc) - timedelta(days=args.days)).isoformat()
+            print(report.table(report.spend([j for j in journals if j.exists()], since=since)))
             return 0
     except (config.ConfigError, epic.EpicError, tracker.TrackerError, turn.TurnError) as error:
         parser.exit(2, f"harness: {error}\n")

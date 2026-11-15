@@ -38,8 +38,17 @@ def _reset_time(text, now):
     raise UsageError(f"reset time {text!r} is in the past")
 
 
+SUBSCRIPTION = "using your subscription"
+
+
 def parse_claude_usage(text, now):
-    """(five_hour, week) from the text of Claude Code's `/usage`."""
+    """(five_hour, week) from the text of Claude Code's `/usage`.
+
+    Anything but the subscription (extra usage, API billing) costs money, so it is an error: the pool closes.
+    """
+    if SUBSCRIPTION not in text:
+        first = next((line for line in text.splitlines() if line.strip()), "")
+        raise UsageError(f"not on the subscription: {first[:120]!r}")
     found = {kind: Window(int(pct), _reset_time(reset, now) if reset else None)
              for kind, pct, reset in CLAUDE_LINE.findall(text)}
     if "session" not in found or "week (all models)" not in found:
@@ -91,9 +100,16 @@ def codex_usage(binary="codex", timeout=30):
         reply(1)
         send({"method": "initialized"})
         send({"id": 2, "method": "account/rateLimits/read"})
-        limits = reply(2).get("rateLimits")
+        result = reply(2)
+        limits = result.get("rateLimits")
         if not isinstance(limits, dict):
             raise UsageError("codex app-server returned no rate limits")
+        # Past the plan's limits Codex draws on credits, which cost money: the pool closes.
+        if result.get("ordinaryUsageAllowed") is False or limits.get("rateLimitReachedType") \
+                or limits.get("spendControlReached"):
+            raise UsageError(f"codex outside ordinary usage: allowed={result.get('ordinaryUsageAllowed')}, "
+                             f"reached={limits.get('rateLimitReachedType')}, "
+                             f"spend control={limits.get('spendControlReached')}")
         return _codex_window(limits.get("primary")), _codex_window(limits.get("secondary"))
     finally:
         proc.kill()

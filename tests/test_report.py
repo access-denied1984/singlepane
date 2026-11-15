@@ -41,7 +41,6 @@ class Report(unittest.TestCase):
         row = rows[("work", "sonnet")]
         self.assertEqual((row["turns"], row["output"], row["cache_write"]), (2, 2000, 3000))
         self.assertEqual((row["five_hour_pct"], row["week_pct"]), (4, 1))
-        self.assertAlmostEqual(row["cost_usd"], 0.4)
 
     def test_a_reset_between_readings_drops_that_segment(self):
         rows = report.spend([self.journal([
@@ -56,12 +55,22 @@ class Report(unittest.TestCase):
         rows = report.spend([self.journal([pick("t1", "w", 1, 1), turn("t2", "w", "m", 9, 0.1)])])
         self.assertEqual(rows.get(("w", "m"), {}).get("turns", 0), 0)
 
-    def test_table(self):
-        rows = report.spend([self.journal([pick("t1", "work", 10, 50), turn("t2", "work", "sonnet", 1000, 0.2),
-                                           pick("t3", "work", 12, 50)])])
+    def test_table_has_tokens_per_percent_and_no_money(self):
+        rows = report.spend([self.journal([pick("2026-11-15T10:00", "work", 10, 50),
+                                           turn("2026-11-15T10:01", "work", "sonnet", 1000, 0.2, cache_write=4000),
+                                           pick("2026-11-15T10:02", "work", 12, 50)])])
         text = report.table(rows)
-        self.assertIn("work", text)
-        self.assertIn("0.10", text)   # $ per 1% of the 5h window
+        self.assertIn("500", text)     # output tokens per 1% of the 5h window
+        self.assertIn("2000", text)    # cache writes per 1%
+        self.assertNotIn("$", text)
+
+    def test_only_entries_since_the_start_count(self):
+        lines = [pick("2026-11-01T10:00", "work", 10, 10), turn("2026-11-01T10:01", "work", "sonnet", 900, 0),
+                 pick("2026-11-01T10:02", "work", 19, 11),
+                 pick("2026-11-15T10:00", "work", 10, 50), turn("2026-11-15T10:01", "work", "sonnet", 100, 0),
+                 pick("2026-11-15T10:02", "work", 11, 50)]
+        rows = report.spend([self.journal(lines)], since="2026-11-08")
+        self.assertEqual((rows[("work", "sonnet")]["output"], rows[("work", "sonnet")]["five_hour_pct"]), (100, 1))
 
 
 if __name__ == "__main__":

@@ -29,7 +29,8 @@ class Status(unittest.TestCase):
 assert sys.argv[1:] == ["-p", "/usage", "--output-format", "json"], sys.argv
 assert os.environ["TZ"] == "UTC"
 used = {"work": (5, 52), "personal": (7, 98)}[os.path.basename(os.environ["CLAUDE_CONFIG_DIR"])]
-print(json.dumps({"num_turns": 0, "result": f"Current session: {used[0]}% used\\n"
+print(json.dumps({"num_turns": 0, "result": "You are currently using your subscription to power your Claude Code usage\\n"
+                  f"Current session: {used[0]}% used\\n"
                   f"Current week (all models): {used[1]}% used\\n"}))
 """)
         executable(self.dir / "codex", """import json, sys
