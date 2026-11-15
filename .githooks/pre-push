@@ -1,0 +1,20 @@
+#!/bin/sh
+# Refuses a push unless every new commit is by anon <anon@localhost> (author and committer) and dated in UTC.
+# Enable once per clone: git config core.hooksPath .githooks
+z=0000000000000000000000000000000000000000
+while read -r lref lsha rref rsha; do
+  [ "$lsha" = "$z" ] && continue
+  if [ "$rsha" = "$z" ]; then range="$lsha"; else range="$rsha..$lsha"; fi
+  who=$(git log --format='%an <%ae>%n%cn <%ce>' "$range" | grep -vcx 'anon <anon@localhost>')
+  if [ "${who:-0}" -gt 0 ]; then
+    echo "pre-push: $who author/committer entries are not anon <anon@localhost>. Refused." >&2
+    echo "  set: git config user.name anon && git config user.email anon@localhost" >&2
+    exit 1
+  fi
+  bad=$(git log --format='%ad%n%cd' --date=iso "$range" | awk '{print $3}' | grep -vc '^+0000')
+  if [ "${bad:-0}" -gt 0 ]; then
+    echo "pre-push: $bad dates carry a zone other than +0000. Refused. Commit with TZ=UTC." >&2
+    exit 1
+  fi
+done
+exit 0
