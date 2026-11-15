@@ -50,7 +50,13 @@ DESIGN ──► CRITIQUE ──► RUN ──► FINAL_AUDIT ──► DELIVER 
    └── a contract change from RUN (only the changed cards go back to the critic)
 ```
 
-After `APPROVE` the workers start at once; the owner gets the plan as a notification and can pause.
+After `APPROVE` the workers start at once; the owner gets the plan as a notification and can pause
+(`harness epic pause <id>`: the epic stops before its next step; `resume` goes on from there).
+
+The architect returns cards as data; the harness makes each card a tracker issue whose body ends with
+`Epic: #<n>` and `Depends on: <ids>`, edits it on a revision, and posts the Epic (outcome, scope, before →
+after, decisions, out of scope) as a comment on the epic's issue. Task ids are `<KEY>-<issue>`. The critic
+runs in another account than the architect when one is open, so its session shares nothing with the design.
 
 The harness works through a queue of epics and single tasks, one at a time. A single task is an epic of
 one card: when the owner's card already has the card layout, the architect is skipped and the critic checks
