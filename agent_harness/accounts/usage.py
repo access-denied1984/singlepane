@@ -76,7 +76,12 @@ def _codex_window(raw):
     return Window(int(raw["usedPercent"]), datetime.fromtimestamp(reset, timezone.utc) if reset else None)
 
 
-def codex_usage(binary="codex", timeout=30):
+class OutsideSubscription(UsageError):
+    """The account draws on paid credits (or would): the pool is closed and a turn there stops the harness."""
+
+
+def _codex_rpc(binary, requests, timeout=30):
+    """Results of `codex app-server` JSON-RPC requests [(method, params)], in order."""
     proc = subprocess.Popen([binary, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True)
     stdin, stdout = proc.stdin, proc.stdout
@@ -99,20 +104,33 @@ def codex_usage(binary="codex", timeout=30):
         send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-harness", "version": "0"}}})
         reply(1)
         send({"method": "initialized"})
-        send({"id": 2, "method": "account/rateLimits/read"})
-        result = reply(2)
-        limits = result.get("rateLimits")
-        if not isinstance(limits, dict):
-            raise UsageError("codex app-server returned no rate limits")
-        # Past the plan's limits Codex draws on credits, which cost money: the pool closes.
-        if result.get("ordinaryUsageAllowed") is False or limits.get("rateLimitReachedType") \
-                or limits.get("spendControlReached"):
-            raise UsageError(f"codex outside ordinary usage: allowed={result.get('ordinaryUsageAllowed')}, "
-                             f"reached={limits.get('rateLimitReachedType')}, "
-                             f"spend control={limits.get('spendControlReached')}")
-        return _codex_window(limits.get("primary")), _codex_window(limits.get("secondary"))
+        results = []
+        for number, (method, params) in enumerate(requests, start=2):
+            send({"id": number, "method": method, **({"params": params} if params is not None else {})})
+            results.append(reply(number))
+        return results
     finally:
         proc.kill()
         proc.wait(timeout=timeout)
         stdin.close()
         stdout.close()
+
+
+def codex_usage(binary="codex", timeout=30):
+    [result] = _codex_rpc(binary, [("account/rateLimits/read", None)], timeout)
+    limits = result.get("rateLimits")
+    if not isinstance(limits, dict):
+        raise UsageError("codex app-server returned no rate limits")
+    # Past the plan's limits Codex draws on credits, which cost money: the pool closes.
+    if result.get("ordinaryUsageAllowed") is False or limits.get("rateLimitReachedType") \
+            or limits.get("spendControlReached"):
+        raise OutsideSubscription(f"codex outside ordinary usage: allowed={result.get('ordinaryUsageAllowed')}, "
+                                  f"reached={limits.get('rateLimitReachedType')}, "
+                                  f"spend control={limits.get('spendControlReached')}")
+    return _codex_window(limits.get("primary")), _codex_window(limits.get("secondary"))
+
+
+def codex_models(binary="codex", timeout=30):
+    """Model ids the Codex account may use, e.g. `gpt-6.1-terra`."""
+    [result] = _codex_rpc(binary, [("model/list", {})], timeout)
+    return [m.get("id") or m.get("model") for m in result.get("data") or result.get("models") or []]
