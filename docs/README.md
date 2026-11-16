@@ -221,9 +221,11 @@ turn, a resume included:
    remainder burns anyway), against its threshold, and the weekly use against what the even pace allows now.
    Ties keep the tier order. A percent is not the same amount of work on every account (`harness report`
    measures tokens per 1%); the pressure compares percents as they are.
-5. Roles that write (the worker) run only on Claude Code: Codex keeps a worktree's git directory read-only
-   in its sandbox, so its sessions cannot commit. Codex takes the read-only roles: the reviewer goes to
-   another client than the worker's first, the critic to another pool than the architect's.
+5. Every role may run on either client. Codex keeps a worktree's git directory read-only in its sandbox,
+   so a Codex worker does not commit: its `REVIEW_REQUEST` or `DONE` names the message and the paths in
+   `commit`, and the harness commits them (paths inside the worktree only, the project's identity, trailer
+   and UTC), then checks the commits as for any worker. The reviewer goes to another client than the
+   worker's first, the critic to another pool than the architect's.
 6. A resume goes to its own pool; when that pool is closed the harness waits for the reset or moves the
    session to an open pool, whichever comes first within the configured wait.
 7. No pool qualifies: the epic parks as `WAITING_BUDGET` with its pending step (the orchestrator's event or

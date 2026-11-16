@@ -89,6 +89,32 @@
         "string",
         "null"
       ]
+    },
+    "commit": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "message",
+            "paths"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -103,7 +129,8 @@
     "options",
     "recommendation",
     "reason",
-    "evidence"
+    "evidence",
+    "commit"
   ],
   "additionalProperties": false
 }
