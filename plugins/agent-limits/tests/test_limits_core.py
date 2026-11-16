@@ -34,6 +34,7 @@ class Pure(unittest.TestCase):
         payload = limits_core.payload(POOLS, updated_at=100.0, error=None, refreshing=False, now=160.0)
         self.assertEqual([(p["label"], p["tone"]) for p in payload["pools"]], [("W", "good"), ("P", "warn"), ("C", "bad")])
         self.assertEqual(payload["age_s"], 60)
+        self.assertEqual((payload["epics"], payload["waiting_owner"]), ([], 0))   # old windows read these
 
 
 class Cache(unittest.TestCase):

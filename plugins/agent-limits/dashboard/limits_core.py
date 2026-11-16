@@ -30,7 +30,9 @@ def label(name):
 
 def payload(pools, updated_at, error, refreshing, now=None):
     now = time.time() if now is None else now
+    # "epics"/"waiting_owner": empty, only so a window still running the old agent-limits (which read them) does not crash
     return {"pools": [dict(p, label=label(p["pool"]), tone=tone(p)) for p in pools or []],
+            "epics": [], "waiting_owner": 0,
             "age_s": None if updated_at is None else int(now - updated_at),
             "error": error, "refreshing": refreshing}
 
