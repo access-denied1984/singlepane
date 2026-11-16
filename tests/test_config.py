@@ -50,6 +50,33 @@ token_file = "~/.config/forgejo/harness-token"
         with self.assertRaises(config.ConfigError):
             config.load(shared=None, path=self.write('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\n'))
 
+    def test_shortcut_project_retains_team_and_workflow(self):
+        machine = config.load(shared=None, path=self.write('''
+[pools.c]
+client = "claude"
+[projects.cc]
+repo = "/r"
+key = "sc"
+tracker = "shortcut"
+token_file = "~/.config/shortcut/api-token"
+team = "Acme Team"
+workflow = "Standard"
+'''))
+        project = machine.projects["cc"]
+        self.assertEqual((project.tracker, project.team, project.workflow),
+                         ("shortcut", "Acme Team", "Standard"))
+        self.assertEqual(project.token_file, str(Path.home() / ".config/shortcut/api-token"))
+
+    def test_project_overrides_default_to_the_harness_behaviour_and_validate(self):
+        base = '[pools.c]\nclient = "claude"\n[projects.p]\nrepo = "/r"\nkey = "P"\n'
+        project = config.load(shared=None, path=self.write(base)).projects["p"]
+        self.assertEqual((project.delivery, project.comments, project.branch_type), ("push", True, "feat"))
+        project = config.load(shared=None, path=self.write(base + 'delivery = "pr"\ncomments = false\n')).projects["p"]
+        self.assertEqual((project.delivery, project.comments), ("pr", False))
+        project = config.load(shared=None, path=self.write(base + 'comments = ["design", "decision"]\n')).projects["p"]
+        self.assertEqual(project.comments, ["design", "decision"])
+        with self.assertRaises(config.ConfigError):
+            config.load(shared=None, path=self.write(base + 'delivery = "ship"\n'))
 
     def test_shared_settings_are_overlaid_by_the_machine_file(self):
         shared = self.dir / "shared.toml"

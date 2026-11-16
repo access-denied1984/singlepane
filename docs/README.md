@@ -17,7 +17,7 @@ home server. Both instances share the same subscription accounts.
 | --- | --- | --- | --- |
 | architect | Designs the epic: the Epic and its task cards with contracts, a before → after table (each entity of the request → the file, table or interface where it physically appears) and, for every extensible part, how a second variant is added without changing the core. Short session. | Contract and scope, together with the critic. | strong |
 | critic | Gets only the owner's epic text and the created cards, never the architect's reasoning. Finds cut corners: old behaviour under a new name, hardcode where the epic asks for extension, requirements without a card. Checks the delivered result against the epic at the end. | Blocks the start until `APPROVE`. | strong, other model family than the architect when available |
-| orchestrator | Leads the epic: dispatches tasks in order, answers workers' technical questions within the contract, accepts or rejects a task, records decisions as ADR entries in the Epic. | Technical choices inside a contract. Never forwards a question of its own level to the owner. | standard |
+| orchestrator | Leads the epic: dispatches tasks in order, answers workers' technical questions within the contract, accepts or rejects a task, records decisions that set a precedent on the Epic. | Technical choices inside a contract. Never forwards a question of its own level to the owner. | standard |
 | worker | One task in its own worktree: red test from the card, code, affected tests, review to `GO`, commit. | Everything inside the card's contract. | standard |
 | reviewer | One review of the task diff; a project reviewer as well where the project names one for the changed paths. Read-only. | `must` / `nit`; a `nit` never blocks. | standard |
 | owner | — | Product meaning, money, keys and infrastructure, a dead end after the architect. | — |
@@ -92,7 +92,7 @@ FILE`). An invalid or missing result is asked for once more, then the task becom
 {"status": "MISMATCH", "items": [{"card": "ACME-122", "requirement": "quote of the epic", "problem": "..."}]}
 // orchestrator — one action per turn
 {"action": "DISPATCH", "task": "ACME-121", "brief": "..."}
-{"action": "ANSWER",   "decision": "...", "adr": "text to append to the Epic, or null"}
+{"action": "ANSWER",   "decision": "...", "record": "decision and why, 1-3 sentences for the Epic, or null"}
 {"action": "ACCEPT",   "task": "ACME-121"}
 {"action": "REJECT",   "task": "ACME-121", "remarks": ["..."]}
 {"action": "ESCALATE", "to": "architect | owner", "question": "...", "options": ["..."], "recommendation": "..."}
@@ -120,7 +120,7 @@ the harness checks (a longer one is sent back to be shortened):
 | --- | --- | --- |
 | brief (orchestrator → worker) | the card, the decisions that concern it, the paths it names | the card's size + 1 KB |
 | question / blocked (worker → orchestrator) | the question, options, recommendation, quoted evidence | 1 KB |
-| answer (orchestrator → worker) | the decision, the ADR line if any | 0.5 KB |
+| answer (orchestrator → worker) | the decision, the record line if any | 0.5 KB |
 | done (worker → orchestrator) | branch, commit, red lines, affected-tests line, open points | 1.5 KB |
 | findings (reviewer → worker) | `agents/reviewer-output.md` lines | 4 KB |
 | handoff note (orchestrator → its successor) | phase, current task, promises, recorded decisions, risks, next step | 2 KB |
@@ -158,12 +158,12 @@ the harness checks (a longer one is sent back to be shortened):
 
 ## State
 
-- The tracker owns the Epic, the tasks and the ADR entries; Git owns the code. The harness keeps only
+- The tracker owns the Epic, the tasks and the decision records; Git owns the code. The harness keeps only
   operational state in `<git common dir>/harness/`: `state.json` (slots, mailbox, epic phase, the fixed
   delivery target) and `journal.jsonl` (every event, for recovery after a crash).
 - Tracker cache: at the epic start the harness reads the Epic and its cards once. Agents never query the
   tracker: cards come in their prompts. Every tracker write is a harness action derived from a turn result
-  (the architect returns cards as data, `ACCEPT` becomes a status change, an ADR is appended to the Epic),
+  (the architect returns cards as data, `ACCEPT` becomes a status change, a decision record is posted on the Epic),
   written to the tracker first and to the cache second. At each checkpoint the harness compares `updated_at`;
   an outside edit becomes an event for the orchestrator with the diff. When the tracker is down, writes queue.
   The cache is dropped after the epic and can be rebuilt from the tracker at any time.

@@ -34,8 +34,16 @@ class Project:
     identity: str | None = None
     utc: bool = False
     detail: str = "minimal"         # owner messages: "minimal" (work) or "full" (home server)
+    delivery: str = "push"          # "push": merge into the target; "pr": push a branch and open a pull request
+    comments: bool | list = True    # True: every kind; False: none; a list of kinds: design, decision, accepted, delivered
+    branch_type: str = "feat"       # PR branch `<branch_type>/<key>-<n>/<slug>` (delivery = "pr")
+    areas: tuple = ()               # PR reviewers by changed path: [{name, paths, reviewers}] (pr_rules.py)
+    labels: tuple = ()              # PR labels by touched areas: [{label, requires, forbids}]
     tracker: str = "forgejo"
     token_file: str | None = None
+    team: str | None = None
+    workflow: str | None = None
+    workspace: str | None = None    # Shortcut workspace slug, for Story links in PR text
     ca_file: str | None = None
     notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks
 
@@ -95,6 +103,8 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH):
     for name, spec in raw.get("projects", {}).items():
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")
+        if spec.get("delivery", "push") not in ("push", "pr"):
+            raise ConfigError(f"project {name}: delivery must be 'push' or 'pr', not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
         projects[name] = Project(name=name, **spec)
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"))

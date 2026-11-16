@@ -118,6 +118,14 @@ def run_task_command(args, machine):
 
 
 def tracker_for(project):
+    if project.tracker == "shortcut":
+        if not project.token_file:
+            raise config.ConfigError(f"project {project.name}: token_file is required")
+        if not project.team or not project.workflow:
+            raise config.ConfigError(f"project {project.name}: Shortcut team and workflow are required")
+        token = Path(project.token_file).read_text().strip()
+        return tracker.Shortcut(token, team=project.team, workflow=project.workflow,
+                                workspace=getattr(project, "workspace", None))
     if project.tracker != "forgejo":
         raise config.ConfigError(f"project {project.name}: tracker {project.tracker} is not supported yet")
     if not project.token_file:
@@ -163,7 +171,7 @@ def run_epic_command(args, machine):
             print(json.dumps(run.s, indent=2, ensure_ascii=False))
             return 0
         status = {"answer": lambda: run.answer(" ".join(args.text)), "resume": run.resume,
-                  "deliver": run.deliver}[args.action]()
+                  "deliver": run.deliver, "finish": run.finish}[args.action]()
     if getattr(args, "wait", 0):
         status = epic.settle(status, lambda: epic.Epic.load(project, run.id, **parts),
                              max_wait=timedelta(hours=args.wait))
@@ -207,7 +215,8 @@ def main(argv=None):
     for parser_ in (start, answer, resume):
         parser_.add_argument("--wait", type=float, default=0, metavar="HOURS",
                              help="when no pool is open, sleep until one reopens if within HOURS, then go on")
-    for name, text in (("deliver", "merge the ready epic into its target, push, close the issue"),
+    for name, text in (("deliver", "merge the ready epic into its target and push (delivery = pr: open a pull request)"),
+                       ("finish", "after the pull request was merged: close the issues, remove local branches"),
                        ("show", "the epic's state")):
         actions.add_parser(name, help=text).add_argument("epic")
     args = parser.parse_args(argv)
