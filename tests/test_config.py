@@ -23,12 +23,12 @@ class Config(unittest.TestCase):
         return path
 
     def test_the_example_loads(self):
-        machine = config.load(EXAMPLE)
+        machine = config.load(EXAMPLE, shared=None)
         self.assertIn("claude-work", machine.pools)
         self.assertTrue(machine.projects)
 
     def test_project_with_defaults_and_key_lookup(self):
-        machine = config.load(self.write("""
+        machine = config.load(shared=None, path=self.write("""
 [pools.c]
 client = "claude"
 [owner]
@@ -48,7 +48,44 @@ token_file = "~/.config/forgejo/harness-token"
 
     def test_project_needs_repo_and_key(self):
         with self.assertRaises(config.ConfigError):
-            config.load(self.write('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\n'))
+            config.load(shared=None, path=self.write('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\n'))
+
+
+    def test_shared_settings_are_overlaid_by_the_machine_file(self):
+        shared = self.dir / "shared.toml"
+        shared.write_text('''
+[pools.a]
+client = "claude"
+[pools.b]
+client = "codex"
+[tiers]
+standard = ["a:sonnet"]
+[limits]
+five_hour_max = 85
+weekly_max = 95
+''')
+        machine = config.load(shared=shared, path=self.write('''
+[pools.b]
+client = "codex"
+binary = "/opt/codex"
+[limits]
+five_hour_max = 70
+[owner]
+channel = "telegram:1"
+[projects.p]
+repo = "/r"
+key = "P"
+'''))
+        self.assertEqual(sorted(machine.pools), ["a", "b"])
+        self.assertEqual(machine.pools["b"].binary, "/opt/codex")
+        self.assertEqual(machine.tiers, {"standard": ["a:sonnet"]})
+        self.assertEqual((machine.limits.five_hour_max, machine.limits.weekly_max), (70, 95))
+        self.assertEqual(sorted(machine.projects), ["p"])
+
+    def test_the_shared_file_of_the_playbook_loads_alone(self):
+        machine = config.load(config.SHARED_PATH.parent / "machine.example.toml", shared=config.SHARED_PATH)
+        self.assertIn("claude-work", machine.pools)
+        self.assertTrue(config.SHARED_PATH.exists())
 
 
 if __name__ == "__main__":

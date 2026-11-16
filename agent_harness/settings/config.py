@@ -6,6 +6,9 @@ from pathlib import Path
 from .governor import Limits
 
 DEFAULT_PATH = Path.home() / ".config" / "agent-harness" / "machine.toml"
+# Settings that are the same on every machine (pools, tiers, limits) live in the playbook next to the code,
+# so both machines run one harness with one configuration; the machine's own file only adds and overrides.
+SHARED_PATH = Path(__file__).resolve().parent.parent / "shared.toml"
 CLIENTS = {"claude", "codex"}
 
 
@@ -58,13 +61,27 @@ def project_for_epic(machine, epic_id):
     raise ConfigError(f"no project with key {key} in the machine config")
 
 
-def load(path=DEFAULT_PATH):
+def merged(shared, local):
+    """Shared settings overlaid by the machine's own: tables merge key by key, anything else is replaced."""
+    out = {key: dict(value) if isinstance(value, dict) else value for key, value in shared.items()}
+    for key, value in local.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key].update(value)
+        else:
+            out[key] = value
+    return out
+
+
+def load(path=DEFAULT_PATH, shared=SHARED_PATH):
     path = Path(path).expanduser()
     try:
         with path.open("rb") as handle:
             raw = tomllib.load(handle)
     except FileNotFoundError as error:
         raise ConfigError(f"no machine config at {path}; start from harness/machine.example.toml") from error
+    if shared and Path(shared).exists():
+        with Path(shared).open("rb") as handle:
+            raw = merged(tomllib.load(handle), raw)
     pools = {}
     for name, spec in raw.get("pools", {}).items():
         client = spec.get("client")

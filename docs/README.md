@@ -247,6 +247,13 @@ turn, a resume included:
 
 ## Configuration
 
+One harness, one configuration on every machine. `harness/shared.toml` (in the playbook, so it travels with
+`git pull`) holds what is the same everywhere: pools (accounts), tiers and limits. The machine's own
+`~/.config/agent-harness/machine.toml` holds only what is local: the owner channel and the projects whose
+repositories live on that machine (work projects on the laptop, home server projects on the home server; their names
+and tokens never go into `shared.toml`). The machine file is overlaid on the shared one: tables merge key by
+key, so a machine can override one limit or one pool's binary. The example below shows both parts together.
+
 Machine, `~/.config/agent-harness/machine.toml`:
 
 ```toml
