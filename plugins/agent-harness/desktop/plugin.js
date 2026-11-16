@@ -1,0 +1,169 @@
+/**
+ * agent-harness - the agent harness epics in the desktop app: a status-bar chip (open epics, questions to the
+ * owner), a page, and a live card the assistant puts in a chat with a line ::epic{id="EC-2"} (or id="all").
+ * Data: this plugin's backend, /api/plugins/agent-harness. Limits of the accounts are a separate plugin.
+ * Plain ESM, loaded uncompiled: UI is jsx() calls.
+ */
+import {
+  Button, ROUTES_AREA, SIDEBAR_NAV_AREA, STATUSBAR_AREAS, StatusDot, TRANSCRIPT_DIRECTIVE_AREA, Tip, cn, haptic, host,
+  useQuery
+} from '@hermes/plugin-sdk'
+import { jsx, jsxs } from 'react/jsx-runtime'
+import { useEffect, useState } from 'react'
+
+const ID = 'agent-harness'
+const PATH = '/agent-harness'
+let rest = null   // ctx.rest, set in register()
+
+function useEpics(every = 20_000) {
+  return useQuery({ queryKey: [ID, 'epics'], queryFn: () => rest('/epics'), refetchInterval: every, refetchOnWindowFocus: true })
+}
+
+const ago = s => (s === null || s === undefined ? 'never' : s < 90 ? `${s}s ago` : `${Math.round(s / 60)} min ago`)
+
+function Chip() {
+  const { data, isError } = useEpics(30_000)
+  const epics = data?.epics ?? []
+  const waiting = data?.waiting_owner ?? 0
+  const ready = epics.filter(e => e.phase === 'READY').length
+  const tip = isError
+    ? 'agent-harness: backend unreachable (is the plugin enabled on the gateway?)'
+    : (data?.error ? `${data.error}\n` : '') +
+      (epics.length ? epics.map(e => `${e.id} ${e.phase}${e.step ? ` - ${e.step}` : ''}`).join('\n') : 'no open epics') +
+      `\nupdated ${ago(data?.age_s)}`
+  return jsx(Tip, {
+    label: tip,
+    children: jsxs('button', {
+      type: 'button',
+      className: cn('inline-flex h-full items-center gap-1.5 px-1.5 text-[0.6875rem] tabular-nums transition-colors',
+        'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'),
+      onClick: () => { haptic('tap'); host.navigate(PATH) },
+      children: [
+        // never an empty chip: loading and failures say so
+        !data && !isError && jsx('span', { children: 'harness…' }),
+        (isError || (data?.error && !epics.length)) && jsx('span', { children: 'harness ⚠' }),
+        data && jsx('span', { children: `harness ${epics.length}` }),
+        waiting ? jsx('span', { className: 'text-(--ui-accent)', children: `❓${waiting}` }) : null,
+        ready ? jsx('span', { className: 'text-(--ui-accent)', children: `✅${ready}` }) : null
+      ]
+    })
+  })
+}
+
+const PHASE = { RUN: 'RUN', WAITING_OWNER: 'WAITING', WAITING_BUDGET: 'NO BUDGET', PAUSED: 'PAUSED', READY: 'READY',
+  STOPPED: 'STOPPED', DONE: 'DONE' }
+const MARK = { accepted: '✓', queued: '·', working: '▸', submitted: '▸', waiting_answer: '?' }
+const minutes = iso => Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000))
+
+function EpicCard({ epic, sessionId }) {
+  const answer = text => {
+    haptic('tap')
+    if (!host.composer.submit(sessionId ?? null, `${epic.id} ${text}`)) {
+      host.notify({ kind: 'warning', message: 'Open that chat to answer' })
+    }
+  }
+  return jsxs('div', {
+    className: 'my-1 flex max-w-xl flex-col gap-1.5 rounded-md border border-(--ui-stroke-secondary) p-2.5 text-sm',
+    children: [
+      jsxs('div', {
+        className: 'flex items-baseline gap-2',
+        children: [
+          jsx('span', { className: 'font-semibold', children: epic.id }),
+          jsx('span', { className: 'rounded border border-(--ui-stroke-secondary) px-1.5 text-[0.6875rem] text-(--ui-text-tertiary)', children: PHASE[epic.phase] ?? epic.phase }),
+          jsx('span', { className: 'truncate text-(--ui-text-tertiary)', children: epic.title })
+        ]
+      }),
+      epic.step && jsxs('div', {
+        className: 'flex items-center gap-1.5',
+        children: [jsx(StatusDot, { tone: 'good', className: 'animate-pulse' }),
+          `now: ${epic.step}` + (epic.step_since ? ` · ${minutes(epic.step_since)} min` : '')]
+      }),
+      epic.phase === 'READY' && jsx('div', { className: 'text-(--ui-accent)', children: `✅ final audit passed · ${epic.tasks.length} of ${epic.tasks.length} tasks accepted · ready to deliver` }),
+      epic.phase === 'WAITING_BUDGET' && jsx('div', { className: 'text-(--ui-text-secondary)', children: `⏸ ${epic.budget}` }),
+      epic.tasks.length > 0 && jsx('div', {
+        className: 'flex flex-col gap-0.5',
+        children: epic.tasks.map(t => jsxs('div', {
+          className: 'flex items-baseline gap-2',
+          children: [
+            jsx('span', { className: 'w-3.5 text-center', children: t.id === epic.current && t.status !== 'accepted' ? '▸' : MARK[t.status] ?? '·' }),
+            jsx('span', { className: 'w-12 tabular-nums', children: t.id }),
+            jsx('span', { className: cn('truncate', t.id === epic.current ? '' : 'text-(--ui-text-tertiary)'), children: t.title })
+          ]
+        }, t.id))
+      }),
+      epic.last && !epic.question && jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: `last: ${epic.last}` }),
+      epic.question && jsxs('div', {
+        className: 'flex flex-col gap-1 border-l-2 border-(--ui-accent) pl-2',
+        children: [
+          jsx('div', { className: 'whitespace-pre-wrap', children: `❓ ${epic.question_from}: ${epic.question}` }),
+          (epic.options?.length > 0) && jsx('div', {
+            className: 'flex flex-wrap gap-1.5',
+            children: epic.options.map(o => jsx(Button, {
+              size: 'xs', variant: o === epic.recommendation ? 'default' : 'outline', onClick: () => answer(o), children: o
+            }, o))
+          }),
+          jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: `reply here or in Telegram: "${epic.id} <answer>"` })
+        ]
+      }),
+    ]
+  })
+}
+
+function Page() {
+  const { data, isError, error, refetch } = useEpics()
+  const refresh = async () => { haptic('tap'); await rest('/refresh', { method: 'POST' }); refetch() }
+  return jsxs('div', {
+    className: 'flex h-full flex-col gap-4 overflow-auto p-4',
+    children: [
+      jsxs('div', {
+        className: 'flex items-center gap-3',
+        children: [
+          jsx('div', { className: 'text-base font-medium', children: 'Agent harness' }),
+          jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: data ? `updated ${ago(data.age_s)}` : '' }),
+          jsx(Button, { size: 'sm', variant: 'outline', onClick: refresh, children: 'Refresh' })
+        ]
+      }),
+      isError && jsx('div', { className: 'text-sm text-(--ui-text-secondary)', children: `Backend unreachable: ${error?.message ?? error}` }),
+      data?.error && jsx('div', { className: 'text-sm text-(--ui-text-secondary)', children: data.error }),
+      data && (data.epics.length
+        ? jsx('div', { className: 'flex flex-col gap-2', children: data.epics.map(e => jsx(EpicCard, { epic: e, sessionId: null }, e.id)) })
+        : jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'No open epics.' }))
+    ]
+  })
+}
+
+function EpicDirective({ attrs, sessionId }) {
+  const { data, isError, refetch } = useEpics(10_000)
+  const id = typeof attrs?.id === 'string' && /^[A-Z][A-Z0-9]*-\d+$/.test(attrs.id) ? attrs.id : null
+  const epics = data ? (id ? data.epics.filter(e => e.id === id) : attrs?.id === 'all' ? data.epics : []) : []
+  const missing = !!data && !!id && !epics.length
+  // an epic created a moment ago is not in the cache yet: ask the backend to read it now, once
+  const [asked, setAsked] = useState(false)
+  useEffect(() => {
+    if (missing && !asked) { setAsked(true); rest('/refresh', { method: 'POST' }).then(() => refetch()).catch(() => {}) }
+  }, [missing, asked])
+  if (isError) return jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'agent-harness: backend unreachable' })
+  if (!data) return jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'loading the epic…' })
+  if (!epics.length) {
+    return jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: id ? (asked ? `${id}: no open epic with this id` : `${id}: looking…`) : attrs?.id === 'all' ? 'No open epics.' : `::epic needs id="<EPIC>" or id="all"` })
+  }
+  return jsx('div', { className: 'flex flex-col gap-2', children: epics.map(e => jsx(EpicCard, { epic: e, sessionId }, e.id)) })
+}
+
+export default {
+  id: ID,
+  name: 'Agent harness',
+  register(ctx) {
+    rest = ctx.rest
+    ctx.register({
+      id: 'epic-card',
+      area: TRANSCRIPT_DIRECTIVE_AREA,
+      data: { name: 'epic', render: ({ attrs, sessionId }) => jsx(EpicDirective, { attrs, sessionId }) }
+    })
+    ctx.registerMany([
+      { id: 'chip', area: STATUSBAR_AREAS.right, order: 41, render: () => jsx(Chip, {}) },
+      { id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(Page, {}) },
+      { id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: PATH, label: 'Agent harness', codicon: 'list-tree' } }
+    ])
+  }
+}
