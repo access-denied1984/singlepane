@@ -25,7 +25,8 @@ def entries(journals):
     return sorted(lines, key=lambda line: line["at"])
 
 
-def spend(journals, since=None):
+def spend(journals, since=None, by=("pool", "model")):
+    """Rows keyed by the `by` fields of a turn (pool, model, role, effort, ...)."""
     rows = defaultdict(lambda: {"turns": 0, "five_hour_pct": 0.0, "week_pct": 0.0,
                                 "dropped_turns": 0, **{k: 0 for k in TOKENS}})
     last = {}                         # pool -> (five_hour, week)
@@ -40,7 +41,7 @@ def spend(journals, since=None):
                     d5, dw = five_hour - last[pool][0], week - last[pool][1]
                     total = sum((t.get("tokens") or {}).get("output", 0) for t in turns)
                     for t in turns:
-                        row = rows[(pool, t["model"])]
+                        row = rows[tuple(t.get(f) for f in by)]
                         if d5 < 0 or dw < 0:
                             row["dropped_turns"] += 1
                             continue
@@ -56,16 +57,16 @@ def spend(journals, since=None):
     return {key: row for key, row in rows.items() if row["turns"] or row["dropped_turns"]}
 
 
-def table(rows):
-    """Per pool and model: the windows' rise, then each token kind per 1% of the 5h window and of the week."""
+def table(rows, by=("pool", "model")):
+    """Per group: the windows' rise, then each token kind per 1% of the 5h window and of the week."""
     def per(value, pct):
         return f"{value / pct:.0f}" if pct else "-"
 
-    out = [f"{'pool':<16}{'model':<8}{'turns':>6}{'5h %':>7}{'week %':>8}   per 1% of 5h: "
+    out = [f"{' '.join(f'{f:<16}' for f in by)}{'turns':>6}{'5h %':>7}{'week %':>8}   per 1% of 5h: "
            f"{'out':>7}{'cache_w':>9}{'input':>7}{'cache_r':>10}   per 1% of week: {'out':>7}"]
-    for (pool, model), r in sorted(rows.items()):
+    for key, r in sorted(rows.items(), key=lambda item: tuple(str(v) for v in item[0])):
         d5, dw = r["five_hour_pct"], r["week_pct"]
-        out.append(f"{pool:<16}{model:<8}{r['turns']:>6}{d5:>7.1f}{dw:>8.1f}{'':>17}"
+        out.append(f"{' '.join(f'{str(v):<16}' for v in key)}{r['turns']:>6}{d5:>7.1f}{dw:>8.1f}{'':>17}"
                    f"{per(r['output'], d5):>7}{per(r['cache_write'], d5):>9}{per(r['input'], d5):>7}"
                    f"{per(r['cache_read'], d5):>10}{'':>19}{per(r['output'], dw):>7}")
     return "\n".join(out)

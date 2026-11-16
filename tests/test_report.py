@@ -73,5 +73,15 @@ class Report(unittest.TestCase):
         self.assertEqual((rows[("work", "sonnet")]["output"], rows[("work", "sonnet")]["five_hour_pct"]), (100, 1))
 
 
+    def test_group_by_role_and_effort(self):
+        a = dict(turn("t2", "work", "opus", 900, 0.2), role="architect", effort="medium")
+        b = dict(turn("t3", "work", "opus", 100, 0.2), role="critic", effort="high")
+        rows = report.spend([self.journal([pick("t1", "work", 10, 50), a, b, pick("t4", "work", 20, 52)])],
+                            by=("role", "effort"))
+        self.assertEqual(sorted(rows), [("architect", "medium"), ("critic", "high")])
+        self.assertAlmostEqual(rows[("architect", "medium")]["five_hour_pct"], 9)
+        self.assertIn("effort", report.table(rows, by=("role", "effort")).splitlines()[0])
+
+
 if __name__ == "__main__":
     unittest.main()
