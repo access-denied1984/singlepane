@@ -1,6 +1,6 @@
 """agent-limits backend routes, mounted under /api/plugins/agent-limits/ in the Hermes gateway.
 
-GET  /status          limit windows of every subscription pool and the open epics (cached, see limits_core)
+GET  /status          limit windows of every subscription pool (cached, see limits_core)
 POST /refresh         read the providers now
 
 The harness path: env AGENT_LIMITS_HARNESS, default ~/agent-playbook/harness/harness on the gateway's machine.

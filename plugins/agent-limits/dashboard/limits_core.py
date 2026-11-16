@@ -1,8 +1,8 @@
-"""agent-limits backend logic (stdlib only): asks the agent harness for its pools and epics, caches them.
+"""agent-limits backend logic (stdlib only): asks the agent harness for its pools (the subscription limit windows), caches them.
 
 `harness status --json` reads every subscription pool's limit windows from its provider without a model turn
-(a few seconds per pool), so it runs in the background at most every `pools_every` seconds; `harness epics
---json` only reads state files and runs more often. A failed refresh keeps the last data and reports the error.
+(a few seconds per pool), so it runs in the background at most every `pools_every` seconds. A failed refresh
+keeps the last data and reports the error. The harness's epics are a separate plugin: agent-harness.
 """
 import json
 import os
@@ -28,20 +28,17 @@ def label(name):
     return LABELS.get(name) or name.rsplit("-", 1)[-1][:1].upper()
 
 
-def payload(pools, epics, updated_at, error, refreshing, now=None):
+def payload(pools, updated_at, error, refreshing, now=None):
     now = time.time() if now is None else now
     return {"pools": [dict(p, label=label(p["pool"]), tone=tone(p)) for p in pools or []],
-            "epics": epics or [],
-            "waiting_owner": sum(1 for e in epics or [] if e.get("phase") == "WAITING_OWNER"),
             "age_s": None if updated_at is None else int(now - updated_at),
             "error": error, "refreshing": refreshing}
 
 
 class Cache:
-    def __init__(self, harness, pools_every=300.0, epics_every=20.0):
-        self.harness, self.pools_every, self.epics_every = harness, pools_every, epics_every
-        self.pools, self.epics = None, None
-        self.pools_at = self.epics_at = None
+    def __init__(self, harness, pools_every=300.0):
+        self.harness, self.pools_every = harness, pools_every
+        self.pools, self.pools_at = None, None
         self.error = None
         self.refreshing = False
         self._lock = threading.Lock()
@@ -54,19 +51,12 @@ class Cache:
             raise RuntimeError((done.stderr or done.stdout).strip()[-300:] or f"exit {done.returncode}")
         return json.loads(done.stdout)
 
-    def refresh_epics(self):
-        try:
-            self.epics, self.epics_at = self.run("epics", timeout=30), time.time()
-        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
-            self.error = f"epics: {error}"
-
     def refresh(self):
         try:
             self.pools, self.pools_at = self.run("status"), time.time()
             self.error = None
         except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
             self.error = f"status: {error}"
-        self.refresh_epics()
 
     def _background(self):
         try:
@@ -81,6 +71,4 @@ class Cache:
             if stale and not self.refreshing:
                 self.refreshing = True
                 threading.Thread(target=self._background, daemon=True).start()
-            elif not self.refreshing and (self.epics_at is None or now - self.epics_at >= self.epics_every):
-                self.refresh_epics()
-        return payload(self.pools, self.epics, self.pools_at, self.error, self.refreshing, now)
+        return payload(self.pools, self.pools_at, self.error, self.refreshing, now)

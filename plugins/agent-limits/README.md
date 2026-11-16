@@ -2,19 +2,16 @@
 
 A Hermes desktop plugin: a status-bar chip with the limit windows of every subscription account the agent
 harness uses (`W 17·64` = work Claude, 5 hours 17%, week 64%), coloured green / yellow / red, plus a page
-(**Agent limits** in the sidebar, or click the chip) with reset times, the reason a pool is closed and the
-harness's open epics with their questions to the owner.
+(**Agent limits** in the sidebar, or click the chip) with reset times and the reason a pool is closed.
+The harness's epics are a separate plugin, `agent-harness`.
 
 Two halves:
 
 - `dashboard/` — the backend, runs in the Hermes gateway on the machine with the
   [agent harness](https://git.example.invalid:3000/owner/config-repo/src/branch/master/harness): it calls
-  `harness status --json` (provider usage, no model turn) at most every 5 minutes in the background and
-  `harness epics --json` every 20 seconds. Harness path: env `AGENT_LIMITS_HARNESS`, default
+  `harness status --json` (provider usage, no model turn) at most every 5 minutes in the background. Harness path: env `AGENT_LIMITS_HARNESS`, default
   `~/agent-playbook/harness/harness`.
-- `desktop/plugin.js` — the window: chip, page, sidebar entry, and a live card the assistant can put in a chat
-  with a line `::epic{id="EC-2"}` (or `id="all"`): phase, who works now and for how long, tasks, the open
-  question with answer buttons, limits. Polls the backend every 20 seconds while shown.
+- `desktop/plugin.js` — the window: chip, page, sidebar entry.
 
 ## Install
 

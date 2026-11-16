@@ -1,7 +1,7 @@
 {
   "name": "agent-limits",
   "label": "Agent limits",
-  "description": "Limit windows of every subscription account and the agent harness epics",
+  "description": "Limit windows of every subscription account the agent harness uses",
   "version": "0.1.0",
   "tab": { "hidden": true },
   "api": "plugin_api.py"

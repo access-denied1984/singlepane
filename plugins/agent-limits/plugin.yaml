@@ -2,7 +2,7 @@ name: agent-limits
 kind: standalone
 version: 0.1.0
 manifest_version: 2
-description: Status-bar chip and page with the limit windows of every subscription account and the agent harness epics
+description: Status-bar chip and page with the limit windows of every subscription account (the harness epics are the agent-harness plugin)
 author: anon
 license: MIT
 tags: [desktop, limits, harness]
