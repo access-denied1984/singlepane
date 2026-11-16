@@ -44,16 +44,35 @@ class Verdict(unittest.TestCase):
 
 
 class Choose(unittest.TestCase):
-    def test_takes_the_first_open_candidate_in_tier_order(self):
+    def test_ties_keep_the_tier_order(self):
         usage = {"claude-work": (Window(90, None), week(10, 6)),
-                 "claude-personal": (Window(5, None), week(10, 6)),
+                 "claude-personal": (Window(0, None), week(10, 6)),
                  "codex": (Window(0, None), week(10, 6))}
         candidates = [("claude-work", "opus"), ("claude-personal", "opus"), ("codex", "sol")]
         self.assertEqual(choose(candidates, usage, NOW, LIMITS), ("claude-personal", "opus"))
 
+    def test_the_less_used_pool_goes_first_whatever_the_order(self):
+        usage = {"claude-work": (Window(50, NOW + timedelta(hours=4)), week(5, 6)),
+                 "claude-personal": (Window(10, NOW + timedelta(hours=4)), week(5, 6))}
+        candidates = [("claude-work", "opus"), ("claude-personal", "opus")]
+        self.assertEqual(choose(candidates, usage, NOW, LIMITS), ("claude-personal", "opus"))
+
+    def test_a_window_about_to_reset_counts_as_nearly_empty(self):
+        # its remainder burns at the reset anyway: use it first
+        usage = {"claude-work": (Window(20, NOW + timedelta(hours=4, minutes=30)), Window(1, None)),
+                 "claude-personal": (Window(60, NOW + timedelta(minutes=30)), Window(1, None))}
+        candidates = [("claude-work", "opus"), ("claude-personal", "opus")]
+        self.assertEqual(choose(candidates, usage, NOW, LIMITS), ("claude-personal", "opus"))
+
+    def test_a_week_close_to_its_pace_weighs_more_than_a_light_five_hour_window(self):
+        usage = {"claude-work": (Window(0, None), week(20, 6)),          # pace allows 24% now
+                 "claude-personal": (Window(30, NOW + timedelta(hours=4)), week(2, 6))}
+        candidates = [("claude-work", "opus"), ("claude-personal", "opus")]
+        self.assertEqual(choose(candidates, usage, NOW, LIMITS), ("claude-personal", "opus"))
+
     def test_prefers_another_family_when_asked(self):
-        usage = {p: (Window(0, None), week(5, 6)) for p in ("claude-work", "codex")}
-        candidates = [("claude-work", "opus"), ("codex", "sol")]
+        usage = {"claude-work": (Window(0, None), week(5, 6)), "codex": (Window(40, None), week(15, 6))}
+        candidates = [("claude-work", "opus"), ("codex", "sol")]   # another client first, even if busier
         self.assertEqual(choose(candidates, usage, NOW, LIMITS, avoid_client="claude",
                                 clients={"claude-work": "claude", "codex": "codex"}), ("codex", "sol"))
 

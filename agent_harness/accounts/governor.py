@@ -26,22 +26,43 @@ def verdict(five_hour, week, now, limits):
     return True, "ok"
 
 
-def choose(candidates, usage, now, limits, avoid_client=None, clients=None):
-    """The first open (pool, model) of the tier's candidates; one of another client than `avoid_client` first.
+FIVE_HOURS = timedelta(hours=5)
 
-    `usage` maps a pool to its (five_hour, week); a pool missing from it is unknown and never chosen.
+
+def pressure(five_hour, week, now, limits):
+    """How busy an open pool is, 0..1; the picker spreads turns by it so no account hits its wall first.
+
+    The larger of: the 5h window's use, discounted by the share of the window still to run (a window about
+    to reset counts as nearly empty, its remainder burns anyway), against its max; and the week's use against
+    what an even pace allows now.
     """
-    def open_pool(pool):
-        if pool not in usage:
-            return False
-        five_hour, week = usage[pool]
-        return verdict(five_hour, week, now, limits)[0]
+    left = 1.0
+    if five_hour.resets_at is not None:
+        left = min(max((five_hour.resets_at - now) / FIVE_HOURS, 0.0), 1.0)
+    window = five_hour.used_pct * left / limits.five_hour_max
+    allowed = limits.weekly_max
+    if week.resets_at is not None:
+        elapsed = min(max((now - (week.resets_at - WEEK)) / WEEK, 0.0), 1.0)
+        allowed = min(elapsed * 100 + limits.weekly_buffer, limits.weekly_max)
+    return max(window, week.used_pct / allowed if allowed > 0 else 1.0)
 
-    ordered = candidates
+
+def choose(candidates, usage, now, limits, avoid_client=None, clients=None, avoid_pool=None):
+    """The open (pool, model) of the tier's candidates under the least pressure; ties keep the tier order.
+
+    One of another client than `avoid_client`, or of another pool than `avoid_pool`, first if any is
+    open. `usage` maps a pool to its
+    (five_hour, week); a pool missing from it is unknown and never chosen.
+    """
+    open_ones = [c for c in candidates if c[0] in usage and verdict(*usage[c[0]], now, limits)[0]]
     if avoid_client and clients:
-        ordered = ([c for c in candidates if clients.get(c[0]) != avoid_client] +
-                   [c for c in candidates if clients.get(c[0]) == avoid_client])
-    return next((c for c in ordered if open_pool(c[0])), None)
+        others = [c for c in open_ones if clients.get(c[0]) != avoid_client]
+        open_ones = others or open_ones
+    if avoid_pool:
+        open_ones = [c for c in open_ones if c[0] != avoid_pool] or open_ones
+    if not open_ones:
+        return None
+    return min(open_ones, key=lambda c: (round(pressure(*usage[c[0]], now, limits), 6), candidates.index(c)))
 
 
 def opens_at(five_hour, week, now, limits):
