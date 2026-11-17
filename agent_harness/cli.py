@@ -164,7 +164,8 @@ def run_epic_command(args, machine):
     parts = dict(state_dir=state_dir, tracker=tracker_for(project), pick=pick, notify=notifier(machine))
     if args.action == "start":
         run = epic.Epic(project, args.issue, **parts)
-        status = run.start_group() if args.group else run.start()
+        ids = [int(n) for n in (args.ids or "").split(",") if n.strip()]
+        status = run.start_group(ids or None) if (args.group or ids) else run.start()
     else:
         run = epic.Epic.load(project, args.epic, **parts)
         if args.action == "show":
@@ -249,6 +250,8 @@ def main(argv=None):
     start = actions.add_parser("start", help="start the epic of an issue")
     start.add_argument("project")
     start.add_argument("issue", type=int)
+    start.add_argument("--ids", help="comma list of issue numbers already written as cards: run them in that order "
+                                     "(the positional number names the run)")
     start.add_argument("--group", action="store_true",
                        help="the number is a tracker group (a Shortcut Epic): its open cards become the tasks")
     answer = actions.add_parser("answer", help="answer the epic's question to the owner")
