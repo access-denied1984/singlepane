@@ -288,6 +288,7 @@ Per project in the machine file (see `machine.example.toml`):
 - `verify`: a shell command run on a task's HEAD before its DONE reaches the orchestrator. A failure goes back to
   the worker (after 3 failures the task is escalated). Without `verify` the orchestrator is told that nothing was
   verified: the worker's own checks are a claim, not a result.
+  `{base}` in either command is replaced by the task's base branch (for example `nx affected -t lint test --base={base}`).
 
 ### Stops that ask the owner, and cost
 

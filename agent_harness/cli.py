@@ -300,7 +300,7 @@ def main(argv=None):
                 print(json.dumps(report.rows_to_json(rows)))
                 return 0
             if args.also:
-                rows = report.tag(rows, socket.gethostname())
+                rows = report.tag(rows, socket.gethostname().split(".")[0][:10])
                 for host in args.also:
                     remote = subprocess.run(
                         ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
