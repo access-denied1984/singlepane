@@ -165,3 +165,23 @@ def compare_table(rows):
                    f"{r['cache_read'] // n:>14}")
     out.append("Per task, by the worker the task started with. Few tasks say little: compare after several.")
     return "\n".join(out)
+
+
+def role_rows(journals):
+    """Every role by who did it: turns and tokens over all journaled turns (the quality of an architect's or a
+    critic's work is not in the numbers; read their results next to this table)."""
+    rows = defaultdict(lambda: {"turns": 0, "output": 0, "cache_read": 0})
+    for line in entries(journals):
+        if line.get("role") and line.get("pool"):
+            row = rows[(line["role"], line["pool"], line.get("model") or "")]
+            row["turns"] += 1
+            for k in ("output", "cache_read"):
+                row[k] += (line.get("tokens") or {}).get(k, 0)
+    return rows
+
+
+def role_table(rows):
+    out = [f"{'role':<14}{'executor':<34}{'turns':>6}{'output':>10}{'cache_read':>13}"]
+    for (role, pool, model), r in sorted(rows.items()):
+        out.append(f"{role:<14}{pool + ':' + model:<34}{r['turns']:>6}{r['output']:>10}{r['cache_read']:>13}")
+    return "\n".join(out)

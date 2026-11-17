@@ -58,15 +58,15 @@ def choose(candidates, usage, now, limits, avoid_client=None, clients=None, avoi
     (five_hour, week); a pool missing from it is unknown and never chosen.
     """
     open_ones = [c for c in candidates if c[0] in usage and verdict(*usage[c[0]], now, limits)[0]]
-    if prefer_client and clients:      # the client's turn (a rotation), only while its pool has room to spare
-        turn = [c for c in open_ones if clients.get(c[0]) == prefer_client
-                and pressure(*usage[c[0]], now, limits) <= ROTATION_MAX_PRESSURE]
-        open_ones = turn or open_ones
     if avoid_client and clients:
         others = [c for c in open_ones if clients.get(c[0]) != avoid_client]
         open_ones = others or open_ones
     if avoid_pool:
         open_ones = [c for c in open_ones if c[0] != avoid_pool] or open_ones
+    if prefer_client and clients:      # the client's turn (a rotation), only while its pool has room to spare
+        turn = [c for c in open_ones if clients.get(c[0]) == prefer_client
+                and pressure(*usage[c[0]], now, limits) <= ROTATION_MAX_PRESSURE]
+        open_ones = turn or open_ones
     if not open_ones:
         return None
     return min(open_ones, key=lambda c: (round(pressure(*usage[c[0]], now, limits), 6), candidates.index(c)))

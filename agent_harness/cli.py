@@ -294,6 +294,7 @@ def main(argv=None):
                 if (state_dir / "journal.jsonl").exists():
                     journals.append(state_dir / "journal.jsonl")
             print(report.compare_table(report.compare_rows(states, journals)))
+            print("\n" + report.role_table(report.role_rows(journals)))
             return 0
         if args.command == "cost":
             project = config.project_for_epic(machine, args.epic)
