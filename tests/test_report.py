@@ -85,3 +85,26 @@ class Report(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EpicCost(unittest.TestCase):
+    def test_turns_are_counted_per_role_for_the_sessions_the_epic_holds(self):
+        import tempfile
+        state = {"sessions": {"architect": {"id": "a1"}}, "tasks": [{"task": {"worker_session": "w1", "reviewer_session": "r1"}}]}
+        lines = [
+            {"at": "t1", "role": "architect", "pool": "codex", "session_id": "a1", "cost_usd": 0.0,
+             "tokens": {"output": 10, "cache_read": 100}},
+            {"at": "t2", "role": "worker", "pool": "codex", "session_id": "w1", "tokens": {"output": 5, "cache_read": 300}},
+            {"at": "t3", "role": "worker", "pool": "codex", "session_id": "w1", "tokens": {"output": 5, "cache_read": 600}},
+            {"at": "t4", "role": "reviewer", "pool": "claude-work", "session_id": "r1", "cost_usd": 0.4,
+             "tokens": {"output": 2, "cache_read": 50}},
+            {"at": "t5", "role": "worker", "pool": "codex", "session_id": "other", "tokens": {"output": 99}},
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as handle:
+            handle.write("\n".join(json.dumps(line) for line in lines))
+        rows = report.epic_cost([handle.name], state)
+        self.assertEqual(rows[("worker", "codex")]["turns"], 2)
+        self.assertEqual(rows[("worker", "codex")]["cache_read"], 900)
+        self.assertEqual(rows[("reviewer", "claude-work")]["cost"], 0.4)
+        self.assertNotIn(99, [r["output"] for r in rows.values()])
+        self.assertIn("n/a", report.cost_table(rows))

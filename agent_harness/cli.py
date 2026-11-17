@@ -201,6 +201,8 @@ def main(argv=None):
     spend.add_argument("--days", type=float, default=7, help="span to count (default: 7 days)")
     spend.add_argument("--by", default="pool,model", help="comma list of turn fields to group by: pool, model, "
                        "role, effort (default: pool,model)")
+    cost = commands.add_parser("cost", help="turns, tokens and cost of one epic per role")
+    cost.add_argument("epic")
     epic_parser = commands.add_parser("epic", help="run a tracker issue as an epic with an orchestrator")
     actions = epic_parser.add_subparsers(dest="action", required=True)
     start = actions.add_parser("start", help="start the epic of an issue")
@@ -236,6 +238,16 @@ def main(argv=None):
                     tasks = ", ".join(f"{t['id']} {t['status']}" for t in r["tasks"])
                     print(f"{r['id']:<10}{r['phase']:<16}{r['title'] or ''}  [{tasks}]"
                           + (f"\n          question: {r['question']}" if r["question"] else ""))
+            return 0
+        if args.command == "cost":
+            project = config.project_for_epic(machine, args.epic)
+            state_dir = state_dir_of(project.repo)
+            path = state_dir / "epics" / f"{args.epic}.json"
+            if not path.exists():
+                raise config.ConfigError(f"no epic {args.epic} in {state_dir}")
+            journal = state_dir / "journal.jsonl"
+            rows = report.epic_cost([journal] if journal.exists() else [], json.loads(path.read_text()))
+            print(report.cost_table(rows))
             return 0
         if args.command == "report":
             names = args.projects or list(machine.projects)

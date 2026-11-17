@@ -70,3 +70,39 @@ def table(rows, by=("pool", "model")):
                    f"{per(r['output'], d5):>7}{per(r['cache_write'], d5):>9}{per(r['input'], d5):>7}"
                    f"{per(r['cache_read'], d5):>10}{'':>19}{per(r['output'], dw):>7}")
     return "\n".join(out)
+
+
+def epic_sessions(state):
+    """Every session id an epic's roles used: its own role sessions and each task's worker and reviewer."""
+    ids = {(s or {}).get("id") for s in (state.get("sessions") or {}).values()}
+    for task in state.get("tasks") or []:
+        inner = task.get("task") or {}
+        ids.update((inner.get("worker_session"), inner.get("reviewer_session")))
+    ids.discard(None)
+    return ids
+
+
+def epic_cost(journals, state):
+    """Per role of one epic: turns, tokens, and the cost the client reported (Codex reports none).
+
+    The journal has no epic id, so a turn belongs to the epic when its session id is one the epic holds."""
+    sessions = epic_sessions(state)
+    rows = defaultdict(lambda: {"turns": 0, "cost": 0.0, **{k: 0 for k in TOKENS}})
+    for line in entries(journals):
+        if line.get("role") and line.get("session_id") in sessions:
+            row = rows[(line["role"], line.get("pool"))]
+            row["turns"] += 1
+            row["cost"] += line.get("cost_usd") or 0.0
+            for k in TOKENS:
+                row[k] += (line.get("tokens") or {}).get(k, 0)
+    return rows
+
+
+def cost_table(rows):
+    out = [f"{'role':<14}{'pool':<18}{'turns':>6}{'output':>10}{'cache_write':>13}{'cache_read':>13}{'cost $':>9}"]
+    for (role, pool), r in sorted(rows.items(), key=lambda item: -item[1]["cache_read"]):
+        cost = f"{r['cost']:.2f}" if r["cost"] else "n/a"
+        out.append(f"{role:<14}{str(pool):<18}{r['turns']:>6}{r['output']:>10}{r['cache_write']:>13}"
+                   f"{r['cache_read']:>13}{cost:>9}")
+    out.append("n/a: the client reports no cost (Codex); compare its cache_read and output with the others.")
+    return "\n".join(out)
