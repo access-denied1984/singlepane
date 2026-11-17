@@ -296,6 +296,12 @@ Per project in the machine file (see `machine.example.toml`):
   of going to the orchestrator and the architect. The owner's answer reaches the worker through the orchestrator.
 - A worker session whose turn re-reads more than 2.5M cached tokens is replaced; the new one gets the card, the
   branch's commits and the diff stat.
+- Cards are checked by the harness before the critic: Cyrillic text, the project's `card_forbidden` words and
+  `card_max_lines` send them back to the architect (at base effort, twice at most). A revision returns only the
+  cards it changed. The owner's answers carry the rule that tracker text stays English.
+- `real_epic = true` (project): the architect's design is created as a real tracker group (a Shortcut Epic,
+  description = outcome, scope, decisions) and its cards as Stories inside it; the owner's story gets no design
+  comment. The Epic is not closed by the harness.
 - `harness cost <epic>`: turns, tokens and cost per role (Codex reports no cost: shown as n/a).
 - `harness epic start <project> <number> --group`: the number is a tracker group (a Shortcut Epic) whose open
   items are already written as cards; they become the tasks, in the tracker's order and with its blockers.
