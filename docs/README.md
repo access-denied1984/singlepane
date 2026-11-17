@@ -278,6 +278,28 @@ Project, `project.json` → `harness`:
  "project_reviewers": [{"role": "addon-reviewer", "paths": ["addon/**"]}]}
 ```
 
+### Project commands run by the harness
+
+Per project in the machine file (see `machine.example.toml`):
+
+- `prepare`: a shell command run once in a new task worktree before the worker starts (install, build), with the
+  harness's own network. A worker's sandbox may have none. A failure never costs a worker turn: an environment
+  fault (`ENOTFOUND`, `EPERM`, `command not found`, ...) parks the epic and asks the owner.
+- `verify`: a shell command run on a task's HEAD before its DONE reaches the orchestrator. A failure goes back to
+  the worker (after 3 failures the task is escalated). Without `verify` the orchestrator is told that nothing was
+  verified: the worker's own checks are a claim, not a result.
+
+### Stops that ask the owner, and cost
+
+- An environment BLOCKED, or the same BLOCKED twice in a row, stops the epic with a question to the owner instead
+  of going to the orchestrator and the architect. The owner's answer reaches the worker through the orchestrator.
+- A worker session whose turn re-reads more than 2.5M cached tokens is replaced; the new one gets the card, the
+  branch's commits and the diff stat.
+- `harness cost <epic>`: turns, tokens and cost per role (Codex reports no cost: shown as n/a).
+- `harness epic start <project> <number> --group`: the number is a tracker group (a Shortcut Epic) whose open
+  items are already written as cards; they become the tasks, in the tracker's order and with its blockers.
+  Items not written as cards are refused with their numbers. Forgejo has no such group.
+
 ## Owner channel
 
 - Questions and reports go to Telegram through `hermes send -t telegram:<chat id>` (no agent turn, the
