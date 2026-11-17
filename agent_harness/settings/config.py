@@ -42,7 +42,7 @@ class Project:
     delivery: str = "push"          # "push": merge into the target; "pr": push a branch and open a pull request
     review_free: tuple = ()         # path prefixes: a task whose changes all lie under them needs no review
     prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
-    real_epic: bool = False         # the design is written into a real tracker group (a Shortcut Epic) holding the cards
+    epic_group: bool = False        # the design is written into a tracker group (an epic) that holds the cards
     card_forbidden: tuple = ()      # words a card must not contain (the project's tracker rules), checked before the critic
     card_max_lines: int | None = 40  # a card longer than this goes back to the architect (None: no limit)
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
@@ -52,9 +52,9 @@ class Project:
     labels: tuple = ()              # PR labels by touched areas: [{label, requires, forbids}]
     tracker: str = "forgejo"
     token_file: str | None = None
-    team: str | None = None
-    workflow: str | None = None
-    workspace: str | None = None    # Shortcut workspace slug, for Story links in PR text
+    workspace: str | None = None    # the tracker workspace id (AcmeTrack Tracker)
+    project_id: str | None = None   # the tracker project the cards live in (AcmeTrack Tracker)
+    api: str | None = None          # the tracker API base URL, when it is not the default
     ca_file: str | None = None
     notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks
 

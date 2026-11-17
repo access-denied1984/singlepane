@@ -114,4 +114,4 @@ class Registry(unittest.TestCase):
         with self.assertRaises(tracker.TrackerError) as error:
             tracker.build(SimpleNamespace(name="p", tracker="nope"))
         self.assertIn("forgejo", str(error.exception))
-        self.assertIn("shortcut", str(error.exception))
+        self.assertIn("acmetrack", str(error.exception))

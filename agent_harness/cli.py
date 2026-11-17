@@ -154,7 +154,7 @@ def run_epic_command(args, machine):
     if args.action == "start":
         run = epic.Epic(project, args.issue, **parts)
         ids = [int(n) for n in (args.ids or "").split(",") if n.strip()]
-        status = run.start_group(ids or None) if (args.group or ids) else run.start()
+        status = run.start_group(ids or None, args.group) if (args.group or ids) else run.start()
     else:
         run = epic.Epic.load(project, args.epic, **parts)
         if args.action == "show":
@@ -227,7 +227,7 @@ def main(argv=None):
                        ("rework", "propose changes to existing cards; nothing is written until `apply --yes`")):
         sub = modes.add_parser(name, help=text)
         sub.add_argument("project")
-        sub.add_argument("--group", type=int, help="a tracker group (a Shortcut Epic): its cards are the input")
+        sub.add_argument("--group", help="a tracker group (an epic, by its name): its cards are the input")
         sub.add_argument("--ids", help="comma list of issue numbers")
         sub.add_argument("instruction", nargs="+", help="what the owner wants, in words")
     apply_ = modes.add_parser("apply", help="apply a rework proposal to the tracker (dry run without --yes)")
@@ -244,8 +244,8 @@ def main(argv=None):
     start.add_argument("issue", type=int)
     start.add_argument("--ids", help="comma list of issue numbers already written as cards: run them in that order "
                                      "(the positional number names the run)")
-    start.add_argument("--group", action="store_true",
-                       help="the number is a tracker group (a Shortcut Epic): its open cards become the tasks")
+    start.add_argument("--group", help="an epic by its name (a tracker group): its open cards become the tasks "
+                                       "(the positional number only names the run)")
     answer = actions.add_parser("answer", help="answer the epic's question to the owner")
     answer.add_argument("epic")
     answer.add_argument("text", nargs="+")

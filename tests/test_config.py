@@ -25,7 +25,7 @@ class Config(unittest.TestCase):
     def test_a_project_file_in_the_playbook_is_overridden_key_by_key_by_the_machine(self):
         projects = self.dir / "projects"
         projects.mkdir()
-        (projects / "ec.toml").write_text('''tracker = "shortcut"
+        (projects / "ec.toml").write_text('''tracker = "acmetrack"
 target = "release-*"
 review_free = ["bench/"]
 verify = "pnpm test"
@@ -39,13 +39,13 @@ key = "EC"
 target = "main"
 '''))
         project = machine.projects["ec"]
-        self.assertEqual((project.tracker, project.target, project.verify), ("shortcut", "main", "pnpm test"))
+        self.assertEqual((project.tracker, project.target, project.verify), ("acmetrack", "main", "pnpm test"))
         self.assertEqual(project.review_free, ["bench/"])
 
     def test_a_project_file_for_a_project_this_machine_does_not_run_is_ignored(self):
         projects = self.dir / "projects"
         projects.mkdir()
-        (projects / "other.toml").write_text('tracker = "shortcut"\n')
+        (projects / "other.toml").write_text('tracker = "acmetrack"\n')
         machine = config.load(shared=None, projects_dir=projects, path=self.write('''
 [pools.c]
 client = "claude"
@@ -94,22 +94,21 @@ token_file = "~/.config/forgejo/harness-token"
         with self.assertRaises(config.ConfigError):
             config.load(shared=None, path=self.write('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\n'))
 
-    def test_shortcut_project_retains_team_and_workflow(self):
+    def test_acmetrack_project_retains_workspace_and_project_ids(self):
         machine = config.load(shared=None, path=self.write('''
 [pools.c]
 client = "claude"
 [projects.cc]
 repo = "/r"
 key = "sc"
-tracker = "shortcut"
-token_file = "~/.config/shortcut/api-token"
-team = "Acme Team"
-workflow = "Standard"
+tracker = "acmetrack"
+token_file = "~/.config/acmetrack-tracker/api-key"
+workspace = "w1"
+project_id = "p1"
 '''))
         project = machine.projects["cc"]
-        self.assertEqual((project.tracker, project.team, project.workflow),
-                         ("shortcut", "Acme Team", "Standard"))
-        self.assertEqual(project.token_file, str(Path.home() / ".config/shortcut/api-token"))
+        self.assertEqual((project.tracker, project.workspace, project.project_id), ("acmetrack", "w1", "p1"))
+        self.assertEqual(project.token_file, str(Path.home() / ".config/acmetrack-tracker/api-key"))
 
     def test_project_overrides_default_to_the_harness_behaviour_and_validate(self):
         base = '[pools.c]\nclient = "claude"\n[projects.p]\nrepo = "/r"\nkey = "P"\n'

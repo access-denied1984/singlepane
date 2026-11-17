@@ -274,7 +274,7 @@ cheap    = ["claude:haiku", "codex:luna"]
 Project, `project.json` → `harness`:
 
 ```json
-{"tracker": "forgejo | shortcut | github", "target": "master | release-*", "affected_tests": "tools/test-affected --range {range}",
+{"tracker": "forgejo | acmetrack", "target": "master | release-*", "affected_tests": "tools/test-affected --range {range}",
  "project_reviewers": [{"role": "addon-reviewer", "paths": ["addon/**"]}]}
 ```
 
@@ -299,13 +299,16 @@ Per project in the machine file (see `machine.example.toml`):
 - Cards are checked by the harness before the critic: Cyrillic text, the project's `card_forbidden` words and
   `card_max_lines` send them back to the architect (at base effort, twice at most). A revision returns only the
   cards it changed. The owner's answers carry the rule that tracker text stays English.
-- `real_epic = true` (project): the architect's design is created as a real tracker group (a Shortcut Epic,
-  description = outcome, scope, decisions) and its cards as Stories inside it; the owner's story gets no design
-  comment. The Epic is not closed by the harness.
+- `epic_group = true` (project): the architect's design is created as an epic, a tracker group (in the AcmeTrack
+  Tracker a label `Epic: <title>`; its cards carry the label); the owner's task gets no design comment. The
+  epic's outcome and scope have no place in that tracker, so only the harness state keeps them.
 - `harness cost <epic>`: turns, tokens and cost per role (Codex reports no cost: shown as n/a).
-- `harness epic start <project> <number> --group`: the number is a tracker group (a Shortcut Epic) whose open
-  items are already written as cards; they become the tasks, in the tracker's order and with its blockers.
-  Items not written as cards are refused with their numbers. Forgejo has no such group.
+- `harness epic start <project> <number> --group "<epic name>"`: the epic named there (AcmeTrack Tracker: the label
+  `Epic: <name>`) has open tasks already written as cards; they become the tasks, in number order and with the
+  tracker's `blocks` relations; the number only names the run. Items not written as cards are refused with their
+  numbers. Forgejo has no such group.
+- The AcmeTrack Tracker project settings: `tracker = "acmetrack"`, `workspace` and `project_id` (ids), `token_file` (the API
+  key file, machine file), optional `api`. The adapter waits out the API's rate limit (HTTP 429, Retry-After).
 - Trackers are plugins: a tracker is a factory registered by name (`@tracker.register("linear")` on
   `factory(project) -> tracker`, see the docstring of `tracker.py` for the methods). The machine file lists the
   modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); the core names no tracker. Such a module
