@@ -6,7 +6,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import config, epic, report, task_loop, tracker, turn, usage
+from . import architect_modes, config, epic, report, task_loop, tracker, turn, usage
 from .governor import verdict
 
 
@@ -179,6 +179,33 @@ def run_epic_command(args, machine):
     return 0
 
 
+def run_architect_command(args, machine):
+    project = machine.projects.get(args.project)
+    if project is None:
+        raise config.ConfigError(f"no project {args.project} in the machine config")
+    tracker_ = tracker_for(project)
+    if args.mode == "apply":
+        for line in architect_modes.apply_proposal(args.proposal, tracker_, yes=args.yes, force=args.force):
+            print(line)
+        return 0
+    state_dir = state_dir_of(project.repo)
+    ids = [int(n) for n in (args.ids or "").split(",") if n.strip()]
+    items = architect_modes.gather(tracker_, args.group, ids)
+    pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl")
+    try:
+        result = architect_modes.run_mode(args.mode, project, tracker_, items, " ".join(args.instruction), state_dir, pick)
+    except architect_modes.ModeError as error:
+        raise config.ConfigError(str(error)) from error
+    if result["status"] == "QUESTION":
+        print("The architect asks:", result["question"], *(result["options"] or []),
+              f"recommended: {result['recommendation']}", sep="\n")
+    else:
+        print(result["status"], result["path"], *([str(result["counts"])] if "counts" in result else []))
+        if args.mode == "rework":
+            print(f"To see the plan: harness architect apply {args.project} {result['path']}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness", description="Runs epics with role sessions under limits.")
     parser.add_argument("--config", default=str(config.DEFAULT_PATH), help="machine config (TOML)")
@@ -201,6 +228,20 @@ def main(argv=None):
     spend.add_argument("--days", type=float, default=7, help="span to count (default: 7 days)")
     spend.add_argument("--by", default="pool,model", help="comma list of turn fields to group by: pool, model, "
                        "role, effort (default: pool,model)")
+    arch = commands.add_parser("architect", help="the architect on existing cards: analyze (a report) or rework (a proposal)")
+    modes = arch.add_subparsers(dest="mode", required=True)
+    for name, text in (("analyze", "read cards/code and write a report; nothing is written to the tracker"),
+                       ("rework", "propose changes to existing cards; nothing is written until `apply --yes`")):
+        sub = modes.add_parser(name, help=text)
+        sub.add_argument("project")
+        sub.add_argument("--group", type=int, help="a tracker group (a Shortcut Epic): its cards are the input")
+        sub.add_argument("--ids", help="comma list of issue numbers")
+        sub.add_argument("instruction", nargs="+", help="what the owner wants, in words")
+    apply_ = modes.add_parser("apply", help="apply a rework proposal to the tracker (dry run without --yes)")
+    apply_.add_argument("project")
+    apply_.add_argument("proposal")
+    apply_.add_argument("--yes", action="store_true")
+    apply_.add_argument("--force", action="store_true", help="also overwrite cards edited since the proposal")
     cost = commands.add_parser("cost", help="turns, tokens and cost of one epic per role")
     cost.add_argument("epic")
     epic_parser = commands.add_parser("epic", help="run a tracker issue as an epic with an orchestrator")
@@ -241,6 +282,8 @@ def main(argv=None):
                     print(f"{r['id']:<10}{r['phase']:<16}{r['title'] or ''}  [{tasks}]"
                           + (f"\n          question: {r['question']}" if r["question"] else ""))
             return 0
+        if args.command == "architect":
+            return run_architect_command(args, machine)
         if args.command == "cost":
             project = config.project_for_epic(machine, args.epic)
             state_dir = state_dir_of(project.repo)

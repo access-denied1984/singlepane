@@ -299,6 +299,11 @@ Per project in the machine file (see `machine.example.toml`):
 - `harness epic start <project> <number> --group`: the number is a tracker group (a Shortcut Epic) whose open
   items are already written as cards; they become the tasks, in the tracker's order and with its blockers.
   Items not written as cards are refused with their numbers. Forgejo has no such group.
+- `harness architect analyze|rework <project> (--group N | --ids 1,2) <instruction>`: one read-only architect turn
+  on existing cards (roles `roles/architect/<mode>.md`, schemas `schemas/architect/`). `analyze` writes a report
+  to `<state>/reports/`; nothing goes to the tracker. `rework` writes a proposal to `<state>/proposals/` (every
+  card appears once: keep, rewrite, or a new card from a split). `harness architect apply <project> <proposal>`
+  prints the plan (dry run); `--yes` applies it, refusing any card edited since the proposal unless `--force`.
 
 ## Owner channel
 

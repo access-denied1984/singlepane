@@ -21,7 +21,7 @@ def objects(schema, path=""):
 class Schemas(unittest.TestCase):
     def test_every_object_is_closed_and_requires_all_its_properties(self):
         # OpenAI structured outputs (Codex) refuse a schema otherwise
-        for file in sorted(SCHEMAS.glob("*.json")):
+        for file in sorted(SCHEMAS.rglob("*.json")):
             for path, obj in objects(json.loads(file.read_text())):
                 with self.subTest(schema=file.name, path=path or "/"):
                     self.assertIs(obj.get("additionalProperties"), False)
