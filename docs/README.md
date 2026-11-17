@@ -302,6 +302,11 @@ Per project in the machine file (see `machine.example.toml`):
 - `epic_group = true` (project): the architect's design is created as an epic, a tracker group (in the AcmeTrack
   Tracker a label `Epic: <title>`; its cards carry the label); the owner's task gets no design comment. The
   epic's outcome and scope have no place in that tracker, so only the harness state keeps them.
+- Worker rotation: a task's worker starts on the client after the previous task's (Claude, Codex, ...; the last
+  one is kept in `<git dir>/harness/rotation.json`), so both do the work while the machine is tested. The limits
+  stay in charge: a client whose pool is closed or busier than 75% of what the governor allows is skipped. The
+  reviewer is always of the other client. `harness compare [project]`: per worker, tasks done, review rounds,
+  rejects, failed checks and tokens per task.
 - `harness cost <epic>`: turns, tokens and cost per role (Codex reports no cost: shown as n/a).
 - `harness epic start <project> <number> --group "<epic name>"`: the epic named there (AcmeTrack Tracker: the label
   `Epic: <name>`) has open tasks already written as cards; they become the tasks, in number order and with the

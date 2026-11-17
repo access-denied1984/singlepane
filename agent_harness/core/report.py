@@ -121,3 +121,47 @@ def rows_from_json(items, machine):
 
 def tag(rows, machine):
     return {(machine, *key): row for key, row in rows.items()}
+
+
+def compare_rows(states, journals):
+    """Who does the worker's job better: per worker (pool, model) over the tasks of the given epic states.
+
+    A task counts for the worker it started with (`task.worker`). Rounds are review rounds before the settled
+    answer, rejects are orchestrator rejections of its DONE, `verify_failures` are the harness's own checks of HEAD
+    that failed; tokens are those of the worker's last session (a replaced session is not counted)."""
+    tokens = defaultdict(lambda: defaultdict(int))
+    for line in entries(journals):
+        if line.get("role") == "worker" and line.get("session_id"):
+            for k in TOKENS:
+                tokens[line["session_id"]][k] += (line.get("tokens") or {}).get(k, 0)
+    rows = defaultdict(lambda: {"tasks": 0, "done": 0, "rounds": 0, "turns": 0, "rejects": 0, "verify_failures": 0,
+                                "blocked": 0, "output": 0, "cache_read": 0})
+    for state in states:
+        for record in state.get("tasks", []):
+            task = record.get("task") or {}
+            if not task.get("worker"):
+                continue
+            row = rows[tuple(task["worker"])]
+            row["tasks"] += 1
+            row["done"] += record.get("status") in ("accepted", "submitted")
+            row["blocked"] += bool(record.get("blocked"))
+            row["rounds"] += task.get("rounds", 0)
+            row["turns"] += task.get("turns", 0)
+            row["rejects"] += record.get("rejects", 0)
+            row["verify_failures"] += task.get("verify_failures", 0)
+            session = tokens.get(task.get("worker_session"), {})
+            row["output"] += session.get("output", 0)
+            row["cache_read"] += session.get("cache_read", 0)
+    return rows
+
+
+def compare_table(rows):
+    out = [f"{'worker':<30}{'tasks':>6}{'done':>6}{'blocked':>8}{'rounds/t':>9}{'rejects/t':>10}{'verify fail/t':>14}"
+           f"{'output/t':>10}{'cache_read/t':>14}"]
+    for (pool, model), r in sorted(rows.items()):
+        n = r["tasks"] or 1
+        out.append(f"{pool + ':' + model:<30}{r['tasks']:>6}{r['done']:>6}{r['blocked']:>8}{r['rounds'] / n:>9.1f}"
+                   f"{r['rejects'] / n:>10.1f}{r['verify_failures'] / n:>14.1f}{r['output'] // n:>10}"
+                   f"{r['cache_read'] // n:>14}")
+    out.append("Per task, by the worker the task started with. Few tasks say little: compare after several.")
+    return "\n".join(out)

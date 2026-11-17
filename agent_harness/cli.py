@@ -110,7 +110,8 @@ def run_task_command(args, machine):
     state_dir = state_dir_of(repo)
     task = task_loop.Task(id=args.id, card=Path(args.card).read_text(), base=args.base,
                           trailer=args.trailer or f"Task: {args.id}", identity=args.identity, utc=args.utc)
-    pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl")
+    pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl",
+                                   rotation=state_dir / "rotation.json")
     outcome = task_loop.run_task(task, repo, state_dir, pick)
     json.dump({"status": outcome.status, "reason": outcome.reason, "worktree": outcome.worktree,
                "result": outcome.data}, sys.stdout, indent=2, ensure_ascii=False)
@@ -149,7 +150,8 @@ def run_epic_command(args, machine):
         epic.request_pause(state_dir, args.epic)
         print(f"{args.epic}: pauses before its next step")
         return 0
-    pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl")
+    pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl",
+                                   rotation=state_dir / "rotation.json")
     parts = dict(state_dir=state_dir, tracker=tracker_for(project), pick=pick, notify=notifier(machine))
     if args.action == "start":
         run = epic.Epic(project, args.issue, **parts)
@@ -181,7 +183,8 @@ def run_architect_command(args, machine):
     state_dir = state_dir_of(project.repo)
     ids = [int(n) for n in (args.ids or "").split(",") if n.strip()]
     items = architect_modes.gather(tracker_, args.group, ids)
-    pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl")
+    pick = task_loop.make_picker(machine, read_pool, journal=state_dir / "journal.jsonl",
+                                   rotation=state_dir / "rotation.json")
     try:
         result = architect_modes.run_mode(args.mode, project, tracker_, items, " ".join(args.instruction), state_dir, pick)
     except architect_modes.ModeError as error:
@@ -235,6 +238,8 @@ def main(argv=None):
     apply_.add_argument("proposal")
     apply_.add_argument("--yes", action="store_true")
     apply_.add_argument("--force", action="store_true", help="also overwrite cards edited since the proposal")
+    compare = commands.add_parser("compare", help="which worker does the tasks better: rounds, rejects, checks, tokens")
+    compare.add_argument("projects", nargs="*", help="project names (default: all)")
     cost = commands.add_parser("cost", help="turns, tokens and cost of one epic per role")
     cost.add_argument("epic")
     epic_parser = commands.add_parser("epic", help="run a tracker issue as an epic with an orchestrator")
@@ -280,6 +285,16 @@ def main(argv=None):
             return 0
         if args.command == "architect":
             return run_architect_command(args, machine)
+        if args.command == "compare":
+            names = args.projects or list(machine.projects)
+            states, journals = [], []
+            for name in names:
+                state_dir = state_dir_of(machine.projects[name].repo)
+                states += [json.loads(p.read_text()) for p in sorted((state_dir / "epics").glob("*.json"))]
+                if (state_dir / "journal.jsonl").exists():
+                    journals.append(state_dir / "journal.jsonl")
+            print(report.compare_table(report.compare_rows(states, journals)))
+            return 0
         if args.command == "cost":
             project = config.project_for_epic(machine, args.epic)
             state_dir = state_dir_of(project.repo)

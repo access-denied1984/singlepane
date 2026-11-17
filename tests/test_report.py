@@ -83,6 +83,26 @@ class Report(unittest.TestCase):
         self.assertIn("effort", report.table(rows, by=("role", "effort")).splitlines()[0])
 
 
+class Compare(unittest.TestCase):
+    def test_workers_are_compared_per_task(self):
+        from agent_harness import report
+        states = [{"tasks": [
+            {"status": "accepted", "rejects": 1, "task": {"worker": ["claude-work", "sonnet"], "rounds": 3, "turns": 6,
+                                                         "verify_failures": 1, "worker_session": "s1"}},
+            {"status": "accepted", "rejects": 0, "task": {"worker": ["codex", "gpt-6.1-terra"], "rounds": 1, "turns": 3,
+                                                         "verify_failures": 0, "worker_session": "s2"}},
+            {"status": "working", "blocked": ["x"], "rejects": 0, "task": {"worker": ["codex", "gpt-6.1-terra"], "rounds": 0, "turns": 1,
+                                                            "verify_failures": 0, "worker_session": "s3"}},
+            {"status": "queued", "rejects": 0, "task": None}]}]
+        rows = report.compare_rows(states, [])
+        self.assertEqual(rows[("codex", "gpt-6.1-terra")]["tasks"], 2)
+        self.assertEqual((rows[("codex", "gpt-6.1-terra")]["done"], rows[("codex", "gpt-6.1-terra")]["blocked"]), (1, 1))
+        self.assertEqual(rows[("claude-work", "sonnet")]["rounds"], 3)
+        table = report.compare_table(rows)
+        self.assertIn("codex:gpt-6.1-terra", table)
+        self.assertIn("claude-work:sonnet", table)
+
+
 if __name__ == "__main__":
     unittest.main()
 
