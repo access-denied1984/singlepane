@@ -38,6 +38,9 @@ detail = "full"                  # "minimal" for work projects: no titles in own
 tracker = "forgejo"              # the API comes from the repository's origin remote
 token_file = "~/.config/forgejo/harness-token"
 ca_file = "~/.config/forgejo/local-ca.pem"
+# prepare: a shell command the harness runs once in a new task worktree before the worker starts (install, build),
+# with the harness's network; the worker's sandbox may have none. A failure goes to the owner, not to a worker turn.
+prepare = "/home/<you>/work/study-app/.venv/bin/pip install -q -e ."
 # verify: a shell command the harness itself runs on the task HEAD (in the task worktree, with the harness's network)
 # before a DONE is accepted. Without it the orchestrator is told that no verification ran.
 verify = "/home/<you>/work/study-app/.venv/bin/python -m pytest -q tests"

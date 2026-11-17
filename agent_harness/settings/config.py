@@ -36,6 +36,7 @@ class Project:
     detail: str = "minimal"         # owner messages: "minimal" (work) or "full" (home server)
     delivery: str = "push"          # "push": merge into the target; "pr": push a branch and open a pull request
     review_free: tuple = ()         # path prefixes: a task whose changes all lie under them needs no review
+    prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
     comments: bool | list = True    # True: every kind; False: none; a list of kinds: design, decision, accepted, delivered
     branch_type: str = "feat"       # PR branch `<branch_type>/<key>-<n>/<slug>` (delivery = "pr")
