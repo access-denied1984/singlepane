@@ -321,6 +321,31 @@ Per project in the machine file (see `machine.example.toml`):
   runs with the harness's rights: list only your own.
 - `harness epic start <project> <number> --ids 21,20`: a queue the owner names; the cards run in that order
   (each waits for the one before). Works on any tracker, no group needed.
+- Stacked pull requests (delivery = pr): where merging needs a PR with approval, the next card does not wait
+  for the previous PR. `harness epic start <project> <n> --ids <card> --on <run>` starts a run on top of an
+  earlier run `<run>` that is in `PR_OPEN`; anything else is refused. The branch is cut from `origin/<PR branch
+  of the parent>`; the state keeps `parent` (the run id) and `parent_tip` (the parent branch's sha at that
+  moment); `target` stays the release branch. While the parent is not merged the child's PR opens with
+  base = the parent's PR branch and the line `Stacked on <parent PR url>` in its text. Each run knows only its
+  parent, so a chain has any length. Review goes bottom up.
+  `harness epic restack <run>` (also done by itself before delivery and in `finish`) brings the branch onto
+  the parent's present state, parents first, rebasing in a scratch worktree (the main checkout is untouched):
+  parent merged (squash too) -> `git rebase --onto origin/<target> <parent_tip> <branch>`, `push
+  --force-with-lease` to the PR branch (lease = the sha the harness pushed last, so a foreign push is not
+  overwritten), `gh pr edit --base <target>`; parent has new commits -> `rebase --onto <new parent tip>
+  <parent_tip>`, `parent_tip` updated, same push. A conflict is aborted, nothing is changed, the run goes to
+  `WAITING_OWNER` with the question (after the owner has settled it, `harness epic answer <run> done` retries).
+  `finish` of a child is refused until the parent is `DONE`: merge and finish bottom up.
+
+  ```
+  harness epic start acme 31 --ids 31                 # card 31 -> run NT-31, PR #1 on release-2.4
+  harness epic start acme 32 --ids 32 --on NT-31      # card 32 -> run NT-32, PR #2 on NT-31's branch
+  harness epic start acme 33 --ids 33 --on NT-32      # card 33 -> run NT-33, PR #3 on NT-32's branch
+  # review fixes land on #1: restack picks them up
+  harness epic restack NT-33                              # NT-32 first, then NT-33
+  # #1 is squash-merged: #2 is retargeted to release-2.4 and keeps only its own commits
+  harness epic finish NT-31; harness epic restack NT-33; harness epic finish NT-32; ...
+  ```
 - `harness architect analyze|rework <project> (--group N | --ids 1,2) <instruction>`: one read-only architect turn
   on existing cards (roles `roles/architect/<mode>.md`, schemas `schemas/architect/`). `analyze` writes a report
   to `<state>/reports/`; nothing goes to the tracker. `rework` writes a proposal to `<state>/proposals/` (every

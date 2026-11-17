@@ -156,14 +156,15 @@ def run_epic_command(args, machine):
     if args.action == "start":
         run = epic.Epic(project, args.issue, **parts)
         ids = [int(n) for n in (args.ids or "").split(",") if n.strip()]
-        status = run.start_group(ids or None, args.group) if (args.group or ids) else run.start()
+        status = run.start_group(ids or None, args.group, on=args.on) if (args.group or ids) \
+            else run.start(on=args.on)
     else:
         run = epic.Epic.load(project, args.epic, **parts)
         if args.action == "show":
             print(json.dumps(run.s, indent=2, ensure_ascii=False))
             return 0
         status = {"answer": lambda: run.answer(" ".join(args.text)), "resume": run.resume,
-                  "deliver": run.deliver, "finish": run.finish}[args.action]()
+                  "deliver": run.deliver, "finish": run.finish, "restack": run.restack}[args.action]()
     if getattr(args, "wait", 0):
         status = epic.settle(status, lambda: epic.Epic.load(project, run.id, **parts),
                              max_wait=timedelta(hours=args.wait))
@@ -251,6 +252,8 @@ def main(argv=None):
                                      "(the positional number names the run)")
     start.add_argument("--group", help="an epic by its name (a tracker group): its open cards become the tasks "
                                        "(the positional number only names the run)")
+    start.add_argument("--on", metavar="RUN", help="stack on an earlier run of this project that is in PR_OPEN: the "
+                                                   "branch is cut from its PR branch and the PR opens on top of it")
     answer = actions.add_parser("answer", help="answer the epic's question to the owner")
     answer.add_argument("epic")
     answer.add_argument("text", nargs="+")
@@ -262,6 +265,7 @@ def main(argv=None):
                              help="when no pool is open, sleep until one reopens if within HOURS, then go on")
     for name, text in (("deliver", "merge the ready epic into its target and push (delivery = pr: open a pull request)"),
                        ("finish", "after the pull request was merged: close the issues, remove local branches"),
+                       ("restack", "stacked run: rebase its branch onto its parent's merge or new commits"),
                        ("show", "the epic's state")):
         actions.add_parser(name, help=text).add_argument("epic")
     args = parser.parse_args(argv)
