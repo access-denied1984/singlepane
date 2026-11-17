@@ -1,6 +1,6 @@
 """The machine configuration: subscription pools, tiers and limits (`~/.config/agent-harness/machine.toml`)."""
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from .governor import Limits
@@ -9,6 +9,11 @@ DEFAULT_PATH = Path.home() / ".config" / "agent-harness" / "machine.toml"
 # Settings that are the same on every machine (pools, tiers, limits) live in the playbook next to the code,
 # so both machines run one harness with one configuration; the machine's own file only adds and overrides.
 SHARED_PATH = Path(__file__).resolve().parent.parent / "shared.toml"
+# Per-project settings that are not machine facts (tracker, target, delivery, areas, labels, review_free, verify,
+# prepare, notes, ...): `projects/<name>.toml` in the playbook. The machine file's [projects.<name>] overrides any
+# key of it and adds the machine facts (repo path, token file, commit identity). A project file without a
+# matching machine entry is a project this machine does not run.
+PROJECTS_DIR = Path(__file__).resolve().parent.parent.parent / "projects"
 CLIENTS = {"claude", "codex"}
 
 
@@ -83,7 +88,15 @@ def merged(shared, local):
     return out
 
 
-def load(path=DEFAULT_PATH, shared=SHARED_PATH):
+def project_file(projects_dir, name):
+    path = Path(projects_dir) / f"{name}.toml" if projects_dir else None
+    if not path or not path.is_file():
+        return {}
+    with path.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
     path = Path(path).expanduser()
     try:
         with path.open("rb") as handle:
@@ -104,10 +117,17 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH):
     limits = Limits(**{k: int(v) for k, v in raw.get("limits", {}).items()})
     projects = {}
     for name, spec in raw.get("projects", {}).items():
+        shared_spec = project_file(PROJECTS_DIR if projects_dir is None else projects_dir, name)
+        spec = {**shared_spec, **spec}   # lists and values are replaced, the machine's key wins
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")
         if spec.get("delivery", "push") not in ("push", "pr"):
             raise ConfigError(f"project {name}: delivery must be 'push' or 'pr', not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
+        known = {f.name for f in fields(Project)} - {"name"}
+        unknown = sorted(set(spec) - known)
+        if unknown:
+            layer = {k: ("machine file" if k in raw["projects"][name] else f"projects/{name}.toml") for k in unknown}
+            raise ConfigError(f"project {name}: unknown key(s) {', '.join(f'{k} ({v})' for k, v in layer.items())}")
         projects[name] = Project(name=name, **spec)
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"))

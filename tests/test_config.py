@@ -22,6 +22,50 @@ class Config(unittest.TestCase):
         path.write_text(text)
         return path
 
+    def test_a_project_file_in_the_playbook_is_overridden_key_by_key_by_the_machine(self):
+        projects = self.dir / "projects"
+        projects.mkdir()
+        (projects / "ec.toml").write_text('''tracker = "shortcut"
+target = "release-*"
+review_free = ["bench/"]
+verify = "pnpm test"
+''')
+        machine = config.load(shared=None, projects_dir=projects, path=self.write('''
+[pools.c]
+client = "claude"
+[projects.ec]
+repo = "~/work/ec"
+key = "EC"
+target = "main"
+'''))
+        project = machine.projects["ec"]
+        self.assertEqual((project.tracker, project.target, project.verify), ("shortcut", "main", "pnpm test"))
+        self.assertEqual(project.review_free, ["bench/"])
+
+    def test_a_project_file_for_a_project_this_machine_does_not_run_is_ignored(self):
+        projects = self.dir / "projects"
+        projects.mkdir()
+        (projects / "other.toml").write_text('tracker = "shortcut"\n')
+        machine = config.load(shared=None, projects_dir=projects, path=self.write('''
+[pools.c]
+client = "claude"
+'''))
+        self.assertEqual(machine.projects, {})
+
+    def test_an_unknown_key_names_the_layer_it_came_from(self):
+        projects = self.dir / "projects"
+        projects.mkdir()
+        (projects / "ec.toml").write_text('colour = "red"\n')
+        with self.assertRaises(config.ConfigError) as error:
+            config.load(shared=None, projects_dir=projects, path=self.write('''
+[pools.c]
+client = "claude"
+[projects.ec]
+repo = "~/x"
+key = "EC"
+'''))
+        self.assertIn("colour (projects/ec.toml)", str(error.exception))
+
     def test_the_example_loads(self):
         machine = config.load(EXAMPLE, shared=None)
         self.assertIn("claude-work", machine.pools)
