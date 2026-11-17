@@ -106,3 +106,18 @@ def cost_table(rows):
                    f"{r['cache_read']:>13}{cost:>9}")
     out.append("n/a: the client reports no cost (Codex); compare its cache_read and output with the others.")
     return "\n".join(out)
+
+
+def rows_to_json(rows):
+    return [{"key": list(key), **row} for key, row in rows.items()]
+
+
+def rows_from_json(items, machine):
+    """Rows of another machine, keyed by (machine, *fields). Percent figures are per machine on purpose: a rise of
+    a window between two readings also holds whatever the other machine used meanwhile, so summing them
+    would count that twice. Tokens and turns are the machine's own and can be added."""
+    return {(machine, *item["key"]): {k: v for k, v in item.items() if k != "key"} for item in items}
+
+
+def tag(rows, machine):
+    return {(machine, *key): row for key, row in rows.items()}

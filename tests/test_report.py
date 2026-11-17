@@ -108,3 +108,15 @@ class EpicCost(unittest.TestCase):
         self.assertEqual(rows[("reviewer", "claude-work")]["cost"], 0.4)
         self.assertNotIn(99, [r["output"] for r in rows.values()])
         self.assertIn("n/a", report.cost_table(rows))
+
+
+class AcrossMachines(unittest.TestCase):
+    def test_rows_of_two_machines_sit_side_by_side_and_keep_their_own_numbers(self):
+        mine = {("claude-work", "opus"): {"turns": 2, "five_hour_pct": 3.0, "week_pct": 1.0, "dropped_turns": 0,
+                                           "input": 1, "cache_write": 2, "cache_read": 3, "output": 4}}
+        theirs = report.rows_from_json(report.rows_to_json(mine), "home server")
+        both = {**report.tag(mine, "laptop"), **theirs}
+        self.assertEqual(set(both), {("laptop", "claude-work", "opus"), ("home server", "claude-work", "opus")})
+        text = report.table(both, by=("machine", "pool", "model"))
+        self.assertIn("laptop", text)
+        self.assertIn("home server", text)

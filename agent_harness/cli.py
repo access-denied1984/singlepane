@@ -1,6 +1,7 @@
 """The harness command line."""
 import argparse
 import json
+import socket
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -215,6 +216,9 @@ def main(argv=None):
     spend = commands.add_parser("report", help="tokens per 1%% of each limit window, per pool and model")
     spend.add_argument("projects", nargs="*", help="projects of the machine config (default: all)")
     spend.add_argument("--days", type=float, default=7, help="span to count (default: 7 days)")
+    spend.add_argument("--json", action="store_true", help="the rows as JSON (what --also reads from another machine)")
+    spend.add_argument("--also", action="append", default=[], metavar="HOST",
+                       help="ssh host with its own harness: add its rows, one table with a machine column")
     spend.add_argument("--by", default="pool,model", help="comma list of turn fields to group by: pool, model, "
                        "role, effort (default: pool,model)")
     arch = commands.add_parser("architect", help="the architect on existing cards: analyze (a report) or rework (a proposal)")
@@ -291,7 +295,26 @@ def main(argv=None):
             journals = [state_dir_of(machine.projects[n].repo) / "journal.jsonl" for n in names]
             since = (datetime.now(timezone.utc) - timedelta(days=args.days)).isoformat()
             by = tuple(f.strip() for f in args.by.split(",") if f.strip())
-            print(report.table(report.spend([j for j in journals if j.exists()], since=since, by=by), by=by))
+            rows = report.spend([j for j in journals if j.exists()], since=since, by=by)
+            if args.json:
+                print(json.dumps(report.rows_to_json(rows)))
+                return 0
+            if args.also:
+                rows = report.tag(rows, socket.gethostname())
+                for host in args.also:
+                    remote = subprocess.run(
+                        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+                         f"~/agent-playbook/harness/harness report --days {args.days} --by {args.by} --json"],
+                        capture_output=True, text=True, timeout=90)
+                    if remote.returncode:
+                        raise config.ConfigError(f"{host}: {(remote.stderr or remote.stdout).strip()[-300:]}")
+                    rows.update(report.rows_from_json(json.loads(remote.stdout), host))
+                by = ("machine", *by)
+                print(report.table(rows, by=by))
+                print("5h % and week % are per machine (each includes what the other used meanwhile): do not add "
+                      "them; tokens and turns are the machine's own.")
+                return 0
+            print(report.table(rows, by=by))
             return 0
     except (config.ConfigError, epic.EpicError, tracker.TrackerError, turn.TurnError) as error:
         parser.exit(2, f"harness: {error}\n")
