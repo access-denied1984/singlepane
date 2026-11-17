@@ -38,4 +38,7 @@ detail = "full"                  # "minimal" for work projects: no titles in own
 tracker = "forgejo"              # the API comes from the repository's origin remote
 token_file = "~/.config/forgejo/harness-token"
 ca_file = "~/.config/forgejo/local-ca.pem"
+# verify: a shell command the harness itself runs on the task HEAD (in the task worktree, with the harness's network)
+# before a DONE is accepted. Without it the orchestrator is told that no verification ran.
+verify = "/home/<you>/work/study-app/.venv/bin/python -m pytest -q tests"
 notes = """Run the tests with /home/<you>/work/study-app/.venv/bin/python -m pytest -q tests (from your worktree; absolute paths: role sessions have their own HOME)."""
