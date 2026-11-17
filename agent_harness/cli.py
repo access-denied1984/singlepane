@@ -118,22 +118,10 @@ def run_task_command(args, machine):
 
 
 def tracker_for(project):
-    if project.tracker == "shortcut":
-        if not project.token_file:
-            raise config.ConfigError(f"project {project.name}: token_file is required")
-        if not project.team or not project.workflow:
-            raise config.ConfigError(f"project {project.name}: Shortcut team and workflow are required")
-        token = Path(project.token_file).read_text().strip()
-        return tracker.Shortcut(token, team=project.team, workflow=project.workflow,
-                                workspace=getattr(project, "workspace", None))
-    if project.tracker != "forgejo":
-        raise config.ConfigError(f"project {project.name}: tracker {project.tracker} is not supported yet")
-    if not project.token_file:
-        raise config.ConfigError(f"project {project.name}: token_file is required")
-    remote = subprocess.run(["git", "-C", project.repo, "remote", "get-url", "origin"], check=True,
-                            capture_output=True, text=True).stdout.strip()
-    token = Path(project.token_file).read_text().strip()
-    return tracker.Forgejo.from_remote(remote, token, project.ca_file)
+    try:
+        return tracker.build(project)
+    except tracker.TrackerError as error:
+        raise config.ConfigError(str(error)) from error
 
 
 def notifier(machine):
@@ -271,6 +259,7 @@ def main(argv=None):
 
     try:
         machine = config.load(args.config)
+        tracker.load_plugins(machine.tracker_plugins)
         if args.command == "task":
             return run_task_command(args, machine)
         if args.command == "epic":

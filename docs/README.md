@@ -299,6 +299,10 @@ Per project in the machine file (see `machine.example.toml`):
 - `harness epic start <project> <number> --group`: the number is a tracker group (a Shortcut Epic) whose open
   items are already written as cards; they become the tasks, in the tracker's order and with its blockers.
   Items not written as cards are refused with their numbers. Forgejo has no such group.
+- Trackers are plugins: a tracker is a factory registered by name (`@tracker.register("linear")` on
+  `factory(project) -> tracker`, see the docstring of `tracker.py` for the methods). The machine file lists the
+  modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); the core names no tracker. Such a module
+  runs with the harness's rights: list only your own.
 - `harness epic start <project> <number> --ids 21,20`: a queue the owner names; the cards run in that order
   (each waits for the one before). Works on any tracker, no group needed.
 - `harness architect analyze|rework <project> (--group N | --ids 1,2) <instruction>`: one read-only architect turn

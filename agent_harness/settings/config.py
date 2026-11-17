@@ -63,6 +63,7 @@ class Machine:
     limits: Limits
     projects: dict = field(default_factory=dict)
     owner_channel: str | None = None   # `hermes send -t` target
+    tracker_plugins: tuple = ()        # modules that register more trackers (`trackers = [...]`)
 
 
 def expand(value):
@@ -130,4 +131,5 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
             layer = {k: ("machine file" if k in raw["projects"][name] else f"projects/{name}.toml") for k in unknown}
             raise ConfigError(f"project {name}: unknown key(s) {', '.join(f'{k} ({v})' for k, v in layer.items())}")
         projects[name] = Project(name=name, **spec)
-    return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"))
+    return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"),
+                   tuple(raw.get("trackers", ())))

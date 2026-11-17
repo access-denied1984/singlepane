@@ -95,3 +95,23 @@ class Forgejo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Registry(unittest.TestCase):
+    def test_a_tracker_module_registers_a_new_tracker_by_name(self):
+        import tempfile
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "mytracker.py"
+            module.write_text("from agent_harness import tracker\n\n@tracker.register('mine')\n"
+                              "def build(project):\n    return ('mine', project.name)\n")
+            self.addCleanup(tracker.FACTORIES.pop, "mine", None)
+            tracker.load_plugins([module])
+            self.assertEqual(tracker.build(SimpleNamespace(name="p", tracker="mine")), ("mine", "p"))
+
+    def test_an_unknown_tracker_names_the_known_ones(self):
+        from types import SimpleNamespace
+        with self.assertRaises(tracker.TrackerError) as error:
+            tracker.build(SimpleNamespace(name="p", tracker="nope"))
+        self.assertIn("forgejo", str(error.exception))
+        self.assertIn("shortcut", str(error.exception))
