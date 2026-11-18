@@ -166,7 +166,7 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("X is cached now.", pr["body"])
         self.assertEqual((pr["labels"], pr["reviewers"]), (["backend only"], ["alice"]))
         self.assertIn("feat/nt-7/make-x-fast", git(self.dir / "origin.git", "branch"))
-        self.assertIn("✅ NT-7", self.sent[-1])
+        self.assertIn("✅ NT-7 «Make X fast»: PR открыт https://pr/1", self.sent[-1])
 
     def test_a_failed_check_goes_back_to_the_worker_then_to_the_owner(self):
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker)
@@ -180,7 +180,7 @@ class KanbanRun(unittest.TestCase):
             self.board_set(task_id, "done")
             phase = self.deliver()
         self.assertEqual(phase, "WAITING_OWNER")
-        self.assertIn("still fails after 2 fixes", self.sent[-1])
+        self.assertIn("падает и после 2 исправлений", self.sent[-1])
         self.assertEqual(self.opened, [])
 
     def test_uncommitted_changes_are_not_delivered(self):
@@ -239,7 +239,7 @@ class KanbanRun(unittest.TestCase):
         changed = kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
                                    self.sent.append, open_pr=broken)
         self.assertEqual(changed, {})
-        self.assertIn("⛔ NT-7: delivery failed", self.sent[-1])
+        self.assertIn("⛔ NT-7", self.sent[-1])
 
 
 class FixPr(KanbanRun):
@@ -292,7 +292,8 @@ class FixPr(KanbanRun):
                                                        "reply": "suggestion (non-blocking): used the constant."}]))
         self.board_set("t_1", "done")
         self.assertEqual(self.deliver("nt-pr9"), "WAITING_OK")
-        self.assertIn("ок 9", self.sent[-1])
+        self.assertIn("🔁 исправлено по-другому, ответим в треде: 1", self.sent[-1])
+        self.assertIn("Что сделать: ответь «ок 9»", self.sent[-1])
         self.assertNotIn("x = 6", git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"))   # nothing pushed yet
         phase = kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post)
         self.assertEqual(phase, "PUBLISHED")

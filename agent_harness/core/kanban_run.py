@@ -289,13 +289,22 @@ def fix_ready(project, state_dir, s, notify):
                                  notify)
     s.update(phase="WAITING_OK", ready=head)
     save(state_dir, s)
-    marks = {"fixed": "✅", "fixed_differently": "🔁", "disagree": "✋", "owner": "❓"}
-    commits = git(worktree, "rev-list", "--count", f"{s['base']}..HEAD")
-    lines = [f"🛠 PR #{s['pr_number']} {s['title']}: review feedback ready ({commits} commits, check passed)."]
+    count = {k: sum(1 for i in assessment if i.get("verdict") == k) for k in ("fixed", "fixed_differently", "disagree", "owner")}
+    who = ", ".join(s["reviewers"]) or "никого"
+    lines = [f"🛠 PR #{s['pr_number']} «{s['title']}»: правки по замечаниям готовы, проверка прошла.",
+             f"✅ исправлено как просили: {count['fixed']}",
+             f"🔁 исправлено по-другому, ответим в треде: {count['fixed_differently']}",
+             f"✋ не согласны, ответим в треде: {count['disagree']}"]
     for item in assessment:
-        lines.append(f"{marks.get(item.get('verdict'), '•')} {item.get('why', '')}")
-    lines.append(f"Reply «ок {s['pr_number']}» to push, post the replies and ask the reviewers again "
-                 f"({', '.join(s['reviewers']) or 'none'}). Details: harness kanban show {s['id']}")
+        if item.get("verdict") in ("fixed_differently", "disagree"):
+            lines.append(f"   • {item.get('why', '')}")
+    if count["owner"]:
+        lines += [f"❓ решаешь ты: {count['owner']}"] + [f"   • {i.get('why', '')}" for i in assessment
+                                                        if i.get("verdict") == "owner"]
+        lines.append("Что сделать: ответь в чате с Hermes по пунктам ❓.")
+    else:
+        lines.append(f"Что сделать: ответь «ок {s['pr_number']}» — запушу, отвечу в тредах и попрошу {who} посмотреть "
+                     f"снова. Не согласен с чем-то — напиши, что поменять.")
     notify("\n".join(lines))
     return s["phase"]
 
@@ -322,8 +331,8 @@ def publish(project, state_dir, run_id, notify, post=gh):
              "-f", f"reviewers[]={login}", cwd=worktree)
     s.update(phase="PUBLISHED", pushed=git(worktree, "rev-parse", "HEAD"), replies=posted)
     save(state_dir, s)
-    notify(f"📤 PR #{s['pr_number']}: fixes pushed, {posted} replies posted, review asked again from "
-           f"{', '.join(s['reviewers']) or 'nobody'}.")
+    notify(f"📤 PR #{s['pr_number']}: отправлено. Push {s['pushed'][:9]}, ответов в тредах: {posted}, повторное ревью "
+           f"запрошено у: {', '.join(s['reviewers']) or 'никого'}.\nОт тебя ничего не нужно, ждём ревьюера.")
     return s["phase"]
 
 
@@ -395,8 +404,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
         if s.get("told_blocked") != s["tasks"][-1]:
             s["told_blocked"] = s["tasks"][-1]
             save(state_dir, s)
-            notify(f"❓ {s['ref']} waits for you: {reason}\nAnswer: hermes kanban comment {s['tasks'][-1]} \"<text>\" "
-                   f"then hermes kanban unblock {s['tasks'][-1]}")
+            notify(f"❓ {s['ref']} «{s['title']}»: нужен твой ответ, работа стоит.\n{reason}\n"
+                   f"Что сделать: ответь в чате с Hermes, он объяснит и передаст ответ.")
         return s["phase"]
     if status != "done":
         return s["phase"]
@@ -411,8 +420,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
     if git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") == "0":
         s.update(phase="NO_CHANGES")
         save(state_dir, s)
-        notify(f"❓ {s['ref']}: the board task is done but the branch has no commits. Look at "
-               f"`hermes kanban show {s['tasks'][-1]}`.")
+        notify(f"❓ {s['ref']} «{s['title']}»: задача на доске закрыта, но commit нет. Что сделать: спроси Hermes в чате, "
+               f"что случилось (доска {s['tasks'][-1]}).")
         return s["phase"]
     if project.verify:
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
@@ -440,7 +449,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
                   reviewers=pr_rules.reviewers(areas, project.areas, author=None))
     s.update(phase="PR_OPEN", pr=url, pushed=head)
     save(state_dir, s)
-    notify(f"✅ {s['ref']} {s['title']}: PR {url} (base {base}). Merging is yours.")
+    notify(f"✅ {s['ref']} «{s['title']}»: PR открыт {url}\nОт тебя ничего не нужно; merge — только по твоей команде.")
     return s["phase"]
 
 
@@ -467,7 +476,8 @@ def verify_failed(project, state_dir, s, reason, notify):
     if s["fixes"] >= MAX_VERIFY_FIXES:
         s["phase"] = "WAITING_OWNER"
         save(state_dir, s)
-        notify(f"❓ {s['ref']}: the project check still fails after {s['fixes']} fixes. Worktree {s['worktree']}.")
+        notify(f"❓ {s['ref']} «{s['title']}»: проверка проекта падает и после {s['fixes']} исправлений, работа стоит.\n"
+               f"Что сделать: спроси Hermes в чате, он покажет ошибку.")
         return s["phase"]
     s["fixes"] += 1
     created = json.loads(kanban("create", f"{s['ref']} fix: the project check", "--body",
@@ -495,7 +505,8 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr):
             try:
                 phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr)
             except (KanbanError, subprocess.CalledProcessError) as error:
-                notify(f"⛔ {s['ref']}: delivery failed: {error}")
+                notify(f"⛔ {s['ref']} «{s['title']}»: не получилось открыть PR или запушить ({error}). Что сделать: "
+                       f"скажи Hermes в чате «разберись с {s['id']}».")
                 continue
             if phase != s["phase"]:
                 changed[s["id"]] = phase
