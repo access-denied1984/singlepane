@@ -11,6 +11,19 @@ and machines (accounts, paths, owner channel) are configuration, not separate ru
 the machine that holds the repository: work repositories on the work laptop, home server repositories on the
 home server. Both instances share the same subscription accounts.
 
+## One card on the Kanban board (current path for task cards)
+
+`harness kanban start <project> <N> [--on <run>]` runs one tracker card on the Hermes Kanban board instead of
+the task loop below. The harness makes the worktree on the PR branch (from the target, or a parent run's PR
+branch), runs `prepare`, copies `AGENTS.md` into it and creates the board task for profile `worker`; the
+worker hands off with `kanban_request_review` to profile `reviewer` (another model family), which answers with
+`kanban_request_changes` or completes the task. When the task is done, `harness kanban sweep` (cron
+`harness-kanban-sweep`, no agent) runs `verify` on the head; a failure goes back to the worker as a child task
+(at most twice, then the owner), a pass pushes and opens the PR with the project's labels and reviewers.
+A blocked task (`kanban_block`) is reported to the owner once. State: `<git dir>/harness/kanban/<run>.json`.
+Roles: `roles/worker.md`, `roles/reviewer.md`, section "On the Hermes Kanban board". The epic flow below
+remains for the architect's design of an epic until it moves to the board too.
+
 ## Roles
 
 | Role | Does | Decides | Tier |

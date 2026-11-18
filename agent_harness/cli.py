@@ -7,7 +7,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import architect_modes, config, epic, report, task_loop, tracker, turn, usage
+from . import architect_modes, config, epic, kanban_run, report, task_loop, tracker, turn, usage
 from .governor import verdict
 
 
@@ -200,6 +200,45 @@ def run_architect_command(args, machine):
     return 0
 
 
+def kanban_project(machine, run_or_project):
+    for name, project in machine.projects.items():
+        if run_or_project in (name, project.key) or run_or_project.startswith(f"{project.key}-"):
+            return project
+    raise config.ConfigError(f"no project for {run_or_project}; projects: {', '.join(machine.projects)}")
+
+
+def run_kanban_command(args, machine):
+    notify = notifier(machine)
+    try:
+        if args.action == "sweep":
+            for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for,
+                                               notify).items():
+                print(f"{run} {phase}")
+            return 0
+        if args.action == "list":
+            for project in machine.projects.values():
+                for path in sorted(kanban_run.runs_dir(state_dir_of(project.repo)).glob("*.json")):
+                    s = json.loads(path.read_text())
+                    print(f"{s['id']:<16}{s['phase']:<15}{s.get('pr') or s['tasks'][-1]}  {s['title']}")
+            return 0
+        if args.action == "start":
+            project = kanban_project(machine, args.project)
+            s = kanban_run.start(project, args.number, state_dir_of(project.repo), tracker_for(project), on=args.on,
+                                 worker=args.worker, reviewer=args.reviewer)
+            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, worktree {s['worktree']}, branch {s['branch']}")
+            return 0
+        project = kanban_project(machine, args.run)
+        state_dir = state_dir_of(project.repo)
+        if args.action == "show":
+            print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
+            return 0
+        print(kanban_run.deliver(project, state_dir, args.run, tracker_for(project), notify))
+        return 0
+    except kanban_run.KanbanError as error:
+        print(f"harness: {error}", file=sys.stderr)
+        return 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness", description="Runs epics with role sessions under limits.")
     parser.add_argument("--config", default=str(config.DEFAULT_PATH), help="machine config (TOML)")
@@ -243,6 +282,18 @@ def main(argv=None):
     compare.add_argument("projects", nargs="*", help="project names (default: all)")
     cost = commands.add_parser("cost", help="turns, tokens and cost of one epic per role")
     cost.add_argument("epic")
+    kb = commands.add_parser("kanban", help="one tracker card on the Hermes Kanban board: worker, reviewer, then PR")
+    kb_actions = kb.add_subparsers(dest="action", required=True)
+    kb_start = kb_actions.add_parser("start", help="worktree on the PR branch, prepare, the board task")
+    kb_start.add_argument("project")
+    kb_start.add_argument("number", type=int)
+    kb_start.add_argument("--on", metavar="RUN", help="stack on a run whose PR is open (e.g. acme-1511)")
+    kb_start.add_argument("--worker", default=kanban_run.WORKER)
+    kb_start.add_argument("--reviewer", default=kanban_run.REVIEWER)
+    kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
+    kb_actions.add_parser("show", help="the run's state").add_argument("run")
+    kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
+    kb_actions.add_parser("list", help="every kanban run of every project")
     epic_parser = commands.add_parser("epic", help="run a tracker issue as an epic with an orchestrator")
     actions = epic_parser.add_subparsers(dest="action", required=True)
     start = actions.add_parser("start", help="start the epic of an issue")
@@ -277,6 +328,8 @@ def main(argv=None):
             return run_task_command(args, machine)
         if args.command == "epic":
             return run_epic_command(args, machine)
+        if args.command == "kanban":
+            return run_kanban_command(args, machine)
         if args.command == "epics":
             rows = epics_overview(machine, include_finished=args.all)
             if args.json:
