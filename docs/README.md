@@ -43,6 +43,28 @@ Rules that answer observed failures:
   new `must` there is allowed only on changed lines.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
+## Cards that start by themselves
+
+`harness kanban next [--dry-run] [--limit N]` (cron `harness-kanban-next`, every 10 minutes, no agent) starts the
+cards of a project's `auto_cards` (a list in `projects/<name>.toml`, backend cards in plan order). A card is ready
+when it is to-do, assigned to the owner of the API key, has no run and no open PR, and every card that blocks it is
+closed or has an open PR: it then starts stacked on those PRs (`--on-pr`). Nothing waits for a review or a merge.
+At most `--limit` (2) runs are active at once. When the blockers' branches do not merge, the card still starts: the merge is left in progress in the worktree and
+the card's body tells the worker which merge conflicts and which merges to finish first. A card that cannot start for
+another reason is reported to the owner once and skipped until `next-skipped.json` in the harness state directory
+is edited.
+A PR belongs to the card named in its branch or title (`sc-<n>`, `acme-<n>`). Blockers come from the
+tracker's `blocks` relations.
+
+## The orchestrator
+
+Cron `harness-orchestrator` (every 5 minutes) runs an agent with the skill `harness-orchestrator`, but only when
+`harness-orchestrator-watch.sh` prints something new: `harness kanban blocked` (JSON of runs whose board task waits
+for an answer; empty when none) and `harness kanban next --dry-run`. The agent answers the technical questions of
+writers, gives a card it cannot finish to another account, splits a card that is too big and unblocks it; the owner
+gets a message only for product meaning, money, keys or infrastructure. A run that crashed (a gateway restart) is
+restarted by `deliver` up to 3 times without any agent. `deliver` never forwards an agent's own question to the owner.
+
 ## Delivery target and stacked pull requests
 
 The target is project configuration: `master` on the home server; at work the newest `release-*` branch on `origin`

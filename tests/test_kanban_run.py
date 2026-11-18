@@ -32,6 +32,9 @@ if args[:2] == ["kanban", "create"]:
     print(json.dumps({"id": task_id}))
 elif args[:2] == ["kanban", "show"]:
     print(json.dumps(tasks[args[2]]))
+elif args[:2] == ["kanban", "unblock"]:
+    tasks[args[2]]["task"]["status"] = "ready"
+    json.dump(tasks, open(board, "w"))
 '''
 
 CARD = "## Problem\nX is slow.\n\n## Intended result\nX is fast.\n\n## Scope\n- Make X fast."
@@ -203,13 +206,50 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.deliver(), "VERIFY_FIX")
         self.assertEqual(self.opened, [])
 
-    def test_a_blocked_task_asks_the_owner_once(self):
+    def test_a_block_the_agent_asked_for_goes_to_triage_not_to_the_owner(self):
         kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.board_set("t_1", "blocked", events=[{"kind": "blocked", "payload": {"reason": "Which cache?"}}])
         self.deliver()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(kanban_run.agent_blocks(self.state_dir, board=lambda task_id: json.loads(self.board.read_text())[task_id]),
+                         [{"run": "nt-7", "task": "t_1", "ref": "NT-7", "title": "Make X fast", "worker": "worker",
+                           "reviewer": "reviewer", "worktree": str(self.repo / ".worktrees" / "nt-7"),
+                           "reason": "Which cache?"}])
+
+    def test_a_run_that_is_not_blocked_by_the_agent_is_not_in_triage(self):
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.board_set("t_1", "running")
+        self.assertEqual(kanban_run.agent_blocks(self.state_dir, board=lambda task_id: json.loads(self.board.read_text())[task_id]), [])
+        self.board_set("t_1", "blocked", events=[self.CRASH])
+        self.assertEqual(kanban_run.agent_blocks(self.state_dir, board=lambda task_id: json.loads(self.board.read_text())[task_id]), [])
+
+    CRASH = {"kind": "gave_up", "payload": {"trigger_outcome": "crashed", "error": "pid 1 exited with code 130"}}
+
+    def test_a_crashed_run_is_unblocked_by_itself_and_the_owner_is_not_asked(self):
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.board_set("t_1", "blocked", events=[self.CRASH])
         self.deliver()
-        self.assertEqual(len(self.sent), 1)
-        self.assertIn("Which cache?", self.sent[0])
+        self.assertIn(["kanban", "unblock", "t_1"], self.calls())
+        self.assertEqual(self.sent, [])
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["crash_unblocks"], 1)
+
+    def test_a_block_the_agent_asked_for_is_never_unblocked_by_itself(self):
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.board_set("t_1", "blocked", events=[self.CRASH, {"kind": "blocked", "payload": {"reason": "Which cache?"}}])
+        self.deliver()
+        self.assertNotIn(["kanban", "unblock", "t_1"], self.calls())
+        self.assertEqual(self.sent, [])
+
+    def test_a_run_that_keeps_crashing_stops_after_three_unblocks_and_goes_to_triage(self):
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        for _ in range(5):
+            self.board_set("t_1", "blocked", events=[self.CRASH])
+            self.deliver()
+        self.assertEqual(self.calls().count(["kanban", "unblock", "t_1"]), 3)
+        self.assertEqual(self.sent, [])
+        [blocked] = kanban_run.agent_blocks(self.state_dir, board=lambda task_id: json.loads(self.board.read_text())[task_id],
+                                            crashes_too=True)
+        self.assertIn("exited with code 130", blocked["reason"])
 
     def test_a_stacked_run_opens_its_pr_against_the_parent_branch(self):
         parent = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
@@ -249,6 +289,36 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.deliver(), "PR_OPEN")
         self.assertEqual(self.opened[-1]["base"], "feat/a")
         self.assertIn("## Notes\n- Stacked on #5, #6", self.opened[-1]["body"])
+
+    def test_prs_that_do_not_merge_are_left_to_the_worker_with_the_conflict_named(self):
+        for name, text in (("feat/a", "from a\n"), ("feat/b", "from b\n"), ("feat/c", "c\n")):
+            git(self.repo, "checkout", "-q", "-b", name, "master")
+            (self.repo / ("same.py" if name != "feat/c" else "c.py")).write_text(text)
+            git(self.repo, "add", "-A")
+            git(self.repo, *ID, "commit", "-q", "-m", name)
+            git(self.repo, "push", "-q", "origin", name)
+        git(self.repo, "checkout", "-q", "master")
+        heads = {"5": "OPEN feat/a", "6": "OPEN feat/b", "7": "OPEN feat/c"}
+        original = kanban_run.gh
+        kanban_run.gh = lambda *args, cwd=None: heads[args[2]]
+        self.addCleanup(setattr, kanban_run, "gh", original)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, on_prs=[5, 6, 7], worker="worker",
+                             reviewer="reviewer")
+        tree = Path(s["worktree"])
+        self.assertTrue(Path(git(tree, "rev-parse", "--git-path", "MERGE_HEAD")).exists() or
+                        (tree / git(tree, "rev-parse", "--git-path", "MERGE_HEAD")).exists())
+        self.assertEqual(s["merging"][0], {"number": 6, "branch": "feat/b", "conflicts": ["same.py"]})
+        self.assertEqual([m["number"] for m in s["merging"]], [6, 7])
+        body = self.calls()[0][self.calls()[0].index("--body") + 1]
+        self.assertIn("## Finish the merges first", body)
+        self.assertIn("`git merge origin/feat/b` (PR #6); it conflicts in: same.py", body)
+        self.assertIn("Then `git merge origin/feat/c` (PR #7)", body)
+
+    def test_stacked_prs_that_merge_cleanly_need_no_merge_steps(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.assertEqual(s["merging"], [])
+        body = self.calls()[0][self.calls()[0].index("--body") + 1]
+        self.assertNotIn("Finish the merges", body)
 
     # ---- sweep
 

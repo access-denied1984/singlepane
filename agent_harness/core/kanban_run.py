@@ -24,6 +24,7 @@ from . import pr_rules
 from .git_tools import gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
+MAX_CRASH_UNBLOCKS = 3
 PLAYBOOK = Path(__file__).resolve().parent.parent.parent
 
 
@@ -89,6 +90,21 @@ def shell(command, cwd, timeout=1800):
     return done.returncode, (done.stdout + done.stderr)[-3000:]
 
 
+def merge_steps(s):
+    """The merges of stacked PRs the harness could not finish: the worker completes them before the card."""
+    if not s.get("merging"):
+        return []
+    first, *rest = s["merging"]
+    lines = ["## Finish the merges first",
+             f"The branch is in the middle of `git merge origin/{first['branch']}` (PR #{first['number']}); it conflicts in: "
+             f"{', '.join(first['conflicts'])}. Resolve the conflicts so that both pull requests keep their intent "
+             "(read both diffs; the later one may rely on code the other removes), then `git commit`."]
+    for pr in rest:
+        lines.append(f"Then `git merge origin/{pr['branch']}` (PR #{pr['number']}) and resolve its conflicts the same way.")
+    lines += ["Run the project check after the last merge, then do the card below. Say in the handoff what you resolved and how.", ""]
+    return lines
+
+
 def roles(s):
     """Who does what on this card: a profile is an account, the role comes with the card."""
     return ["## Who does what",
@@ -104,6 +120,7 @@ def brief(project, issue, s):
         f"Repository worktree: {s['worktree']} (branch {s['branch']}, base commit {s['base_sha']}). Follow AGENTS.md "
         "in that directory and the guides its code guide table lists.",
         "",
+        *merge_steps(s),
         issue["body"].strip(),
         "",
         *roles(s),
@@ -149,9 +166,16 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
     branch = f"{project.branch_type}/{project.key}-{number}/{slug(issue['title'])}".lower()
     worktree = worktree_path(repo, run_id)
     git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
-    for _, other in stack[1:]:
-        git(worktree, "-c", "user.name=anon", "-c", "user.email=anon@localhost", "merge", "-q", "--no-edit",
-            f"origin/{other}")
+    merging = []     # [(PR number, branch)]: the first conflicting merge and every PR after it, left to the worker
+    for number_, other in stack[1:]:
+        if merging:
+            merging.append((number_, other))
+            continue
+        try:
+            git(worktree, "-c", "user.name=anon", "-c", "user.email=anon@localhost", "merge", "-q", "--no-edit",
+                f"origin/{other}")
+        except subprocess.CalledProcessError:
+            merging.append((number_, other))
     if (repo / "AGENTS.md").is_file() and not (worktree / "AGENTS.md").exists():
         (worktree / "AGENTS.md").write_text((repo / "AGENTS.md").read_text())
     agents = repo / "docs" / "agents"
@@ -161,7 +185,9 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
     s = {"id": run_id, "ref": ref, "number": number, "title": issue["title"], "phase": "PREPARE", "target": target,
          "base": base_ref, "base_sha": git(repo, "rev-parse", "--short", base_ref), "branch": branch,
          "worktree": str(worktree), "parent": on,
-         "stacked_prs": [{"number": n, "branch": b} for n, b in stack], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0}
+         "stacked_prs": [{"number": n, "branch": b} for n, b in stack],
+         "merging": [{"number": n, "branch": b, "conflicts": git(worktree, "diff", "--name-only", "--diff-filter=U").splitlines()
+                      if i == 0 else None} for i, (n, b) in enumerate(merging)], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0}
     save(state_dir, s)
     if project.prepare:
         code, tail = shell(project.prepare, worktree)
@@ -415,6 +441,28 @@ def handoff(shown, profile):
     return shown.get("latest_summary") or ""
 
 
+def agent_blocks(state_dir, board=None, crashes_too=False):
+    """Runs whose board task is blocked and waits for an answer: what the agent asked, or (`crashes_too`) why a
+    crashed run was not restarted again. The orchestrator answers these; the owner gets only what it escalates."""
+    board = board or board_task
+    out = []
+    for path in run_files(state_dir):
+        s = json.loads(path.read_text())
+        if s.get("phase") not in ("RUNNING", "VERIFY_FIX") or not s.get("tasks"):
+            continue
+        shown = board(s["tasks"][-1])
+        if shown["task"]["status"] != "blocked":
+            continue
+        last = next((e for e in reversed(shown.get("events", [])) if e.get("kind") in ("blocked", "gave_up")), {})
+        payload = last.get("payload") or {}
+        if last.get("kind") == "gave_up" and not (crashes_too or s.get("crash_unblocks", 0) >= MAX_CRASH_UNBLOCKS):
+            continue
+        out.append({"run": s["id"], "task": s["tasks"][-1], "ref": s["ref"], "title": s["title"], "worker": s["worker"],
+                    "reviewer": s["reviewer"], "worktree": s["worktree"],
+                    "reason": payload.get("reason") or payload.get("error") or "see the board"})
+    return out
+
+
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
     s = load(state_dir, run_id)
     if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
@@ -422,14 +470,16 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
     shown = board_task(s["tasks"][-1])
     status = shown["task"]["status"]
     if status == "blocked":
-        reason = next((e.get("payload", {}).get("reason") for e in reversed(shown.get("events", []))
-                       if e.get("kind") == "blocked"), None) or "see the board"
-        if s.get("told_blocked") != s["tasks"][-1]:
-            s["told_blocked"] = s["tasks"][-1]
+        last = next((e for e in reversed(shown.get("events", [])) if e.get("kind") in ("blocked", "gave_up")), {})
+        payload = last.get("payload") or {}
+        if last.get("kind") == "gave_up" and payload.get("trigger_outcome") == "crashed" \
+                and s.get("crash_unblocks", 0) < MAX_CRASH_UNBLOCKS:
+            # the session died (a gateway restart, a crash), the agent asked nothing: run it again
+            s["crash_unblocks"] = s.get("crash_unblocks", 0) + 1
             save(state_dir, s)
-            notify(f"❓ {s['ref']} «{s['title']}»: нужен твой ответ, работа стоит.\n{reason}\n"
-                   f"Что сделать: ответь в чате с Hermes, он объяснит и передаст ответ.")
-        return s["phase"]
+            kanban("unblock", s["tasks"][-1])
+            return s["phase"]
+        return s["phase"]     # an agent's own block is for triage (`kanban blocked`), not for the owner
     if status != "done":
         return s["phase"]
     move_out_of_git(state_dir, s)

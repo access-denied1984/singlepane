@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""`kanban next`: which cards start by themselves. A blocker only has to have an open PR (the card is stacked on it)."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_harness import next_cards  # noqa: E402
+
+
+class FakeTracker:
+    """Cards: number -> (status, mine, [(blocker number, closed)])."""
+    def __init__(self, cards):
+        self.cards = cards
+
+    def status(self, number):
+        return self.cards[number][0]
+
+    def is_mine(self, number):
+        return self.cards[number][1]
+
+    def blockers(self, number):
+        return [{"number": n, "closed": closed} for n, closed in self.cards[number][2]]
+
+    def issue(self, number):
+        return {"number": number, "title": f"Card {number}", "body": "", "state": "open"}
+
+
+def card(status="to-do", mine=True, blockers=()):
+    return (status, mine, list(blockers))
+
+
+PRS = [{"number": 455, "title": "feat(device): queue [sc-1528]", "headRefName": "feat/sc-1528/device-state-queue"},
+       {"number": 467, "title": "feat(rule): counters", "headRefName": "feat/sc-1534/threshold-counters-redis"},
+       {"number": 483, "title": "fix: keep messages", "headRefName": "feat/acme-1537/apply-state"}]
+
+
+def ready(cards, allowed, started=(), prs=PRS):
+    return next_cards.ready(FakeTracker(cards), allowed, set(started), prs)
+
+
+class Ready(unittest.TestCase):
+    def test_a_card_whose_blockers_have_open_prs_starts_stacked_on_them(self):
+        cards = {1530: card(blockers=[(1528, False), (1534, False), (1537, False)])}
+        self.assertEqual(ready(cards, [1530]), [(1530, [455, 467, 483])])
+
+    def test_a_closed_blocker_needs_no_pr(self):
+        cards = {1530: card(blockers=[(1527, True), (1528, False)])}
+        self.assertEqual(ready(cards, [1530]), [(1530, [455])])
+
+    def test_a_card_without_blockers_starts_alone(self):
+        self.assertEqual(ready({1530: card()}, [1530]), [(1530, [])])
+
+    def test_an_open_blocker_without_a_pr_holds_the_card_back(self):
+        cards = {1530: card(blockers=[(1528, False), (1999, False)])}
+        self.assertEqual(ready(cards, [1530]), [])
+
+    def test_only_listed_cards_start_and_in_the_listed_order(self):
+        cards = {1530: card(), 1533: card(), 1999: card()}
+        self.assertEqual([n for n, _ in ready(cards, [1533, 1530])], [1533, 1530])
+
+    def test_a_card_that_is_not_to_do_or_not_mine_is_left_alone(self):
+        cards = {1530: card(status="in-progress"), 1533: card(mine=False), 1535: card(status="done")}
+        self.assertEqual(ready(cards, [1530, 1533, 1535]), [])
+
+    def test_a_started_card_or_one_with_an_open_pr_is_not_started_again(self):
+        cards = {1530: card(), 1528: card(), 1531: card()}
+        self.assertEqual([n for n, _ in ready(cards, [1530, 1528, 1531], started=[1530])], [1531])
+
+    def test_a_chain_waits_for_the_card_before_it(self):
+        # 1533 is blocked by 1530, which has no PR yet: it starts after 1530 got one
+        cards = {1530: card(), 1533: card(blockers=[(1530, False)])}
+        self.assertEqual(ready(cards, [1530, 1533]), [(1530, [])])
+
+
+class PrCards(unittest.TestCase):
+    def test_a_pr_belongs_to_the_card_named_in_its_branch_or_title(self):
+        self.assertEqual(next_cards.pr_cards(PRS), {1528: 455, 1534: 467, 1537: 483})
+        self.assertEqual(next_cards.pr_cards([{"number": 9, "title": "refactor [ACME-1511]", "headRefName": "x"}]),
+                         {1511: 9})
+
+
+class Run(unittest.TestCase):
+    def setUp(self):
+        self.started, self.notes = [], []
+
+    def start(self, number, on_prs):
+        self.started.append((number, on_prs))
+
+    def run_next(self, cards, allowed, active=0, limit=2, skipped=None):
+        return next_cards.run(FakeTracker(cards), allowed, [], PRS, active, limit, self.start, self.notes.append,
+                              skipped if skipped is not None else set())
+
+    def test_it_starts_ready_cards_up_to_the_free_capacity_and_tells_the_owner(self):
+        cards = {1530: card(blockers=[(1528, False)]), 1533: card(), 1535: card()}
+        self.run_next(cards, [1530, 1533, 1535], active=1, limit=2)
+        self.assertEqual(self.started, [(1530, [455])])
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("1530", self.notes[0])
+        self.assertIn("Что сделать: ничего", self.notes[0])
+
+    def test_nothing_starts_when_the_capacity_is_used(self):
+        self.run_next({1530: card()}, [1530], active=2, limit=2)
+        self.assertEqual(self.started, [])
+
+    def test_a_card_that_fails_to_start_is_reported_once_and_skipped_after_that(self):
+        def failing(number, on_prs):
+            raise next_cards.StartFailed("PR #467 does not merge with #483")
+        skipped = set()
+        for _ in range(2):
+            next_cards.run(FakeTracker({1530: card()}), [1530], [], PRS, 0, 2, failing, self.notes.append, skipped)
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("does not merge", self.notes[0])
+        self.assertEqual(skipped, {1530})
+
+
+if __name__ == "__main__":
+    unittest.main()

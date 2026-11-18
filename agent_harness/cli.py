@@ -7,7 +7,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import assign, config, git_tools, kanban_run, report, tracker, usage
+from . import assign, config, git_tools, kanban_run, next_cards, report, tracker, usage
 from .governor import verdict
 
 
@@ -92,6 +92,41 @@ def pick_pair(machine, args):
                             worker=args.worker, reviewer=args.reviewer)
 
 
+def run_next_command(machine, notify, limit, dry_run):
+    """Starts the `auto_cards` of every project that are ready (see next_cards.py)."""
+    for project in machine.projects.values():
+        if not project.auto_cards:
+            continue
+        state_dir = state_dir_of(project.repo)
+        runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
+        started = {int(s["number"]) for s in runs if s.get("number")}
+        active = sum(1 for s in runs if s["phase"] in ("PREPARE", "RUNNING", "VERIFY_FIX"))
+        prs = json.loads(subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json",
+                                         "number,title,headRefName"], cwd=project.repo, check=True,
+                                        capture_output=True, text=True).stdout)
+        skip_file = state_dir / "next-skipped.json"
+        skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
+        tracker_ = tracker_for(project)
+        if dry_run:
+            for number, stack in next_cards.ready(tracker_, [n for n in project.auto_cards if n not in skipped],
+                                                  started, prs):
+                print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
+            print(f"{project.name}: {active} active, limit {limit}")
+            continue
+
+        def start(number, stack):
+            args = argparse.Namespace(worker=None, reviewer=None)
+            worker, reviewer = pick_pair(machine, args)
+            try:
+                kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
+            except kanban_run.KanbanError as error:
+                raise next_cards.StartFailed(str(error)) from error
+
+        next_cards.run(tracker_, project.auto_cards, started, prs, active, limit, start, notify, skipped)
+        skip_file.write_text(json.dumps(sorted(skipped)))
+    return 0
+
+
 def kanban_project(machine, run_or_project):
     for name, project in machine.projects.items():
         if run_or_project in (name, project.key) or run_or_project.startswith(f"{project.key}-"):
@@ -107,6 +142,13 @@ def run_kanban_command(args, machine):
                                                notify).items():
                 print(f"{run} {phase}")
             return 0
+        if args.action == "blocked":
+            blocks = [{**b, "project": project.name, "repo": project.repo}
+                      for project in machine.projects.values() for b in kanban_run.agent_blocks(state_dir_of(project.repo))]
+            print(json.dumps(blocks, indent=2, ensure_ascii=False) if blocks else "")
+            return 0
+        if args.action == "next":
+            return run_next_command(machine, notify, args.limit, args.dry_run)
         if args.action == "list":
             views = []
             for project in machine.projects.values():
@@ -194,6 +236,10 @@ def main(argv=None):
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
     kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
+    kb_actions.add_parser("blocked", help="runs whose board task waits for an answer (JSON; empty when none)")
+    kb_next = kb_actions.add_parser("next", help="start the project's auto_cards that are ready (for cron)")
+    kb_next.add_argument("--limit", type=int, default=2, help="runs active at once (default 2)")
+    kb_next.add_argument("--dry-run", action="store_true", help="print what would start, start nothing")
     kb_list = kb_actions.add_parser("list", help="every kanban run of every project")
     kb_list.add_argument("--json", action="store_true", help="the runs as the desktop card shows them")
     kb_list.add_argument("--all", action="store_true", help="with --json: published runs too")
