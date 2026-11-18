@@ -1,5 +1,6 @@
 #!/bin/sh
-# Refuses a push unless every new commit is by anon <anon@localhost> (author and committer) and dated in UTC.
+# Refuses a push unless every new commit is by anon <anon@localhost> (author and committer) and dated in UTC,
+# and while scripts/check-rules.py reports a rule restated outside its home file.
 # Enable once per clone: git config core.hooksPath .githooks
 z=0000000000000000000000000000000000000000
 while read -r lref lsha rref rsha; do
@@ -17,4 +18,9 @@ while read -r lref lsha rref rsha; do
     exit 1
   fi
 done
+check="$(git rev-parse --show-toplevel)/scripts/check-rules.py"
+if [ -f "$check" ] && ! python3 -I "$check"; then
+  echo "pre-push: a rule is restated outside its home file (RULES.md). Refused." >&2
+  exit 1
+fi
 exit 0
