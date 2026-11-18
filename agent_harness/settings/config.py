@@ -73,14 +73,6 @@ def expand(value):
     return str(Path(value).expanduser()) if value else value
 
 
-def project_for_epic(machine, epic_id):
-    key = epic_id.rsplit("-", 1)[0]
-    for project in machine.projects.values():
-        if project.key == key:
-            return project
-    raise ConfigError(f"no project with key {key} in the machine config")
-
-
 def merged(shared, local):
     """Shared settings overlaid by the machine's own: tables merge key by key, anything else is replaced."""
     out = {key: dict(value) if isinstance(value, dict) else value for key, value in shared.items()}

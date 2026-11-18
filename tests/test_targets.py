@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import epic  # noqa: E402
+from agent_harness import git_tools  # noqa: E402
 
 
 def git(repo, *args):
@@ -34,11 +34,11 @@ class DeliveryTarget(unittest.TestCase):
         git(self.repo, "branch", "release-9.12", "main")
         git(self.repo, "branch", "release-10.2", "main")
         git(self.repo, "push", "-q", "origin", "release-9.12", "release-10.2")
-        self.assertEqual(epic.resolve_target(self.repo, "release-*"),
+        self.assertEqual(git_tools.resolve_target(self.repo, "release-*"),
                          ("release-10.2", "origin/release-10.2"))
 
     def test_fixed_target_does_not_require_fetch(self):
-        self.assertEqual(epic.resolve_target(self.repo, "main"), ("main", "main"))
+        self.assertEqual(git_tools.resolve_target(self.repo, "main"), ("main", "main"))
 
 
 if __name__ == "__main__":

@@ -83,53 +83,6 @@ class Report(unittest.TestCase):
         self.assertIn("effort", report.table(rows, by=("role", "effort")).splitlines()[0])
 
 
-class Compare(unittest.TestCase):
-    def test_workers_are_compared_per_task(self):
-        from agent_harness import report
-        states = [{"tasks": [
-            {"status": "accepted", "rejects": 1, "task": {"worker": ["claude-work", "sonnet"], "rounds": 3, "turns": 6,
-                                                         "verify_failures": 1, "worker_session": "s1"}},
-            {"status": "accepted", "rejects": 0, "task": {"worker": ["codex", "gpt-6.1-terra"], "rounds": 1, "turns": 3,
-                                                         "verify_failures": 0, "worker_session": "s2"}},
-            {"status": "working", "blocked": ["x"], "rejects": 0, "task": {"worker": ["codex", "gpt-6.1-terra"], "rounds": 0, "turns": 1,
-                                                            "verify_failures": 0, "worker_session": "s3"}},
-            {"status": "queued", "rejects": 0, "task": None}]}]
-        rows = report.compare_rows(states, [])
-        self.assertEqual(rows[("codex", "gpt-6.1-terra")]["tasks"], 2)
-        self.assertEqual((rows[("codex", "gpt-6.1-terra")]["done"], rows[("codex", "gpt-6.1-terra")]["blocked"]), (1, 1))
-        self.assertEqual(rows[("claude-work", "sonnet")]["rounds"], 3)
-        table = report.compare_table(rows)
-        self.assertIn("codex:gpt-6.1-terra", table)
-        self.assertIn("claude-work:sonnet", table)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class EpicCost(unittest.TestCase):
-    def test_turns_are_counted_per_role_for_the_sessions_the_epic_holds(self):
-        import tempfile
-        state = {"sessions": {"architect": {"id": "a1"}}, "tasks": [{"task": {"worker_session": "w1", "reviewer_session": "r1"}}]}
-        lines = [
-            {"at": "t1", "role": "architect", "pool": "codex", "session_id": "a1", "cost_usd": 0.0,
-             "tokens": {"output": 10, "cache_read": 100}},
-            {"at": "t2", "role": "worker", "pool": "codex", "session_id": "w1", "tokens": {"output": 5, "cache_read": 300}},
-            {"at": "t3", "role": "worker", "pool": "codex", "session_id": "w1", "tokens": {"output": 5, "cache_read": 600}},
-            {"at": "t4", "role": "reviewer", "pool": "claude-work", "session_id": "r1", "cost_usd": 0.4,
-             "tokens": {"output": 2, "cache_read": 50}},
-            {"at": "t5", "role": "worker", "pool": "codex", "session_id": "other", "tokens": {"output": 99}},
-        ]
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as handle:
-            handle.write("\n".join(json.dumps(line) for line in lines))
-        rows = report.epic_cost([handle.name], state)
-        self.assertEqual(rows[("worker", "codex")]["turns"], 2)
-        self.assertEqual(rows[("worker", "codex")]["cache_read"], 900)
-        self.assertEqual(rows[("reviewer", "claude-work")]["cost"], 0.4)
-        self.assertNotIn(99, [r["output"] for r in rows.values()])
-        self.assertIn("n/a", report.cost_table(rows))
-
-
 class AcrossMachines(unittest.TestCase):
     def test_rows_of_two_machines_sit_side_by_side_and_keep_their_own_numbers(self):
         mine = {("claude-work", "opus"): {"turns": 2, "five_hour_pct": 3.0, "week_pct": 1.0, "dropped_turns": 0,
@@ -140,3 +93,7 @@ class AcrossMachines(unittest.TestCase):
         text = report.table(both, by=("machine", "pool", "model"))
         self.assertIn("laptop", text)
         self.assertIn("home server", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

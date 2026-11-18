@@ -21,7 +21,7 @@ import subprocess
 from pathlib import Path
 
 from . import pr_rules
-from .epic import gh_open_pr, git, resolve_target, slug
+from .git_tools import gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
 WORKER = "worker"

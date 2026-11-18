@@ -27,10 +27,10 @@ weekly_buffer = 10
 [owner]
 channel = "telegram:<chat id>"   # hermes send -t <channel>
 
-# One table per project whose issues this machine runs as epics (`harness epic start <project> <issue>`).
+# One table per project whose cards this machine runs (`harness kanban start <project> <number>`).
 [projects.study-app]
 repo = "~/work/study-app"
-key = "EC"                       # issue 7 is epic EC-7; commits end with `Task: EC-7`
+key = "EC"                       # card 7 is run EC-7
 target = "main"                  # the delivery branch
 identity = "anon <anon@localhost>"
 utc = true
@@ -42,6 +42,6 @@ ca_file = "~/.config/forgejo/local-ca.pem"
 # with the harness's network; the worker's sandbox may have none. A failure goes to the owner, not to a worker turn.
 prepare = "/home/<you>/work/study-app/.venv/bin/pip install -q -e ."
 # verify: a shell command the harness itself runs on the task HEAD (in the task worktree, with the harness's network)
-# before a DONE is accepted. Without it the orchestrator is told that no verification ran.
+# before the pull request is opened.
 verify = "/home/<you>/work/study-app/.venv/bin/python -m pytest -q tests"
 notes = """Run the tests with /home/<you>/work/study-app/.venv/bin/python -m pytest -q tests (from your worktree; absolute paths: role sessions have their own HOME)."""

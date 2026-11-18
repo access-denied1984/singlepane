@@ -40,13 +40,13 @@ class ConnectRoles(unittest.TestCase):
     def test_default_roles_are_the_harness_roles(self):
         root = self.connect()
         names = sorted(p.stem for p in (root / ".codex" / "agents").glob("*.toml"))
-        self.assertEqual(names, ["architect", "critic", "orchestrator", "reviewer", "worker"])
+        self.assertEqual(names, ["architect", "critic", "reviewer", "worker"])
 
     def test_claude_agent_carries_model_effort_and_tools_from_the_role(self):
         root = self.connect(["architect", "worker"])
         architect, body = frontmatter((root / ".claude" / "agents" / "architect.md").read_text())
         self.assertEqual(architect["model"].strip(), "opus")
-        self.assertEqual(architect["effort"].strip(), "high")
+        self.assertEqual(architect["effort"].strip(), "medium")
         self.assertEqual(architect["tools"].strip(), "Read, Grep, Glob, Bash")
         self.assertIn("You design one epic", body)
         worker, _ = frontmatter((root / ".claude" / "agents" / "worker.md").read_text())
@@ -59,17 +59,12 @@ class ConnectRoles(unittest.TestCase):
         root = self.connect(["critic", "worker"])
         critic = tomllib.loads((root / ".codex" / "agents" / "critic.toml").read_text())
         self.assertEqual(critic["name"], "critic")
-        self.assertEqual(critic["model_reasoning_effort"], "high")
+        self.assertEqual(critic["model_reasoning_effort"], "medium")
         self.assertEqual(critic["sandbox_mode"], "read-only")
         self.assertIn("cut corners", critic["description"])
         self.assertIn("Design review", critic["developer_instructions"])
         worker = tomllib.loads((root / ".codex" / "agents" / "worker.toml").read_text())
         self.assertEqual(worker["sandbox_mode"], "workspace-write")
-
-    def test_effort_without_base_takes_the_first_event(self):
-        root = self.connect(["orchestrator"])
-        fields, _ = frontmatter((root / ".claude" / "agents" / "orchestrator.md").read_text())
-        self.assertEqual(fields["effort"].strip(), "low")
 
     def test_legacy_lens_role_still_connects(self):
         root = self.connect(["reviewer-failures"])

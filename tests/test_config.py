@@ -86,9 +86,6 @@ token_file = "~/.config/forgejo/harness-token"
         self.assertEqual((project.key, project.target, project.detail, project.utc), ("EC", "master", "minimal", False))
         self.assertEqual(project.repo, str(Path.home() / "work/study-app"))
         self.assertEqual(machine.owner_channel, "telegram:1")
-        self.assertIs(config.project_for_epic(machine, "EC-12"), project)
-        with self.assertRaises(config.ConfigError):
-            config.project_for_epic(machine, "ACME-1")
 
     def test_project_needs_repo_and_key(self):
         with self.assertRaises(config.ConfigError):

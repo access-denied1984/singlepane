@@ -8,8 +8,7 @@ from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parent.parent / "harness"
 PYTHONS = sorted({sys.executable, *glob.glob(str(Path.home() / ".hermes/tools/python-*/bin/python3"))})
-COMMANDS = [[], ["status"], ["task"], ["epics"], ["report"], ["epic"], ["epic", "start"], ["epic", "answer"],
-            ["epic", "resume"], ["epic", "pause"], ["epic", "deliver"], ["epic", "show"]]
+COMMANDS = [[], ["status"], ["report"], ["kanban"], ["kanban", "start"], ["kanban", "list"]]
 
 
 class Help(unittest.TestCase):
