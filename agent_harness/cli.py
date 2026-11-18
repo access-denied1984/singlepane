@@ -145,7 +145,9 @@ def run_kanban_command(args, machine):
             return 0
         if args.action == "blocked":
             blocks = [{**b, "project": project.name, "repo": project.repo}
-                      for project in machine.projects.values() for b in kanban_run.agent_blocks(state_dir_of(project.repo))]
+                      for project in machine.projects.values()
+                      for b in kanban_run.agent_blocks(state_dir_of(project.repo))
+                      + [{"kind": "owner_threads", **o} for o in kanban_run.owner_threads(state_dir_of(project.repo))]]
             print(json.dumps(blocks, indent=2, ensure_ascii=False) if blocks else "")
             return 0
         if args.action == "next":
@@ -192,6 +194,9 @@ def run_kanban_command(args, machine):
         if args.action == "publish":
             print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project)))
             return 0
+        if args.action == "announce":
+            print(kanban_run.announce_fix(state_dir, args.run, notify))
+            return 0
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
@@ -235,6 +240,8 @@ def main(argv=None):
                         help="the reviewer's profile (default: the least busy pool of another family)")
     kb_actions.add_parser("publish", help="the owner's «ок <PR>»: push the fixes, post replies, ask reviewers again"
                           ).add_argument("run")
+    kb_actions.add_parser("announce", help="tell the owner the fixes wait for his «ок <PR>» (after the orchestrator "
+                          "settled the owner threads)").add_argument("run")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
     kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")

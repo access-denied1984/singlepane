@@ -361,6 +361,18 @@ def fix_ready(project, state_dir, s, notify):
                                  notify)
     s.update(phase="WAITING_OK", ready=head)
     save(state_dir, s)
+    return announce(s, assessment, notify)
+
+
+def announce_fix(state_dir, run_id, notify):
+    """Tells the owner the fixes wait for his «ок <PR>», once no thread is left for the owner to decide."""
+    s = load(state_dir, run_id)
+    if s.get("kind") != "fix" or s["phase"] != "WAITING_OK":
+        raise KanbanError(f"{run_id} is not a fix run waiting for the owner's ok (phase {s['phase']})")
+    return announce(s, json.loads(Path(s["assessment"]).read_text()), notify)
+
+
+def announce(s, assessment, notify):
     count = {k: sum(1 for i in assessment if i.get("verdict") == k) for k in ("fixed", "fixed_differently", "disagree", "owner")}
     who = ", ".join(s["reviewers"]) or "никого"
     lines = [f"🛠 PR #{s['pr_number']} «{s['title']}»: правки по замечаниям готовы, проверка прошла.",
@@ -371,12 +383,9 @@ def fix_ready(project, state_dir, s, notify):
         if item.get("verdict") in ("fixed_differently", "disagree"):
             lines.append(f"   • {item.get('why', '')}")
     if count["owner"]:
-        lines += [f"❓ решаешь ты: {count['owner']}"] + [f"   • {i.get('why', '')}" for i in assessment
-                                                        if i.get("verdict") == "owner"]
-        lines.append("Что сделать: ответь в чате с Hermes по пунктам ❓.")
-    else:
-        lines.append(f"Что сделать: ответь «ок {s['pr_number']}» — запушу, отвечу в тредах и попрошу {who} посмотреть "
-                     f"снова. Не согласен с чем-то — напиши, что поменять.")
+        return s["phase"]      # the orchestrator settles these threads (`kanban blocked`) and the owner is told after
+    lines.append(f"Что сделать: ответь «ок {s['pr_number']}» — запушу, отвечу в тредах и попрошу {who} посмотреть "
+                 f"снова. Не согласен с чем-то — напиши, что поменять.")
     notify("\n".join(lines))
     return s["phase"]
 
@@ -484,6 +493,22 @@ def agent_blocks(state_dir, board=None, crashes_too=False):
         out.append({"run": s["id"], "task": s["tasks"][-1], "ref": s["ref"], "title": s["title"], "worker": s["worker"],
                     "reviewer": s["reviewer"], "worktree": s["worktree"],
                     "reason": payload.get("reason") or payload.get("error") or "see the board"})
+    return out
+
+
+def owner_threads(state_dir):
+    """Fix runs whose assessment has threads the writer left to the owner: the orchestrator decides them (a code
+    change goes back to a writer, a question is answered), records the verdict in the assessment and the owner gets
+    the usual «ок <PR>» message when none is left."""
+    out = []
+    for path in run_files(state_dir):
+        s = json.loads(path.read_text())
+        if s.get("kind") != "fix" or s.get("phase") != "WAITING_OK":
+            continue
+        asked = [{"thread": i["thread"], "why": i.get("why", "")}
+                 for i in json.loads(Path(s["assessment"]).read_text()) if i.get("verdict") == "owner"]
+        if asked:
+            out.append({"run": s["id"], "pr": s["pr_number"], "assessment": s["assessment"], "threads": asked})
     return out
 
 

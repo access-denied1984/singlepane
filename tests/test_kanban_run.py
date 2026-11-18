@@ -472,6 +472,30 @@ class FixPr(KanbanRun):
         self.assertEqual(self.posted[1][3], "repos/o/r/pulls/9/requested_reviewers")
         self.assertEqual(len(self.posted), 2)
 
+    def test_owner_threads_of_a_fix_waiting_for_ok_are_listed_for_the_orchestrator(self):
+        s = self.start_fix()
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "-am", "fix(x): six [NT-7]")
+        (tree / "ok.flag").write_text("")
+        Path(s["assessment"]).write_text(json.dumps([
+            {"thread": "T1", "verdict": "owner", "why": "Which first?", "reply": None},
+            {"thread": "T2", "verdict": "fixed", "why": "done", "reply": None}]))
+        self.board_set("t_1", "done")
+        self.deliver("nt-pr9")
+        [item] = kanban_run.owner_threads(self.state_dir)
+        self.assertEqual((item["run"], item["pr"], item["threads"]), ("nt-pr9", 9, [{"thread": "T1", "why": "Which first?"}]))
+        self.assertTrue(item["assessment"].endswith("nt-pr9.assessment.json"))
+        self.assertNotIn("❓", " ".join(self.sent))       # the owner is not asked: the orchestrator decides
+        self.assertEqual(self.sent, [])
+        Path(s["assessment"]).write_text(json.dumps([
+            {"thread": "T1", "verdict": "disagree", "why": "Reset is the card's contract.", "reply": "Kept."},
+            {"thread": "T2", "verdict": "fixed", "why": "done", "reply": None}]))
+        self.assertEqual(kanban_run.announce_fix(self.state_dir, "nt-pr9", self.sent.append), "WAITING_OK")
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("Что сделать: ответь «ок 9»", self.sent[0])
+        self.assertEqual(kanban_run.owner_threads(self.state_dir), [])
+
     def test_a_thread_for_the_owner_blocks_publish(self):
         s = self.start_fix()
         Path(s["assessment"]).write_text(json.dumps([{"thread": "T1", "verdict": "owner", "why": "?", "reply": None}]))
