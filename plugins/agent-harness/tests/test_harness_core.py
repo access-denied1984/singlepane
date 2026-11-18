@@ -24,8 +24,9 @@ class Cache(unittest.TestCase):
         self.harness = self.dir / "harness"
         self.write_harness(EPICS)
 
-    def write_harness(self, epics, fail=False):
+    def write_harness(self, epics, fail=False, runs=()):
         (self.dir / "epics.json").write_text(json.dumps(epics))
+        (self.dir / "kanban.json").write_text(json.dumps(list(runs)))
         (self.dir / "fail").write_text("1" if fail else "")
         self.harness.write_text(f"""#!{sys.executable}
 import os, sys
@@ -45,6 +46,12 @@ print((here / (sys.argv[1] + ".json")).read_text())
         snap = harness_core.Cache(str(self.harness)).snapshot()
         self.assertEqual([e["id"] for e in snap["epics"]], ["EC-2", "EC-3"])
         self.assertEqual((snap["waiting_owner"], snap["error"]), (1, None))
+
+    def test_kanban_runs_come_before_the_old_epics(self):
+        self.write_harness(EPICS, runs=[{"id": "nt-pr9", "kind": "kanban", "phase": "WAITING_OWNER", "tasks": []}])
+        snap = harness_core.Cache(str(self.harness)).snapshot()
+        self.assertEqual([e["id"] for e in snap["epics"]], ["nt-pr9", "EC-2", "EC-3"])
+        self.assertEqual(snap["waiting_owner"], 2)
 
     def test_the_cache_holds_for_the_ttl_and_force_skips_it(self):
         cache = harness_core.Cache(str(self.harness), ttl=60)

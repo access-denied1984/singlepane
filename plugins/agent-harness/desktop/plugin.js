@@ -51,14 +51,14 @@ function Chip() {
 }
 
 const PHASE = { RUN: 'RUN', WAITING_OWNER: 'WAITING', WAITING_BUDGET: 'NO BUDGET', PAUSED: 'PAUSED', READY: 'READY',
-  STOPPED: 'STOPPED', DONE: 'DONE' }
+  STOPPED: 'STOPPED', DONE: 'PR OPEN' }
 const MARK = { accepted: '✓', queued: '·', working: '▸', submitted: '▸', waiting_answer: '?' }
 const minutes = iso => Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000))
 
 function EpicCard({ epic, sessionId }) {
   const answer = text => {
     haptic('tap')
-    if (!host.composer.submit(sessionId ?? null, `${epic.id} ${text}`)) {
+    if (!host.composer.submit(sessionId ?? null, epic.kind === 'kanban' ? text : `${epic.id} ${text}`)) {
       host.notify({ kind: 'warning', message: 'Open that chat to answer' })
     }
   }
@@ -71,6 +71,13 @@ function EpicCard({ epic, sessionId }) {
           jsx('span', { className: 'font-semibold', children: epic.id }),
           jsx('span', { className: 'rounded border border-(--ui-stroke-secondary) px-1.5 text-[0.6875rem] text-(--ui-text-tertiary)', children: PHASE[epic.phase] ?? epic.phase }),
           jsx('span', { className: 'truncate text-(--ui-text-tertiary)', children: epic.title })
+        ]
+      }),
+      (epic.pr || epic.board) && jsxs('div', {
+        className: 'flex gap-3 text-xs text-(--ui-text-tertiary)',
+        children: [
+          epic.pr && jsx('a', { href: epic.pr, target: '_blank', rel: 'noreferrer', className: 'underline', children: `PR #${epic.pr.split('/').pop()}` }),
+          epic.board && jsx('span', { children: `board ${epic.board}` })
         ]
       }),
       epic.step && jsxs('div', {
@@ -102,7 +109,7 @@ function EpicCard({ epic, sessionId }) {
               size: 'xs', variant: o === epic.recommendation ? 'default' : 'outline', onClick: () => answer(o), children: o
             }, o))
           }),
-          jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: `reply here or in Telegram: "${epic.id} <answer>"` })
+          jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: epic.kind === 'kanban' ? 'press the button, or reply here or in Telegram' : `reply here or in Telegram: "${epic.id} <answer>"` })
         ]
       }),
     ]
@@ -127,14 +134,14 @@ function Page() {
       data?.error && jsx('div', { className: 'text-sm text-(--ui-text-secondary)', children: data.error }),
       data && (data.epics.length
         ? jsx('div', { className: 'flex flex-col gap-2', children: data.epics.map(e => jsx(EpicCard, { epic: e, sessionId: null }, e.id)) })
-        : jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'No open epics.' }))
+        : jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'Nothing running.' }))
     ]
   })
 }
 
 function EpicDirective({ attrs, sessionId }) {
   const { data, isError, refetch } = useEpics(10_000)
-  const id = typeof attrs?.id === 'string' && /^[A-Z][A-Z0-9]*-\d+$/.test(attrs.id) ? attrs.id : null
+  const id = typeof attrs?.id === 'string' && /^[A-Za-z][A-Za-z0-9]*-[A-Za-z]*\d+$/.test(attrs.id) ? attrs.id : null
   const epics = data ? (id ? data.epics.filter(e => e.id === id) : attrs?.id === 'all' ? data.epics : []) : []
   const missing = !!data && !!id && !epics.length
   // an epic created a moment ago is not in the cache yet: ask the backend to read it now, once
@@ -145,7 +152,7 @@ function EpicDirective({ attrs, sessionId }) {
   if (isError) return jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'agent-harness: backend unreachable' })
   if (!data) return jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'loading the epic…' })
   if (!epics.length) {
-    return jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: id ? (asked ? `${id}: no open epic with this id` : `${id}: looking…`) : attrs?.id === 'all' ? 'No open epics.' : `::epic needs id="<EPIC>" or id="all"` })
+    return jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: id ? (asked ? `${id}: no open epic with this id` : `${id}: looking…`) : attrs?.id === 'all' ? 'Nothing running.' : `::epic needs id="<EPIC>" or id="all"` })
   }
   return jsx('div', { className: 'flex flex-col gap-2', children: epics.map(e => jsx(EpicCard, { epic: e, sessionId }, e.id)) })
 }
