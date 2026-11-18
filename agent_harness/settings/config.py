@@ -128,6 +128,7 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         if spec.get("delivery", "push") not in ("push", "pr"):
             raise ConfigError(f"project {name}: delivery must be 'push' or 'pr', not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
+        spec.pop("team_docs", None)   # read by scripts/sync-team-docs.py, not by the harness
         known = {f.name for f in fields(Project)} - {"name"}
         unknown = sorted(set(spec) - known)
         if unknown:

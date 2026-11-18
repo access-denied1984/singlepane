@@ -159,8 +159,10 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.deliver(), "PR_OPEN")
         pr = self.opened[0]
         self.assertEqual((pr["base"], pr["head"], pr["title"]), ("master", "feat/nt-7/make-x-fast",
-                                                                 "perf(x): make x fast [NT-7]"))
-        self.assertIn("[NT-7] https://tracker/t/7", pr["body"])
+                                                                 "perf: make x fast [NT-7]"))
+        self.assertTrue(pr["body"].startswith("[NT-7](https://tracker/t/7)\n\n## What changed\n- X is cached now."))
+        self.assertIn("## Checks\n- `test -f ok.flag` — passed (exit 0).", pr["body"])
+        self.assertNotIn("## Notes", pr["body"])
         self.assertIn("X is cached now.", pr["body"])
         self.assertEqual((pr["labels"], pr["reviewers"]), (["backend only"], ["alice"]))
         self.assertIn("feat/nt-7/make-x-fast", git(self.dir / "origin.git", "branch"))
@@ -212,7 +214,7 @@ class KanbanRun(unittest.TestCase):
         self.board_set("t_2", "done")
         self.assertEqual(self.deliver("nt-8"), "PR_OPEN")
         self.assertEqual(self.opened[-1]["base"], "feat/nt-7/make-x-fast")
-        self.assertIn("Stacked on https://pr/1", self.opened[-1]["body"])
+        self.assertIn("## Notes\n- Stacked on https://pr/1: merge that PR first.", self.opened[-1]["body"])
 
     # ---- sweep
 

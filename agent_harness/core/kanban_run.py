@@ -16,6 +16,7 @@ State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
 """
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -186,13 +187,11 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
         if parent.get("phase") == "PR_OPEN":
             base = parent["branch"]
     subject = git(worktree, "log", "--reverse", "--format=%s", f"{s['base']}..HEAD").splitlines()[0]
-    title = subject if s["ref"].lower() in subject.lower() else f"{subject} [{s['ref']}]"
+    title = pr_title(subject, s["ref"])
     link = getattr(tracker, "url", lambda number: "")(s["number"])
-    body = "\n".join([f"[{s['ref']}] {link}".strip(), "",
-                      *([f"Stacked on {load(state_dir, s['parent']).get('pr')}", ""] if base != s["target"] else []),
-                      "## What changes", summary or s["title"], "",
-                      "## Checks", *([f"- `{project.verify.replace('{base}', s['base_sha'])}`: passed"]
-                                     if project.verify else ["- no project check configured"])])
+    stacked = load(state_dir, s["parent"]).get("pr") if base != s["target"] else None
+    verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
+    body = pr_body(s["ref"], link, summary or s["title"], verify, stacked)
     changed = git(worktree, "diff", "--name-only", f"{s['base']}...HEAD").splitlines()
     areas = pr_rules.touched(changed, project.areas)
     url = open_pr(repo=worktree, base=base, head=s["branch"], title=title, body=body,
@@ -202,6 +201,25 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
     save(state_dir, s)
     notify(f"✅ {s['ref']} {s['title']}: PR {url} (base {base}). Merging is yours.")
     return s["phase"]
+
+
+def pr_title(subject, ref):
+    """The team's PR title: `<type>: <specific change> [<ref>]`, so a commit's scope `feat(user):` is dropped."""
+    subject = re.sub(r"^(\w+)\([^)]*\)(!?):", r"\1\2:", subject)
+    subject = re.sub(r"\s*\[[^\]]*\]\s*$", "", subject)
+    return f"{subject} [{ref}]"
+
+
+def pr_body(ref, link, summary, verify, stacked):
+    """The team's PR text: task link, What changed, Checks with the observed result, Notes when needed."""
+    changed = summary.strip()
+    if not changed.lstrip().startswith("-"):
+        changed = f"- {changed}"
+    lines = [f"[{ref}]({link})" if link else f"[{ref}]", "", "## What changed", changed, "", "## Checks",
+             f"- `{verify}` — passed (exit 0)." if verify else "- No project check is configured."]
+    if stacked:
+        lines += ["", "## Notes", f"- Stacked on {stacked}: merge that PR first."]
+    return "\n".join(lines)
 
 
 def verify_failed(project, state_dir, s, reason, notify):

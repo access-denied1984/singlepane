@@ -18,7 +18,7 @@ closest category and is raised at the next retro.
 | `verdict` | Agent findings: `accepted`, `rejected` (not a real defect), `deferred` (real, left on purpose), `suppressed` (the reviewer saw it but did not report it). Human findings: `accepted` (the defect is real on the merits, not merely fixed because it was asked), `disputed` (the comment is wrong or its fix is worse than an alternative), or null when not yet assessed. A human comment is a claim like an agent finding: retros and replay count only assessed records as defects. |
 | `rule_existed` | Whether a written rule already covered it: true, false or null when not yet checked. |
 | `target` | The kind of guidance that would prevent it (`core/knowledge-kinds.md`): `style`, `automation`, `work-rule`, `checklist`, `decision` or `preference`. |
-| `rule_ref` | The id of the guide item that covers it (`BE-11`), or null. |
+| `rule_ref` | The id of the guide item that covers it (`BE-05`), or null. |
 | `rule_status` | `covered` (an item exists and was broken), `not-covered`, or `contradicted` (the finding disagrees with an item). |
 | `fix` | Commit that fixed it, if any. |
 | `body` | Verbatim human comment; null for agent findings. |
