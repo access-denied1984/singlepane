@@ -43,6 +43,24 @@ def kanban(*args):
     return done.stdout
 
 
+def worktree_path(repo, run_id):
+    """`<repo>/.worktrees/<run>`: never inside `.git`, where TypeScript reports TS2742 for every zod schema type."""
+    return Path(repo) / ".worktrees" / run_id
+
+
+def move_out_of_git(state_dir, s):
+    """Runs started before the rule kept their worktree under `.git`: move it once the board task is done."""
+    tree = Path(s["worktree"])
+    if ".git" not in tree.parts:
+        return
+    repo = Path(state_dir).parent.parent
+    target = worktree_path(repo, s["id"])
+    target.parent.mkdir(exist_ok=True)
+    git(repo, "worktree", "move", str(tree), str(target))
+    s["worktree"] = str(target)
+    save(state_dir, s)
+
+
 def runs_dir(state_dir):
     return Path(state_dir) / "kanban"
 
@@ -110,7 +128,7 @@ def start(project, number, state_dir, tracker, on=None, worker=WORKER, reviewer=
         base_ref = f"origin/{parent['branch']}"
     ref = f"{project.key}-{number}".upper()
     branch = f"{project.branch_type}/{project.key}-{number}/{slug(issue['title'])}".lower()
-    worktree = Path(state_dir) / "worktrees" / run_id
+    worktree = worktree_path(repo, run_id)
     git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
     if (repo / "AGENTS.md").is_file() and not (worktree / "AGENTS.md").exists():
         (worktree / "AGENTS.md").write_text((repo / "AGENTS.md").read_text())
@@ -218,7 +236,7 @@ def fix_pr(project, number, state_dir, worker=WORKER, reviewer=REVIEWER, feedbac
     if not pr["threads"]:
         raise KanbanError(f"PR #{number} has no unresolved review threads")
     git(repo, "fetch", "-q", "origin", pr["headRefName"])
-    worktree = Path(state_dir) / "worktrees" / run_id
+    worktree = worktree_path(repo, run_id)
     git(repo, "worktree", "add", "-q", "-B", f"harness/{run_id}", str(worktree), f"origin/{pr['headRefName']}")
     if (repo / "AGENTS.md").is_file() and not (worktree / "AGENTS.md").exists():
         (worktree / "AGENTS.md").write_text((repo / "AGENTS.md").read_text())
@@ -338,6 +356,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
         return s["phase"]
     if status != "done":
         return s["phase"]
+    move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
         return fix_ready(project, state_dir, s, notify)
     worktree = Path(s["worktree"])
