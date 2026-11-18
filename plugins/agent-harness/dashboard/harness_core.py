@@ -1,4 +1,4 @@
-"""agent-harness backend logic (stdlib only): `harness kanban list --json` and `harness epics --json`, cached.
+"""agent-harness backend logic (stdlib only): `harness kanban list --json`, cached.
 
 It only reads state files (no provider calls, no model turn), so a short cache is enough and a card that asks
 right after a state change sees it: `snapshot(force=True)` skips the cache. A failed call keeps the last data
@@ -38,15 +38,10 @@ class Cache:
         now = time.time()
         with self._lock:
             if force or self.at is None or now - self.at >= self.ttl:
-                found, errors = [], []
-                for args in (("kanban", "list"), ("epics",)):   # Kanban card runs first, then the old epic runs
-                    try:
-                        found += self.run(*args)
-                    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
-                        errors.append(f"{' '.join(args)}: {error}")
-                if found or not errors:
-                    self.epics, self.at = found, time.time()
-                self.error = "; ".join(errors) or None
+                try:
+                    self.epics, self.at, self.error = self.run("kanban", "list"), time.time(), None
+                except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+                    self.error = f"kanban list: {error}"
         return payload(self.epics, self.at, self.error, time.time())
 
 
