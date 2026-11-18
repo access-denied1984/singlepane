@@ -56,9 +56,21 @@ const MARK = { accepted: '✓', queued: '·', working: '▸', submitted: '▸', 
 const minutes = iso => Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000))
 
 function EpicCard({ epic, sessionId }) {
-  const answer = text => {
+  const [busy, setBusy] = useState(false)
+  const answer = async text => {
     haptic('tap')
-    if (!host.composer.submit(sessionId ?? null, epic.kind === 'kanban' ? text : `${epic.id} ${text}`)) {
+    if (epic.kind === 'kanban') {
+      // «ок <PR>» on our own PR: the button does it, no chat turn
+      setBusy(true)
+      try {
+        const r = await rest(`/publish/${epic.id}`, { method: 'POST' })
+        host.notify({ kind: r.ok ? 'success' : 'error', message: r.ok ? `${text}: sent` : `${text} failed: ${r.output}` })
+      } catch (e) {
+        host.notify({ kind: 'error', message: `${text} failed: ${e?.message ?? e}` })
+      } finally { setBusy(false) }
+      return
+    }
+    if (!host.composer.submit(sessionId ?? null, `${epic.id} ${text}`)) {
       host.notify({ kind: 'warning', message: 'Open that chat to answer' })
     }
   }
@@ -106,10 +118,10 @@ function EpicCard({ epic, sessionId }) {
           (epic.options?.length > 0) && jsx('div', {
             className: 'flex flex-wrap gap-1.5',
             children: epic.options.map(o => jsx(Button, {
-              size: 'xs', variant: o === epic.recommendation ? 'default' : 'outline', onClick: () => answer(o), children: o
+              size: 'xs', variant: o === epic.recommendation ? 'default' : 'outline', disabled: busy, onClick: () => answer(o), children: busy ? 'sending…' : o
             }, o))
           }),
-          jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: epic.kind === 'kanban' ? 'press the button, or reply here or in Telegram' : `reply here or in Telegram: "${epic.id} <answer>"` })
+          jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: epic.kind === 'kanban' ? 'the button pushes, replies in the threads and asks the reviewers again' : `reply here or in Telegram: "${epic.id} <answer>"` })
         ]
       }),
     ]

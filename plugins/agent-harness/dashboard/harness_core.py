@@ -48,3 +48,13 @@ class Cache:
                     self.epics, self.at = found, time.time()
                 self.error = "; ".join(errors) or None
         return payload(self.epics, self.at, self.error, time.time())
+
+
+def act(harness, *args, timeout=300):
+    """A harness command the owner pressed a button for (e.g. `kanban publish <run>`): (ok, last output lines)."""
+    env = {k: v for k, v in os.environ.items() if k not in LAUNCHER_ONLY}
+    try:
+        done = subprocess.run([harness, *args], capture_output=True, text=True, env=env, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, str(error)
+    return done.returncode == 0, (done.stdout + done.stderr).strip()[-600:]
