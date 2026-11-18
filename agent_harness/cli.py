@@ -147,7 +147,8 @@ def run_kanban_command(args, machine):
             blocks = [{**b, "project": project.name, "repo": project.repo}
                       for project in machine.projects.values()
                       for b in kanban_run.agent_blocks(state_dir_of(project.repo))
-                      + [{"kind": "owner_threads", **o} for o in kanban_run.owner_threads(state_dir_of(project.repo))]]
+                      + [{"kind": "owner_threads", **o} for o in kanban_run.owner_threads(state_dir_of(project.repo))]
+                      + [{"kind": "board_task", **b} for b in kanban_run.board_blocks(state_dir_of(project.repo))]]
             print(json.dumps(blocks, indent=2, ensure_ascii=False) if blocks else "")
             return 0
         if args.action == "next":

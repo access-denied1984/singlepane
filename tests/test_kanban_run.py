@@ -222,6 +222,26 @@ class KanbanRun(unittest.TestCase):
                            "reviewer": "reviewer", "worktree": str(self.repo / ".worktrees" / "nt-7"),
                            "reason": "Which cache?"}])
 
+    def test_a_blocked_board_task_the_board_made_itself_is_in_triage_too(self):
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.board_set("t_1", "running")
+        listed = [{"id": "t_1", "title": "NT-7 Make X fast", "assignee": "worker", "status": "running"},
+                  {"id": "t_9", "title": "Bound the buffer", "assignee": "codex", "status": "blocked"}]
+        shown = {"t_9": {"task": {"id": "t_9", "status": "blocked", "workspace_path": "/w/pr9"},
+                         "events": [{"kind": "blocked", "payload": {"reason": "Which overflow policy?"}}]}}
+        [orphan] = kanban_run.board_blocks(self.state_dir, listed=lambda: listed, board=lambda task_id: shown[task_id])
+        self.assertEqual((orphan["task"], orphan["title"], orphan["worker"], orphan["reason"], orphan["worktree"]),
+                         ("t_9", "Bound the buffer", "codex", "Which overflow policy?", "/w/pr9"))
+
+    def test_a_blocked_task_that_a_run_covers_or_that_the_owner_paused_is_not_listed_twice(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        listed = [{"id": "t_1", "title": "NT-7", "assignee": "worker", "status": "blocked"}]
+        self.assertEqual(kanban_run.board_blocks(self.state_dir, listed=lambda: listed, board=lambda i: {}), [])
+        s["phase"] = "PAUSED"
+        s["tasks"] = ["t_1"]
+        kanban_run.save(self.state_dir, s)
+        self.assertEqual(kanban_run.board_blocks(self.state_dir, listed=lambda: listed, board=lambda i: {}), [])
+
     def test_a_run_that_is_not_blocked_by_the_agent_is_not_in_triage(self):
         kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.board_set("t_1", "running")

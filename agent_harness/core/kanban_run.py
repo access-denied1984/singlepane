@@ -512,6 +512,27 @@ def owner_threads(state_dir):
     return out
 
 
+def board_blocks(state_dir, listed=None, board=None):
+    """Blocked board tasks that no run of this project accounts for: the ones the board made itself (it splits a
+    big task into steps). The owner's paused runs are left alone."""
+    listed = listed or (lambda: json.loads(kanban("list", "--status", "blocked", "--json")))
+    board = board or board_task
+    known = set()
+    for path in run_files(state_dir):
+        s = json.loads(path.read_text())
+        known.update(s.get("tasks", []))
+    out = []
+    for task in listed():
+        if task["id"] in known:
+            continue
+        shown = board(task["id"])
+        reason = next((e["payload"].get("reason") for e in reversed(shown.get("events", []))
+                       if e.get("kind") == "blocked" and e.get("payload")), None)
+        out.append({"task": task["id"], "title": task["title"], "worker": task.get("assignee"),
+                    "worktree": (shown.get("task") or {}).get("workspace_path"), "reason": reason or "see the board"})
+    return out
+
+
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
     s = load(state_dir, run_id)
     if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
