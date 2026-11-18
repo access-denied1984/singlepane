@@ -216,10 +216,24 @@ def run_kanban_command(args, machine):
                 print(f"{run} {phase}")
             return 0
         if args.action == "list":
+            views = []
             for project in machine.projects.values():
                 for path in kanban_run.run_files(state_dir_of(project.repo)):
                     s = json.loads(path.read_text())
-                    print(f"{s['id']:<16}{s['phase']:<15}{s.get('pr') or s['tasks'][-1]}  {s['title']}")
+                    if args.json:
+                        if s["phase"] in ("PUBLISHED",) and not args.all:
+                            continue
+                        board = []
+                        for task_id in s["tasks"]:
+                            try:
+                                board.append(kanban_run.board_task(task_id))
+                            except kanban_run.KanbanError:
+                                pass
+                        views.append(kanban_run.view(s, board))
+                    else:
+                        print(f"{s['id']:<16}{s['phase']:<15}{s.get('pr') or s['tasks'][-1]}  {s['title']}")
+            if args.json:
+                print(json.dumps(views, ensure_ascii=False))
             return 0
         if args.action == "start":
             project = kanban_project(machine, args.project)
@@ -307,7 +321,9 @@ def main(argv=None):
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
     kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
-    kb_actions.add_parser("list", help="every kanban run of every project")
+    kb_list = kb_actions.add_parser("list", help="every kanban run of every project")
+    kb_list.add_argument("--json", action="store_true", help="the runs as the desktop card shows them")
+    kb_list.add_argument("--all", action="store_true", help="with --json: published runs too")
     epic_parser = commands.add_parser("epic", help="run a tracker issue as an epic with an orchestrator")
     actions = epic_parser.add_subparsers(dest="action", required=True)
     start = actions.add_parser("start", help="start the epic of an issue")

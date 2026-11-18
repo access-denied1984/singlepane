@@ -327,6 +327,50 @@ def publish(project, state_dir, run_id, notify, post=gh):
     return s["phase"]
 
 
+PHASES = {"RUNNING": "RUN", "VERIFY_FIX": "RUN", "PREPARE": "RUN", "WAITING_OK": "WAITING_OWNER",
+          "WAITING_OWNER": "WAITING_OWNER", "NO_CHANGES": "WAITING_OWNER", "PREPARE_FAILED": "STOPPED",
+          "PR_OPEN": "DONE", "PUBLISHED": "DONE", "PAUSED": "PAUSED"}
+OUTCOMES = {"review_requested": "handed to review", "changes_requested": "changes requested", "completed": "approved",
+            "blocked": "asked the owner", None: "working"}
+
+
+def view(s, board):
+    """One run as the desktop card shows it (the shape of `harness epics --json`): phase, who works now and
+    since when, one line per board run (worker and reviewer rounds), and the owner's question with buttons."""
+    import time
+    runs = [r for shown in board for r in shown.get("runs", [])]
+    task = board[-1]["task"] if board else {}
+    phase = PHASES.get(s["phase"], s["phase"])
+    if task.get("status") == "blocked" and s["phase"] != "PAUSED":
+        phase = "WAITING_OWNER"
+    out = {"id": s["id"], "kind": "kanban", "phase": phase, "title": s["title"], "pr": s.get("pr"),
+           "board": s["tasks"][-1] if s["tasks"] else None, "step": None, "step_since": None, "question": None,
+           "question_from": None, "options": [], "recommendation": None, "last": None, "current": None,
+           "tasks": [{"id": f"{i + 1}", "title": f"{r.get('profile')}: {OUTCOMES.get(r.get('outcome'), r.get('outcome'))}",
+                      "status": "working" if r.get("outcome") is None and not r.get("ended_at") else
+                      "accepted" if r.get("outcome") == "completed" else "submitted"} for i, r in enumerate(runs)]}
+    live = runs[-1] if runs and not runs[-1].get("ended_at") else None
+    if live and phase == "RUN":
+        out["step"] = f"{live.get('profile')} on board task {out['board']}"
+        out["step_since"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(live["started_at"])))
+        out["current"] = str(len(runs))
+    elif phase == "RUN" and s["phase"] in ("RUNNING", "VERIFY_FIX") and task.get("status") == "done":
+        out["step"] = "project check and delivery (next sweep, every 5 min)"
+    done = [r for r in runs if r.get("summary")]
+    if done:
+        out["last"] = done[-1]["summary"].splitlines()[0][:240]
+    if s["phase"] == "WAITING_OK":
+        number = s.get("pr_number")
+        out.update(question=f"PR #{number}: review feedback is ready. Push it, post the replies and ask "
+                            f"{', '.join(s.get('reviewers') or []) or 'nobody'} again?",
+                   question_from="harness", options=[f"ок {number}"], recommendation=f"ок {number}")
+    elif phase == "WAITING_OWNER":
+        reason = next((e.get("payload", {}).get("reason") for shown in reversed(board)
+                       for e in reversed(shown.get("events", [])) if e.get("kind") == "blocked"), None)
+        out.update(question=reason or s.get("error") or "see the board task", question_from="board")
+    return out
+
+
 def board_task(task_id):
     return json.loads(kanban("show", task_id, "--json"))
 

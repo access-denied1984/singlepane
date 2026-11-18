@@ -316,6 +316,23 @@ class FixPr(KanbanRun):
         self.assertEqual(kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
                                           self.sent.append), {})
 
+    def test_the_card_view_shows_who_works_and_the_owners_question(self):
+        s = self.start_fix()
+        board = [{"task": {"status": "running"}, "events": [],
+                  "runs": [{"profile": "worker", "outcome": "review_requested", "summary": "Fixed it.\nmore",
+                            "started_at": "1795000000", "ended_at": "1795000100"},
+                           {"profile": "reviewer", "outcome": None, "summary": None, "started_at": "1795000200",
+                            "ended_at": None}]}]
+        card = kanban_run.view(s, board)
+        self.assertEqual((card["phase"], card["step"], card["current"]), ("RUN", "reviewer on board task t_1", "2"))
+        self.assertEqual([t["title"] for t in card["tasks"]], ["worker: handed to review", "reviewer: working"])
+        self.assertEqual(card["last"], "Fixed it.")
+        s["phase"] = "WAITING_OK"
+        board[0]["task"]["status"] = "done"
+        card = kanban_run.view(s, board)
+        self.assertEqual((card["phase"], card["options"]), ("WAITING_OWNER", ["ок 9"]))
+        self.assertIn("alice", card["question"])
+
     def test_a_missing_assessment_goes_back_to_the_worker(self):
         self.start_fix()
         self.board_set("t_1", "done")
