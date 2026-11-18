@@ -35,14 +35,24 @@ class Cache:
         return json.loads(done.stdout)
 
     def snapshot(self, force=False):
+        """The cached runs. A refresh takes seconds (a `hermes kanban show` per board task): a caller that finds one
+        under way is answered from the last data instead of waiting, so no caller is ever queued behind it."""
         now = time.time()
-        with self._lock:
-            if force or self.at is None or now - self.at >= self.ttl:
-                try:
-                    self.epics, self.at, self.error = self.run("kanban", "list"), time.time(), None
-                except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
-                    self.error = f"kanban list: {error}"
+        if not force and self.at is not None and now - self.at < self.ttl:
+            return payload(self.epics, self.at, self.error, now)
+        if not self._lock.acquire(blocking=self.at is None):
+            return payload(self.epics, self.at, self.error, now)
+        try:
+            self.epics, self.at, self.error = self._read()
+        finally:
+            self._lock.release()
         return payload(self.epics, self.at, self.error, time.time())
+
+    def _read(self):
+        try:
+            return self.run("kanban", "list"), time.time(), None
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+            return self.epics, self.at, f"kanban list: {error}"
 
 
 def act(harness, *args, timeout=300):
