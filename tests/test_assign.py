@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Who writes and who reviews a card: the open pools under the least pressure, the reviewer of another family."""
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_harness import assign  # noqa: E402
+from agent_harness.config import Pool  # noqa: E402
+from agent_harness.governor import Limits, pressure  # noqa: E402
+from agent_harness.usage import Window  # noqa: E402
+
+NOW = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
+LIMITS = Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10)
+POOLS = {"claude-personal": Pool("claude-personal", "claude", "claude", profile="p-profile"),
+         "claude-work": Pool("claude-work", "claude", "claude", profile="w-profile"),
+         "codex": Pool("codex", "codex", "codex", profile="c-profile")}
+
+
+def week(used, days_left=6):
+    return Window(used, NOW + timedelta(days=days_left))
+
+
+def idle(five=0, wk=5):
+    return (Window(five, NOW + timedelta(hours=4)), week(wk))
+
+
+def pick(usage, **kwargs):
+    return assign.pick_pair(POOLS, usage, NOW, LIMITS, **kwargs)
+
+
+class Pressure(unittest.TestCase):
+    def test_a_window_about_to_reset_counts_as_nearly_empty(self):
+        busy_but_resetting = (Window(60, NOW + timedelta(minutes=30)), Window(1, None))
+        fresh_but_long = (Window(20, NOW + timedelta(hours=4, minutes=30)), Window(1, None))
+        self.assertLess(pressure(*busy_but_resetting, NOW, LIMITS), pressure(*fresh_but_long, NOW, LIMITS))
+
+    def test_a_week_close_to_its_pace_weighs_more_than_a_light_five_hour_window(self):
+        week_heavy = (Window(0, None), week(20))          # the even pace allows 24% now
+        window_light = (Window(30, NOW + timedelta(hours=4)), week(2))
+        self.assertGreater(pressure(*week_heavy, NOW, LIMITS), pressure(*window_light, NOW, LIMITS))
+
+
+class Pick(unittest.TestCase):
+    def test_the_writer_is_the_least_busy_pool_and_the_reviewer_the_least_busy_of_another_family(self):
+        usage = {"claude-personal": idle(five=16), "claude-work": idle(five=74), "codex": idle(five=51)}
+        self.assertEqual(pick(usage), ("p-profile", "c-profile"))
+
+    def test_codex_writes_when_it_is_the_least_busy_and_a_claude_reviews(self):
+        usage = {"claude-personal": idle(five=60), "claude-work": idle(five=30), "codex": idle(five=5)}
+        self.assertEqual(pick(usage), ("c-profile", "w-profile"))
+
+    def test_ties_keep_the_pool_order(self):
+        usage = {"claude-personal": idle(), "claude-work": idle(), "codex": idle()}
+        self.assertEqual(pick(usage)[0], "p-profile")
+
+    def test_a_closed_pool_is_never_chosen(self):
+        usage = {"claude-personal": idle(five=90), "claude-work": idle(five=40), "codex": idle(five=10)}
+        self.assertEqual(pick(usage), ("c-profile", "w-profile"))
+
+    def test_the_reviewer_is_another_pool_of_the_same_family_when_the_other_family_is_closed(self):
+        usage = {"claude-personal": idle(five=10), "claude-work": idle(five=20), "codex": idle(wk=99)}
+        self.assertEqual(pick(usage), ("p-profile", "w-profile"))
+
+    def test_the_reviewer_is_never_the_writers_pool(self):
+        usage = {"claude-personal": idle(five=10), "claude-work": idle(five=95), "codex": idle(wk=99)}
+        with self.assertRaises(assign.AssignError):
+            pick(usage)
+
+    def test_no_open_pool_is_an_error_naming_the_reasons(self):
+        usage = {"claude-personal": idle(five=90), "claude-work": idle(five=95), "codex": idle(wk=99)}
+        with self.assertRaises(assign.AssignError) as raised:
+            pick(usage)
+        self.assertIn("claude-work", str(raised.exception))
+
+    def test_an_unreadable_pool_is_skipped(self):
+        usage = {"claude-work": idle(five=40), "codex": idle(five=10)}   # claude-personal could not be read
+        self.assertEqual(pick(usage), ("c-profile", "w-profile"))
+
+    def test_a_pool_without_a_profile_is_not_a_candidate(self):
+        pools = {**POOLS, "codex": Pool("codex", "codex", "codex")}
+        usage = {"claude-personal": idle(five=50), "claude-work": idle(five=10), "codex": idle()}
+        self.assertEqual(assign.pick_pair(pools, usage, NOW, LIMITS), ("w-profile", "p-profile"))
+
+    def test_a_named_worker_is_kept_and_the_reviewer_is_chosen_around_it(self):
+        usage = {"claude-personal": idle(five=10), "claude-work": idle(five=20), "codex": idle(five=30)}
+        self.assertEqual(pick(usage, worker="w-profile"), ("w-profile", "c-profile"))
+
+    def test_a_named_reviewer_is_kept_and_the_worker_is_chosen_around_it(self):
+        usage = {"claude-personal": idle(five=10), "claude-work": idle(five=20), "codex": idle(five=30)}
+        self.assertEqual(pick(usage, reviewer="p-profile"), ("c-profile", "p-profile"))
+
+    def test_both_named_need_no_usage(self):
+        self.assertEqual(pick({}, worker="x", reviewer="y"), ("x", "y"))
+
+    def test_a_named_profile_that_is_no_pool_is_an_error(self):
+        usage = {"claude-personal": idle(), "claude-work": idle(), "codex": idle()}
+        with self.assertRaises(assign.AssignError):
+            pick(usage, worker="nope")
+
+
+if __name__ == "__main__":
+    unittest.main()

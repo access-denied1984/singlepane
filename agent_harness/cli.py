@@ -7,7 +7,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import config, git_tools, kanban_run, report, tracker, usage
+from . import assign, config, git_tools, kanban_run, report, tracker, usage
 from .governor import verdict
 
 
@@ -77,6 +77,21 @@ def notifier(machine):
 
 
 
+def pick_pair(machine, args):
+    """The writer and the reviewer profiles of a new run: named on the command line, else the least busy pools."""
+    usage_of = {}
+    if not (args.worker and args.reviewer):
+        now = datetime.now(timezone.utc)
+        for name, pool in machine.pools.items():
+            if pool.profile:
+                try:
+                    usage_of[name] = read_pool(pool, now)
+                except (usage.UsageError, OSError, ValueError) as error:
+                    print(f"harness: {name} not read, not chosen: {error}", file=sys.stderr)
+    return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
+                            worker=args.worker, reviewer=args.reviewer)
+
+
 def kanban_project(machine, run_or_project):
     for name, project in machine.projects.items():
         if run_or_project in (name, project.key) or run_or_project.startswith(f"{project.key}-"):
@@ -114,16 +129,19 @@ def run_kanban_command(args, machine):
             return 0
         if args.action == "start":
             project = kanban_project(machine, args.project)
+            worker, reviewer = pick_pair(machine, args)
             s = kanban_run.start(project, args.number, state_dir_of(project.repo), tracker_for(project), on=args.on,
-                                 worker=args.worker, reviewer=args.reviewer,
+                                 worker=worker, reviewer=reviewer,
                                  on_prs=[int(n) for n in args.on_pr.split(",") if n.strip()])
-            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, worktree {s['worktree']}, branch {s['branch']}")
+            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, writer {worker}, reviewer {reviewer}, "
+                  f"worktree {s['worktree']}, branch {s['branch']}")
             return 0
         if args.action == "fix-pr":
             project = kanban_project(machine, args.project)
-            s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo))
-            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, {len(s['threads'])} threads, "
-                  f"worktree {s['worktree']}")
+            worker, reviewer = pick_pair(machine, args)
+            s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer)
+            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, writer {worker}, reviewer {reviewer}, "
+                  f"{len(s['threads'])} threads, worktree {s['worktree']}")
             return 0
         project = kanban_project(machine, args.run)
         state_dir = state_dir_of(project.repo)
@@ -162,11 +180,15 @@ def main(argv=None):
     kb_start.add_argument("--on", metavar="RUN", help="stack on a run whose PR is open (e.g. acme-1511)")
     kb_start.add_argument("--on-pr", default="", metavar="N[,N]",
                           help="stack on open PRs (e.g. 455,456): branch from the lowest, merge the others in")
-    kb_start.add_argument("--worker", default=kanban_run.WORKER)
-    kb_start.add_argument("--reviewer", default=kanban_run.REVIEWER)
+    kb_start.add_argument("--worker", metavar="PROFILE", help="the writer's profile (default: the least busy pool)")
+    kb_start.add_argument("--reviewer", metavar="PROFILE",
+                          help="the reviewer's profile (default: the least busy pool of another family)")
     kb_fix = kb_actions.add_parser("fix-pr", help="our open PR's review threads: assess and fix on its branch")
     kb_fix.add_argument("project")
     kb_fix.add_argument("pr", type=int)
+    kb_fix.add_argument("--worker", metavar="PROFILE", help="the writer's profile (default: the least busy pool)")
+    kb_fix.add_argument("--reviewer", metavar="PROFILE",
+                        help="the reviewer's profile (default: the least busy pool of another family)")
     kb_actions.add_parser("publish", help="the owner's «ок <PR>»: push the fixes, post replies, ask reviewers again"
                           ).add_argument("run")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
@@ -208,7 +230,7 @@ def main(argv=None):
                 return 0
             print(report.table(rows, by=by))
             return 0
-    except (config.ConfigError, git_tools.TargetError, tracker.TrackerError) as error:
+    except (config.ConfigError, git_tools.TargetError, tracker.TrackerError, assign.AssignError) as error:
         parser.exit(2, f"harness: {error}\n")
     rows = pool_status(machine, datetime.now(timezone.utc))
     if args.json:

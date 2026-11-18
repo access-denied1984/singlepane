@@ -42,6 +42,16 @@ target = "main"
         self.assertEqual((project.tracker, project.target, project.verify), ("acmetrack", "main", "pnpm test"))
         self.assertEqual(project.review_free, ["bench/"])
 
+    def test_a_pool_names_the_profile_that_runs_on_its_account(self):
+        machine = config.load(shared=None, path=self.write('''
+[pools.a]
+client = "claude"
+profile = "acct-a"
+[pools.b]
+client = "codex"
+'''))
+        self.assertEqual((machine.pools["a"].profile, machine.pools["b"].profile), ("acct-a", None))
+
     def test_a_project_file_for_a_project_this_machine_does_not_run_is_ignored(self):
         projects = self.dir / "projects"
         projects.mkdir()

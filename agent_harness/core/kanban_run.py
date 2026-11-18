@@ -24,8 +24,7 @@ from . import pr_rules
 from .git_tools import gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
-WORKER = "worker"
-REVIEWER = "reviewer"
+PLAYBOOK = Path(__file__).resolve().parent.parent.parent
 
 
 class KanbanError(Exception):
@@ -90,6 +89,15 @@ def shell(command, cwd, timeout=1800):
     return done.returncode, (done.stdout + done.stderr)[-3000:]
 
 
+def roles(s):
+    """Who does what on this card: a profile is an account, the role comes with the card."""
+    return ["## Who does what",
+            f"- {s['worker']}: worker, follow {PLAYBOOK / 'roles' / 'worker.md'}, its section \"On the Hermes Kanban board\" included.",
+            f"- {s['reviewer']}: reviewer, follow {PLAYBOOK / 'roles' / 'reviewer.md'}, its section \"On the Hermes Kanban board\" included.",
+            "Your name is the Assignee of your task context: do the role listed for it.",
+            ""]
+
+
 def brief(project, issue, s):
     verify = (project.verify or "").replace("{base}", s["base_sha"])
     lines = [
@@ -98,6 +106,7 @@ def brief(project, issue, s):
         "",
         issue["body"].strip(),
         "",
+        *roles(s),
         "## How to work",
         "- TDD as AGENTS.md says: list the cases, write the failing tests first, run them red, then the code.",
         *([f"- Project notes: {project.notes.strip()}"] if project.notes else []),
@@ -110,7 +119,7 @@ def brief(project, issue, s):
     return "\n".join(lines)
 
 
-def start(project, number, state_dir, tracker, on=None, worker=WORKER, reviewer=REVIEWER, on_prs=()):
+def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=()):
     run_id = f"{project.key}-{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
         raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
@@ -200,7 +209,7 @@ def fix_brief(project, pr, s):
     lines = [f"Repository worktree: {s['worktree']} (branch {s['branch']}, the head of PR #{pr['number']} "
              f"\"{pr['title']}\", base {pr['baseRefName']}). Follow AGENTS.md there and the guides its code guide "
              "table lists, the team standard included.",
-             "", "## Unresolved review threads", ""]
+             "", *roles(s), "## Unresolved review threads", ""]
     for t in pr["threads"]:
         lines.append(f"### Thread {t['id']} — `{t['path']}:{t['line']}`" + (" (outdated)" if t["isOutdated"] else ""))
         for c in t["comments"]["nodes"]:
@@ -240,7 +249,7 @@ def to_ask_again(pr):
                   if state != "APPROVED" and login != author and (state == "CHANGES_REQUESTED" or login in in_threads))
 
 
-def fix_pr(project, number, state_dir, worker=WORKER, reviewer=REVIEWER, feedback=pr_feedback):
+def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback):
     """A Kanban run that addresses the review threads of our own open PR, nothing posted until `publish`."""
     run_id = f"{project.key}-pr{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():

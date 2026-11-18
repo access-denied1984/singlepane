@@ -114,8 +114,20 @@ class KanbanRun(unittest.TestCase):
 
     # ---- start
 
+    def test_the_task_goes_to_the_chosen_profiles_and_the_body_says_who_does_what(self):
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="claude-work", reviewer="codex")
+        create = self.calls()[0]
+        self.assertEqual(create[create.index("--assignee") + 1], "claude-work")
+        body = create[create.index("--body") + 1]
+        self.assertIn('reviewer "codex"', body)
+        self.assertIn("- claude-work: worker, follow ", body)
+        self.assertIn("- codex: reviewer, follow ", body)
+        self.assertIn("roles/worker.md", body)
+        self.assertIn("roles/reviewer.md", body)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["worker"], "claude-work")
+
     def test_start_makes_the_branch_worktree_and_board_task(self):
-        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         tree = Path(s["worktree"])
         self.assertEqual(s["branch"], "feat/nt-7/make-x-fast")
         self.assertEqual(git(tree, "rev-parse", "--abbrev-ref", "HEAD"), "feat/nt-7/make-x-fast")
@@ -134,25 +146,25 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual((s["phase"], s["tasks"]), ("RUNNING", ["t_1"]))
 
     def test_a_second_start_of_the_same_card_is_refused(self):
-        kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         with self.assertRaisesRegex(kanban_run.KanbanError, "already has a kanban run"):
-            kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+            kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
 
     def test_a_closed_card_is_refused(self):
         self.tracker.issues[7]["state"] = "closed"
         with self.assertRaisesRegex(kanban_run.KanbanError, "closed"):
-            kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+            kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
 
     # ---- deliver
 
     def test_nothing_happens_while_the_board_task_runs(self):
-        kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.board_set("t_1", "review")
         self.assertEqual(self.deliver(), "RUNNING")
         self.assertEqual(self.opened, [])
 
     def test_done_and_verified_opens_the_pr(self):
-        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s)
         self.board_set("t_1", "done", runs=[{"profile": "worker", "outcome": "review_requested",
                                              "summary": "X is cached now."}])
@@ -169,7 +181,7 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("✅ NT-7 «Make X fast»: PR открыт https://pr/1", self.sent[-1])
 
     def test_a_failed_check_goes_back_to_the_worker_then_to_the_owner(self):
-        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s, ok=False)
         self.board_set("t_1", "done")
         self.assertEqual(self.deliver(), "VERIFY_FIX")
@@ -184,7 +196,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.opened, [])
 
     def test_uncommitted_changes_are_not_delivered(self):
-        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s)
         (Path(s["worktree"]) / "x.py").write_text("x = 3\n")
         self.board_set("t_1", "done")
@@ -192,7 +204,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.opened, [])
 
     def test_a_blocked_task_asks_the_owner_once(self):
-        kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.board_set("t_1", "blocked", events=[{"kind": "blocked", "payload": {"reason": "Which cache?"}}])
         self.deliver()
         self.deliver()
@@ -200,11 +212,11 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("Which cache?", self.sent[0])
 
     def test_a_stacked_run_opens_its_pr_against_the_parent_branch(self):
-        parent = kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        parent = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(parent)
         self.board_set("t_1", "done")
         self.deliver()
-        child = kanban_run.start(self.project, 8, self.state_dir, self.tracker, on="nt-7")
+        child = kanban_run.start(self.project, 8, self.state_dir, self.tracker, on="nt-7", worker="worker", reviewer="reviewer")
         self.assertEqual(child["base"], "origin/feat/nt-7/make-x-fast")
         tree = Path(child["worktree"])
         (tree / "y.py").write_text("y = 1\n")
@@ -228,7 +240,7 @@ class KanbanRun(unittest.TestCase):
         original = kanban_run.gh
         kanban_run.gh = lambda *args, cwd=None: heads[args[2]]
         self.addCleanup(setattr, kanban_run, "gh", original)
-        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, on_prs=[6, 5])
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, on_prs=[6, 5], worker="worker", reviewer="reviewer")
         tree = Path(s["worktree"])
         self.assertEqual(s["base"], "origin/feat/a")
         self.assertTrue((tree / "a.py").exists() and (tree / "b.py").exists())
@@ -241,10 +253,10 @@ class KanbanRun(unittest.TestCase):
     # ---- sweep
 
     def test_sweep_delivers_finished_runs_only(self):
-        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s)
         self.board_set("t_1", "done")
-        kanban_run.start(self.project, 8, self.state_dir, self.tracker)
+        kanban_run.start(self.project, 8, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.board_set("t_1", "done")
         self.board_set("t_2", "running")
         changed = kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
@@ -252,7 +264,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(changed, {"nt-7": "PR_OPEN"})
 
     def test_sweep_reports_a_failed_delivery_and_goes_on(self):
-        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s)
         self.board_set("t_1", "done")
 
@@ -287,11 +299,18 @@ class FixPr(KanbanRun):
                 "threads": [thread]}
 
     def start_fix(self):
-        return kanban_run.fix_pr(self.project, 9, self.state_dir, feedback=self.feedback)
+        return kanban_run.fix_pr(self.project, 9, self.state_dir, worker="worker", reviewer="reviewer", feedback=self.feedback)
 
     def post(self, *args, cwd=None):
         self.posted.append(args)
         return "{}"
+
+    def test_a_pr_fix_names_the_roles_too(self):
+        kanban_run.fix_pr(self.project, 9, self.state_dir, worker="claude-personal", reviewer="codex",
+                          feedback=self.feedback)
+        body = self.calls()[0][self.calls()[0].index("--body") + 1]
+        self.assertIn("- claude-personal: worker, follow ", body)
+        self.assertIn("- codex: reviewer, follow ", body)
 
     def test_the_brief_has_every_thread_and_the_critical_assessment_rule(self):
         s = self.start_fix()

@@ -1,0 +1,50 @@
+"""Who writes and who reviews a card: any open pool may do either, the card goes to the least busy one.
+
+A pool is one subscription account with one Hermes profile (`profile` in `shared.toml`). The writer is the open
+pool under the least pressure; the reviewer is the least busy open pool of another client family, so the two
+never share a model family, or else of another pool of the same family.
+"""
+from .governor import pressure, verdict
+
+
+class AssignError(Exception):
+    pass
+
+
+def pick_pair(pools, usage, now, limits, worker=None, reviewer=None):
+    """(worker profile, reviewer profile). `usage` maps a pool to its (five_hour, week); a pool missing from it
+    is unreadable and not chosen. A named profile is kept; the other is chosen around it."""
+    if worker and reviewer:
+        return worker, reviewer
+    order = [name for name, pool in pools.items() if pool.profile]
+    by_profile = {pools[name].profile: name for name in order}
+    for named in (worker, reviewer):
+        if named is not None and named not in by_profile:
+            raise AssignError(f"no pool runs the profile {named!r}; profiles: {', '.join(by_profile) or 'none'}")
+
+    reasons = {name: verdict(*usage[name], now, limits) for name in order if name in usage}
+    open_pools = [name for name in order if reasons.get(name, (False,))[0]]
+
+    def least(names):
+        return min(names, key=lambda name: (round(pressure(*usage[name], now, limits), 6), order.index(name)))
+
+    def closed():
+        return "; ".join(f"{name}: {reason}" for name, (_, reason) in reasons.items() if name not in open_pools) \
+            or "no pool could be read"
+
+    def partner(role, fixed):
+        """The least busy open pool for `role` next to the pool `fixed` (or none): another family first."""
+        others = [name for name in open_pools if name != fixed]
+        if fixed:
+            others = [name for name in others if pools[name].client != pools[fixed].client] or others
+        if not others:
+            raise AssignError(f"no open pool for the {role}" + (f" besides {fixed}" if fixed else "")
+                              + f" ({closed()})")
+        return least(others)
+
+    if worker:
+        return worker, pools[partner("reviewer", by_profile[worker])].profile
+    if reviewer:
+        return pools[partner("worker", by_profile[reviewer])].profile, reviewer
+    writer = least(open_pools) if open_pools else partner("worker", None)
+    return pools[writer].profile, pools[partner("reviewer", writer)].profile

@@ -27,6 +27,7 @@ class Pool:
     client: str
     binary: str
     env: dict = field(default_factory=dict)
+    profile: str | None = None   # the Hermes profile that runs on this account; none: the pool takes no cards
 
 
 @dataclass(frozen=True)
@@ -107,7 +108,7 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         client = spec.get("client")
         if client not in CLIENTS:
             raise ConfigError(f"pool {name}: client must be one of {sorted(CLIENTS)}, not {client!r}")
-        pools[name] = Pool(name, client, spec.get("binary", client), dict(spec.get("env", {})))
+        pools[name] = Pool(name, client, spec.get("binary", client), dict(spec.get("env", {})), spec.get("profile"))
     if not pools:
         raise ConfigError(f"{path}: no [pools]")
     limits = Limits(**{k: int(v) for k, v in raw.get("limits", {}).items()})

@@ -2,8 +2,8 @@
 
 The harness runs one tracker card at a time on the Hermes Kanban board and does what the board does not: it
 makes the worktree, runs the project's checks, pushes the branch and opens the pull request. The writing and the
-review are sessions of the Hermes profiles `worker` and `reviewer` (different model families); the harness is a
-deterministic program and does not run a model itself.
+review are sessions of Hermes profiles, one profile per subscription account (`claude-personal`, `claude-work`,
+`codex`); the harness is a deterministic program and does not run a model itself.
 
 One codebase, one set of rules for every project. Differences between projects (tracker, delivery target) and
 machines (accounts, paths, owner channel) are configuration, not separate rules. An instance runs on the machine
@@ -14,9 +14,13 @@ instances share the same subscription accounts.
 
 `harness kanban start <project> <N> [--on <run>] [--on-pr N[,N]]` runs one tracker card on the board. The harness
 makes the worktree on the PR branch (from the target, from a parent run's PR branch, or from open PRs given with
-`--on-pr`), runs `prepare`, copies `AGENTS.md` into it and creates the board task for profile `worker`; the worker
-hands off with `kanban_request_review` to profile `reviewer`, which answers with `kanban_request_changes` or
-completes the task. When the task is done, `harness kanban sweep` (cron `harness-kanban-sweep`, no agent) runs
+`--on-pr`), runs `prepare`, copies `AGENTS.md` into it, chooses who writes and who reviews, and creates the board
+task for the writer's profile. Any account may do either role: the writer is the open pool under the least
+pressure (`governor.pressure`), the reviewer the least busy open pool of another client family (Claude writes,
+Codex reviews, and the other way round), else another pool of the same family. `--worker` and `--reviewer` name
+profiles and override the choice. The card's body has a "Who does what" list with the role file of each profile.
+The writer hands off with `kanban_request_review` to the reviewer's profile, which answers with
+`kanban_request_changes` or completes the task. When the task is done, `harness kanban sweep` (cron `harness-kanban-sweep`, no agent) runs
 `verify` on the head; a failure goes back to the worker as a child task (at most twice, then the owner), a pass
 pushes and opens the PR with the project's labels and reviewers. A blocked task (`kanban_block`) is reported to
 the owner once. State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
@@ -25,7 +29,9 @@ Review remarks on our own open PR: `harness kanban fix-pr <project> <PR>` assess
 PR branch; the owner's «ок <PR>» runs `harness kanban publish <run>` (push, replies, reviewers asked again).
 `harness kanban list [--json]` lists the runs (the agent-harness desktop plugin reads it); `show <run>` prints one.
 
-Roles: `roles/worker.md` and `roles/reviewer.md`, section "On the Hermes Kanban board". The architect is the
+Roles: `roles/worker.md` and `roles/reviewer.md`, section "On the Hermes Kanban board"; a profile reads the role
+its card names for it. A pool is a `[pools.<name>]` table in `shared.toml` with `profile = "<Hermes profile>"`; a
+pool without a profile takes no cards. The architect is the
 skill `architect` of the default Hermes profile (design in a dialogue, cards written to the tracker after the
 owner's yes); the critic role is `roles/critic.md`.
 
