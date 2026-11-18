@@ -238,7 +238,8 @@ def run_kanban_command(args, machine):
         if args.action == "start":
             project = kanban_project(machine, args.project)
             s = kanban_run.start(project, args.number, state_dir_of(project.repo), tracker_for(project), on=args.on,
-                                 worker=args.worker, reviewer=args.reviewer)
+                                 worker=args.worker, reviewer=args.reviewer,
+                                 on_prs=[int(n) for n in args.on_pr.split(",") if n.strip()])
             print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, worktree {s['worktree']}, branch {s['branch']}")
             return 0
         if args.action == "fix-pr":
@@ -311,6 +312,8 @@ def main(argv=None):
     kb_start.add_argument("project")
     kb_start.add_argument("number", type=int)
     kb_start.add_argument("--on", metavar="RUN", help="stack on a run whose PR is open (e.g. acme-1511)")
+    kb_start.add_argument("--on-pr", default="", metavar="N[,N]",
+                          help="stack on open PRs (e.g. 455,456): branch from the lowest, merge the others in")
     kb_start.add_argument("--worker", default=kanban_run.WORKER)
     kb_start.add_argument("--reviewer", default=kanban_run.REVIEWER)
     kb_fix = kb_actions.add_parser("fix-pr", help="our open PR's review threads: assess and fix on its branch")

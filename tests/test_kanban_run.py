@@ -216,6 +216,28 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.opened[-1]["base"], "feat/nt-7/make-x-fast")
         self.assertIn("## Notes\n- Stacked on https://pr/1: merge that PR first.", self.opened[-1]["body"])
 
+    def test_a_card_stacked_on_two_open_prs_branches_from_the_lower_and_merges_the_other(self):
+        for name, file in (("feat/a", "a.py"), ("feat/b", "b.py")):
+            git(self.repo, "checkout", "-q", "-b", name, "master")
+            (self.repo / file).write_text("1\n")
+            git(self.repo, "add", file)
+            git(self.repo, *ID, "commit", "-q", "-m", name)
+            git(self.repo, "push", "-q", "origin", name)
+        git(self.repo, "checkout", "-q", "master")
+        heads = {"5": "OPEN feat/a", "6": "OPEN feat/b"}
+        original = kanban_run.gh
+        kanban_run.gh = lambda *args, cwd=None: heads[args[2]]
+        self.addCleanup(setattr, kanban_run, "gh", original)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, on_prs=[6, 5])
+        tree = Path(s["worktree"])
+        self.assertEqual(s["base"], "origin/feat/a")
+        self.assertTrue((tree / "a.py").exists() and (tree / "b.py").exists())
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertEqual(self.opened[-1]["base"], "feat/a")
+        self.assertIn("## Notes\n- Stacked on #5, #6", self.opened[-1]["body"])
+
     # ---- sweep
 
     def test_sweep_delivers_finished_runs_only(self):

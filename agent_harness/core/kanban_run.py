@@ -110,7 +110,7 @@ def brief(project, issue, s):
     return "\n".join(lines)
 
 
-def start(project, number, state_dir, tracker, on=None, worker=WORKER, reviewer=REVIEWER):
+def start(project, number, state_dir, tracker, on=None, worker=WORKER, reviewer=REVIEWER, on_prs=()):
     run_id = f"{project.key}-{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
         raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
@@ -126,10 +126,23 @@ def start(project, number, state_dir, tracker, on=None, worker=WORKER, reviewer=
             raise KanbanError(f"{on} has no open PR to stack on (phase {parent.get('phase')})")
         git(repo, "fetch", "origin", parent["branch"])
         base_ref = f"origin/{parent['branch']}"
+    stack = []
+    for pr in sorted(on_prs):
+        head = gh("pr", "view", str(pr), "--json", "headRefName,state", "--jq", ".state + \" \" + .headRefName",
+                  cwd=repo).split()
+        if head[0] != "OPEN":
+            raise KanbanError(f"PR #{pr} is {head[0].lower()}, not open: nothing to stack on")
+        git(repo, "fetch", "-q", "origin", head[1])
+        stack.append((pr, head[1]))
+    if stack:   # several blockers: branch from the lowest one's PR branch, merge the others in (workflow/github.md)
+        base_ref = f"origin/{stack[0][1]}"
     ref = f"{project.key}-{number}".upper()
     branch = f"{project.branch_type}/{project.key}-{number}/{slug(issue['title'])}".lower()
     worktree = worktree_path(repo, run_id)
     git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
+    for _, other in stack[1:]:
+        git(worktree, "-c", "user.name=anon", "-c", "user.email=anon@localhost", "merge", "-q", "--no-edit",
+            f"origin/{other}")
     if (repo / "AGENTS.md").is_file() and not (worktree / "AGENTS.md").exists():
         (worktree / "AGENTS.md").write_text((repo / "AGENTS.md").read_text())
     agents = repo / "docs" / "agents"
@@ -138,7 +151,8 @@ def start(project, number, state_dir, tracker, on=None, worker=WORKER, reviewer=
         (worktree / "docs" / "agents").symlink_to(agents.resolve())
     s = {"id": run_id, "ref": ref, "number": number, "title": issue["title"], "phase": "PREPARE", "target": target,
          "base": base_ref, "base_sha": git(repo, "rev-parse", "--short", base_ref), "branch": branch,
-         "worktree": str(worktree), "parent": on, "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0}
+         "worktree": str(worktree), "parent": on,
+         "stacked_prs": [{"number": n, "branch": b} for n, b in stack], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0}
     save(state_dir, s)
     if project.prepare:
         code, tail = shell(project.prepare, worktree)
@@ -432,6 +446,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
     summary = handoff(board_task(s["tasks"][0]) if len(s["tasks"]) > 1 else shown, s["worker"])
     git(worktree, "push", "-q", "-u", "origin", f"HEAD:refs/heads/{s['branch']}")
     base = s["target"]
+    if s.get("stacked_prs"):
+        base = s["stacked_prs"][0]["branch"]
     if s.get("parent"):
         parent = load(state_dir, s["parent"])
         if parent.get("phase") == "PR_OPEN":
@@ -439,7 +455,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
     subject = git(worktree, "log", "--reverse", "--format=%s", f"{s['base']}..HEAD").splitlines()[0]
     title = pr_title(subject, s["ref"])
     link = getattr(tracker, "url", lambda number: "")(s["number"])
-    stacked = load(state_dir, s["parent"]).get("pr") if base != s["target"] else None
+    stacked = (", ".join(f"#{p['number']}" for p in s["stacked_prs"]) if s.get("stacked_prs")
+               else load(state_dir, s["parent"]).get("pr") if base != s["target"] else None)
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
     body = pr_body(s["ref"], link, summary or s["title"], verify, stacked)
     changed = git(worktree, "diff", "--name-only", f"{s['base']}...HEAD").splitlines()
