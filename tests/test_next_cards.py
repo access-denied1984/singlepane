@@ -20,7 +20,8 @@ class FakeTracker:
         return self.cards[number][1]
 
     def blockers(self, number):
-        return [{"number": n, "closed": closed} for n, closed in self.cards[number][2]]
+        return [{"number": n, "closed": closed is True, "status": closed if isinstance(closed, str) else "to-do"}
+                for n, closed in self.cards[number][2]]
 
     def issue(self, number):
         return {"number": number, "title": f"Card {number}", "body": "", "state": "open"}
@@ -35,8 +36,8 @@ PRS = [{"number": 455, "title": "feat(device): queue [sc-1528]", "headRefName": 
        {"number": 483, "title": "fix: keep messages", "headRefName": "feat/acme-1537/apply-state"}]
 
 
-def ready(cards, allowed, started=(), prs=PRS):
-    return next_cards.ready(FakeTracker(cards), allowed, set(started), prs)
+def ready(cards, allowed, started=(), prs=PRS, settled=()):
+    return next_cards.ready(FakeTracker(cards), allowed, set(started), prs, settled=set(settled))
 
 
 class Ready(unittest.TestCase):
@@ -47,6 +48,11 @@ class Ready(unittest.TestCase):
     def test_a_closed_blocker_needs_no_pr(self):
         cards = {1530: card(blockers=[(1527, True), (1528, False)])}
         self.assertEqual(ready(cards, [1530]), [(1530, [455])])
+
+    def test_a_blocker_that_is_merged_needs_no_pr(self):
+        cards = {1530: card(blockers=[(1511, "deployed-for-testing"), (1528, False)])}
+        self.assertEqual(ready(cards, [1530], settled=["deployed-for-testing"]), [(1530, [455])])
+        self.assertEqual(ready(cards, [1530]), [])      # without the setting a merged-but-not-done blocker waits
 
     def test_a_card_without_blockers_starts_alone(self):
         self.assertEqual(ready({1530: card()}, [1530]), [(1530, [])])

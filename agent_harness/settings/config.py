@@ -58,6 +58,7 @@ class Project:
     api: str | None = None          # the tracker API base URL, when it is not the default
     ca_file: str | None = None
     notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks
+    statuses: dict = field(default_factory=dict)   # tracker column slug per event: started, pr_open, fix, published, merged
     auto_cards: tuple = ()          # card numbers `harness kanban next` starts by itself, in this order (next_cards.py)
 
 

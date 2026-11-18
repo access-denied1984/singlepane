@@ -56,6 +56,14 @@ is edited.
 A PR belongs to the card named in its branch or title (`sc-<n>`, `acme-<n>`). Blockers come from the
 tracker's `blocks` relations.
 
+## Tracker columns
+
+The project's `[statuses]` table (`projects/<name>.toml`) names the column slug per event, and the harness moves the
+run's card there: `started` (run begins), `pr_open` (PR opened), `fix` (a review asked for changes: `fix-pr`),
+`published` (fixes pushed), `merged` (the sweep sees the PR merged; the run's phase becomes `MERGED`). Done is set by
+the owner after testing. A blocker in the `merged` column counts as settled for `kanban next`. A failed move is
+printed and never stops a run; a tracker without `set_status` is skipped.
+
 ## The orchestrator
 
 Cron `harness-orchestrator` (every 5 minutes) runs an agent with the skill `harness-orchestrator`, but only when

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from . import pr_rules
@@ -103,6 +104,26 @@ def merge_steps(s):
         lines.append(f"Then `git merge origin/{pr['branch']}` (PR #{pr['number']}) and resolve its conflicts the same way.")
     lines += ["Run the project check after the last merge, then do the card below. Say in the handoff what you resolved and how.", ""]
     return lines
+
+
+def card_number(s):
+    """The tracker card of a run: its number, or the one in the ref (`ACME-1537`, `SC-1528`)."""
+    if s.get("number"):
+        return int(s["number"])
+    found = re.search(r"-(\d+)$", s.get("ref") or "")
+    return int(found.group(1)) if found else None
+
+
+def move(project, tracker, s, event):
+    """Moves the run's card to the column the project names for `event`; a tracker that cannot, or a failure, is
+    skipped: the run goes on."""
+    slug, number = project.statuses.get(event), card_number(s)
+    if not slug or number is None or tracker is None or not getattr(tracker, "set_status", None):
+        return
+    try:
+        tracker.set_status(number, slug)
+    except Exception as error:      # the tracker is not the run's to stop
+        print(f"harness: card {number} not moved to {slug} ({error})", file=sys.stderr)
 
 
 def roles(s):
@@ -202,6 +223,7 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
     s["tasks"].append(created["id"])
     s["phase"] = "RUNNING"
     save(state_dir, s)
+    move(project, tracker, s, "started")
     return s
 
 
@@ -275,7 +297,7 @@ def to_ask_again(pr):
                   if state != "APPROVED" and login != author and (state == "CHANGES_REQUESTED" or login in in_threads))
 
 
-def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback):
+def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback, tracker=None):
     """A Kanban run that addresses the review threads of our own open PR, nothing posted until `publish`."""
     run_id = f"{project.key}-pr{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
@@ -315,6 +337,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
     s["tasks"].append(created["id"])
     s["phase"] = "RUNNING"
     save(state_dir, s)
+    move(project, tracker, s, "fix")
     return s
 
 
@@ -358,7 +381,7 @@ def fix_ready(project, state_dir, s, notify):
     return s["phase"]
 
 
-def publish(project, state_dir, run_id, notify, post=gh):
+def publish(project, state_dir, run_id, notify, post=gh, tracker=None):
     """«ок <PR>»: push the fixes, post the replies, request the reviewers again."""
     s = load(state_dir, run_id)
     if s.get("kind") != "fix" or s["phase"] != "WAITING_OK":
@@ -379,6 +402,7 @@ def publish(project, state_dir, run_id, notify, post=gh):
         post("api", "-X", "POST", f"repos/{s['slug']}/pulls/{s['pr_number']}/requested_reviewers",
              "-f", f"reviewers[]={login}", cwd=worktree)
     s.update(phase="PUBLISHED", pushed=git(worktree, "rev-parse", "HEAD"), replies=posted)
+    move(project, tracker, s, "published")
     save(state_dir, s)
     notify(f"📤 PR #{s['pr_number']}: отправлено. Push {s['pushed'][:9]}, ответов в тредах: {posted}, повторное ревью "
            f"запрошено у: {', '.join(s['reviewers']) or 'никого'}.\nОт тебя ничего не нужно, ждём ревьюера.")
@@ -387,7 +411,7 @@ def publish(project, state_dir, run_id, notify, post=gh):
 
 PHASES = {"RUNNING": "RUN", "VERIFY_FIX": "RUN", "PREPARE": "RUN", "WAITING_OK": "WAITING_OWNER",
           "WAITING_OWNER": "WAITING_OWNER", "NO_CHANGES": "WAITING_OWNER", "PREPARE_FAILED": "STOPPED",
-          "PR_OPEN": "DONE", "PUBLISHED": "DONE", "PAUSED": "PAUSED"}
+          "PR_OPEN": "DONE", "PUBLISHED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED"}
 OUTCOMES = {"review_requested": "handed to review", "changes_requested": "changes requested", "completed": "approved",
             "blocked": "asked the owner", None: "working"}
 
@@ -525,6 +549,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
                   reviewers=pr_rules.reviewers(areas, project.areas, author=None))
     s.update(phase="PR_OPEN", pr=url, pushed=head)
     save(state_dir, s)
+    move(project, tracker, s, "pr_open")
     notify(f"✅ {s['ref']} «{s['title']}»: PR открыт {url}\nОт тебя ничего не нужно; merge — только по твоей команде.")
     return s["phase"]
 
@@ -569,13 +594,29 @@ def verify_failed(project, state_dir, s, reason, notify):
     return s["phase"]
 
 
-def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr):
-    """Delivers every run of every project whose board task is done; returns `{run: phase}` of what changed."""
+def gh_pr_state(repo, url):
+    return gh("pr", "view", url, "--json", "state", "--jq", ".state", cwd=repo).strip()
+
+
+def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_state=gh_pr_state):
+    """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
+    `{run: phase}` of what changed."""
     changed = {}
     for project in projects:
         state_dir = state_dir_of(project.repo)
         for path in run_files(state_dir):
             s = json.loads(path.read_text())
+            if s["phase"] in ("PR_OPEN", "PUBLISHED") and s.get("pr") and project.statuses.get("merged"):
+                try:
+                    merged = pr_state(project.repo, s["pr"]) == "MERGED"
+                except (subprocess.CalledProcessError, OSError):
+                    continue
+                if merged:
+                    s["phase"] = "MERGED"
+                    save(state_dir, s)
+                    move(project, tracker_for(project), s, "merged")
+                    changed[s["id"]] = "MERGED"
+                continue
             if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
                 continue
             try:

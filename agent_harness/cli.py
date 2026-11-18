@@ -107,9 +107,10 @@ def run_next_command(machine, notify, limit, dry_run):
         skip_file = state_dir / "next-skipped.json"
         skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
         tracker_ = tracker_for(project)
+        settled = {project.statuses[e] for e in ("merged",) if e in project.statuses}
         if dry_run:
             for number, stack in next_cards.ready(tracker_, [n for n in project.auto_cards if n not in skipped],
-                                                  started, prs):
+                                                  started, prs, settled):
                 print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
             print(f"{project.name}: {active} active, limit {limit}")
             continue
@@ -122,7 +123,7 @@ def run_next_command(machine, notify, limit, dry_run):
             except kanban_run.KanbanError as error:
                 raise next_cards.StartFailed(str(error)) from error
 
-        next_cards.run(tracker_, project.auto_cards, started, prs, active, limit, start, notify, skipped)
+        next_cards.run(tracker_, project.auto_cards, started, prs, active, limit, start, notify, skipped, settled)
         skip_file.write_text(json.dumps(sorted(skipped)))
     return 0
 
@@ -155,7 +156,7 @@ def run_kanban_command(args, machine):
                 for path in kanban_run.run_files(state_dir_of(project.repo)):
                     s = json.loads(path.read_text())
                     if args.json:
-                        if s["phase"] in ("PUBLISHED",) and not args.all:
+                        if s["phase"] in ("PUBLISHED", "MERGED") and not args.all:
                             continue
                         board = []
                         for task_id in s["tasks"]:
@@ -181,14 +182,15 @@ def run_kanban_command(args, machine):
         if args.action == "fix-pr":
             project = kanban_project(machine, args.project)
             worker, reviewer = pick_pair(machine, args)
-            s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer)
+            s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer,
+                                  tracker=tracker_for(project))
             print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, writer {worker}, reviewer {reviewer}, "
                   f"{len(s['threads'])} threads, worktree {s['worktree']}")
             return 0
         project = kanban_project(machine, args.run)
         state_dir = state_dir_of(project.repo)
         if args.action == "publish":
-            print(kanban_run.publish(project, state_dir, args.run, notify))
+            print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project)))
             return 0
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))

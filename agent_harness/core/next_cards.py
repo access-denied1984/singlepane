@@ -25,8 +25,9 @@ def pr_cards(prs):
     return out
 
 
-def ready(tracker, allowed, started, prs):
-    """[(card number, [open PR numbers of its blockers])], in the order of `allowed`."""
+def ready(tracker, allowed, started, prs, settled=frozenset()):
+    """[(card number, [open PR numbers of its blockers])], in the order of `allowed`. A blocker is settled when it is
+    closed or sits in a column of `settled` (merged, waiting for the test)."""
     with_pr = pr_cards(prs)
     out = []
     for number in allowed:
@@ -36,7 +37,7 @@ def ready(tracker, allowed, started, prs):
             continue
         stack, blocked = [], False
         for blocker in tracker.blockers(number):
-            if blocker["closed"]:
+            if blocker["closed"] or blocker.get("status") in settled:
                 continue
             if blocker["number"] in with_pr:
                 stack.append(with_pr[blocker["number"]])
@@ -48,11 +49,11 @@ def ready(tracker, allowed, started, prs):
     return out
 
 
-def run(tracker, allowed, started, prs, active, limit, start, notify, skipped):
+def run(tracker, allowed, started, prs, active, limit, start, notify, skipped, settled=frozenset()):
     """Starts the ready cards while there is capacity. `start(number, on_prs)` makes the run; a `StartFailed` is told
     to the owner once and the card goes into `skipped` (the caller keeps that set between calls)."""
     free = limit - active
-    for number, stack in ready(tracker, [n for n in allowed if n not in skipped], started, prs):
+    for number, stack in ready(tracker, [n for n in allowed if n not in skipped], started, prs, settled):
         if free <= 0:
             break
         title = tracker.issue(number)["title"]

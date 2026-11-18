@@ -47,11 +47,15 @@ def git(cwd, *args):
 
 class FakeTracker:
     def __init__(self):
+        self.moves = []
         self.issues = {7: {"number": 7, "title": "Make X fast", "body": CARD, "state": "open"},
                        8: {"number": 8, "title": "Use X", "body": CARD, "state": "open"}}
 
     def issue(self, number):
         return dict(self.issues[number])
+
+    def set_status(self, number, slug):
+        self.moves.append((number, slug))
 
     def url(self, number):
         return f"https://tracker/t/{number}"
@@ -85,7 +89,9 @@ class KanbanRun(unittest.TestCase):
                                branch_type="feat", prepare="touch prepared.flag", verify="test -f ok.flag",
                                notes="Run the tests with make test.",
                                areas=({"name": "backend", "paths": ["x.py"], "reviewers": ["alice"]},),
-                               labels=({"label": "backend only", "requires": ["backend"]},))
+                               labels=({"label": "backend only", "requires": ["backend"]},),
+                               statuses={"started": "in-progress", "pr_open": "pr-review", "fix": "fix",
+                                         "published": "pr-review", "merged": "deployed-for-testing"})
         self.tracker = FakeTracker()
         self.sent, self.opened = [], []
 
@@ -320,6 +326,55 @@ class KanbanRun(unittest.TestCase):
         body = self.calls()[0][self.calls()[0].index("--body") + 1]
         self.assertNotIn("Finish the merges", body)
 
+    # ---- tracker statuses
+
+    def test_the_card_moves_to_in_progress_when_its_run_starts_and_to_pr_review_when_the_pr_opens(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.assertEqual(self.tracker.moves, [(7, "in-progress")])
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.deliver()
+        self.assertEqual(self.tracker.moves, [(7, "in-progress"), (7, "pr-review")])
+
+    def test_a_project_without_statuses_moves_nothing(self):
+        project = Project(**{**self.project.__dict__, "statuses": {}})
+        kanban_run.start(project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.assertEqual(self.tracker.moves, [])
+
+    def test_a_tracker_that_cannot_move_a_card_is_skipped_and_a_failed_move_does_not_stop_the_run(self):
+        class Plain(FakeTracker):
+            set_status = None
+        kanban_run.start(self.project, 7, self.state_dir, Plain(), worker="worker", reviewer="reviewer")
+
+        class Failing(FakeTracker):
+            def set_status(self, number, slug):
+                raise OSError("tracker down")
+        s = kanban_run.start(self.project, 8, self.state_dir, Failing(), worker="worker", reviewer="reviewer")
+        self.assertEqual(s["phase"], "RUNNING")
+
+    def test_a_merged_pr_moves_its_card_once(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.deliver()
+        self.tracker.moves.clear()
+        states = {"https://pr/1": "MERGED"}
+        for _ in range(2):
+            kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                             open_pr=self.open_pr, pr_state=lambda repo, url: states[url])
+        self.assertEqual(self.tracker.moves, [(7, "deployed-for-testing")])
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["phase"], "MERGED")
+
+    def test_an_open_pr_keeps_its_phase_and_its_card_where_it_is(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.deliver()
+        self.tracker.moves.clear()
+        kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                         open_pr=self.open_pr, pr_state=lambda repo, url: "OPEN")
+        self.assertEqual((self.tracker.moves, kanban_run.load(self.state_dir, "nt-7")["phase"]), ([], "PR_OPEN"))
+
     # ---- sweep
 
     def test_sweep_delivers_finished_runs_only(self):
@@ -369,7 +424,8 @@ class FixPr(KanbanRun):
                 "threads": [thread]}
 
     def start_fix(self):
-        return kanban_run.fix_pr(self.project, 9, self.state_dir, worker="worker", reviewer="reviewer", feedback=self.feedback)
+        return kanban_run.fix_pr(self.project, 9, self.state_dir, worker="worker", reviewer="reviewer",
+                                 feedback=self.feedback, tracker=self.tracker)
 
     def post(self, *args, cwd=None):
         self.posted.append(args)
@@ -406,8 +462,11 @@ class FixPr(KanbanRun):
         self.assertIn("🔁 исправлено по-другому, ответим в треде: 1", self.sent[-1])
         self.assertIn("Что сделать: ответь «ок 9»", self.sent[-1])
         self.assertNotIn("x = 6", git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"))   # nothing pushed yet
-        phase = kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post)
+        self.assertEqual(self.tracker.moves, [(7, "fix")])        # the review asked for changes
+        phase = kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post,
+                                   tracker=self.tracker)
         self.assertEqual(phase, "PUBLISHED")
+        self.assertEqual(self.tracker.moves, [(7, "fix"), (7, "pr-review")])   # the fixes are out for review again
         self.assertEqual(git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"), "x = 6")
         self.assertIn("t=T1", self.posted[0])
         self.assertEqual(self.posted[1][3], "repos/o/r/pulls/9/requested_reviewers")
