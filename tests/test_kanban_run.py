@@ -309,6 +309,13 @@ class FixPr(KanbanRun):
         with self.assertRaisesRegex(kanban_run.KanbanError, "owner's decision"):
             kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post)
 
+    def test_sweep_skips_the_assessment_file_beside_the_run(self):
+        s = self.start_fix()
+        Path(s["assessment"]).write_text("[]")
+        self.board_set("t_1", "running")
+        self.assertEqual(kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                          self.sent.append), {})
+
     def test_a_missing_assessment_goes_back_to_the_worker(self):
         self.start_fix()
         self.board_set("t_1", "done")

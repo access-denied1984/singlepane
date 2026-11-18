@@ -217,7 +217,7 @@ def run_kanban_command(args, machine):
             return 0
         if args.action == "list":
             for project in machine.projects.values():
-                for path in sorted(kanban_run.runs_dir(state_dir_of(project.repo)).glob("*.json")):
+                for path in kanban_run.run_files(state_dir_of(project.repo)):
                     s = json.loads(path.read_text())
                     print(f"{s['id']:<16}{s['phase']:<15}{s.get('pr') or s['tasks'][-1]}  {s['title']}")
             return 0

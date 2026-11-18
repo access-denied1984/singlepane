@@ -47,6 +47,11 @@ def runs_dir(state_dir):
     return Path(state_dir) / "kanban"
 
 
+def run_files(state_dir):
+    """The run state files, not the assessments that sit beside them."""
+    return sorted(p for p in runs_dir(state_dir).glob("*.json") if not p.name.endswith(".assessment.json"))
+
+
 def load(state_dir, run_id):
     path = runs_dir(state_dir) / f"{run_id}.json"
     if not path.exists():
@@ -420,7 +425,7 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr):
     changed = {}
     for project in projects:
         state_dir = state_dir_of(project.repo)
-        for path in sorted(runs_dir(state_dir).glob("*.json")):
+        for path in run_files(state_dir):
             s = json.loads(path.read_text())
             if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
                 continue
