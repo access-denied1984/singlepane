@@ -554,6 +554,13 @@ class FixPr(KanbanRun):
         self.assertEqual((card["phase"], card["options"]), ("WAITING_OWNER", ["ок 9"]))
         self.assertIn("alice", card["question"])
 
+    def test_board_tasks_come_back_in_order_and_an_unknown_one_is_skipped(self):
+        for _ in range(3):
+            kanban_run.start(self.project, 7 + _, self.state_dir, self.tracker, worker="worker", reviewer="reviewer") \
+                if _ < 2 else None
+        shown = kanban_run.board_tasks(["t_2", "t_nope", "t_1"])
+        self.assertEqual([s["task"]["id"] for s in shown], ["t_2", "t_1"])
+
     def test_a_card_the_board_split_shows_the_steps_that_work_and_not_a_stale_question(self):
         s = self.start_fix()
         parent = {"task": {"id": "t_1", "status": "todo"},

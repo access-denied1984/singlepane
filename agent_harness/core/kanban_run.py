@@ -477,6 +477,20 @@ def board_task(task_id):
     return json.loads(kanban("show", task_id, "--json"))
 
 
+def board_tasks(task_ids):
+    """`board_task` of every id, at once (each is a `hermes kanban show` process of about a second); a task the board
+    does not know is skipped. In the order of `task_ids`."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(task_id):
+        try:
+            return board_task(task_id)
+        except KanbanError:
+            return None
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return [shown for shown in pool.map(one, list(task_ids)) if shown]
+
+
 def handoff(shown, profile):
     """The first summary the implementer handed to review (the whole change; later ones are fixes): the PR text."""
     for run in shown.get("runs", []):
