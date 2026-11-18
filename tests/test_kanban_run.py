@@ -451,6 +451,12 @@ class FixPr(KanbanRun):
         self.posted.append(args)
         return "{}"
 
+    def test_a_board_task_may_fail_three_times_before_the_board_gives_up(self):
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        create = self.calls()[0]
+        self.assertEqual(create[create.index("--max-retries") + 1], str(kanban_run.MAX_BOARD_RETRIES))
+        self.assertEqual(kanban_run.MAX_BOARD_RETRIES, 3)
+
     def test_a_pr_fix_names_the_roles_too(self):
         kanban_run.fix_pr(self.project, 9, self.state_dir, worker="claude-personal", reviewer="codex",
                           feedback=self.feedback)

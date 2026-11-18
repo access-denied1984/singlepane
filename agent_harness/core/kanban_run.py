@@ -26,6 +26,7 @@ from .git_tools import gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
 MAX_CRASH_UNBLOCKS = 3
+MAX_BOARD_RETRIES = 3     # a gateway that dies kills every running worker: one retry is not enough
 PLAYBOOK = Path(__file__).resolve().parent.parent.parent
 
 
@@ -218,7 +219,7 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
             raise KanbanError(f"{run_id}: prepare failed:\n{tail}")
     created = json.loads(kanban("create", f"{ref} {issue['title']}", "--body", brief(project, issue, s),
                                 "--assignee", worker, "--workspace", f"dir:{worktree}",
-                                "--completion-contract", "local-only", "--max-runtime", "2h", "--max-retries", "1",
+                                "--completion-contract", "local-only", "--max-runtime", "2h", "--max-retries", str(MAX_BOARD_RETRIES),
                                 "--idempotency-key", f"harness:{run_id}", "--json"))
     s["tasks"].append(created["id"])
     s["phase"] = "RUNNING"
@@ -332,7 +333,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
             raise KanbanError(f"{run_id}: prepare failed:\n{tail}")
     created = json.loads(kanban("create", f"PR #{number}: review feedback", "--body", fix_brief(project, pr, s),
                                 "--assignee", worker, "--workspace", f"dir:{worktree}",
-                                "--completion-contract", "local-only", "--max-runtime", "2h", "--max-retries", "1",
+                                "--completion-contract", "local-only", "--max-runtime", "2h", "--max-retries", str(MAX_BOARD_RETRIES),
                                 "--idempotency-key", f"harness:{run_id}", "--json"))
     s["tasks"].append(created["id"])
     s["phase"] = "RUNNING"
@@ -642,7 +643,7 @@ def verify_failed(project, state_dir, s, reason, notify):
                                 f"then call kanban_request_review with reviewer \"{s['reviewer']}\". Never push.",
                                 "--assignee", s["worker"], "--workspace", f"dir:{s['worktree']}",
                                 "--parent", s["tasks"][-1], "--completion-contract", "local-only",
-                                "--max-runtime", "1h", "--max-retries", "1",
+                                "--max-runtime", "1h", "--max-retries", str(MAX_BOARD_RETRIES),
                                 "--idempotency-key", f"harness:{s['id']}:fix{s['fixes']}", "--json"))
     s["tasks"].append(created["id"])
     s["phase"] = "VERIFY_FIX"
