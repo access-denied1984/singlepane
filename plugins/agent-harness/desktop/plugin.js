@@ -99,17 +99,24 @@ function EpicCard({ epic, sessionId }) {
       }),
       epic.phase === 'READY' && jsx('div', { className: 'text-(--ui-accent)', children: `✅ final audit passed · ${epic.tasks.length} of ${epic.tasks.length} tasks accepted · ready to deliver` }),
       epic.phase === 'WAITING_BUDGET' && jsx('div', { className: 'text-(--ui-text-secondary)', children: `⏸ ${epic.budget}` }),
-      epic.tasks.length > 0 && jsx('div', {
-        className: 'flex flex-col gap-0.5',
-        children: epic.tasks.map(t => jsxs('div', {
-          className: 'flex items-baseline gap-2',
-          children: [
-            jsx('span', { className: 'w-3.5 text-center', children: t.id === epic.current && t.status !== 'accepted' ? '▸' : MARK[t.status] ?? '·' }),
-            jsx('span', { className: 'w-12 tabular-nums', children: t.id }),
-            jsx('span', { className: cn('truncate', t.id === epic.current ? '' : 'text-(--ui-text-tertiary)'), children: t.title })
-          ]
-        }, t.id))
-      }),
+      epic.tasks.length > 0 && (() => {
+        const list = jsx('div', {
+          className: 'flex flex-col gap-0.5',
+          children: epic.tasks.map(t => jsxs('div', {
+            className: 'flex items-baseline gap-2',
+            children: [
+              jsx('span', { className: 'w-3.5 text-center', children: t.id === epic.current && t.status !== 'accepted' ? '▸' : MARK[t.status] ?? '·' }),
+              jsx('span', { className: 'w-12 tabular-nums', children: t.id }),
+              jsx('span', { className: cn('truncate', t.id === epic.current ? '' : 'text-(--ui-text-tertiary)'), children: t.title })
+            ]
+          }, t.id))
+        })
+        // a Kanban run that waits for people (PR open, paused): the step history is folded away
+        return epic.kind === 'kanban' && (epic.phase === 'DONE' || epic.phase === 'PAUSED')
+          ? jsxs('details', { className: 'text-xs text-(--ui-text-tertiary)',
+              children: [jsx('summary', { className: 'cursor-pointer', children: `history, ${epic.tasks.length} steps` }), list] })
+          : list
+      })(),
       epic.last && !epic.question && jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: `last: ${epic.last}` }),
       epic.question && jsxs('div', {
         className: 'flex flex-col gap-1 border-l-2 border-(--ui-accent) pl-2',
