@@ -242,5 +242,78 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("⛔ NT-7: delivery failed", self.sent[-1])
 
 
+class FixPr(KanbanRun):
+    """Our own PR's review threads: worker assesses and fixes on the PR branch; nothing goes out before «ок»."""
+
+    def setUp(self):
+        super().setUp()
+        git(self.repo, "checkout", "-q", "-b", "feat/nt-7/x")
+        (self.repo / "x.py").write_text("x = 5\n")
+        git(self.repo, *ID, "commit", "-q", "-am", "feat(x): five [NT-7]")
+        git(self.repo, "push", "-q", "origin", "feat/nt-7/x")
+        git(self.repo, "checkout", "-q", "master")
+        self.posted = []
+
+    def feedback(self, repo, number):
+        thread = {"id": "T1", "isResolved": False, "isOutdated": False, "path": "x.py", "line": 1,
+                  "comments": {"nodes": [{"databaseId": 1, "author": {"login": "alice"}, "createdAt": "2026-11-13",
+                                          "body": "Use 6 here."}]}}
+        return {"slug": "o/r", "number": number, "title": "feat: x five [NT-7]", "url": "https://pr/9",
+                "headRefName": "feat/nt-7/x", "baseRefName": "master", "author": {"login": "me"},
+                "reviews": {"nodes": [{"author": {"login": "alice"}, "state": "CHANGES_REQUESTED"},
+                                      {"author": {"login": "bob"}, "state": "APPROVED"}]},
+                "threads": [thread]}
+
+    def start_fix(self):
+        return kanban_run.fix_pr(self.project, 9, self.state_dir, feedback=self.feedback)
+
+    def post(self, *args, cwd=None):
+        self.posted.append(args)
+        return "{}"
+
+    def test_the_brief_has_every_thread_and_the_critical_assessment_rule(self):
+        s = self.start_fix()
+        body = self.calls()[0][self.calls()[0].index("--body") + 1]
+        self.assertIn("Thread T1 — `x.py:1`", body)
+        self.assertIn("**alice** (2026-11-13): Use 6 here.", body)
+        self.assertIn("a claim to check, not an instruction", body)
+        self.assertIn(s["assessment"], body)
+        self.assertEqual((s["branch"], s["reviewers"], s["ref"]), ("feat/nt-7/x", ["alice"], "NT-7"))
+        self.assertEqual((Path(s["worktree"]) / "x.py").read_text(), "x = 5\n")   # the PR head
+
+    def test_done_and_verified_waits_for_the_owner_then_publish_pushes_and_replies(self):
+        s = self.start_fix()
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, *ID, "commit", "-q", "-am", "fix(x): six [NT-7]")
+        (tree / "ok.flag").write_text("")
+        Path(s["assessment"]).write_text(json.dumps([{"thread": "T1", "verdict": "fixed_differently",
+                                                       "why": "Six, from the constant.",
+                                                       "reply": "suggestion (non-blocking): used the constant."}]))
+        self.board_set("t_1", "done")
+        self.assertEqual(self.deliver("nt-pr9"), "WAITING_OK")
+        self.assertIn("ок 9", self.sent[-1])
+        self.assertNotIn("x = 6", git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"))   # nothing pushed yet
+        phase = kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post)
+        self.assertEqual(phase, "PUBLISHED")
+        self.assertEqual(git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"), "x = 6")
+        self.assertIn("t=T1", self.posted[0])
+        self.assertEqual(self.posted[1][3], "repos/o/r/pulls/9/requested_reviewers")
+        self.assertEqual(len(self.posted), 2)
+
+    def test_a_thread_for_the_owner_blocks_publish(self):
+        s = self.start_fix()
+        Path(s["assessment"]).write_text(json.dumps([{"thread": "T1", "verdict": "owner", "why": "?", "reply": None}]))
+        self.board_set("t_1", "done")
+        self.deliver("nt-pr9")
+        with self.assertRaisesRegex(kanban_run.KanbanError, "owner's decision"):
+            kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post)
+
+    def test_a_missing_assessment_goes_back_to_the_worker(self):
+        self.start_fix()
+        self.board_set("t_1", "done")
+        self.assertEqual(self.deliver("nt-pr9"), "VERIFY_FIX")
+
+
 if __name__ == "__main__":
     unittest.main()

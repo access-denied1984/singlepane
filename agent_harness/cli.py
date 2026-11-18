@@ -227,8 +227,17 @@ def run_kanban_command(args, machine):
                                  worker=args.worker, reviewer=args.reviewer)
             print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, worktree {s['worktree']}, branch {s['branch']}")
             return 0
+        if args.action == "fix-pr":
+            project = kanban_project(machine, args.project)
+            s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo))
+            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, {len(s['threads'])} threads, "
+                  f"worktree {s['worktree']}")
+            return 0
         project = kanban_project(machine, args.run)
         state_dir = state_dir_of(project.repo)
+        if args.action == "publish":
+            print(kanban_run.publish(project, state_dir, args.run, notify))
+            return 0
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
@@ -290,6 +299,11 @@ def main(argv=None):
     kb_start.add_argument("--on", metavar="RUN", help="stack on a run whose PR is open (e.g. acme-1511)")
     kb_start.add_argument("--worker", default=kanban_run.WORKER)
     kb_start.add_argument("--reviewer", default=kanban_run.REVIEWER)
+    kb_fix = kb_actions.add_parser("fix-pr", help="our open PR's review threads: assess and fix on its branch")
+    kb_fix.add_argument("project")
+    kb_fix.add_argument("pr", type=int)
+    kb_actions.add_parser("publish", help="the owner's «ок <PR>»: push the fixes, post replies, ask reviewers again"
+                          ).add_argument("run")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
     kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
