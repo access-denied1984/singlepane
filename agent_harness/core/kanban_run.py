@@ -425,14 +425,18 @@ OUTCOMES = {"review_requested": "handed to review", "changes_requested": "change
             "blocked": "asked the owner", None: "working"}
 
 
-def view(s, board):
+def view(s, board, steps=()):
     """One run as the desktop card shows it (the shape of `harness epics --json`): phase, who works now and
-    since when, one line per board run (worker and reviewer rounds), and the owner's question with buttons."""
+    since when, one line per board run (worker and reviewer rounds), and the owner's question with buttons.
+    `steps` are the board tasks the board split this one into: their runs are the work that happens now, and a
+    block there is the orchestrator's to settle, not a question to the owner."""
     import time
-    runs = [r for shown in board for r in shown.get("runs", [])]
+    everything = [*board, *steps]
+    runs = sorted((r for shown in everything for r in shown.get("runs", [])), key=lambda r: int(r.get("started_at") or 0))
     task = board[-1]["task"] if board else {}
     phase = PHASES.get(s["phase"], s["phase"])
-    if task.get("status") == "blocked" and s["phase"] != "PAUSED":
+    blocked_step = next((shown for shown in steps if shown["task"].get("status") == "blocked"), None)
+    if task.get("status") == "blocked" and s["phase"] != "PAUSED" and not steps:
         phase = "WAITING_OWNER"
     out = {"id": s["id"], "kind": "kanban", "phase": phase, "title": s["title"], "pr": s.get("pr"),
            "board": s["tasks"][-1] if s["tasks"] else None, "step": None, "step_since": None, "question": None,
@@ -441,8 +445,14 @@ def view(s, board):
                       "status": "working" if r.get("outcome") is None and not r.get("ended_at") else
                       "accepted" if r.get("outcome") == "completed" else "submitted"} for i, r in enumerate(runs)]}
     live = runs[-1] if runs and not runs[-1].get("ended_at") else None
-    if live and phase == "RUN":
-        out["step"] = f"{live.get('profile')} on board task {out['board']}"
+    if blocked_step and phase == "RUN":
+        reason = next((e["payload"].get("reason") for e in reversed(blocked_step.get("events", []))
+                       if e.get("kind") == "blocked" and e.get("payload")), None) or "see the board"
+        out["step"] = f"blocked, the orchestrator is settling it: {reason[:140]}"
+    elif live and phase == "RUN":
+        live_task = next((shown["task"]["id"] for shown in everything
+                          if live in shown.get("runs", []) and shown["task"].get("id")), out["board"])
+        out["step"] = f"{live.get('profile')} on board task {live_task}"
         out["step_since"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(live["started_at"])))
         out["current"] = str(len(runs))
     elif phase == "RUN" and s["phase"] in ("RUNNING", "VERIFY_FIX") and task.get("status") == "done":
@@ -455,7 +465,7 @@ def view(s, board):
         out.update(question=f"PR #{number}: review feedback is ready. Push it, post the replies and ask "
                             f"{', '.join(s.get('reviewers') or []) or 'nobody'} again?",
                    question_from="harness", options=[f"ок {number}"], recommendation=f"ок {number}")
-    elif phase == "WAITING_OWNER":
+    elif phase == "WAITING_OWNER" and not steps:
         reason = next((e.get("payload", {}).get("reason") for shown in reversed(board)
                        for e in reversed(shown.get("events", [])) if e.get("kind") == "blocked"), None)
         out.update(question=reason or s.get("error") or "see the board task", question_from="board")

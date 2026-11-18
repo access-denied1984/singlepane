@@ -167,7 +167,14 @@ def run_kanban_command(args, machine):
                                 board.append(kanban_run.board_task(task_id))
                             except kanban_run.KanbanError:
                                 pass
-                        views.append(kanban_run.view(s, board))
+                        steps = []
+                        for shown in board:
+                            for parent in shown.get("parents") or []:
+                                try:
+                                    steps.append(kanban_run.board_task(parent))
+                                except kanban_run.KanbanError:
+                                    pass
+                        views.append(kanban_run.view(s, board, steps=steps))
                     else:
                         print(f"{s['id']:<16}{s['phase']:<15}{s.get('pr') or s['tasks'][-1]}  {s['title']}")
             if args.json:

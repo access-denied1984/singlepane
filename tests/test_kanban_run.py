@@ -548,6 +548,32 @@ class FixPr(KanbanRun):
         self.assertEqual((card["phase"], card["options"]), ("WAITING_OWNER", ["ок 9"]))
         self.assertIn("alice", card["question"])
 
+    def test_a_card_the_board_split_shows_the_steps_that_work_and_not_a_stale_question(self):
+        s = self.start_fix()
+        parent = {"task": {"id": "t_1", "status": "todo"},
+                  "events": [{"kind": "blocked", "payload": {"reason": "Old question, already answered"}}],
+                  "runs": [{"profile": "codex", "outcome": "blocked", "summary": None, "started_at": "1795000000",
+                            "ended_at": "1795000100"}]}
+        step = {"task": {"id": "t_2", "status": "running"}, "events": [],
+                "runs": [{"profile": "codex", "outcome": None, "summary": None, "started_at": "1795000300",
+                          "ended_at": None}]}
+        card = kanban_run.view(s, [parent], steps=[step])
+        self.assertEqual(card["phase"], "RUN")
+        self.assertIsNone(card["question"])
+        self.assertEqual(card["step"], "codex on board task t_2")
+        self.assertEqual(len(card["tasks"]), 2)
+
+    def test_a_blocked_step_is_on_the_orchestrator_not_a_question_to_the_owner(self):
+        s = self.start_fix()
+        blocked = {"task": {"id": "t_2", "status": "blocked"},
+                   "events": [{"kind": "blocked", "payload": {"reason": "Which overflow policy?"}}],
+                   "runs": [{"profile": "codex", "outcome": "blocked", "summary": None, "started_at": "1795000300",
+                             "ended_at": "1795000400"}]}
+        card = kanban_run.view(s, [{"task": {"id": "t_1", "status": "todo"}, "events": [], "runs": []}], steps=[blocked])
+        self.assertEqual((card["phase"], card["question"]), ("RUN", None))
+        self.assertIn("orchestrator", card["step"])
+        self.assertIn("Which overflow policy?", card["step"])
+
     def test_a_missing_assessment_goes_back_to_the_worker(self):
         self.start_fix()
         self.board_set("t_1", "done")
