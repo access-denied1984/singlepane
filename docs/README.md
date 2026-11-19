@@ -175,6 +175,13 @@ The job `comments_to_me` (`agent_harness/comments_to_me.py`, each `tick`, also w
 on the corkboard what people write to the owner: a GitHub mention, a comment on his PR or issue, a reply to his
 review comment (a review comment on his PR stays with `pr_fixes` while that is on), and the tracker's comment and
 mention notifications. The first pass only sets the starting point.
+GitHub events without a webhook: `harness watch` (`agent_harness/watch.py`) runs as the user service
+`harness-watch` (`~/.config/systemd/user/harness-watch.service`, `ExecStart=env -u PYTHONPATH
+~/agent-playbook/harness/harness watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
+project repository's events with `If-None-Match`; an unchanged feed answers 304, which does not count against the
+rate limit, and a changed one runs `on-board-done.sh` (one tick under its lock). The interval is GitHub's
+`X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and
+spent the limit. Stop it with `systemctl --user disable --now harness-watch`.
 `harness stop` pauses new cards; `harness stop-all` also blocks every live board task with
 the owner's reason (no corkboard pin, no orchestrator wake-up) and `harness start` resumes exactly those and the
 mode before the stop. `harness tracker epics|cards <project> --json` feeds the queue picker.

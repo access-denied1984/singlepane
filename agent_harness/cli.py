@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import approvals, assign, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage
+from . import approvals, assign, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage, watch
 from .governor import verdict
 
 
@@ -438,6 +438,8 @@ def main(argv=None):
                                "ready cards of the projects' epics as the work mode allows (every trigger calls this)")
     tick.add_argument("--dry-run", action="store_true", help="print what would start; deliver and start nothing")
     tick.add_argument("--json", action="store_true", help="with --dry-run: the queue as JSON, for the desktop tab")
+    commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
+                        "run a tick when something changes; runs until stopped (a user service)")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
     note.add_argument("text")
     mode = commands.add_parser("mode", help="the work mode: when tick may start new cards")
@@ -497,6 +499,8 @@ def main(argv=None):
         tracker.load_plugins(machine.tracker_plugins)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
+        if args.command == "watch":
+            return watch.run(machine)
         if args.command == "tick":
             try:
                 return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config),
