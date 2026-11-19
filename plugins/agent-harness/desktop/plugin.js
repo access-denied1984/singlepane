@@ -34,7 +34,7 @@ function Chip() {
   const icon = kind === 'pause' ? '⏸' : kind === 'window' ? '🕑' : '▶'
   return jsx(Tip, {
     label: isError ? 'agent-harness: backend unreachable (is the plugin enabled on the gateway?)'
-      : data?.ok ? `Режим: ${data.line}` : data?.error ?? 'harness…',
+      : data?.ok ? `${KIND_TEXT[kind] ?? kind} · running ${data.active} of ${data.effective.max_active}` : data?.error ?? 'harness…',
     children: jsxs('button', {
       type: 'button',
       className: cn('inline-flex h-full items-center gap-1.5 px-1.5 text-[0.6875rem] tabular-nums transition-colors',
@@ -141,20 +141,258 @@ function EpicCard({ epic, sessionId }) {
   })
 }
 
-const KIND_LABEL = [{ id: 'nonstop', label: 'Без остановок' }, { id: 'window', label: 'По окну' }, { id: 'pause', label: 'Пауза' }]
+const KIND_LABEL = [{ id: 'nonstop', label: 'Nonstop' }, { id: 'window', label: 'Window' }, { id: 'pause', label: 'Pause' }]
+const KIND_TEXT = { nonstop: 'nonstop', window: 'window', pause: 'paused' }
+const muted = 'text-xs text-(--ui-text-tertiary)'
 
-function Range({ label, value, min, max, step, onChange }) {
+function useControls() {
+  return useQuery({ queryKey: [ID, 'controls'], queryFn: () => rest('/controls'), refetchInterval: 60_000 })
+}
+
+function usePicker(project, what, enabled) {
+  return useQuery({ queryKey: [ID, 'picker', project, what], queryFn: () => rest(`/tracker/${project}/${what}`),
+    enabled: !!project && enabled, staleTime: 300_000 })
+}
+
+async function saveControls(client, change, done) {
+  const r = await rest('/controls', { method: 'POST', body: change })
+  if (!r.ok) host.notify({ kind: 'error', message: `Not saved: ${r.error}` })
+  else if (done) host.notify({ kind: 'success', message: done })
+  client.invalidateQueries({ queryKey: [ID, 'controls'] })
+  client.invalidateQueries({ queryKey: [ID, 'queue'] })
+  return r
+}
+
+function Range({ label, value, min, max, step, onChange, suffix = '' }) {
   return jsxs('label', {
     className: 'flex items-center gap-3 text-sm',
     children: [
-      jsx('span', { className: 'w-56 text-(--ui-text-secondary)', children: label }),
+      jsx('span', { className: 'w-48 text-(--ui-text-secondary)', children: label }),
       jsx('input', { type: 'range', min, max, step, value, className: 'w-48 accent-(--ui-accent)',
-        onChange: e => onChange(Number(e.currentTarget.value)) })
+        onChange: e => onChange(Number(e.currentTarget.value)) }),
+      jsx('span', { className: 'w-16 tabular-nums font-medium', children: `${value}${suffix}` })
     ]
   })
 }
 
-function ModePanel() {
+// always on top: the three buttons and one line of what happens now
+function Header() {
+  const client = useQueryClient()
+  const { data: mode } = useMode()
+  const { data: queue } = useQueue()
+  const [busy, setBusy] = useState(null)
+  const press = async (button, label) => {
+    haptic('tap')
+    setBusy(button)
+    try {
+      const r = await rest(`/switch/${button}`, { method: 'POST' })
+      host.notify({ kind: r.ok ? 'success' : 'error', message: r.ok ? label : `${label} failed: ${r.error}` })
+    } finally {
+      setBusy(null)
+      for (const key of ['mode', 'queue', 'controls']) client.invalidateQueries({ queryKey: [ID, key] })
+    }
+  }
+  const kind = mode?.effective?.kind
+  const next = (queue?.queue ?? []).map(c => c.ref).slice(0, 2).join(', ')
+  const line = mode?.ok
+    ? [KIND_TEXT[kind] ?? kind, `running ${mode.active} of ${mode.effective.max_active}`, next && `next: ${next}`]
+        .filter(Boolean).join(' · ')
+    : mode?.error ?? '…'
+  return jsxs('div', {
+    className: 'flex flex-wrap items-center gap-2 rounded-md border border-(--ui-stroke-secondary) p-2.5',
+    children: [
+      jsx(Button, { size: 'sm', variant: kind === 'pause' ? 'default' : 'outline', disabled: !!busy,
+        onClick: () => press('start', 'Started: cards are taken from the queue'), children: busy === 'start' ? '…' : '▶ Start' }),
+      jsx(Button, { size: 'sm', variant: 'outline', disabled: !!busy || kind === 'pause',
+        onClick: () => press('stop', 'Stopped: no new cards; started ones finish'), children: busy === 'stop' ? '…' : '⏸ Stop' }),
+      jsx(Button, { size: 'sm', variant: 'outline', disabled: !!busy,
+        onClick: () => press('stop-all', 'Stopped all: no new cards, running ones paused'), children: busy === 'stop-all' ? '…' : '⏹ Stop all' }),
+      jsx('span', { className: 'ml-auto text-xs text-(--ui-text-secondary)', children: line })
+    ]
+  })
+}
+
+function Tabs({ tabs, value, onChange }) {
+  return jsx('div', {
+    className: 'flex gap-1 border-b border-(--ui-stroke-secondary)',
+    children: tabs.map(t => jsxs('button', {
+      type: 'button',
+      className: cn('-mb-px border-b-2 px-3 py-1.5 text-sm', t.id === value
+        ? 'border-(--ui-accent) text-foreground' : 'border-transparent text-(--ui-text-tertiary) hover:text-foreground'),
+      onClick: () => { haptic('tap'); onChange(t.id) },
+      children: [t.label, t.badge ? jsx('span', { className: 'ml-1.5 rounded-full bg-(--ui-accent) px-1.5 text-[0.625rem] text-white', children: t.badge }) : null]
+    }, t.id))
+  })
+}
+
+function entryKey(e) { return e.kind === 'epic' ? `epic:${e.project}:${e.name}` : `card:${e.project}:${e.number}` }
+
+function AddEpic({ project, queued, onAdd, onClose }) {
+  const { data, isFetching } = usePicker(project, 'epics', true)
+  const items = (data?.items ?? []).filter(e => !queued.has(`epic:${project}:${e.name}`))
+  return jsxs('div', {
+    className: 'flex max-h-64 flex-col gap-0.5 overflow-auto rounded-md border border-(--ui-stroke-secondary) p-1.5',
+    children: [
+      jsxs('div', { className: 'flex items-center gap-2 px-1', children: [
+        jsx('span', { className: 'text-xs font-medium', children: 'Add an epic' }),
+        jsx('span', { className: muted, children: isFetching ? 'reading the tracker…' : data && !data.ok ? data.error : '' }),
+        jsx(Button, { size: 'xs', variant: 'ghost', className: 'ml-auto', onClick: onClose, children: 'Close' })
+      ] }),
+      ...items.map(e => jsxs('button', {
+        type: 'button', className: 'flex gap-2 rounded px-1.5 py-1 text-left text-sm hover:bg-(--chrome-action-hover)',
+        onClick: () => onAdd({ kind: 'epic', project, name: e.name }),
+        children: [jsx('span', { className: 'flex-1', children: e.name }),
+          e.total != null && jsx('span', { className: muted, children: `${e.completed ?? 0}/${e.total} done` })]
+      }, e.name))
+    ]
+  })
+}
+
+function AddCard({ project, queued, onAdd, onClose }) {
+  const { data, isFetching } = usePicker(project, 'cards', true)
+  const [text, setText] = useState('')
+  const q = text.trim().toLowerCase()
+  const items = (data?.items ?? []).filter(c => !queued.has(`card:${project}:${c.number}`)
+    && (!q || String(c.number).includes(q) || c.title.toLowerCase().includes(q))).slice(0, 40)
+  return jsxs('div', {
+    className: 'flex max-h-72 flex-col gap-0.5 overflow-auto rounded-md border border-(--ui-stroke-secondary) p-1.5',
+    children: [
+      jsxs('div', { className: 'flex items-center gap-2 px-1', children: [
+        jsx('input', { autoFocus: true, value: text, placeholder: 'Search by number or title',
+          onChange: e => setText(e.currentTarget.value),
+          className: 'flex-1 rounded border border-(--ui-stroke-secondary) bg-transparent px-2 py-0.5 text-sm' }),
+        jsx('span', { className: muted, children: isFetching ? 'reading…' : data && !data.ok ? data.error : '' }),
+        jsx(Button, { size: 'xs', variant: 'ghost', onClick: onClose, children: 'Close' })
+      ] }),
+      ...items.map(c => jsxs('button', {
+        type: 'button', className: 'flex gap-2 rounded px-1.5 py-1 text-left text-sm hover:bg-(--chrome-action-hover)',
+        onClick: () => onAdd({ kind: 'card', project, number: c.number }),
+        children: [jsx('span', { className: 'w-16 tabular-nums', children: c.number }),
+          jsx('span', { className: 'flex-1 truncate', children: c.title }), jsx('span', { className: muted, children: c.status })]
+      }, c.number))
+    ]
+  })
+}
+
+function QueueTab() {
+  const client = useQueryClient()
+  const { data } = useControls()
+  const { data: next } = useQueue()
+  const { data: cards } = usePicker(data?.projects?.[0], 'cards', !!data?.ok)
+  const [list, setList] = useState(null)
+  const [adding, setAdding] = useState(null)
+  const [drag, setDrag] = useState(null)
+  const [over, setOver] = useState(null)
+  const [project, setProject] = useState(null)
+  useEffect(() => { if (data?.ok) { setList(data.queue); setProject(p => p ?? data.projects?.[0]) } }, [data])
+  if (!data) return jsx('div', { className: muted, children: 'loading…' })
+  if (!data.ok) return jsx('div', { className: muted, children: data.error })
+  const items = list ?? []
+  const queued = new Set(items.map(entryKey))
+  const titles = Object.fromEntries((cards?.items ?? []).map(c => [c.number, c.title]))
+  const save = async next_ => { setList(next_); await saveControls(client, { queue: next_ }) }
+  const move = (from, to) => {
+    if (to < 0 || to >= items.length || from === to) return
+    const copy = [...items]; const [it] = copy.splice(from, 1); copy.splice(to, 0, it); save(copy)
+  }
+  const add = entry => { haptic('tap'); setAdding(null); save([...items, entry]) }
+  return jsxs('div', {
+    className: 'flex flex-col gap-2',
+    children: [
+      jsxs('div', { className: 'flex items-center gap-2', children: [
+        jsx(Button, { size: 'sm', variant: 'outline', onClick: () => setAdding(adding === 'epic' ? null : 'epic'), children: '+ Epic' }),
+        jsx(Button, { size: 'sm', variant: 'outline', onClick: () => setAdding(adding === 'card' ? null : 'card'), children: '+ Card' }),
+        (data.projects?.length ?? 0) > 1 && jsx('select', { value: project ?? '', onChange: e => setProject(e.currentTarget.value),
+          className: 'rounded border border-(--ui-stroke-secondary) bg-transparent px-1 text-sm',
+          children: data.projects.map(p => jsx('option', { value: p, children: p }, p)) }),
+        jsx('span', { className: muted, children: 'drag ⋮⋮ or use ↑↓ to reorder · lists come from the tracker' })
+      ] }),
+      adding === 'epic' && jsx(AddEpic, { project, queued, onAdd: add, onClose: () => setAdding(null) }),
+      adding === 'card' && jsx(AddCard, { project, queued, onAdd: add, onClose: () => setAdding(null) }),
+      !items.length && jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'The queue is empty: add an epic or a card.' }),
+      ...items.map((e, i) => jsxs('div', {
+        draggable: true,
+        onDragStart: ev => { setDrag(i); ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(i)) },
+        onDragOver: ev => { ev.preventDefault(); if (over !== i) setOver(i) },
+        onDragLeave: () => setOver(o => (o === i ? null : o)),
+        onDrop: ev => { ev.preventDefault(); const from = drag ?? Number(ev.dataTransfer.getData('text/plain')); setDrag(null); setOver(null); move(from, i) },
+        onDragEnd: () => { setDrag(null); setOver(null) },
+        className: cn('flex items-center gap-2 rounded-md border px-2 py-1.5 text-sm',
+          over === i && drag !== i ? 'border-(--ui-accent)' : 'border-(--ui-stroke-secondary)', drag === i && 'opacity-50'),
+        children: [
+          jsx('span', { className: 'cursor-grab select-none text-(--ui-text-tertiary)', title: 'drag to reorder', children: '⋮⋮' }),
+          jsx('span', { className: 'w-14 shrink-0 rounded border border-(--ui-stroke-secondary) px-1 text-center text-[0.6875rem] text-(--ui-text-tertiary)', children: e.kind }),
+          e.kind === 'epic'
+            ? jsx('span', { className: 'flex-1 truncate font-medium', children: e.name })
+            : jsxs('span', { className: 'flex flex-1 gap-2 truncate', children: [
+                jsx('span', { className: 'font-medium tabular-nums', children: `#${e.number}` }),
+                jsx('span', { className: 'truncate', children: titles[e.number] ?? '' })] }),
+          jsx(Button, { size: 'xs', variant: 'ghost', disabled: i === 0, onClick: () => move(i, i - 1), children: '↑' }),
+          jsx(Button, { size: 'xs', variant: 'ghost', disabled: i === items.length - 1, onClick: () => move(i, i + 1), children: '↓' }),
+          jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => save(items.filter((_, j) => j !== i)), children: '✕' })
+        ]
+      }, entryKey(e))),
+      jsx('div', { className: 'pt-1 text-xs text-(--ui-text-secondary)', children: !next ? 'Next to start: reading…'
+        : !next.ok ? `Next to start: not read (${next.error})`
+        : next.queue.length ? `Next to start: ${next.queue.map(c => `${c.ref}${c.on_prs?.length ? ` (on #${c.on_prs.join(', #')})` : ''}`).join(' · ')}`
+        : 'Next to start: nothing is ready, the rest waits for its dependencies.' })
+    ]
+  })
+}
+
+const JOBS = [
+  { id: 'review_colleagues', label: "Review colleagues' PRs", hint: 'where I am a reviewer; drafts only' },
+  { id: 'pr_fixes', label: 'Fix and reply to review comments on our PRs' },
+  { id: 'comments_to_me', label: 'Comments to me', hint: 'GitHub and tracker → Corkboard', soon: true },
+  { id: 'stack_sync', label: 'Keep PR stacks up to date', hint: "a lower PR's fixes go into the PRs above it", soon: true }
+]
+const APPROVALS = [
+  { id: 'merge', label: 'Merge a PR' },
+  { id: 'post_review', label: "Post a review on a colleague's PR" },
+  { id: 'publish_fixes', label: 'Reply to reviewers and push fixes' },
+  { id: 'open_pr', label: 'Open a PR for a card' },
+  { id: 'tracker_move', label: 'Move a card in the tracker' }
+]
+
+function AutomationTab() {
+  const client = useQueryClient()
+  const { data } = useControls()
+  if (!data?.ok) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
+  return jsx('div', {
+    className: 'flex flex-col',
+    children: JOBS.map(j => jsxs('label', {
+      className: cn('flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0', j.soon && 'opacity-60'),
+      children: [
+        jsx(Switch, { checked: !!data.jobs[j.id], disabled: j.soon,
+          onCheckedChange: v => { haptic('tap'); saveControls(client, { jobs: { [j.id]: v } }, `${j.label}: ${v ? 'on' : 'off'}`) } }),
+        jsx('span', { className: 'flex-1', children: j.label }),
+        jsx('span', { className: muted, children: j.soon ? 'coming next' : j.hint ?? '' })
+      ]
+    }, j.id))
+  })
+}
+
+function ApprovalsTab() {
+  const client = useQueryClient()
+  const { data } = useControls()
+  if (!data?.ok) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
+  return jsxs('div', {
+    className: 'flex flex-col',
+    children: [
+      jsx('div', { className: 'pb-1 ' + muted, children: 'Ask: a question with buttons in Corkboard, the action waits. Auto: done at once, you get one line. The switches take effect step by step; until then the current rules apply.' }),
+      ...APPROVALS.map(a => jsxs('div', {
+        className: 'flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0',
+        children: [
+          jsx('span', { className: 'flex-1', children: a.label }),
+          jsx(SegmentedControl, { options: [{ id: 'ask', label: 'Ask' }, { id: 'auto', label: 'Auto' }], value: data.approvals[a.id],
+            onChange: v => { haptic('tap'); saveControls(client, { approvals: { [a.id]: v } }, `${a.label}: ${v}`) } })
+        ]
+      }, a.id))
+    ]
+  })
+}
+
+function ModeTab() {
   const client = useQueryClient()
   const { data } = useMode()
   const [draft, setDraft] = useState(null)
@@ -172,93 +410,54 @@ function ModePanel() {
     setSaving(true)
     try {
       const r = await rest('/mode', { method: 'POST', body: draft })
-      host.notify({ kind: r.ok ? 'success' : 'error', message: r.ok ? `Режим: ${r.line}` : `Режим не сменён: ${r.error}` })
+      host.notify({ kind: r.ok ? 'success' : 'error', message: r.ok ? 'Mode saved' : `Mode not saved: ${r.error}` })
       client.invalidateQueries({ queryKey: [ID, 'mode'] })
     } finally { setSaving(false) }
   }
-  const paused = data?.effective?.kind === 'pause'
-  // Start / Stop: whether new cards are taken from the queue at all; started cards always finish
-  const toggle = async () => {
-    haptic('tap')
-    const form = paused ? { ...draft, kind: draft.kind === 'pause' ? 'nonstop' : draft.kind, today: false }
-      : { ...draft, kind: 'pause', today: false }
-    setSaving(true)
-    try {
-      const r = await rest('/mode', { method: 'POST', body: form })
-      host.notify({ kind: r.ok ? 'success' : 'error', message: r.ok ? (paused ? 'Карточки снова берутся из очереди' : 'Новые карточки не берутся; начатые доделываются') : `Не вышло: ${r.error}` })
-      setDraft(null)
-      client.invalidateQueries({ queryKey: [ID, 'mode'] })
-    } finally { setSaving(false) }
-  }
+  if (!draft) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
   return jsxs('div', {
-    className: 'flex max-w-xl flex-col gap-2.5 rounded-md border border-(--ui-stroke-secondary) p-3',
+    className: 'flex flex-col gap-3',
     children: [
-      draft && jsxs('div', { className: 'flex items-center gap-3', children: [
-        jsx(Button, { size: 'sm', variant: paused ? 'default' : 'outline', disabled: saving, onClick: toggle,
-          children: paused ? '▶ Старт' : '⏸ Стоп' }),
-        jsx('span', { className: 'text-sm', children: paused ? 'Остановлено: новые карточки не берутся' : 'Идёт: карточки берутся из очереди' })
-      ] }),
-      jsxs('div', { className: 'flex items-baseline gap-2', children: [
-        jsx('span', { className: 'text-sm font-medium', children: 'Режим работы' }),
-        jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: data?.ok ? `сейчас: ${data.line}` : data?.error ?? '…' })
-      ] }),
-      draft && jsx(SegmentedControl, { options: KIND_LABEL, value: draft.kind, onChange: kind => set({ kind }) }),
-      draft?.kind === 'window' && jsxs('div', { className: 'flex flex-col gap-2', children: [
-        jsxs('div', { className: 'flex items-center gap-2 text-sm', children: [
-          jsx('span', { className: 'w-56 text-(--ui-text-secondary)', children: 'Окно' }),
-          jsx('input', { type: 'time', value: draft.start, onChange: e => set({ start: e.currentTarget.value }),
-            className: 'rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5' }),
-          '–',
-          jsx('input', { type: 'time', value: draft.end, onChange: e => set({ end: e.currentTarget.value }),
-            className: 'rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5' })
-        ] }),
-        jsx(Range, { label: `Новая карточка раз в ${draft.every_min} мин`, value: draft.every_min, min: 30, max: 240,
-          step: 15, onChange: every_min => set({ every_min }) })
-      ] }),
-      draft && draft.kind !== 'pause' && jsx(Range, { label: `Карточек одновременно: ${draft.max_active}`,
-        value: draft.max_active, min: 1, max: 4, step: 1, onChange: max_active => set({ max_active }) }),
-      draft && jsxs('label', { className: 'flex items-center gap-2 text-sm', children: [
+      jsxs('div', { className: 'flex items-center gap-3 text-sm', children: [
+        jsx('span', { className: 'w-48 text-(--ui-text-secondary)', children: 'When to take new cards' }),
+        jsx(SegmentedControl, { options: KIND_LABEL, value: draft.kind, onChange: kind => set({ kind }) })] }),
+      draft.kind === 'window' && jsxs('div', { className: 'flex items-center gap-3 text-sm', children: [
+        jsx('span', { className: 'w-48 text-(--ui-text-secondary)', children: 'Window' }),
+        jsx('input', { type: 'time', value: draft.start, onChange: e => set({ start: e.currentTarget.value }),
+          className: 'rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5' }),
+        '–',
+        jsx('input', { type: 'time', value: draft.end, onChange: e => set({ end: e.currentTarget.value }),
+          className: 'rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5' })] }),
+      draft.kind === 'window' && jsx(Range, { label: 'A new card every', value: draft.every_min, min: 30, max: 240, step: 15,
+        suffix: ' min', onChange: every_min => set({ every_min }) }),
+      draft.kind !== 'pause' && jsx(Range, { label: 'Cards at once', value: draft.max_active, min: 1, max: 4, step: 1,
+        onChange: max_active => set({ max_active }) }),
+      jsxs('label', { className: 'flex items-center gap-3 text-sm', children: [
         jsx(Switch, { checked: draft.today, onCheckedChange: today => set({ today }) }),
-        jsx('span', { children: 'Только сегодня, после полуночи вернуть прежний' })
-      ] }),
-      draft && jsxs('div', { className: 'flex items-center gap-3', children: [
-        jsx(Button, { size: 'sm', disabled: saving, onClick: apply, children: saving ? 'Сохраняю…' : 'Применить' }),
-        jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: 'начатые карточки доделываются в любом режиме' })
-      ] })
+        jsx('span', { children: 'Today only (back to the mode before after midnight)' })] }),
+      jsxs('div', { className: 'flex items-center gap-3', children: [
+        jsx(Button, { size: 'sm', disabled: saving, onClick: apply, children: saving ? 'Saving…' : 'Apply' }),
+        jsx('span', { className: muted, children: 'started cards always finish' })] })
     ]
   })
 }
 
-function QueuePanel() {
-  const { data, isFetching } = useQueue()
-  const items = data?.queue ?? []
-  return jsxs('div', {
-    className: 'flex max-w-xl flex-col gap-1 rounded-md border border-(--ui-stroke-secondary) p-3 text-sm',
-    children: [
-      jsx('span', { className: 'font-medium', children: 'Очередь: что возьмётся следующим' }),
-      !data && jsx('span', { className: 'text-(--ui-text-tertiary)', children: 'читаю трекер…' }),
-      data && !data.ok && jsx('span', { className: 'text-(--ui-text-tertiary)', children: `не прочитана: ${data.error}` }),
-      data?.ok && !items.length && jsx('span', { className: 'text-(--ui-text-tertiary)', children: 'Готовых карточек нет: остальные ждут свои зависимости.' }),
-      ...items.map((c, i) => jsxs('div', { className: 'flex gap-2', children: [
-        jsx('span', { className: 'w-28 shrink-0 tabular-nums', children: `${i + 1}. ${c.ref}` }),
-        jsx('span', { className: 'flex-1', children: c.title ?? '' }),
-        c.on_prs?.length ? jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: `поверх PR ${c.on_prs.map(n => '#' + n).join(', ')}` }) : null
-      ] }, c.ref)),
-      data?.ok && jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: isFetching ? 'обновляю…' : `можно начать сейчас: ${data.may_start}` })
-    ]
-  })
-}
-
-// the mode panel and the queue: cards are on the Kanban board, the owner's questions on the corkboard
+// one header and four tabs: cards and their progress are on the Kanban board, questions to the owner on Corkboard
 function Page() {
+  const [tab, setTab] = useState('queue')
+  const tabs = [{ id: 'queue', label: 'Queue' }, { id: 'automation', label: 'Automation' },
+    { id: 'approvals', label: 'Approvals' }, { id: 'mode', label: 'Mode' }]
   return jsxs('div', {
-    className: 'flex h-full flex-col gap-4 overflow-auto p-4',
+    className: 'flex h-full max-w-3xl flex-col gap-3 overflow-auto p-4',
     children: [
       jsx('div', { className: 'text-base font-medium', children: 'Agent harness' }),
-      jsx(ModePanel, {}),
-      jsx(QueuePanel, {}),
-      jsx('div', { className: 'max-w-xl text-xs text-(--ui-text-tertiary)',
-        children: 'Карточки и их ход — на доске Kanban. Вопросы к тебе — в панели Corkboard.' })
+      jsx(Header, {}),
+      jsx(Tabs, { tabs, value: tab, onChange: setTab }),
+      tab === 'queue' && jsx(QueueTab, {}),
+      tab === 'automation' && jsx(AutomationTab, {}),
+      tab === 'approvals' && jsx(ApprovalsTab, {}),
+      tab === 'mode' && jsx(ModeTab, {}),
+      jsx('div', { className: 'pt-2 ' + muted, children: 'Cards and their progress: the Kanban board. Questions to you: Corkboard.' })
     ]
   })
 }

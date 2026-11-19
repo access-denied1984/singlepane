@@ -92,6 +92,33 @@ def mode_args(form):
     return args
 
 
+SWITCHES = ("stop", "stop-all", "start")
+CONTROL_KEYS = {"queue", "jobs", "approvals"}
+PROJECT = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
+
+
+def switch_args(button):
+    """The Stop / Stop all / Start buttons."""
+    if button not in SWITCHES:
+        raise ValueError(f"button is one of {', '.join(SWITCHES)}")
+    return [button]
+
+
+def controls_args(change):
+    """`harness controls set <json>` for a change of the queue, the jobs or the approvals (the harness validates the
+    values; here only the shape, so nothing else reaches the command line)."""
+    if not isinstance(change, dict) or not change or set(change) - CONTROL_KEYS:
+        raise ValueError(f"a change has some of {', '.join(sorted(CONTROL_KEYS))}")
+    return ["controls", "set", json.dumps(change, ensure_ascii=False)]
+
+
+def tracker_args(project, what):
+    """The queue picker's lists: a project's epics or open cards."""
+    if not (isinstance(project, str) and PROJECT.match(project)) or what not in ("epics", "cards"):
+        raise ValueError("a project name and epics or cards")
+    return ["tracker", what, project]
+
+
 def command(harness, args, timeout=30):
     """A short harness command for a button (mode switch): (ok, output). Run it off the event loop."""
     return act(harness, *args, timeout=timeout)

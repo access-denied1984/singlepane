@@ -171,5 +171,28 @@ class ModeForm(unittest.TestCase):
                 harness_core.mode_args(bad)
 
 
+class Controls(unittest.TestCase):
+    """The tab's buttons become harness arguments; anything else is refused before a call."""
+
+    def test_switches_are_the_three_buttons(self):
+        self.assertEqual(harness_core.switch_args("stop-all"), ["stop-all"])
+        with self.assertRaises(ValueError):
+            harness_core.switch_args("rm")
+
+    def test_a_controls_change_is_one_json_argument_of_known_keys(self):
+        args = harness_core.controls_args({"jobs": {"pr_fixes": False}})
+        self.assertEqual(args[:2], ["controls", "set"])
+        self.assertEqual(json.loads(args[2]), {"jobs": {"pr_fixes": False}})
+        for bad in ({}, {"other": 1}, "x", None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                harness_core.controls_args(bad)
+
+    def test_the_picker_reads_epics_or_cards_of_a_named_project(self):
+        self.assertEqual(harness_core.tracker_args("acme-cc", "epics"), ["tracker", "epics", "acme-cc"])
+        for project, what in (("x; rm", "epics"), ("acme-cc", "labels")):
+            with self.subTest(project=project, what=what), self.assertRaises(ValueError):
+                harness_core.tracker_args(project, what)
+
+
 if __name__ == "__main__":
     unittest.main()

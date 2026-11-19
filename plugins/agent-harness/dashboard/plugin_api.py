@@ -8,6 +8,10 @@ GET  /publish/{run}   its state: idle, running, done or failed, with the last ou
 GET  /queue     the cards that start next, in order
 GET  /mode      the work mode in force (`harness mode show --json`)
 POST /mode      switch it: {kind, max_active, start, end, every_min, today}
+GET  /controls  the owner's controls: queue, jobs, approvals, projects (`harness controls show --json`)
+POST /controls  change some of them: {queue} | {jobs} | {approvals}
+POST /switch/{stop|stop-all|start}   the header buttons
+GET  /tracker/{project}/{epics|cards}   the queue picker's lists (cached 5 min; ?fresh=true reads now)
 
 The harness path: env AGENT_HARNESS_BIN, default ~/agent-playbook/harness/harness on the gateway's machine.
 """
@@ -64,6 +68,64 @@ async def queue():
     return {"ok": ok, **(data if ok else {"queue": [], "error": data})}
 
 
+def _tick_now():
+    """A change may let cards start or stop now: run the tick at once, in the background, like the board hooks do."""
+    subprocess.Popen([str(Path(HARNESS).parent / "on-board-done.sh")], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+@router.get("/controls")
+async def get_controls():
+    ok, data = await run_in_threadpool(harness_core.query, HARNESS, "controls", "show")
+    return {"ok": ok, **(data if ok else {"error": data})}
+
+
+@router.post("/controls")
+async def set_controls(change: dict = Body(...)):
+    try:
+        args = harness_core.controls_args(change)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    ok, output = await run_in_threadpool(harness_core.command, HARNESS, args, 90)
+    if not ok:
+        return {"ok": False, "error": output}
+    _tick_now()
+    return await get_controls()
+
+
+@router.post("/switch/{button}")
+async def switch(button: str):
+    try:
+        args = harness_core.switch_args(button)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    ok, output = await run_in_threadpool(harness_core.command, HARNESS, args, 180)
+    if not ok:
+        return {"ok": False, "error": output}
+    _tick_now()
+    return {"ok": True, "output": output}
+
+
+_picker = {}   # (project, what) -> (time, rows): the tracker lists change slowly, the picker opens often
+
+
+@router.get("/tracker/{project}/{what}")
+async def tracker_list(project: str, what: str, fresh: bool = False):
+    import time
+    try:
+        args = harness_core.tracker_args(project, what)
+    except ValueError as error:
+        return {"ok": False, "items": [], "error": str(error)}
+    hit = _picker.get((project, what))
+    if hit and not fresh and time.time() - hit[0] < 300:
+        return {"ok": True, "items": hit[1]}
+    ok, data = await run_in_threadpool(harness_core.query, HARNESS, *args, timeout=90)
+    if not ok:
+        return {"ok": False, "items": [], "error": data}
+    _picker[(project, what)] = (time.time(), data)
+    return {"ok": True, "items": data}
+
+
 @router.get("/mode")
 async def mode():
     ok, data = await run_in_threadpool(harness_core.query, HARNESS, "mode", "show")
@@ -79,7 +141,5 @@ async def set_mode(form: dict = Body(...)):
     ok, output = await run_in_threadpool(harness_core.command, HARNESS, args)
     if not ok:
         return {"ok": False, "error": output}
-    # a new mode may let cards start now: run the tick at once, in the background, like the board hooks do
-    subprocess.Popen([str(Path(HARNESS).parent / "on-board-done.sh")], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    _tick_now()
     return await mode()
