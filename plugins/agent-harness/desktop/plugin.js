@@ -19,6 +19,10 @@ function useMode(every = 20_000) {
   return useQuery({ queryKey: [ID, 'mode'], queryFn: () => rest('/mode'), refetchInterval: every })
 }
 
+function useQueue() {
+  return useQuery({ queryKey: [ID, 'queue'], queryFn: () => rest('/queue'), refetchInterval: 120_000 })
+}
+
 function useEpics(every = 20_000) {
   return useQuery({ queryKey: [ID, 'epics'], queryFn: () => rest('/epics'), refetchInterval: every, refetchOnWindowFocus: true })
 }
@@ -172,9 +176,28 @@ function ModePanel() {
       client.invalidateQueries({ queryKey: [ID, 'mode'] })
     } finally { setSaving(false) }
   }
+  const paused = data?.effective?.kind === 'pause'
+  // Start / Stop: whether new cards are taken from the queue at all; started cards always finish
+  const toggle = async () => {
+    haptic('tap')
+    const form = paused ? { ...draft, kind: draft.kind === 'pause' ? 'nonstop' : draft.kind, today: false }
+      : { ...draft, kind: 'pause', today: false }
+    setSaving(true)
+    try {
+      const r = await rest('/mode', { method: 'POST', body: form })
+      host.notify({ kind: r.ok ? 'success' : 'error', message: r.ok ? (paused ? 'Карточки снова берутся из очереди' : 'Новые карточки не берутся; начатые доделываются') : `Не вышло: ${r.error}` })
+      setDraft(null)
+      client.invalidateQueries({ queryKey: [ID, 'mode'] })
+    } finally { setSaving(false) }
+  }
   return jsxs('div', {
     className: 'flex max-w-xl flex-col gap-2.5 rounded-md border border-(--ui-stroke-secondary) p-3',
     children: [
+      draft && jsxs('div', { className: 'flex items-center gap-3', children: [
+        jsx(Button, { size: 'sm', variant: paused ? 'default' : 'outline', disabled: saving, onClick: toggle,
+          children: paused ? '▶ Старт' : '⏸ Стоп' }),
+        jsx('span', { className: 'text-sm', children: paused ? 'Остановлено: новые карточки не берутся' : 'Идёт: карточки берутся из очереди' })
+      ] }),
       jsxs('div', { className: 'flex items-baseline gap-2', children: [
         jsx('span', { className: 'text-sm font-medium', children: 'Режим работы' }),
         jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: data?.ok ? `сейчас: ${data.line}` : data?.error ?? '…' })
@@ -206,13 +229,34 @@ function ModePanel() {
   })
 }
 
-// the mode panel only: cards are on the Kanban board, the owner's questions on the corkboard
+function QueuePanel() {
+  const { data, isFetching } = useQueue()
+  const items = data?.queue ?? []
+  return jsxs('div', {
+    className: 'flex max-w-xl flex-col gap-1 rounded-md border border-(--ui-stroke-secondary) p-3 text-sm',
+    children: [
+      jsx('span', { className: 'font-medium', children: 'Очередь: что возьмётся следующим' }),
+      !data && jsx('span', { className: 'text-(--ui-text-tertiary)', children: 'читаю трекер…' }),
+      data && !data.ok && jsx('span', { className: 'text-(--ui-text-tertiary)', children: `не прочитана: ${data.error}` }),
+      data?.ok && !items.length && jsx('span', { className: 'text-(--ui-text-tertiary)', children: 'Готовых карточек нет: остальные ждут свои зависимости.' }),
+      ...items.map((c, i) => jsxs('div', { className: 'flex gap-2', children: [
+        jsx('span', { className: 'w-28 shrink-0 tabular-nums', children: `${i + 1}. ${c.ref}` }),
+        jsx('span', { className: 'flex-1', children: c.title ?? '' }),
+        c.on_prs?.length ? jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: `поверх PR ${c.on_prs.map(n => '#' + n).join(', ')}` }) : null
+      ] }, c.ref)),
+      data?.ok && jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: isFetching ? 'обновляю…' : `можно начать сейчас: ${data.may_start}` })
+    ]
+  })
+}
+
+// the mode panel and the queue: cards are on the Kanban board, the owner's questions on the corkboard
 function Page() {
   return jsxs('div', {
     className: 'flex h-full flex-col gap-4 overflow-auto p-4',
     children: [
       jsx('div', { className: 'text-base font-medium', children: 'Agent harness' }),
       jsx(ModePanel, {}),
+      jsx(QueuePanel, {}),
       jsx('div', { className: 'max-w-xl text-xs text-(--ui-text-tertiary)',
         children: 'Карточки и их ход — на доске Kanban. Вопросы к тебе — в панели Corkboard.' })
     ]

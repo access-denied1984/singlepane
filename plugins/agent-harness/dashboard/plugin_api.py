@@ -5,6 +5,7 @@ POST /refresh   read them now
 POST /publish/{run}   the owner pressed «ок <PR>» on a Kanban card: starts `harness kanban publish <run>` in the
                       background and returns at once
 GET  /publish/{run}   its state: idle, running, done or failed, with the last output lines
+GET  /queue     the cards that start next, in order
 GET  /mode      the work mode in force (`harness mode show --json`)
 POST /mode      switch it: {kind, max_active, start, end, every_min, today}
 
@@ -54,6 +55,13 @@ async def publish(run: str):
 @router.get("/publish/{run}")
 async def publish_status(run: str):
     return dict(publishing.status(run), ok=_valid(run))
+
+
+@router.get("/queue")
+async def queue():
+    """The cards the harness would start next (`harness tick --dry-run --json`, about 10 s: tracker and GitHub)."""
+    ok, data = await run_in_threadpool(harness_core.query, HARNESS, "tick", "--dry-run", timeout=90)
+    return {"ok": ok, **(data if ok else {"queue": [], "error": data})}
 
 
 @router.get("/mode")
