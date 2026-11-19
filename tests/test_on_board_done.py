@@ -35,6 +35,25 @@ class OnBoardDone(unittest.TestCase):
                 time.sleep(0.1)
             self.assertTrue(marker.exists())
 
+    def test_the_tick_runs_as_the_machine_not_as_the_worker_that_fired_the_hook(self):
+        # a worker's hook carries its profile and the board fence; the tick must act like the timer's
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            seen = tmp / "env"
+            os.environ.update(HERMES_HOME="/w/profiles/codex", HERMES_KANBAN_TASK="t_9",
+                              HERMES_DELEGATED_CHILD_CONTEXT="1", HERMES_KANBAN_DB="/w/kanban.db")
+            try:
+                self.run_hook(tmp, f"env > {seen}")
+            finally:
+                for name in ("HERMES_HOME", "HERMES_KANBAN_TASK", "HERMES_DELEGATED_CHILD_CONTEXT", "HERMES_KANBAN_DB"):
+                    os.environ.pop(name, None)
+            for _ in range(50):
+                if seen.exists() and seen.read_text():
+                    break
+                time.sleep(0.1)
+            names = {line.split("=", 1)[0] for line in seen.read_text().splitlines()}
+            self.assertEqual({n for n in names if n.startswith("HERMES_")}, set())
+
     def test_two_sweeps_never_run_at_once(self):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
