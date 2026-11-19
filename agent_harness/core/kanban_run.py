@@ -415,11 +415,16 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
             s.update(phase="PREPARE_FAILED", error=tail)
             save(state_dir, s)
             raise KanbanError(f"{run_id}: prepare failed:\n{tail}")
-    created = json.loads(kanban("create", f"PR #{pr['number']}: merge {pr['baseRefName']} in", "--body",
-                                sync_brief(project, pr, s, why, detail), "--assignee", worker,
-                                "--workspace", f"dir:{worktree}", "--completion-contract", "local-only",
-                                "--max-runtime", "2h", "--max-retries", str(MAX_BOARD_RETRIES),
-                                "--idempotency-key", f"harness:{run_id}:{s['base_sha']}", "--json"))
+    try:
+        created = json.loads(kanban("create", f"PR #{pr['number']}: merge {pr['baseRefName']} in", "--body",
+                                    sync_brief(project, pr, s, why, detail), "--assignee", worker,
+                                    "--workspace", f"dir:{worktree}", "--completion-contract", "local-only",
+                                    "--max-runtime", "2h", "--max-retries", str(MAX_BOARD_RETRIES),
+                                    "--idempotency-key", f"harness:{run_id}:{s['base_sha']}", "--json"))
+    except KanbanError as error:
+        s.update(phase="START_FAILED", error=str(error))      # no worker holds it; the next pass redoes it
+        save(state_dir, s)
+        raise
     s["tasks"].append(created["id"])
     s["phase"] = "RUNNING"
     save(state_dir, s)

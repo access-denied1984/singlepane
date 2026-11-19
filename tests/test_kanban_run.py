@@ -578,6 +578,20 @@ class FixPr(KanbanRun):
                                why="conflict", detail="x.py")
         self.assertEqual((s["phase"], len(s["tasks"])), ("RUNNING", 1))
 
+    def test_a_sync_run_whose_board_task_cannot_be_created_holds_no_slot(self):
+        pr = {"number": 9, "title": "feat: x five [NT-7]", "headRefName": "feat/nt-7/x", "baseRefName": "master"}
+        real = kanban_run.kanban
+        def refuse(*args):
+            raise kanban_run.KanbanError("hermes kanban create: refused")
+        kanban_run.kanban = refuse
+        try:
+            with self.assertRaises(kanban_run.KanbanError):
+                kanban_run.sync_pr(self.project, pr, self.state_dir, worker="worker", reviewer="reviewer",
+                                   why="conflict", detail="x.py")
+        finally:
+            kanban_run.kanban = real
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync9")["phase"], "START_FAILED")
+
     def test_a_stack_conflict_goes_to_a_worker_and_the_merge_is_pushed_once_checked(self):
         (self.repo / "x.py").write_text("x = 4\n")
         git(self.repo, *ID, "commit", "-q", "-am", "master moves x")
