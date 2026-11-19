@@ -11,6 +11,7 @@ POST /mode      switch it: {kind, max_active, start, end, every_min, today}
 The harness path: env AGENT_HARNESS_BIN, default ~/agent-playbook/harness/harness on the gateway's machine.
 """
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -70,4 +71,7 @@ async def set_mode(form: dict = Body(...)):
     ok, output = await run_in_threadpool(harness_core.command, HARNESS, args)
     if not ok:
         return {"ok": False, "error": output}
+    # a new mode may let cards start now: run the tick at once, in the background, like the board hooks do
+    subprocess.Popen([str(Path(HARNESS).parent / "on-board-done.sh")], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return await mode()
