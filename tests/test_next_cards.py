@@ -98,6 +98,10 @@ class Ready(unittest.TestCase):
         self.assertEqual(ready(cards, [1530, 1533]), [(1530, [])])
 
 
+def epics(*names):
+    return [{"kind": "epic", "project": "p", "name": n} for n in names]
+
+
 class Order(unittest.TestCase):
     def test_a_card_comes_after_the_cards_that_block_it_and_ties_go_by_number(self):
         cards = [{"number": 3, "deps": [2]}, {"number": 1, "deps": []}, {"number": 2, "deps": [1]},
@@ -112,19 +116,19 @@ class Order(unittest.TestCase):
         class Epics:
             def epic_cards(self, name):
                 return {"B": [{"number": 9, "deps": []}], "A": [{"number": 4, "deps": [3]}, {"number": 3, "deps": []}]}[name]
-        self.assertEqual(next_cards.plan(Epics(), ["A", "B"]), ([3, 4, 9], {}))
+        self.assertEqual(next_cards.plan(Epics(), epics("A", "B")), ([3, 4, 9], {}))
 
     def test_a_card_in_two_listed_epics_comes_once(self):
         class Epics:
             def epic_cards(self, name):
                 return [{"number": 1, "deps": []}]
-        self.assertEqual(next_cards.plan(Epics(), ["A", "B"])[0], [1])
+        self.assertEqual(next_cards.plan(Epics(), epics("A", "B"))[0], [1])
 
     def test_a_cycle_is_returned_per_epic(self):
         class Epics:
             def epic_cards(self, name):
                 return [{"number": 1, "deps": [2]}, {"number": 2, "deps": [1]}]
-        self.assertEqual(next_cards.plan(Epics(), ["A"]), ([], {"A": [1, 2]}))
+        self.assertEqual(next_cards.plan(Epics(), epics("A")), ([], {"A": [1, 2]}))
 
 
 class Cycles(unittest.TestCase):

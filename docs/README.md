@@ -52,10 +52,10 @@ Rules that answer observed failures:
 ## Cards that start by themselves
 
 `harness tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
-delivery (the sweep), then the ready cards of the project's `epics` (a list of tracker epics, by name or id, in
-`projects/<name>.toml`). Every trigger calls it and nothing else: the hook `kanban_task_completed`
-(`on-board-done.sh`), the owner, a timer. The order comes from the tracker: epics in the listed order, inside an
-epic each card after the cards that block it (`blocks` relations, ties by number); a cycle leaves its cards out
+delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
+owner set them in the desktop tab (`controls.json` beside the machine config, `agent_harness/controls.py`;
+`harness controls show|set`). Every trigger calls it and nothing else: the hook `kanban_task_completed`
+(`on-board-done.sh`), the owner, a timer. Queue order first; inside an epic each card after the cards that block it (`blocks` relations, ties by number); a cycle leaves its cards out
 and is told to the owner once (`tick-cycles.json`). A card is ready
 when it is to-do, assigned to the owner of the API key, has no run and no open PR, and every card that blocks it is
 closed or has an open PR: it then starts stacked on those PRs (`--on-pr`). Nothing waits for a review or a merge.
@@ -156,6 +156,15 @@ Questions with options are pinned by the orchestrator with the `corkboard` tool,
 owner's button posts `Owner decision: ...` on the task; a comment does not resume a blocked task in Hermes, so the
 default profile's `on_kanban_dispatch_tick` hook (`agent_harness/owner_decision.py`) unblocks every blocked task
 with such a comment after its latest block, and the worker reads the answer.
+
+## Owner controls
+
+`controls.json` (machine file, not git) holds what the agent-harness tab sets: the queue, the jobs the agents do by
+themselves (`review_colleagues` is the cron job `pr-review-colleagues`, paused and resumed with the switch;
+`pr_fixes`, `comments_to_me`, `stack_sync`) and per action `ask` or `auto` (merge, post a review, publish fixes,
+open a PR, move a card). `harness stop` pauses new cards; `harness stop-all` also blocks every live board task with
+the owner's reason (no corkboard pin, no orchestrator wake-up) and `harness start` resumes exactly those and the
+mode before the stop. `harness tracker epics|cards <project> --json` feeds the queue picker.
 
 ## Work modes
 

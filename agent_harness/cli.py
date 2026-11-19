@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import socket
 import subprocess
@@ -9,7 +10,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import assign, config, git_tools, kanban_run, modes, next_cards, report, tracker, usage
+from . import assign, config, controls, git_tools, kanban_run, stopping, modes, next_cards, report, tracker, usage
 from .governor import verdict
 
 
@@ -122,6 +123,48 @@ def mode_path(machine_path):
     return Path(machine_path).expanduser().parent / "mode.json"
 
 
+def controls_path_of_mode(mode_file):
+    return Path(mode_file).parent / "controls.json"
+
+
+def controls_path(machine_path):
+    return Path(machine_path).expanduser().parent / "controls.json"
+
+
+CRON_JOBS = {"review_colleagues": "pr-review-colleagues"}   # a job that is a Hermes cron job, by its name
+
+
+def set_controls(path, change):
+    """Applies the desktop tab's JSON change (`{"queue": [...]}`, `{"jobs": {...}}`, `{"approvals": {...}}`) to the
+    controls; a job that is a cron job is resumed or paused with it. A bad change raises ControlsError, writes
+    nothing and touches no job."""
+    try:
+        change = json.loads(change)
+    except ValueError as error:
+        raise controls.ControlsError(f"not JSON: {error}") from error
+    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals"}:
+        raise controls.ControlsError("a change has queue, jobs or approvals")
+    out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"))
+    for name, value in (change.get("jobs") or {}).items():
+        if name in CRON_JOBS:
+            done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
+                                  capture_output=True, text=True, timeout=60)
+            if done.returncode:
+                print(f"harness: cron job {CRON_JOBS[name]} not switched: {(done.stderr or done.stdout).strip()[-200:]}",
+                      file=sys.stderr)
+    return out
+
+
+def owner_kanban(*args):
+    """`hermes kanban` for the owner's own buttons, in safe mode: no plugin pins the owner's stop on the corkboard."""
+    env = dict(os.environ, HERMES_SAFE_MODE="1")
+    argv = ["hermes", "kanban", *args, *(["--json"] if args[0] in ("list", "show") else [])]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env)
+    if done.returncode:
+        raise kanban_run.KanbanError(f"hermes kanban {args[0]}: {(done.stderr or done.stdout).strip()[-300:]}")
+    return json.loads(done.stdout or "null") if args[0] in ("list", "show") else done.stdout
+
+
 
 
 def active_runs(machine):
@@ -161,6 +204,29 @@ def run_mode_command(args, machine, mode_file):
     return 0
 
 
+def run_switch(command, machine, mode_file, controls_file):
+    """The owner's Stop, Stop all and Start: the work mode and, for Stop all / Start, the board tasks."""
+    now = datetime.now().astimezone()
+    current = modes.load(mode_file)
+    in_force = modes.effective(current, now)
+    if command in ("stop", "stop-all"):
+        paused = modes.build("pause", max_active=in_force["max_active"], now=now)
+        resume_to = current.get("resume") if in_force["kind"] == "pause" else \
+            {k: v for k, v in in_force.items() if k in ("kind", "max_active", "start", "end", "every_min")}
+        modes.save(mode_file, dict(paused, **({"resume": resume_to} if resume_to else {})))
+        stopped = stopping.stop_all(owner_kanban, controls_file) if command == "stop-all" else []
+        print(f"stopped: {' '.join(stopped) or 'no board task was working'}" if command == "stop-all"
+              else "no new cards are taken")
+        return 0
+    resumed = stopping.resume(owner_kanban, controls_file)
+    if in_force["kind"] == "pause":
+        back = current.get("resume") or {"kind": "nonstop", "max_active": in_force["max_active"]}
+        modes.save(mode_file, modes.build(back["kind"], max_active=back.get("max_active", 2), now=now,
+                                          start=back.get("start"), end=back.get("end"), every_min=back.get("every_min")))
+    print(f"started; resumed: {' '.join(resumed) or 'nothing'}")
+    return 0
+
+
 def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
@@ -176,8 +242,10 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     queue = []   # with --dry-run --json: the cards that would start next, in order
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode))}")
+    queue_of = controls.load(controls_path_of_mode(mode_file))["queue"]
     for project in machine.projects.values():
-        if not project.epics:
+        entries = controls.project_queue(queue_of, project.name)
+        if not entries:
             continue
         state_dir = state_dir_of(project.repo)
         runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
@@ -191,7 +259,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
         tracker_ = tracker_for(project)
         settled = {project.statuses[e] for e in ("merged",) if e in project.statuses}
-        planned, cycles = next_cards.plan(tracker_, project.epics)
+        planned, cycles = next_cards.plan(tracker_, entries)
         if dry_run:
             ready = next_cards.ready(tracker_, [n for n in planned if n not in skipped], started, prs, settled)
             if as_json:
@@ -328,6 +396,20 @@ def main(argv=None):
     mode_set.add_argument("--end", help="window end, HH:MM")
     mode_set.add_argument("--every", type=int, help="window: minutes between two starts")
     mode_set.add_argument("--today", action="store_true", help="until midnight, then back to the mode before")
+    ctl = commands.add_parser("controls", help="the owner's controls: queue, jobs, approvals (the desktop tab edits them)")
+    ctl_actions = ctl.add_subparsers(dest="action", required=True)
+    ctl_actions.add_parser("show", help="the controls in force").add_argument("--json", action="store_true")
+    ctl_actions.add_parser("set", help="apply a JSON change: {\"queue\": [...]} | {\"jobs\": {...}} | "
+                           "{\"approvals\": {...}}").add_argument("change")
+    commands.add_parser("stop", help="take no new cards (the work mode becomes pause); started cards finish")
+    commands.add_parser("stop-all", help="take no new cards and stop every board task that works or waits to work")
+    commands.add_parser("start", help="take new cards again and resume what stop-all stopped")
+    trk = commands.add_parser("tracker", help="the tracker's epics and open cards, for the queue picker")
+    trk_actions = trk.add_subparsers(dest="action", required=True)
+    for name, text in (("epics", "the project's epics"), ("cards", "the project's open cards")):
+        one = trk_actions.add_parser(name, help=text)
+        one.add_argument("project")
+        one.add_argument("--json", action="store_true")
     kb = commands.add_parser("kanban", help="one tracker card on the Hermes Kanban board: worker, reviewer, then PR")
     kb_actions = kb.add_subparsers(dest="action", required=True)
     kb_start = kb_actions.add_parser("start", help="worktree on the PR branch, prepare, the board task")
@@ -370,6 +452,26 @@ def main(argv=None):
                 return 1
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))
+        if args.command == "controls":
+            path = controls_path(args.config)
+            try:
+                current = set_controls(path, args.change) if args.action == "set" else controls.load(path)
+            except controls.ControlsError as error:
+                print(f"harness: {error}", file=sys.stderr)
+                return 2
+            print(json.dumps(current, ensure_ascii=False) if getattr(args, "json", False) or args.action == "set"
+                  else json.dumps(current, ensure_ascii=False, indent=2))
+            return 0
+        if args.command in ("stop", "stop-all", "start"):
+            return run_switch(args.command, machine, mode_path(args.config), controls_path(args.config))
+        if args.command == "tracker":
+            if args.project not in machine.projects:
+                raise config.ConfigError(f"no project {args.project}; projects: {', '.join(machine.projects)}")
+            tracker_ = tracker_for(machine.projects[args.project])
+            rows = tracker_.epics() if args.action == "epics" else tracker_.open_cards()
+            print(json.dumps(rows, ensure_ascii=False) if args.json
+                  else "\n".join(r.get("name") or f"{r['number']} {r['title']}" for r in rows))
+            return 0
         if args.command == "notify":
             notifier(machine)(args.text)
             return 0

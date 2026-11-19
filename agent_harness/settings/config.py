@@ -58,7 +58,6 @@ class Project:
     ca_file: str | None = None
     notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks
     statuses: dict = field(default_factory=dict)   # tracker column slug per event: started, pr_open, fix, published, merged
-    epics: tuple = ()               # tracker epics (name or id) whose cards `harness tick` starts, in this order (next_cards.py)
 
 
 @dataclass(frozen=True)
@@ -122,8 +121,6 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         if spec.get("delivery", "push") not in ("push", "pr"):
             raise ConfigError(f"project {name}: delivery must be 'push' or 'pr', not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
-        if "epics" in spec:
-            spec["epics"] = tuple(spec["epics"])
         spec.pop("team_docs", None)   # read by scripts/sync-team-docs.py, not by the harness
         known = {f.name for f in fields(Project)} - {"name"}
         unknown = sorted(set(spec) - known)

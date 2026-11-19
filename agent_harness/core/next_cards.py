@@ -1,7 +1,7 @@
-"""Which cards `harness tick` starts by themselves: the cards of the project's `epics`, in dependency order.
+"""Which cards `harness tick` starts by themselves: the owner's queue (controls.py), epics and single cards.
 
-The order comes from the tracker: the epics in the listed order, inside an epic every card after the cards that
-block it (ties by number). A cycle in an epic's relations leaves its cards out and is reported. A card is ready
+The order is the queue's; inside an epic every card comes after the cards that block it (ties by number), from the
+tracker. A cycle in an epic's relations leaves its cards out and is reported. A card is ready
 when it is to-do, assigned to the owner of the API key, has no run and no open pull request, and every card that
 blocks it is closed or has an open pull request: a blocker's open PR is enough, the card is stacked on it
 (`--on-pr`). Nothing waits for a review. At most `limit` runs are active at a time.
@@ -30,14 +30,18 @@ def order(cards):
     return out, sorted(numbers - done)
 
 
-def plan(tracker, epics):
-    """`([card numbers to try, in order], {epic: [cards in a cycle]})` across the listed epics."""
+def plan(tracker, queue):
+    """`([card numbers to try, in order], {epic: [cards in a cycle]})` for one project's queue entries (controls.py):
+    an epic gives its cards in dependency order, a card itself; a card listed twice is tried at its first place."""
     out, cycles = [], {}
-    for name in epics:
-        numbers, cycle = order(tracker.epic_cards(name))
+    for entry in queue:
+        if entry["kind"] == "card":
+            numbers, cycle = [entry["number"]], []
+        else:
+            numbers, cycle = order(tracker.epic_cards(entry["name"]))
+            if cycle:
+                cycles[entry["name"]] = cycle
         out += [n for n in numbers if n not in out]
-        if cycle:
-            cycles[name] = cycle
     return out, cycles
 
 
