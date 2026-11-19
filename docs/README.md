@@ -197,3 +197,19 @@ in the agent-harness tab (or by asking in a chat): `nonstop` (every free slot, u
 (`--start`/`--end` local time, one card at least `--every` minutes apart), `pause`; `--today` lasts until midnight,
 then the mode before returns. Started cards always finish. The mode is a machine file (`mode.json` beside the
 machine config), not git (`agent_harness/modes.py`).
+
+## Health and failures
+
+Every failure the harness gives up on reaches the owner as a ⛔ message through the owner channel
+(`agent_harness/alarms.py`); when the channel itself refuses, a desktop notification and
+`~/.hermes/logs/harness-alarms.log` take it. Each real `tick` runs `harness doctor` first
+(`agent_harness/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
+GitHub login, worker hooks, tick timer, GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
+15 minutes, tracker. A failed blocking check stops new cards; the tab shows the last pass.
+
+## Tests
+
+`python3 -m pytest -q tests` checks our logic on fakes. The fakes copy what the live systems answered;
+`HARNESS_LIVE=1 python3 -m pytest -q tests/live` checks those contracts against AcmeTrack, GitHub and Hermes
+(read-only, one corkboard pin dismissed at once). Run it after a change at a boundary and before Start after an
+update of Hermes; a failing contract means the matching fakes are wrong too.
