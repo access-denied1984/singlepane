@@ -598,7 +598,9 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         parent = load(state_dir, s["parent"])
         if parent.get("phase") == "PR_OPEN":
             base = parent["branch"]
-    subject = git(worktree, "log", "--reverse", "--format=%s", f"{s['base']}..HEAD").splitlines()[0]
+    # the card's own first commit (its subject ends with the ref); merged stacked PRs bring commits of their own
+    subjects = git(worktree, "log", "--reverse", "--no-merges", "--format=%s", f"{s['base']}..HEAD").splitlines()
+    subject = next((line for line in subjects if line.rstrip().endswith(f"[{s['ref']}]")), subjects[-1])
     title = pr_title(subject, s["ref"])
     link = getattr(tracker, "url", lambda number: "")(s["number"])
     stacked = (", ".join(f"#{p['number']}" for p in s["stacked_prs"]) if s.get("stacked_prs")

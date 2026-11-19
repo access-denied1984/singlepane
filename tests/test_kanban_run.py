@@ -320,6 +320,8 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.deliver(), "PR_OPEN")
         self.assertEqual(self.opened[-1]["base"], "feat/a")
         self.assertIn("## Notes\n- Stacked on #5, #6", self.opened[-1]["body"])
+        # the title is the card's own commit, never a merged PR's first commit
+        self.assertEqual(self.opened[-1]["title"], "perf: make x fast [NT-7]")
 
     def test_prs_that_do_not_merge_are_left_to_the_worker_with_the_conflict_named(self):
         for name, text in (("feat/a", "from a\n"), ("feat/b", "from b\n"), ("feat/c", "c\n")):

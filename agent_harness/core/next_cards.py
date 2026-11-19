@@ -68,9 +68,26 @@ def pr_cards(prs):
     return out
 
 
+def top_of_chain(numbers, prs):
+    """The PR whose branch holds all of `numbers`: they are one stack on GitHub (each one's base is the next one's
+    branch), and this is its top. None when they sit side by side: a PR on any of them would show another one's
+    code in its diff, so the card waits until enough of them are merged."""
+    by_number = {pr["number"]: pr for pr in prs}
+    by_head = {pr.get("headRefName"): pr for pr in prs}
+    for top in numbers:
+        below, pr = set(), by_number.get(top)
+        while pr is not None and pr["number"] not in below:
+            below.add(pr["number"])
+            pr = by_head.get(pr.get("baseRefName"))
+        if set(numbers) <= below:
+            return top
+    return None
+
+
 def ready(tracker, allowed, started, prs, settled=frozenset()):
-    """[(card number, [open PR numbers of its blockers])], in the order of `allowed`. A blocker is settled when it is
-    closed or sits in a column of `settled` (merged, waiting for the test)."""
+    """[(card number, [the open PR it stacks on])], in the order of `allowed`. A blocker is settled when it is
+    closed or sits in a column of `settled` (merged, waiting for the test). Open blockers must have PRs that form
+    one stack (top_of_chain); the card branches from its top, so its own PR shows only its own work."""
     with_pr = pr_cards(prs)
     out = []
     for number in allowed:
@@ -87,8 +104,14 @@ def ready(tracker, allowed, started, prs, settled=frozenset()):
             else:
                 blocked = True
                 break
-        if not blocked:
-            out.append((number, sorted(set(stack))))
+        if blocked:
+            continue
+        if len(set(stack)) > 1:
+            top = top_of_chain(sorted(set(stack)), prs)
+            if top is None:
+                continue
+            stack = [top]
+        out.append((number, sorted(set(stack))))
     return out
 
 

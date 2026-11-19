@@ -89,8 +89,9 @@ The target is project configuration: `master` on the home server; at work the ne
 (after a fetch; highest version in the name, commit date as tie-break), resolved at the start of a run.
 
 Where merging needs a PR with approval, the next card does not wait for the previous PR: `--on <run>` cuts the
-branch from `origin/<PR branch of the parent run>` (the parent must be in `PR_OPEN`); `--on-pr 455,456` branches
-from the lowest open PR and merges the others in. While the parent is not merged the child's PR opens with
+branch from `origin/<PR branch of the parent run>` (the parent must be in `PR_OPEN`); `--on-pr 455,456` (by hand
+only) branches from the lowest open PR and merges the others in; `tick` never does that, it starts a card with
+several open blocker PRs only when they form one stack and branches from its top (`next_cards.top_of_chain`). While the parent is not merged the child's PR opens with
 base = the parent's PR branch and the line `Stacked on <parent PR url>` in its text. Review goes bottom up.
 
 ## Limits

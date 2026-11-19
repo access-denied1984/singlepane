@@ -185,7 +185,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         active = sum(1 for s in runs if s["phase"] in ACTIVE)
         limit = active + budget
         prs = json.loads(subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json",
-                                         "number,title,headRefName"], cwd=project.repo, check=True,
+                                         "number,title,headRefName,baseRefName"], cwd=project.repo, check=True,
                                         capture_output=True, text=True).stdout)
         skip_file = state_dir / "next-skipped.json"
         skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()

@@ -31,9 +31,14 @@ def card(status="to-do", mine=True, blockers=()):
     return (status, mine, list(blockers))
 
 
-PRS = [{"number": 455, "title": "feat(device): queue [sc-1528]", "headRefName": "feat/sc-1528/device-state-queue"},
-       {"number": 467, "title": "feat(rule): counters", "headRefName": "feat/sc-1534/threshold-counters-redis"},
-       {"number": 483, "title": "fix: keep messages", "headRefName": "feat/acme-1537/apply-state"}]
+PRS = [{"number": 455, "title": "feat(device): queue [sc-1528]", "headRefName": "feat/sc-1528/device-state-queue",
+        "baseRefName": "release-19-11"},
+       {"number": 467, "title": "feat(rule): counters", "headRefName": "feat/sc-1534/threshold-counters-redis",
+        "baseRefName": "feat/sc-1528/device-state-queue"},
+       {"number": 483, "title": "fix: keep messages", "headRefName": "feat/acme-1537/apply-state",
+        "baseRefName": "feat/sc-1528/device-state-queue"}]
+# 1537 stacked on 1534 stacked on 1528: one chain
+CHAIN = [dict(PRS[0]), dict(PRS[1]), dict(PRS[2], baseRefName="feat/sc-1534/threshold-counters-redis")]
 
 
 def ready(cards, allowed, started=(), prs=PRS, settled=()):
@@ -41,9 +46,23 @@ def ready(cards, allowed, started=(), prs=PRS, settled=()):
 
 
 class Ready(unittest.TestCase):
-    def test_a_card_whose_blockers_have_open_prs_starts_stacked_on_them(self):
+    def test_blockers_whose_prs_are_side_by_side_hold_the_card_back(self):
+        # 467 and 483 both sit on 455: no branch holds all three, a PR on top would show the other's code
         cards = {1530: card(blockers=[(1528, False), (1534, False), (1537, False)])}
-        self.assertEqual(ready(cards, [1530]), [(1530, [455, 467, 483])])
+        self.assertEqual(ready(cards, [1530]), [])
+
+    def test_blockers_whose_prs_form_one_chain_stack_the_card_on_the_top_one(self):
+        cards = {1530: card(blockers=[(1528, False), (1534, False), (1537, False)])}
+        self.assertEqual(ready(cards, [1530], prs=CHAIN), [(1530, [483])])
+
+    def test_a_chain_member_below_is_enough_when_only_it_blocks(self):
+        cards = {1530: card(blockers=[(1528, False), (1534, False)])}
+        self.assertEqual(ready(cards, [1530], prs=CHAIN), [(1530, [467])])
+
+    def test_two_open_prs_on_the_release_hold_the_card_back(self):
+        prs = [PRS[0], {"number": 464, "title": "x", "headRefName": "feat/sc-1532/site", "baseRefName": "release-19-11"}]
+        cards = {1535: card(blockers=[(1528, False), (1532, False)])}
+        self.assertEqual(ready(cards, [1535], prs=prs), [])
 
     def test_a_closed_blocker_needs_no_pr(self):
         cards = {1530: card(blockers=[(1527, True), (1528, False)])}
