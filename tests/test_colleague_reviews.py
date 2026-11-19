@@ -65,6 +65,17 @@ class Pending(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
 
 
+class Refused(Pending):
+    def test_a_review_github_refuses_is_reported_once_and_dropped(self):
+        self.add()
+        def refuse(repo, pr, sha, review):
+            raise colleague_reviews.PostError("HTTP 422: line not in the diff")
+        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append)
+        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("422", self.sent[0])
+
+
 class Payload(unittest.TestCase):
     def test_the_review_goes_to_github_at_the_reviewed_commit_on_the_new_side(self):
         body = colleague_reviews.payload("abc", REVIEW)

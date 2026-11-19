@@ -16,6 +16,10 @@ from pathlib import Path
 EVENTS = ("APPROVE", "REQUEST_CHANGES", "COMMENT")
 
 
+class PostError(Exception):
+    pass
+
+
 def load(state):
     state = Path(state)
     return json.loads(state.read_text()) if state.exists() else []
@@ -61,7 +65,11 @@ def run(state, gate, head_of, post, notify):
         if verdict == "wait":
             keep.append(item)
         elif verdict == "go":
-            post(item["repo"], pr, sha, review)
+            try:
+                post(item["repo"], pr, sha, review)
+            except PostError as error:
+                notify(f"⛔ Ревью PR #{pr} ({item['author']}) GitHub не принял ({error}); черновик: {item['review_file']}.")
+                continue
             notify(f"✅ Ревью PR #{pr} ({item['author']}) отправлено.")
     save(state, keep)
 
@@ -80,5 +88,7 @@ def gh_head(repo, pr):
 
 
 def gh_post(repo, pr, sha, review):
-    subprocess.run(["gh", "api", "-X", "POST", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews", "--input", "-"],
-                   cwd=repo, input=json.dumps(payload(sha, review)), check=True, capture_output=True, text=True)
+    done = subprocess.run(["gh", "api", "-X", "POST", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews", "--input", "-"],
+                          cwd=repo, input=json.dumps(payload(sha, review)), capture_output=True, text=True)
+    if done.returncode:
+        raise PostError((done.stderr or done.stdout).strip()[-300:])
