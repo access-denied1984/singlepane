@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import approvals, assign, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage, watch
+from . import approvals, assign, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage, watch
 from .governor import verdict
 
 
@@ -238,6 +238,7 @@ def pin_comments(project, pr_fixes):
 
 
 SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "WAITING_DECISION")
+REVIEW_DRAFTS = Path.home() / ".hermes" / "state" / "pr-review" / "pending.json"   # colleague_reviews.py
 
 
 def sync_stacks(machine, project, notify):
@@ -273,6 +274,12 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     holding = active_runs(machine)
     budget, why = modes.allowed(mode, now, holding, modes.last_start(mode))
     jobs = controls.load(controls_path_of_mode(mode_file))["jobs"]
+    if not dry_run and jobs["review_colleagues"]:
+        try:
+            colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file)),
+                                  colleague_reviews.gh_head, colleague_reviews.gh_post, notify)
+        except (subprocess.CalledProcessError, OSError) as error:
+            print(f"harness: colleague reviews not handled: {error}", file=sys.stderr)
     if not dry_run and jobs["comments_to_me"]:
         for project in machine.projects.values():
             try:
@@ -438,6 +445,15 @@ def main(argv=None):
                                "ready cards of the projects' epics as the work mode allows (every trigger calls this)")
     tick.add_argument("--dry-run", action="store_true", help="print what would start; deliver and start nothing")
     tick.add_argument("--json", action="store_true", help="with --dry-run: the queue as JSON, for the desktop tab")
+    draft = commands.add_parser("review-draft", help="register a drafted review of a colleague's PR; it is posted "
+                                "after the owner's Yes (approval post_review)")
+    draft.add_argument("--repo", required=True)
+    draft.add_argument("--pr", type=int, required=True)
+    draft.add_argument("--sha", required=True, help="the head the review was written for")
+    draft.add_argument("--review", required=True, help="the draft as JSON (colleague_reviews.py)")
+    draft.add_argument("--author", required=True)
+    draft.add_argument("--title", required=True)
+    draft.add_argument("--summary", required=True, help="verdict and blocker count, for the owner's question")
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
@@ -499,6 +515,12 @@ def main(argv=None):
         tracker.load_plugins(machine.tracker_plugins)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
+        if args.command == "review-draft":
+            colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
+                                  author=args.author, title=args.title, summary=args.summary)
+            subprocess.Popen([str(Path(__file__).resolve().parent.parent / "on-board-done.sh")],   # ask now
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return 0
         if args.command == "watch":
             return watch.run(machine)
         if args.command == "tick":

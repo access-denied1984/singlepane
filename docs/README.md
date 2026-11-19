@@ -175,6 +175,10 @@ The job `comments_to_me` (`agent_harness/comments_to_me.py`, each `tick`, also w
 on the corkboard what people write to the owner: a GitHub mention, a comment on his PR or issue, a reply to his
 review comment (a review comment on his PR stays with `pr_fixes` while that is on), and the tracker's comment and
 mention notifications. The first pass only sets the starting point.
+Reviews of colleagues' PRs (job `review_colleagues`, the cron `pr-review-colleagues`): the agent writes a draft
+(`.md` to read, `.json` to post) and registers it with `harness review-draft`; each tick asks the owner through
+the approval `post_review` (`agent_harness/colleague_reviews.py`). A Yes posts exactly the draft at the head it
+was written for; a No drops it; a moved head drops it unposted until the next review.
 GitHub events without a webhook: `harness watch` (`agent_harness/watch.py`) runs as the user service
 `harness-watch` (`~/.config/systemd/user/harness-watch.service`, `ExecStart=env -u PYTHONPATH
 ~/agent-playbook/harness/harness watch`, `Restart=always`). It asks GitHub for the owner's notifications and each

@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""A drafted review of a colleague's PR waits for the owner (approvals `post_review`): a Yes posts exactly the draft
+at the reviewed head, a No or a dismissed question drops it, a new head drops the stale draft unposted."""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_harness import colleague_reviews  # noqa: E402
+
+REVIEW = {"event": "REQUEST_CHANGES", "body": "Two blockers.",
+          "comments": [{"path": "a.ts", "line": 12, "body": "Null here."}]}
+
+
+class Pending(unittest.TestCase):
+    def setUp(self):
+        d = Path(tempfile.mkdtemp())
+        self.state = d / "pending.json"
+        self.review = d / "489-abc.json"
+        self.review.write_text(json.dumps(REVIEW))
+        self.posted, self.sent, self.asked = [], [], []
+
+    def add(self):
+        colleague_reviews.add(self.state, repo="/repo", pr=489, sha="abc", review_file=self.review,
+                              author="rkot1", title="fix: rule writes", summary="request changes, 2 blockers")
+
+    def run_pass(self, verdict, head="abc"):
+        def gate(action, subject, **kw):
+            self.asked.append((action, subject, kw["title"]))
+            return verdict
+        return colleague_reviews.run(self.state, gate, lambda repo, pr: head,
+                                     lambda repo, pr, sha, review: self.posted.append((pr, sha, review)),
+                                     self.sent.append)
+
+    def test_it_waits_for_the_answer_then_posts_the_draft_at_its_head(self):
+        self.add()
+        self.run_pass("wait")
+        self.assertEqual((self.posted, self.asked[0][:2]), ([], ("post_review", "489@abc")))
+        self.assertIn("#489", self.asked[0][2])
+        self.run_pass("go")
+        self.assertEqual(self.posted, [(489, "abc", REVIEW)])
+        self.assertIn("#489", self.sent[-1])
+        self.run_pass("go")
+        self.assertEqual(len(self.posted), 1)            # posted once, then gone
+
+    def test_a_no_drops_it_unposted(self):
+        self.add()
+        self.run_pass("stop")
+        self.run_pass("go")
+        self.assertEqual(self.posted, [])
+
+    def test_a_new_head_drops_the_stale_draft_without_asking(self):
+        self.add()
+        self.run_pass("go", head="def")
+        self.assertEqual((self.posted, self.asked), ([], []))
+
+    def test_a_broken_draft_is_reported_once_and_never_posted(self):
+        self.review.write_text("not json")
+        self.add()
+        self.run_pass("go")
+        self.run_pass("go")
+        self.assertEqual(self.posted, [])
+        self.assertEqual(len(self.sent), 1)
+
+
+class Payload(unittest.TestCase):
+    def test_the_review_goes_to_github_at_the_reviewed_commit_on_the_new_side(self):
+        body = colleague_reviews.payload("abc", REVIEW)
+        self.assertEqual(body["commit_id"], "abc")
+        self.assertEqual(body["event"], "REQUEST_CHANGES")
+        self.assertEqual(body["comments"], [{"path": "a.ts", "line": 12, "side": "RIGHT", "body": "Null here."}])
+
+    def test_only_known_verdicts_are_posted(self):
+        with self.assertRaises(ValueError):
+            colleague_reviews.payload("abc", dict(REVIEW, event="MERGE"))
+
+
+if __name__ == "__main__":
+    unittest.main()
