@@ -92,10 +92,15 @@ def pick_pair(machine, args):
                             worker=args.worker, reviewer=args.reviewer)
 
 
-def run_next_command(machine, notify, limit, dry_run):
-    """Starts the `auto_cards` of every project that are ready (see next_cards.py)."""
+def run_tick(machine, notify, limit, dry_run):
+    """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
+    it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
+    publish, merged cards), then the ready cards of each project's `epics` start (see next_cards.py)."""
+    if not dry_run:
+        for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for, notify).items():
+            print(f"{run} {phase}")
     for project in machine.projects.values():
-        if not project.auto_cards:
+        if not project.epics:
             continue
         state_dir = state_dir_of(project.repo)
         runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
@@ -108,8 +113,11 @@ def run_next_command(machine, notify, limit, dry_run):
         skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
         tracker_ = tracker_for(project)
         settled = {project.statuses[e] for e in ("merged",) if e in project.statuses}
+        planned, cycles = next_cards.plan(tracker_, project.epics)
         if dry_run:
-            for number, stack in next_cards.ready(tracker_, [n for n in project.auto_cards if n not in skipped],
+            for name, cards in cycles.items():
+                print(f"{project.name}: epic {name!r} has a cycle, not started: {cards}")
+            for number, stack in next_cards.ready(tracker_, [n for n in planned if n not in skipped],
                                                   started, prs, settled):
                 print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
             print(f"{project.name}: {active} active, limit {limit}")
@@ -123,7 +131,11 @@ def run_next_command(machine, notify, limit, dry_run):
             except kanban_run.KanbanError as error:
                 raise next_cards.StartFailed(str(error)) from error
 
-        next_cards.run(tracker_, project.auto_cards, started, prs, active, limit, start, notify, skipped, settled)
+        cycles_file = state_dir / "tick-cycles.json"
+        told = json.loads(cycles_file.read_text()) if cycles_file.exists() else {}
+        next_cards.report_cycles(cycles, told, notify)
+        cycles_file.write_text(json.dumps(told))
+        next_cards.run(tracker_, planned, started, prs, active, limit, start, notify, skipped, settled)
         skip_file.write_text(json.dumps(sorted(skipped)))
     return 0
 
@@ -151,8 +163,6 @@ def run_kanban_command(args, machine):
                       + [{"kind": "board_task", **b} for b in kanban_run.board_blocks(state_dir_of(project.repo))]]
             print(json.dumps(blocks, indent=2, ensure_ascii=False) if blocks else "")
             return 0
-        if args.action == "next":
-            return run_next_command(machine, notify, args.limit, args.dry_run)
         if args.action == "list":
             views = []
             for project in machine.projects.values():
@@ -215,6 +225,10 @@ def main(argv=None):
                        help="ssh host with its own harness: add its rows, one table with a machine column")
     spend.add_argument("--by", default="pool,model", help="comma list of turn fields to group by: pool, model, "
                        "role, effort (default: pool,model)")
+    tick = commands.add_parser("tick", help="everything the harness does by itself: deliver finished runs, start the "
+                               "ready cards of the projects' epics (every trigger calls this)")
+    tick.add_argument("--limit", type=int, default=2, help="runs active at once (default 2)")
+    tick.add_argument("--dry-run", action="store_true", help="print what would start; deliver and start nothing")
     kb = commands.add_parser("kanban", help="one tracker card on the Hermes Kanban board: worker, reviewer, then PR")
     kb_actions = kb.add_subparsers(dest="action", required=True)
     kb_start = kb_actions.add_parser("start", help="worktree on the PR branch, prepare, the board task")
@@ -238,9 +252,6 @@ def main(argv=None):
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
     kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
     kb_actions.add_parser("blocked", help="runs whose board task waits for an answer (JSON; empty when none)")
-    kb_next = kb_actions.add_parser("next", help="start the project's auto_cards that are ready (for cron)")
-    kb_next.add_argument("--limit", type=int, default=2, help="runs active at once (default 2)")
-    kb_next.add_argument("--dry-run", action="store_true", help="print what would start, start nothing")
     kb_list = kb_actions.add_parser("list", help="every kanban run of every project")
     kb_list.add_argument("--json", action="store_true", help="the runs as the desktop card shows them")
     kb_list.add_argument("--all", action="store_true", help="with --json: published runs too")
@@ -251,6 +262,12 @@ def main(argv=None):
         tracker.load_plugins(machine.tracker_plugins)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
+        if args.command == "tick":
+            try:
+                return run_tick(machine, notifier(machine), args.limit, args.dry_run)
+            except kanban_run.KanbanError as error:
+                print(f"harness: {error}", file=sys.stderr)
+                return 1
         if args.command == "report":
             names = args.projects or list(machine.projects)
             journals = [state_dir_of(machine.projects[n].repo) / "journal.jsonl" for n in names]

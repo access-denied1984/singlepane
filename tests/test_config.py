@@ -97,6 +97,16 @@ token_file = "~/.config/forgejo/harness-token"
         self.assertEqual(project.repo, str(Path.home() / "work/study-app"))
         self.assertEqual(machine.owner_channel, "telegram:1")
 
+    def test_a_project_names_the_epics_its_cards_start_from(self):
+        machine = config.load(shared=None, path=self.write(
+            '[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\nkey = "X"\nepics = ["Map replay", "Device state history"]\n'))
+        self.assertEqual(machine.projects["x"].epics, ("Map replay", "Device state history"))
+
+    def test_the_old_card_list_is_gone(self):
+        with self.assertRaisesRegex(config.ConfigError, "auto_cards"):
+            config.load(shared=None, path=self.write(
+                '[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\nkey = "X"\nauto_cards = [1]\n'))
+
     def test_project_needs_repo_and_key(self):
         with self.assertRaises(config.ConfigError):
             config.load(shared=None, path=self.write('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\n'))

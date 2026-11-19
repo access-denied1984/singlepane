@@ -1,8 +1,10 @@
-"""`harness kanban next`: start the cards of a project's `auto_cards` list by themselves, in that order.
+"""Which cards `harness tick` starts by themselves: the cards of the project's `epics`, in dependency order.
 
-A card is ready when it is to-do, assigned to the owner of the API key, has no run and no open pull request, and
-every card that blocks it is closed or has an open pull request: a blocker's open PR is enough, the card is
-stacked on it (`--on-pr`). Nothing waits for a review. At most `limit` runs are active at a time.
+The order comes from the tracker: the epics in the listed order, inside an epic every card after the cards that
+block it (ties by number). A cycle in an epic's relations leaves its cards out and is reported. A card is ready
+when it is to-do, assigned to the owner of the API key, has no run and no open pull request, and every card that
+blocks it is closed or has an open pull request: a blocker's open PR is enough, the card is stacked on it
+(`--on-pr`). Nothing waits for a review. At most `limit` runs are active at a time.
 """
 import re
 
@@ -11,6 +13,47 @@ CARD_IN_PR = re.compile(r"(?:sc|acme)-(\d+)", re.IGNORECASE)
 
 class StartFailed(Exception):
     """A ready card could not be started (for example its blockers' branches do not merge)."""
+
+
+def order(cards):
+    """`([numbers in dependency order], [numbers caught in a cycle])` for `[{number, deps}]`; deps outside the list
+    are the tracker's to check later (`ready`), not an order constraint here."""
+    numbers = {c["number"] for c in cards}
+    deps = {c["number"]: {d for d in c["deps"] if d in numbers} for c in cards}
+    done, out = set(), []
+    while True:
+        free = sorted(n for n in numbers - done if deps[n] <= done)
+        if not free:
+            break
+        out.append(free[0])
+        done.add(free[0])
+    return out, sorted(numbers - done)
+
+
+def plan(tracker, epics):
+    """`([card numbers to try, in order], {epic: [cards in a cycle]})` across the listed epics."""
+    out, cycles = [], {}
+    for name in epics:
+        numbers, cycle = order(tracker.epic_cards(name))
+        out += [n for n in numbers if n not in out]
+        if cycle:
+            cycles[name] = cycle
+    return out, cycles
+
+
+def report_cycles(cycles, told, notify):
+    """Tells the owner once about each epic whose relations form a cycle (its cards cannot start); `told` is the
+    caller's memory between ticks, `{epic: [cards]}`, and drops a cycle that is gone."""
+    for name in list(told):
+        if name not in cycles:
+            del told[name]
+    for name, cards in cycles.items():
+        if told.get(name) == cards:
+            continue
+        told[name] = cards
+        listed = ", ".join(f"ACME-{n}" for n in cards)
+        notify(f"⚠️ Эпик «{name}»: связи «блокирует» образуют цикл, эти карточки не стартуют: {listed}.\n"
+               "Что сделать: скажи architect, какую связь убрать.")
 
 
 def pr_cards(prs):
@@ -66,4 +109,4 @@ def run(tracker, allowed, started, prs, active, limit, start, notify, skipped, s
             continue
         free -= 1
         on = f", стопкой на PR {', '.join('#' + str(n) for n in stack)}" if stack else ""
-        notify(f"▶️ ACME-{number} «{title}» запущена{on}.\nЧто сделать: ничего.")
+        notify(f"▶️ ACME-{number} «{title}» запущена{on}.")

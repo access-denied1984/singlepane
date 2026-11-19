@@ -51,8 +51,12 @@ Rules that answer observed failures:
 
 ## Cards that start by themselves
 
-`harness kanban next [--dry-run] [--limit N]` (cron `harness-kanban-next`, every 10 minutes, no agent) starts the
-cards of a project's `auto_cards` (a list in `projects/<name>.toml`, backend cards in plan order). A card is ready
+`harness tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
+delivery (the sweep), then the ready cards of the project's `epics` (a list of tracker epics, by name or id, in
+`projects/<name>.toml`). Every trigger calls it and nothing else: the hook `kanban_task_completed`
+(`on-board-done.sh`), the owner, a timer. The order comes from the tracker: epics in the listed order, inside an
+epic each card after the cards that block it (`blocks` relations, ties by number); a cycle leaves its cards out
+and is told to the owner once (`tick-cycles.json`). A card is ready
 when it is to-do, assigned to the owner of the API key, has no run and no open PR, and every card that blocks it is
 closed or has an open PR: it then starts stacked on those PRs (`--on-pr`). Nothing waits for a review or a merge.
 At most `--limit` (2) runs are active at once. When the blockers' branches do not merge, the card still starts: the merge is left in progress in the worktree and
@@ -67,16 +71,16 @@ tracker's `blocks` relations.
 The project's `[statuses]` table (`projects/<name>.toml`) names the column slug per event, and the harness moves the
 run's card there: `started` (run begins), `pr_open` (PR opened), `fix` (a review asked for changes: `fix-pr`),
 `published` (fixes pushed), `merged` (the sweep sees the PR merged; the run's phase becomes `MERGED`). Done is set by
-the owner after testing. A blocker in the `merged` column counts as settled for `kanban next`. A failed move is
+the owner after testing. A blocker in the `merged` column counts as settled for `tick`. A failed move is
 printed and never stops a run; a tracker without `set_status` is skipped.
 
 ## The orchestrator
 
-Cron `harness-orchestrator` (every 5 minutes) runs an agent with the skill `harness-orchestrator`, but only when
-`harness-orchestrator-watch.sh` prints something new: `harness kanban blocked` (JSON of runs whose board task waits
-for an answer; empty when none) and `harness kanban next --dry-run`. The agent answers the technical questions of
-writers, gives a card it cannot finish to another account, splits a card that is too big and unblocks it; the owner
-gets a message only for product meaning, money, keys or infrastructure. A run that crashed (a gateway restart) is
+A blocked board task fires the shell hook `kanban_task_blocked` (`agent_harness/blocked_hook.py`), which wakes an
+agent with the skill `harness-orchestrator` through the gateway's webhook route `kanban-blocked`, with the kind of
+block (`question`, `review_limit`, `repeat`). The agent answers the technical questions of writers, decides open
+review findings, gives a card it cannot finish to another account and unblocks it; splitting a card is the
+architect's; the owner gets a message only for product meaning, money, keys or infrastructure. A run that crashed (a gateway restart) is
 restarted by `deliver` up to 3 times without any agent. `deliver` never forwards an agent's own question to the owner.
 
 ## Delivery target and stacked pull requests

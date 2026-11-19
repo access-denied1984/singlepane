@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`kanban next`: which cards start by themselves. A blocker only has to have an open PR (the card is stacked on it)."""
+"""`harness tick`: which cards start by themselves. A blocker only has to have an open PR (the card is stacked on it)."""
 import sys
 import unittest
 from pathlib import Path
@@ -79,6 +79,52 @@ class Ready(unittest.TestCase):
         self.assertEqual(ready(cards, [1530, 1533]), [(1530, [])])
 
 
+class Order(unittest.TestCase):
+    def test_a_card_comes_after_the_cards_that_block_it_and_ties_go_by_number(self):
+        cards = [{"number": 3, "deps": [2]}, {"number": 1, "deps": []}, {"number": 2, "deps": [1]},
+                 {"number": 5, "deps": []}]
+        self.assertEqual(next_cards.order(cards), ([1, 2, 3, 5], []))
+
+    def test_a_cycle_is_reported_and_its_cards_are_left_out(self):
+        cards = [{"number": 1, "deps": [2]}, {"number": 2, "deps": [1]}, {"number": 3, "deps": []}]
+        self.assertEqual(next_cards.order(cards), ([3], [1, 2]))
+
+    def test_epics_follow_each_other_in_the_listed_order(self):
+        class Epics:
+            def epic_cards(self, name):
+                return {"B": [{"number": 9, "deps": []}], "A": [{"number": 4, "deps": [3]}, {"number": 3, "deps": []}]}[name]
+        self.assertEqual(next_cards.plan(Epics(), ["A", "B"]), ([3, 4, 9], {}))
+
+    def test_a_card_in_two_listed_epics_comes_once(self):
+        class Epics:
+            def epic_cards(self, name):
+                return [{"number": 1, "deps": []}]
+        self.assertEqual(next_cards.plan(Epics(), ["A", "B"])[0], [1])
+
+    def test_a_cycle_is_returned_per_epic(self):
+        class Epics:
+            def epic_cards(self, name):
+                return [{"number": 1, "deps": [2]}, {"number": 2, "deps": [1]}]
+        self.assertEqual(next_cards.plan(Epics(), ["A"]), ([], {"A": [1, 2]}))
+
+
+class Cycles(unittest.TestCase):
+    def test_a_cycle_is_told_once_until_it_changes(self):
+        notes, told = [], {}
+        next_cards.report_cycles({"Map": [1, 2]}, told, notes.append)
+        next_cards.report_cycles({"Map": [1, 2]}, told, notes.append)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("Map", notes[0])
+        self.assertIn("ACME-1", notes[0])
+        next_cards.report_cycles({"Map": [1, 2, 3]}, told, notes.append)
+        self.assertEqual(len(notes), 2)
+
+    def test_a_cycle_that_is_gone_is_forgotten(self):
+        told = {"Map": [1, 2]}
+        next_cards.report_cycles({}, told, lambda text: None)
+        self.assertEqual(told, {})
+
+
 class PrCards(unittest.TestCase):
     def test_a_pr_belongs_to_the_card_named_in_its_branch_or_title(self):
         self.assertEqual(next_cards.pr_cards(PRS), {1528: 455, 1534: 467, 1537: 483})
@@ -103,7 +149,7 @@ class Run(unittest.TestCase):
         self.assertEqual(self.started, [(1530, [455])])
         self.assertEqual(len(self.notes), 1)
         self.assertIn("1530", self.notes[0])
-        self.assertIn("Что сделать: ничего", self.notes[0])
+        self.assertNotIn("Что сделать", self.notes[0])          # nothing to do: no closing filler line
 
     def test_nothing_starts_when_the_capacity_is_used(self):
         self.run_next({1530: card()}, [1530], active=2, limit=2)
