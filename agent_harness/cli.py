@@ -125,9 +125,15 @@ def mode_path(machine_path):
 
 
 def active_runs(machine):
-    """Runs of every project of the machine that hold a worker now (cards and PR fixes)."""
-    return sum(1 for project in machine.projects.values() for path in kanban_run.run_files(state_dir_of(project.repo))
-               if json.loads(path.read_text())["phase"] in ACTIVE)
+    """Runs of every project of the machine that hold a worker now (cards and PR fixes): an active phase, and its
+    board task not blocked (waiting for an answer or stopped by the owner frees the slot)."""
+    runs = [json.loads(path.read_text()) for project in machine.projects.values()
+            for path in kanban_run.run_files(state_dir_of(project.repo))]
+    runs = [s for s in runs if s["phase"] in ACTIVE]
+    last = [s["tasks"][-1] for s in runs if s.get("tasks")]
+    blocked = {shown["task"]["id"] for shown in (kanban_run.board_tasks(last) if last else [])
+               if shown["task"].get("status") == "blocked"}
+    return sum(1 for s in runs if not (s.get("tasks") and s["tasks"][-1] in blocked))
 
 
 def run_mode_command(args, machine, mode_file):
@@ -155,7 +161,7 @@ def run_mode_command(args, machine, mode_file):
     return 0
 
 
-def run_tick(machine, notify, dry_run, mode_file):
+def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
     publish, merged cards), then, as far as the work mode allows (modes.py), the ready cards of each project's
@@ -165,8 +171,11 @@ def run_tick(machine, notify, dry_run, mode_file):
             print(f"{run} {phase}")
     now = datetime.now().astimezone()
     mode = modes.load(mode_file)
-    budget, why = modes.allowed(mode, now, active_runs(machine), modes.last_start(mode))
-    print(f"mode: {modes.describe(mode, now, active_runs(machine), modes.last_start(mode))}")
+    holding = active_runs(machine)
+    budget, why = modes.allowed(mode, now, holding, modes.last_start(mode))
+    queue = []   # with --dry-run --json: the cards that would start next, in order
+    if not as_json:
+        print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode))}")
     for project in machine.projects.values():
         if not project.epics:
             continue
@@ -184,10 +193,14 @@ def run_tick(machine, notify, dry_run, mode_file):
         settled = {project.statuses[e] for e in ("merged",) if e in project.statuses}
         planned, cycles = next_cards.plan(tracker_, project.epics)
         if dry_run:
+            ready = next_cards.ready(tracker_, [n for n in planned if n not in skipped], started, prs, settled)
+            if as_json:
+                queue += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
+                           "title": tracker_.issue(number).get("title"), "on_prs": stack} for number, stack in ready]
+                continue
             for name, cards in cycles.items():
                 print(f"{project.name}: epic {name!r} has a cycle, not started: {cards}")
-            for number, stack in next_cards.ready(tracker_, [n for n in planned if n not in skipped],
-                                                  started, prs, settled):
+            for number, stack in ready:
                 print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
             print(f"{project.name}: {active} active; may start now: {budget}" + (f" ({why})" if why else ""))
             continue
@@ -209,6 +222,8 @@ def run_tick(machine, notify, dry_run, mode_file):
         next_cards.run(tracker_, planned, started, prs, active, limit, start, notify, skipped, settled)
         skip_file.write_text(json.dumps(sorted(skipped)))
         budget = max(0, budget - (len(kanban_run.run_files(state_dir)) - before))
+    if as_json:
+        print(json.dumps({"queue": queue, "may_start": budget}, ensure_ascii=False))
     return 0
 
 
@@ -300,6 +315,7 @@ def main(argv=None):
     tick = commands.add_parser("tick", help="everything the harness does by itself: deliver finished runs, start the "
                                "ready cards of the projects' epics as the work mode allows (every trigger calls this)")
     tick.add_argument("--dry-run", action="store_true", help="print what would start; deliver and start nothing")
+    tick.add_argument("--json", action="store_true", help="with --dry-run: the queue as JSON, for the desktop tab")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
     note.add_argument("text")
     mode = commands.add_parser("mode", help="the work mode: when tick may start new cards")
@@ -347,7 +363,8 @@ def main(argv=None):
             return run_kanban_command(args, machine)
         if args.command == "tick":
             try:
-                return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config))
+                return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config),
+                                as_json=args.json and args.dry_run)
             except kanban_run.KanbanError as error:
                 print(f"harness: {error}", file=sys.stderr)
                 return 1

@@ -97,6 +97,10 @@ class Describe(unittest.TestCase):
         self.assertIn("1 из 2", line)
         self.assertIn("15:30", line)
 
+    def test_full_slots_are_said_once(self):
+        line = modes.describe({"kind": "nonstop", "max_active": 2}, at(15), active=2, last_start=at(14))
+        self.assertEqual(line.count("в работе"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

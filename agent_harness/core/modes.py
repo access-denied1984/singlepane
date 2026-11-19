@@ -84,7 +84,7 @@ def describe(mode, now, active, last_start):
         text += " (до полуночи)"
     text += f"; в работе {active} из {in_force['max_active']}"
     count, why = allowed(mode, now, active, last_start)
-    return text + (f"; {why}" if why and not count else "")
+    return text + (f"; {why}" if why and not count and not why.startswith("в работе") else "")
 
 
 def load(path):
