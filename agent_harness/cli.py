@@ -176,7 +176,7 @@ def active_runs(machine):
     runs = [s for s in runs if s["phase"] in ACTIVE]
     last = [s["tasks"][-1] for s in runs if s.get("tasks")]
     blocked = {shown["task"]["id"] for shown in (kanban_run.board_tasks(last) if last else [])
-               if shown["task"].get("status") == "blocked"}
+               if shown["task"].get("status") in ("blocked", "triage")}
     return sum(1 for s in runs if not (s.get("tasks") and s["tasks"][-1] in blocked))
 
 
