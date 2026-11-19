@@ -208,7 +208,12 @@ function Header() {
         onClick: () => press('stop', 'Stopped: no new cards; started ones finish'), children: busy === 'stop' ? '…' : '⏸ Stop' }),
       jsx(Button, { size: 'sm', variant: 'outline', disabled: !!busy,
         onClick: () => press('stop-all', 'Stopped all: no new cards, running ones paused'), children: busy === 'stop-all' ? '…' : '⏹ Stop all' }),
-      jsx('span', { className: 'ml-auto text-xs text-(--ui-text-secondary)', children: line })
+      jsx('span', { className: 'ml-auto text-xs text-(--ui-text-secondary)', children: line }),
+      ...(queue?.problems ?? []).map(p => jsx('div', {
+        key: p.name,
+        className: cn('w-full text-xs', p.blocking ? 'text-(--ui-text-danger,#e5484d)' : 'text-(--ui-text-warning,#f5a524)'),
+        children: `${p.blocking ? '⛔ no new cards — ' : '⚠ '}${p.name}: ${p.detail}`
+      }))
     ]
   })
 }
