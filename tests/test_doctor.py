@@ -117,6 +117,21 @@ class TickPass(unittest.TestCase):
         self.assertEqual(shown, real)
         self.assertEqual(sent, ["⛔ harness: owner channel: corkboard missing"])
 
+    def test_a_problem_is_reported_once_until_it_changes_and_its_end_is_reported(self):
+        from unittest import mock
+        from agent_harness import alarms, cli
+        sent = []
+        last = Path(tempfile.mkdtemp()) / "last.json"
+        broken = [("tick timer", False, lambda: (False, "missing"))]
+        with mock.patch.object(cli, "DOCTOR_LAST", last), mock.patch.object(alarms, "sink", sent.append):
+            with mock.patch.object(cli.doctor, "checks", lambda m: broken):
+                cli.doctor_pass(None, dry_run=False)
+                cli.doctor_pass(None, dry_run=False)
+            with mock.patch.object(cli.doctor, "checks", lambda m: []):
+                cli.doctor_pass(None, dry_run=False)
+                cli.doctor_pass(None, dry_run=False)
+        self.assertEqual(sent, ["⛔ harness: tick timer: missing", "✅ harness: исправлено: tick timer"])
+
 
 if __name__ == "__main__":
     unittest.main()

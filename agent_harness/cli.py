@@ -276,9 +276,17 @@ def doctor_pass(machine, dry_run):
             return json.loads(DOCTOR_LAST.read_text())
         except (OSError, ValueError):
             return {"problems": [], "stop": False}
+    try:
+        before = {p["name"]: p["detail"] for p in json.loads(DOCTOR_LAST.read_text())["problems"]}
+    except (OSError, ValueError, KeyError):
+        before = {}
     result = doctor.run(doctor.checks(machine))
-    for problem in result["problems"]:
-        alarms.report(f"{problem['name']}: {problem['detail']}")
+    for problem in result["problems"]:          # once per problem: a pass every 15 minutes must not repeat it
+        if before.get(problem["name"]) != problem["detail"]:
+            alarms.report(f"{problem['name']}: {problem['detail']}")
+    for name in sorted(set(before) - {p["name"] for p in result["problems"]}):
+        if alarms.sink is not None:
+            alarms.sink(f"✅ harness: исправлено: {name}")
     DOCTOR_LAST.write_text(json.dumps(result, ensure_ascii=False))
     return result
 
