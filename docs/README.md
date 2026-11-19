@@ -171,6 +171,10 @@ ours whose base moved on gets the base merged in, lowest PRs first, with the pro
 push; never a rebase or a force push. A conflict or a failing check becomes a board run for a worker
 (`kanban_run.sync_pr`, kind `sync`), pushed once checked. An approved PR is synced only when GitHub needs it
 (behind a base that requires it, or in conflict).
+The job `comments_to_me` (`agent_harness/comments_to_me.py`, each `tick`, also while paused: it only reads) pins
+on the corkboard what people write to the owner: a GitHub mention, a comment on his PR or issue, a reply to his
+review comment (a review comment on his PR stays with `pr_fixes` while that is on), and the tracker's comment and
+mention notifications. The first pass only sets the starting point.
 `harness stop` pauses new cards; `harness stop-all` also blocks every live board task with
 the owner's reason (no corkboard pin, no orchestrator wake-up) and `harness start` resumes exactly those and the
 mode before the stop. `harness tracker epics|cards <project> --json` feeds the queue picker.

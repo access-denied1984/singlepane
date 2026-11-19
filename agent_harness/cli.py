@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import approvals, assign, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage
+from . import approvals, assign, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage
 from .governor import verdict
 
 
@@ -228,6 +228,15 @@ def run_switch(command, machine, mode_file, controls_file):
     return 0
 
 
+def pin_comments(project, pr_fixes):
+    """The owner's job `comments_to_me` (comments_to_me.py) for one project: GitHub and the tracker's notifications."""
+    me = subprocess.run(["gh", "api", "user", "--jq", ".login"], cwd=project.repo, check=True, capture_output=True,
+                        text=True).stdout.strip()
+    return comments_to_me.run(comments_to_me.GhApi(project.repo), me, tracker.build(project).notifications(),
+                              state_dir_of(project.repo) / "comments-to-me.json", comments_to_me.corkboard_pin,
+                              pr_fixes=pr_fixes, now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
 SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "WAITING_DECISION")
 
 
@@ -263,6 +272,15 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     mode = modes.load(mode_file)
     holding = active_runs(machine)
     budget, why = modes.allowed(mode, now, holding, modes.last_start(mode))
+    jobs = controls.load(controls_path_of_mode(mode_file))["jobs"]
+    if not dry_run and jobs["comments_to_me"]:
+        for project in machine.projects.values():
+            try:
+                pinned = pin_comments(project, jobs["pr_fixes"])
+                if pinned:
+                    print(f"{project.name}: {len(pinned)} comment(s) to the owner pinned")
+            except (subprocess.CalledProcessError, OSError, ValueError, tracker.TrackerError) as error:
+                print(f"harness: comments to the owner in {project.name} not read: {error}", file=sys.stderr)
     if not dry_run and modes.effective(mode, now)["kind"] != "pause" \
             and controls.load(controls_path_of_mode(mode_file))["jobs"]["stack_sync"]:
         for project in machine.projects.values():

@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Comments to the owner -> the corkboard: a mention, a comment on his PR or issue, a reply to his review comment;
+not his own, not a bot's, not a review comment on his PR while PR fixes are on (that job answers them); each once;
+the first pass only sets the starting point."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_harness import comments_to_me  # noqa: E402
+
+ME = "me"
+
+
+def issue_comment(cid, who, body, on, at="2026-11-19T10:00:00Z"):
+    return {"id": cid, "user": {"login": who, "type": "User"}, "body": body, "issue_url": f"api/issues/{on}",
+            "html_url": f"https://gh/{on}#c{cid}", "created_at": at}
+
+
+def review_comment(cid, who, body, on, reply_to=None):
+    return {"id": cid, "user": {"login": who, "type": "User"}, "body": body, "pull_request_url": f"api/pulls/{on}",
+            "html_url": f"https://gh/{on}#r{cid}", "created_at": "2026-11-19T10:00:00Z", "in_reply_to_id": reply_to}
+
+
+class GitHub:
+    def __init__(self, issues=(), reviews=(), authors=None, review_authors=None):
+        self.issues, self.reviews = list(issues), list(reviews)
+        self.authors = authors or {}            # issue/PR number -> author login
+        self.review_authors = review_authors or {}
+        self.since = []
+
+    def issue_comments(self, since):
+        self.since.append(since)
+        return self.issues
+
+    def review_comments(self, since):
+        return self.reviews
+
+    def author_of(self, url):
+        return self.authors.get(url.rsplit("/", 1)[1], "other")
+
+    def review_comment_author(self, cid):
+        return self.review_authors.get(cid, "other")
+
+    def title_of(self, url):
+        return f"PR {url.rsplit('/', 1)[1]}"
+
+
+class Pass(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(tempfile.mkdtemp()) / "comments.json"
+        self.pins = []
+
+    def run_pass(self, gh, pr_fixes=True, tracker=(), now="2026-11-19T12:00:00Z"):
+        return comments_to_me.run(gh, ME, list(tracker), self.state, self.pins.append, pr_fixes=pr_fixes, now=now)
+
+    def test_the_first_pass_only_sets_the_starting_point(self):
+        gh = GitHub(issues=[issue_comment(1, "colleague", "@me look", on="5")])
+        self.run_pass(gh)
+        self.assertEqual(self.pins, [])
+        self.run_pass(gh)
+        self.assertEqual(gh.since[-1], "2026-11-19T12:00:00Z")
+
+    def started(self):
+        self.run_pass(GitHub(), now="2026-11-19T09:00:00Z")
+
+    def test_a_mention_a_comment_on_his_pr_and_a_reply_to_him_are_pinned_once(self):
+        self.started()
+        gh = GitHub(issues=[issue_comment(1, "colleague", "hi @me, see", on="5"),
+                            issue_comment(2, "rkot1", "why merged?", on="486")],
+                    reviews=[review_comment(3, "colleague", "agreed", on="489", reply_to=30)],
+                    authors={"486": ME}, review_authors={30: ME})
+        self.run_pass(gh)
+        self.run_pass(gh)
+        self.assertEqual([p["key"] for p in self.pins], ["gh:1", "gh:2", "gh:3"])
+        self.assertIn("colleague", self.pins[0]["title"])
+        self.assertEqual(self.pins[1]["link"], "https://gh/486#c2")
+
+    def test_not_his_own_not_a_bot_and_not_about_others(self):
+        self.started()
+        bot = issue_comment(4, "ci", "@me build", on="5")
+        bot["user"]["type"] = "Bot"
+        gh = GitHub(issues=[issue_comment(1, ME, "@me note", on="486"), bot,
+                            issue_comment(2, "colleague", "@meow and @mel", on="5"),
+                            issue_comment(3, "colleague", "fine", on="7")], authors={"486": ME})
+        self.run_pass(gh)
+        self.assertEqual(self.pins, [])
+
+    def test_review_comments_on_his_pr_belong_to_pr_fixes_while_it_is_on(self):
+        self.started()
+        gh = GitHub(reviews=[review_comment(5, "colleague", "rename this", on="486")], authors={"486": ME})
+        self.run_pass(gh, pr_fixes=True)
+        self.assertEqual(self.pins, [])
+        self.state.unlink()
+        self.started()
+        self.run_pass(gh, pr_fixes=False)
+        self.assertEqual([p["key"] for p in self.pins], ["gh:5"])
+
+    def test_tracker_comments_and_mentions_are_pinned_once_other_events_are_not(self):
+        self.started()
+        events = [{"id": "n1", "type": "task_comment_created", "isRead": False,
+                   "eventData": {"taskTitle": "Battery estimates"}, "resourceId": "t1"},
+                  {"id": "n2", "type": "task_status_changed", "isRead": False, "eventData": {"taskTitle": "X"},
+                   "resourceId": "t2"},
+                  {"id": "n3", "type": "user_mentioned", "isRead": True, "eventData": {"taskTitle": "Y"},
+                   "resourceId": "t3"}]
+        self.run_pass(GitHub(), tracker=events)
+        self.run_pass(GitHub(), tracker=events)
+        self.assertEqual([p["key"] for p in self.pins], ["acmetrack:n1"])
+        self.assertIn("Battery estimates", self.pins[0]["title"])
+
+
+if __name__ == "__main__":
+    unittest.main()

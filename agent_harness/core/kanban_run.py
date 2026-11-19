@@ -166,6 +166,9 @@ def brief(project, issue, s):
         "",
         *roles(s),
         "## How to work",
+        "- First check the size: when the card holds several independent mechanisms, so one PR would be hard to "
+        "review, stop before any code and call kanban_block with \"Split needed: <the parts you see>\" (the "
+        "architect splits cards, not you).",
         "- TDD as AGENTS.md says: list the cases, write the failing tests first, run them red, then the code.",
         *([f"- Project notes: {project.notes.strip()}"] if project.notes else []),
         *([f"- Before you hand off, run the project check: `{verify}`"] if verify else []),

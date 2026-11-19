@@ -151,6 +151,7 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("## Scope\n- Make X fast.", body)
         self.assertIn('reviewer "reviewer"', body)
         self.assertIn("Never push", body)
+        self.assertIn("Split needed:", body)          # a too big card stops before code, for the architect
         self.assertIn("Run the tests with make test.", body)
         self.assertEqual((s["phase"], s["tasks"]), ("RUNNING", ["t_1"]))
 
