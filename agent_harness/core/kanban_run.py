@@ -136,10 +136,23 @@ def roles(s):
             ""]
 
 
+def start_line(s):
+    """Where the worktree starts: the base commit, or for a stacked card the lowest PR's head with the other PRs
+    merged in (the worker builds on all of them)."""
+    stacked = s.get("stacked_prs") or []
+    if not stacked:
+        return f"base commit {s['base_sha']}"
+    left = {m["number"] for m in s.get("merging") or []}
+    merged = [f"#{p['number']}" for p in stacked[1:] if p["number"] not in left]
+    return (f"starts at {s.get('start_sha') or s['base_sha']}: the head of PR #{stacked[0]['number']}"
+            + (f" with PR {', '.join(merged)} merged in" if merged else "")
+            + "; build on all of it, the PR targets the lowest one's branch")
+
+
 def brief(project, issue, s):
     verify = (project.verify or "").replace("{base}", s["base_sha"])
     lines = [
-        f"Repository worktree: {s['worktree']} (branch {s['branch']}, base commit {s['base_sha']}). Follow AGENTS.md "
+        f"Repository worktree: {s['worktree']} (branch {s['branch']}, {start_line(s)}). Follow AGENTS.md "
         "in that directory and the guides its code guide table lists.",
         "",
         *merge_steps(s),
@@ -206,6 +219,7 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
         (worktree / "docs" / "agents").symlink_to(agents.resolve())
     s = {"id": run_id, "ref": ref, "number": number, "title": issue["title"], "phase": "PREPARE", "target": target,
          "base": base_ref, "base_sha": git(repo, "rev-parse", "--short", base_ref), "branch": branch,
+         "start_sha": git(worktree, "rev-parse", "--short", "HEAD"),
          "worktree": str(worktree), "parent": on,
          "stacked_prs": [{"number": n, "branch": b} for n, b in stack],
          "merging": [{"number": n, "branch": b, "conflicts": git(worktree, "diff", "--name-only", "--diff-filter=U").splitlines()

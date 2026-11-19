@@ -310,6 +310,11 @@ class KanbanRun(unittest.TestCase):
         tree = Path(s["worktree"])
         self.assertEqual(s["base"], "origin/feat/a")
         self.assertTrue((tree / "a.py").exists() and (tree / "b.py").exists())
+        # the brief names the commit the worktree starts at, the stacked PRs already merged in, so the worker
+        # does not stop on a HEAD that differs from the lower PR's head
+        body = self.calls()[0][self.calls()[0].index("--body") + 1]
+        self.assertIn(f"starts at {git(tree, 'rev-parse', '--short', 'HEAD')}: the head of PR #5 with PR #6 merged in",
+                      body)
         self.work(s)
         self.board_set("t_1", "done")
         self.assertEqual(self.deliver(), "PR_OPEN")
