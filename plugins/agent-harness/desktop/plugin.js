@@ -34,7 +34,7 @@ function Chip() {
   const icon = kind === 'pause' ? '⏸' : kind === 'window' ? '🕑' : '▶'
   return jsx(Tip, {
     label: isError ? 'agent-harness: backend unreachable (is the plugin enabled on the gateway?)'
-      : data?.ok ? `${KIND_TEXT[kind] ?? kind} · running ${data.active} of ${data.effective.max_active}` : data?.error ?? 'harness…',
+      : data?.ok ? `${KIND_TEXT[kind] ?? kind} · ${inWork(data.active, data.effective.max_active)}` : data?.error ?? 'harness…',
     children: jsxs('button', {
       type: 'button',
       className: cn('inline-flex h-full items-center gap-1.5 px-1.5 text-[0.6875rem] tabular-nums transition-colors',
@@ -142,7 +142,8 @@ function EpicCard({ epic, sessionId }) {
 }
 
 const KIND_LABEL = [{ id: 'nonstop', label: 'Nonstop' }, { id: 'window', label: 'Window' }, { id: 'pause', label: 'Pause' }]
-const KIND_TEXT = { nonstop: 'nonstop', window: 'window', pause: 'paused' }
+const KIND_TEXT = { nonstop: 'nonstop', window: 'window', pause: 'paused: no new cards' }
+const inWork = (n, max) => `${n} of ${max} card${max === 1 ? '' : 's'} in work`
 const muted = 'text-xs text-(--ui-text-tertiary)'
 
 function useControls() {
@@ -195,7 +196,7 @@ function Header() {
   const kind = mode?.effective?.kind
   const next = (queue?.queue ?? []).map(c => c.ref).slice(0, 2).join(', ')
   const line = mode?.ok
-    ? [KIND_TEXT[kind] ?? kind, `running ${mode.active} of ${mode.effective.max_active}`, next && `next: ${next}`]
+    ? [KIND_TEXT[kind] ?? kind, inWork(mode.active, mode.effective.max_active), next && `next: ${next}`]
         .filter(Boolean).join(' · ')
     : mode?.error ?? '…'
   return jsxs('div', {
