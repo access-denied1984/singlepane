@@ -7,7 +7,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import assign, config, git_tools, kanban_run, next_cards, report, tracker, usage
+from . import assign, config, git_tools, inbox, kanban_run, modes, next_cards, report, tracker, usage
 from .governor import verdict
 
 
@@ -64,10 +64,15 @@ def tracker_for(project):
         raise config.ConfigError(str(error)) from error
 
 
-def notifier(machine):
+def notifier(machine, inbox_file=None):
+    """Sends an owner message: channel `desktop` writes it to the inbox the desktop tab shows (inbox.py), any
+    other channel goes through `hermes send` (Telegram on the home server)."""
     def notify(text):
         if not machine.owner_channel:
             print(f"[owner] {text}", file=sys.stderr)
+            return
+        if machine.owner_channel == "desktop":
+            inbox.add(inbox_file or inbox_path(config.DEFAULT_PATH), text)
             return
         sent = subprocess.run(["hermes", "send", "-q", "-t", machine.owner_channel, text], capture_output=True,
                               text=True, timeout=60)
@@ -92,20 +97,68 @@ def pick_pair(machine, args):
                             worker=args.worker, reviewer=args.reviewer)
 
 
-def run_tick(machine, notify, limit, dry_run):
+ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX")
+
+
+def mode_path(machine_path):
+    return Path(machine_path).expanduser().parent / "mode.json"
+
+
+def inbox_path(machine_path):
+    return Path(machine_path).expanduser().parent / "inbox.jsonl"
+
+
+def active_runs(machine):
+    """Runs of every project of the machine that hold a worker now (cards and PR fixes)."""
+    return sum(1 for project in machine.projects.values() for path in kanban_run.run_files(state_dir_of(project.repo))
+               if json.loads(path.read_text())["phase"] in ACTIVE)
+
+
+def run_mode_command(args, machine, mode_file):
+    now = datetime.now().astimezone()
+    if args.action == "set":
+        current = modes.load(mode_file)
+        try:
+            new = modes.build(args.kind, max_active=args.max_active, now=now, start=args.start, end=args.end,
+                              every_min=args.every, today=args.today, default=modes.effective(current, now))
+        except modes.ModeError as error:
+            print(f"harness: {error}", file=sys.stderr)
+            return 2
+        modes.save(mode_file, new)
+    mode = modes.load(mode_file)
+    active = active_runs(machine)
+    last = modes.last_start(mode)
+    count, why = modes.allowed(mode, now, active, last)
+    line = modes.describe(mode, now, active, last)
+    if getattr(args, "json", False):
+        print(json.dumps({"mode": {k: v for k, v in mode.items() if k != "last_start"},
+                          "effective": modes.effective(mode, now), "active": active, "may_start": count, "why": why,
+                          "last_start": mode.get("last_start"), "line": line}, ensure_ascii=False))
+    else:
+        print(line)
+    return 0
+
+
+def run_tick(machine, notify, dry_run, mode_file):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
-    publish, merged cards), then the ready cards of each project's `epics` start (see next_cards.py)."""
+    publish, merged cards), then, as far as the work mode allows (modes.py), the ready cards of each project's
+    `epics` start (see next_cards.py)."""
     if not dry_run:
         for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for, notify).items():
             print(f"{run} {phase}")
+    now = datetime.now().astimezone()
+    mode = modes.load(mode_file)
+    budget, why = modes.allowed(mode, now, active_runs(machine), modes.last_start(mode))
+    print(f"mode: {modes.describe(mode, now, active_runs(machine), modes.last_start(mode))}")
     for project in machine.projects.values():
         if not project.epics:
             continue
         state_dir = state_dir_of(project.repo)
         runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
         started = {int(s["number"]) for s in runs if s.get("number")}
-        active = sum(1 for s in runs if s["phase"] in ("PREPARE", "RUNNING", "VERIFY_FIX"))
+        active = sum(1 for s in runs if s["phase"] in ACTIVE)
+        limit = active + budget
         prs = json.loads(subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json",
                                          "number,title,headRefName"], cwd=project.repo, check=True,
                                         capture_output=True, text=True).stdout)
@@ -120,7 +173,7 @@ def run_tick(machine, notify, limit, dry_run):
             for number, stack in next_cards.ready(tracker_, [n for n in planned if n not in skipped],
                                                   started, prs, settled):
                 print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
-            print(f"{project.name}: {active} active, limit {limit}")
+            print(f"{project.name}: {active} active; may start now: {budget}" + (f" ({why})" if why else ""))
             continue
 
         def start(number, stack):
@@ -130,13 +183,16 @@ def run_tick(machine, notify, limit, dry_run):
                 kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
             except kanban_run.KanbanError as error:
                 raise next_cards.StartFailed(str(error)) from error
+            modes.started(mode_file, datetime.now().astimezone())
 
         cycles_file = state_dir / "tick-cycles.json"
         told = json.loads(cycles_file.read_text()) if cycles_file.exists() else {}
         next_cards.report_cycles(cycles, told, notify)
         cycles_file.write_text(json.dumps(told))
+        before = len(kanban_run.run_files(state_dir))
         next_cards.run(tracker_, planned, started, prs, active, limit, start, notify, skipped, settled)
         skip_file.write_text(json.dumps(sorted(skipped)))
+        budget = max(0, budget - (len(kanban_run.run_files(state_dir)) - before))
     return 0
 
 
@@ -147,8 +203,8 @@ def kanban_project(machine, run_or_project):
     raise config.ConfigError(f"no project for {run_or_project}; projects: {', '.join(machine.projects)}")
 
 
-def run_kanban_command(args, machine):
-    notify = notifier(machine)
+def run_kanban_command(args, machine, inbox_file=None):
+    notify = notifier(machine, inbox_file)
     try:
         if args.action == "sweep":
             for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for,
@@ -226,9 +282,24 @@ def main(argv=None):
     spend.add_argument("--by", default="pool,model", help="comma list of turn fields to group by: pool, model, "
                        "role, effort (default: pool,model)")
     tick = commands.add_parser("tick", help="everything the harness does by itself: deliver finished runs, start the "
-                               "ready cards of the projects' epics (every trigger calls this)")
-    tick.add_argument("--limit", type=int, default=2, help="runs active at once (default 2)")
+                               "ready cards of the projects' epics as the work mode allows (every trigger calls this)")
     tick.add_argument("--dry-run", action="store_true", help="print what would start; deliver and start nothing")
+    note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
+    note.add_argument("text")
+    box = commands.add_parser("inbox", help="the owner's messages on a desktop-channel machine, newest first")
+    box.add_argument("--json", action="store_true")
+    box.add_argument("--unread", action="store_true")
+    box.add_argument("--read", metavar="ID", nargs="+", help="mark these ids read (or: all)")
+    mode = commands.add_parser("mode", help="the work mode: when tick may start new cards")
+    mode_actions = mode.add_subparsers(dest="action", required=True)
+    mode_actions.add_parser("show", help="the mode in force and what runs").add_argument("--json", action="store_true")
+    mode_set = mode_actions.add_parser("set", help="switch the mode (started cards always finish)")
+    mode_set.add_argument("kind", choices=modes.KINDS)
+    mode_set.add_argument("--max-active", type=int, default=2, help="cards at once (1..4, default 2)")
+    mode_set.add_argument("--start", help="window start, HH:MM")
+    mode_set.add_argument("--end", help="window end, HH:MM")
+    mode_set.add_argument("--every", type=int, help="window: minutes between two starts")
+    mode_set.add_argument("--today", action="store_true", help="until midnight, then back to the mode before")
     kb = commands.add_parser("kanban", help="one tracker card on the Hermes Kanban board: worker, reviewer, then PR")
     kb_actions = kb.add_subparsers(dest="action", required=True)
     kb_start = kb_actions.add_parser("start", help="worktree on the PR branch, prepare, the board task")
@@ -261,13 +332,26 @@ def main(argv=None):
         machine = config.load(args.config)
         tracker.load_plugins(machine.tracker_plugins)
         if args.command == "kanban":
-            return run_kanban_command(args, machine)
+            return run_kanban_command(args, machine, inbox_path(args.config))
         if args.command == "tick":
             try:
-                return run_tick(machine, notifier(machine), args.limit, args.dry_run)
+                return run_tick(machine, notifier(machine, inbox_path(args.config)), args.dry_run, mode_path(args.config))
             except kanban_run.KanbanError as error:
                 print(f"harness: {error}", file=sys.stderr)
                 return 1
+        if args.command == "mode":
+            return run_mode_command(args, machine, mode_path(args.config))
+        if args.command == "notify":
+            notifier(machine, inbox_path(args.config))(args.text)
+            return 0
+        if args.command == "inbox":
+            path = inbox_path(args.config)
+            if args.read:
+                inbox.mark_read(path, "all" if args.read == ["all"] else args.read)
+            rows = inbox.items(path, unread=args.unread)
+            print(json.dumps(rows, ensure_ascii=False) if args.json else
+                  "\n".join(f"{'  ' if r['read'] else '* '}{r['at']} {r['text']}" for r in rows))
+            return 0
         if args.command == "report":
             names = args.projects or list(machine.projects)
             journals = [state_dir_of(machine.projects[n].repo) / "journal.jsonl" for n in names]

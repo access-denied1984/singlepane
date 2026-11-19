@@ -144,6 +144,17 @@ runs with the harness's rights: list only your own.
 
 ## Owner channel
 
-- Questions and reports go to Telegram through `hermes send -t telegram:<chat id>` (no agent turn).
-- Answers: the owner replies to Hermes; a Hermes skill turns it into the matching harness command, for example
-  «ок <PR>» into `harness kanban publish <run>`.
+The machine file's `[owner] channel` says where owner messages go; agents send theirs with `harness notify
+"<text>"`, never by another path.
+- `desktop` (the work laptop): `inbox.jsonl` beside the machine config. The agent-harness tab shows each new
+  message as a toast (a native notification while the owner is away from Hermes for questions and warnings), lists
+  them and counts the unread in the status bar; `harness inbox [--unread] [--read ID|all]` reads them.
+- Any other value is a `hermes send -t` target, e.g. `telegram` on the home server.
+
+## Work modes
+
+`harness mode show|set` says when `tick` may start new cards, switched by the owner with the "Режим работы" panel
+in the agent-harness tab (or by asking in a chat): `nonstop` (every free slot, up to `--max-active`), `window`
+(`--start`/`--end` local time, one card at least `--every` minutes apart), `pause`; `--today` lasts until midnight,
+then the mode before returns. Started cards always finish. The mode is a machine file (`mode.json` beside the
+machine config), not git (`agent_harness/modes.py`).
