@@ -6,6 +6,7 @@ edits and the harness reads on every pass.
 - `jobs`: what the agents do by themselves, each on or off (JOBS).
 - `approvals`: per action, `ask` (a question with buttons on the corkboard, the action waits) or `auto` (APPROVALS).
 - `stopped`: the board tasks `harness stop-all` stopped, so `harness start` resumes exactly those.
+- `skip`: cards the harness never takes from an epic, such as frontend cards (another team's area).
 
 When to take new cards and how many at once stay in the work mode (modes.py).
 """
@@ -33,7 +34,7 @@ class ControlsError(Exception):
 
 
 def defaults():
-    return {"queue": [], "jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": []}
+    return {"queue": [], "jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": [], "skip": []}
 
 
 def load(path):
@@ -47,7 +48,25 @@ def load(path):
     out["jobs"].update({k: v for k, v in (stored.get("jobs") or {}).items() if k in JOBS})
     out["approvals"].update({k: v for k, v in (stored.get("approvals") or {}).items() if k in APPROVALS})
     out["stopped"] = list(stored.get("stopped") or [])
+    out["skip"] = list(stored.get("skip") or [])
     return out
+
+
+def check_skip(skip):
+    """Cards the harness never takes from an epic (another team's area, e.g. frontend): `{"project", "number"}`."""
+    if not isinstance(skip, list):
+        raise ControlsError("skip must be a list")
+    out = set()
+    for entry in skip:
+        if not isinstance(entry, dict) or not isinstance(entry.get("project"), str) or not entry["project"] \
+                or not isinstance(entry.get("number"), int) or isinstance(entry["number"], bool):
+            raise ControlsError(f"skip entry is a project and a card number: {entry!r}")
+        out.add((entry["project"], entry["number"]))
+    return [{"project": p, "number": n} for p, n in sorted(out)]
+
+
+def skipped_cards(current, project):
+    return {e["number"] for e in current.get("skip") or [] if e["project"] == project}
 
 
 def check_queue(queue):
@@ -71,7 +90,7 @@ def check_queue(queue):
         yield clean
 
 
-def update(path, *, queue=None, jobs=None, approvals=None, stopped=None):
+def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=None):
     """Validates the change, merges it into the file and writes it atomically; a bad value writes nothing."""
     current = load(path)
     if queue is not None:
@@ -86,6 +105,8 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None):
         current["approvals"][name] = value
     if stopped is not None:
         current["stopped"] = sorted(set(stopped))
+    if skip is not None:
+        current["skip"] = check_skip(skip)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

@@ -47,6 +47,15 @@ class Store(unittest.TestCase):
         controls.update(self.path, queue=list(reversed(queue)))
         self.assertEqual(controls.load(self.path)["queue"], list(reversed(queue)))
 
+    def test_cards_never_to_take_are_kept_per_project_without_repeats(self):
+        controls.update(self.path, skip=[{"project": "p", "number": 1574}, {"project": "p", "number": 1574},
+                                         {"project": "p", "number": 1531}])
+        self.assertEqual(controls.load(self.path)["skip"], [{"project": "p", "number": 1531}, {"project": "p", "number": 1574}])
+        self.assertEqual(controls.skipped_cards(controls.load(self.path), "p"), {1531, 1574})
+        self.assertEqual(controls.skipped_cards(controls.load(self.path), "other"), set())
+        with self.assertRaises(controls.ControlsError):
+            controls.update(self.path, skip=[{"project": "p", "number": "x"}])
+
     def test_a_duplicate_queue_entry_is_refused(self):
         card = {"kind": "card", "project": "p", "number": 5}
         with self.assertRaises(controls.ControlsError):
