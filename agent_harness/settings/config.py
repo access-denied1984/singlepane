@@ -46,6 +46,7 @@ class Project:
     epic_group: bool = False        # the design is written into a tracker group (an epic) that holds the cards
     card_forbidden: tuple = ()      # words a card must not contain (the project's tracker rules), checked before the critic
     card_max_lines: int | None = 40  # a card longer than this goes back to the architect (None: no limit)
+    skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
     comments: bool | list = True    # True: every kind; False: none; a list of kinds: design, decision, accepted, delivered
     branch_type: str = "feat"       # PR branch `<branch_type>/<key>-<n>/<slug>` (delivery = "pr")

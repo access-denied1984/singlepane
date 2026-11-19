@@ -317,7 +317,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         tracker_ = tracker_for(project)
         settled = {project.statuses[e] for e in ("merged",) if e in project.statuses}
         planned, cycles = next_cards.plan(tracker_, entries)
-        never = controls.skipped_cards(controls.load(controls_path_of_mode(mode_file)), project.name)
+        never = controls.skipped_cards(controls.load(controls_path_of_mode(mode_file)), project.name) \
+            | tracker_.labelled(project.skip_labels)
         planned = [n for n in planned if n not in never]
         if dry_run:
             ready = next_cards.ready(tracker_, [n for n in planned if n not in skipped], started, prs, settled)
