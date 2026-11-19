@@ -344,7 +344,7 @@ const JOBS = [
   { id: 'review_colleagues', label: "Review colleagues' PRs", hint: 'where I am a reviewer; drafts only' },
   { id: 'pr_fixes', label: 'Fix and reply to review comments on our PRs' },
   { id: 'comments_to_me', label: 'Comments to me', hint: 'GitHub and tracker → Corkboard', soon: true },
-  { id: 'stack_sync', label: 'Keep PR stacks up to date', hint: "a lower PR's fixes go into the PRs above it", soon: true }
+  { id: 'stack_sync', label: 'Keep PR stacks up to date', hint: 'the base is merged into our PRs; conflicts go to a worker' }
 ]
 const APPROVALS = [
   { id: 'merge', label: 'Merge a PR' },
