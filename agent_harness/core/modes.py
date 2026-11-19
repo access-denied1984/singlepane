@@ -78,13 +78,13 @@ def describe(mode, now, active, last_start):
     """One Russian line: the mode, until when, what runs, when the next card may start."""
     in_force = effective(mode, now)
     kind = in_force["kind"]
-    text = {"nonstop": "без остановок", "pause": "пауза"}.get(kind) or (
+    text = {"nonstop": "без остановок", "pause": "пауза: новые карточки не берутся"}.get(kind) or (
         f"окно {in_force['start']}–{in_force['end']}, раз в {in_force['every_min']} мин")
     if mode.get("until") and now < datetime.fromisoformat(mode["until"]):
         text += " (до полуночи)"
     text += f"; в работе {active} из {in_force['max_active']}"
     count, why = allowed(mode, now, active, last_start)
-    return text + (f"; {why}" if why and not count and not why.startswith("в работе") else "")
+    return text + (f"; {why}" if why and not count and not why.startswith(("в работе", "пауза")) else "")
 
 
 def load(path):

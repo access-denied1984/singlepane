@@ -101,6 +101,10 @@ class Describe(unittest.TestCase):
         line = modes.describe({"kind": "nonstop", "max_active": 2}, at(15), active=2, last_start=at(14))
         self.assertEqual(line.count("в работе"), 1)
 
+    def test_a_pause_is_said_once(self):
+        line = modes.describe({"kind": "pause", "max_active": 2}, at(15), active=1, last_start=at(14))
+        self.assertEqual(line.count("пауза"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
