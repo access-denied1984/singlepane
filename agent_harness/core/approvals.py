@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import controls
+from . import alarms, controls
 
 DB = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")) / "plugin-data" / "corkboard" / "data.db"
 
@@ -19,7 +19,9 @@ DB = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")) / "plugin-data
 def corkboard_pin(argv):
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
     if done.returncode:
-        print(f"harness: approval question not pinned: {(done.stderr or done.stdout).strip()[-200:]}", file=sys.stderr)
+        why = (done.stderr or done.stdout).strip()[-200:]
+        alarms.fallback(f"approval question not pinned: {argv[3] if len(argv) > 3 else argv}", why)
+        alarms.report(f"approval question not pinned: {why}")
 
 
 def pinned(db, key):

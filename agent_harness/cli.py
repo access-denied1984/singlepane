@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import approvals, assign, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage, watch
+from . import alarms, approvals, assign, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage, watch
 from .governor import verdict
 
 
@@ -96,8 +96,9 @@ def notifier(machine):
             return
         sent = subprocess.run(argv, capture_output=True, text=True, timeout=60)
         if sent.returncode:
-            print(f"harness: owner message not sent ({(sent.stderr or sent.stdout).strip()[-200:]}):\n{text}",
-                  file=sys.stderr)
+            why = (sent.stderr or sent.stdout).strip()[-200:]
+            print(f"harness: owner message not sent ({why}):\n{text}", file=sys.stderr)
+            alarms.fallback(text, why)
     return notify
 
 
@@ -112,7 +113,7 @@ def pick_pair(machine, args):
                 try:
                     usage_of[name] = read_pool(pool, now)
                 except (usage.UsageError, OSError, ValueError) as error:
-                    print(f"harness: {name} not read, not chosen: {error}", file=sys.stderr)
+                    alarms.report(f"limits of {name} not read, it is not chosen: {error}")
     return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
                             worker=args.worker, reviewer=args.reviewer)
 
@@ -279,7 +280,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file)),
                                   colleague_reviews.gh_head, colleague_reviews.gh_post, notify)
         except (subprocess.CalledProcessError, OSError) as error:
-            print(f"harness: colleague reviews not handled: {error}", file=sys.stderr)
+            alarms.report(f"colleague reviews not handled: {error}")
     if not dry_run and jobs["comments_to_me"]:
         for project in machine.projects.values():
             try:
@@ -287,7 +288,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                 if pinned:
                     print(f"{project.name}: {len(pinned)} comment(s) to the owner pinned")
             except (subprocess.CalledProcessError, OSError, ValueError, tracker.TrackerError) as error:
-                print(f"harness: comments to the owner in {project.name} not read: {error}", file=sys.stderr)
+                alarms.report(f"comments to the owner in {project.name} not read: {error}")
     if not dry_run and modes.effective(mode, now)["kind"] != "pause" \
             and controls.load(controls_path_of_mode(mode_file))["jobs"]["stack_sync"]:
         for project in machine.projects.values():
@@ -295,7 +296,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                 for number, what in sync_stacks(machine, project, notify).items():
                     print(f"PR #{number} {what}")
             except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError) as error:
-                print(f"harness: stack sync of {project.name} stopped: {error}", file=sys.stderr)
+                alarms.report(f"stack sync of {project.name} stopped: {error}")
     queue = []   # with --dry-run --json: the cards that would start next, in order
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode))}")
@@ -516,6 +517,7 @@ def main(argv=None):
     try:
         machine = config.load(args.config)
         tracker.load_plugins(machine.tracker_plugins)
+        alarms.sink = notifier(machine)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
         if args.command == "review-draft":
@@ -531,7 +533,7 @@ def main(argv=None):
                 return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config),
                                 as_json=args.json and args.dry_run)
             except kanban_run.KanbanError as error:
-                print(f"harness: {error}", file=sys.stderr)
+                alarms.report(f"tick stopped: {error}")
                 return 1
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))

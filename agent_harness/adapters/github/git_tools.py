@@ -6,6 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import alarms
+
 
 class TargetError(Exception):
     pass
@@ -89,7 +91,7 @@ def gh_open_pr(repo, base, head, title, body, labels=(), reviewers=()):
             gh(repo, "api", "-X", "POST", f"repos/{{owner}}/{{repo}}/pulls/{number}/requested_reviewers",
                *[part for login in wanted for part in ("-f", f"reviewers[]={login}")])
     except subprocess.CalledProcessError as error:
-        print(f"harness: reviewers not requested for {url}: {(error.stderr or '').strip()[-200:]}", file=sys.stderr)
+        alarms.report(f"reviewers not requested for {url}: {(error.stderr or '').strip()[-200:]}")
     return url
 
 

@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import pr_rules
+from . import alarms, pr_rules
 from .git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
@@ -130,7 +130,7 @@ def move(project, tracker, s, event):
     try:
         tracker.set_status(number, slug)
     except Exception as error:      # the tracker is not the run's to stop
-        print(f"harness: card {number} not moved to {slug} ({error})", file=sys.stderr)
+        alarms.report(f"card {number} not moved to {slug} ({error})")
 
 
 def roles(s):
