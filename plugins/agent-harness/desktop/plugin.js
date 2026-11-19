@@ -349,7 +349,7 @@ const JOBS = [
 ]
 const APPROVALS = [
   { id: 'merge', label: 'Merge a PR' },
-  { id: 'post_review', label: "Post a review on a colleague's PR", soon: true },
+  { id: 'post_review', label: "Post a review on a colleague's PR" },
   { id: 'publish_fixes', label: 'Reply to reviewers and push fixes' },
   { id: 'open_pr', label: 'Open a PR for a card' },
   { id: 'tracker_move', label: 'Move a card in the tracker', soon: true }
