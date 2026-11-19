@@ -218,6 +218,23 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(phase, "DECLINED")
         self.assertEqual(self.opened, [])
 
+    def test_a_card_cut_from_an_older_release_opens_its_pr_against_the_newest(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        phase = kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
+                                   open_pr=self.open_pr, latest="release-26-11", is_ancestor=lambda repo, o, n: True)
+        self.assertEqual((phase, self.opened[0]["base"]), ("PR_OPEN", "release-26-11"))
+
+    def test_a_card_whose_release_the_newest_does_not_contain_opens_no_pr(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        phase = kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
+                                   open_pr=self.open_pr, latest="release-26-11", is_ancestor=lambda repo, o, n: False)
+        self.assertEqual((phase, self.opened), ("WAITING_OWNER", []))
+        self.assertIn("release-26-11", self.sent[-1])
+
     def test_a_failed_check_goes_back_to_the_worker_then_to_the_owner(self):
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s, ok=False)
@@ -458,6 +475,40 @@ class KanbanRun(unittest.TestCase):
         self.sweep_with({}, "go")
         self.assertEqual(self.merged, [(1, "abc123def456")])
         self.assertIn("смерж", self.sent[-1])
+
+    def release_sweep(self, view, latest, ancestor=True, gate="go"):
+        info = {"state": "OPEN", "isDraft": False, "reviewDecision": "APPROVED", "mergeStateStatus": "CLEAN",
+                "baseRefName": "release-19-11", "headRefOid": "abc123def456", "number": 1}
+        info.update(view)
+        self.retargeted, asked = [], []
+        kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                         open_pr=self.open_pr, pr_view=lambda repo, url: info,
+                         gate=lambda action, subject, **kw: asked.append(action) or gate,
+                         merge=lambda repo, number, sha: self.merged.append((number, sha)),
+                         latest_release=lambda project: latest, is_ancestor=lambda repo, old, new: ancestor,
+                         retarget=lambda repo, number, base: self.retargeted.append((number, base)))
+        return asked
+
+    def test_a_pr_on_an_older_release_moves_to_the_newest_and_is_never_merged_into_the_old_one(self):
+        self.opened_run()
+        self.project = Project(**{**self.project.__dict__, "target": "release-*"})
+        self.assertEqual(self.release_sweep({}, "release-26-11"), [])
+        self.assertEqual((self.retargeted, self.merged), ([(1, "release-26-11")], []))
+        self.assertIn("release-26-11", self.sent[-1])
+
+    def test_an_old_release_the_newest_does_not_contain_stops_with_one_message(self):
+        self.opened_run()
+        self.project = Project(**{**self.project.__dict__, "target": "release-*"})
+        for _ in range(2):
+            self.release_sweep({}, "release-26-11", ancestor=False)
+        self.assertEqual((self.retargeted, self.merged), ([], []))
+        self.assertEqual(sum("release-19-11" in line for line in self.sent), 1)
+
+    def test_a_pr_on_the_newest_release_is_offered_for_merge(self):
+        self.opened_run()
+        self.project = Project(**{**self.project.__dict__, "target": "release-*"})
+        self.assertEqual(self.release_sweep({"baseRefName": "release-26-11"}, "release-26-11"), ["merge"])
+        self.assertEqual(self.merged, [(1, "abc123def456")])
 
     def test_a_pr_that_is_not_ready_is_not_offered_for_merge(self):
         self.opened_run()

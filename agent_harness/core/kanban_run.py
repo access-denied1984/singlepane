@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 from . import pr_rules
-from .git_tools import gh_open_pr, git, resolve_target, slug
+from .git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
 MAX_CRASH_UNBLOCKS = 3
@@ -568,7 +568,18 @@ def board_blocks(state_dir, listed=None, board=None):
     return out
 
 
-def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate):
+def git_is_ancestor(repo, old, new):
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", f"origin/{old}", f"origin/{new}"],
+                          capture_output=True).returncode == 0
+
+
+def latest_of(project):
+    """The branch a PR on the release goes to now: the newest `release-*` on origin (git_tools.resolve_target)."""
+    return resolve_target(project.repo, project.target)[0]
+
+
+def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
+            is_ancestor=git_is_ancestor):
     s = load(state_dir, run_id)
     if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
         return s["phase"]
@@ -622,7 +633,16 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return s["phase"]
     summary = handoff(board_task(s["tasks"][0]) if len(s["tasks"]) > 1 else shown, s["worker"])
     git(worktree, "push", "-q", "-u", "origin", f"HEAD:refs/heads/{s['branch']}")
-    base = s["target"]
+    # a PR on the release goes to the newest release branch, never to an older one the card was cut from; an
+    # older one the newest does not contain needs a person (its changes would be lost or doubled)
+    base = latest_base = latest or latest_of(project)
+    if not s.get("stacked_prs") and not s.get("parent") and base != s["target"] \
+            and not is_ancestor(project.repo, s["target"], base):
+        s.update(phase="WAITING_OWNER", error=f"{s['target']} is not in {base}")
+        save(state_dir, s)
+        notify(f"⛔ {s['ref']} «{s['title']}»: карточка начата от {s['target']}, а новый релиз {base} его не содержит; "
+               f"PR не открыт. Что сделать: скажи Hermes, от какой ветки делать.")
+        return s["phase"]
     if s.get("stacked_prs"):
         base = s["stacked_prs"][0]["branch"]
     if s.get("parent"):
@@ -635,7 +655,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     title = pr_title(subject, s["ref"])
     link = getattr(tracker, "url", lambda number: "")(s["number"])
     stacked = (", ".join(f"#{p['number']}" for p in s["stacked_prs"]) if s.get("stacked_prs")
-               else load(state_dir, s["parent"]).get("pr") if base != s["target"] else None)
+               else load(state_dir, s["parent"]).get("pr") if s.get("parent") and base != latest_base else None)
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
     body = pr_body(s["ref"], link, summary or s["title"], verify, stacked)
     changed = git(worktree, "diff", "--name-only", f"{s['base']}...HEAD").splitlines()
@@ -702,13 +722,34 @@ def gh_merge(repo, number, sha):
     gh("pr", "merge", str(number), "--merge", "--match-head-commit", sha, cwd=repo)
 
 
-def offer_merge(project, state_dir, s, info, notify, gate, merge):
+def gh_retarget(repo, number, base):
+    gh("api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/pulls/{number}", "-f", f"base={base}", cwd=repo)
+
+
+def follow_release(project, state_dir, s, info, latest, notify, is_ancestor, retarget):
+    """An open PR of ours on an older release branch moves to the newest one when that one contains it (the diff
+    stays the same); otherwise the owner hears it once. True when the PR sits on the newest release now."""
+    base = info.get("baseRefName") or ""
+    if base == latest or not fnmatch.fnmatchcase(base, project.target):
+        return base == latest
+    if is_ancestor(project.repo, base, latest):
+        retarget(project.repo, info["number"], latest)
+        notify(f"ℹ️ {s['ref']} «{s['title']}»: PR #{info['number']} перенесён с {base} на {latest}.")
+    elif s.get("release_warned") != base:
+        s["release_warned"] = base
+        save(state_dir, s)
+        notify(f"⛔ {s['ref']} «{s['title']}»: PR #{info['number']} стоит на {base}, а новый релиз {latest} его не "
+               "содержит; не мержу и не переношу. Что сделать: скажи Hermes, как перебазировать.")
+    return False
+
+
+def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
     """A PR of ours that GitHub would merge now (approved, checks and protection green, not a draft) and that sits
     on the release branch (the bottom of its stack): merged on the owner's Yes, or at once when he set merges to
     auto. The Yes holds for that head only."""
     base = info.get("baseRefName") or ""
     if info.get("isDraft") or info.get("reviewDecision") != "APPROVED" or info.get("mergeStateStatus") != "CLEAN" \
-            or not fnmatch.fnmatchcase(base, project.target):
+            or base != latest:
         return
     sha = info["headRefOid"]
     verdict = gate("merge", f"{info['number']}@{sha}", title=f"Merge PR #{info['number']}?",
@@ -721,12 +762,17 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge):
 
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
-          post=None, merge=gh_merge):
+          post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed."""
     changed = {}
     for project in projects:
         state_dir = state_dir_of(project.repo)
+        try:
+            latest = latest_release(project)
+        except TargetError as error:
+            notify(f"⛔ {project.name}: не найден релиз ({error}); PR не открываю и не мержу.")
+            continue
         for path in run_files(state_dir):
             s = json.loads(path.read_text())
             if s["phase"] in ("PR_OPEN", "PUBLISHED") and s.get("pr"):
@@ -736,9 +782,10 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                     continue
                 if info.get("state") == "OPEN":
                     try:
-                        offer_merge(project, state_dir, s, info, notify, gate, merge)
+                        if follow_release(project, state_dir, s, info, latest, notify, is_ancestor, retarget):
+                            offer_merge(project, state_dir, s, info, notify, gate, merge, latest)
                     except (subprocess.CalledProcessError, OSError) as error:
-                        notify(f"⛔ {s['ref']} «{s['title']}»: merge не прошёл ({error}).")
+                        notify(f"⛔ {s['ref']} «{s['title']}»: merge или перенос PR не прошёл ({error}).")
                     continue
                 if info.get("state") == "MERGED":
                     s["phase"] = "MERGED"
@@ -756,7 +803,7 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                 continue
             try:
                 phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
-                                post=post, gate=gate)
+                                post=post, gate=gate, latest=latest, is_ancestor=is_ancestor)
             except (KanbanError, subprocess.CalledProcessError) as error:
                 notify(f"⛔ {s['ref']} «{s['title']}»: не получилось открыть PR или запушить ({error}). Что сделать: "
                        f"скажи Hermes в чате «разберись с {s['id']}».")

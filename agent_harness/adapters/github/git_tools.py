@@ -1,6 +1,7 @@
 """git and gh helpers shared by the run commands: the delivery target, branch slugs, opening a pull request."""
 import re
 import subprocess
+from datetime import date
 import sys
 import tempfile
 from pathlib import Path
@@ -14,8 +15,26 @@ def git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def resolve_target(repo, target):
-    """Resolve the configured delivery branch to a fixed local name and a commit source."""
+DAY_MONTH = re.compile(r"^release-(\d{1,2})-(\d{1,2})$")
+
+
+def release_date(branch, today):
+    """`release-DD-MM` as a date: the year that puts it within half a year of today (names carry no year)."""
+    found = DAY_MONTH.match(branch)
+    if not found:
+        return None
+    day, month = int(found.group(1)), int(found.group(2))
+    try:
+        dates = [date(year, month, day) for year in (today.year - 1, today.year, today.year + 1)]
+    except ValueError:
+        return None
+    return min(dates, key=lambda d: abs((d - today).days))
+
+
+def resolve_target(repo, target, today=None):
+    """Resolve the configured delivery branch to a fixed local name and a commit source. `release-*` is the newest
+    release branch on origin: by the date in a `release-DD-MM` name when every name has one (5 December is newer
+    than 26 November), else by the version in the name; commit date breaks ties."""
     if target != "release-*":
         if "*" in target:
             raise TargetError(f"unsupported delivery target pattern {target!r}")
@@ -36,6 +55,10 @@ def resolve_target(repo, target):
         candidates.append((version_key, int(timestamp), branch))
     if not candidates:
         raise TargetError("no origin/release-* branches found after fetch")
+    today = today or date.today()
+    dated = [(release_date(name, today), stamp, name) for _, stamp, name in candidates]
+    if all(d is not None for d, _, _ in dated):
+        candidates = dated
     branch = max(candidates)[2]
     return branch, f"origin/{branch}"
 
