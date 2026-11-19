@@ -348,10 +348,10 @@ const JOBS = [
 ]
 const APPROVALS = [
   { id: 'merge', label: 'Merge a PR' },
-  { id: 'post_review', label: "Post a review on a colleague's PR" },
+  { id: 'post_review', label: "Post a review on a colleague's PR", soon: true },
   { id: 'publish_fixes', label: 'Reply to reviewers and push fixes' },
   { id: 'open_pr', label: 'Open a PR for a card' },
-  { id: 'tracker_move', label: 'Move a card in the tracker' }
+  { id: 'tracker_move', label: 'Move a card in the tracker', soon: true }
 ]
 
 function AutomationTab() {
@@ -379,11 +379,12 @@ function ApprovalsTab() {
   return jsxs('div', {
     className: 'flex flex-col',
     children: [
-      jsx('div', { className: 'pb-1 ' + muted, children: 'Ask: a question with buttons in Corkboard, the action waits. Auto: done at once, you get one line. The switches take effect step by step; until then the current rules apply.' }),
+      jsx('div', { className: 'pb-1 ' + muted, children: 'Ask: a Yes/No question in Corkboard, the action waits for your answer. Auto: done at once, you get one line.' }),
       ...APPROVALS.map(a => jsxs('div', {
-        className: 'flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0',
+        className: cn('flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0', a.soon && 'pointer-events-none opacity-60'),
         children: [
           jsx('span', { className: 'flex-1', children: a.label }),
+          a.soon && jsx('span', { className: muted, children: 'coming next' }),
           jsx(SegmentedControl, { options: [{ id: 'ask', label: 'Ask' }, { id: 'auto', label: 'Auto' }], value: data.approvals[a.id],
             onChange: v => { haptic('tap'); saveControls(client, { approvals: { [a.id]: v } }, `${a.label}: ${v}`) } })
         ]
