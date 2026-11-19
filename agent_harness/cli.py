@@ -242,6 +242,11 @@ SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "WAITING_DECISION")
 REVIEW_DRAFTS = Path.home() / ".hermes" / "state" / "pr-review" / "pending.json"   # colleague_reviews.py
 
 
+def pr_projects(machine):
+    """The projects that deliver through pull requests: only they have PR stacks (a push project has no gh)."""
+    return [project for project in machine.projects.values() if project.delivery == "pr"]
+
+
 def sync_stacks(machine, project, notify):
     """The owner's job `stack_sync` (stack_sync.py) for one project: our open PRs whose base moved on. A branch a
     run works on (review fixes, a merge a worker resolves) is left to that run."""
@@ -312,7 +317,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                 alarms.report(f"comments to the owner in {project.name} not read: {error}")
     if not dry_run and modes.effective(mode, now)["kind"] != "pause" \
             and controls.load(controls_path_of_mode(mode_file))["jobs"]["stack_sync"]:
-        for project in machine.projects.values():
+        for project in pr_projects(machine):
             try:
                 for number, what in sync_stacks(machine, project, notify).items():
                     print(f"PR #{number} {what}")

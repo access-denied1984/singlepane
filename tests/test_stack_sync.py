@@ -161,5 +161,15 @@ class RealGitOnARepo(unittest.TestCase):
         self.assertEqual(sh(self.git.tree, "status", "--porcelain"), "")
 
 
+
+class Projects(unittest.TestCase):
+    def test_only_projects_that_deliver_by_pull_request_have_stacks_to_sync(self):
+        from types import SimpleNamespace
+        from agent_harness import cli
+        machine = SimpleNamespace(projects={"pr": SimpleNamespace(name="pr", delivery="pr"),
+                                            "push": SimpleNamespace(name="push", delivery="push")})
+        self.assertEqual([p.name for p in cli.pr_projects(machine)], ["pr"])
+
+
 if __name__ == "__main__":
     unittest.main()
