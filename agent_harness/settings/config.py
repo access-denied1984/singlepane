@@ -43,7 +43,6 @@ class Project:
     delivery: str = "push"          # "push": merge into the target; "pr": push a branch and open a pull request
     review_free: tuple = ()         # path prefixes: a task whose changes all lie under them needs no review
     prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
-    epic_group: bool = False        # the design is written into a tracker group (an epic) that holds the cards
     card_forbidden: tuple = ()      # words a card must not contain (the project's tracker rules), checked before the critic
     card_max_lines: int | None = 40  # a card longer than this goes back to the architect (None: no limit)
     skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
