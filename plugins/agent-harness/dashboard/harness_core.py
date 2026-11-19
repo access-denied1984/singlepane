@@ -6,6 +6,7 @@ and reports the error.
 """
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -63,3 +64,82 @@ def act(harness, *args, timeout=300):
     except (OSError, subprocess.TimeoutExpired) as error:
         return False, str(error)
     return done.returncode == 0, (done.stdout + done.stderr).strip()[-600:]
+
+
+MODE_KINDS = ("nonstop", "window", "pause")
+CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def mode_args(form):
+    """`harness mode set` arguments from the mode panel's form; a value of the wrong shape raises ValueError before
+    anything runs (the harness validates the meaning again)."""
+    kind = form.get("kind")
+    if kind not in MODE_KINDS:
+        raise ValueError(f"mode must be one of {', '.join(MODE_KINDS)}")
+    active = form.get("max_active", 2)
+    if not isinstance(active, int) or isinstance(active, bool):
+        raise ValueError("max_active must be a number")
+    args = ["mode", "set", kind, "--max-active", str(active)]
+    if kind == "window":
+        start, end, every = form.get("start"), form.get("end"), form.get("every_min")
+        if not (isinstance(start, str) and CLOCK.match(start) and isinstance(end, str) and CLOCK.match(end)):
+            raise ValueError("window start and end must be HH:MM")
+        if not isinstance(every, int) or isinstance(every, bool):
+            raise ValueError("every_min must be a number")
+        args += ["--start", start, "--end", end, "--every", str(every)]
+    if form.get("today") is True:
+        args.append("--today")
+    return args
+
+
+def read_args(ids):
+    """`harness inbox --read` arguments: message ids are digits, or "all"."""
+    if ids == "all":
+        return ["inbox", "--read", "all"]
+    if not ids or not all(isinstance(i, str) and i.isdigit() for i in ids):
+        raise ValueError("message ids are digits")
+    return ["inbox", "--read", *ids]
+
+
+def command(harness, args, timeout=30):
+    """A short harness command for a button (mode switch, inbox read): (ok, output). Run it off the event loop."""
+    return act(harness, *args, timeout=timeout)
+
+
+def query(harness, *args, timeout=30):
+    """A read-only harness command with JSON output: (ok, data or error text)."""
+    env = {k: v for k, v in os.environ.items() if k not in LAUNCHER_ONLY}
+    try:
+        done = subprocess.run([harness, *args, "--json"], capture_output=True, text=True, env=env, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, str(error)
+    if done.returncode:
+        return False, (done.stderr or done.stdout).strip()[-300:]
+    try:
+        return True, json.loads(done.stdout)
+    except ValueError as error:
+        return False, f"not JSON: {error}"
+
+
+class Publish:
+    """`harness kanban publish <run>` takes longer than the desktop waits for an answer (30 s): the press starts it
+    in a thread and returns, the card polls `status` until it is done or failed. One publish per run at a time."""
+
+    def __init__(self, harness):
+        self.harness, self.jobs, self._lock = harness, {}, threading.Lock()
+
+    def start(self, run):
+        with self._lock:
+            if self.jobs.get(run, {}).get("state") != "running":
+                self.jobs[run] = {"state": "running", "output": ""}
+                threading.Thread(target=self._work, args=(run,), daemon=True).start()
+            return dict(self.jobs[run])
+
+    def _work(self, run):
+        ok, output = act(self.harness, "kanban", "publish", run)
+        with self._lock:
+            self.jobs[run] = {"state": "done" if ok else "failed", "output": output}
+
+    def status(self, run):
+        with self._lock:
+            return dict(self.jobs.get(run, {"state": "idle", "output": ""}))

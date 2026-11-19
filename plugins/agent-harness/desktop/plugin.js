@@ -5,8 +5,8 @@
  * Plain ESM, loaded uncompiled: UI is jsx() calls.
  */
 import {
-  Button, ROUTES_AREA, SIDEBAR_NAV_AREA, STATUSBAR_AREAS, StatusDot, TRANSCRIPT_DIRECTIVE_AREA, Tip, cn, haptic, host,
-  useQuery
+  Button, ROUTES_AREA, SIDEBAR_NAV_AREA, STATUSBAR_AREAS, SegmentedControl, StatusDot, Switch,
+  TRANSCRIPT_DIRECTIVE_AREA, Tip, cn, haptic, host, useQuery, useQueryClient
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useState } from 'react'
@@ -14,6 +14,29 @@ import { useEffect, useState } from 'react'
 const ID = 'agent-harness'
 const PATH = '/agent-harness'
 let rest = null   // ctx.rest, set in register()
+let os = null     // ctx.os: a native notification while the owner is away from Hermes
+
+function useInbox(every = 15_000) {
+  return useQuery({ queryKey: [ID, 'inbox'], queryFn: () => rest('/inbox'), refetchInterval: every, refetchOnWindowFocus: true })
+}
+
+function useMode(every = 20_000) {
+  return useQuery({ queryKey: [ID, 'mode'], queryFn: () => rest('/mode'), refetchInterval: every })
+}
+
+// the owner's messages from the harness: a toast for each new one (native too when he is away), once per message
+const shown = new Set()
+let primed = false
+const TOAST = { question: 'warning', warning: 'warning', error: 'error', info: 'info' }
+function announce(items) {
+  const unread = items.filter(i => !i.read)
+  if (!primed) { unread.forEach(i => shown.add(i.id)); primed = true; return }   // no burst of old ones on start
+  for (const item of unread.filter(i => !shown.has(i.id)).reverse()) {
+    shown.add(item.id)
+    host.notify({ kind: TOAST[item.kind] ?? 'info', message: item.text })
+    if (item.kind !== 'info') os?.notify({ title: 'Agent harness', body: item.text, activate: PATH })
+  }
+}
 
 function useEpics(every = 20_000) {
   return useQuery({ queryKey: [ID, 'epics'], queryFn: () => rest('/epics'), refetchInterval: every, refetchOnWindowFocus: true })
@@ -23,6 +46,9 @@ const ago = s => (s === null || s === undefined ? 'never' : s < 90 ? `${s}s ago`
 
 function Chip() {
   const { data, isError } = useEpics(30_000)
+  const box = useInbox()
+  useEffect(() => { if (box.data?.items) announce(box.data.items) }, [box.data])
+  const unread = (box.data?.items ?? []).filter(i => !i.read).length
   const epics = data?.epics ?? []
   const waiting = data?.waiting_owner ?? 0
   const ready = epics.filter(e => e.phase === 'READY').length
@@ -44,6 +70,7 @@ function Chip() {
         (isError || (data?.error && !epics.length)) && jsx('span', { children: 'harness ⚠' }),
         data && jsx('span', { children: `harness ${epics.length}` }),
         waiting ? jsx('span', { className: 'text-(--ui-accent)', children: `❓${waiting}` }) : null,
+        unread ? jsx('span', { className: 'text-(--ui-accent)', children: `🔔${unread}` }) : null,
         ready ? jsx('span', { className: 'text-(--ui-accent)', children: `✅${ready}` }) : null
       ]
     })
@@ -63,8 +90,15 @@ function EpicCard({ epic, sessionId }) {
       // «ок <PR>» on our own PR: the button does it, no chat turn
       setBusy(true)
       try {
-        const r = await rest(`/publish/${epic.id}`, { method: 'POST' })
-        host.notify({ kind: r.ok ? 'success' : 'error', message: r.ok ? `${text}: sent` : `${text} failed: ${r.output}` })
+        // publishing outlasts the desktop's 30 s request limit: start it, then poll its state
+        let r = await rest(`/publish/${epic.id}`, { method: 'POST' })
+        host.notify({ kind: 'info', message: `${text}: publishing…` })
+        while (r.state === 'running') {
+          await new Promise(resolve => setTimeout(resolve, 3000))
+          r = await rest(`/publish/${epic.id}`)
+        }
+        const ok = r.ok && r.state === 'done'
+        host.notify({ kind: ok ? 'success' : 'error', message: ok ? `${text}: sent` : `${text} failed: ${r.output}` })
       } catch (e) {
         host.notify({ kind: 'error', message: `${text} failed: ${e?.message ?? e}` })
       } finally { setBusy(false) }
@@ -135,6 +169,105 @@ function EpicCard({ epic, sessionId }) {
   })
 }
 
+const KIND_LABEL = [{ id: 'nonstop', label: 'Без остановок' }, { id: 'window', label: 'По окну' }, { id: 'pause', label: 'Пауза' }]
+
+function Range({ label, value, min, max, step, onChange }) {
+  return jsxs('label', {
+    className: 'flex items-center gap-3 text-sm',
+    children: [
+      jsx('span', { className: 'w-56 text-(--ui-text-secondary)', children: label }),
+      jsx('input', { type: 'range', min, max, step, value, className: 'w-48 accent-(--ui-accent)',
+        onChange: e => onChange(Number(e.currentTarget.value)) })
+    ]
+  })
+}
+
+function ModePanel() {
+  const client = useQueryClient()
+  const { data } = useMode()
+  const [draft, setDraft] = useState(null)
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    if (data?.ok && !draft) {
+      const m = data.mode ?? {}
+      setDraft({ kind: m.kind ?? 'nonstop', max_active: m.max_active ?? 2, start: m.start ?? '14:00',
+        end: m.end ?? '19:00', every_min: m.every_min ?? 90, today: !!m.until })
+    }
+  }, [data])
+  const set = patch => setDraft(d => ({ ...d, ...patch }))
+  const apply = async () => {
+    haptic('tap')
+    setSaving(true)
+    try {
+      const r = await rest('/mode', { method: 'POST', body: draft })
+      host.notify({ kind: r.ok ? 'success' : 'error', message: r.ok ? `Режим: ${r.line}` : `Режим не сменён: ${r.error}` })
+      client.invalidateQueries({ queryKey: [ID, 'mode'] })
+    } finally { setSaving(false) }
+  }
+  return jsxs('div', {
+    className: 'flex max-w-xl flex-col gap-2.5 rounded-md border border-(--ui-stroke-secondary) p-3',
+    children: [
+      jsxs('div', { className: 'flex items-baseline gap-2', children: [
+        jsx('span', { className: 'text-sm font-medium', children: 'Режим работы' }),
+        jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: data?.ok ? `сейчас: ${data.line}` : data?.error ?? '…' })
+      ] }),
+      draft && jsx(SegmentedControl, { options: KIND_LABEL, value: draft.kind, onChange: kind => set({ kind }) }),
+      draft?.kind === 'window' && jsxs('div', { className: 'flex flex-col gap-2', children: [
+        jsxs('div', { className: 'flex items-center gap-2 text-sm', children: [
+          jsx('span', { className: 'w-56 text-(--ui-text-secondary)', children: 'Окно' }),
+          jsx('input', { type: 'time', value: draft.start, onChange: e => set({ start: e.currentTarget.value }),
+            className: 'rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5' }),
+          '–',
+          jsx('input', { type: 'time', value: draft.end, onChange: e => set({ end: e.currentTarget.value }),
+            className: 'rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5' })
+        ] }),
+        jsx(Range, { label: `Новая карточка раз в ${draft.every_min} мин`, value: draft.every_min, min: 30, max: 240,
+          step: 15, onChange: every_min => set({ every_min }) })
+      ] }),
+      draft && draft.kind !== 'pause' && jsx(Range, { label: `Карточек одновременно: ${draft.max_active}`,
+        value: draft.max_active, min: 1, max: 4, step: 1, onChange: max_active => set({ max_active }) }),
+      draft && jsxs('label', { className: 'flex items-center gap-2 text-sm', children: [
+        jsx(Switch, { checked: draft.today, onCheckedChange: today => set({ today }) }),
+        jsx('span', { children: 'Только сегодня, после полуночи вернуть прежний' })
+      ] }),
+      draft && jsxs('div', { className: 'flex items-center gap-3', children: [
+        jsx(Button, { size: 'sm', disabled: saving, onClick: apply, children: saving ? 'Сохраняю…' : 'Применить' }),
+        jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: 'начатые карточки доделываются в любом режиме' })
+      ] })
+    ]
+  })
+}
+
+function InboxPanel() {
+  const client = useQueryClient()
+  const { data } = useInbox()
+  const items = (data?.items ?? []).slice(0, 30)
+  const unread = items.filter(i => !i.read)
+  const read = async ids => {
+    haptic('tap')
+    await rest('/inbox/read', { method: 'POST', body: { ids } })
+    client.invalidateQueries({ queryKey: [ID, 'inbox'] })
+  }
+  return jsxs('div', {
+    className: 'flex max-w-xl flex-col gap-1.5',
+    children: [
+      jsxs('div', { className: 'flex items-center gap-3', children: [
+        jsx('span', { className: 'text-sm font-medium', children: `Уведомления${unread.length ? ` · ${unread.length} новых` : ''}` }),
+        unread.length > 0 && jsx(Button, { size: 'xs', variant: 'outline', onClick: () => read('all'), children: 'Прочитать все' })
+      ] }),
+      !items.length && jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'Пока ничего.' }),
+      ...items.map(i => jsxs('div', {
+        className: cn('flex items-start gap-2 rounded border border-(--ui-stroke-secondary) p-2 text-sm', i.read && 'opacity-60'),
+        children: [
+          jsx('span', { className: 'w-28 shrink-0 text-xs tabular-nums text-(--ui-text-tertiary)', children: i.at.slice(5, 16).replace('T', ' ') }),
+          jsx('span', { className: cn('flex-1 whitespace-pre-wrap', !i.read && 'font-medium'), children: i.text }),
+          !i.read && jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => read([i.id]), children: '✓' })
+        ]
+      }, i.id))
+    ]
+  })
+}
+
 function Page() {
   const { data, isError, error, refetch } = useEpics()
   const refresh = async () => { haptic('tap'); await rest('/refresh', { method: 'POST' }); refetch() }
@@ -149,6 +282,8 @@ function Page() {
           jsx(Button, { size: 'sm', variant: 'outline', onClick: refresh, children: 'Refresh' })
         ]
       }),
+      jsx(ModePanel, {}),
+      jsx(InboxPanel, {}),
       isError && jsx('div', { className: 'text-sm text-(--ui-text-secondary)', children: `Backend unreachable: ${error?.message ?? error}` }),
       data?.error && jsx('div', { className: 'text-sm text-(--ui-text-secondary)', children: data.error }),
       data && (data.epics.length
@@ -181,6 +316,7 @@ export default {
   name: 'Agent harness',
   register(ctx) {
     rest = ctx.rest
+    os = ctx.os ?? null
     ctx.register({
       id: 'epic-card',
       area: TRANSCRIPT_DIRECTIVE_AREA,

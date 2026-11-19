@@ -6,6 +6,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -97,6 +98,83 @@ print('[{{"id": "nt-1", "phase": "RUN", "tasks": []}}]')
     def test_the_endpoints_run_the_snapshot_off_the_event_loop(self):
         source = (Path(__file__).resolve().parent.parent / "dashboard" / "plugin_api.py").read_text()
         self.assertNotIn("cache.snapshot(", source.replace("run_in_threadpool(cache.snapshot", ""))
+
+
+class Publish(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="agent-harness-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.harness = self.dir / "harness"
+
+    def script(self, body):
+        self.harness.write_text(f"#!{sys.executable}\nimport sys, time\n{body}\n")
+        self.harness.chmod(self.harness.stat().st_mode | stat.S_IEXEC)
+
+    def wait(self, jobs, run):
+        for _ in range(100):
+            state = jobs.status(run)
+            if state["state"] != "running":
+                return state
+            time.sleep(0.05)
+        self.fail("publish never finished")
+
+    def test_start_returns_at_once_while_the_harness_keeps_running(self):
+        self.script("time.sleep(1); print('pushed')")
+        jobs = harness_core.Publish(str(self.harness))
+        started = time.monotonic()
+        self.assertEqual(jobs.start("nt-pr9")["state"], "running")
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(jobs.status("nt-pr9")["state"], "running")
+        done = self.wait(jobs, "nt-pr9")
+        self.assertEqual((done["state"], done["output"]), ("done", "pushed"))
+
+    def test_a_second_press_while_running_does_not_start_a_second_publish(self):
+        self.script("time.sleep(0.5); open(sys.argv[0] + '.log', 'a').write('x')")
+        jobs = harness_core.Publish(str(self.harness))
+        jobs.start("nt-pr9")
+        jobs.start("nt-pr9")
+        self.wait(jobs, "nt-pr9")
+        self.assertEqual(Path(str(self.harness) + ".log").read_text(), "x")
+
+    def test_a_failed_publish_reports_its_output(self):
+        self.script("print('boom'); sys.exit(3)")
+        jobs = harness_core.Publish(str(self.harness))
+        jobs.start("nt-pr9")
+        done = self.wait(jobs, "nt-pr9")
+        self.assertEqual((done["state"], done["output"]), ("failed", "boom"))
+
+    def test_an_unknown_run_is_idle(self):
+        self.assertEqual(harness_core.Publish("x").status("nt-pr1")["state"], "idle")
+
+    def test_the_endpoint_never_waits_for_the_publish(self):
+        source = (Path(__file__).resolve().parent.parent / "dashboard" / "plugin_api.py").read_text()
+        self.assertNotIn("harness_core.act", source)
+
+
+class ModeForm(unittest.TestCase):
+    """The mode panel's form becomes `harness mode set` arguments; anything else is refused before a call."""
+
+    def test_a_window_with_today(self):
+        args = harness_core.mode_args({"kind": "window", "start": "14:00", "end": "19:00", "every_min": 90,
+                                       "max_active": 2, "today": True})
+        self.assertEqual(args, ["mode", "set", "window", "--max-active", "2", "--start", "14:00", "--end", "19:00",
+                                "--every", "90", "--today"])
+
+    def test_nonstop_and_pause_need_no_times(self):
+        self.assertEqual(harness_core.mode_args({"kind": "pause", "max_active": 1}),
+                         ["mode", "set", "pause", "--max-active", "1"])
+
+    def test_unknown_or_malformed_values_are_refused(self):
+        for bad in ({"kind": "rm -rf"}, {"kind": "window", "start": "14:00; x", "end": "19:00", "every_min": 90},
+                    {"kind": "nonstop", "max_active": "2 --today"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                harness_core.mode_args(bad)
+
+    def test_inbox_ids_are_digits_or_all(self):
+        self.assertEqual(harness_core.read_args(["1795", "1796"]), ["inbox", "--read", "1795", "1796"])
+        self.assertEqual(harness_core.read_args("all"), ["inbox", "--read", "all"])
+        with self.assertRaises(ValueError):
+            harness_core.read_args(["1; rm"])
 
 
 if __name__ == "__main__":

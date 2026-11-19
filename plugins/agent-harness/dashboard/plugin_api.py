@@ -2,7 +2,13 @@
 
 GET  /epics     the open epics of the harness (cached for a few seconds, see harness_core)
 POST /refresh   read them now
-POST /publish/{run}   the owner pressed «ок <PR>» on a Kanban card: `harness kanban publish <run>`
+POST /publish/{run}   the owner pressed «ок <PR>» on a Kanban card: starts `harness kanban publish <run>` in the
+                      background and returns at once
+GET  /publish/{run}   its state: idle, running, done or failed, with the last output lines
+GET  /mode      the work mode in force (`harness mode show --json`)
+POST /mode      switch it: {kind, max_active, start, end, every_min, today}
+GET  /inbox     the owner's messages, newest first (`harness inbox --json`)
+POST /inbox/read  {ids: [...] | "all"}
 
 The harness path: env AGENT_HARNESS_BIN, default ~/agent-playbook/harness/harness on the gateway's machine.
 """
@@ -13,11 +19,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness_core  # noqa: E402
 
-from fastapi import APIRouter  # noqa: E402
+from fastapi import APIRouter, Body  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
 
 HARNESS = os.environ.get("AGENT_HARNESS_BIN") or str(Path.home() / "agent-playbook" / "harness" / "harness")
 cache = harness_core.Cache(HARNESS)
+publishing = harness_core.Publish(HARNESS)
 router = APIRouter()
 
 
@@ -33,11 +40,52 @@ async def refresh():
     return dict(await run_in_threadpool(cache.snapshot, True), harness=HARNESS)
 
 
+def _valid(run):
+    import re
+    return re.fullmatch(r"[a-z][a-z0-9]*-pr\d+", run) is not None
+
+
 @router.post("/publish/{run}")
 async def publish(run: str):
-    import re
-    if not re.fullmatch(r"[a-z][a-z0-9]*-pr\d+", run):
-        return {"ok": False, "output": f"not a PR fix run: {run}"}
-    ok, output = await run_in_threadpool(harness_core.act, HARNESS, "kanban", "publish", run)
-    await run_in_threadpool(cache.snapshot, True)
-    return {"ok": ok, "output": output}
+    if not _valid(run):
+        return {"ok": False, "state": "failed", "output": f"not a PR fix run: {run}"}
+    return dict(publishing.start(run), ok=True)
+
+
+@router.get("/publish/{run}")
+async def publish_status(run: str):
+    return dict(publishing.status(run), ok=_valid(run))
+
+
+@router.get("/mode")
+async def mode():
+    ok, data = await run_in_threadpool(harness_core.query, HARNESS, "mode", "show")
+    return {"ok": ok, **(data if ok else {"error": data})}
+
+
+@router.post("/mode")
+async def set_mode(form: dict = Body(...)):
+    try:
+        args = harness_core.mode_args(form)
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    ok, output = await run_in_threadpool(harness_core.command, HARNESS, args)
+    if not ok:
+        return {"ok": False, "error": output}
+    return await mode()
+
+
+@router.get("/inbox")
+async def inbox():
+    ok, data = await run_in_threadpool(harness_core.query, HARNESS, "inbox")
+    return {"ok": ok, "items": data} if ok else {"ok": False, "items": [], "error": data}
+
+
+@router.post("/inbox/read")
+async def inbox_read(form: dict = Body(...)):
+    try:
+        args = harness_core.read_args(form.get("ids"))
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
+    ok, output = await run_in_threadpool(harness_core.command, HARNESS, args)
+    return {"ok": ok} if ok else {"ok": False, "error": output}
