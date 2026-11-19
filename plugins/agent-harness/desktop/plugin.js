@@ -14,64 +14,32 @@ import { useEffect, useState } from 'react'
 const ID = 'agent-harness'
 const PATH = '/agent-harness'
 let rest = null   // ctx.rest, set in register()
-let os = null     // ctx.os: a native notification while the owner is away from Hermes
-
-function useInbox(every = 15_000) {
-  return useQuery({ queryKey: [ID, 'inbox'], queryFn: () => rest('/inbox'), refetchInterval: every, refetchOnWindowFocus: true })
-}
 
 function useMode(every = 20_000) {
   return useQuery({ queryKey: [ID, 'mode'], queryFn: () => rest('/mode'), refetchInterval: every })
-}
-
-// the owner's messages from the harness: a toast for each new one (native too when he is away), once per message
-const shown = new Set()
-let primed = false
-const TOAST = { question: 'warning', warning: 'warning', error: 'error', info: 'info' }
-function announce(items) {
-  const unread = items.filter(i => !i.read)
-  if (!primed) { unread.forEach(i => shown.add(i.id)); primed = true; return }   // no burst of old ones on start
-  for (const item of unread.filter(i => !shown.has(i.id)).reverse()) {
-    shown.add(item.id)
-    host.notify({ kind: TOAST[item.kind] ?? 'info', message: item.text })
-    if (item.kind !== 'info') os?.notify({ title: 'Agent harness', body: item.text, activate: PATH })
-  }
 }
 
 function useEpics(every = 20_000) {
   return useQuery({ queryKey: [ID, 'epics'], queryFn: () => rest('/epics'), refetchInterval: every, refetchOnWindowFocus: true })
 }
 
-const ago = s => (s === null || s === undefined ? 'never' : s < 90 ? `${s}s ago` : `${Math.round(s / 60)} min ago`)
-
+// the work mode in the status bar: what may start now; a click opens the mode panel
 function Chip() {
-  const { data, isError } = useEpics(30_000)
-  const box = useInbox()
-  useEffect(() => { if (box.data?.items) announce(box.data.items) }, [box.data])
-  const unread = (box.data?.items ?? []).filter(i => !i.read).length
-  const epics = data?.epics ?? []
-  const waiting = data?.waiting_owner ?? 0
-  const ready = epics.filter(e => e.phase === 'READY').length
-  const tip = isError
-    ? 'agent-harness: backend unreachable (is the plugin enabled on the gateway?)'
-    : (data?.error ? `${data.error}\n` : '') +
-      (epics.length ? epics.map(e => `${e.id} ${e.phase}${e.step ? ` - ${e.step}` : ''}`).join('\n') : 'no open epics') +
-      `\nupdated ${ago(data?.age_s)}`
+  const { data, isError } = useMode(30_000)
+  const kind = data?.effective?.kind
+  const icon = kind === 'pause' ? '⏸' : kind === 'window' ? '🕑' : '▶'
   return jsx(Tip, {
-    label: tip,
+    label: isError ? 'agent-harness: backend unreachable (is the plugin enabled on the gateway?)'
+      : data?.ok ? `Режим: ${data.line}` : data?.error ?? 'harness…',
     children: jsxs('button', {
       type: 'button',
       className: cn('inline-flex h-full items-center gap-1.5 px-1.5 text-[0.6875rem] tabular-nums transition-colors',
         'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'),
       onClick: () => { haptic('tap'); host.navigate(PATH) },
       children: [
-        // never an empty chip: loading and failures say so
         !data && !isError && jsx('span', { children: 'harness…' }),
-        (isError || (data?.error && !epics.length)) && jsx('span', { children: 'harness ⚠' }),
-        data && jsx('span', { children: `harness ${epics.length}` }),
-        waiting ? jsx('span', { className: 'text-(--ui-accent)', children: `❓${waiting}` }) : null,
-        unread ? jsx('span', { className: 'text-(--ui-accent)', children: `🔔${unread}` }) : null,
-        ready ? jsx('span', { className: 'text-(--ui-accent)', children: `✅${ready}` }) : null
+        (isError || (data && !data.ok)) && jsx('span', { children: 'harness ⚠' }),
+        data?.ok && jsx('span', { children: `${icon} ${data.active}/${data.effective.max_active}` })
       ]
     })
   })
@@ -238,57 +206,15 @@ function ModePanel() {
   })
 }
 
-function InboxPanel() {
-  const client = useQueryClient()
-  const { data } = useInbox()
-  const items = (data?.items ?? []).slice(0, 30)
-  const unread = items.filter(i => !i.read)
-  const read = async ids => {
-    haptic('tap')
-    await rest('/inbox/read', { method: 'POST', body: { ids } })
-    client.invalidateQueries({ queryKey: [ID, 'inbox'] })
-  }
-  return jsxs('div', {
-    className: 'flex max-w-xl flex-col gap-1.5',
-    children: [
-      jsxs('div', { className: 'flex items-center gap-3', children: [
-        jsx('span', { className: 'text-sm font-medium', children: `Уведомления${unread.length ? ` · ${unread.length} новых` : ''}` }),
-        unread.length > 0 && jsx(Button, { size: 'xs', variant: 'outline', onClick: () => read('all'), children: 'Прочитать все' })
-      ] }),
-      !items.length && jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'Пока ничего.' }),
-      ...items.map(i => jsxs('div', {
-        className: cn('flex items-start gap-2 rounded border border-(--ui-stroke-secondary) p-2 text-sm', i.read && 'opacity-60'),
-        children: [
-          jsx('span', { className: 'w-28 shrink-0 text-xs tabular-nums text-(--ui-text-tertiary)', children: i.at.slice(5, 16).replace('T', ' ') }),
-          jsx('span', { className: cn('flex-1 whitespace-pre-wrap', !i.read && 'font-medium'), children: i.text }),
-          !i.read && jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => read([i.id]), children: '✓' })
-        ]
-      }, i.id))
-    ]
-  })
-}
-
+// the mode panel only: cards are on the Kanban board, the owner's questions on the corkboard
 function Page() {
-  const { data, isError, error, refetch } = useEpics()
-  const refresh = async () => { haptic('tap'); await rest('/refresh', { method: 'POST' }); refetch() }
   return jsxs('div', {
     className: 'flex h-full flex-col gap-4 overflow-auto p-4',
     children: [
-      jsxs('div', {
-        className: 'flex items-center gap-3',
-        children: [
-          jsx('div', { className: 'text-base font-medium', children: 'Agent harness' }),
-          jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: data ? `updated ${ago(data.age_s)}` : '' }),
-          jsx(Button, { size: 'sm', variant: 'outline', onClick: refresh, children: 'Refresh' })
-        ]
-      }),
+      jsx('div', { className: 'text-base font-medium', children: 'Agent harness' }),
       jsx(ModePanel, {}),
-      jsx(InboxPanel, {}),
-      isError && jsx('div', { className: 'text-sm text-(--ui-text-secondary)', children: `Backend unreachable: ${error?.message ?? error}` }),
-      data?.error && jsx('div', { className: 'text-sm text-(--ui-text-secondary)', children: data.error }),
-      data && (data.epics.length
-        ? jsx('div', { className: 'flex flex-col gap-2', children: data.epics.map(e => jsx(EpicCard, { epic: e, sessionId: null }, e.id)) })
-        : jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'Nothing running.' }))
+      jsx('div', { className: 'max-w-xl text-xs text-(--ui-text-tertiary)',
+        children: 'Карточки и их ход — на доске Kanban. Вопросы к тебе — в панели Corkboard.' })
     ]
   })
 }
@@ -316,7 +242,6 @@ export default {
   name: 'Agent harness',
   register(ctx) {
     rest = ctx.rest
-    os = ctx.os ?? null
     ctx.register({
       id: 'epic-card',
       area: TRANSCRIPT_DIRECTIVE_AREA,

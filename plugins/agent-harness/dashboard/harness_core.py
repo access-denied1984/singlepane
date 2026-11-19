@@ -92,17 +92,8 @@ def mode_args(form):
     return args
 
 
-def read_args(ids):
-    """`harness inbox --read` arguments: message ids are digits, or "all"."""
-    if ids == "all":
-        return ["inbox", "--read", "all"]
-    if not ids or not all(isinstance(i, str) and i.isdigit() for i in ids):
-        raise ValueError("message ids are digits")
-    return ["inbox", "--read", *ids]
-
-
 def command(harness, args, timeout=30):
-    """A short harness command for a button (mode switch, inbox read): (ok, output). Run it off the event loop."""
+    """A short harness command for a button (mode switch): (ok, output). Run it off the event loop."""
     return act(harness, *args, timeout=timeout)
 
 

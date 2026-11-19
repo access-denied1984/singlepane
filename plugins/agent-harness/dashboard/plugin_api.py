@@ -7,8 +7,6 @@ POST /publish/{run}   the owner pressed «ок <PR>» on a Kanban card: starts `
 GET  /publish/{run}   its state: idle, running, done or failed, with the last output lines
 GET  /mode      the work mode in force (`harness mode show --json`)
 POST /mode      switch it: {kind, max_active, start, end, every_min, today}
-GET  /inbox     the owner's messages, newest first (`harness inbox --json`)
-POST /inbox/read  {ids: [...] | "all"}
 
 The harness path: env AGENT_HARNESS_BIN, default ~/agent-playbook/harness/harness on the gateway's machine.
 """
@@ -73,19 +71,3 @@ async def set_mode(form: dict = Body(...)):
     if not ok:
         return {"ok": False, "error": output}
     return await mode()
-
-
-@router.get("/inbox")
-async def inbox():
-    ok, data = await run_in_threadpool(harness_core.query, HARNESS, "inbox")
-    return {"ok": ok, "items": data} if ok else {"ok": False, "items": [], "error": data}
-
-
-@router.post("/inbox/read")
-async def inbox_read(form: dict = Body(...)):
-    try:
-        args = harness_core.read_args(form.get("ids"))
-    except ValueError as error:
-        return {"ok": False, "error": str(error)}
-    ok, output = await run_in_threadpool(harness_core.command, HARNESS, args)
-    return {"ok": ok} if ok else {"ok": False, "error": output}

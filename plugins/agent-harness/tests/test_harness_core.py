@@ -170,12 +170,6 @@ class ModeForm(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 harness_core.mode_args(bad)
 
-    def test_inbox_ids_are_digits_or_all(self):
-        self.assertEqual(harness_core.read_args(["1795", "1796"]), ["inbox", "--read", "1795", "1796"])
-        self.assertEqual(harness_core.read_args("all"), ["inbox", "--read", "all"])
-        with self.assertRaises(ValueError):
-            harness_core.read_args(["1; rm"])
-
 
 if __name__ == "__main__":
     unittest.main()
