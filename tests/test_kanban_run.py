@@ -571,6 +571,13 @@ class FixPr(KanbanRun):
         return kanban_run.fix_pr(self.project, 9, self.state_dir, worker="worker", reviewer="reviewer",
                                  feedback=self.feedback, tracker=self.tracker)
 
+    def test_a_sync_run_whose_board_task_was_never_created_is_started_again(self):
+        pr = {"number": 9, "title": "feat: x five [NT-7]", "headRefName": "feat/nt-7/x", "baseRefName": "master"}
+        kanban_run.save(self.state_dir, {"id": "nt-sync9", "phase": "PREPARE", "tasks": []})
+        s = kanban_run.sync_pr(self.project, pr, self.state_dir, worker="worker", reviewer="reviewer",
+                               why="conflict", detail="x.py")
+        self.assertEqual((s["phase"], len(s["tasks"])), ("RUNNING", 1))
+
     def test_a_stack_conflict_goes_to_a_worker_and_the_merge_is_pushed_once_checked(self):
         (self.repo / "x.py").write_text("x = 4\n")
         git(self.repo, *ID, "commit", "-q", "-am", "master moves x")

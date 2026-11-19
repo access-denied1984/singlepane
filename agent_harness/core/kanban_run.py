@@ -391,7 +391,8 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
     """A Kanban run that merges a moved base into our PR's branch when the harness cannot do it alone (a conflict,
     or a check that fails after the merge); the harness pushes it once checked (`sync_ready`)."""
     run_id = f"{project.key}-sync{pr['number']}"
-    if (runs_dir(state_dir) / f"{run_id}.json").exists() and load(state_dir, run_id)["phase"] not in ("SYNCED",):
+    old = load(state_dir, run_id) if (runs_dir(state_dir) / f"{run_id}.json").exists() else None
+    if old and old["phase"] != "SYNCED" and old["tasks"]:      # one without a board task never started: redo it
         raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
     repo = Path(project.repo)
     git(repo, "fetch", "-q", "origin", pr["headRefName"], pr["baseRefName"])
