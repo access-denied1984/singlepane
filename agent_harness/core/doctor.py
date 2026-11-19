@@ -1,0 +1,192 @@
+"""harness doctor: the integrations checked against the live system, not against fakes.
+
+Each check is `(name, blocking, fn)`; `fn()` returns `(ok, detail)`. A failed blocking check stops new cards (the
+work cannot reach the owner or cannot run); a failed warning is reported and work goes on. The tick runs the
+doctor on every pass and reports each problem through the owner channel (alarms.report); `harness doctor` prints
+them. The model check calls the model, so it is cached for an hour while it passes.
+"""
+import json
+import os
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+OWNER_MADE = ("Stopped by the owner", "Paused by the owner")
+SILENCE = timedelta(minutes=15)
+HOME = Path.home() / ".hermes"
+
+
+def run(checks):
+    problems = []
+    for name, blocking, fn in checks:
+        try:
+            ok, detail = fn()
+        except Exception as error:      # a check that cannot run is a failed check
+            ok, detail = False, str(error)
+        if not ok:
+            problems.append({"name": name, "blocking": blocking, "detail": detail})
+    return {"problems": problems, "stop": any(p["blocking"] for p in problems)}
+
+
+def cached(path, key, fn, ttl):
+    """`fn` at most once per `ttl` while it passes; a failure is not remembered, so the next call checks again."""
+    path = Path(path)
+
+    def check(now):
+        try:
+            seen = json.loads(path.read_text())
+        except (OSError, ValueError):
+            seen = {}
+        last = seen.get(key)
+        if last and now - datetime.fromisoformat(last) < ttl:
+            return True, ""
+        ok, detail = fn()
+        if ok:
+            seen[key] = now.isoformat()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(seen))
+        return ok, "" if ok else detail
+    return check
+
+
+def unanswered(shown_tasks, now):
+    """Titles of blocked board tasks that nobody answered for SILENCE: the orchestrator did not run or did not
+    decide. A block the owner made waits for him and is not counted."""
+    out = []
+    for shown in shown_tasks:
+        if (shown.get("task") or {}).get("status") != "blocked":
+            continue
+        blocks = [e for e in shown.get("events") or [] if e.get("kind") in ("blocked", "block_loop_detected")]
+        if not blocks:
+            continue
+        last = blocks[-1]
+        if str((last.get("payload") or {}).get("reason") or "").startswith(OWNER_MADE):
+            continue
+        at = last.get("created_at") or 0
+        if now.timestamp() - at < SILENCE.total_seconds():
+            continue
+        answered = any((c.get("created_at") or 0) >= at and not str(c.get("body") or "").startswith("BLOCKED:")
+                       for c in shown.get("comments") or [])
+        if not answered:
+            out.append(shown["task"].get("title") or shown["task"]["id"])
+    return out
+
+
+# --- the live checks -------------------------------------------------------------------------------------------
+
+def clean_env():
+    """The machine's environment, as the timer and the hooks run the harness (no worker profile, no board fence)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
+
+
+def sh(*argv, timeout=60, env=None):
+    done = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, env=env or clean_env())
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def owner_channel(channel):
+    def check():
+        if channel != "desktop":
+            return True, ""
+        code, out = sh("hermes", "corkboard", "list")
+        return code == 0, "" if code == 0 else f"`hermes corkboard list`: {out[-200:]}"
+    return check
+
+
+def default_model():
+    code, out = sh("hermes", "chat", "-q", "Reply with the single word: ok", timeout=180)
+    ok = code == 0 and "ok" in out.lower()
+    return ok, "" if ok else f"the default model did not answer (the orchestrator uses it): {out[-200:]}"
+
+
+def webhook_route():
+    from . import blocked_hook
+    import urllib.request
+    body = json.dumps({"event_type": "harness_doctor_probe"}).encode()
+    request = urllib.request.Request(blocked_hook.URL, data=body, method="POST",
+                                     headers=blocked_hook.signed_headers(body, blocked_hook.route_secret()))
+    with urllib.request.urlopen(request, timeout=20) as response:
+        answer = json.loads(response.read() or b"{}")
+    ok = answer.get("status") == "ignored"
+    return ok, "" if ok else f"route kanban-blocked answered {answer}"
+
+
+def user_service(name):
+    def check():
+        if not (Path.home() / ".config" / "systemd" / "user" / f"{name}.service").exists():
+            return True, ""
+        code, out = sh("systemctl", "--user", "is-active", name)
+        return code == 0, "" if code == 0 else f"service {name}: {out}"
+    return check
+
+
+def tick_timer():
+    code, out = sh("hermes", "cron", "list")
+    if "harness-tick" not in out:
+        return False, "cron harness-tick is missing"
+    block = out[out.index("harness-tick"):].split("\n\n")[0]
+    return "paused" not in block.lower(), "cron harness-tick is paused"
+
+
+def desktop_copy():
+    source = HOME / "plugins" / "agent-harness" / "desktop" / "plugin.js"
+    copy = HOME / "desktop-plugins" / "agent-harness" / "plugin.js"
+    if not source.exists() or not copy.exists():
+        return True, ""
+    same = source.read_bytes() == copy.read_bytes()
+    return same, "" if same else "the desktop tab runs an old copy: Capabilities → Plugins → Rescan"
+
+
+def github():
+    code, out = sh("gh", "auth", "status")
+    return code == 0, "" if code == 0 else f"gh is not logged in: {out[-200:]}"
+
+
+def tracker_reachable(project):
+    def check():
+        from . import tracker
+        tracker.build(project).columns()
+        return True, ""
+    return check
+
+
+def worker_hooks(profiles):
+    def check():
+        missing = []
+        for profile in profiles:
+            config = HOME / "profiles" / profile / "config.yaml"
+            text = config.read_text() if config.exists() else ""
+            missing += [f"{profile}: {hook}" for hook in ("kanban_task_blocked", "kanban_task_completed")
+                        if hook not in text]
+        return not missing, "hooks missing: " + ", ".join(missing)
+    return check
+
+
+def orchestrator_answers():
+    code, out = sh("hermes", "kanban", "list", "--json")
+    if code:
+        return False, f"board not read: {out[-200:]}"
+    shown = []
+    for task in json.loads(out):
+        if task.get("status") == "blocked":
+            c, o = sh("hermes", "kanban", "show", task["id"], "--json")
+            if c == 0:
+                shown.append(json.loads(o))
+    silent = unanswered(shown, datetime.now(timezone.utc))
+    return not silent, "nobody answered these blocked tasks for 15 minutes: " + "; ".join(silent)
+
+
+def checks(machine):
+    profiles = sorted({pool.profile for pool in machine.pools.values() if pool.profile})
+    model = cached(HOME / "harness-doctor.json", "model", default_model, timedelta(hours=1))
+    out = [("owner channel", True, owner_channel(machine.owner_channel)),
+           ("default model", True, lambda: model(datetime.now(timezone.utc))),
+           ("webhook route", True, webhook_route),
+           ("GitHub login", True, github),
+           ("worker hooks", True, worker_hooks(profiles)),
+           ("tick timer", False, tick_timer),
+           ("GitHub watch", False, user_service("harness-watch")),
+           ("desktop tab", False, desktop_copy),
+           ("orchestrator", False, orchestrator_answers)]
+    out += [(f"tracker of {p.name}", True, tracker_reachable(p)) for p in machine.projects.values()]
+    return out

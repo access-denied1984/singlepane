@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import alarms, approvals, assign, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage, watch
+from . import alarms, approvals, assign, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage, watch
 from .governor import verdict
 
 
@@ -260,6 +260,24 @@ def sync_stacks(machine, project, notify):
     return stack_sync.run(prs, stack_sync.RealGit(project, start_task), notify, state_dir / "stack-sync.json", busy=busy)
 
 
+DOCTOR_LAST = Path.home() / ".hermes" / "harness-doctor-last.json"
+
+
+def doctor_pass(machine, dry_run):
+    """The live checks (doctor.py) on a real pass, each problem reported to the owner; a dry run (the desktop tab,
+    every few seconds) shows the last real pass instead of probing again."""
+    if dry_run:
+        try:
+            return json.loads(DOCTOR_LAST.read_text())
+        except (OSError, ValueError):
+            return {"problems": [], "stop": False}
+    result = doctor.run(doctor.checks(machine))
+    for problem in result["problems"]:
+        alarms.report(f"{problem['name']}: {problem['detail']}")
+    DOCTOR_LAST.write_text(json.dumps(result, ensure_ascii=False))
+    return result
+
+
 def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
@@ -274,6 +292,9 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     mode = modes.load(mode_file)
     holding = active_runs(machine)
     budget, why = modes.allowed(mode, now, holding, modes.last_start(mode))
+    health = doctor_pass(machine, dry_run)
+    if health["stop"]:
+        budget, why = 0, "проверка нашла поломку: " + "; ".join(p["name"] for p in health["problems"] if p["blocking"])
     jobs = controls.load(controls_path_of_mode(mode_file))["jobs"]
     if not dry_run and jobs["review_colleagues"]:
         try:
@@ -352,7 +373,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         skip_file.write_text(json.dumps(sorted(skipped)))
         budget = max(0, budget - (len(kanban_run.run_files(state_dir)) - before))
     if as_json:
-        print(json.dumps({"queue": queue, "may_start": budget}, ensure_ascii=False))
+        print(json.dumps({"queue": queue, "may_start": budget, "problems": health["problems"]}, ensure_ascii=False))
     return 0
 
 
@@ -458,6 +479,7 @@ def main(argv=None):
     draft.add_argument("--author", required=True)
     draft.add_argument("--title", required=True)
     draft.add_argument("--summary", required=True, help="verdict and blocker count, for the owner's question")
+    commands.add_parser("doctor", help="check every integration against the live system (doctor.py)")
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
@@ -528,6 +550,12 @@ def main(argv=None):
             return 0
         if args.command == "watch":
             return watch.run(machine)
+        if args.command == "doctor":
+            result = doctor.run(doctor.checks(machine))
+            for problem in result["problems"]:
+                print(f"{'✗' if problem['blocking'] else '!'} {problem['name']}: {problem['detail']}")
+            print("ok" if not result["problems"] else ("new cards stop" if result["stop"] else "warnings only"))
+            return 1 if result["stop"] else 0
         if args.command == "tick":
             try:
                 return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config),

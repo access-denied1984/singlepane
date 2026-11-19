@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""harness doctor: each check runs against the live system; this file tests the logic around the checks — which
+failures stop new cards, the slow model check cached for an hour, and the orchestrator-silence rule."""
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_harness import doctor  # noqa: E402
+
+NOW = datetime(2026, 11, 19, 20, 0, tzinfo=timezone.utc)
+
+
+class Run(unittest.TestCase):
+    def test_a_failed_blocking_check_stops_new_cards_and_a_warning_does_not(self):
+        checks = [("owner channel", True, lambda: (False, "corkboard missing")),
+                  ("watch service", False, lambda: (False, "inactive")),
+                  ("tracker", True, lambda: (True, ""))]
+        result = doctor.run(checks)
+        self.assertEqual([p["name"] for p in result["problems"]], ["owner channel", "watch service"])
+        self.assertTrue(result["stop"])
+        self.assertFalse(doctor.run(checks[1:])["stop"])
+
+    def test_a_check_that_raises_is_a_failure_not_a_crash(self):
+        def boom():
+            raise OSError("no such file")
+        result = doctor.run([("gh", True, boom)])
+        self.assertEqual(result["problems"][0]["detail"], "no such file")
+
+
+class Cached(unittest.TestCase):
+    def test_a_slow_check_runs_once_an_hour_and_again_after_a_failure(self):
+        path = Path(tempfile.mkdtemp()) / "doctor-cache.json"
+        calls = []
+
+        def check():
+            calls.append(1)
+            return len(calls) != 2, "no answer"
+        cached = doctor.cached(path, "model", check, timedelta(hours=1))
+        self.assertEqual(cached(NOW), (True, ""))
+        self.assertEqual(cached(NOW + timedelta(minutes=30)), (True, ""))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(cached(NOW + timedelta(minutes=61)), (False, "no answer"))
+        self.assertEqual(cached(NOW + timedelta(minutes=62)), (True, ""))      # a failure is not cached
+        self.assertEqual(len(calls), 3)
+
+
+class Silence(unittest.TestCase):
+    def task(self, blocked_min_ago, comment_min_ago=None, reason="Need a decision"):
+        events = [{"kind": "blocked", "created_at": (NOW - timedelta(minutes=blocked_min_ago)).timestamp(),
+                   "payload": {"reason": reason}}]
+        comments = [] if comment_min_ago is None else [
+            {"author": "default", "created_at": (NOW - timedelta(minutes=comment_min_ago)).timestamp()}]
+        return {"task": {"id": "t_1", "status": "blocked", "title": "ACME-7 X"}, "events": events,
+                "comments": comments}
+
+    def test_a_block_nobody_answered_for_15_minutes_is_a_problem(self):
+        self.assertEqual(doctor.unanswered([self.task(20)], NOW), ["ACME-7 X"])
+        own = self.task(20, comment_min_ago=20)
+        own["comments"][0]["body"] = "BLOCKED: Need a decision"          # the board's own note of the block
+        self.assertEqual(doctor.unanswered([own], NOW), ["ACME-7 X"])
+
+    def test_an_answered_a_fresh_or_an_owner_made_block_is_not(self):
+        self.assertEqual(doctor.unanswered([self.task(20, comment_min_ago=10)], NOW), [])
+        self.assertEqual(doctor.unanswered([self.task(20, comment_min_ago=20)], NOW), [])   # answered at once
+        self.assertEqual(doctor.unanswered([self.task(5)], NOW), [])
+        self.assertEqual(doctor.unanswered([self.task(60, reason="Stopped by the owner: later")], NOW), [])
+        self.assertEqual(doctor.unanswered([self.task(60, reason="Paused by the owner: not now")], NOW), [])
+
+
+class TickPass(unittest.TestCase):
+    """A real tick reports each problem and keeps the result; the tab's dry run reads it without probing."""
+
+    def test_a_real_pass_reports_and_a_dry_run_reads_the_last_result(self):
+        from unittest import mock
+        from agent_harness import alarms, cli
+        sent = []
+        last = Path(tempfile.mkdtemp()) / "last.json"
+        failing = [("owner channel", True, lambda: (False, "corkboard missing"))]
+        with mock.patch.object(cli, "DOCTOR_LAST", last), mock.patch.object(cli.doctor, "checks", lambda m: failing), \
+                mock.patch.object(alarms, "sink", sent.append):
+            real = cli.doctor_pass(None, dry_run=False)
+            probed = mock.Mock(side_effect=AssertionError("a dry run must not probe"))
+            with mock.patch.object(cli.doctor, "checks", probed):
+                shown = cli.doctor_pass(None, dry_run=True)
+        self.assertTrue(real["stop"])
+        self.assertEqual(shown, real)
+        self.assertEqual(sent, ["⛔ harness: owner channel: corkboard missing"])
+
+
+if __name__ == "__main__":
+    unittest.main()
