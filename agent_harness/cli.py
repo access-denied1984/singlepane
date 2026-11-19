@@ -1,13 +1,15 @@
 """The harness command line."""
 import argparse
+import hashlib
 import json
+import re
 import socket
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import assign, config, git_tools, inbox, kanban_run, modes, next_cards, report, tracker, usage
+from . import assign, config, git_tools, kanban_run, modes, next_cards, report, tracker, usage
 from .governor import verdict
 
 
@@ -64,20 +66,36 @@ def tracker_for(project):
         raise config.ConfigError(str(error)) from error
 
 
-def notifier(machine, inbox_file=None):
-    """Sends an owner message: channel `desktop` writes it to the inbox the desktop tab shows (inbox.py), any
-    other channel goes through `hermes send` (Telegram on the home server)."""
+INFO = ("▶️", "ℹ️")   # messages that ask nothing of the owner
+LINK = re.compile(r"https?://\S+")
+
+
+def owner_argv(channel, text):
+    """The command that delivers an owner message, or None when it is only logged. Channel `desktop` (the work
+    laptop) pins it on the owner's corkboard in Hermes, one pin per message text, and logs pure info; any other
+    channel is a `hermes send` target (Telegram on the home server)."""
+    if channel != "desktop":
+        return ["hermes", "send", "-q", "-t", channel, text]
+    if text.startswith(INFO):
+        return None
+    argv = ["hermes", "corkboard", "add", " — ".join(line.strip() for line in text.splitlines() if line.strip())]
+    link = LINK.search(text)
+    if link:
+        argv += ["--link", link.group(0).rstrip(".,)»")]
+    return argv + ["--dedupe-key", "harness:" + hashlib.sha1(text.encode()).hexdigest()[:16]]
+
+
+def notifier(machine):
+    """Sends an owner message through the machine's owner channel (owner_argv)."""
     def notify(text):
-        if not machine.owner_channel:
+        argv = owner_argv(machine.owner_channel, text) if machine.owner_channel else None
+        if not argv:
             print(f"[owner] {text}", file=sys.stderr)
             return
-        if machine.owner_channel == "desktop":
-            inbox.add(inbox_file or inbox_path(config.DEFAULT_PATH), text)
-            return
-        sent = subprocess.run(["hermes", "send", "-q", "-t", machine.owner_channel, text], capture_output=True,
-                              text=True, timeout=60)
+        sent = subprocess.run(argv, capture_output=True, text=True, timeout=60)
         if sent.returncode:
-            print(f"harness: owner message not sent ({sent.stderr.strip()[-200:]}):\n{text}", file=sys.stderr)
+            print(f"harness: owner message not sent ({(sent.stderr or sent.stdout).strip()[-200:]}):\n{text}",
+                  file=sys.stderr)
     return notify
 
 
@@ -104,8 +122,6 @@ def mode_path(machine_path):
     return Path(machine_path).expanduser().parent / "mode.json"
 
 
-def inbox_path(machine_path):
-    return Path(machine_path).expanduser().parent / "inbox.jsonl"
 
 
 def active_runs(machine):
@@ -203,8 +219,8 @@ def kanban_project(machine, run_or_project):
     raise config.ConfigError(f"no project for {run_or_project}; projects: {', '.join(machine.projects)}")
 
 
-def run_kanban_command(args, machine, inbox_file=None):
-    notify = notifier(machine, inbox_file)
+def run_kanban_command(args, machine):
+    notify = notifier(machine)
     try:
         if args.action == "sweep":
             for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for,
@@ -286,10 +302,6 @@ def main(argv=None):
     tick.add_argument("--dry-run", action="store_true", help="print what would start; deliver and start nothing")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
     note.add_argument("text")
-    box = commands.add_parser("inbox", help="the owner's messages on a desktop-channel machine, newest first")
-    box.add_argument("--json", action="store_true")
-    box.add_argument("--unread", action="store_true")
-    box.add_argument("--read", metavar="ID", nargs="+", help="mark these ids read (or: all)")
     mode = commands.add_parser("mode", help="the work mode: when tick may start new cards")
     mode_actions = mode.add_subparsers(dest="action", required=True)
     mode_actions.add_parser("show", help="the mode in force and what runs").add_argument("--json", action="store_true")
@@ -332,25 +344,17 @@ def main(argv=None):
         machine = config.load(args.config)
         tracker.load_plugins(machine.tracker_plugins)
         if args.command == "kanban":
-            return run_kanban_command(args, machine, inbox_path(args.config))
+            return run_kanban_command(args, machine)
         if args.command == "tick":
             try:
-                return run_tick(machine, notifier(machine, inbox_path(args.config)), args.dry_run, mode_path(args.config))
+                return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config))
             except kanban_run.KanbanError as error:
                 print(f"harness: {error}", file=sys.stderr)
                 return 1
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))
         if args.command == "notify":
-            notifier(machine, inbox_path(args.config))(args.text)
-            return 0
-        if args.command == "inbox":
-            path = inbox_path(args.config)
-            if args.read:
-                inbox.mark_read(path, "all" if args.read == ["all"] else args.read)
-            rows = inbox.items(path, unread=args.unread)
-            print(json.dumps(rows, ensure_ascii=False) if args.json else
-                  "\n".join(f"{'  ' if r['read'] else '* '}{r['at']} {r['text']}" for r in rows))
+            notifier(machine)(args.text)
             return 0
         if args.command == "report":
             names = args.projects or list(machine.projects)

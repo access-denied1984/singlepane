@@ -146,10 +146,15 @@ runs with the harness's rights: list only your own.
 
 The machine file's `[owner] channel` says where owner messages go; agents send theirs with `harness notify
 "<text>"`, never by another path.
-- `desktop` (the work laptop): `inbox.jsonl` beside the machine config. The agent-harness tab shows each new
-  message as a toast (a native notification while the owner is away from Hermes for questions and warnings), lists
-  them and counts the unread in the status bar; `harness inbox [--unread] [--read ID|all]` reads them.
+- `desktop` (the work laptop): a message that wants something from the owner becomes a pin on the corkboard
+  plugin's pane in Hermes (`hermes corkboard add`, its link, one pin per text); pure info (`▶️`, `ℹ️`) only goes
+  to the log, the board shows it anyway.
 - Any other value is a `hermes send -t` target, e.g. `telegram` on the home server.
+
+Questions with options are pinned by the orchestrator with the `corkboard` tool, `reply_to` the board task. The
+owner's button posts `Owner decision: ...` on the task; a comment does not resume a blocked task in Hermes, so the
+default profile's `on_kanban_dispatch_tick` hook (`agent_harness/owner_decision.py`) unblocks every blocked task
+with such a comment after its latest block, and the worker reads the answer.
 
 ## Work modes
 
