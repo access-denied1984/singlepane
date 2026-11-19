@@ -162,6 +162,15 @@ def worker_hooks(profiles):
     return check
 
 
+def project_rules(projects):
+    """Every worker brief says "Follow AGENTS.md": a project repository without one makes the worker stop."""
+    def check():
+        missing = [f"{p.name}: no AGENTS.md in {p.repo} (build it: scripts/build-agents-md.py)"
+                   for p in projects if not (Path(p.repo) / "AGENTS.md").is_file()]
+        return not missing, "; ".join(missing)
+    return check
+
+
 def orchestrator_answers():
     code, out = sh("hermes", "kanban", "list", "--json")
     if code:
@@ -184,6 +193,7 @@ def checks(machine):
            ("webhook route", True, webhook_route),
            ("GitHub login", True, github),
            ("worker hooks", True, worker_hooks(profiles)),
+           ("project rules", True, project_rules(list(machine.projects.values()))),
            ("tick timer", False, tick_timer),
            ("GitHub watch", False, user_service("harness-watch")),
            ("desktop tab", False, desktop_copy),

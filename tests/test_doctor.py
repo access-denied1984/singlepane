@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent_harness import doctor  # noqa: E402
@@ -68,6 +69,16 @@ class Silence(unittest.TestCase):
         self.assertEqual(doctor.unanswered([self.task(5)], NOW), [])
         self.assertEqual(doctor.unanswered([self.task(60, reason="Stopped by the owner: later")], NOW), [])
         self.assertEqual(doctor.unanswered([self.task(60, reason="Paused by the owner: not now")], NOW), [])
+
+
+class ProjectRules(unittest.TestCase):
+    def test_a_project_repository_without_agents_md_is_a_blocking_problem(self):
+        with_rules, without = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        (with_rules / "AGENTS.md").write_text("rules")
+        projects = [SimpleNamespace(name="a", repo=with_rules), SimpleNamespace(name="b", repo=without)]
+        self.assertEqual(doctor.project_rules(projects)(),
+                         (False, f"b: no AGENTS.md in {without} (build it: scripts/build-agents-md.py)"))
+        self.assertEqual(doctor.project_rules(projects[:1])(), (True, ""))
 
 
 class TickPass(unittest.TestCase):
