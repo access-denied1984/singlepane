@@ -53,7 +53,6 @@ class Project:
     labels: tuple = ()              # PR labels by touched areas: [{label, requires, forbids}]
     tracker: str = "forgejo"
     token_file: str | None = None
-    workspace: str | None = None    # the tracker workspace id (AcmeTrack Tracker)
     project_id: str | None = None   # the tracker project the cards live in (AcmeTrack Tracker)
     api: str | None = None          # the tracker API base URL, when it is not the default
     ca_file: str | None = None

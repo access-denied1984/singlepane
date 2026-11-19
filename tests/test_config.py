@@ -101,7 +101,7 @@ token_file = "~/.config/forgejo/harness-token"
         with self.assertRaises(config.ConfigError):
             config.load(shared=None, path=self.write('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\n'))
 
-    def test_acmetrack_project_retains_workspace_and_project_ids(self):
+    def test_acmetrack_project_retains_the_project_id_and_rejects_a_workspace_id(self):
         machine = config.load(shared=None, path=self.write('''
 [pools.c]
 client = "claude"
@@ -110,11 +110,14 @@ repo = "/r"
 key = "sc"
 tracker = "acmetrack"
 token_file = "~/.config/acmetrack-tracker/api-key"
-workspace = "w1"
 project_id = "p1"
 '''))
         project = machine.projects["cc"]
-        self.assertEqual((project.tracker, project.workspace, project.project_id), ("acmetrack", "w1", "p1"))
+        self.assertEqual((project.tracker, project.project_id), ("acmetrack", "p1"))
+        with self.assertRaisesRegex(config.ConfigError, "workspace"):
+            config.load(shared=None, path=self.write(
+                '[pools.c]\nclient = "claude"\n[projects.cc]\nrepo = "/r"\nkey = "sc"\ntracker = "acmetrack"\n'
+                'workspace = "w1"\nproject_id = "p1"\n'))
         self.assertEqual(project.token_file, str(Path.home() / ".config/acmetrack-tracker/api-key"))
 
     def test_project_overrides_default_to_the_harness_behaviour_and_validate(self):
