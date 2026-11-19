@@ -172,6 +172,13 @@ key = "P"
         self.assertEqual((machine.limits.five_hour_max, machine.limits.weekly_max), (70, 95))
         self.assertEqual(sorted(machine.projects), ["p"])
 
+    def test_a_machine_can_switch_one_key_of_a_shared_pool(self):
+        shared = self.dir / "shared.toml"
+        shared.write_text('[pools.codex]\nclient = "codex"\nprofile = "codex"\n[pools.a]\nclient = "claude"\nprofile = "a"\n')
+        machine = config.load(shared=shared, path=self.write('[pools.codex]\nprofile = ""\n'))
+        self.assertEqual((machine.pools["codex"].client, machine.pools["codex"].profile), ("codex", ""))
+        self.assertEqual(machine.pools["a"].profile, "a")
+
     def test_the_shared_file_of_the_playbook_loads_alone(self):
         machine = config.load(config.SHARED_PATH.parent / "machine.example.toml", shared=config.SHARED_PATH)
         self.assertIn("claude-work", machine.pools)

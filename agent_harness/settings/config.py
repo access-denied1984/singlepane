@@ -76,11 +76,12 @@ def expand(value):
 
 
 def merged(shared, local):
-    """Shared settings overlaid by the machine's own: tables merge key by key, anything else is replaced."""
-    out = {key: dict(value) if isinstance(value, dict) else value for key, value in shared.items()}
+    """Shared settings overlaid by the machine's own: tables merge key by key at every depth (a machine can switch
+    one key of a shared pool), anything else is replaced."""
+    out = dict(shared)
     for key, value in local.items():
         if isinstance(value, dict) and isinstance(out.get(key), dict):
-            out[key].update(value)
+            out[key] = merged(out[key], value)
         else:
             out[key] = value
     return out
