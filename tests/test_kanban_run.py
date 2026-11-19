@@ -189,6 +189,35 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("feat/nt-7/make-x-fast", git(self.dir / "origin.git", "branch"))
         self.assertIn("✅ NT-7 «Make X fast»: PR открыт https://pr/1", self.sent[-1])
 
+    def test_an_open_pr_set_to_ask_waits_for_yes_and_does_not_check_twice(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        answers = iter(["wait", "go"])
+        asked = []
+        def gate(action, subject, **kw):
+            asked.append((action, subject, kw["title"]))
+            return next(answers)
+        deliver = lambda: kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
+                                             open_pr=self.open_pr, gate=gate)
+        self.assertEqual(deliver(), "RUNNING")
+        self.assertEqual(self.opened, [])
+        self.assertNotIn("feat/nt-7/make-x-fast", git(self.dir / "origin.git", "branch"))   # nothing pushed yet
+        (Path(s["worktree"]) / "ok.flag").unlink()        # a second check would fail now: it must not run again
+        self.assertEqual(deliver(), "PR_OPEN")
+        self.assertEqual(asked[0][0], "open_pr")
+        self.assertTrue(asked[0][1].startswith("nt-7@"))
+        self.assertIn("NT-7", asked[0][2])
+
+    def test_an_open_pr_the_owner_declines_stops_the_run(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        phase = kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
+                                   open_pr=self.open_pr, gate=lambda *a, **k: "stop")
+        self.assertEqual(phase, "DECLINED")
+        self.assertEqual(self.opened, [])
+
     def test_a_failed_check_goes_back_to_the_worker_then_to_the_owner(self):
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s, ok=False)
@@ -388,7 +417,7 @@ class KanbanRun(unittest.TestCase):
         states = {"https://pr/1": "MERGED"}
         for _ in range(2):
             kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
-                             open_pr=self.open_pr, pr_state=lambda repo, url: states[url])
+                             open_pr=self.open_pr, pr_view=lambda repo, url: {"state": states[url]})
         self.assertEqual(self.tracker.moves, [(7, "deployed-for-testing")])
         self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["phase"], "MERGED")
 
@@ -399,8 +428,44 @@ class KanbanRun(unittest.TestCase):
         self.deliver()
         self.tracker.moves.clear()
         kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
-                         open_pr=self.open_pr, pr_state=lambda repo, url: "OPEN")
+                         open_pr=self.open_pr, pr_view=lambda repo, url: {"state": "OPEN"})
         self.assertEqual((self.tracker.moves, kanban_run.load(self.state_dir, "nt-7")["phase"]), ([], "PR_OPEN"))
+
+    def opened_run(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.deliver()
+        self.merged = []
+
+    def sweep_with(self, view, gate):
+        info = {"state": "OPEN", "isDraft": False, "reviewDecision": "APPROVED", "mergeStateStatus": "CLEAN",
+                "baseRefName": "master", "headRefOid": "abc123def456", "number": 1}
+        info.update(view)
+        asked = []
+        def ask(action, subject, **kw):
+            asked.append((action, subject))
+            return gate
+        kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                         open_pr=self.open_pr, pr_view=lambda repo, url: info, gate=ask,
+                         merge=lambda repo, number, sha: self.merged.append((number, sha)))
+        return asked
+
+    def test_an_approved_green_pr_on_the_release_asks_to_merge_and_merges_its_reviewed_head(self):
+        self.opened_run()
+        self.assertEqual(self.sweep_with({}, "wait"), [("merge", "1@abc123def456")])
+        self.assertEqual(self.merged, [])
+        self.sweep_with({}, "go")
+        self.assertEqual(self.merged, [(1, "abc123def456")])
+        self.assertIn("смерж", self.sent[-1])
+
+    def test_a_pr_that_is_not_ready_is_not_offered_for_merge(self):
+        self.opened_run()
+        for view in ({"reviewDecision": "CHANGES_REQUESTED"}, {"reviewDecision": None}, {"mergeStateStatus": "BLOCKED"},
+                     {"mergeStateStatus": "UNSTABLE"}, {"isDraft": True}, {"baseRefName": "feat/a"}):
+            with self.subTest(view=view):
+                self.assertEqual(self.sweep_with(view, "go"), [])
+        self.assertEqual(self.merged, [])
 
     # ---- sweep
 
@@ -533,6 +598,28 @@ class FixPr(KanbanRun):
         self.assertEqual(len(self.sent), 1)
         self.assertTrue(self.sent[0].startswith("ℹ️ PR #9"))
         self.assertEqual(kanban_run.owner_threads(self.state_dir), [])
+
+    def test_publishing_fixes_set_to_ask_waits_and_the_sweep_publishes_after_yes(self):
+        s = self.start_fix()
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, *ID, "commit", "-q", "-am", "fix(x): six [NT-7]")
+        (tree / "ok.flag").write_text("")
+        Path(s["assessment"]).write_text(json.dumps([{"thread": "T1", "verdict": "fixed", "why": "6", "reply": "Done."}]))
+        self.board_set("t_1", "done")
+        answer = {"now": "wait"}
+        gate = lambda action, subject, **kw: answer["now"] if action == "publish_fixes" else "go"
+        phase = kanban_run.deliver(self.project, self.state_dir, "nt-pr9", self.tracker, self.sent.append,
+                                   post=self.post, gate=gate)
+        self.assertEqual(phase, "WAITING_DECISION")
+        self.assertEqual(self.posted, [])
+        sweep = lambda: kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda p: self.tracker,
+                                         self.sent.append, gate=gate, post=self.post)
+        sweep()
+        self.assertEqual(self.posted, [])
+        answer["now"] = "go"
+        self.assertEqual(sweep(), {"nt-pr9": "PUBLISHED"})
+        self.assertIn("t=T1", self.posted[0])
 
     def test_a_thread_for_the_owner_blocks_publish(self):
         s = self.start_fix()

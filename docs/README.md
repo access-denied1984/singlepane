@@ -162,7 +162,11 @@ with such a comment after its latest block, and the worker reads the answer.
 `controls.json` (machine file, not git) holds what the agent-harness tab sets: the queue, the jobs the agents do by
 themselves (`review_colleagues` is the cron job `pr-review-colleagues`, paused and resumed with the switch;
 `pr_fixes`, `comments_to_me`, `stack_sync`) and per action `ask` or `auto` (merge, post a review, publish fixes,
-open a PR, move a card). `harness stop` pauses new cards; `harness stop-all` also blocks every live board task with
+open a PR, move a card). `ask` pins a Yes/No question on the corkboard and the action waits for the next pass
+after his answer (`agent_harness/approvals.py` reads the answer from corkboard's database); wired so far: opening
+a card's PR (after the check, which is not run again), publishing fixes on our PRs, and merging an approved,
+green PR of ours that sits on the release branch (a merge commit of that head; `gh pr merge --match-head-commit`).
+`harness stop` pauses new cards; `harness stop-all` also blocks every live board task with
 the owner's reason (no corkboard pin, no orchestrator wake-up) and `harness start` resumes exactly those and the
 mode before the stop. `harness tracker epics|cards <project> --json` feeds the queue picker.
 

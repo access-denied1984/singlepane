@@ -1,0 +1,55 @@
+"""Approvals: before an action the owner set to `ask` (controls.py), the harness pins one Yes/No question on the
+corkboard (`hermes corkboard add --kind yes_no`, dedupe key `harness:<action>:<subject>`) and waits; his Yes lets
+the next pass go on, No or a dismissed pin stops it. `auto` goes at once.
+
+The answer is read from corkboard's own database (`<hermes root>/plugin-data/corkboard/data.db`, read-only): the
+CLI prints no answers. A missing database or pin counts as no answer yet.
+"""
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+from . import controls
+
+DB = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")) / "plugin-data" / "corkboard" / "data.db"
+
+
+def corkboard_pin(argv):
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        print(f"harness: approval question not pinned: {(done.stderr or done.stdout).strip()[-200:]}", file=sys.stderr)
+
+
+def pinned(db, key):
+    """`(status, answer)` of the pin with this dedupe key, or None."""
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute("SELECT status, answer FROM pins WHERE dedupe_key = ?", (key,)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return row
+
+
+def gate(controls_path, action, subject, *, title, question, link=None, db=DB, pin=corkboard_pin):
+    """`go`, `wait` or `stop` for one action on one subject (a run and its commit, a PR and its head)."""
+    if controls.load(controls_path)["approvals"].get(action) != "ask":
+        return "go"
+    key = f"harness:{action}:{subject}"
+    row = pinned(db, key)
+    if row is None:
+        pin(["hermes", "corkboard", "add", title, "--kind", "yes_no", "--question", question,
+             *(["--link", link] if link else []), "--dedupe-key", key])
+        return "wait"
+    status, answer = row
+    if status == "done":
+        return "go" if (answer or "").strip().lower() == "yes" else "stop"
+    if status == "dismissed":
+        return "stop"
+    return "wait"

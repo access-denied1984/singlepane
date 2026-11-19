@@ -1,5 +1,6 @@
 """The harness command line."""
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -10,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import assign, config, controls, git_tools, kanban_run, stopping, modes, next_cards, report, tracker, usage
+from . import approvals, assign, config, controls, git_tools, kanban_run, stopping, modes, next_cards, report, tracker, usage
 from .governor import verdict
 
 
@@ -233,7 +234,9 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     publish, merged cards), then, as far as the work mode allows (modes.py), the ready cards of each project's
     `epics` start (see next_cards.py)."""
     if not dry_run:
-        for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for, notify).items():
+        gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file))
+        for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for, notify,
+                                           gate=gate).items():
             print(f"{run} {phase}")
     now = datetime.now().astimezone()
     mode = modes.load(mode_file)
@@ -304,10 +307,11 @@ def kanban_project(machine, run_or_project):
 
 def run_kanban_command(args, machine):
     notify = notifier(machine)
+    gate = functools.partial(approvals.gate, controls_path(args.config))
     try:
         if args.action == "sweep":
-            for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for,
-                                               notify).items():
+            for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for, notify,
+                                               gate=gate).items():
                 print(f"{run} {phase}")
             return 0
         if args.action == "blocked":
@@ -357,12 +361,12 @@ def run_kanban_command(args, machine):
         project = kanban_project(machine, args.run)
         state_dir = state_dir_of(project.repo)
         if args.action == "publish":
-            print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project)))
+            print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project), gate=gate))
             return 0
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
-        print(kanban_run.deliver(project, state_dir, args.run, tracker_for(project), notify))
+        print(kanban_run.deliver(project, state_dir, args.run, tracker_for(project), notify, gate=gate))
         return 0
     except kanban_run.KanbanError as error:
         print(f"harness: {error}", file=sys.stderr)

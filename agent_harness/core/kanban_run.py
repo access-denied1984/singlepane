@@ -14,6 +14,7 @@ approval (`kanban_request_review` / `kanban_request_changes`). The harness does 
 
 State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
 """
+import fnmatch
 import json
 import os
 import re
@@ -32,6 +33,11 @@ PLAYBOOK = Path(__file__).resolve().parent.parent.parent
 
 class KanbanError(Exception):
     pass
+
+
+def no_gate(action, subject, **question):
+    """Approvals for callers that have none (approvals.gate is the owner's): every action goes."""
+    return "go"
 
 
 def hermes():
@@ -356,7 +362,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
     return s
 
 
-def fix_ready(project, state_dir, s, notify, tracker=None, post=None):
+def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_gate):
     """Board task done for a fix run: verify, then publish at once; a thread left undecided waits for the
     orchestrator (`kanban blocked`), which records its verdict and runs `publish`."""
     worktree = Path(s["worktree"])
@@ -379,18 +385,32 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None):
     save(state_dir, s)
     if any(item.get("verdict") == "owner" for item in assessment):
         return s["phase"]      # the orchestrator settles these threads (`kanban blocked`), then runs `publish`
-    return publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker)
+    return publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker, gate=gate)
 
 
-def publish(project, state_dir, run_id, notify, post=gh, tracker=None):
+def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_gate):
     """A verified fix run with every thread decided: push the fixes, post the replies, request the reviewers
-    again, and tell the owner in one line what went out."""
+    again, and tell the owner in one line what went out. Set to ask, it waits for his Yes (`awaiting`), and the
+    sweep comes back to it."""
     s = load(state_dir, run_id)
     if s.get("kind") != "fix" or s["phase"] != "WAITING_DECISION":
         raise KanbanError(f"{run_id} is not a verified fix run (phase {s['phase']})")
     assessment = json.loads(Path(s["assessment"]).read_text())
     if any(item.get("verdict") == "owner" for item in assessment):
         raise KanbanError(f"{run_id}: a thread is undecided; record its verdict in {s['assessment']} first")
+    fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))
+    declined = sum(1 for item in assessment if item.get("verdict") == "disagree")
+    verdict = gate("publish_fixes", f"{s['id']}@{s.get('ready', '')[:9]}",
+                   title=f"Publish the fixes on PR #{s['pr_number']}?",
+                   question=f"«{s['title']}»: {fixed} fixed, {declined} answered without a change. Yes pushes the "
+                            "fixes, posts the replies and asks the reviewers again.",
+                   link=s.get("url"))
+    if verdict != "go":
+        s.update(awaiting="publish_fixes" if verdict == "wait" else None,
+                 **({"phase": "DECLINED"} if verdict == "stop" else {}))
+        save(state_dir, s)
+        return s["phase"]
+    s.pop("awaiting", None)
     worktree = Path(s["worktree"])
     git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
     posted = 0
@@ -406,8 +426,6 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None):
     s.update(phase="PUBLISHED", pushed=git(worktree, "rev-parse", "HEAD"), replies=posted)
     move(project, tracker, s, "published")
     save(state_dir, s)
-    fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))
-    declined = sum(1 for item in assessment if item.get("verdict") == "disagree")
     again = f"попросили {', '.join(s['reviewers'])} посмотреть снова" if s["reviewers"] else "повторное review не нужно"
     notify(f"ℹ️ PR #{s['pr_number']} «{s['title']}»: исправлено замечаний: {fixed}, не согласились и ответили: "
            f"{declined}; {again}.")
@@ -550,7 +568,7 @@ def board_blocks(state_dir, listed=None, board=None):
     return out
 
 
-def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None):
+def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate):
     s = load(state_dir, run_id)
     if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
         return s["phase"]
@@ -571,7 +589,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
-        return fix_ready(project, state_dir, s, notify, tracker=tracker, post=post)
+        return fix_ready(project, state_dir, s, notify, tracker=tracker, post=post, gate=gate)
     worktree = Path(s["worktree"])
     if git(worktree, "status", "--porcelain"):
         return verify_failed(project, state_dir, s, "The worktree has uncommitted changes after review: commit "
@@ -583,12 +601,25 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         notify(f"❓ {s['ref']} «{s['title']}»: задача на доске закрыта, но commit нет. Что сделать: спроси Hermes в чате, "
                f"что случилось (доска {s['tasks'][-1]}).")
         return s["phase"]
-    if project.verify:
+    if project.verify and s.get("verified") != head:
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
         s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
+    s["verified"] = head       # a pass that waits for the owner's Yes below does not run the check again
+    save(state_dir, s)
+    verdict = gate("open_pr", f"{s['id']}@{head[:9]}", title=f"Open the PR of {s['ref']}?",
+                   question=f"«{s['title']}»: review and the project check passed at {head[:9]}. Yes pushes the branch "
+                            "and opens the PR with its reviewers.",
+                   link=getattr(tracker, "url", lambda number: None)(s["number"]))
+    if verdict == "wait":
+        return s["phase"]
+    if verdict == "stop":
+        s.update(phase="DECLINED")
+        save(state_dir, s)
+        notify(f"⏹ {s['ref']} «{s['title']}»: PR не открыт, ты ответил «нет». Ветка {s['branch']} осталась локально.")
+        return s["phase"]
     summary = handoff(board_task(s["tasks"][0]) if len(s["tasks"]) > 1 else shown, s["worker"])
     git(worktree, "push", "-q", "-u", "origin", f"HEAD:refs/heads/{s['branch']}")
     base = s["target"]
@@ -659,11 +690,38 @@ def verify_failed(project, state_dir, s, reason, notify):
     return s["phase"]
 
 
-def gh_pr_state(repo, url):
-    return gh("pr", "view", url, "--json", "state", "--jq", ".state", cwd=repo).strip()
+PR_FIELDS = "state,isDraft,reviewDecision,mergeStateStatus,baseRefName,headRefOid,number"
 
 
-def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_state=gh_pr_state):
+def gh_pr_view(repo, url):
+    return json.loads(gh("pr", "view", url, "--json", PR_FIELDS, cwd=repo))
+
+
+def gh_merge(repo, number, sha):
+    """An ordinary merge commit, the team's way, only of the head that was reviewed; branch protection applies."""
+    gh("pr", "merge", str(number), "--merge", "--match-head-commit", sha, cwd=repo)
+
+
+def offer_merge(project, state_dir, s, info, notify, gate, merge):
+    """A PR of ours that GitHub would merge now (approved, checks and protection green, not a draft) and that sits
+    on the release branch (the bottom of its stack): merged on the owner's Yes, or at once when he set merges to
+    auto. The Yes holds for that head only."""
+    base = info.get("baseRefName") or ""
+    if info.get("isDraft") or info.get("reviewDecision") != "APPROVED" or info.get("mergeStateStatus") != "CLEAN" \
+            or not fnmatch.fnmatchcase(base, project.target):
+        return
+    sha = info["headRefOid"]
+    verdict = gate("merge", f"{info['number']}@{sha}", title=f"Merge PR #{info['number']}?",
+                   question=f"{s['ref']} «{s['title']}»: approved, checks green, base {base}. Yes merges it "
+                            "(a merge commit, this head only).", link=s["pr"])
+    if verdict != "go":
+        return
+    merge(project.repo, info["number"], sha)
+    notify(f"✅ {s['ref']} «{s['title']}»: PR #{info['number']} смержен в {base}.")
+
+
+def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
+          post=None, merge=gh_merge):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed."""
     changed = {}
@@ -671,21 +729,34 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_st
         state_dir = state_dir_of(project.repo)
         for path in run_files(state_dir):
             s = json.loads(path.read_text())
-            if s["phase"] in ("PR_OPEN", "PUBLISHED") and s.get("pr") and project.statuses.get("merged"):
+            if s["phase"] in ("PR_OPEN", "PUBLISHED") and s.get("pr"):
                 try:
-                    merged = pr_state(project.repo, s["pr"]) == "MERGED"
-                except (subprocess.CalledProcessError, OSError):
+                    info = pr_view(project.repo, s["pr"])
+                except (subprocess.CalledProcessError, OSError, ValueError):
                     continue
-                if merged:
+                if info.get("state") == "OPEN":
+                    try:
+                        offer_merge(project, state_dir, s, info, notify, gate, merge)
+                    except (subprocess.CalledProcessError, OSError) as error:
+                        notify(f"⛔ {s['ref']} «{s['title']}»: merge не прошёл ({error}).")
+                    continue
+                if info.get("state") == "MERGED":
                     s["phase"] = "MERGED"
                     save(state_dir, s)
                     move(project, tracker_for(project), s, "merged")
                     changed[s["id"]] = "MERGED"
                 continue
+            if s["phase"] == "WAITING_DECISION" and s.get("awaiting") == "publish_fixes":
+                phase = publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker_for(project),
+                                gate=gate)
+                if phase != s["phase"]:
+                    changed[s["id"]] = phase
+                continue
             if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
                 continue
             try:
-                phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr)
+                phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
+                                post=post, gate=gate)
             except (KanbanError, subprocess.CalledProcessError) as error:
                 notify(f"⛔ {s['ref']} «{s['title']}»: не получилось открыть PR или запушить ({error}). Что сделать: "
                        f"скажи Hermes в чате «разберись с {s['id']}».")
