@@ -71,10 +71,13 @@ class Sites(unittest.TestCase):
 
     def test_an_approval_question_that_cannot_be_pinned_is_reported(self):
         from agent_harness import approvals
+        fallback = mock.Mock()
         with mock.patch.object(approvals.subprocess, "run",
-                               lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "boom")):
+                               lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "boom")), \
+                mock.patch.object(alarms, "fallback", fallback):
             approvals.corkboard_pin(["hermes", "corkboard", "add", "Merge PR #1?"])
         self.assertIn("boom", self.sent[0])
+        fallback.assert_called_once_with("approval question not pinned: Merge PR #1?", "boom")
 
 
 if __name__ == "__main__":
