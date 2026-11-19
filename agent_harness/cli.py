@@ -344,6 +344,9 @@ def run_kanban_command(args, machine):
                   f"worktree {s['worktree']}, branch {s['branch']}")
             return 0
         if args.action == "fix-pr":
+            if not controls.load(controls_path(args.config))["jobs"]["pr_fixes"]:
+                print("harness: review fixes on our PRs are switched off (Automation tab); nothing started")
+                return 0
             project = kanban_project(machine, args.project)
             worker, reviewer = pick_pair(machine, args)
             s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer,
@@ -459,6 +462,7 @@ def main(argv=None):
             except controls.ControlsError as error:
                 print(f"harness: {error}", file=sys.stderr)
                 return 2
+            current = dict(current, projects=list(machine.projects))   # the queue picker's project choice
             print(json.dumps(current, ensure_ascii=False) if getattr(args, "json", False) or args.action == "set"
                   else json.dumps(current, ensure_ascii=False, indent=2))
             return 0
