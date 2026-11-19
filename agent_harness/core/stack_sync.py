@@ -1,5 +1,5 @@
-"""Keeping our PR stacks up to date (the owner's job switch `stack_sync`): a PR of ours whose base branch moved on
-(the release got commits, or the PR below got fixes) gets its base merged in, lowest PRs first, so the PR above
+"""Keeping our PR stacks up to date (the owner's job switch `stack_sync`): a PR of ours whose base branch moved on gets
+its base merged in when it matters (needs: a conflict, an update GitHub requires, or new commits of the PR below), lowest PRs first, so the PR above
 sees the new head in the same pass. An ordinary merge commit, the project check, a fast-forward push; no
 rebase, no force. A conflict or a failed check goes to a worker once (`kanban_run.sync_pr`). An approved PR is
 left alone unless GitHub needs it updated (behind a base that requires it, or in conflict): a push would ask
@@ -32,18 +32,22 @@ def bottom_up(prs):
     return out
 
 
-def needs(pr, behind):
+def needs(pr, behind, stacked=False):
+    """Whether to merge the base in now: GitHub needs it (a conflict, or behind a base that requires being up to
+    date), or the base is a PR of ours that moved on and this PR is not approved yet. A release that moved on does
+    not touch every PR of ours: that would push to all of them for nothing."""
     if not behind or pr.get("isDraft"):
         return False
-    if pr.get("reviewDecision") == "APPROVED":
-        return pr.get("mergeStateStatus") in ("BEHIND", "DIRTY")
-    return True
+    if pr.get("mergeStateStatus") in ("BEHIND", "DIRTY"):
+        return True
+    return stacked and pr.get("reviewDecision") != "APPROVED"
 
 
 def run(prs, git, notify, state_path, busy=frozenset()):
     """One pass over our open PRs; returns `{number: "synced" | "task"}` for what it did."""
     state_path = Path(state_path)
     handed = json.loads(state_path.read_text()) if state_path.exists() else {}
+    ours = {p["headRefName"] for p in prs}
     done = {}
     for pr in bottom_up(prs):
         key = str(pr["number"])
@@ -53,7 +57,7 @@ def run(prs, git, notify, state_path, busy=frozenset()):
         if not behind:
             handed.pop(key, None)          # a worker's merge landed (or the base came back): free again
             continue
-        if not needs(pr, behind) or key in handed:
+        if not needs(pr, behind, stacked=pr["baseRefName"] in ours) or key in handed:
             continue
         result, detail = git.merge_and_check(pr)
         if result == "ok":

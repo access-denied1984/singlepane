@@ -26,11 +26,17 @@ class Needs(unittest.TestCase):
     def test_up_to_date_needs_nothing(self):
         self.assertFalse(stack_sync.needs(pr(1, "a", "release"), behind=False))
 
-    def test_behind_and_not_approved_is_synced(self):
-        self.assertTrue(stack_sync.needs(pr(1, "a", "release"), behind=True))
+    def test_behind_a_pr_of_ours_and_not_approved_is_synced(self):
+        self.assertTrue(stack_sync.needs(pr(2, "b", "a"), behind=True, stacked=True))
+
+    def test_behind_the_release_is_synced_only_when_github_needs_it(self):
+        # a release that moved on does not touch every PR of ours: only a conflict or a required update does
+        self.assertFalse(stack_sync.needs(pr(1, "a", "release"), behind=True))
+        self.assertTrue(stack_sync.needs(pr(1, "a", "release", state="DIRTY"), behind=True))
+        self.assertTrue(stack_sync.needs(pr(1, "a", "release", state="BEHIND"), behind=True))
 
     def test_an_approved_pr_is_synced_only_when_github_needs_it(self):
-        self.assertFalse(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="CLEAN"), behind=True))
+        self.assertFalse(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="CLEAN"), behind=True, stacked=True))
         self.assertTrue(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="BEHIND"), behind=True))
         self.assertTrue(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="DIRTY"), behind=True))
 
@@ -75,23 +81,24 @@ class Run(unittest.TestCase):
 
     def test_a_clean_merge_is_pushed_and_the_pr_above_follows_in_the_same_pass(self):
         git = Git(behind={"a"})
-        self.assertEqual(self.run_once([pr(2, "b", "a"), pr(1, "a", "release")], git), {1: "synced", 2: "synced"})
+        prs = [pr(2, "b", "a"), pr(1, "a", "release", state="DIRTY")]
+        self.assertEqual(self.run_once(prs, git), {1: "synced", 2: "synced"})
         self.assertEqual(git.pushed, [1, 2])
 
     def test_a_conflict_goes_to_a_worker_once(self):
         git = Git(behind={"a"}, conflicts={"a"})
-        self.run_once([pr(1, "a", "release")], git)
-        self.run_once([pr(1, "a", "release")], git)
+        self.run_once([pr(1, "a", "release", state="DIRTY")], git)
+        self.run_once([pr(1, "a", "release", state="DIRTY")], git)
         self.assertEqual((git.pushed, git.tasks), ([], [(1, "conflict")]))
 
     def test_a_failed_check_after_the_merge_goes_to_a_worker_and_nothing_is_pushed(self):
         git = Git(behind={"a"}, failing={"a"})
-        self.assertEqual(self.run_once([pr(1, "a", "release")], git), {1: "task"})
+        self.assertEqual(self.run_once([pr(1, "a", "release", state="DIRTY")], git), {1: "task"})
         self.assertEqual((git.pushed, git.tasks), ([], [(1, "check")]))
 
     def test_a_branch_a_run_works_on_is_skipped(self):
         git = Git(behind={"a"})
-        self.assertEqual(self.run_once([pr(1, "a", "release")], git, busy={"a"}), {})
+        self.assertEqual(self.run_once([pr(1, "a", "release", state="DIRTY")], git, busy={"a"}), {})
         self.assertEqual(git.pushed, [])
 
 
