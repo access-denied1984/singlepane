@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import approvals, assign, config, controls, git_tools, kanban_run, stopping, modes, next_cards, report, tracker, usage
+from . import approvals, assign, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage
 from .governor import verdict
 
 
@@ -228,6 +228,27 @@ def run_switch(command, machine, mode_file, controls_file):
     return 0
 
 
+SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "WAITING_DECISION")
+
+
+def sync_stacks(machine, project, notify):
+    """The owner's job `stack_sync` (stack_sync.py) for one project: our open PRs whose base moved on. A branch a
+    run works on (review fixes, a merge a worker resolves) is left to that run."""
+    state_dir = state_dir_of(project.repo)
+    runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
+    busy = {s["branch"] for s in runs if s.get("kind") in ("fix", "sync") and s["phase"] in SYNC_BUSY}
+    prs = json.loads(subprocess.run(["gh", "pr", "list", "--author", "@me", "--state", "open", "--limit", "100", "--json",
+                                     "number,title,url,headRefName,baseRefName,reviewDecision,mergeStateStatus,isDraft"],
+                                    cwd=project.repo, check=True, capture_output=True, text=True).stdout)
+
+    def start_task(pr, why, detail):
+        worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+        kanban_run.sync_pr(project, pr, state_dir, worker=worker, reviewer=reviewer, why=why, detail=detail)
+        notify(f"ℹ️ PR #{pr['number']} «{pr['title']}»: {pr['baseRefName']} не вливается сам "
+               f"({'конфликт' if why == 'conflict' else 'проверка падает'}), отдал worker.")
+    return stack_sync.run(prs, stack_sync.RealGit(project, start_task), notify, state_dir / "stack-sync.json", busy=busy)
+
+
 def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
@@ -242,6 +263,14 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     mode = modes.load(mode_file)
     holding = active_runs(machine)
     budget, why = modes.allowed(mode, now, holding, modes.last_start(mode))
+    if not dry_run and modes.effective(mode, now)["kind"] != "pause" \
+            and controls.load(controls_path_of_mode(mode_file))["jobs"]["stack_sync"]:
+        for project in machine.projects.values():
+            try:
+                for number, what in sync_stacks(machine, project, notify).items():
+                    print(f"PR #{number} {what}")
+            except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError) as error:
+                print(f"harness: stack sync of {project.name} stopped: {error}", file=sys.stderr)
     queue = []   # with --dry-run --json: the cards that would start next, in order
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode))}")

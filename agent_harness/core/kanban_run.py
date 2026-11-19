@@ -362,6 +362,90 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
     return s
 
 
+def sync_brief(project, pr, s, why, detail):
+    verify = (project.verify or "").replace("{base}", f"origin/{pr['baseRefName']}")
+    reason = (f"`git merge origin/{pr['baseRefName']}` conflicts in: {detail}." if why == "conflict" else
+              f"`git merge origin/{pr['baseRefName']}` is clean, but the project check fails after it:\n\n```\n{detail}\n```")
+    return "\n".join([
+        f"Repository worktree: {s['worktree']} (the head of PR #{pr['number']} \"{pr['title']}\", branch "
+        f"{pr['headRefName']}, base {pr['baseRefName']}). Follow AGENTS.md there and the guides its code guide table lists.",
+        "", *roles(s), "## Bring the PR up to date with its base", "",
+        f"The base moved on and the PR must take it in. {reason}",
+        "",
+        "## How to work",
+        f"- Run `git merge origin/{pr['baseRefName']}` (an ordinary merge; never rebase, never rewrite commits: reviews "
+        "are attached to them). Resolve each conflict so both sides keep their intent: read both changes, the base "
+        "may rely on code the PR removes and the other way round.",
+        *([f"- Run the project check and make it pass: `{verify}`"] if verify else []),
+        f"- Commit the merge (and any fix it needed, a Conventional Commit ending with `[{s['ref']}]`). Never push, "
+        "never post on GitHub, never write to the tracker: the harness pushes once the check passes.",
+        f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; the reviewer checks that the "
+        "merge kept both sides and that nothing outside the conflict changed. Say in the handoff what you resolved.",
+    ])
+
+
+def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
+    """A Kanban run that merges a moved base into our PR's branch when the harness cannot do it alone (a conflict,
+    or a check that fails after the merge); the harness pushes it once checked (`sync_ready`)."""
+    run_id = f"{project.key}-sync{pr['number']}"
+    if (runs_dir(state_dir) / f"{run_id}.json").exists() and load(state_dir, run_id)["phase"] not in ("SYNCED",):
+        raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
+    repo = Path(project.repo)
+    git(repo, "fetch", "-q", "origin", pr["headRefName"], pr["baseRefName"])
+    worktree = worktree_path(repo, run_id)
+    if worktree.exists():
+        git(repo, "worktree", "remove", "--force", str(worktree))
+    git(repo, "worktree", "add", "-q", "-B", f"harness/{run_id}", str(worktree), f"origin/{pr['headRefName']}")
+    if (repo / "AGENTS.md").is_file() and not (worktree / "AGENTS.md").exists():
+        (worktree / "AGENTS.md").write_text((repo / "AGENTS.md").read_text())
+    ref = re.search(r"\[([A-Za-z]+-\d+)\]", pr["title"])
+    s = {"id": run_id, "kind": "sync", "pr_number": pr["number"], "pr": pr.get("url"), "title": pr["title"],
+         "ref": ref.group(1).upper() if ref else f"PR-{pr['number']}", "phase": "PREPARE", "target": pr["baseRefName"],
+         "base": f"origin/{pr['headRefName']}", "base_sha": git(repo, "rev-parse", "--short", f"origin/{pr['headRefName']}"),
+         "branch": pr["headRefName"], "worktree": str(worktree), "worker": worker, "reviewer": reviewer, "tasks": [],
+         "fixes": 0}
+    save(state_dir, s)
+    if project.prepare:
+        code, tail = shell(project.prepare, worktree)
+        if code:
+            s.update(phase="PREPARE_FAILED", error=tail)
+            save(state_dir, s)
+            raise KanbanError(f"{run_id}: prepare failed:\n{tail}")
+    created = json.loads(kanban("create", f"PR #{pr['number']}: merge {pr['baseRefName']} in", "--body",
+                                sync_brief(project, pr, s, why, detail), "--assignee", worker,
+                                "--workspace", f"dir:{worktree}", "--completion-contract", "local-only",
+                                "--max-runtime", "2h", "--max-retries", str(MAX_BOARD_RETRIES),
+                                "--idempotency-key", f"harness:{run_id}:{s['base_sha']}", "--json"))
+    s["tasks"].append(created["id"])
+    s["phase"] = "RUNNING"
+    save(state_dir, s)
+    return s
+
+
+def sync_ready(project, state_dir, s, notify):
+    """Board task done for a sync run: the base is in, the check passes, then a fast-forward push."""
+    worktree = Path(s["worktree"])
+    if git(worktree, "status", "--porcelain"):
+        return verify_failed(project, state_dir, s, "The worktree has uncommitted changes after review: commit "
+                             "them (or remove them), then request review again.", notify)
+    if subprocess.run(["git", "-C", str(worktree), "merge-base", "--is-ancestor", f"origin/{s['target']}", "HEAD"],
+                      capture_output=True).returncode:
+        return verify_failed(project, state_dir, s, f"origin/{s['target']} is not merged into HEAD yet: run "
+                             f"`git merge origin/{s['target']}`, resolve, commit, then request review again.", notify)
+    head = git(worktree, "rev-parse", "HEAD")
+    if project.verify:
+        code, tail = shell(project.verify.replace("{base}", f"origin/{s['target']}"), worktree)
+        s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
+        if code:
+            return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
+                                 notify)
+    git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
+    s.update(phase="SYNCED", pushed=head)
+    save(state_dir, s)
+    notify(f"ℹ️ PR #{s['pr_number']} «{s['title']}»: подтянут {s['target']}, конфликт разрешён.")
+    return s["phase"]
+
+
 def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_gate):
     """Board task done for a fix run: verify, then publish at once; a thread left undecided waits for the
     orchestrator (`kanban blocked`), which records its verdict and runs `publish`."""
@@ -601,6 +685,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
         return fix_ready(project, state_dir, s, notify, tracker=tracker, post=post, gate=gate)
+    if s.get("kind") == "sync":
+        return sync_ready(project, state_dir, s, notify)
     worktree = Path(s["worktree"])
     if git(worktree, "status", "--porcelain"):
         return verify_failed(project, state_dir, s, "The worktree has uncommitted changes after review: commit "

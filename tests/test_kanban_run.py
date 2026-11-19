@@ -570,6 +570,31 @@ class FixPr(KanbanRun):
         return kanban_run.fix_pr(self.project, 9, self.state_dir, worker="worker", reviewer="reviewer",
                                  feedback=self.feedback, tracker=self.tracker)
 
+    def test_a_stack_conflict_goes_to_a_worker_and_the_merge_is_pushed_once_checked(self):
+        (self.repo / "x.py").write_text("x = 4\n")
+        git(self.repo, *ID, "commit", "-q", "-am", "master moves x")
+        git(self.repo, "push", "-q", "origin", "master")
+        pr = {"number": 9, "title": "feat: x five [NT-7]", "headRefName": "feat/nt-7/x", "baseRefName": "master",
+              "url": "https://pr/9"}
+        s = kanban_run.sync_pr(self.project, pr, self.state_dir, worker="worker", reviewer="reviewer",
+                               why="conflict", detail="x.py")
+        body = self.calls()[-1][self.calls()[-1].index("--body") + 1]
+        self.assertIn("git merge origin/master", body)
+        self.assertIn("x.py", body)
+        self.assertIn("Never push", body)
+        tree = Path(s["worktree"])
+        subprocess.run(["git", "-C", str(tree), *ID, "merge", "-q", "origin/master"], capture_output=True)
+        (tree / "x.py").write_text("x = 5\n")
+        git(tree, "add", "x.py")
+        git(tree, *ID, "commit", "-q", "--no-edit")
+        (tree / "ok.flag").write_text("")
+        self.board_set(s["tasks"][-1], "done")
+        self.assertEqual(kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append),
+                         "SYNCED")
+        log = git(self.dir / "origin.git", "log", "--format=%s", "feat/nt-7/x")
+        self.assertIn("master moves x", log)
+        self.assertTrue(self.sent[-1].startswith("ℹ️ PR #9"))
+
     def post(self, *args, cwd=None):
         self.posted.append(args)
         return "{}"

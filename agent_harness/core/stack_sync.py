@@ -1,0 +1,106 @@
+"""Keeping our PR stacks up to date (the owner's job switch `stack_sync`): a PR of ours whose base branch moved on
+(the release got commits, or the PR below got fixes) gets its base merged in, lowest PRs first, so the PR above
+sees the new head in the same pass. An ordinary merge commit, the project check, a fast-forward push; no
+rebase, no force. A conflict or a failed check goes to a worker once (`kanban_run.sync_pr`). An approved PR is
+left alone unless GitHub needs it updated (behind a base that requires it, or in conflict): a push would ask
+its reviewers again for nothing.
+
+`git` is the work on the repository (RealGit; a fake in the tests); the state file remembers which PRs a worker
+has, so a conflict is handed over once.
+"""
+import json
+import subprocess
+from pathlib import Path
+
+from . import kanban_run
+from .git_tools import git as run_git
+
+
+def bottom_up(prs):
+    """PRs whose base is not another one's head first, then the ones on top of them, level by level."""
+    heads = {p["headRefName"] for p in prs}
+    placed, out = set(), []
+    remaining = list(prs)
+    while remaining:
+        level = [p for p in remaining if p["baseRefName"] not in heads or p["baseRefName"] in placed]
+        if not level:                      # a cycle of bases cannot happen on GitHub; keep the rest as listed
+            level = remaining
+        level.sort(key=lambda p: p["number"])
+        out += level
+        placed |= {p["headRefName"] for p in level}
+        remaining = [p for p in remaining if p not in level]
+    return out
+
+
+def needs(pr, behind):
+    if not behind or pr.get("isDraft"):
+        return False
+    if pr.get("reviewDecision") == "APPROVED":
+        return pr.get("mergeStateStatus") in ("BEHIND", "DIRTY")
+    return True
+
+
+def run(prs, git, notify, state_path, busy=frozenset()):
+    """One pass over our open PRs; returns `{number: "synced" | "task"}` for what it did."""
+    state_path = Path(state_path)
+    handed = json.loads(state_path.read_text()) if state_path.exists() else {}
+    done = {}
+    for pr in bottom_up(prs):
+        key = str(pr["number"])
+        if pr["headRefName"] in busy:
+            continue
+        behind = git.is_behind(pr)
+        if not behind:
+            handed.pop(key, None)          # a worker's merge landed (or the base came back): free again
+            continue
+        if not needs(pr, behind) or key in handed:
+            continue
+        result, detail = git.merge_and_check(pr)
+        if result == "ok":
+            git.push(pr)
+            done[pr["number"]] = "synced"
+            notify(f"ℹ️ PR #{pr['number']} «{pr['title']}»: подтянут {pr['baseRefName']}.")
+            continue
+        git.start_task(pr, result, detail)
+        handed[key] = result
+        done[pr["number"]] = "task"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(handed))
+    return done
+
+
+class RealGit:
+    """The merges in one scratch worktree of the project (`.worktrees/stack-sync`, its node_modules kept between
+    passes); `start_task(pr, why, detail)` is the caller's (a worker on the board)."""
+
+    def __init__(self, project, start_task):
+        self.project, self.repo = project, Path(project.repo)
+        self.tree = kanban_run.worktree_path(self.repo, "stack-sync")
+        self.start_task = start_task
+
+    def is_behind(self, pr):
+        run_git(self.repo, "fetch", "-q", "origin", pr["baseRefName"], pr["headRefName"])
+        return subprocess.run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", f"origin/{pr['baseRefName']}",
+                               f"origin/{pr['headRefName']}"], capture_output=True).returncode != 0
+
+    def merge_and_check(self, pr):
+        if not self.tree.exists():
+            run_git(self.repo, "worktree", "add", "-q", "--detach", str(self.tree), f"origin/{pr['headRefName']}")
+        run_git(self.tree, "checkout", "-q", "--force", "--detach", f"origin/{pr['headRefName']}")
+        run_git(self.tree, "clean", "-qfd", "-e", "node_modules")
+        merged = subprocess.run(["git", "-C", str(self.tree), "merge", "-q", "--no-edit", f"origin/{pr['baseRefName']}"],
+                                capture_output=True, text=True)
+        if merged.returncode:
+            files = run_git(self.tree, "diff", "--name-only", "--diff-filter=U")
+            subprocess.run(["git", "-C", str(self.tree), "merge", "--abort"], capture_output=True)
+            return "conflict", files.replace("\n", ", ") or merged.stderr.strip()[-300:]
+        for command in (self.project.prepare,
+                        (self.project.verify or "").replace("{base}", f"origin/{pr['baseRefName']}")):
+            if command:
+                code, tail = kanban_run.shell(command, self.tree)
+                if code:
+                    return "check", tail[-1500:]
+        return "ok", ""
+
+    def push(self, pr):
+        run_git(self.tree, "push", "-q", "origin", f"HEAD:refs/heads/{pr['headRefName']}")

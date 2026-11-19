@@ -166,6 +166,11 @@ open a PR, move a card). `ask` pins a Yes/No question on the corkboard and the a
 after his answer (`agent_harness/approvals.py` reads the answer from corkboard's database); wired so far: opening
 a card's PR (after the check, which is not run again), publishing fixes on our PRs, and merging an approved,
 green PR of ours that sits on the release branch (a merge commit of that head; `gh pr merge --match-head-commit`).
+The job `stack_sync` (`agent_harness/stack_sync.py`, each `tick` while the mode is not paused): every open PR of
+ours whose base moved on gets the base merged in, lowest PRs first, with the project check before a fast-forward
+push; never a rebase or a force push. A conflict or a failing check becomes a board run for a worker
+(`kanban_run.sync_pr`, kind `sync`), pushed once checked. An approved PR is synced only when GitHub needs it
+(behind a base that requires it, or in conflict).
 `harness stop` pauses new cards; `harness stop-all` also blocks every live board task with
 the owner's reason (no corkboard pin, no orchestrator wake-up) and `harness start` resumes exactly those and the
 mode before the stop. `harness tracker epics|cards <project> --json` feeds the queue picker.

@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Keeping our PR stacks up to date: a PR whose base moved on gets the base merged in (an ordinary merge, checked,
+pushed), lower PRs first; a conflict or a failed check goes to a worker once; an approved PR is left alone unless
+GitHub needs it updated (behind the release, or in conflict)."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_harness import stack_sync  # noqa: E402
+
+
+def pr(number, head, base, decision=None, state="BLOCKED"):
+    return {"number": number, "headRefName": head, "baseRefName": base, "reviewDecision": decision,
+            "mergeStateStatus": state, "isDraft": False, "title": f"PR {number}"}
+
+
+class Order(unittest.TestCase):
+    def test_lower_prs_come_first(self):
+        prs = [pr(3, "c", "b"), pr(1, "a", "release"), pr(2, "b", "a"), pr(9, "z", "release")]
+        self.assertEqual([p["number"] for p in stack_sync.bottom_up(prs)], [1, 9, 2, 3])
+
+
+class Needs(unittest.TestCase):
+    def test_up_to_date_needs_nothing(self):
+        self.assertFalse(stack_sync.needs(pr(1, "a", "release"), behind=False))
+
+    def test_behind_and_not_approved_is_synced(self):
+        self.assertTrue(stack_sync.needs(pr(1, "a", "release"), behind=True))
+
+    def test_an_approved_pr_is_synced_only_when_github_needs_it(self):
+        self.assertFalse(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="CLEAN"), behind=True))
+        self.assertTrue(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="BEHIND"), behind=True))
+        self.assertTrue(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="DIRTY"), behind=True))
+
+    def test_a_draft_is_left_alone(self):
+        self.assertFalse(stack_sync.needs(dict(pr(1, "a", "release"), isDraft=True), behind=True))
+
+
+class Git:
+    """A fake of the git work: which merges conflict, which checks fail, what was pushed."""
+    def __init__(self, behind=(), conflicts=(), failing=()):
+        self.behind, self.conflicts, self.failing = set(behind), set(conflicts), set(failing)
+        self.pushed, self.tasks = [], []
+
+    def is_behind(self, p):
+        return p["headRefName"] in self.behind
+
+    def merge_and_check(self, p):
+        if p["headRefName"] in self.conflicts:
+            return "conflict", "x.ts"
+        if p["headRefName"] in self.failing:
+            return "check", "lint failed"
+        return "ok", ""
+
+    def push(self, p):
+        self.pushed.append(p["number"])
+        # pushing a lower PR moves the base of the PR above it
+        for head, base in (("a", "b"),):
+            if p["headRefName"] == head:
+                self.behind.add(base)
+
+    def start_task(self, p, why, detail):
+        self.tasks.append((p["number"], why))
+
+
+class Run(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(tempfile.mkdtemp()) / "stack-sync.json"
+        self.notes = []
+
+    def run_once(self, prs, git, busy=()):
+        return stack_sync.run(prs, git, self.notes.append, self.state, busy=set(busy))
+
+    def test_a_clean_merge_is_pushed_and_the_pr_above_follows_in_the_same_pass(self):
+        git = Git(behind={"a"})
+        self.assertEqual(self.run_once([pr(2, "b", "a"), pr(1, "a", "release")], git), {1: "synced", 2: "synced"})
+        self.assertEqual(git.pushed, [1, 2])
+
+    def test_a_conflict_goes_to_a_worker_once(self):
+        git = Git(behind={"a"}, conflicts={"a"})
+        self.run_once([pr(1, "a", "release")], git)
+        self.run_once([pr(1, "a", "release")], git)
+        self.assertEqual((git.pushed, git.tasks), ([], [(1, "conflict")]))
+
+    def test_a_failed_check_after_the_merge_goes_to_a_worker_and_nothing_is_pushed(self):
+        git = Git(behind={"a"}, failing={"a"})
+        self.assertEqual(self.run_once([pr(1, "a", "release")], git), {1: "task"})
+        self.assertEqual((git.pushed, git.tasks), ([], [(1, "check")]))
+
+    def test_a_branch_a_run_works_on_is_skipped(self):
+        git = Git(behind={"a"})
+        self.assertEqual(self.run_once([pr(1, "a", "release")], git, busy={"a"}), {})
+        self.assertEqual(git.pushed, [])
+
+
+def sh(cwd, *args):
+    import subprocess
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+class RealGitOnARepo(unittest.TestCase):
+    """The real merge work against a local origin: a clean merge is checked and pushed as a fast-forward, a
+    conflict is aborted and named."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        d = Path(tempfile.mkdtemp())
+        self.origin, self.repo = d / "origin.git", d / "repo"
+        sh(d, "init", "-q", "--bare", "-b", "release", str(self.origin))
+        self.repo.mkdir()
+        sh(self.repo, "init", "-q", "-b", "release")
+        for k, v in (("user.name", "t"), ("user.email", "t@e")):
+            sh(self.repo, "config", k, v)
+        (self.repo / "a.txt").write_text("1\n")
+        sh(self.repo, "add", "a.txt")
+        sh(self.repo, "commit", "-q", "-m", "base")
+        sh(self.repo, "remote", "add", "origin", str(self.origin))
+        sh(self.repo, "push", "-q", "origin", "release")
+        sh(self.repo, "checkout", "-q", "-b", "feat")
+        (self.repo / "b.txt").write_text("feature\n")
+        sh(self.repo, "add", "b.txt")
+        sh(self.repo, "commit", "-q", "-m", "feature")
+        sh(self.repo, "push", "-q", "origin", "feat")
+        sh(self.repo, "checkout", "-q", "release")
+        self.project = SimpleNamespace(repo=str(self.repo), prepare=None, verify="test -f a.txt")
+        self.tasks = []
+        self.git = stack_sync.RealGit(self.project, lambda pr, why, detail: self.tasks.append(why))
+        self.pr = pr(5, "feat", "release")
+
+    def release_gets(self, text):
+        (self.repo / "a.txt").write_text(text)
+        sh(self.repo, "commit", "-q", "-am", "release moves")
+        sh(self.repo, "push", "-q", "origin", "release")
+
+    def test_a_clean_merge_is_checked_and_pushed(self):
+        self.assertFalse(self.git.is_behind(self.pr))
+        self.release_gets("2\n")
+        self.assertTrue(self.git.is_behind(self.pr))
+        self.assertEqual(self.git.merge_and_check(self.pr), ("ok", ""))
+        self.git.push(self.pr)
+        self.assertFalse(self.git.is_behind(self.pr))
+        self.assertEqual(sh(self.origin, "show", "feat:a.txt"), "2")
+
+    def test_a_conflict_is_aborted_and_named(self):
+        sh(self.repo, "checkout", "-q", "feat")
+        (self.repo / "a.txt").write_text("feat side\n")
+        sh(self.repo, "commit", "-q", "-am", "feat edits a")
+        sh(self.repo, "push", "-q", "origin", "feat")
+        sh(self.repo, "checkout", "-q", "release")
+        self.release_gets("release side\n")
+        self.assertEqual(self.git.merge_and_check(self.pr), ("conflict", "a.txt"))
+        self.assertEqual(sh(self.git.tree, "status", "--porcelain"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
