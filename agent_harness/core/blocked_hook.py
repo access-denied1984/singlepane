@@ -1,0 +1,99 @@
+"""Shell hook for the worker event `kanban_task_blocked`: react to a blocked board task at once, with no timer.
+
+Hermes runs it in the worker's profile and pipes the event JSON to stdin. Every block wakes the orchestrator through
+the gateway's webhook route `kanban-blocked`, with a kind: `question` (a first block), `review_limit` (the reviewer
+stopped at the round limit, `review_cap.py`: the orchestrator decides each open finding), or `repeat` (the same
+block again: the orchestrator must not unblock it a second time; it decides itself or asks the owner one question
+in his language). A repeat wakes it once per recurrence count. The hook itself never sends text to the owner, and a
+block the owner made (`Stopped by the owner`) wakes nobody. Stdlib only: it runs in a bare subprocess.
+
+Hook entry in each worker profile's config.yaml:
+  hooks:
+    kanban_task_blocked:
+      - command: env PYTHONPATH=/home/user/agent-playbook/harness python3 -m agent_harness.blocked_hook
+"""
+import hashlib
+import hmac
+import json
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+EVENT = "kanban_task_blocked"
+ROUTE = "kanban-blocked"
+URL = f"http://127.0.0.1:8644/webhooks/{ROUTE}"
+OWNER_MADE = "Stopped by the owner"
+REVIEW_LIMIT = "Review limit:"            # review_cap.LIMIT_REASON: the reviewer's block at the round limit
+DEFAULT_HOME = Path.home() / ".hermes"   # the route and its secret live in the default profile, not the worker's
+STATE = DEFAULT_HOME / "harness-blocked"
+REPEAT_LIMIT = 2                          # the board's own BLOCK_RECURRENCE_LIMIT
+
+
+def last_block(events):
+    return next((e["payload"] for e in reversed(events) if e.get("kind") in ("blocked", "block_loop_detected")), {})
+
+
+def decide(payload, events, notified):
+    """What to do for one hook payload: {"do": "wake", "body"} | {"do": "owner", "text", "recurrences"} | {"do": "none"}."""
+    extra = payload.get("extra") or {}
+    task = extra.get("task_id")
+    if payload.get("hook_event_name") != EVENT or not task:
+        return {"do": "none"}
+    reason = extra.get("reason") or ""
+    if reason.startswith(OWNER_MADE):
+        return {"do": "none"}
+    recurrences = last_block(events).get("recurrences") or 1
+    kind = "review_limit" if reason.startswith(REVIEW_LIMIT) else "question"
+    if recurrences >= REPEAT_LIMIT:
+        if recurrences <= notified:
+            return {"do": "none"}
+        kind = "repeat"
+    body = {"event_type": EVENT, "profile": payload.get("profile"),
+            "extra": {"task_id": task, "kind": kind, "reason": reason, "assignee": extra.get("assignee"),
+                      "run_id": extra.get("run_id")}}
+    return {"do": "wake", "body": body, "recurrences": recurrences}
+
+
+def signed_headers(body, secret):
+    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return {"Content-Type": "application/json", "X-Hub-Signature-256": f"sha256={digest}"}
+
+
+def notified(state, task):
+    try:
+        return int(json.loads((state / f"{task}.json").read_text())["recurrences"])
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
+def remember(state, task, recurrences):
+    state.mkdir(parents=True, exist_ok=True)
+    (state / f"{task}.json").write_text(json.dumps({"recurrences": recurrences}))
+
+
+def route_secret():
+    routes = json.loads((DEFAULT_HOME / "webhook_subscriptions.json").read_text())
+    return routes[ROUTE]["secret"]
+
+
+def board_events(task):
+    done = subprocess.run(["hermes", "kanban", "show", task, "--json"], capture_output=True, text=True, timeout=30)
+    return json.loads(done.stdout).get("events", []) if done.returncode == 0 else []
+
+
+def main():
+    payload = json.load(sys.stdin)
+    task = (payload.get("extra") or {}).get("task_id")
+    action = decide(payload, board_events(task) if task else [], notified(STATE, task) if task else 0)
+    if action["do"] == "wake":
+        body = json.dumps(action["body"]).encode()
+        request = urllib.request.Request(URL, body, signed_headers(body, route_secret()), method="POST")
+        urllib.request.urlopen(request, timeout=10).read()
+        if action["body"]["extra"]["kind"] == "repeat":
+            remember(STATE, task, action["recurrences"])
+    print("{}")
+
+
+if __name__ == "__main__":
+    main()

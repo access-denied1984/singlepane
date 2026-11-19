@@ -422,7 +422,7 @@ class KanbanRun(unittest.TestCase):
 
 
 class FixPr(KanbanRun):
-    """Our own PR's review threads: worker assesses and fixes on the PR branch; nothing goes out before «ок»."""
+    """Our own PR's review threads: worker assesses and fixes on the PR branch; it goes out once verified and every thread is decided."""
 
     def setUp(self):
         super().setUp()
@@ -474,7 +474,11 @@ class FixPr(KanbanRun):
         self.assertEqual((s["branch"], s["reviewers"], s["ref"]), ("feat/nt-7/x", ["alice"], "NT-7"))
         self.assertEqual((Path(s["worktree"]) / "x.py").read_text(), "x = 5\n")   # the PR head
 
-    def test_done_and_verified_waits_for_the_owner_then_publish_pushes_and_replies(self):
+    def deliver_fix(self, run_id):
+        return kanban_run.deliver(self.project, self.state_dir, run_id, self.tracker, self.sent.append,
+                                  post=self.post)
+
+    def test_done_and_verified_is_published_at_once_and_the_owner_gets_one_line(self):
         s = self.start_fix()
         tree = Path(s["worktree"])
         (tree / "x.py").write_text("x = 6\n")
@@ -484,14 +488,13 @@ class FixPr(KanbanRun):
                                                        "why": "Six, from the constant.",
                                                        "reply": "suggestion (non-blocking): used the constant."}]))
         self.board_set("t_1", "done")
-        self.assertEqual(self.deliver("nt-pr9"), "WAITING_OK")
-        self.assertIn("🔁 исправлено по-другому, ответим в треде: 1", self.sent[-1])
-        self.assertIn("Что сделать: ответь «ок 9»", self.sent[-1])
-        self.assertNotIn("x = 6", git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"))   # nothing pushed yet
-        self.assertEqual(self.tracker.moves, [(7, "fix")])        # the review asked for changes
-        phase = kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post,
-                                   tracker=self.tracker)
+        phase = self.deliver_fix("nt-pr9")
         self.assertEqual(phase, "PUBLISHED")
+        [line] = self.sent
+        self.assertTrue(line.startswith("ℹ️ PR #9"))
+        self.assertIn("alice", line)
+        self.assertNotIn("Что сделать", line)
+        self.assertNotIn("«ок", line)
         self.assertEqual(self.tracker.moves, [(7, "fix"), (7, "pr-review")])   # the fixes are out for review again
         self.assertEqual(git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"), "x = 6")
         self.assertIn("t=T1", self.posted[0])
@@ -508,7 +511,8 @@ class FixPr(KanbanRun):
             {"thread": "T1", "verdict": "owner", "why": "Which first?", "reply": None},
             {"thread": "T2", "verdict": "fixed", "why": "done", "reply": None}]))
         self.board_set("t_1", "done")
-        self.deliver("nt-pr9")
+        self.assertEqual(self.deliver_fix("nt-pr9"), "WAITING_DECISION")
+        self.assertEqual(self.posted, [])                     # nothing goes out while a thread is undecided
         [item] = kanban_run.owner_threads(self.state_dir)
         self.assertEqual((item["run"], item["pr"], item["threads"]), ("nt-pr9", 9, [{"thread": "T1", "why": "Which first?"}]))
         self.assertTrue(item["assessment"].endswith("nt-pr9.assessment.json"))
@@ -517,17 +521,18 @@ class FixPr(KanbanRun):
         Path(s["assessment"]).write_text(json.dumps([
             {"thread": "T1", "verdict": "disagree", "why": "Reset is the card's contract.", "reply": "Kept."},
             {"thread": "T2", "verdict": "fixed", "why": "done", "reply": None}]))
-        self.assertEqual(kanban_run.announce_fix(self.state_dir, "nt-pr9", self.sent.append), "WAITING_OK")
+        self.assertEqual(kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post),
+                         "PUBLISHED")
         self.assertEqual(len(self.sent), 1)
-        self.assertIn("Что сделать: ответь «ок 9»", self.sent[0])
+        self.assertTrue(self.sent[0].startswith("ℹ️ PR #9"))
         self.assertEqual(kanban_run.owner_threads(self.state_dir), [])
 
     def test_a_thread_for_the_owner_blocks_publish(self):
         s = self.start_fix()
         Path(s["assessment"]).write_text(json.dumps([{"thread": "T1", "verdict": "owner", "why": "?", "reply": None}]))
         self.board_set("t_1", "done")
-        self.deliver("nt-pr9")
-        with self.assertRaisesRegex(kanban_run.KanbanError, "owner's decision"):
+        self.deliver_fix("nt-pr9")
+        with self.assertRaisesRegex(kanban_run.KanbanError, "undecided"):
             kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post)
 
     def test_sweep_skips_the_assessment_file_beside_the_run(self):
@@ -548,11 +553,11 @@ class FixPr(KanbanRun):
         self.assertEqual((card["phase"], card["step"], card["current"]), ("RUN", "reviewer on board task t_1", "2"))
         self.assertEqual([t["title"] for t in card["tasks"]], ["worker: handed to review", "reviewer: working"])
         self.assertEqual(card["last"], "Fixed it.")
-        s["phase"] = "WAITING_OK"
+        s["phase"] = "WAITING_DECISION"
         board[0]["task"]["status"] = "done"
         card = kanban_run.view(s, board)
-        self.assertEqual((card["phase"], card["options"]), ("WAITING_OWNER", ["ок 9"]))
-        self.assertIn("alice", card["question"])
+        self.assertEqual((card["phase"], card["options"], card["question"]), ("RUN", [], None))
+        self.assertIn("orchestrator", card["step"])
 
     def test_board_tasks_come_back_in_order_and_an_unknown_one_is_skipped(self):
         for _ in range(3):

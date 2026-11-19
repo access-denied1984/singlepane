@@ -191,9 +191,6 @@ def run_kanban_command(args, machine):
         if args.action == "publish":
             print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project)))
             return 0
-        if args.action == "announce":
-            print(kanban_run.announce_fix(state_dir, args.run, notify))
-            return 0
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
@@ -235,10 +232,8 @@ def main(argv=None):
     kb_fix.add_argument("--worker", metavar="PROFILE", help="the writer's profile (default: the least busy pool)")
     kb_fix.add_argument("--reviewer", metavar="PROFILE",
                         help="the reviewer's profile (default: the least busy pool of another family)")
-    kb_actions.add_parser("publish", help="the owner's «ок <PR>»: push the fixes, post replies, ask reviewers again"
-                          ).add_argument("run")
-    kb_actions.add_parser("announce", help="tell the owner the fixes wait for his «ок <PR>» (after the orchestrator "
-                          "settled the owner threads)").add_argument("run")
+    kb_actions.add_parser("publish", help="a verified fix run whose open threads the orchestrator decided: push the "
+                          "fixes, post replies, ask reviewers again").add_argument("run")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
     kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")

@@ -20,13 +20,15 @@ pressure (`governor.pressure`), the reviewer the least busy open pool of another
 Codex reviews, and the other way round), else another pool of the same family. `--worker` and `--reviewer` name
 profiles and override the choice. The card's body has a "Who does what" list with the role file of each profile.
 The writer hands off with `kanban_request_review` to the reviewer's profile, which answers with
-`kanban_request_changes` or completes the task. When the task is done, `harness kanban sweep` (cron `harness-kanban-sweep`, no agent) runs
-`verify` on the head; a failure goes back to the worker as a child task (at most twice, then the owner), a pass
+`kanban_request_changes` or completes the task. When the task is done, the shell hook `kanban_task_completed` (`harness/on-board-done.sh`, in every worker
+profile) starts `harness kanban sweep` in the background, which runs `verify` on the head; a failure goes back to the worker as a child task (at most twice, then the owner), a pass
 pushes and opens the PR with the project's labels and reviewers. A blocked task (`kanban_block`) is reported to
 the owner once. State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
 
 Review remarks on our own open PR: `harness kanban fix-pr <project> <PR>` assesses every thread and fixes on the
-PR branch; the owner's «ок <PR>» runs `harness kanban publish <run>` (push, replies, reviewers asked again).
+PR branch. Once the board task is done and the project check passes, the push, the replies and the new review
+request go out by themselves and the owner gets one line; a thread the writer left undecided waits for the
+orchestrator, which records its verdict and runs `harness kanban publish <run>`.
 `harness kanban list [--json]` lists the runs (the agent-harness desktop plugin reads it); `show <run>` prints one.
 
 Roles: `roles/worker.md` and `roles/reviewer.md`, section "On the Hermes Kanban board"; a profile reads the role
@@ -40,7 +42,11 @@ Rules that answer observed failures:
 - A worker after `NO_GO` first states the root cause and rereads the affected module, then changes code.
 - A worker does not edit its own red tests while making them pass, unless a reviewer found a flaw in them.
 - A reviewer reports every finding in one pass. Round 2 sees only the fix diff and its own previous findings; a
-  new `must` there is allowed only on changed lines.
+  new `must` there is allowed only where the fix broke something that worked.
+- The round limit is code: the shell hook `agent_harness/review_cap.py` (`pre_tool_call`, matcher
+  `kanban_request_changes`, in every worker profile) allows one round of changes per task and then tells the
+  reviewer to complete or block with `Review limit: ...`. `blocked_hook.py` wakes the orchestrator with that kind;
+  it decides each open finding, and a comment `Decision: one more round` grants one more round, once per task.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves

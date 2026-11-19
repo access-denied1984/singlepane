@@ -342,8 +342,9 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
     return s
 
 
-def fix_ready(project, state_dir, s, notify):
-    """Board task done for a fix run: verify, then hold everything for the owner's «ок <PR>»."""
+def fix_ready(project, state_dir, s, notify, tracker=None, post=None):
+    """Board task done for a fix run: verify, then publish at once; a thread left undecided waits for the
+    orchestrator (`kanban blocked`), which records its verdict and runs `publish`."""
     worktree = Path(s["worktree"])
     if git(worktree, "status", "--porcelain"):
         return verify_failed(project, state_dir, s, "The worktree has uncommitted changes after review: commit "
@@ -360,45 +361,22 @@ def fix_ready(project, state_dir, s, notify):
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
-    s.update(phase="WAITING_OK", ready=head)
+    s.update(phase="WAITING_DECISION", ready=head)
     save(state_dir, s)
-    return announce(s, assessment, notify)
-
-
-def announce_fix(state_dir, run_id, notify):
-    """Tells the owner the fixes wait for his «ок <PR>», once no thread is left for the owner to decide."""
-    s = load(state_dir, run_id)
-    if s.get("kind") != "fix" or s["phase"] != "WAITING_OK":
-        raise KanbanError(f"{run_id} is not a fix run waiting for the owner's ok (phase {s['phase']})")
-    return announce(s, json.loads(Path(s["assessment"]).read_text()), notify)
-
-
-def announce(s, assessment, notify):
-    count = {k: sum(1 for i in assessment if i.get("verdict") == k) for k in ("fixed", "fixed_differently", "disagree", "owner")}
-    who = ", ".join(s["reviewers"]) or "никого"
-    lines = [f"🛠 PR #{s['pr_number']} «{s['title']}»: правки по замечаниям готовы, проверка прошла.",
-             f"✅ исправлено как просили: {count['fixed']}",
-             f"🔁 исправлено по-другому, ответим в треде: {count['fixed_differently']}",
-             f"✋ не согласны, ответим в треде: {count['disagree']}"]
-    for item in assessment:
-        if item.get("verdict") in ("fixed_differently", "disagree"):
-            lines.append(f"   • {item.get('why', '')}")
-    if count["owner"]:
-        return s["phase"]      # the orchestrator settles these threads (`kanban blocked`) and the owner is told after
-    lines.append(f"Что сделать: ответь «ок {s['pr_number']}» — запушу, отвечу в тредах и попрошу {who} посмотреть "
-                 f"снова. Не согласен с чем-то — напиши, что поменять.")
-    notify("\n".join(lines))
-    return s["phase"]
+    if any(item.get("verdict") == "owner" for item in assessment):
+        return s["phase"]      # the orchestrator settles these threads (`kanban blocked`), then runs `publish`
+    return publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker)
 
 
 def publish(project, state_dir, run_id, notify, post=gh, tracker=None):
-    """«ок <PR>»: push the fixes, post the replies, request the reviewers again."""
+    """A verified fix run with every thread decided: push the fixes, post the replies, request the reviewers
+    again, and tell the owner in one line what went out."""
     s = load(state_dir, run_id)
-    if s.get("kind") != "fix" or s["phase"] != "WAITING_OK":
-        raise KanbanError(f"{run_id} is not a fix run waiting for the owner's ok (phase {s['phase']})")
+    if s.get("kind") != "fix" or s["phase"] != "WAITING_DECISION":
+        raise KanbanError(f"{run_id} is not a verified fix run (phase {s['phase']})")
     assessment = json.loads(Path(s["assessment"]).read_text())
     if any(item.get("verdict") == "owner" for item in assessment):
-        raise KanbanError(f"{run_id}: a thread waits for the owner's decision; record it in {s['assessment']} first")
+        raise KanbanError(f"{run_id}: a thread is undecided; record its verdict in {s['assessment']} first")
     worktree = Path(s["worktree"])
     git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
     posted = 0
@@ -414,12 +392,15 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None):
     s.update(phase="PUBLISHED", pushed=git(worktree, "rev-parse", "HEAD"), replies=posted)
     move(project, tracker, s, "published")
     save(state_dir, s)
-    notify(f"📤 PR #{s['pr_number']}: отправлено. Push {s['pushed'][:9]}, ответов в тредах: {posted}, повторное ревью "
-           f"запрошено у: {', '.join(s['reviewers']) or 'никого'}.\nОт тебя ничего не нужно, ждём ревьюера.")
+    fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))
+    declined = sum(1 for item in assessment if item.get("verdict") == "disagree")
+    again = f"попросили {', '.join(s['reviewers'])} посмотреть снова" if s["reviewers"] else "повторное review не нужно"
+    notify(f"ℹ️ PR #{s['pr_number']} «{s['title']}»: исправлено замечаний: {fixed}, не согласились и ответили: "
+           f"{declined}; {again}.")
     return s["phase"]
 
 
-PHASES = {"RUNNING": "RUN", "VERIFY_FIX": "RUN", "PREPARE": "RUN", "WAITING_OK": "WAITING_OWNER",
+PHASES = {"RUNNING": "RUN", "VERIFY_FIX": "RUN", "PREPARE": "RUN", "WAITING_DECISION": "RUN",
           "WAITING_OWNER": "WAITING_OWNER", "NO_CHANGES": "WAITING_OWNER", "PREPARE_FAILED": "STOPPED",
           "PR_OPEN": "DONE", "PUBLISHED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED"}
 OUTCOMES = {"review_requested": "handed to review", "changes_requested": "changes requested", "completed": "approved",
@@ -446,7 +427,9 @@ def view(s, board, steps=()):
                       "status": "working" if r.get("outcome") is None and not r.get("ended_at") else
                       "accepted" if r.get("outcome") == "completed" else "submitted"} for i, r in enumerate(runs)]}
     live = runs[-1] if runs and not runs[-1].get("ended_at") else None
-    if blocked_step and phase == "RUN":
+    if s["phase"] == "WAITING_DECISION":
+        out["step"] = "the orchestrator decides the threads left open, then the fixes go out"
+    elif blocked_step and phase == "RUN":
         reason = next((e["payload"].get("reason") for e in reversed(blocked_step.get("events", []))
                        if e.get("kind") == "blocked" and e.get("payload")), None) or "see the board"
         out["step"] = f"blocked, the orchestrator is settling it: {reason[:140]}"
@@ -457,16 +440,11 @@ def view(s, board, steps=()):
         out["step_since"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(live["started_at"])))
         out["current"] = str(len(runs))
     elif phase == "RUN" and s["phase"] in ("RUNNING", "VERIFY_FIX") and task.get("status") == "done":
-        out["step"] = "project check and delivery (next sweep, every 5 min)"
+        out["step"] = "project check and delivery"
     done = [r for r in runs if r.get("summary")]
     if done:
         out["last"] = done[-1]["summary"].splitlines()[0][:240]
-    if s["phase"] == "WAITING_OK":
-        number = s.get("pr_number")
-        out.update(question=f"PR #{number}: review feedback is ready. Push it, post the replies and ask "
-                            f"{', '.join(s.get('reviewers') or []) or 'nobody'} again?",
-                   question_from="harness", options=[f"ок {number}"], recommendation=f"ок {number}")
-    elif phase == "WAITING_OWNER" and not steps:
+    if phase == "WAITING_OWNER" and not steps:
         reason = next((e.get("payload", {}).get("reason") for shown in reversed(board)
                        for e in reversed(shown.get("events", [])) if e.get("kind") == "blocked"), None)
         out.update(question=reason or s.get("error") or "see the board task", question_from="board")
@@ -523,12 +501,12 @@ def agent_blocks(state_dir, board=None, crashes_too=False):
 
 def owner_threads(state_dir):
     """Fix runs whose assessment has threads the writer left to the owner: the orchestrator decides them (a code
-    change goes back to a writer, a question is answered), records the verdict in the assessment and the owner gets
-    the usual «ок <PR>» message when none is left."""
+    change goes back to a writer, a question is answered), records the verdict in the assessment and runs
+    `publish` when none is left."""
     out = []
     for path in run_files(state_dir):
         s = json.loads(path.read_text())
-        if s.get("kind") != "fix" or s.get("phase") != "WAITING_OK":
+        if s.get("kind") != "fix" or s.get("phase") != "WAITING_DECISION":
             continue
         asked = [{"thread": i["thread"], "why": i.get("why", "")}
                  for i in json.loads(Path(s["assessment"]).read_text()) if i.get("verdict") == "owner"]
@@ -558,7 +536,7 @@ def board_blocks(state_dir, listed=None, board=None):
     return out
 
 
-def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
+def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None):
     s = load(state_dir, run_id)
     if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
         return s["phase"]
@@ -579,7 +557,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr):
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
-        return fix_ready(project, state_dir, s, notify)
+        return fix_ready(project, state_dir, s, notify, tracker=tracker, post=post)
     worktree = Path(s["worktree"])
     if git(worktree, "status", "--porcelain"):
         return verify_failed(project, state_dir, s, "The worktree has uncommitted changes after review: commit "
