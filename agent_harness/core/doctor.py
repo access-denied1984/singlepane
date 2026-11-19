@@ -145,7 +145,7 @@ def github():
 def tracker_reachable(project):
     def check():
         from . import tracker
-        tracker.build(project).columns()
+        tracker.build(project).reachable()
         return True, ""
     return check
 
@@ -191,12 +191,13 @@ def checks(machine):
     out = [("owner channel", True, owner_channel(machine.owner_channel)),
            ("default model", True, lambda: model(datetime.now(timezone.utc))),
            ("webhook route", True, webhook_route),
-           ("GitHub login", True, github),
            ("worker hooks", True, worker_hooks(profiles)),
            ("project rules", True, project_rules(list(machine.projects.values()))),
            ("tick timer", False, tick_timer),
            ("GitHub watch", False, user_service("harness-watch")),
            ("desktop tab", False, desktop_copy),
            ("orchestrator", False, orchestrator_answers)]
+    if any(p.delivery == "pr" for p in machine.projects.values()):
+        out.append(("GitHub login", True, github))
     out += [(f"tracker of {p.name}", True, tracker_reachable(p)) for p in machine.projects.values()]
     return out

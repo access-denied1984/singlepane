@@ -81,6 +81,23 @@ class ProjectRules(unittest.TestCase):
         self.assertEqual(doctor.project_rules(projects[:1])(), (True, ""))
 
 
+class Scope(unittest.TestCase):
+    def test_the_github_login_is_checked_only_when_a_project_delivers_by_pull_request(self):
+        push = SimpleNamespace(name="a", repo="/r", delivery="push")
+        pr = SimpleNamespace(name="b", repo="/r", delivery="pr")
+        machine = SimpleNamespace(pools={}, owner_channel="telegram", projects={"a": push})
+        self.assertNotIn("GitHub login", [name for name, _, _ in doctor.checks(machine)])
+        machine.projects["b"] = pr
+        self.assertIn("GitHub login", [name for name, _, _ in doctor.checks(machine)])
+
+    def test_the_tracker_check_asks_the_tracker_if_it_is_reachable(self):
+        from unittest import mock
+        built = SimpleNamespace(reachable=mock.Mock())
+        with mock.patch("agent_harness.tracker.build", lambda project: built):
+            self.assertEqual(doctor.tracker_reachable(SimpleNamespace(name="a"))(), (True, ""))
+        built.reachable.assert_called_once_with()
+
+
 class TickPass(unittest.TestCase):
     """A real tick reports each problem and keeps the result; the tab's dry run reads it without probing."""
 
