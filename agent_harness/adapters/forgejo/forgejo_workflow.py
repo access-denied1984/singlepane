@@ -1,0 +1,702 @@
+"""The card process of a Forgejo project, run from its data (`workflow_data.Statuses`).
+
+One executor for every project that has a structured `[statuses]` table: it reads the statuses, the form and the
+markers from the table and knows no project, status or header field by name. It sits on the three mechanisms below it
+and adds only the rules: `Issues` (records and writes), `Relations` (parent and blocker edges) and `Claims` (who
+holds a card). Nothing is written before the rule that allows it has been checked; a write is read back by the
+mechanism that made it.
+
+A status change is a short sequence of writes: the execution marker of the body, the status label, the state of the
+card, the state of every epic above it (the cascade), the body again. A stop after the first write raises
+`PartialTransition` with the steps that landed; calling the same method again finishes the change, and it adds
+nothing to the journal: a claim or a release marker is written once, a state that already holds is not sent again,
+and the cascade is walked again from the card up, so an epic chain that stopped midway is closed or opened as a
+whole by the repeat.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import workflow_data as data
+from .forgejo_issues import Issues, Refused, _Carried, error
+from .forgejo_relations import Claims, Markers, ParentLine, Relations
+
+NUMBER_RE = re.compile(r"#?(?P<number>[1-9][0-9]*)")
+BULLET_RE = re.compile(r"(?:[-*]|[0-9]+\.)\s+")
+
+
+class PartialTransition(_Carried):
+    """Marker: a multi-write change stopped after some writes landed. `attached` is the steps already done,
+    `(name, detail)`; the same call again finishes the change."""
+
+
+@dataclass(frozen=True)
+class Task:
+    number: int
+    task_id: str | None
+    name: str
+    state: str
+    statuses: tuple[str, ...]
+    modules: tuple[str, ...]
+    label_ids: tuple[int, ...]
+    parent: int | None
+    body: str
+
+    @property
+    def open(self) -> bool:
+        return self.state == "open"
+
+    @property
+    def status_text(self) -> str:
+        if not self.statuses:
+            return "—"
+        return self.statuses[0] if len(self.statuses) == 1 else "several: " + ", ".join(self.statuses)
+
+    @property
+    def reference(self) -> str:
+        return f"{self.task_id or '—'} #{self.number} ({self.status_text})"
+
+    @property
+    def label(self) -> str:
+        return self.task_id or f"#{self.number}"
+
+
+def references(tasks: Sequence[Task]) -> str:
+    return ", ".join(task.reference for task in tasks) if tasks else "—"
+
+
+def header_end(lines: list[str]) -> int:
+    return next((index for index, line in enumerate(lines) if line.startswith("## ")), len(lines))
+
+
+def header_line(body: str, prefix: str) -> str | None:
+    lines = body.splitlines()
+    return next((line for line in lines[:header_end(lines)] if line.startswith(prefix)), None)
+
+
+def header_field(body: str, prefix: str) -> str:
+    line = header_line(body, prefix)
+    return (line.removeprefix(prefix).strip() or "—") if line is not None else "—"
+
+
+def section_lines(body: str, heading: str) -> list[str]:
+    lines = body.splitlines()
+    start = next((index for index, line in enumerate(lines) if line.strip() == heading), None)
+    if start is None:
+        return []
+    end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
+    return [line.strip() for line in lines[start + 1:end] if line.strip()]
+
+
+def heading_title(line: str) -> str | None:
+    found = re.fullmatch(r"\s*#{2,}\s+(.*?)\s*:?\s*", line)
+    return found.group(1).casefold() if found else None
+
+
+def has_section(body: str, heading: str) -> bool:
+    title = heading_title(heading)
+    return any(heading_title(line) == title for line in body.splitlines())
+
+
+def sections(body: str) -> dict[str, str]:
+    """The body by `## ` heading, the header under the empty one; a repeated heading is a ValueError."""
+    found: dict[str, list[str]] = {"": []}
+    current, fenced = "", False
+    for line in body.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        if line.startswith("## ") and not fenced:
+            current = line.strip()
+            if current in found:
+                raise ValueError(f"section {current} repeats")
+            found[current] = []
+        else:
+            found[current].append(line)
+    return {key: "\n".join(value).strip() for key, value in found.items()}
+
+
+class Steps:
+    """Records the writes of one change; a stop after the first of them is a `PartialTransition`."""
+
+    def __init__(self, flow: Workflow, label: str, repeat: str):
+        self.flow, self.label, self.repeat = flow, label, repeat
+        self.done: list[tuple[str, str]] = []
+
+    def __call__(self, name: str, detail: str, action: Callable[[], Any], record: bool = True) -> Any:
+        try:
+            result = action()
+        except PartialTransition:
+            raise
+        except Exception as failure:
+            if not self.done:
+                raise
+            raise error(self.flow.transport, PartialTransition,
+                        f"{self.label}: step «{name}» failed ({failure}); done: "
+                        + ", ".join(f"{n} {d}" for n, d in self.done) + f" — repeat {self.repeat}",
+                        getattr(failure, "status", None), tuple(self.done)) from None
+        if record:
+            self.done.append((name, detail))
+        return result
+
+    def read(self, action: Callable[[], Any]) -> Any:
+        return self("read", "", action, record=False)
+
+
+class Workflow:
+    """`issues`: the records. `statuses`: the parsed table. `modules`: module name -> description (the labels of
+    the module scope). `template`: the path of the card template that lists the placeholder lines."""
+
+    def __init__(self, issues: Issues, statuses: data.Statuses, *, modules: dict[str, str] | None = None,
+                 template: Path | str | None = None):
+        self.issues, self.statuses, self.form = issues, statuses, statuses.form
+        self.transport = issues.transport
+        self.relations = Relations(issues, ParentLine(self.form.parent_pattern, self.form.parent_template))
+        self.claims = Claims(issues, Markers(self.form.claim_prefix, self.form.release_prefix))
+        self.modules = dict(modules or {})
+        self.template = Path(template) if template else None
+        self.title_re = re.compile(rf"(?P<id>{self.form.id_pattern}){re.escape(self.form.title_separator)}(?P<name>.+)")
+        self.id_re = re.compile(self.form.id_pattern)
+        self.executor_re = re.compile(self.form.executor_pattern)
+        self.working = statuses.event("working")
+        self.takeable_status = statuses.event("takeable")
+        self.batch_status = statuses.event("batch")
+        self.epic_status = statuses.event("epic")
+        self.idea_status = statuses.event("idea")
+        self.owner_status = statuses.event("owner")
+
+    # -- cards ------------------------------------------------------------------------------------------------
+
+    def refuse(self, text: str) -> Exception:
+        return error(self.transport, Refused, text)
+
+    def title_id(self, title: str) -> str | None:
+        found = self.title_re.fullmatch(title)
+        return found.group("id") if found else None
+
+    @staticmethod
+    def scoped(name: str, scope: str) -> str | None:
+        return name.removeprefix(scope) if name.startswith(scope) else None
+
+    def task_of(self, issue: dict[str, Any]) -> Task:
+        title = issue.get("title") or ""
+        parsed = self.title_re.fullmatch(title)
+        labels = issue.get("labels") or []
+        names = [label.get("name", "") for label in labels]
+        body = issue.get("body") or ""
+        return Task(number=int(issue["number"]), task_id=parsed.group("id") if parsed else None,
+                    name=parsed.group("name") if parsed else title, state=issue.get("state", ""),
+                    statuses=tuple(s for s in (self.scoped(n, self.form.status_scope) for n in names) if s is not None),
+                    modules=tuple(m for m in (self.scoped(n, self.form.module_scope) for n in names) if m is not None),
+                    label_ids=tuple(int(label["id"]) for label in labels), parent=self.relations.line.parse(body),
+                    body=body)
+
+    def task(self, number: int) -> Task:
+        """The card as the server has it now."""
+        return self.task_of(self.relations.exists(number))
+
+    def tasks(self, state: str = "all") -> list[Task]:
+        return [self.task_of(record) for record in self.issues.records(state)]
+
+    def by_id(self, task_id: str) -> Task | None:
+        found: list[Task] = []
+        for cached in [record for record in self.issues.records() if self.title_id(record["title"]) == task_id]:
+            try:
+                issue = self.issues.issue(cached["number"])
+            except Exception as failure:
+                if getattr(failure, "status", None) == 404:
+                    self.issues.forget(cached["number"])
+                    continue
+                raise
+            if self.title_id(issue.get("title") or "") == task_id:
+                found.append(self.task_of(issue))
+        if len(found) > 1:
+            raise self.refuse(f"{task_id}: several cards — " + ", ".join(f"#{task.number}" for task in found))
+        return found[0] if found else None
+
+    def find(self, reference: str) -> Task:
+        number = NUMBER_RE.fullmatch(reference)
+        if number:
+            return self.task(int(number.group("number")))
+        task = self.by_id(self.check_id(reference))
+        if task is None:
+            raise self.refuse(f"no card {reference}")
+        return task
+
+    def resolve(self, reference: Task | int | str) -> Task:
+        if isinstance(reference, Task):
+            return self.task(reference.number)
+        if isinstance(reference, int):
+            return self.task(reference)
+        return self.find(reference)
+
+    def dependencies(self, task: Task) -> list[Task]:
+        return [self.task_of(issue) for issue in self.relations.dependency_issues(task.number)]
+
+    def dependents(self, task: Task) -> list[Task]:
+        return [self.task_of(issue) for issue in self.transport.pages(f"/issues/{task.number}/blocks")]
+
+    # -- checks, all before the first write -------------------------------------------------------------------
+
+    def check_id(self, task_id: str) -> str:
+        if self.id_re.fullmatch(task_id) is None:
+            raise self.refuse(f"ID «{task_id}» does not match {self.form.id_pattern}")
+        return task_id
+
+    def check_name(self, name: str) -> str:
+        name = name.strip()
+        if not name or "\n" in name or "\r" in name:
+            raise self.refuse("the card name is one non-empty line")
+        return name
+
+    def check_status(self, status: str) -> str:
+        if status not in self.statuses.definitions:
+            raise self.refuse(f"status «{status}» is unknown; known: {', '.join(self.statuses.definitions)}")
+        return status
+
+    def check_executor(self, executor: str) -> str:
+        if self.executor_re.fullmatch(executor) is None:
+            raise self.refuse(f"executor «{executor}» does not match {self.form.executor_pattern}")
+        return executor
+
+    def check_modules(self, modules: Sequence[str]) -> list[str]:
+        unique = list(dict.fromkeys(modules))
+        if not unique:
+            raise self.refuse(f"at least one module is needed; known: {', '.join(self.modules)}")
+        unknown = [module for module in unique if module not in self.modules]
+        if unknown:
+            raise self.refuse(f"module {', '.join(unknown)} is unknown; known: {', '.join(self.modules)}")
+        return unique
+
+    def placeholders(self) -> frozenset[str]:
+        path = self.template
+        try:
+            if path is None:
+                raise OSError("no template path")
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as failure:
+            raise self.refuse(f"card template {path} cannot be read ({type(failure).__name__})") from None
+        parts = text.split("---\n", 2)
+        body = parts[2] if text.startswith("---\n") and len(parts) == 3 else text
+        return frozenset(line.strip() for line in body.splitlines()
+                         if line.strip() and not line.startswith("## ") and not line.startswith(self.form.executor_prefix))
+
+    def check_readiness(self, name: str, body: str) -> None:
+        form, refusals = self.form, []
+        for prefix in form.required_header:
+            line = header_line(body, prefix)
+            if line is None or not line.removeprefix(prefix).strip():
+                refusals.append(f"the header has no «{prefix} …» line")
+        empty = [heading for heading in form.required_sections if not section_lines(body, heading)]
+        if empty:
+            refusals.append("sections are empty or missing: " + ", ".join(f"«{h.removeprefix('## ')}»" for h in empty))
+        placeholders = self.placeholders()
+        found = [line.strip() for line in body.splitlines() if line.strip() in placeholders]
+        if found:
+            refusals.append("template placeholder lines: " + "; ".join(f"«{line}»" for line in found))
+        if refusals:
+            raise self.refuse(f"{name}: not ready — " + "; ".join(refusals))
+        try:
+            headers: set[str] = set()
+            for line in sections(body)[""].splitlines():
+                key, separator, _ = line.partition(":")
+                if separator:
+                    if key in headers:
+                        raise ValueError(f"field {key} repeats")
+                    headers.add(key)
+        except ValueError as failure:
+            raise self.refuse(f"{name}: preparation is not confirmed: {failure}") from None
+
+    def owner_question(self, body: str) -> str:
+        lines = section_lines(body, self.form.owner_question)
+        return BULLET_RE.sub("", lines[0], count=1) if lines else ""
+
+    def first_question(self, body: str) -> str:
+        for line in section_lines(body, self.form.open_questions):
+            item = re.match(rf"^{BULLET_RE.pattern}(.*)$", line)
+            text = item.group(1).strip() if item else ""
+            if text and text != "—" and not text.startswith("~~"):
+                return text
+        return "—"
+
+    def check_body(self, name: str, body: str, status: str) -> None:
+        form, definition = self.form, self.statuses.definitions[status]
+        questions, owner = form.open_questions, form.owner_question
+        if has_section(body, questions) and (status in self.statuses.closing or definition.prepared):
+            raise self.refuse(f"{name}: «{status}» with the section «{questions[3:]}» is not allowed — make its items "
+                              f"in the card or move them to «{owner[3:]}» as one question")
+        if has_section(body, owner) and status != self.owner_status:
+            raise self.refuse(f"{name}: with the section «{owner[3:]}» the status is only {self.owner_status}; the "
+                              f"owner's answer goes to the card as a line and the section is removed")
+        if status == self.owner_status:
+            items = [line for line in section_lines(body, owner) if re.match(BULLET_RE.pattern, line)]
+            if not self.owner_question(body):
+                raise self.refuse(f"{name}: {self.owner_status} needs the section «{owner[3:]}» with one question")
+            if len(items) > 1:
+                raise self.refuse(f"{name}: «{owner[3:]}» has {len(items)} items — one question is needed")
+        if definition.prepared:
+            self.check_readiness(name, body)
+
+    def check_text(self, name: str, body: str) -> None:
+        if has_section(body, self.form.open_questions):
+            raise self.refuse(f"{name}: the section «{self.form.open_questions[3:]}» is not in the template — make "
+                              f"its items in the card or move them to «{self.form.owner_question[3:]}»")
+
+    def check_transition(self, task: Task, status: str, dependencies: list[Task]) -> None:
+        definition = self.statuses.definitions[status]
+        children = [item for item in dependencies if item.parent == task.number]
+        if children and not definition.with_children:
+            raise self.refuse(f"{task.label} has subtasks ({references(children)}): allowed are "
+                              f"{', '.join(self.statuses.with_children)}; the work goes in the subtasks")
+        if status == self.working:
+            mates = self.batch_mates(task)
+            blockers = [item for item in dependencies if item.open and item.parent != task.number
+                        and not (item.number in mates and item.statuses == (self.batch_status,))]
+            if blockers:
+                raise self.refuse(f"{task.label} is blocked: " + references(blockers))
+        if status in self.statuses.closing:
+            waiting = [item for item in dependencies if item.open]
+            if waiting:
+                raise self.refuse(f"{task.label} cannot be closed, open: " + references(waiting))
+
+    def check_parent(self, parent: Task) -> Task:
+        if not parent.open and parent.statuses != (self.epic_status,):
+            raise self.refuse(f"parent {parent.reference} is closed")
+        if len(parent.statuses) != 1 or parent.statuses[0] not in self.statuses.with_children:
+            raise self.refuse(f"parent {parent.reference} is not {self.epic_status}: only "
+                              f"{', '.join(self.statuses.with_children)} take subtasks; set the status first")
+        return parent
+
+    def label_id(self, labels: dict[str, dict[str, Any]], name: str) -> int:
+        label = labels.get(name)
+        if label is None:
+            raise self.refuse(f"label {name} is missing: reconcile the labels first")
+        return int(label["id"])
+
+    # -- body markers -----------------------------------------------------------------------------------------
+
+    def with_execution(self, body: str, started: bool) -> str:
+        form = self.form
+        lines = body.splitlines()
+        end = header_end(lines)
+        header = [line for line in lines[:end] if not line.startswith(form.execution_prefix)]
+        value = form.execution_started if started else form.execution_not_started
+        return "\n".join([f"{form.execution_prefix} {value}", *header, *lines[end:]]) + "\n"
+
+    def execution_started(self, body: str) -> bool:
+        return header_field(body, self.form.execution_prefix) not in ("", self.form.execution_not_started)
+
+    def execution_body(self, body: str, status: str) -> str:
+        if status == self.working:
+            return self.with_execution(body, True)
+        if status in self.statuses.restart:
+            return self.with_execution(body, False)
+        return body
+
+    def with_executor(self, body: str, executor: str | None) -> str:
+        prefix = self.form.executor_prefix
+        lines = body.splitlines()
+        end = header_end(lines)
+        line = prefix + (executor or self.form.execution_not_started)
+        index = next((i for i, text in enumerate(lines[:end]) if text.startswith(prefix)), None)
+        if index is None:
+            lines.insert(1 if lines and self.relations.line.parse(lines[0]) is not None else 0, line)
+        else:
+            lines[index] = line
+        return "\n".join(lines) + ("\n" if body.endswith("\n") or not body else "")
+
+    # -- batches and readiness --------------------------------------------------------------------------------
+
+    def queue_line(self, task: Task) -> str | None:
+        return header_line(task.body, self.form.queue_prefix)
+
+    def queue_of(self, task: Task) -> list[str]:
+        line = self.queue_line(task)
+        if line is None:
+            raise self.refuse(f"{task.reference}: the header has no «{self.form.queue_prefix} <ID>, <ID>, …» line")
+        text = line.removeprefix(self.form.queue_prefix).strip()
+        if text in ("", "—"):
+            return []
+        return list(dict.fromkeys(item.strip() for item in text.split(",")))
+
+    def batch_of(self, task: Task) -> str | None:
+        branch = header_field(task.body, self.form.batch_prefix)
+        return None if branch == "—" else branch
+
+    def batches(self, tasks: list[Task] | None = None) -> list[tuple[Task, str, list[str]]]:
+        """Open queues with a batch line: the holder, the batch branch, the order (the last is the batch's
+        check card)."""
+        found = []
+        for holder in self.tasks("open") if tasks is None else [task for task in tasks if task.open]:
+            branch = self.batch_of(holder)
+            if branch is not None and self.queue_line(holder) is not None:
+                found.append((holder, branch, self.queue_of(holder)))
+        return found
+
+    def batch_mates(self, task: Task, tasks: list[Task] | None = None) -> set[int]:
+        known = self.tasks() if tasks is None else tasks
+        by_id = {item.task_id: item.number for item in known if item.task_id}
+        mates: set[int] = set()
+        for _, _, order in self.batches(known):
+            if task.task_id in order:
+                mates.update(by_id[task_id] for task_id in order if task_id in by_id)
+        return mates
+
+    def section(self, tasks: list[Task], section: str) -> list[Task]:
+        definitions = self.statuses.definitions
+        return [task for task in tasks if len(task.statuses) == 1 and task.statuses[0] in definitions
+                and definitions[task.statuses[0]].section == section]
+
+    def takeable(self, tasks: list[Task]) -> list[Task]:
+        """The open cards of the takeable section whose every open dependency is an in-batch card of their own
+        batch."""
+        known = self.tasks()
+        records = self.issues.snapshot()
+        found = []
+        for task in self.section(tasks, data.TAKEABLE):
+            if not task.open:
+                continue
+            mates = self.batch_mates(task, known)
+            deps = records.get(str(task.number), {}).get("deps")
+            if deps is None:
+                deps = [int(item["number"]) for item in self.relations.dependency_issues(task.number)]
+            open_deps = [number for number in deps if records.get(str(number), {}).get("state") != "closed"]
+            held = [number for number in open_deps
+                    if not (number in mates and str(number) in records
+                            and self.task_of(records[str(number)]).statuses == (self.batch_status,))]
+            if not held:
+                found.append(task)
+        return found
+
+    def needed(self, task: Task) -> str:
+        definition = self.statuses.definitions[task.statuses[0]]
+        if definition.need == "owner-question":
+            return self.owner_question(task.body)
+        if definition.need == "owner-or-first-open-question":
+            return self.owner_question(task.body) or self.first_question(task.body)
+        return definition.need_text or "—"
+
+    # -- state and cascade ------------------------------------------------------------------------------------
+
+    def wanted_state(self, status: str, dependencies: list[Task]) -> str:
+        rule = self.statuses.definitions[status].state
+        if rule == data.WHEN_DEPENDENCIES_CLOSE:
+            return data.CLOSED if dependencies and not any(item.open for item in dependencies) else data.OPEN
+        return rule
+
+    def apply_state(self, task: Task, status: str, dependencies: list[Task], steps: Steps) -> Task:
+        wanted = self.wanted_state(status, dependencies)
+        if task.state != wanted:
+            number = task.number
+            task = self.task_of(steps("state", f"#{number} {wanted}", lambda: self.issues.set_state(number, wanted)))
+        steps.read(lambda: self.settle_dependents(task, steps))
+        return task
+
+    def settle(self, task: Task, steps: Steps) -> Task:
+        if task.statuses != (self.epic_status,):
+            return task
+        return self.apply_state(task, self.epic_status, steps.read(lambda: self.dependencies(task)), steps)
+
+    def settle_dependents(self, task: Task, steps: Steps) -> None:
+        for dependent in self.dependents(task):
+            self.settle(dependent, steps)
+
+    def replace_status(self, task: Task, status: str, steps: Steps, labels: dict[str, dict[str, Any]]) -> Task:
+        scope, wanted = self.form.status_scope, self.label_id(labels, self.form.status_scope + status)
+        issue = steps("label", f"#{task.number} {status}",
+                      lambda: self.issues.replace_labels(task.number, lambda label: label.get("name", "").startswith(scope),
+                                                         [wanted]))
+        return self.task_of(issue)
+
+    def patch_body(self, task: Task, body: str, steps: Steps, name: str = "body") -> Task:
+        if body == task.body:
+            return task
+        return self.task_of(steps(name, f"#{task.number}", lambda: self.issues.set_body(task.number, body)))
+
+    # -- writing ----------------------------------------------------------------------------------------------
+
+    def set_status(self, reference: Task | int | str, status: str) -> Task:
+        self.check_status(status)
+        task = self.resolve(reference)
+        dependencies = self.dependencies(task)
+        self.check_transition(task, status, dependencies)
+        self.check_body(task.label, task.body, status)
+        labels = self.issues.labels()
+        self.label_id(labels, self.form.status_scope + status)
+        body = self.execution_body(task.body, status)
+        steps = Steps(self, f"#{task.number}", f"set_status(#{task.number}, {status!r})")
+        if status in self.statuses.restart:
+            task = self.patch_body(task, body, steps, "restart")
+        updated = self.replace_status(task, status, steps, labels)
+        updated = self.apply_state(updated, status, dependencies, steps)
+        return self.patch_body(updated, body, steps)
+
+    def claim(self, reference: Task | int | str, executor: str) -> Task:
+        self.check_executor(executor)
+        task = self.resolve(reference)
+        if not task.open:
+            raise self.refuse(f"{task.reference} is closed")
+        if self.idea_status in task.statuses:
+            raise self.refuse(f"{task.reference}: an idea is not taken — prepare it first (acceptance, "
+                              f"{self.takeable_status})")
+        dependencies = self.dependencies(task)
+        self.check_transition(task, self.working, dependencies)
+        self.check_body(task.label, task.body, self.working)
+        labels = self.issues.labels()
+        self.label_id(labels, self.form.status_scope + self.working)
+        steps = Steps(self, f"#{task.number}", f"claim(#{task.number}, {executor!r})")
+        steps("claim", executor, lambda: self.claims.claim(task.number, executor))
+        updated = self.replace_status(task, self.working, steps, labels)
+        updated = self.apply_state(updated, self.working, dependencies, steps)
+        return self.patch_body(updated, self.execution_body(self.with_executor(updated.body, executor), self.working),
+                               steps)
+
+    def released_by(self, number: int, executor: str) -> bool:
+        """The last claim-or-release comment of the journal is the release by `executor`: a release that stopped
+        after its marker."""
+        last: tuple[str, str] | None = None
+        for comment in self.claims.journal(number):
+            text = (comment.get("body") or "").strip()
+            if text.startswith(self.form.release_prefix):
+                last = ("release", text.removeprefix(self.form.release_prefix).strip())
+            elif text.startswith(self.form.claim_prefix):
+                last = ("claim", text.removeprefix(self.form.claim_prefix).strip())
+        return last == ("release", executor)
+
+    def release(self, reference: Task | int | str, executor: str, status: str) -> Task:
+        self.check_executor(executor)
+        self.check_status(status)
+        task = self.resolve(reference)
+        holder = self.claims.holder(task.number)
+        resumed = False
+        if holder != executor:
+            if holder is None and self.released_by(task.number, executor):
+                resumed = True
+            else:
+                raise self.refuse(f"{task.reference}: executor {holder or 'not assigned'}, not {executor}")
+        dependencies = self.dependencies(task)
+        self.check_transition(task, status, dependencies)
+        self.check_body(task.label, self.with_executor(task.body, None), status)
+        labels = self.issues.labels()
+        self.label_id(labels, self.form.status_scope + status)
+        body = self.execution_body(task.body, status)
+        steps = Steps(self, f"#{task.number}", f"release(#{task.number}, {executor!r}, {status!r})")
+        if status in self.statuses.restart:
+            task = self.patch_body(task, body, steps, "restart")
+        if not resumed:
+            steps("marker", executor, lambda: self.claims.release(task.number, executor))
+        updated = self.replace_status(task, status, steps, labels)
+        updated = self.apply_state(updated, status, dependencies, steps)
+        return self.patch_body(updated, self.execution_body(self.with_executor(updated.body, None), status), steps)
+
+    def set_body(self, reference: Task | int | str, body: str) -> Task:
+        task = self.resolve(reference)
+        self.check_text(task.label, body)
+        text = self.relations.line.render(body, task.parent)
+        if self.takeable_status in task.statuses:
+            self.check_body(task.label, text, self.takeable_status)
+        elif any(self.statuses.definitions[s].prepared for s in task.statuses if s in self.statuses.definitions):
+            self.check_readiness(task.label, text)
+        restart = any(status in self.statuses.restart for status in task.statuses)
+        text = self.with_execution(text, False if restart else self.execution_started(task.body))
+        return self.task_of(self.issues.set_body(task.number, text))
+
+    def rename(self, reference: Task | int | str, name: str) -> Task:
+        task = self.resolve(reference)
+        if task.task_id is None:
+            raise self.refuse(f"#{task.number}: the title has no ID")
+        title = f"{task.task_id}{self.form.title_separator}{self.check_name(name)}"
+        return self.task_of(self.issues.set_title(task.number, title))
+
+    def create(self, task_id: str, name: str, status: str, body: str, modules: Sequence[str],
+               parent: str | None = None, blocked_by: Sequence[str] = (), owner_word: str | None = None) -> Task:
+        self.check_id(task_id)
+        name = self.check_name(name)
+        self.check_status(status)
+        if owner_word is None or not owner_word.strip():
+            raise self.refuse(f"{task_id}: a new card only by the owner word: owner_word=\"<the owner's words>\"")
+        self.check_text(task_id, body)
+        modules = self.check_modules(modules)
+        labels = self.issues.labels()
+        label_ids = [self.label_id(labels, self.form.status_scope + status)]
+        label_ids += [self.label_id(labels, self.form.module_scope + module) for module in modules]
+        if self.by_id(task_id) is not None:
+            raise self.refuse(f"card {task_id} already exists")
+        parent_task = self.check_parent(self.find(parent)) if parent else None
+        blockers = list({task.number: task for task in (self.find(ref) for ref in blocked_by)}.values())
+        if parent_task is not None and parent_task.number in {task.number for task in blockers}:
+            raise self.refuse("the parent cannot be a blocker of the same card")
+        pending = Task(0, task_id, name, "open", (status,), tuple(modules), (), None, "")
+        self.check_transition(pending, status, blockers)
+        self.check_body(task_id, body, status)
+        text = self.relations.line.render(self.execution_body(body, status), parent_task.number if parent_task else None)
+        issue = self.issues.create(f"{task_id}{self.form.title_separator}{name}", text, label_ids)
+        task = self.task_of(issue)
+        steps = Steps(self, f"#{task.number}", f"by hand: finish the card #{task.number} (links, state, owner word)")
+        steps.done.append(("create", f"#{task.number}"))
+        if parent_task is not None:
+            steps("parent", f"#{parent_task.number}→#{task.number}",
+                  lambda: self.relations.edge(parent_task.number, task.number, True))
+        for blocker in blockers:
+            steps("blocker", f"#{blocker.number}→#{task.number}",
+                  lambda blocker=blocker: self.relations.add_blocker(task.number, blocker.number))
+        task = self.apply_state(task, status, blockers, steps)
+        steps("owner word", f"#{task.number}",
+              lambda: self.issues.comment(task.number, self.form.owner_word_prefix + " ".join(owner_word.split())))
+        return task
+
+    def set_parent(self, reference: Task | int | str, parent: Task | int | str | None) -> Task:
+        task = self.resolve(reference)
+        parent_task = self.resolve(parent) if parent is not None else None
+        if parent_task is not None:
+            self.check_parent(parent_task)
+        new = parent_task.number if parent_task is not None else None
+        self.relations.set_parent(task.number, new)
+        steps = Steps(self, f"#{task.number}", f"set_parent(#{task.number}, {new!r})")
+        steps.done.append(("parent", f"#{task.number}"))
+        for number in dict.fromkeys(item for item in (task.parent, new) if item is not None):
+            steps.read(lambda number=number: self.settle(self.task(number), steps))
+        return self.task(task.number)
+
+    def block(self, reference: Task | int | str, blocker: Task | int | str) -> Task:
+        task, blocking = self.resolve(reference), self.resolve(blocker)
+        self.relations.add_blocker(task.number, blocking.number)
+        return self.settled(task)
+
+    def unblock(self, reference: Task | int | str, blocker: Task | int | str) -> Task:
+        task, blocking = self.resolve(reference), self.resolve(blocker)
+        self.relations.remove_blocker(task.number, blocking.number)
+        return self.settled(task)
+
+    def settled(self, task: Task) -> Task:
+        steps = Steps(self, f"#{task.number}", f"the same call (the epic #{task.number} is settled again)")
+        steps.done.append(("edge", f"#{task.number}"))
+        steps.read(lambda: self.settle(self.task(task.number), steps))
+        return self.task(task.number)
+
+    # -- labels: only on an explicit call ---------------------------------------------------------------------
+
+    def reconcile_labels(self) -> list[tuple[str, str]]:
+        """Makes the status and module labels match the data: creates, fixes colour/exclusivity/description,
+        deletes a status label that no definition names when no card holds it. Never called by another method."""
+        form = self.form
+        existing = self.issues.labels()
+        report = []
+        for name, label in existing.items():
+            status = self.scoped(name, form.status_scope)
+            if status is None or status in self.statuses.definitions:
+                continue
+            holders = [task for task in self.tasks() if status in task.statuses]
+            if holders:
+                report.append((name, "extra, held by: " + ", ".join(f"#{task.number}" for task in holders)))
+            else:
+                self.issues.delete_label(int(label["id"]))
+                report.append((name, "удалён"))
+        wanted = [(form.status_scope + d.name, d.color, True, d.meaning) for d in self.statuses.definitions.values()]
+        wanted += [(form.module_scope + module, form.module_color, False, text) for module, text in self.modules.items()]
+        for name, color, exclusive, description in wanted:
+            report.append((name, self.issues.ensure_label(name, color, exclusive, description)))
+        return report

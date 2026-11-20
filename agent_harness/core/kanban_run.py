@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import alarms, pr_rules
+from . import alarms, config, pr_rules
 from .git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
@@ -124,7 +124,7 @@ def card_number(s):
 def move(project, tracker, s, event):
     """Moves the run's card to the column the project names for `event`; a tracker that cannot, or a failure, is
     skipped: the run goes on."""
-    slug, number = project.statuses.get(event), card_number(s)
+    slug, number = config.status_event(project.statuses, event), card_number(s)
     if not slug or number is None or tracker is None or not getattr(tracker, "set_status", None):
         return
     try:

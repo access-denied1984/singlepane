@@ -350,7 +350,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         skip_file = state_dir / "next-skipped.json"
         skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
         tracker_ = tracker_for(project)
-        settled = {project.statuses[e] for e in ("merged",) if e in project.statuses}
+        settled = {slug for slug in (config.status_event(project.statuses, "merged"),) if slug}
         planned, cycles = next_cards.plan(tracker_, entries)
         never = controls.skipped_cards(controls.load(controls_path_of_mode(mode_file)), project.name) \
             | tracker_.labelled(project.skip_labels)

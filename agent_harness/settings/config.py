@@ -3,6 +3,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from . import workflow_data
 from .governor import Limits
 
 DEFAULT_PATH = Path.home() / ".config" / "agent-harness" / "machine.toml"
@@ -70,6 +71,13 @@ class Machine:
     tracker_plugins: tuple = ()        # modules that register more trackers (`trackers = [...]`)
 
 
+def status_event(statuses, event):
+    """The tracker column slug (or status name) a project names for a harness event, from either form of `statuses`."""
+    if workflow_data.is_structured(statuses):
+        return statuses.get("events", {}).get(event)
+    return statuses.get(event)
+
+
 def expand(value):
     return str(Path(value).expanduser()) if value else value
 
@@ -122,6 +130,11 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         if spec.get("delivery", "push") not in ("push", "pr"):
             raise ConfigError(f"project {name}: delivery must be 'push' or 'pr', not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
+        if workflow_data.is_structured(spec.get("statuses")):
+            try:
+                workflow_data.parse_statuses(spec["statuses"])
+            except workflow_data.StatusesError as error:
+                raise ConfigError(f"project {name}: {error}") from None
         spec.pop("team_docs", None)   # read by scripts/sync-team-docs.py, not by the harness
         known = {f.name for f in fields(Project)} - {"name"}
         unknown = sorted(set(spec) - known)

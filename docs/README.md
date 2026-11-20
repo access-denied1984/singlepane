@@ -221,3 +221,13 @@ GitHub login, worker hooks, tick timer, GitHub watch, the desktop tab's copy, bl
 `HARNESS_LIVE=1 python3 -m pytest -q tests/live` checks those contracts against AcmeTrack, GitHub and Hermes
 (read-only, one corkboard pin dismissed at once). Run it after a change at a boundary and before Start after an
 update of Hermes; a failing contract means the matching fakes are wrong too.
+
+### Structured `[statuses]` (card process as data)
+
+A project whose `[statuses]` has `events`, `definitions` and `form` tables (`projects/acme.toml`) gets a
+`tracker.WorkflowForgejo`: `build(project).workflow()` returns the `forgejo_workflow.Workflow` that runs the table
+(`set_status`, `claim`, `release`, `set_body`, `create`, `rename`, `set_parent`, `block`/`unblock`, `takeable`,
+`reconcile_labels`). Its ordinary `close`, `create`, `edit` and `rename` are refused, a comment cannot start like a
+claim, release or owner-word marker, and a run's `set_status(number, status)` goes through the guards. A change that
+stops midway raises `PartialTransition`; the same call again finishes it and adds nothing to the journal. Labels
+are written only by `reconcile_labels()`. Other projects keep the flat form and the plain `Forgejo` client.
