@@ -389,7 +389,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         if dry_run or not acts:
             if as_json:
                 queue += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
-                           "title": port.title(number), "on_prs": stack} for number, stack in ready]
+                           "title": planned.titles[number], "on_prs": stack} for number, stack in ready]
                 waiting += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
                              "reason": {"kind": wait.kind, "cards": list(wait.cards)}}
                             for number, wait in planned.waiting.items()]
@@ -419,7 +419,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         next_cards.report_cycles(planned.cycles, told, notify)
         cycles_file.write_text(json.dumps(told))
         before = len(kanban_run.run_files(state_dir))
-        next_cards.run(ready, port.title, active, limit, start, notify, skipped)
+        next_cards.run(ready, planned.titles.__getitem__, active, limit, start, notify, skipped)
         skip_file.write_text(json.dumps(sorted(skipped)))
         budget = max(0, budget - (len(kanban_run.run_files(state_dir)) - before))
     if as_json:

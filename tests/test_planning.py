@@ -58,12 +58,13 @@ class FakeAcmetrack:
     def task(self, number):
         self.reads["task", number] += 1
         status, mine, _, _ = self.cards[number]
-        return {"number": number, "status": status, "mine": mine}
+        return {"number": number, "status": status, "mine": mine, "title": f"Card {number}"}
 
     def status(self, number):
         return self.cards[number][0]
 
     def issue(self, number):
+        self.reads["issue", number] += 1
         return {"number": number, "title": f"Card {number}", "body": "", "state": "open"}
 
     def is_closed(self, task):
@@ -120,8 +121,9 @@ class SamePlan(ForgejoGraph):
         acmetrack = planning.plan(AcmetrackPort(FakeAcmetrack(), watch=("frontend",)), ENTRIES, skip=SKIP, busy=BUSY,
                               skip_tags={"frontend"})
         self.assertEqual(list(forgejo.cycles), ["1"])      # an epic is named as its tracker names it
-        self.assertEqual(dataclasses.replace(forgejo, cycles={"E": forgejo.cycles["1"]}), EXPECTED)
-        self.assertEqual(acmetrack, EXPECTED)
+        self.assertEqual(sorted(forgejo.titles), sorted(acmetrack.titles))       # titles are each tracker's own text
+        self.assertEqual(dataclasses.replace(forgejo, cycles={"E": forgejo.cycles["1"]}, titles={}), EXPECTED)
+        self.assertEqual(dataclasses.replace(acmetrack, titles={}), EXPECTED)
 
     def test_an_open_blocker_of_the_same_batch_that_is_in_batch_does_not_hold_a_card(self):
         self.server.deps[3] = [2]
@@ -267,8 +269,6 @@ class Assembly(unittest.TestCase):
         self.assertTrue(delivery.acts(self.project(tracker="forgejo", statuses={"events": {}, "definitions": {}, "form": {}},
                                                     delivery="pr")))
         self.assertTrue(delivery.acts(self.project(tracker="acmetrack")))                           # the old default stays
-        self.assertFalse(delivery.for_project(self.project(delivery="preview")).can_start)
-        self.assertTrue(delivery.for_project(self.project(delivery="pr")).can_start)
 
     def test_the_shipped_acme_project_only_previews(self):
         directory = Path(tempfile.mkdtemp())
@@ -415,6 +415,7 @@ class PullRequestQueue(unittest.TestCase):
             result, _ = self.run_tick([pr], dry_run=dry, fake=fake)
             self.assertEqual({key: n for key, n in fake.reads.items() if n > 1}, {}, f"dry={dry}")
             self.assertTrue(fake.reads)
+            self.assertNotIn("issue", {key[0] for key in fake.reads})      # the title came with the card
         self.assertEqual(result, [(3, [455])])     # the real tick started what the planner prepared, on its PR stack
 
     def test_a_stack_of_blockers_in_one_chain_starts_on_its_top_and_an_incomplete_one_waits(self):

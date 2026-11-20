@@ -13,8 +13,6 @@ class FakeTracker:
     def __init__(self, cards):
         self.cards = cards
 
-    def title(self, number):
-        return f"Card {number}"
 
 
 class FakePort:
@@ -30,12 +28,9 @@ class FakePort:
         status, mine, blockers = self.cards[number]
         if status != "to-do" or not mine:
             return planning.Card(number, False, "not-ready" if status != "to-do" else "owned")
-        return planning.Card(number, True, None, tuple(
+        return planning.Card(number, True, None, title=f"Card {number}", blockers=tuple(
             planning.Blocker(n, closed is True or (isinstance(closed, str) and closed in self.settled))
             for n, closed in blockers))
-
-    def title(self, number):
-        return f"Card {number}"
 
 
 def card(status="to-do", mine=True, blockers=()):
@@ -159,7 +154,7 @@ class Waiting(unittest.TestCase):
         entries = [{"kind": "card", "project": "p", "number": 1530}]
         plan = planning.plan(FakePort(cards), entries, delivery.for_project(project, PRS))
         self.assertEqual((plan.ready, plan.prepared), ([], {}))
-        self.assertFalse(delivery.for_project(project).can_start)
+        self.assertFalse(delivery.acts(project))
 
 
 class PrCards(unittest.TestCase):
@@ -178,8 +173,9 @@ class Run(unittest.TestCase):
 
     def run_next(self, cards, allowed, active=0, limit=2, skipped=None):
         skipped = set() if skipped is None else skipped
-        return next_cards.run(ready(cards, allowed, failed=skipped), FakeTracker(cards).title, active, limit,
-                              self.start, self.notes.append, skipped)
+        plan = planned(cards, allowed, failed=skipped)
+        return next_cards.run([(n, plan.prepared.get(n, [])) for n in plan.ready], plan.titles.__getitem__, active,
+                              limit, self.start, self.notes.append, skipped)
 
     def test_it_starts_ready_cards_up_to_the_free_capacity_and_tells_the_owner(self):
         cards = {1530: card(blockers=[(1528, False)]), 1533: card(), 1535: card()}
@@ -198,8 +194,9 @@ class Run(unittest.TestCase):
             raise next_cards.StartFailed("PR #467 does not merge with #483")
         skipped = set()
         for _ in range(2):
-            next_cards.run(ready({1530: card()}, [1530], failed=skipped), FakeTracker({}).title, 0, 2, failing,
-                           self.notes.append, skipped)
+            plan = planned({1530: card()}, [1530], failed=skipped)
+            next_cards.run([(n, []) for n in plan.ready], plan.titles.__getitem__, 0, 2, failing, self.notes.append,
+                           skipped)
         self.assertEqual(len(self.notes), 1)
         self.assertIn("does not merge", self.notes[0])
         self.assertEqual(skipped, {1530})

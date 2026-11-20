@@ -7,6 +7,8 @@ A card is takeable when it is open, has the one takeable status, no executor and
 its open dependencies in the repository, and a blocker is settled when it is closed or is an in-batch card of the
 same batch (`Workflow.batch_mates`).
 """
+import dataclasses
+
 from .forgejo_issues import Refused
 from .forgejo_workflow import NUMBER_RE, header_field
 from .planning import Access, Blocker, Card, Member, PortError
@@ -60,6 +62,9 @@ class ForgejoPort:
                 for task in self.tasks().values() if task.parent == number]
 
     def card(self, number):
+        return dataclasses.replace(self.checked(number), title=self.title(number))
+
+    def checked(self, number):
         task = self.tasks().get(number)
         if task is None:
             raise PortError(f"no card #{number}")

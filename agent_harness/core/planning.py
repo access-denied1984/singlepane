@@ -1,13 +1,14 @@
 """What `harness tick` plans from: a neutral port and the one planner over it.
 
 The harness owns this contract. A tracker adapter implements it for its own data (`forgejo_plan.py`,
-`acmetrack_plan.py`), independently of the others, and registers a `PortFactory` under the project's `tracker` name; the
+`acmetrack_plan.py`), independently of the others, and is handed out by the project's tracker client; the
 planner sees only the types below: card numbers, edges, tags and normalized reasons, never a status, a column, a
 label scheme, a pull request or an API field. Delivery (pull requests, a stack of branches) is another boundary: the
 planner takes its decision for a card with open blockers from it (`Admission`) and does not know why a delivery
 admits an open blocker.
 
-A port is built by the tracker client (`planning_port(project)`) and has `access() -> Access`, `epic(ref) -> [Member]`, `card(number) -> Card` and `title(number) -> str`; for the
+A port is built by the tracker client (`planning_port(project)`) and has `access() -> Access`,
+`epic(ref) -> [Member]` and `card(number) -> Card`; for the
 owner's queue picker `epics()` -> `[{name, total, completed}]` and `open_cards()` -> `[{number, title, status}]`.
 """
 from dataclasses import dataclass, field
@@ -71,13 +72,14 @@ class Card:
     why: str | None = None          # when not takeable: "closed", "not-ready", "invalid-form" or "owned"
     blockers: tuple = ()
     tags: frozenset = frozenset()
+    title: str = ""                 # for the owner's messages
 
 
 @dataclass(frozen=True)
 class Wait:
     """Why a card is not started: skipped, busy (it has a run or a delivery of its own), failed (its last start
     failed and the owner was told), cycle, external-blocker, blocked (`cards` are the blockers) or the card's own
-    reason (`Card.why`)."""
+    reason (`Card.why`). `cards` are the card's open blockers."""
     kind: str
     cards: tuple = ()
 
@@ -90,6 +92,7 @@ class Plan:
     cycles: dict                    # epic name -> numbers caught in a cycle
     denied: str | None = None       # an `Access.reason`: nothing was read
     prepared: dict = field(default_factory=dict)    # ready card number -> what the delivery prepared for its start
+    titles: dict = field(default_factory=dict)      # ready card number -> its title
 
 
 def build_port(project):
@@ -145,7 +148,7 @@ def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), fai
     waiting = {n: Wait("cycle") for cycle in cycles.values() for n in cycle}
     waiting.update({n: Wait("skipped") for n in members if n in skip or members[n].tags & skip_tags})
     tried = [n for n in tried if n not in waiting]
-    ready, prepared = [], {}
+    ready, prepared, titles = [], {}, {}
     for number in tried:
         if number in busy or number in failed:
             waiting[number] = Wait("busy" if number in busy else "failed")
@@ -160,6 +163,7 @@ def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), fai
         outside = [n for n in held if n not in entry_of[number]]
         if admission.ok:
             ready.append(number)
+            titles[number] = card.title
             if admission.prepared is not None:
                 prepared[number] = admission.prepared
         elif admission.reason:
@@ -168,4 +172,4 @@ def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), fai
             waiting[number] = Wait("external-blocker", tuple(outside))
         else:
             waiting[number] = Wait("blocked", held)
-    return Plan(tried, ready, dict(sorted(waiting.items())), cycles, prepared=prepared)
+    return Plan(tried, ready, dict(sorted(waiting.items())), cycles, prepared=prepared, titles=titles)

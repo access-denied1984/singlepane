@@ -11,7 +11,7 @@ is not acted on: no PR is no permission.
 """
 import re
 
-from .planning import Admission
+from .planning import Admission, Free
 
 CARD_IN_PR = re.compile(r"(?:sc|acme)-(\d+)", re.IGNORECASE)
 ACTS = ("push", "pr")
@@ -50,21 +50,15 @@ def top_of_chain(numbers, prs):
     return None
 
 
-class Preview:
+class Preview(Free):
     """Shows the plan, starts nothing: a card is admitted when nothing holds it."""
-    can_start = False
 
     def busy(self):
         return frozenset()
 
-    def admit(self, number, held):
-        return Admission(not held)
-
 
 class PullRequests:
     """`prs`: the open pull requests `[{number, title, headRefName, baseRefName}]`, read by the caller."""
-    can_start = True
-
     def __init__(self, prs):
         self.prs, self.with_pr = list(prs), pr_cards(prs)
 
