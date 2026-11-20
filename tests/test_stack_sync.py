@@ -167,10 +167,9 @@ class Projects(unittest.TestCase):
         from types import SimpleNamespace
         from agent_harness import cli
         machine = SimpleNamespace(projects={
-            "pr": SimpleNamespace(name="pr", delivery="pr", tracker="acmetrack", statuses={}),
-            "push": SimpleNamespace(name="push", delivery="push", tracker="acmetrack", statuses={}),
-            "data": SimpleNamespace(name="data", delivery="pr", tracker="forgejo", statuses={"events": {}})})
-        self.assertEqual([p.name for p in cli.pr_projects(machine)], ["pr"])    # a card process as data is preview only
+            "pr": SimpleNamespace(name="pr", delivery="pr"), "push": SimpleNamespace(name="push", delivery="push"),
+            "preview": SimpleNamespace(name="preview", delivery="preview")})
+        self.assertEqual([p.name for p in cli.pr_projects(machine)], ["pr"])
 
 
 if __name__ == "__main__":

@@ -1,15 +1,11 @@
 """Which cards `harness tick` starts by themselves: the owner's queue (controls.py), epics and single cards.
 
 The order is the queue's; inside an epic every card comes after the cards that block it (ties by number), from the
-tracker's planning port (planning.py), which also tells why a card waits. A cycle in an epic's relations leaves its cards out and is reported. A card is ready
-when it is to-do, assigned to the owner of the API key, has no run and no open pull request, and every card that
-blocks it is closed or has an open pull request: a blocker's open PR is enough, the card is stacked on it
-(`--on-pr`). Nothing waits for a review. At most `limit` runs are active at a time.
+tracker's planning port (planning.py), which also tells why a card waits. A cycle in an epic's relations leaves its
+cards out and is reported. The planner decides which cards are ready, with the project's delivery (delivery.py): a
+pull-request delivery admits a card whose open blockers have open PRs that form one stack (`--on-pr`). This module
+only starts what was planned. Nothing waits for a review. At most `limit` runs are active at a time.
 """
-import re
-
-CARD_IN_PR = re.compile(r"(?:sc|acme)-(\d+)", re.IGNORECASE)
-
 
 class StartFailed(Exception):
     """A ready card could not be started (for example its blockers' branches do not merge)."""
@@ -30,73 +26,15 @@ def report_cycles(cycles, told, notify):
                "Что сделать: скажи architect, какую связь убрать.")
 
 
-def pr_cards(prs):
-    """card number -> number of its open PR, from the card named in a PR's branch or title."""
-    out = {}
-    for pr in prs:
-        for text in (pr.get("headRefName") or "", pr.get("title") or ""):
-            found = CARD_IN_PR.search(text)
-            if found:
-                out.setdefault(int(found.group(1)), pr["number"])
-                break
-    return out
-
-
-def top_of_chain(numbers, prs):
-    """The PR whose branch holds all of `numbers`: they are one stack on GitHub (each one's base is the next one's
-    branch), and this is its top. None when they sit side by side: a PR on any of them would show another one's
-    code in its diff, so the card waits until enough of them are merged."""
-    by_number = {pr["number"]: pr for pr in prs}
-    by_head = {pr.get("headRefName"): pr for pr in prs}
-    for top in numbers:
-        below, pr = set(), by_number.get(top)
-        while pr is not None and pr["number"] not in below:
-            below.add(pr["number"])
-            pr = by_head.get(pr.get("baseRefName"))
-        if set(numbers) <= below:
-            return top
-    return None
-
-
-def ready(tracker, allowed, started, prs, settled=frozenset()):
-    """[(card number, [the open PR it stacks on])], in the order of `allowed`. A blocker is settled when it is
-    closed or sits in a column of `settled` (merged, waiting for the test). Open blockers must have PRs that form
-    one stack (top_of_chain); the card branches from its top, so its own PR shows only its own work."""
-    with_pr = pr_cards(prs)
-    out = []
-    for number in allowed:
-        if number in started or number in with_pr:
-            continue
-        if tracker.status(number) != "to-do" or not tracker.is_mine(number):
-            continue
-        stack, blocked = [], False
-        for blocker in tracker.blockers(number):
-            if blocker["closed"] or blocker.get("status") in settled:
-                continue
-            if blocker["number"] in with_pr:
-                stack.append(with_pr[blocker["number"]])
-            else:
-                blocked = True
-                break
-        if blocked:
-            continue
-        if len(set(stack)) > 1:
-            top = top_of_chain(sorted(set(stack)), prs)
-            if top is None:
-                continue
-            stack = [top]
-        out.append((number, sorted(set(stack))))
-    return out
-
-
-def run(tracker, allowed, started, prs, active, limit, start, notify, skipped, settled=frozenset()):
-    """Starts the ready cards while there is capacity. `start(number, on_prs)` makes the run; a `StartFailed` is told
-    to the owner once and the card goes into `skipped` (the caller keeps that set between calls)."""
+def run(ready, title_of, active, limit, start, notify, skipped):
+    """Starts the planned cards while there is capacity: `ready` is `[(number, on_prs)]` from the planner (planning.py
+    plus the project's delivery). `start(number, on_prs)` makes the run; a `StartFailed` is told to the owner once
+    and the card goes into `skipped` (the caller keeps that set between calls)."""
     free = limit - active
-    for number, stack in ready(tracker, [n for n in allowed if n not in skipped], started, prs, settled):
+    for number, stack in ready:
         if free <= 0:
             break
-        title = tracker.issue(number)["title"]
+        title = title_of(number)
         try:
             start(number, stack)
         except StartFailed as error:

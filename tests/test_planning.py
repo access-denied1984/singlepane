@@ -7,7 +7,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_harness import cli, config, controls, planning, tracker
+import tomllib
+from collections import Counter
+from types import SimpleNamespace
+
+from agent_harness import cli, config, controls, delivery, planning, tracker
 from agent_harness.forgejo_plan import ForgejoPort
 from agent_harness.acmetrack_plan import AcmetrackPort
 from test_forgejo_workflow import FlowCase
@@ -34,7 +38,7 @@ class FakeAcmetrack:
 
     def __init__(self, deny=None):
         self.deny = deny
-        self.calls = []
+        self.reads = Counter()          # (call, card number) -> how many times the tracker was asked
         # number: (status, assigned to me, [numbers that block it], labels)
         self.cards = {2: ("to-do", True, [], []), 3: ("to-do", True, [2], []), 4: ("to-do", True, [9], []),
                       5: ("to-do", True, [], []), 6: ("to-do", True, [], []), 7: ("to-do", True, [8], []),
@@ -52,6 +56,7 @@ class FakeAcmetrack:
         return [{"number": n, "deps": sorted(d for d in self.cards[n][2] if d in self.epic)} for n in self.epic]
 
     def task(self, number):
+        self.reads["task", number] += 1
         status, mine, _, _ = self.cards[number]
         return {"number": number, "status": status, "mine": mine}
 
@@ -65,9 +70,11 @@ class FakeAcmetrack:
         return task["status"] == "done"
 
     def is_mine(self, number):
+        self.reads["is_mine", number] += 1
         return self.cards[number][1]
 
     def blockers(self, number):
+        self.reads["blockers", number] += 1
         return [{"number": b, "closed": self.cards[b][0] == "done", "status": self.cards[b][0]}
                 for b in self.cards[number][2]]
 
@@ -153,9 +160,30 @@ class SamePlan(ForgejoGraph):
         self.assertEqual(first, second)
         self.assertEqual(first, planning.Wait("blocked", (2,)))
 
-    def test_a_delivery_that_accepts_a_blocker_lifts_the_wait(self):
-        plan = planning.plan(self.port(), self.entries(), accepts=lambda blocker: blocker == 2)
+    def test_a_delivery_that_admits_an_open_blocker_lifts_the_wait_and_hands_back_what_it_prepared(self):
+        class Stacks:
+            def admit(self, number, held):
+                return planning.Admission(True, ["a stack"]) if held == (2,) else planning.Admission(not held)
+        plan = planning.plan(self.port(), self.entries(), Stacks())
         self.assertIn(3, plan.ready)
+        self.assertEqual(plan.prepared[3], ["a stack"])
+
+    def test_a_delivery_that_refuses_with_its_own_reason_is_the_reason_shown(self):
+        class Refuses:
+            def admit(self, number, held):
+                return planning.Admission(False, reason="stack") if held else planning.Admission(True)
+        self.assertEqual(planning.plan(self.port(), self.entries(), Refuses()).waiting[3], planning.Wait("stack", (2,)))
+
+    def test_every_card_is_read_from_the_port_once(self):
+        port = self.port()
+        reads = Counter()
+        real = port.card
+        port.card = lambda number: reads.update([number]) or real(number)
+        entries = [{"kind": "card", "project": "p", "number": 3}, *self.entries(),
+                   {"kind": "card", "project": "p", "number": 14}]
+        planning.plan(port, entries)
+        self.assertEqual({n: c for n, c in reads.items() if c > 1}, {})
+        self.assertIn(3, reads)
 
 
 class Picker(ForgejoGraph):
@@ -196,41 +224,82 @@ class Order(unittest.TestCase):
         self.assertEqual(planning.order(cards), ([3], [1, 2]))
 
 
-class Registry(unittest.TestCase):
+class Assembly(unittest.TestCase):
+    """The port comes from the tracker client the existing registry builds; what a project may do is its delivery."""
+
     def project(self, **fields):
         return config.Project(name="p", repo="/r", key="P", **fields)
 
-    def test_the_port_comes_from_the_registry_by_the_tracker_name(self):
-        built = []
-        planning.PORTS["fake-tracker"] = planning.PortFactory(lambda project: built.append(project) or "port",
-                                                              preview_only=lambda project: True)
-        self.addCleanup(planning.PORTS.pop, "fake-tracker")
-        project = self.project(tracker="fake-tracker")
-        self.assertEqual(planning.build_port(project), "port")
-        self.assertTrue(planning.preview_only(project))
+    def test_the_port_comes_from_the_tracker_the_registry_builds(self):
+        class Client:
+            def planning_port(self, project):
+                return ("port", project.name)
+        tracker.FACTORIES["fake-tracker"] = lambda project: Client()
+        self.addCleanup(tracker.FACTORIES.pop, "fake-tracker")
+        self.assertEqual(planning.build_port(self.project(tracker="fake-tracker")), ("port", "p"))
 
-    def test_an_unregistered_tracker_has_no_port_and_is_not_a_preview(self):
-        project = self.project(tracker="nowhere")
+    def test_a_tracker_that_cannot_plan_has_no_port(self):
+        tracker.FACTORIES["mute-tracker"] = lambda project: object()
+        self.addCleanup(tracker.FACTORIES.pop, "mute-tracker")
         with self.assertRaises(planning.PortError):
-            planning.build_port(project)
-        self.assertFalse(planning.preview_only(project))
+            planning.build_port(self.project(tracker="mute-tracker"))
 
-    def test_the_acme_process_is_preview_only_and_a_pull_request_project_is_not(self):
-        statuses = {"events": {}, "definitions": {}, "form": {}}
-        self.assertTrue(planning.preview_only(self.project(tracker="forgejo", statuses=statuses)))
-        self.assertFalse(planning.preview_only(self.project(tracker="acmetrack", delivery="pr")))
-        self.assertFalse(planning.preview_only(self.project(tracker="forgejo")))
+    def test_both_trackers_build_their_own_port(self):
+        project = self.project(skip_labels=("x",), statuses={"merged": "done"})
+        statuses = tomllib.loads((Path(__file__).resolve().parents[2] / "projects" / "acme.toml").read_text())["statuses"]
+        flow = tracker.WorkflowForgejo("http://127.0.0.1:1/api/v1/repos/o/r", "t", None, statuses, "/r")
+        self.assertIsInstance(flow.planning_port(project), ForgejoPort)
+        acmetrack = tracker.Acmetrack("key", "p1").planning_port(project)
+        self.assertIsInstance(acmetrack, AcmetrackPort)
+        self.assertEqual(acmetrack.settled, {"done"})
+        with self.assertRaises(planning.PortError):                # a flat Forgejo project has no card process to plan
+            planning.build_port(self.project(tracker="forgejo", token_file=self.token(), api="http://127.0.0.1:1/api/v1/repos/o/r"))
+
+    def token(self):
+        path = Path(tempfile.mkdtemp()) / "token"
+        path.write_text("t\n")
+        self.addCleanup(path.unlink)
+        return str(path)
+
+    def test_what_a_project_may_do_is_its_delivery_not_its_tracker_or_process(self):
+        self.assertFalse(delivery.acts(self.project(tracker="acmetrack", delivery="preview")))
+        self.assertFalse(delivery.acts(self.project(tracker="forgejo", delivery="ship")))      # unknown: not acted on
+        self.assertTrue(delivery.acts(self.project(tracker="forgejo", statuses={"events": {}, "definitions": {}, "form": {}},
+                                                    delivery="pr")))
+        self.assertTrue(delivery.acts(self.project(tracker="acmetrack")))                           # the old default stays
+        self.assertFalse(delivery.for_project(self.project(delivery="preview")).can_start)
+        self.assertTrue(delivery.for_project(self.project(delivery="pr")).can_start)
+
+    def test_the_shipped_acme_project_only_previews(self):
+        directory = Path(tempfile.mkdtemp())
+        machine = directory / "machine.toml"
+        machine.write_text('[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "/r"\nkey = "ACME"\n')
+        loaded = config.load(path=machine, shared=None, projects_dir=Path(__file__).resolve().parents[2] / "projects")
+        self.assertEqual(loaded.projects["acme"].delivery, "preview")
+        self.assertFalse(delivery.acts(loaded.projects["acme"]))
+
+    def test_a_missing_pr_list_is_no_permission(self):
+        for prs in ([], [{"number": 1, "title": "x", "headRefName": "feat/acme-2/x", "baseRefName": "m"}]):
+            ways = delivery.for_project(self.project(delivery="preview"), prs)
+            self.assertEqual(ways.admit(3, (2,)), planning.Admission(False))
+            self.assertEqual(ways.busy(), frozenset())
 
 
 class Adapters(unittest.TestCase):
-    def test_the_adapters_import_nothing_from_each_other_and_the_planner_knows_no_backend(self):
+    def test_nothing_depends_on_what_it_must_not(self):
         root = Path(planning.__file__).parent
-        for name, banned in (("forgejo_plan.py", ("acmetrack",)), ("acmetrack_plan.py", ("forgejo",)),
-                             ("planning.py", ("forgejo", "acmetrack", "gh ", "pull"))):
+        for name, banned in (("forgejo_plan.py", ("acmetrack", "delivery")), ("acmetrack_plan.py", ("forgejo", "delivery")),
+                             ("planning.py", ("forgejo", "acmetrack", "delivery", "gh ", "pull")),
+                             ("delivery.py", ("tracker", "forgejo", "acmetrack", "forgejo_plan", "acmetrack_plan"))):
             code = [line for line in (root / name).read_text().splitlines()
                     if line.startswith(("import ", "from "))]
             for word in banned:
                 self.assertFalse([line for line in code if word in line.lower()], (name, word))
+
+    def test_the_planner_carries_no_pull_request_data(self):
+        text = (Path(planning.__file__)).read_text()
+        for word in ("headRefName", "baseRefName", "pr_cards", "top_of_chain", "subprocess"):
+            self.assertNotIn(word, text)
 
 
 class Tick(ForgejoGraph):
@@ -240,10 +309,11 @@ class Tick(ForgejoGraph):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         mode, controls_file = work / "mode.json", work / "controls.json"
-        controls.update(controls_file, queue=[{"kind": "epic", "project": "acme", "name": "1"}], skip=[
+        controls.update(controls_file, queue=[{"kind": "epic", "project": "acme", "name": "1"}],
+                        jobs={"comments_to_me": True, "stack_sync": True}, skip=[
             {"project": "acme", "number": 5}])
         project = config.Project(name="acme", repo=str(work), key="ACME", tracker="forgejo", api=self.api,
-                                 statuses={"events": {}}, token_file=None, delivery="pr",
+                                 statuses={"events": {}}, token_file=None, delivery="preview",
                                  skip_labels=("модуль/frontend",))
         machine = config.Machine({}, {}, None, {"acme": project})
         calls = []
@@ -264,7 +334,6 @@ class Tick(ForgejoGraph):
                 mock.patch.object(cli.modes, "describe", return_value="mode"), \
                 mock.patch.object(cli, "active_runs", return_value=0), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
-                mock.patch.object(cli.next_cards, "ready", forbidden), \
                 mock.patch.object(cli, "sync_stacks", forbidden), \
                 mock.patch.object(cli.stack_sync, "run", forbidden), \
                 mock.patch("builtins.print", side_effect=lambda *a, **k: calls.append(a[0] if a else "")):
@@ -278,10 +347,9 @@ class Tick(ForgejoGraph):
         self.assertIn("acme: nothing planned (no epic '1')", calls)
 
     def test_a_project_with_no_port_stops_only_itself(self):
-        with mock.patch.object(planning, "PORTS", {}):
+        with mock.patch.dict(tracker.FACTORIES, {"forgejo": lambda project: object()}):
             calls, _ = self.run_tick(dry_run=True, as_json=False, port=None, keep_port=True)
-        self.assertTrue(any(line.startswith("acme: nothing planned (project acme: tracker 'forgejo' has no planning port")
-                            for line in calls), calls)
+        self.assertIn("acme: nothing planned (project acme: its tracker has no planning port)", calls)
 
     def test_a_real_tick_of_a_preview_project_only_shows_the_plan(self):
         before = list(self.server.log)
@@ -296,17 +364,19 @@ class Tick(ForgejoGraph):
 
 class PullRequestQueue(unittest.TestCase):
     """The queue of a project that delivers by pull requests keeps its meaning: an open PR of a blocker is enough,
-    the card is stacked on it. The decision is the delivery's, passed to the planner as a hook."""
+    the card is stacked on it. The decision is the delivery's (delivery.py), asked by the planner."""
 
-    def run_tick(self, prs):
+    def run_tick(self, prs, dry_run=True, fake=None):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         controls_file = work / "controls.json"
         controls.update(controls_file, queue=[{"kind": "epic", "project": "acme", "name": "E"}])
         project = config.Project(name="acme", repo=str(work), key="NOO", tracker="acmetrack", delivery="pr")
         machine = config.Machine({}, {}, None, {"acme": project})
-        fake, shown = FakeAcmetrack(), []
+        fake, shown = fake or FakeAcmetrack(), []
         fake.epic = [2, 3, 4]
+        (work / "state").mkdir()
+        started = []
         gh = mock.Mock(return_value=mock.Mock(stdout=json.dumps(prs)))
         with mock.patch.object(cli, "controls_path_of_mode", return_value=controls_file), \
                 mock.patch.object(cli, "state_dir_of", return_value=work / "state"), \
@@ -318,9 +388,14 @@ class PullRequestQueue(unittest.TestCase):
                 mock.patch.object(cli.modes, "last_start", return_value=None), \
                 mock.patch.object(cli, "active_runs", return_value=0), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
+                mock.patch.object(cli.kanban_run, "sweep", return_value={}), \
+                mock.patch.object(cli.kanban_run, "start", side_effect=lambda *a, **k: started.append((a[1], k["on_prs"]))), \
+                mock.patch.object(cli, "pick_pair", return_value=("w", "r")), \
+                mock.patch.object(cli.modes, "started"), \
+                mock.patch.object(cli.modes, "describe", return_value="mode"), \
                 mock.patch("builtins.print", side_effect=lambda *a, **k: shown.append(a[0])):
-            cli.run_tick(machine, shown.append, True, work / "mode.json", as_json=True)
-        return json.loads(shown[-1]), gh
+            cli.run_tick(machine, shown.append, dry_run, work / "mode.json", as_json=dry_run)
+        return (json.loads(shown[-1]) if dry_run else started), gh
 
     def test_an_open_pr_of_the_blocker_stacks_the_card_on_it(self):
         pr = {"number": 455, "title": "feat: two", "headRefName": "feat/acme-2/two", "baseRefName": "release"}
@@ -332,6 +407,29 @@ class PullRequestQueue(unittest.TestCase):
         pr = {"number": 455, "title": "feat: two", "headRefName": "feat/acme-2/two", "baseRefName": "release"}
         shown, _ = self.run_tick([pr])
         self.assertEqual({w["ref"]: w["reason"]["kind"] for w in shown["waiting"]}["NOO-2"], "busy")
+
+    def test_the_tracker_is_read_once_per_card_by_a_dry_and_by_a_real_tick(self):
+        pr = {"number": 455, "title": "feat: two", "headRefName": "feat/acme-2/two", "baseRefName": "release"}
+        for dry in (True, False):
+            fake = FakeAcmetrack()
+            result, _ = self.run_tick([pr], dry_run=dry, fake=fake)
+            self.assertEqual({key: n for key, n in fake.reads.items() if n > 1}, {}, f"dry={dry}")
+            self.assertTrue(fake.reads)
+        self.assertEqual(result, [(3, [455])])     # the real tick started what the planner prepared, on its PR stack
+
+    def test_a_stack_of_blockers_in_one_chain_starts_on_its_top_and_an_incomplete_one_waits(self):
+        base = {"title": "x", "baseRefName": "release"}
+        chain = [dict(base, number=455, headRefName="feat/acme-2/a"),
+                 dict(base, number=467, headRefName="feat/acme-4/b", baseRefName="feat/acme-2/a")]
+        fake = FakeAcmetrack()
+        fake.cards[3] = ("to-do", True, [2, 4], [])
+        fake.cards[4] = ("to-do", True, [], [])
+        shown, _ = self.run_tick(chain, fake=fake)
+        self.assertEqual([(q["ref"], q["on_prs"]) for q in shown["queue"]], [("NOO-3", [467])])
+        side = [dict(base, number=455, headRefName="feat/acme-2/a"), dict(base, number=467, headRefName="feat/acme-4/b")]
+        shown, _ = self.run_tick(side, fake=fake)
+        self.assertEqual([q["ref"] for q in shown["queue"]], [])
+        self.assertEqual({w["ref"]: w["reason"] for w in shown["waiting"]}["NOO-3"], {"kind": "stack", "cards": [2, 4]})
 
     def test_without_a_pr_the_blocker_holds_the_card_and_the_reason_is_shown(self):
         shown, _ = self.run_tick([])

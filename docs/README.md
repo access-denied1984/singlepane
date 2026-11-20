@@ -66,16 +66,20 @@ is edited.
 A PR belongs to the card named in its branch or title (`sc-<n>`, `acme-<n>`). Blockers come from the
 tracker's `blocks` relations.
 
-The plan is built from a neutral port (`agent_harness/planning.py`): each tracker adapter (`forgejo_plan.py`,
-`acmetrack_plan.py`, registered by the project's `tracker` name) answers with card numbers, epic membership, blocker
-edges, tags and normalized availability, so the same graph gives the same order and the same wait reason
-(`skipped`, `busy`, `cycle`, `external-blocker`, `blocked`, `not-ready`, `owned`, `invalid-form`) on any tracker;
-`tick --dry-run --json` lists them in `waiting`. A pull-request delivery lifts a wait for a blocker that has an
-open PR (its own rule, unchanged). A project whose card process is data (acme) is preview only: even a real tick
-shows its plan and runs no sweep, no `gh`, no start, no write, no stack sync, no comment pinning; there is no
-delivery for it yet. The machine-wide parts of a pass are not tied to a project and keep running: the doctor (a
-read-only look at each tracker; `gh auth status` only when a project delivers by PR) and the colleague-review job
-(off by default, GitHub only).
+The plan is built from a neutral port (`agent_harness/planning.py`) that the project's tracker client hands out
+(`planning_port(project)`; the adapters are `forgejo_plan.py` and `acmetrack_plan.py`): card numbers, epic membership,
+blocker edges, tags and normalized availability, so the same graph gives the same order and the same wait reason
+(`skipped`, `busy`, `failed`, `cycle`, `external-blocker`, `blocked`, `stack`, `not-ready`, `owned`, `invalid-form`)
+on any tracker; `tick --dry-run --json` lists them in `waiting`. The planner is the one place that decides which
+cards are ready, and reads each card once. A card with open blockers is decided by the project's delivery
+(`delivery.py`), which keeps all pull-request data: a PR delivery admits it when every open blocker has an open PR
+and those PRs form one stack, and hands the PR to stack on back inside the plan; the tracker and the planner never see
+a PR. What a project may do is its own setting, `delivery`: `push` and `pr` start and deliver (a tick applies the
+PR stack rules to both, as it always has), `preview` (acme, `projects/acme.toml`) only shows the plan: even a real tick
+runs no sweep, no `gh`, no start, no write, no stack sync, no comment pinning for it, and no PR list or missing `gh`
+answer ever grants a start. Nothing but this setting decides it. The machine-wide parts of a pass are not tied to a
+project and keep running: the doctor (a read-only look at each tracker; `gh auth status` only when a project
+delivers by PR) and the colleague-review job (off by default, GitHub only).
 
 ## Tracker columns
 

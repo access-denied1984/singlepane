@@ -11,8 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import alarms, approvals, assign, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, planning, report, tracker, usage, watch
-from . import acmetrack_plan, forgejo_plan  # noqa: F401  (register their planning ports)
+from . import alarms, approvals, assign, delivery, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, planning, report, tracker, usage, watch
 from .governor import verdict
 
 
@@ -247,7 +246,7 @@ def pr_projects(machine):
     """The projects that deliver through pull requests: only they have PR stacks (a push project has no gh). A
     preview-only project is never acted on."""
     return [project for project in machine.projects.values()
-            if project.delivery == "pr" and not planning.preview_only(project)]
+            if project.delivery == "pr"]
 
 
 def sync_stacks(machine, project, notify):
@@ -315,7 +314,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     `epics` start (see next_cards.py)."""
     if not dry_run:
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file))
-        swept = [p for p in machine.projects.values() if not planning.preview_only(p)]
+        swept = [p for p in machine.projects.values() if delivery.acts(p)]
         for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate).items()
                            if swept else ()):
             print(f"{run} {phase}")
@@ -335,7 +334,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             alarms.report(f"colleague reviews not handled: {error}")
     if not dry_run and jobs["comments_to_me"]:
         for project in machine.projects.values():
-            if planning.preview_only(project):
+            if not delivery.acts(project):
                 continue
             try:
                 pinned = pin_comments(project, jobs["pr_fixes"])
@@ -359,7 +358,6 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         entries = controls.project_queue(queue_of, project.name)
         if not entries:
             continue
-        preview = planning.preview_only(project)   # the plan is shown, never acted on, even on a real pass
         state_dir = state_dir_of(project.repo)
         runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
         started = {int(s["number"]) for s in runs if s.get("number")}
@@ -370,29 +368,25 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         except planning.PortError as error:      # one project with no plan to read must not stop the others
             print(f"{project.name}: nothing planned ({error})")
             continue
-        prs = [] if preview else json.loads(subprocess.run(
+        acts = delivery.acts(project)           # a project that does not act is shown, never acted on, on a real pass too
+        prs = json.loads(subprocess.run(
             ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName"],
-            cwd=project.repo, check=True, capture_output=True, text=True).stdout)
+            cwd=project.repo, check=True, capture_output=True, text=True).stdout) if acts else []
+        ways = delivery.for_project(project, prs)
         skip_file = state_dir / "next-skipped.json"
         skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
-        # a delivery by pull requests accepts a blocker that has an open PR (the card is stacked on it; next_cards.ready)
-        stacked = set(next_cards.pr_cards(prs))
         current = controls.load(controls_path_of_mode(mode_file))
         try:
-            planned = planning.plan(port, entries, skip=controls.skipped_cards(current, project.name),
-                                    busy=started | stacked, failed=skipped, skip_tags=project.skip_labels,
-                                    accepts=stacked.__contains__)
+            planned = planning.plan(port, entries, ways, skip=controls.skipped_cards(current, project.name),
+                                    busy=started | ways.busy(), failed=skipped, skip_tags=project.skip_labels)
         except planning.PortError as error:      # a queued card or epic the tracker does not have
             print(f"{project.name}: nothing planned ({error})")
             continue
         if planned.denied:
             print(f"{project.name}: cards cannot be read ({planned.denied}), nothing planned")
             continue
-        if dry_run or preview:
-            tracker_ = None if preview else tracker_for(project)
-            settled = {slug for slug in (config.status_event(project.statuses, "merged"),) if slug}
-            ready = [(n, []) for n in planned.ready] if preview \
-                else next_cards.ready(tracker_, planned.ready, started, prs, settled)
+        ready = [(number, planned.prepared.get(number, [])) for number in planned.ready]
+        if dry_run or not acts:
             if as_json:
                 queue += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
                            "title": port.title(number), "on_prs": stack} for number, stack in ready]
@@ -406,11 +400,10 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                 print(f"{project.key}-{number}: waits, {wait.kind}" + (f" {list(wait.cards)}" if wait.cards else ""))
             for number, stack in ready:
                 print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
-            print(f"{project.name}: {active} active; may start now: {0 if preview else budget}"
-                  + (" (preview only)" if preview else f" ({why})" if why else ""))
+            print(f"{project.name}: {active} active; may start now: {budget if acts else 0}"
+                  + (f" ({why})" if acts and why else "" if acts else " (preview only)"))
             continue
         tracker_ = tracker_for(project)
-        settled = {slug for slug in (config.status_event(project.statuses, "merged"),) if slug}
 
         def start(number, stack):
             args = argparse.Namespace(worker=None, reviewer=None)
@@ -426,7 +419,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         next_cards.report_cycles(planned.cycles, told, notify)
         cycles_file.write_text(json.dumps(told))
         before = len(kanban_run.run_files(state_dir))
-        next_cards.run(tracker_, planned.ready, started, prs, active, limit, start, notify, skipped, settled)
+        next_cards.run(ready, port.title, active, limit, start, notify, skipped)
         skip_file.write_text(json.dumps(sorted(skipped)))
         budget = max(0, budget - (len(kanban_run.run_files(state_dir)) - before))
     if as_json:

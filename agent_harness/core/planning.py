@@ -4,13 +4,15 @@ The harness owns this contract. A tracker adapter implements it for its own data
 `acmetrack_plan.py`), independently of the others, and registers a `PortFactory` under the project's `tracker` name; the
 planner sees only the types below: card numbers, edges, tags and normalized reasons, never a status, a column, a
 label scheme, a pull request or an API field. Delivery (pull requests, a stack of branches) is another boundary: the
-planner takes a `accepts(blocker)` hook from it and does not know why a delivery accepts an open blocker.
+planner takes its decision for a card with open blockers from it (`Admission`) and does not know why a delivery
+admits an open blocker.
 
-A port has `access() -> Access`, `epic(ref) -> [Member]`, `card(number) -> Card` and `title(number) -> str`; for the
+A port is built by the tracker client (`planning_port(project)`) and has `access() -> Access`, `epic(ref) -> [Member]`, `card(number) -> Card` and `title(number) -> str`; for the
 owner's queue picker `epics()` -> `[{name, total, completed}]` and `open_cards()` -> `[{number, title, status}]`.
 """
 from dataclasses import dataclass, field
-from typing import Callable
+
+from . import tracker
 
 
 
@@ -37,6 +39,15 @@ class PortError(Exception):
 class Access:
     ok: bool
     reason: str | None = None       # "scope": the credential may not read cards
+
+
+@dataclass(frozen=True)
+class Admission:
+    """The delivery's answer for a card the tracker side holds ready: `ok`, what it `prepared` for the start (opaque
+    to the planner; None for nothing) or, when refused, its own `reason` (None: the card waits for its blockers)."""
+    ok: bool
+    prepared: object = None
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,46 +89,40 @@ class Plan:
     waiting: dict                   # card number -> Wait, for every card that is not finished and not ready
     cycles: dict                    # epic name -> numbers caught in a cycle
     denied: str | None = None       # an `Access.reason`: nothing was read
-
-
-@dataclass(frozen=True)
-class PortFactory:
-    build: Callable                 # (project) -> port
-    preview_only: Callable = lambda project: False   # (project) -> bool, without any call: a project the tick may only show
-
-
-PORTS: dict = {}
-
-
-def register_port(name, preview_only=lambda project: False):
-    """`@register_port("name")` on a function `factory(project) -> port`, in a module the harness imports."""
-    def decorate(factory):
-        PORTS[name] = PortFactory(factory, preview_only)
-        return factory
-    return decorate
+    prepared: dict = field(default_factory=dict)    # ready card number -> what the delivery prepared for its start
 
 
 def build_port(project):
-    if project.tracker not in PORTS:
-        raise PortError(f"project {project.name}: tracker {project.tracker!r} has no planning port "
-                        f"(known: {', '.join(sorted(PORTS))})")
-    return PORTS[project.tracker].build(project)
+    """The planning port of a project, from the tracker its `tracker` name builds (tracker.py): the tracker client
+    that can plan has a `planning_port(project)`; one that cannot has no plan to read."""
+    client = tracker.build(project)
+    make = getattr(client, "planning_port", None)
+    if make is None:
+        raise PortError(f"project {project.name}: its tracker has no planning port")
+    return make(project)
 
 
-def preview_only(project):
-    """Whether the tick may only show this project's plan: it starts nothing, writes nothing, sweeps nothing. An
-    unknown tracker is not a preview: it has no plan to show."""
-    found = PORTS.get(project.tracker)
-    return bool(found and found.preview_only(project))
+class Free:
+    """The default delivery: a card is admitted when nothing holds it."""
+
+    def admit(self, number, held):
+        return Admission(not held)
 
 
-def plan(port, entries, skip=frozenset(), busy=frozenset(), failed=frozenset(), skip_tags=frozenset(),
-         accepts=lambda blocker: False):
+def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), failed=frozenset(),
+         skip_tags=frozenset()):
     """The plan of one project's queue entries (controls.py): an epic gives its cards in dependency order, a card
     itself; a card listed twice is tried at its first place.
 
     `skip` (owner's cards) and `skip_tags` remove candidates, not their edges; `busy` are cards with a run or a
-    delivery, `failed` those whose start failed; `accepts(blocker number)` is the delivery's word that an open blocker is enough."""
+    delivery, `failed` those whose start failed; `delivery.admit(number, held)` decides a card whose blockers are open. Every card is read from the port once."""
+    cards = {}
+
+    def read(number):
+        if number not in cards:
+            cards[number] = port.card(number)
+        return cards[number]
+
     access = port.access()
     if not access.ok:
         return Plan([], [], {}, {}, denied=access.reason)
@@ -125,7 +130,7 @@ def plan(port, entries, skip=frozenset(), busy=frozenset(), failed=frozenset(), 
     members, tried, cycles, entry_of = {}, [], {}, {}
     for entry in entries:
         if entry["kind"] == "card":
-            card = port.card(entry["number"])
+            card = read(entry["number"])
             found = [Member(card.number, tuple(b.number for b in card.blockers), card.tags)]
             numbers, cycle = [card.number], []
         else:
@@ -140,22 +145,27 @@ def plan(port, entries, skip=frozenset(), busy=frozenset(), failed=frozenset(), 
     waiting = {n: Wait("cycle") for cycle in cycles.values() for n in cycle}
     waiting.update({n: Wait("skipped") for n in members if n in skip or members[n].tags & skip_tags})
     tried = [n for n in tried if n not in waiting]
-    ready = []
+    ready, prepared = [], {}
     for number in tried:
         if number in busy or number in failed:
             waiting[number] = Wait("busy" if number in busy else "failed")
             continue
-        card = port.card(number)
+        card = read(number)
         if not card.takeable:
             if card.why != "closed":
                 waiting[number] = Wait(card.why or "not-ready")
             continue
-        held = [b.number for b in card.blockers if not b.settled and not accepts(b.number)]
+        held = tuple(sorted(b.number for b in card.blockers if not b.settled))
+        admission = delivery.admit(number, held)
         outside = [n for n in held if n not in entry_of[number]]
-        if outside:
-            waiting[number] = Wait("external-blocker", tuple(sorted(outside)))
-        elif held:
-            waiting[number] = Wait("blocked", tuple(sorted(held)))
-        else:
+        if admission.ok:
             ready.append(number)
-    return Plan(tried, ready, dict(sorted(waiting.items())), cycles)
+            if admission.prepared is not None:
+                prepared[number] = admission.prepared
+        elif admission.reason:
+            waiting[number] = Wait(admission.reason, held)
+        elif outside:
+            waiting[number] = Wait("external-blocker", tuple(outside))
+        else:
+            waiting[number] = Wait("blocked", held)
+    return Plan(tried, ready, dict(sorted(waiting.items())), cycles, prepared=prepared)

@@ -7,11 +7,9 @@ A card is takeable when it is open, has the one takeable status, no executor and
 its open dependencies in the repository, and a blocker is settled when it is closed or is an in-batch card of the
 same batch (`Workflow.batch_mates`).
 """
-from . import workflow_data
 from .forgejo_issues import Refused
 from .forgejo_workflow import NUMBER_RE, header_field
-from .planning import Access, Blocker, Card, Member, PortError, register_port
-from .tracker import build
+from .planning import Access, Blocker, Card, Member, PortError
 
 DENIED = (401, 403)
 
@@ -98,11 +96,3 @@ class ForgejoPort:
 
     def title(self, number):
         return self.record(number)["title"]
-
-
-@register_port("forgejo", preview_only=lambda project: workflow_data.is_structured(project.statuses))
-def _forgejo_port(project):
-    client = build(project)
-    if not hasattr(client, "workflow"):
-        raise PortError(f"project {project.name}: its card process is not data; there is no plan to read")
-    return ForgejoPort(client.workflow(), watch=project.skip_labels)

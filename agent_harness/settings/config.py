@@ -41,7 +41,8 @@ class Project:
     identity: str | None = None
     utc: bool = False
     detail: str = "minimal"         # owner messages: "minimal" (work) or "full" (home server)
-    delivery: str = "push"          # "push": merge into the target; "pr": push a branch and open a pull request
+    delivery: str = "push"          # "push": merge into the target; "pr": push a branch and open a pull request;
+    #                                 "preview": the tick shows the plan and acts on nothing (delivery.py)
     review_free: tuple = ()         # path prefixes: a task whose changes all lie under them needs no review
     prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
     card_forbidden: tuple = ()      # words a card must not contain (the project's tracker rules), checked before the critic
@@ -127,8 +128,8 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         spec = {**shared_spec, **spec}   # lists and values are replaced, the machine's key wins
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")
-        if spec.get("delivery", "push") not in ("push", "pr"):
-            raise ConfigError(f"project {name}: delivery must be 'push' or 'pr', not {spec['delivery']!r}")
+        if spec.get("delivery", "push") not in ("push", "pr", "preview"):
+            raise ConfigError(f"project {name}: delivery must be 'push', 'pr' or 'preview', not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
         if workflow_data.is_structured(shared_spec.get("statuses")) \
                 and not workflow_data.is_structured(spec.get("statuses")):

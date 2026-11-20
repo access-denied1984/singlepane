@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import next_cards  # noqa: E402
+from agent_harness import config, delivery, next_cards, planning  # noqa: E402
 
 
 class FakeTracker:
@@ -13,18 +13,29 @@ class FakeTracker:
     def __init__(self, cards):
         self.cards = cards
 
-    def status(self, number):
-        return self.cards[number][0]
+    def title(self, number):
+        return f"Card {number}"
 
-    def is_mine(self, number):
-        return self.cards[number][1]
 
-    def blockers(self, number):
-        return [{"number": n, "closed": closed is True, "status": closed if isinstance(closed, str) else "to-do"}
-                for n, closed in self.cards[number][2]]
+class FakePort:
+    """The planning port of those cards: takeable when to-do and mine; a blocker is settled when closed or in a column
+    of `settled`. Nothing here knows a pull request: the delivery is a separate object."""
+    def __init__(self, cards, settled=()):
+        self.cards, self.settled = cards, set(settled)
 
-    def issue(self, number):
-        return {"number": number, "title": f"Card {number}", "body": "", "state": "open"}
+    def access(self):
+        return planning.Access(True)
+
+    def card(self, number):
+        status, mine, blockers = self.cards[number]
+        if status != "to-do" or not mine:
+            return planning.Card(number, False, "not-ready" if status != "to-do" else "owned")
+        return planning.Card(number, True, None, tuple(
+            planning.Blocker(n, closed is True or (isinstance(closed, str) and closed in self.settled))
+            for n, closed in blockers))
+
+    def title(self, number):
+        return f"Card {number}"
 
 
 def card(status="to-do", mine=True, blockers=()):
@@ -41,8 +52,15 @@ PRS = [{"number": 455, "title": "feat(device): queue [sc-1528]", "headRefName": 
 CHAIN = [dict(PRS[0]), dict(PRS[1]), dict(PRS[2], baseRefName="feat/sc-1534/threshold-counters-redis")]
 
 
-def ready(cards, allowed, started=(), prs=PRS, settled=()):
-    return next_cards.ready(FakeTracker(cards), allowed, set(started), prs, settled=set(settled))
+def planned(cards, allowed, started=(), prs=PRS, settled=(), failed=()):
+    ways = delivery.for_project(config.Project(name="p", repo="/r", key="P", delivery="pr"), prs)
+    entries = [{"kind": "card", "project": "p", "number": n} for n in allowed]
+    return planning.plan(FakePort(cards, settled), entries, ways, busy=set(started) | ways.busy(), failed=set(failed))
+
+
+def ready(cards, allowed, started=(), prs=PRS, settled=(), failed=()):
+    plan = planned(cards, allowed, started, prs, settled, failed)
+    return [(n, plan.prepared.get(n, [])) for n in plan.ready]
 
 
 class Ready(unittest.TestCase):
@@ -115,10 +133,39 @@ class Cycles(unittest.TestCase):
         self.assertEqual(told, {})
 
 
+class Waiting(unittest.TestCase):
+    def test_blockers_side_by_side_wait_for_an_incomplete_stack_and_say_so(self):
+        cards = {1530: card(blockers=[(1528, False), (1534, False), (1537, False)])}
+        self.assertEqual(planned(cards, [1530]).waiting, {1530: planning.Wait("stack", (1528, 1534, 1537))})
+
+    def test_a_blocker_without_a_pr_waits_for_the_blocker_not_for_a_stack(self):
+        cards = {1530: card(blockers=[(1528, False), (1999, False)])}
+        self.assertEqual(planned(cards, [1530]).waiting, {1530: planning.Wait("external-blocker", (1528, 1999))})
+
+    def test_a_card_with_its_own_pr_or_a_run_is_busy_and_a_failed_start_is_told_apart(self):
+        cards = {1528: card(), 1530: card(), 1531: card()}
+        waits = planned(cards, [1528, 1530, 1531], started=[1530], failed=[1531]).waiting
+        self.assertEqual(waits, {1528: planning.Wait("busy"), 1530: planning.Wait("busy"), 1531: planning.Wait("failed")})
+
+    def test_the_planner_holds_a_card_with_an_open_blocker_when_no_delivery_stacks_it(self):
+        entries = [{"kind": "card", "project": "p", "number": 1530}]
+        cards = {1530: card(blockers=[(1528, False)])}
+        self.assertEqual(planning.plan(FakePort(cards), entries).waiting, {1530: planning.Wait("external-blocker", (1528,))})
+
+    def test_a_missing_gh_answer_is_no_permission(self):
+        # a project that does not act has a delivery that never prepares a stack, whatever PRs exist
+        project = config.Project(name="p", repo="/r", key="P", delivery="preview")
+        cards = {1530: card(blockers=[(1528, False)])}
+        entries = [{"kind": "card", "project": "p", "number": 1530}]
+        plan = planning.plan(FakePort(cards), entries, delivery.for_project(project, PRS))
+        self.assertEqual((plan.ready, plan.prepared), ([], {}))
+        self.assertFalse(delivery.for_project(project).can_start)
+
+
 class PrCards(unittest.TestCase):
     def test_a_pr_belongs_to_the_card_named_in_its_branch_or_title(self):
-        self.assertEqual(next_cards.pr_cards(PRS), {1528: 455, 1534: 467, 1537: 483})
-        self.assertEqual(next_cards.pr_cards([{"number": 9, "title": "refactor [ACME-1511]", "headRefName": "x"}]),
+        self.assertEqual(delivery.pr_cards(PRS), {1528: 455, 1534: 467, 1537: 483})
+        self.assertEqual(delivery.pr_cards([{"number": 9, "title": "refactor [ACME-1511]", "headRefName": "x"}]),
                          {1511: 9})
 
 
@@ -130,8 +177,9 @@ class Run(unittest.TestCase):
         self.started.append((number, on_prs))
 
     def run_next(self, cards, allowed, active=0, limit=2, skipped=None):
-        return next_cards.run(FakeTracker(cards), allowed, [], PRS, active, limit, self.start, self.notes.append,
-                              skipped if skipped is not None else set())
+        skipped = set() if skipped is None else skipped
+        return next_cards.run(ready(cards, allowed, failed=skipped), FakeTracker(cards).title, active, limit,
+                              self.start, self.notes.append, skipped)
 
     def test_it_starts_ready_cards_up_to_the_free_capacity_and_tells_the_owner(self):
         cards = {1530: card(blockers=[(1528, False)]), 1533: card(), 1535: card()}
@@ -150,7 +198,8 @@ class Run(unittest.TestCase):
             raise next_cards.StartFailed("PR #467 does not merge with #483")
         skipped = set()
         for _ in range(2):
-            next_cards.run(FakeTracker({1530: card()}), [1530], [], PRS, 0, 2, failing, self.notes.append, skipped)
+            next_cards.run(ready({1530: card()}, [1530], failed=skipped), FakeTracker({}).title, 0, 2, failing,
+                           self.notes.append, skipped)
         self.assertEqual(len(self.notes), 1)
         self.assertIn("does not merge", self.notes[0])
         self.assertEqual(skipped, {1530})
