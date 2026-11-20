@@ -484,8 +484,8 @@ class RelationsRepair(RelationsCase):
         del self.server.issues[gone]
         problems = self.relations().diagnose(child)
         self.assertEqual(len(problems), 1)
-        self.assertIn("нет", problems[0])
-        self.assertIn("set_parent", problems[0])
+        self.assertIn(f"родителя #{gone} из тела на сервере нет", problems[0])
+        self.assertIn(f"set_parent(#{child}, None)", problems[0])
         self.assertNotIn(f"set_parent(#{child}, #{gone})", problems[0])
 
     def test_a_deleted_ancestor_in_the_middle_of_the_chain_ends_the_walk(self):
@@ -498,11 +498,12 @@ class RelationsRepair(RelationsCase):
 
     def test_the_parent_chain_limit_is_exact_and_refuses_past_it(self):
         from agent_harness import forgejo_relations
+        original_depth = forgejo_relations.MAX_DEPTH
         top, mid, leaf, task = (self.card(f"V-{i}") for i in range(1, 5))
         self.server.issues[leaf]["body"] = f"Parent: #{mid}\n"
         self.server.issues[mid]["body"] = f"Parent: #{top}\n"
         forgejo_relations.MAX_DEPTH = 3
-        self.addCleanup(setattr, forgejo_relations, "MAX_DEPTH", 1000)
+        self.addCleanup(setattr, forgejo_relations, "MAX_DEPTH", original_depth)
         self.relations().set_parent(task, leaf)           # leaf, mid, top: exactly three ancestors to walk
         forgejo_relations.MAX_DEPTH = 2
         other = self.card("V-5")
@@ -511,11 +512,12 @@ class RelationsRepair(RelationsCase):
 
     def test_a_chain_longer_than_the_limit_refuses_instead_of_assuming_no_cycle(self):
         from agent_harness import forgejo_relations
+        original_depth = forgejo_relations.MAX_DEPTH
         a, b, c, d = (self.card(f"W-{i}") for i in range(1, 5))
         self.relations().add_blocker(b, a)
         self.relations().add_blocker(c, b)
         forgejo_relations.MAX_DEPTH = 2
-        self.addCleanup(setattr, forgejo_relations, "MAX_DEPTH", 1000)
+        self.addCleanup(setattr, forgejo_relations, "MAX_DEPTH", original_depth)
         with self.assertRaises(Refused):
             self.relations().add_blocker(d, c)          # c -> b -> a is three issues deep: no verdict on a cycle
 
