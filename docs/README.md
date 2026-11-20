@@ -136,6 +136,14 @@ Per project:
 - `areas`, `labels`: PR reviewers and labels by the touched paths (`agent_harness/pr_rules.py`).
 - `notes`: appended to every worker brief (how to run the tests, local quirks).
 
+A Forgejo project can set `api` to its tracker repository's API base (`https://<host>[/<prefix>]/api/v1/repos/<owner>/<repo>`),
+independent of the repository's Git remote. When omitted, the API is derived from `origin` as before. `token_file`
+is the project's issue token, not its Git credential. Both the harness and the task CLI use the same transport:
+HTTPS with system trust plus `ca_file` (or `FORGEJO_CA_FILE` / `~/.config/forgejo/ca-file`), direct access only for
+loopback or an exact match in `FORGEJO_DIRECT_HOSTS` / `~/.config/forgejo/direct-hosts`, and SOCKS5 otherwise
+(`FORGEJO_SOCKS` / `~/.config/forgejo/socks`). Redirects are errors; connection failures and truncated
+responses are retried for GET, never for a write.
+
 The AcmeTrack Tracker project settings: `tracker = "acmetrack"`, `workspace` and `project_id` (ids), `token_file` (the
 API key file, machine file), optional `api`. The adapter waits out the API's rate limit (HTTP 429,
 Retry-After). Trackers are plugins: a tracker is a factory registered by name (`@tracker.register("linear")` on
