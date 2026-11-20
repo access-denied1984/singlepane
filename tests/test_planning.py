@@ -236,7 +236,7 @@ class Adapters(unittest.TestCase):
 class Tick(ForgejoGraph):
     """The existing `run_tick` over a acme-shaped project: it shows the plan and does nothing else."""
 
-    def run_tick(self, dry_run, as_json=True, port=None):
+    def run_tick(self, dry_run, as_json=True, port=None, keep_port=False):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         mode, controls_file = work / "mode.json", work / "controls.json"
@@ -251,7 +251,9 @@ class Tick(ForgejoGraph):
         forbidden = mock.Mock(side_effect=AssertionError("effect"))
         with mock.patch.object(cli, "controls_path_of_mode", return_value=controls_file), \
                 mock.patch.object(cli, "state_dir_of", return_value=work / "state"), \
-                mock.patch.object(cli.planning, "build_port", return_value=port or ForgejoPort(tracker_flow, watch=project.skip_labels)), \
+                mock.patch.object(cli.planning, "build_port", **(
+                    {"wraps": planning.build_port} if keep_port
+                    else {"return_value": port or ForgejoPort(tracker_flow, watch=project.skip_labels)})), \
                 mock.patch.object(cli.kanban_run, "sweep", forbidden), \
                 mock.patch.object(cli.kanban_run, "start", forbidden), \
                 mock.patch.object(cli, "pin_comments", forbidden), \
@@ -274,6 +276,12 @@ class Tick(ForgejoGraph):
         with mock.patch.object(port, "epic", side_effect=planning.PortError("no epic '1'")):
             calls, _ = self.run_tick(dry_run=True, as_json=False, port=port)
         self.assertIn("acme: nothing planned (no epic '1')", calls)
+
+    def test_a_project_with_no_port_stops_only_itself(self):
+        with mock.patch.object(planning, "PORTS", {}):
+            calls, _ = self.run_tick(dry_run=True, as_json=False, port=None, keep_port=True)
+        self.assertTrue(any(line.startswith("acme: nothing planned (project acme: tracker 'forgejo' has no planning port")
+                            for line in calls), calls)
 
     def test_a_real_tick_of_a_preview_project_only_shows_the_plan(self):
         before = list(self.server.log)
@@ -319,6 +327,11 @@ class PullRequestQueue(unittest.TestCase):
         shown, gh = self.run_tick([pr])
         self.assertEqual([(q["ref"], q["on_prs"]) for q in shown["queue"]], [("NOO-3", [455])])
         self.assertEqual(gh.call_args.args[0][:3], ["gh", "pr", "list"])
+
+    def test_a_card_with_its_own_open_pr_is_shown_as_busy_not_dropped(self):
+        pr = {"number": 455, "title": "feat: two", "headRefName": "feat/acme-2/two", "baseRefName": "release"}
+        shown, _ = self.run_tick([pr])
+        self.assertEqual({w["ref"]: w["reason"]["kind"] for w in shown["waiting"]}["NOO-2"], "busy")
 
     def test_without_a_pr_the_blocker_holds_the_card_and_the_reason_is_shown(self):
         shown, _ = self.run_tick([])

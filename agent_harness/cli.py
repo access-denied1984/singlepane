@@ -365,16 +365,16 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         started = {int(s["number"]) for s in runs if s.get("number")}
         active = sum(1 for s in runs if s["phase"] in ACTIVE)
         limit = active + budget
-        prs = [] if preview else json.loads(subprocess.run(
-            ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName"],
-            cwd=project.repo, check=True, capture_output=True, text=True).stdout)
-        skip_file = state_dir / "next-skipped.json"
-        skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
         try:
             port = planning.build_port(project)
         except planning.PortError as error:      # one project with no plan to read must not stop the others
             print(f"{project.name}: nothing planned ({error})")
             continue
+        prs = [] if preview else json.loads(subprocess.run(
+            ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName"],
+            cwd=project.repo, check=True, capture_output=True, text=True).stdout)
+        skip_file = state_dir / "next-skipped.json"
+        skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
         # a delivery by pull requests accepts a blocker that has an open PR (the card is stacked on it; next_cards.ready)
         stacked = set(next_cards.pr_cards(prs))
         current = controls.load(controls_path_of_mode(mode_file))
