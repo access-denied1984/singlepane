@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import pickle
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -38,7 +39,7 @@ class _Carried(Exception):
 
     def __reduce__(self):
         return _rebuild, (self.kind, self.base, str(self), getattr(self, "status", None), self.attached, self.case,
-                          self.params)
+                          self.params, _carried_cause(self.__cause__))
 
 
 class Refused(_Carried):
@@ -61,14 +62,26 @@ class PartialUpload(UploadFailed):
 _CLASSES: dict[tuple[type, type], type] = {}
 
 
+def _carried_cause(cause: BaseException | None) -> BaseException | None:
+    """The cause travels with the error when it can be pickled; one that cannot is left behind, not fatal."""
+    try:
+        pickle.dumps(cause)
+    except Exception:
+        return None
+    return cause
+
+
 def _rebuild(kind: type, base: type, text: str, status: int | None, attached: Sequence[tuple[str, str]],
-             case: str | None = None, params: Mapping[str, Any] | None = None) -> Exception:
+             case: str | None = None, params: Mapping[str, Any] | None = None,
+             cause: BaseException | None = None) -> Exception:
     key = (kind, base)
     cls = _CLASSES.get(key) or _CLASSES.setdefault(key, type(kind.__name__, (kind, base), {"kind": kind, "base": base}))
     made = cls(text, status)
     made.attached = tuple(attached)
     made.case = case
     made.params = dict(params or {})
+    if cause is not None:
+        made.__cause__ = cause
     return made
 
 

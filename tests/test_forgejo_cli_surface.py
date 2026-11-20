@@ -84,6 +84,24 @@ class Cases(FlowCase):
         self.assertIsNotNone(caught.exception.__cause__)
         self.assertEqual(caught.exception.case, "partial_transition")
 
+    def test_a_stopped_change_keeps_its_cause_through_pickling(self):
+        number = self.add("R-11", "ready")
+        self.server.faults[("PUT", f"/issues/{number}/labels")] = "drop"
+        with self.assertRaises(PartialTransition) as caught:
+            self.flow().set_status("R-11", "idea")
+        copy = pickle.loads(pickle.dumps(caught.exception))
+        cause = caught.exception.__cause__
+        self.assertIsNotNone(cause)
+        assert cause is not None and copy.__cause__ is not None
+        self.assertEqual((type(copy.__cause__).__name__, str(copy.__cause__), getattr(copy.__cause__, "status", None)),
+                         (type(cause).__name__, str(cause), getattr(cause, "status", None)))
+
+    def test_a_cause_that_cannot_be_pickled_does_not_stop_the_pickling(self):
+        failure = self.flow().refuse("stopped")
+        failure.__cause__ = type("Local", (Exception,), {})("not picklable")
+        copy = pickle.loads(pickle.dumps(failure))
+        self.assertEqual((str(copy), copy.__cause__), ("stopped", None))
+
 
 class OwnParams(unittest.TestCase):
     def test_a_refusal_built_directly_does_not_share_its_params(self) -> None:
