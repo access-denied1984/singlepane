@@ -62,18 +62,20 @@ class PartialUpload(UploadFailed):
 _CLASSES: dict[tuple[type, type], type] = {}
 
 
-def _carried_cause(cause: BaseException | None) -> BaseException | None:
-    """The cause travels with the error when it can be pickled; one that cannot is left behind, not fatal."""
+def _carried_cause(cause: BaseException | None) -> bytes | None:
+    """The cause as its own pickle, made once: a nested error carries its cause the same way, so the cost grows with
+    the chain. A cause that cannot be pickled (or a cycle of causes) is left behind, not fatal."""
+    if cause is None:
+        return None
     try:
-        pickle.dumps(cause)
+        return pickle.dumps(cause)
     except Exception:
         return None
-    return cause
 
 
 def _rebuild(kind: type, base: type, text: str, status: int | None, attached: Sequence[tuple[str, str]],
              case: str | None = None, params: Mapping[str, Any] | None = None,
-             cause: BaseException | None = None) -> Exception:
+             cause: bytes | None = None) -> Exception:
     key = (kind, base)
     cls = _CLASSES.get(key) or _CLASSES.setdefault(key, type(kind.__name__, (kind, base), {"kind": kind, "base": base}))
     made = cls(text, status)
@@ -81,7 +83,7 @@ def _rebuild(kind: type, base: type, text: str, status: int | None, attached: Se
     made.case = case
     made.params = dict(params or {})
     if cause is not None:
-        made.__cause__ = cause
+        made.__cause__ = pickle.loads(cause)
     return made
 
 

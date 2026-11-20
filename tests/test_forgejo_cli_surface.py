@@ -102,6 +102,25 @@ class Cases(FlowCase):
         copy = pickle.loads(pickle.dumps(failure))
         self.assertEqual((str(copy), copy.__cause__), ("stopped", None))
 
+    def test_a_long_chain_of_causes_pickles_in_linear_time_and_keeps_every_link(self):
+        chain = self.flow().refuse("link 0")
+        for depth in range(1, 30):
+            link = self.flow().refuse(f"link {depth}")
+            link.__cause__ = chain
+            chain = link
+        copy = pickle.loads(pickle.dumps(chain))
+        texts = []
+        while copy is not None:
+            texts.append(str(copy))
+            copy = copy.__cause__
+        self.assertEqual(texts, [f"link {depth}" for depth in range(29, -1, -1)])
+
+    def test_a_cycle_of_causes_does_not_hang_or_fail_the_pickling(self):
+        first, second = self.flow().refuse("first"), self.flow().refuse("second")
+        first.__cause__, second.__cause__ = second, first
+        copy = pickle.loads(pickle.dumps(first))
+        self.assertEqual(str(copy), "first")
+
 
 class OwnParams(unittest.TestCase):
     def test_a_refusal_built_directly_does_not_share_its_params(self) -> None:
