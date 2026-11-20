@@ -121,7 +121,8 @@ class Relations:
             raise
         except Exception as exc:
             if is_missing(exc):
-                raise error(self.transport, MissingIssue, f"#{number}: такой задачи нет") from None
+                raise error(self.transport, MissingIssue, f"#{number}: такой задачи нет", case="missing_issue",
+                            params={"number": number}) from None
             raise
 
     def dependency_issues(self, number: int) -> list[dict[str, Any]]:
@@ -168,7 +169,8 @@ class Relations:
                 continue
             if len(seen) >= MAX_DEPTH:
                 raise error(self.transport, Refused,
-                            f"#{start}: цепочка зависимостей длиннее {MAX_DEPTH} задач, цикл не проверить")
+                            f"#{start}: цепочка зависимостей длиннее {MAX_DEPTH} задач, цикл не проверить",
+                            case="dependency_depth", params={"number": start, "limit": MAX_DEPTH})
             seen.add(current)
             frontier.extend(self.dependencies_of(current))
         return False
@@ -217,27 +219,33 @@ class Relations:
         if (dependency in self.dependencies_of(dependent)) != present:
             raise error(self.transport, RelationsUnconfirmed,
                         f"#{dependent}: ребро на #{dependency} {'не появилось' if present else 'не исчезло'} "
-                        "по чтению сервера")
+                        "по чтению сервера", case="edge_unconfirmed",
+                        params={"dependent": dependent, "dependency": dependency, "present": present})
 
     def add_blocker(self, task: int, blocker: int) -> View:
         """`blocker` blocks `task`. Repeating the call is a no-op."""
         if blocker == task:
-            raise error(self.transport, Refused, f"#{task} не может блокировать сама себя")
+            raise error(self.transport, Refused, f"#{task} не может блокировать сама себя", case="block_self",
+                        params={"task": task})
         task_parent, blocker_parent = self.parent_of(task), self.parent_of(blocker)
         if blocker == task_parent or blocker_parent == task:
             raise error(self.transport, Refused,
-                        f"#{task} и #{blocker}: родитель и подзадача связаны через parent, не блокером")
+                        f"#{task} и #{blocker}: родитель и подзадача связаны через parent, не блокером",
+                        case="block_parent_child", params={"task": task, "blocker": blocker})
         if blocker not in self.dependencies_of(task):
             if self.depends_transitively(blocker, task):
-                raise error(self.transport, Refused, f"цикл: #{blocker} уже зависит от #{task}")
+                raise error(self.transport, Refused, f"цикл: #{blocker} уже зависит от #{task}", case="block_cycle",
+                            params={"task": task, "blocker": blocker})
             self.edge(task, blocker, True)
         return self.view(task)
 
     def remove_blocker(self, task: int, blocker: int) -> View:
         if self.parent_of(blocker) == task:
-            raise error(self.transport, Refused, f"#{blocker} — подзадача #{task}: отвязывается через parent")
+            raise error(self.transport, Refused, f"#{blocker} — подзадача #{task}: отвязывается через parent",
+                        case="unblock_child", params={"task": task, "blocker": blocker})
         if blocker not in self.dependencies_of(task):
-            raise error(self.transport, Refused, f"#{blocker} не блокирует #{task}")
+            raise error(self.transport, Refused, f"#{blocker} не блокирует #{task}", case="unblock_absent",
+                        params={"task": task, "blocker": blocker})
         self.edge(task, blocker, False)
         return self.view(task)
 
@@ -261,7 +269,8 @@ class Relations:
                             f"#{task}: шаг «{name}» не выполнен ({failure}); выполнено: "
                             + ", ".join(f"{n} {d}" for n, d in done)
                             + f" — повторить set_parent(#{task}, {'#' + str(parent) if parent else None})",
-                            getattr(failure, "status", None), tuple(done)) from None
+                            getattr(failure, "status", None), tuple(done), "partial_relations",
+                            {"task": task, "step": name}) from failure
             done.append((name, detail))
 
         if old is not None and old != parent and task in self.dependencies_if_present(old):
@@ -291,27 +300,33 @@ class Relations:
             problems.append(f"прежнее ребро #{old}→#{task} осталось")
         if problems:
             raise error(self.transport, RelationsUnconfirmed,
-                        f"#{task}: чтение сервера не показало: " + ", ".join(problems))
+                        f"#{task}: чтение сервера не показало: " + ", ".join(problems),
+                        case="parent_unconfirmed", params={"task": task, "problems": problems})
 
     def check_parent(self, task: int, parent: int) -> None:
         if parent == task:
-            raise error(self.transport, Refused, f"#{task} не может быть родителем самой себе")
+            raise error(self.transport, Refused, f"#{task} не может быть родителем самой себе", case="parent_self",
+                        params={"task": task})
         self.exists(parent)
         ancestor: int | None = parent
         steps = 0
         while ancestor is not None:
             if ancestor == task:
-                raise error(self.transport, Refused, f"цикл: #{parent} — потомок #{task}")
+                raise error(self.transport, Refused, f"цикл: #{parent} — потомок #{task}", case="parent_cycle",
+                            params={"task": task, "parent": parent})
             steps += 1
             if steps > MAX_DEPTH:
                 raise error(self.transport, Refused,
-                            f"#{parent}: цепочка родителей длиннее {MAX_DEPTH}, цикл не проверить")
+                            f"#{parent}: цепочка родителей длиннее {MAX_DEPTH}, цикл не проверить",
+                            case="parent_depth", params={"parent": parent, "limit": MAX_DEPTH})
             ancestor = self.parent_if_present(ancestor)
         if parent in self.dependencies_of(task):
-            raise error(self.transport, Refused, f"#{parent} блокирует #{task}: сначала убрать блокер")
+            raise error(self.transport, Refused, f"#{parent} блокирует #{task}: сначала убрать блокер",
+                        case="parent_blocks", params={"task": task, "parent": parent})
         if self.depends_transitively(task, parent):
             raise error(self.transport, Refused,
-                        f"цикл: #{task} уже зависит от #{parent}, ребро «родитель зависит от подзадачи» его замкнёт")
+                        f"цикл: #{task} уже зависит от #{parent}, ребро «родитель зависит от подзадачи» его замкнёт",
+                        case="parent_dependency_cycle", params={"task": task, "parent": parent})
 
 
 class Claims:
@@ -337,7 +352,8 @@ class Claims:
 
     def check(self, executor: str) -> None:
         if not executor.strip() or executor != executor.strip() or "\n" in executor or "\r" in executor:
-            raise error(self.transport, Refused, "исполнитель — одна непустая строка без краевых пробелов")
+            raise error(self.transport, Refused, "исполнитель — одна непустая строка без краевых пробелов",
+                        case="executor_line", params={"executor": executor})
 
     def readback(self, number: int, written: str) -> str | None:
         try:
@@ -345,7 +361,8 @@ class Claims:
         except Exception as failure:
             raise error(self.transport, ClaimUnconfirmed,
                         f"#{number}: {written} записано, журнал не прочитан ({failure}); исход неизвестен, "
-                        "повторить тот же вызов") from None
+                        "повторить тот же вызов", case="claim_unconfirmed",
+                        params={"number": number, "written": written}) from None
 
     def claim(self, number: int, executor: str) -> str:
         """The executor holds the issue when this returns; `ClaimLost` when another does."""
@@ -354,7 +371,8 @@ class Claims:
         if holder == executor:
             return executor
         if holder is not None:
-            raise error(self.transport, ClaimLost, f"#{number} занята: {holder}")
+            raise error(self.transport, ClaimLost, f"#{number} занята: {holder}", case="claimed",
+                        params={"number": number, "holder": holder})
         written = self.markers.claim + executor
         try:
             self.issues.comment(number, written)
@@ -365,7 +383,8 @@ class Claims:
         else:
             now = self.readback(number, "claim")
         if now != executor:
-            raise error(self.transport, ClaimLost, f"#{number} занята: {now or 'журнал без держателя'}")
+            raise error(self.transport, ClaimLost, f"#{number} занята: {now or 'журнал без держателя'}",
+                        case="claimed", params={"number": number, "holder": now})
         return executor
 
     def release(self, number: int, executor: str) -> str | None:
@@ -373,7 +392,8 @@ class Claims:
         self.check(executor)
         holder = self.holder(number)
         if holder != executor:
-            raise error(self.transport, Refused, f"#{number}: исполнитель {holder or 'не назначен'}, не {executor}")
+            raise error(self.transport, Refused, f"#{number}: исполнитель {holder or 'не назначен'}, не {executor}",
+                        case="not_holder", params={"number": number, "holder": holder, "executor": executor})
         try:
             self.issues.comment(number, self.markers.release + executor)
         except Exception as failure:
@@ -384,5 +404,6 @@ class Claims:
         now = self.readback(number, "release")
         if now == executor:
             raise error(self.transport, RelationsUnconfirmed,
-                        f"#{number}: release записан, журнал по-прежнему показывает {executor}")
+                        f"#{number}: release записан, журнал по-прежнему показывает {executor}",
+                        case="release_unconfirmed", params={"number": number, "executor": executor})
         return now

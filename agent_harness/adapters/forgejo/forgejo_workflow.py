@@ -16,22 +16,40 @@ whole by the repeat.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import workflow_data as data
 from .forgejo_issues import Issues, Refused, _Carried, error
-from .forgejo_relations import Claims, Markers, ParentLine, Relations
+from .forgejo_relations import ClaimLost, Claims, Markers, ParentLine, Relations
 
 NUMBER_RE = re.compile(r"#?(?P<number>[1-9][0-9]*)")
 BULLET_RE = re.compile(r"(?:[-*]|[0-9]+\.)\s+")
 
 
+class Repeats(ValueError):
+    """A body names a section or a header field twice: `kind` is "section" or "field", `key` its name."""
+
+    def __init__(self, kind: str, key: str):
+        super().__init__(f"{kind} {key} repeats")
+        self.kind, self.key = kind, key
+
+
 class PartialTransition(_Carried):
     """Marker: a multi-write change stopped after some writes landed. `attached` is the steps already done,
     `(name, detail)`; the same call again finishes the change."""
+
+
+@dataclass(frozen=True)
+class Neighbours:
+    """What a card is tied to: its parent, its subtasks, what blocks it and what it blocks."""
+    parent: Task | None
+    children: tuple[Task, ...]
+    blockers: tuple[Task, ...]
+    blocks: tuple[Task, ...]
 
 
 @dataclass(frozen=True)
@@ -112,7 +130,7 @@ def sections(body: str) -> dict[str, str]:
         if line.startswith("## ") and not fenced:
             current = line.strip()
             if current in found:
-                raise ValueError(f"section {current} repeats")
+                raise Repeats("section", current)
             found[current] = []
         else:
             found[current].append(line)
@@ -137,7 +155,8 @@ class Steps:
             raise error(self.flow.transport, PartialTransition,
                         f"{self.label}: step «{name}» failed ({failure}); done: "
                         + ", ".join(f"{n} {d}" for n, d in self.done) + f" — repeat {self.repeat}",
-                        getattr(failure, "status", None), tuple(self.done)) from None
+                        getattr(failure, "status", None), tuple(self.done), "partial_transition",
+                        {"label": self.label}) from failure
         if record:
             self.done.append((name, detail))
         return result
@@ -170,8 +189,17 @@ class Workflow:
 
     # -- cards ------------------------------------------------------------------------------------------------
 
-    def refuse(self, text: str) -> Exception:
-        return error(self.transport, Refused, text)
+    @contextmanager
+    def naming(self, **cards: Task | None) -> Iterator[None]:
+        """A refusal of the relations layer names issues by number; it leaves here with the cards themselves too."""
+        try:
+            yield
+        except Refused as refusal:
+            refusal.params.update(cards)
+            raise
+
+    def refuse(self, text: str, case: str | None = None, **params: Any) -> Exception:
+        return error(self.transport, Refused, text, case=case, params=params)
 
     def title_id(self, title: str) -> str | None:
         found = self.title_re.fullmatch(title)
@@ -196,7 +224,7 @@ class Workflow:
 
     def task(self, number: int) -> Task:
         """The card as the server has it now."""
-        return self.task_of(self.relations.exists(number))
+        return self.task_of(self.issues.issue(number))
 
     def tasks(self, state: str = "all") -> list[Task]:
         return [self.task_of(record) for record in self.issues.records(state)]
@@ -214,7 +242,8 @@ class Workflow:
             if self.title_id(issue.get("title") or "") == task_id:
                 found.append(self.task_of(issue))
         if len(found) > 1:
-            raise self.refuse(f"{task_id}: several cards — " + ", ".join(f"#{task.number}" for task in found))
+            raise self.refuse(f"{task_id}: several cards — " + ", ".join(f"#{task.number}" for task in found),
+                              "several_cards", task_id=task_id, cards=found)
         return found[0] if found else None
 
     def find(self, reference: str) -> Task:
@@ -223,7 +252,7 @@ class Workflow:
             return self.task(int(number.group("number")))
         task = self.by_id(self.check_id(reference))
         if task is None:
-            raise self.refuse(f"no card {reference}")
+            raise self.refuse(f"no card {reference}", "no_card", reference=reference)
         return task
 
     def resolve(self, reference: Task | int | str) -> Task:
@@ -239,36 +268,57 @@ class Workflow:
     def dependents(self, task: Task) -> list[Task]:
         return [self.task_of(issue) for issue in self.transport.pages(f"/issues/{task.number}/blocks")]
 
+    def neighbours(self, task: Task) -> Neighbours:
+        dependencies = self.dependencies(task)
+        children = tuple(item for item in dependencies if item.parent == task.number)
+        blockers = tuple(item for item in dependencies if item.parent != task.number)
+        blocks = tuple(item for item in self.dependents(task) if item.number != task.parent)
+        parent = self.task(task.parent) if task.parent is not None else None
+        return Neighbours(parent, children, blockers, blocks)
+
+    def children_closed(self, epic: Task) -> tuple[int, int]:
+        """(closed, all) among the subtasks of an epic, from the snapshot's edges."""
+        records = self.issues.snapshot()
+        found = [self.task_of(records[str(number)]) for number in records.get(str(epic.number), {}).get("deps") or []
+                 if str(number) in records]
+        children = [child for child in found if child.parent == epic.number]
+        return sum(1 for child in children if not child.open), len(children)
+
     # -- checks, all before the first write -------------------------------------------------------------------
 
     def check_id(self, task_id: str) -> str:
         if self.id_re.fullmatch(task_id) is None:
-            raise self.refuse(f"ID «{task_id}» does not match {self.form.id_pattern}")
+            raise self.refuse(f"ID «{task_id}» does not match {self.form.id_pattern}", "bad_id", task_id=task_id,
+                              pattern=self.form.id_pattern)
         return task_id
 
     def check_name(self, name: str) -> str:
         name = name.strip()
         if not name or "\n" in name or "\r" in name:
-            raise self.refuse("the card name is one non-empty line")
+            raise self.refuse("the card name is one non-empty line", "bad_name")
         return name
 
     def check_status(self, status: str) -> str:
         if status not in self.statuses.definitions:
-            raise self.refuse(f"status «{status}» is unknown; known: {', '.join(self.statuses.definitions)}")
+            raise self.refuse(f"status «{status}» is unknown; known: {', '.join(self.statuses.definitions)}",
+                              "unknown_status", status=status, known=list(self.statuses.definitions))
         return status
 
     def check_executor(self, executor: str) -> str:
         if self.executor_re.fullmatch(executor) is None:
-            raise self.refuse(f"executor «{executor}» does not match {self.form.executor_pattern}")
+            raise self.refuse(f"executor «{executor}» does not match {self.form.executor_pattern}", "bad_executor",
+                              executor=executor, pattern=self.form.executor_pattern)
         return executor
 
     def check_modules(self, modules: Sequence[str]) -> list[str]:
         unique = list(dict.fromkeys(modules))
         if not unique:
-            raise self.refuse(f"at least one module is needed; known: {', '.join(self.modules)}")
+            raise self.refuse(f"at least one module is needed; known: {', '.join(self.modules)}", "need_module",
+                              known=list(self.modules))
         unknown = [module for module in unique if module not in self.modules]
         if unknown:
-            raise self.refuse(f"module {', '.join(unknown)} is unknown; known: {', '.join(self.modules)}")
+            raise self.refuse(f"module {', '.join(unknown)} is unknown; known: {', '.join(self.modules)}",
+                              "unknown_module", unknown=unknown, known=list(self.modules))
         return unique
 
     def placeholders(self) -> frozenset[str]:
@@ -278,7 +328,8 @@ class Workflow:
                 raise OSError("no template path")
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as failure:
-            raise self.refuse(f"card template {path} cannot be read ({type(failure).__name__})") from None
+            raise self.refuse(f"card template {path} cannot be read ({type(failure).__name__})", "template_unreadable",
+                              path=path, reason=type(failure).__name__) from None
         parts = text.split("---\n", 2)
         body = parts[2] if text.startswith("---\n") and len(parts) == 3 else text
         return frozenset(line.strip() for line in body.splitlines()
@@ -286,10 +337,10 @@ class Workflow:
 
     def check_readiness(self, name: str, body: str) -> None:
         form, refusals = self.form, []
-        for prefix in form.required_header:
-            line = header_line(body, prefix)
-            if line is None or not line.removeprefix(prefix).strip():
-                refusals.append(f"the header has no «{prefix} …» line")
+        missing = [prefix for prefix in form.required_header
+                   if (header_line(body, prefix) or "").removeprefix(prefix).strip() == ""]
+        if missing:
+            refusals.append("the header has no " + ", ".join(f"«{prefix} …»" for prefix in missing) + " line")
         empty = [heading for heading in form.required_sections if not section_lines(body, heading)]
         if empty:
             refusals.append("sections are empty or missing: " + ", ".join(f"«{h.removeprefix('## ')}»" for h in empty))
@@ -298,17 +349,20 @@ class Workflow:
         if found:
             refusals.append("template placeholder lines: " + "; ".join(f"«{line}»" for line in found))
         if refusals:
-            raise self.refuse(f"{name}: not ready — " + "; ".join(refusals))
+            raise self.refuse(f"{name}: not ready — " + "; ".join(refusals), "not_ready", name=name,
+                              missing_header=missing, empty_sections=[h.removeprefix("## ") for h in empty],
+                              placeholders=found, template=form.template)
         try:
             headers: set[str] = set()
             for line in sections(body)[""].splitlines():
                 key, separator, _ = line.partition(":")
                 if separator:
                     if key in headers:
-                        raise ValueError(f"field {key} repeats")
+                        raise Repeats("field", key)
                     headers.add(key)
-        except ValueError as failure:
-            raise self.refuse(f"{name}: preparation is not confirmed: {failure}") from None
+        except Repeats as failure:
+            raise self.refuse(f"{name}: preparation is not confirmed: {failure}", "not_confirmed", name=name,
+                              kind=failure.kind, key=failure.key) from None
 
     def owner_question(self, body: str) -> str:
         lines = section_lines(body, self.form.owner_question)
@@ -327,53 +381,66 @@ class Workflow:
         questions, owner = form.open_questions, form.owner_question
         if has_section(body, questions) and (status in self.statuses.closing or definition.prepared):
             raise self.refuse(f"{name}: «{status}» with the section «{questions[3:]}» is not allowed — make its items "
-                              f"in the card or move them to «{owner[3:]}» as one question")
+                              f"in the card or move them to «{owner[3:]}» as one question",
+                              "open_questions_status", name=name, status=status, questions=questions[3:],
+                              owner=owner[3:])
         if has_section(body, owner) and status != self.owner_status:
             raise self.refuse(f"{name}: with the section «{owner[3:]}» the status is only {self.owner_status}; the "
-                              f"owner's answer goes to the card as a line and the section is removed")
+                              f"owner's answer goes to the card as a line and the section is removed",
+                              "owner_section_status", name=name, owner=owner[3:], owner_status=self.owner_status)
         if status == self.owner_status:
             items = [line for line in section_lines(body, owner) if re.match(BULLET_RE.pattern, line)]
             if not self.owner_question(body):
-                raise self.refuse(f"{name}: {self.owner_status} needs the section «{owner[3:]}» with one question")
+                raise self.refuse(f"{name}: {self.owner_status} needs the section «{owner[3:]}» with one question",
+                                  "owner_needs_section", name=name, owner=owner[3:], owner_status=self.owner_status)
             if len(items) > 1:
-                raise self.refuse(f"{name}: «{owner[3:]}» has {len(items)} items — one question is needed")
+                raise self.refuse(f"{name}: «{owner[3:]}» has {len(items)} items — one question is needed",
+                                  "owner_items", name=name, owner=owner[3:], count=len(items))
         if definition.prepared:
             self.check_readiness(name, body)
 
     def check_text(self, name: str, body: str) -> None:
         if has_section(body, self.form.open_questions):
             raise self.refuse(f"{name}: the section «{self.form.open_questions[3:]}» is not in the template — make "
-                              f"its items in the card or move them to «{self.form.owner_question[3:]}»")
+                              f"its items in the card or move them to «{self.form.owner_question[3:]}»",
+                              "text_open_questions", name=name, questions=self.form.open_questions[3:],
+                              owner=self.form.owner_question[3:])
 
     def check_transition(self, task: Task, status: str, dependencies: list[Task]) -> None:
         definition = self.statuses.definitions[status]
         children = [item for item in dependencies if item.parent == task.number]
         if children and not definition.with_children:
             raise self.refuse(f"{task.label} has subtasks ({references(children)}): allowed are "
-                              f"{', '.join(self.statuses.with_children)}; the work goes in the subtasks")
+                              f"{', '.join(self.statuses.with_children)}; the work goes in the subtasks",
+                              "has_subtasks", label=task.label, children=children,
+                              allowed=list(self.statuses.with_children), epic_status=self.epic_status)
         if status == self.working:
             mates = self.batch_mates(task)
             blockers = [item for item in dependencies if item.open and item.parent != task.number
                         and not (item.number in mates and item.statuses == (self.batch_status,))]
             if blockers:
-                raise self.refuse(f"{task.label} is blocked: " + references(blockers))
+                raise self.refuse(f"{task.label} is blocked: " + references(blockers), "blocked", label=task.label,
+                                  blockers=blockers)
         if status in self.statuses.closing:
             waiting = [item for item in dependencies if item.open]
             if waiting:
-                raise self.refuse(f"{task.label} cannot be closed, open: " + references(waiting))
+                raise self.refuse(f"{task.label} cannot be closed, open: " + references(waiting), "not_closable",
+                                  label=task.label, waiting=waiting)
 
     def check_parent(self, parent: Task) -> Task:
         if not parent.open and parent.statuses != (self.epic_status,):
-            raise self.refuse(f"parent {parent.reference} is closed")
+            raise self.refuse(f"parent {parent.reference} is closed", "parent_closed", parent=parent)
         if len(parent.statuses) != 1 or parent.statuses[0] not in self.statuses.with_children:
             raise self.refuse(f"parent {parent.reference} is not {self.epic_status}: only "
-                              f"{', '.join(self.statuses.with_children)} take subtasks; set the status first")
+                              f"{', '.join(self.statuses.with_children)} take subtasks; set the status first",
+                              "parent_not_epic", parent=parent, allowed=list(self.statuses.with_children),
+                              epic_status=self.epic_status)
         return parent
 
     def label_id(self, labels: dict[str, dict[str, Any]], name: str) -> int:
         label = labels.get(name)
         if label is None:
-            raise self.refuse(f"label {name} is missing: reconcile the labels first")
+            raise self.refuse(f"label {name} is missing: reconcile the labels first", "label_missing", name=name)
         return int(label["id"])
 
     # -- body markers -----------------------------------------------------------------------------------------
@@ -391,8 +458,9 @@ class Workflow:
         (a fenced `## ` is not a heading), and a repeated heading is a refusal, as for a prepared card."""
         try:
             header = sections(body)[""].splitlines()
-        except ValueError as failure:
-            raise self.refuse(f"preparation is not confirmed: {failure}") from None
+        except Repeats as failure:
+            raise self.refuse(f"preparation is not confirmed: {failure}", "not_confirmed", name=None,
+                              kind=failure.kind, key=failure.key) from None
         for line in header:
             if line.startswith(self.form.execution_prefix):
                 return line[len(self.form.execution_prefix):].strip() not in ("", self.form.execution_not_started)
@@ -425,7 +493,8 @@ class Workflow:
     def queue_of(self, task: Task) -> list[str]:
         line = self.queue_line(task)
         if line is None:
-            raise self.refuse(f"{task.reference}: the header has no «{self.form.queue_prefix} <ID>, <ID>, …» line")
+            raise self.refuse(f"{task.reference}: the header has no «{self.form.queue_prefix} <ID>, <ID>, …» line",
+                              "queue_missing", task=task, prefix=self.form.queue_prefix)
         text = line.removeprefix(self.form.queue_prefix).strip()
         if text in ("", "—"):
             return []
@@ -453,6 +522,60 @@ class Workflow:
             if task.task_id in order:
                 mates.update(by_id[task_id] for task_id in order if task_id in by_id)
         return mates
+
+    def next_in_queue(self, queue: Task, skip: Sequence[str], tasks: list[Task] | None = None) -> Task | None:
+        """The first card of the queue that can be taken: the queue's ID order, skipped IDs left out, the batch's
+        check card (the last) only once every other card of the batch is in the batch status or closed."""
+        order = self.queue_of(queue)
+        known: dict[str, list[Task]] = {task_id: [] for task_id in order}
+        for task in self.tasks() if tasks is None else tasks:
+            if task.task_id in known:
+                known[task.task_id].append(task)
+        unknown = [task_id for task_id in order if not known[task_id]]
+        if unknown:
+            raise self.refuse(f"{queue.reference}: no cards for " + ", ".join(f"«{task_id}»" for task_id in unknown),
+                              "queue_unknown", queue=queue, unknown=unknown)
+        repeated = [(task_id, found) for task_id, found in known.items() if len(found) > 1]
+        if repeated:
+            raise self.refuse(f"{queue.reference}: IDs with several cards — "
+                              + "; ".join(f"{task_id} ({references(found)})" for task_id, found in repeated),
+                              "queue_repeated", queue=queue, repeated=repeated)
+        skipped = {self.check_id(task_id) for task_id in skip}
+        candidates = [task_id for task_id in order if task_id not in skipped]
+        if self.batch_of(queue) is not None and order:
+            waiting = [known[task_id][0] for task_id in order[:-1]
+                       if known[task_id][0].open and known[task_id][0].statuses != (self.batch_status,)]
+            if waiting:
+                candidates = [task_id for task_id in candidates if task_id != order[-1]]
+        takeable = self.takeable([known[task_id][0] for task_id in candidates])
+        return takeable[0] if takeable else None
+
+    def next_in_any_queue(self, skip: Sequence[str]) -> tuple[Task | None, list[Task], list[Exception]]:
+        """The card to take over every open queue, the queues, and the refusals of the queues broken by their own
+        make-up (an ID with no card, an ID of several): the call names them and the other queues answer. A
+        server or network failure stops the whole call."""
+        for task_id in skip:
+            self.check_id(task_id)
+        tasks = self.tasks()
+        queues = [task for task in tasks if task.open and self.queue_line(task) is not None]
+        found: dict[int, tuple[Task, list[Task]]] = {}
+        broken: list[Exception] = []
+        for queue in queues:
+            try:
+                task = self.next_in_queue(queue, skip, tasks)
+            except Refused as refusal:
+                if getattr(refusal, "status", None) is not None:
+                    raise
+                broken.append(refusal)
+                continue
+            if task is not None:
+                found.setdefault(task.number, (task, []))[1].append(queue)
+        if len(found) > 1:
+            raise self.refuse("cards to take in several queues — "
+                              + "; ".join(f"{', '.join(q.reference for q in by)}: {task.task_id}"
+                                          for task, by in found.values()) + " — name the queue",
+                              "several_queues", found=list(found.values()))
+        return (next(iter(found.values()))[0] if found else None), queues, broken
 
     def section(self, tasks: list[Task], section: str) -> list[Task]:
         definitions = self.statuses.definitions
@@ -547,17 +670,22 @@ class Workflow:
         self.check_executor(executor)
         task = self.resolve(reference)
         if not task.open:
-            raise self.refuse(f"{task.reference} is closed")
+            raise self.refuse(f"{task.reference} is closed", "closed", task=task)
         if self.idea_status in task.statuses:
             raise self.refuse(f"{task.reference}: an idea is not taken — prepare it first (acceptance, "
-                              f"{self.takeable_status})")
+                              f"{self.takeable_status})", "idea_not_taken", task=task,
+                              takeable_status=self.takeable_status)
         dependencies = self.dependencies(task)
         self.check_transition(task, self.working, dependencies)
         self.check_body(task.label, task.body, self.working)
         labels = self.issues.labels()
         self.label_id(labels, self.form.status_scope + self.working)
         steps = Steps(self, f"#{task.number}", f"claim(#{task.number}, {executor!r})")
-        steps("claim", executor, lambda: self.claims.claim(task.number, executor))
+        try:
+            steps("claim", executor, lambda: self.claims.claim(task.number, executor))
+        except ClaimLost as lost:
+            lost.params["task"] = task
+            raise
         updated = self.replace_status(task, self.working, steps, labels)
         updated = self.apply_state(updated, self.working, dependencies, steps)
         return self.patch_body(updated, self.execution_body(self.with_executor(updated.body, executor), self.working),
@@ -588,7 +716,8 @@ class Workflow:
                     and header_field(task.body, self.form.executor_prefix) == executor:
                 resumed = True
             else:
-                raise self.refuse(f"{task.reference}: executor {holder or 'not assigned'}, not {executor}")
+                raise self.refuse(f"{task.reference}: executor {holder or 'not assigned'}, not {executor}",
+                                  "not_holder", task=task, holder=holder, executor=executor)
         dependencies = self.dependencies(task)
         self.check_transition(task, status, dependencies)
         self.check_body(task.label, self.with_executor(task.body, None), status)
@@ -616,10 +745,18 @@ class Workflow:
         text = self.with_execution(text, False if restart else self.execution_started(task.body))
         return self.task_of(self.issues.set_body(task.number, text))
 
+    def set_modules(self, reference: Task | int | str, modules: Sequence[str]) -> Task:
+        task = self.resolve(reference)
+        names = self.check_modules(modules)
+        labels, scope = self.issues.labels(), self.form.module_scope
+        wanted = [self.label_id(labels, scope + name) for name in names]
+        return self.task_of(self.issues.replace_labels(
+            task.number, lambda label: label.get("name", "").startswith(scope), wanted))
+
     def rename(self, reference: Task | int | str, name: str) -> Task:
         task = self.resolve(reference)
         if task.task_id is None:
-            raise self.refuse(f"#{task.number}: the title has no ID")
+            raise self.refuse(f"#{task.number}: the title has no ID", "no_title_id", task=task)
         title = f"{task.task_id}{self.form.title_separator}{self.check_name(name)}"
         return self.task_of(self.issues.set_title(task.number, title))
 
@@ -629,18 +766,19 @@ class Workflow:
         name = self.check_name(name)
         self.check_status(status)
         if owner_word is None or not owner_word.strip():
-            raise self.refuse(f"{task_id}: a new card only by the owner word: owner_word=\"<the owner's words>\"")
+            raise self.refuse(f"{task_id}: a new card only by the owner word: owner_word=\"<the owner's words>\"",
+                              "owner_word_needed", task_id=task_id)
         self.check_text(task_id, body)
         modules = self.check_modules(modules)
         labels = self.issues.labels()
         label_ids = [self.label_id(labels, self.form.status_scope + status)]
         label_ids += [self.label_id(labels, self.form.module_scope + module) for module in modules]
         if self.by_id(task_id) is not None:
-            raise self.refuse(f"card {task_id} already exists")
+            raise self.refuse(f"card {task_id} already exists", "card_exists", task_id=task_id)
         parent_task = self.check_parent(self.find(parent)) if parent else None
         blockers = list({task.number: task for task in (self.find(ref) for ref in blocked_by)}.values())
         if parent_task is not None and parent_task.number in {task.number for task in blockers}:
-            raise self.refuse("the parent cannot be a blocker of the same card")
+            raise self.refuse("the parent cannot be a blocker of the same card", "parent_is_blocker")
         pending = Task(0, task_id, name, "open", (status,), tuple(modules), (), None, "")
         self.check_transition(pending, status, blockers)
         self.check_body(task_id, body, status)
@@ -666,7 +804,8 @@ class Workflow:
         if parent_task is not None:
             self.check_parent(parent_task)
         new = parent_task.number if parent_task is not None else None
-        self.relations.set_parent(task.number, new)
+        with self.naming(task=task, parent=parent_task):
+            self.relations.set_parent(task.number, new)
         steps = Steps(self, f"#{task.number}", f"set_parent(#{task.number}, {new!r})")
         steps.done.append(("parent", f"#{task.number}"))
         for number in dict.fromkeys(item for item in (task.parent, new) if item is not None):
@@ -675,12 +814,14 @@ class Workflow:
 
     def block(self, reference: Task | int | str, blocker: Task | int | str) -> Task:
         task, blocking = self.resolve(reference), self.resolve(blocker)
-        self.relations.add_blocker(task.number, blocking.number)
+        with self.naming(task=task, blocker=blocking):
+            self.relations.add_blocker(task.number, blocking.number)
         return self.settled(task)
 
     def unblock(self, reference: Task | int | str, blocker: Task | int | str) -> Task:
         task, blocking = self.resolve(reference), self.resolve(blocker)
-        self.relations.remove_blocker(task.number, blocking.number)
+        with self.naming(task=task, blocker=blocking):
+            self.relations.remove_blocker(task.number, blocking.number)
         return self.settled(task)
 
     def settled(self, task: Task) -> Task:
@@ -703,7 +844,7 @@ class Workflow:
                 continue
             holders = [task for task in self.tasks() if status in task.statuses]
             if holders:
-                report.append((name, "extra, held by: " + ", ".join(f"#{task.number}" for task in holders)))
+                report.append((name, "лишний, у задач: " + ", ".join(f"#{task.number}" for task in holders)))
             else:
                 self.issues.delete_label(int(label["id"]))
                 report.append((name, "удалён"))

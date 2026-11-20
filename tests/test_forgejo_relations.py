@@ -17,7 +17,7 @@ MARKERS = Markers(claim="Claimed: ", release="Released: ")
 
 
 class RelationsServer(FakeForgejo):
-    """Adds what the issue tests' server lacks: dependency writes, `blocks`, paged comments, injected faults."""
+    """Adds what the issue tests' server lacks: dependency writes, `blocks`, injected faults."""
 
     def __init__(self):
         super().__init__()
@@ -44,9 +44,7 @@ class RelationsServer(FakeForgejo):
                 found_ = [self.issues[n] for n, deps in sorted(self.deps.items()) if number in deps]
                 return 200, found_ if query["page"][0] == "1" else []
             if kind == "comments" and method == "GET":
-                every = self.comments.get(number, [])
-                page, limit = int(query["page"][0]), int(query["limit"][0])
-                return 200, every[(page - 1) * limit:page * limit]
+                return 200, self.comments.get(number, [])       # GET /issues/N/comments on Forgejo ignores page and limit
             if kind == "comments" and method == "POST":
                 time.sleep(self.comment_delay)
                 with self.lock:

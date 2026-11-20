@@ -27,11 +27,14 @@ class _Carried(Exception):
     """What the errors of this layer share: they survive pickling (a process boundary, a log) with their type,
     status and `attached`, which a class made at run time could not do on its own."""
     attached: tuple[tuple[str, str], ...] = ()
+    case: str | None = None
+    params: dict[str, Any] = {}
     kind: type
     base: type
 
     def __reduce__(self):
-        return _rebuild, (self.kind, self.base, str(self), getattr(self, "status", None), self.attached)
+        return _rebuild, (self.kind, self.base, str(self), getattr(self, "status", None), self.attached, self.case,
+                          self.params)
 
 
 class Refused(_Carried):
@@ -54,18 +57,24 @@ class PartialUpload(UploadFailed):
 _CLASSES: dict[tuple[type, type], type] = {}
 
 
-def _rebuild(kind: type, base: type, text: str, status: int | None, attached: Sequence[tuple[str, str]]) -> Exception:
+def _rebuild(kind: type, base: type, text: str, status: int | None, attached: Sequence[tuple[str, str]],
+             case: str | None = None, params: Mapping[str, Any] | None = None) -> Exception:
     key = (kind, base)
     cls = _CLASSES.get(key) or _CLASSES.setdefault(key, type(kind.__name__, (kind, base), {"kind": kind, "base": base}))
     made = cls(text, status)
     made.attached = tuple(attached)
+    made.case = case
+    made.params = dict(params or {})
     return made
 
 
 def error(transport: Transport, kind: type, text: str, status: int | None = None,
-          attached: Sequence[tuple[str, str]] = ()) -> Exception:
+          attached: Sequence[tuple[str, str]] = (), case: str | None = None,
+          params: Mapping[str, Any] | None = None) -> Exception:
+    """`text` is the default (English) message. `case` and `params` name the case and its values, so a caller that
+    has its own wording for the case renders it from them instead of parsing `text`."""
     base = transport.failure(text, status)      # redacts the token and picks the transport's error type
-    return _rebuild(kind, type(base), str(base), status, attached)
+    return _rebuild(kind, type(base), str(base), status, attached, case, params)
 
 
 @dataclass(frozen=True)
@@ -156,11 +165,13 @@ def attachment_link(name: str, url: str) -> str:
 def read_bytes(transport: Transport, source: str) -> bytes:
     name = Path(source).name
     if not name or any(ord(char) < 32 or ord(char) == 127 for char in name):
-        raise error(transport, Refused, f"{source!r}: имя файла пусто или с управляющими символами")
+        raise error(transport, Refused, f"{source!r}: имя файла пусто или с управляющими символами",
+                    case="file_name", params={"source": source})
     try:
         return Path(source).read_bytes()
     except OSError as exc:
-        raise error(transport, Refused, f"{source} не читается ({type(exc).__name__})") from None
+        raise error(transport, Refused, f"{source} не читается ({type(exc).__name__})",
+                    case="file_unreadable", params={"source": source, "reason": type(exc).__name__}) from None
 
 
 def attached_before(attached: Sequence[tuple[str, str]]) -> str:
@@ -194,7 +205,7 @@ class Issues:
         """The server's record of one issue, read now (the readback of a write)."""
         issue = self.transport.request("GET", f"/issues/{number}")
         if not isinstance(issue, dict) or issue.get("pull_request"):
-            raise error(self.transport, Refused, f"#{number} — не задача")
+            raise error(self.transport, Refused, f"#{number} — не задача", case="not_an_issue", params={"number": number})
         return issue
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
@@ -263,13 +274,18 @@ class Issues:
                     found.append(issue)
         if len(found) > 1:
             raise error(self.transport, Refused, f"{reference}: несколько задач — "
-                        + ", ".join(f"#{item['number']}" for item in found))
+                        + ", ".join(f"#{item['number']}" for item in found),
+                        case="several_issues", params={"reference": reference, "numbers": [i["number"] for i in found]})
         if not found:
-            raise error(self.transport, Refused, f"задачи {reference} нет")
+            raise error(self.transport, Refused, f"задачи {reference} нет", case="no_issue", params={"reference": reference})
         return found[0]
 
     def comments(self, number: int) -> list[dict[str, Any]]:
-        return self.transport.pages(f"/issues/{number}/comments")
+        """The whole journal in one request: the comments endpoint of a Forgejo issue is not paged."""
+        found = self.transport.request("GET", f"/issues/{number}/comments")
+        if not isinstance(found, list):
+            raise self.transport.failure(f"GET /issues/{number}/comments: ожидался список")
+        return found
 
     def attachments(self, number: int) -> list[dict[str, Any]]:
         own = self.transport.request("GET", f"/issues/{number}/assets")
@@ -297,7 +313,8 @@ class Issues:
 
     def set_state(self, number: int, state: str) -> dict[str, Any]:
         if state not in ("open", "closed"):
-            raise error(self.transport, Refused, f"состояние «{state}» неизвестно; есть: open, closed")
+            raise error(self.transport, Refused, f"состояние «{state}» неизвестно; есть: open, closed",
+                        case="unknown_state", params={"state": state})
         return self.write("PATCH", f"/issues/{number}", {"state": state})
 
     def replace_labels(self, number: int, replaces: Callable[[Mapping[str, Any]], bool],
@@ -339,7 +356,7 @@ class Issues:
 
     def comment(self, number: int, text: str) -> Any:
         if not text.strip():
-            raise error(self.transport, Refused, "комментарий пуст")
+            raise error(self.transport, Refused, "комментарий пуст", case="empty_comment")
         return self.write("POST", f"/issues/{number}/comments", {"body": text})
 
     def attach(self, number: int, sources: Sequence[str], caption: str | None = None) -> Upload:
@@ -349,15 +366,16 @@ class Issues:
         raises `UploadFailed` when nothing landed and `PartialUpload` when some files did (`attached` names them).
         A lost answer to a write has status None, an unknown outcome, and is never replayed."""
         if caption is not None and not caption.strip():
-            raise error(self.transport, Refused, "подпись комментария пуста")
+            raise error(self.transport, Refused, "подпись комментария пуста", case="empty_caption")
         files = [(Path(source).name, read_bytes(self.transport, source)) for source in sources]
         path = f"/issues/{number}/assets"
         attached: list[tuple[str, str]] = []
 
-        def stopped(text: str, status: int | None = None, lost: bool = False) -> Exception:
+        def stopped(text: str, status: int | None = None, lost: bool = False, stage: str = "file") -> Exception:
             """`lost`: the answer never came, so what landed is unknown and the message says where to look."""
-            text += attached_before(attached) + (f"; что легло на сервер — вложения #{number}" if lost else "")
-            return error(self.transport, PartialUpload if attached else UploadFailed, text, status, attached)
+            shown = text + attached_before(attached) + (f"; что легло на сервер — вложения #{number}" if lost else "")
+            return error(self.transport, PartialUpload if attached else UploadFailed, shown, status, attached,
+                         "upload_stopped", {"number": number, "reason": text, "lost": lost, "stage": stage})
 
         for name, data in files:
             try:
@@ -367,7 +385,7 @@ class Issues:
                 raise stopped(str(failure), status, lost=status is None) from None
             url = asset.get("browser_download_url") if isinstance(asset, dict) else None
             if not isinstance(url, str) or not url:
-                raise stopped(f"POST {path}: в ответе нет browser_download_url")
+                raise stopped(f"POST {path}: в ответе нет browser_download_url", stage="answer")
             attached.append((name, url))
         if caption is None:
             return Upload(tuple(attached))
@@ -376,8 +394,8 @@ class Issues:
             posted = self.comment(number, text)
         except Exception as failure:
             status = getattr(failure, "status", None)
-            raise stopped(str(failure), status, lost=status is None) from None
+            raise stopped(str(failure), status, lost=status is None, stage="comment") from None
         url = posted.get("html_url") if isinstance(posted, dict) else None
         if not isinstance(url, str) or not url:
-            raise stopped(f"POST /issues/{number}/comments: комментарий записан, в ответе нет html_url")
+            raise stopped(f"POST /issues/{number}/comments: комментарий записан, в ответе нет html_url", stage="answer")
         return Upload(tuple(attached), url)
