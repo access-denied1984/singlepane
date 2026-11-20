@@ -185,10 +185,10 @@ class StrictForm(unittest.TestCase):
         self.refused("execution_started", RAW["form"]["execution_not_started"], "execution_started")
 
     def test_the_header_line_prefixes_must_not_overlap(self):
-        self.refused("queue_prefix", "Партия:x", "queue_prefix|batch_prefix")
-        self.refused("batch_prefix", "Исполнитель", "batch_prefix|executor_prefix")
-        self.refused("execution_prefix", "Исполнитель: x", "execution_prefix|executor_prefix")
-        self.refused("batch_prefix", "Очередь", "batch_prefix|queue_prefix")
+        self.refused("queue_prefix", "Партия:x", "form.batch_prefix.*overlap queue_prefix")
+        self.refused("batch_prefix", "Исполнитель", "form.batch_prefix.*overlap executor_prefix")
+        self.refused("execution_prefix", "Исполнитель: x", "form.execution_prefix.*overlap executor_prefix")
+        self.refused("batch_prefix", "Очередь", "form.batch_prefix.*overlap queue_prefix")
 
     def test_the_label_scopes_must_not_overlap(self):
         self.refused("module_scope", "status/x/", "module_scope")
