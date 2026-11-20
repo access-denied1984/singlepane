@@ -1,7 +1,9 @@
 """Forgejo relations and claim over a stateful loopback server: edges in both directions, the parent's two
 representations, cycles, readback, partial writes, and competing claims."""
+import json
 import re
 import threading
+import time
 import unittest
 
 from agent_harness import tracker
@@ -26,8 +28,6 @@ class RelationsServer(FakeForgejo):
         self.lock = threading.Lock()
 
     def handle(self, method, rest, query, raw):
-        import json
-        import time
         found = re.fullmatch(r"/issues/(\d+)/(dependencies|blocks|comments)", rest)
         if found and int(found.group(1)) in self.issues:
             number, kind = int(found.group(1)), found.group(2)
@@ -81,11 +81,8 @@ class RelationsCase(IssuesCase):
         self.fresh()
 
     def fresh(self):
-        import threading as t
-        from test_forgejo_issues import Handler
         server = RelationsServer()
-        server.RequestHandlerClass = Handler
-        thread = t.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 2)
@@ -421,13 +418,75 @@ class ClaimsCase(RelationsCase):
         self.server.add_comment(task, "Claimed: alice")
         self.assertEqual(self.claims().holder(task), "alice")
 
-    def test_a_release_whose_readback_shows_a_new_holder_is_still_a_release(self):
+    def test_a_claim_of_a_rival_written_during_a_release_is_ignored_by_the_readback(self):
         task = self.card("J-2")
         claims = self.claims()
         claims.claim(task, "alice")
-        claims.release(task, "alice")
+        self.server.before_comment = lambda number, body: (
+            self.server.add_comment(number, "Claimed: bob") if body.startswith("Released") else None)
+        self.assertIsNone(self.claims().release(task, "alice"))     # bob's comment is ordered before the release
+        self.server.before_comment = None
+        self.assertEqual(self.journal(task)[-1], "Released: alice")
+
+    def test_a_release_whose_answer_was_lost_but_landed_is_confirmed_by_readback(self):
+        task = self.card("J-3")
+        claims = self.claims()
+        claims.claim(task, "alice")
+        self.server.landed_but_failed.add(("POST", f"/issues/{task}/comments"))
+        self.assertIsNone(claims.release(task, "alice"))
         self.assertEqual(self.journal(task), ["Claimed: alice", "Released: alice"])
-        self.assertIsNone(claims.holder(task))
+
+    def test_a_release_that_did_not_land_is_an_error_and_the_holder_stays(self):
+        task = self.card("J-4")
+        claims = self.claims()
+        claims.claim(task, "alice")
+        self.server.faults[("POST", f"/issues/{task}/comments")] = "drop"
+        with self.assertRaises(tracker.TrackerError):
+            claims.release(task, "alice")
+        self.assertEqual(claims.holder(task), "alice")
+
+    def test_a_release_the_journal_does_not_show_is_unconfirmed(self):
+        task = self.card("J-5")
+        claims = self.claims()
+        claims.claim(task, "alice")
+        original = self.server.handle
+
+        def handle(method, rest, query, raw):
+            if method == "POST" and rest.endswith("/comments"):
+                return 201, {"id": 1, "html_url": "http://x"}          # answered, never stored
+            return original(method, rest, query, raw)
+
+        self.server.handle = handle
+        with self.assertRaises(RelationsUnconfirmed):
+            claims.release(task, "alice")
+
+
+class RelationsRepair(RelationsCase):
+    def test_a_deleted_old_parent_does_not_block_moving_the_child(self):
+        gone, new, child = (self.card(f"X-{i}") for i in range(1, 4))
+        self.server.issues[child]["body"] = f"Parent: #{gone}\n"
+        del self.server.issues[gone]
+        self.relations().set_parent(child, new)
+        self.assertEqual(self.edges(), {new: [child]})
+
+    def test_diagnose_reports_a_parent_that_also_blocks_and_two_parent_lines(self):
+        parent, other, child = (self.card(f"Z-{i}") for i in range(1, 4))
+        self.server.issues[child]["body"] = f"Parent: #{parent}\nParent: #{other}\n"
+        self.server.deps = {parent: [child], child: [parent]}
+        problems = self.relations().diagnose(child)
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(any("несколько строк" in p for p in problems))
+        self.assertTrue(any("блокирует" in p for p in problems))
+
+    def test_a_chain_longer_than_the_limit_refuses_instead_of_assuming_no_cycle(self):
+        from agent_harness import forgejo_relations
+        a, b, c, d = (self.card(f"W-{i}") for i in range(1, 5))
+        self.relations().add_blocker(b, a)
+        self.relations().add_blocker(c, b)
+        forgejo_relations.MAX_DEPTH = 2
+        self.addCleanup(setattr, forgejo_relations, "MAX_DEPTH", 1000)
+        with self.assertRaises(Refused):
+            self.relations().add_blocker(d, c)          # c -> b -> a is three issues deep: no verdict on a cycle
 
 
 if __name__ == "__main__":

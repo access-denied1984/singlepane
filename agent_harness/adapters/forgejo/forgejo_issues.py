@@ -269,10 +269,7 @@ class Issues:
         return found[0]
 
     def comments(self, number: int) -> list[dict[str, Any]]:
-        found = self.transport.request("GET", f"/issues/{number}/comments")
-        if not isinstance(found, list):
-            raise self.transport.failure(f"GET /issues/{number}/comments: ожидался список")
-        return found
+        return self.transport.pages(f"/issues/{number}/comments")
 
     def attachments(self, number: int) -> list[dict[str, Any]]:
         own = self.transport.request("GET", f"/issues/{number}/assets")

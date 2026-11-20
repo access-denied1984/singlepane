@@ -113,7 +113,8 @@ class FakeForgejo(ThreadingHTTPServer):
                 self.touch(issue, labels=[by_id[i] for i in body["labels"]])
                 return 200, issue["labels"]
             if tail == "/comments" and method == "GET":
-                return 200, self.comments.get(number, [])
+                page, limit = int(query["page"][0]), int(query["limit"][0])
+                return 200, self.comments.get(number, [])[(page - 1) * limit:page * limit]
             if tail == "/comments" and method == "POST":
                 comment = {"id": len(self.comments.get(number, [])) + 1, "body": body["body"],
                            "html_url": f"http://x/o/r/issues/{number}#c", "assets": []}

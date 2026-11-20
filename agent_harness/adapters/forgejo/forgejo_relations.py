@@ -30,7 +30,7 @@ from typing import Any
 
 from .forgejo_issues import Issues, Refused, _Carried, error
 
-MAX_DEPTH = 1000        # a longer chain of parents or edges is a loop in corrupt data
+MAX_DEPTH = 1000        # a longer chain of parents or edges is not a tree any more: the walk refuses, never guesses
 
 
 class ClaimLost(_Carried):
@@ -122,6 +122,23 @@ class Relations:
     def dependencies_of(self, number: int) -> set[int]:
         return {int(item["number"]) for item in self.dependency_issues(number)}
 
+    def dependencies_if_present(self, number: int) -> set[int]:
+        """Like `dependencies_of`, empty for an issue that is gone: a deleted old parent has no edge to remove."""
+        try:
+            return self.dependencies_of(number)
+        except Exception as exc:
+            if getattr(exc, "status", None) == 404:
+                return set()
+            raise
+
+    def parent_if_present(self, number: int) -> int | None:
+        try:
+            return self.parent_of(number)
+        except Refused as exc:
+            if "такой задачи нет" in str(exc):
+                return None                 # a deleted ancestor ends the chain
+            raise
+
     def parent_of(self, number: int) -> int | None:
         return self.line.parse(self.exists(number).get("body") or "")
 
@@ -137,23 +154,40 @@ class Relations:
     def depends_transitively(self, start: int, target: int) -> bool:
         seen: set[int] = set()
         frontier = [start]
-        while frontier and len(seen) < MAX_DEPTH:
+        while frontier:
             current = frontier.pop()
             if current == target and current != start:
                 return True
             if current in seen:
                 continue
+            if len(seen) >= MAX_DEPTH:
+                raise error(self.transport, Refused,
+                            f"#{start}: цепочка зависимостей длиннее {MAX_DEPTH} задач, цикл не проверить")
             seen.add(current)
             frontier.extend(self.dependencies_of(current))
         return False
 
     def diagnose(self, number: int) -> list[str]:
-        """What a stopped parent change left behind, as far as the issue itself shows it."""
+        """What the issue itself shows as a broken parent link: a body line without its edge (a stopped
+        `set_parent`), a parent that also blocks the issue, two parent lines in the header.
+
+        Not visible from here: an edge "P depends on the issue" with no body line, which is what a
+        `set_parent` stopped after its link leaves for an issue that had no parent. It is the same edge as an
+        ordinary blocker; `PartialRelations` names it at the time and the same `set_parent` call finishes it."""
         problems = []
-        parent = self.parent_of(number)
-        if parent is not None and number not in self.dependencies_of(parent):
-            problems.append(f"#{number}: родитель #{parent} назван в теле, ребра «#{parent} зависит от "
-                            f"#{number}» нет — повторить set_parent(#{number}, #{parent})")
+        body = self.exists(number).get("body") or ""
+        lines = body.splitlines()
+        header = lines[:self.line.header_end(lines)]
+        if sum(1 for line in header if re.fullmatch(self.line.pattern, line)) > 1:
+            problems.append(f"#{number}: в шапке несколько строк родителя — действует первая")
+        parent = self.line.parse(body)
+        if parent is not None:
+            if number not in self.dependencies_if_present(parent):
+                problems.append(f"#{number}: родитель #{parent} назван в теле, ребра «#{parent} зависит от "
+                                f"#{number}» нет — повторить set_parent(#{number}, #{parent})")
+            if parent in self.dependencies_of(number):
+                problems.append(f"#{number}: родитель #{parent} одновременно блокирует её ребром — "
+                                f"убрать блокер (remove_blocker(#{number}, #{parent}))")
         return problems
 
     # -- writing: each edge is read back; a lost answer is settled by the readback ----------------------------
@@ -165,7 +199,9 @@ class Relations:
         except Exception:
             if (dependency in self.dependencies_of(dependent)) != present:
                 raise
-            return                              # the write landed and its answer did not
+            # the edge is as wanted: the write landed and its answer did not, or another writer made the same
+            # edge first. Either way the state asked for holds, and that is what the call promises.
+            return
         if (dependency in self.dependencies_of(dependent)) != present:
             raise error(self.transport, RelationsUnconfirmed,
                         f"#{dependent}: ребро на #{dependency} {'не появилось' if present else 'не исчезло'} "
@@ -216,7 +252,7 @@ class Relations:
                             getattr(failure, "status", None), tuple(done)) from None
             done.append((name, detail))
 
-        if old is not None and old != parent and task in self.dependencies_of(old):
+        if old is not None and old != parent and task in self.dependencies_if_present(old):
             step("unlink", f"#{old}→#{task}", lambda: self.edge(old, task, False))
         if parent is not None and task not in self.dependencies_of(parent):
             step("link", f"#{parent}→#{task}", lambda: self.edge(parent, task, True))
@@ -239,7 +275,7 @@ class Relations:
             problems.append("строка родителя в теле")
         if parent is not None and task not in self.dependencies_of(parent):
             problems.append(f"ребро #{parent}→#{task}")
-        if old is not None and old != parent and task in self.dependencies_of(old):
+        if old is not None and old != parent and task in self.dependencies_if_present(old):
             problems.append(f"прежнее ребро #{old}→#{task} осталось")
         if problems:
             raise error(self.transport, RelationsUnconfirmed,
@@ -255,7 +291,9 @@ class Relations:
                 break
             if ancestor == task:
                 raise error(self.transport, Refused, f"цикл: #{parent} — потомок #{task}")
-            ancestor = self.parent_of(ancestor)
+            ancestor = self.parent_if_present(ancestor)
+        else:
+            raise error(self.transport, Refused, f"#{parent}: цепочка родителей длиннее {MAX_DEPTH}, цикл не проверить")
         if parent in self.dependencies_of(task):
             raise error(self.transport, Refused, f"#{parent} блокирует #{task}: сначала убрать блокер")
         if self.depends_transitively(task, parent):
@@ -272,7 +310,7 @@ class Claims:
         self.markers = markers
 
     def journal(self, number: int) -> list[dict[str, Any]]:
-        return sorted(self.transport.pages(f"/issues/{number}/comments"), key=lambda item: int(item["id"]))
+        return sorted(self.issues.comments(number), key=lambda item: int(item["id"]))
 
     def holder(self, number: int) -> str | None:
         winner = None
