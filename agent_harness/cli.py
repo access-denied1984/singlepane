@@ -11,7 +11,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import alarms, approvals, assign, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, report, tracker, usage, watch
+from . import alarms, approvals, assign, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, planning, report, tracker, usage, watch
+from . import acmetrack_plan, forgejo_plan  # noqa: F401  (register their planning ports)
 from .governor import verdict
 
 
@@ -291,6 +292,20 @@ def doctor_pass(machine, dry_run):
     return result
 
 
+def run_tracker_command(machine, name, action, as_json):
+    """The queue picker's rows (`epics` or `cards`) from the project's planning port."""
+    if name not in machine.projects:
+        raise config.ConfigError(f"no project {name}; projects: {', '.join(machine.projects)}")
+    try:
+        port = planning.build_port(machine.projects[name])
+    except planning.PortError as error:
+        raise config.ConfigError(str(error)) from error
+    rows = port.epics() if action == "epics" else port.open_cards()
+    print(json.dumps(rows, ensure_ascii=False) if as_json
+          else "\n".join(r.get("name") or f"{r['number']} {r['title']}" for r in rows))
+    return 0
+
+
 def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
@@ -298,8 +313,9 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     `epics` start (see next_cards.py)."""
     if not dry_run:
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file))
-        for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for, notify,
-                                           gate=gate).items():
+        swept = [p for p in machine.projects.values() if not planning.preview_only(p)]
+        for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate).items()
+                           if swept else ()):
             print(f"{run} {phase}")
     now = datetime.now().astimezone()
     mode = modes.load(mode_file)
@@ -317,6 +333,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             alarms.report(f"colleague reviews not handled: {error}")
     if not dry_run and jobs["comments_to_me"]:
         for project in machine.projects.values():
+            if planning.preview_only(project):
+                continue
             try:
                 pinned = pin_comments(project, jobs["pr_fixes"])
                 if pinned:
@@ -331,7 +349,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                     print(f"PR #{number} {what}")
             except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError) as error:
                 alarms.report(f"stack sync of {project.name} stopped: {error}")
-    queue = []   # with --dry-run --json: the cards that would start next, in order
+    queue, waiting = [], []   # with --json: the cards that would start next, in order, and why the others wait
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode))}")
     queue_of = controls.load(controls_path_of_mode(mode_file))["queue"]
@@ -339,34 +357,49 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         entries = controls.project_queue(queue_of, project.name)
         if not entries:
             continue
+        preview = planning.preview_only(project)   # the plan is shown, never acted on, even on a real pass
         state_dir = state_dir_of(project.repo)
         runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
         started = {int(s["number"]) for s in runs if s.get("number")}
         active = sum(1 for s in runs if s["phase"] in ACTIVE)
         limit = active + budget
-        prs = json.loads(subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "100", "--json",
-                                         "number,title,headRefName,baseRefName"], cwd=project.repo, check=True,
-                                        capture_output=True, text=True).stdout)
+        prs = [] if preview else json.loads(subprocess.run(
+            ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName"],
+            cwd=project.repo, check=True, capture_output=True, text=True).stdout)
         skip_file = state_dir / "next-skipped.json"
         skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
-        tracker_ = tracker_for(project)
-        settled = {slug for slug in (config.status_event(project.statuses, "merged"),) if slug}
-        planned, cycles = next_cards.plan(tracker_, entries)
-        never = controls.skipped_cards(controls.load(controls_path_of_mode(mode_file)), project.name) \
-            | tracker_.labelled(project.skip_labels)
-        planned = [n for n in planned if n not in never]
-        if dry_run:
-            ready = next_cards.ready(tracker_, [n for n in planned if n not in skipped], started, prs, settled)
+        port = planning.build_port(project)
+        # a delivery by pull requests accepts a blocker that has an open PR (the card is stacked on it; next_cards.ready)
+        stacked = set(next_cards.pr_cards(prs))
+        current = controls.load(controls_path_of_mode(mode_file))
+        planned = planning.plan(port, entries, skip=controls.skipped_cards(current, project.name),
+                                busy=started | skipped, skip_tags=project.skip_labels, accepts=stacked.__contains__)
+        if planned.denied:
+            print(f"{project.name}: cards cannot be read ({planned.denied}), nothing planned")
+            continue
+        if dry_run or preview:
+            tracker_ = None if preview else tracker_for(project)
+            settled = {slug for slug in (config.status_event(project.statuses, "merged"),) if slug}
+            ready = [(n, []) for n in planned.ready] if preview \
+                else next_cards.ready(tracker_, planned.ready, started, prs, settled)
             if as_json:
                 queue += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
-                           "title": tracker_.issue(number).get("title"), "on_prs": stack} for number, stack in ready]
+                           "title": port.title(number), "on_prs": stack} for number, stack in ready]
+                waiting += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
+                             "reason": {"kind": wait.kind, "cards": list(wait.cards)}}
+                            for number, wait in planned.waiting.items()]
                 continue
-            for name, cards in cycles.items():
+            for name, cards in planned.cycles.items():
                 print(f"{project.name}: epic {name!r} has a cycle, not started: {cards}")
+            for number, wait in planned.waiting.items():
+                print(f"{project.key}-{number}: waits, {wait.kind}" + (f" {list(wait.cards)}" if wait.cards else ""))
             for number, stack in ready:
                 print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
-            print(f"{project.name}: {active} active; may start now: {budget}" + (f" ({why})" if why else ""))
+            print(f"{project.name}: {active} active; may start now: {0 if preview else budget}"
+                  + (" (preview only)" if preview else f" ({why})" if why else ""))
             continue
+        tracker_ = tracker_for(project)
+        settled = {slug for slug in (config.status_event(project.statuses, "merged"),) if slug}
 
         def start(number, stack):
             args = argparse.Namespace(worker=None, reviewer=None)
@@ -379,14 +412,15 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
 
         cycles_file = state_dir / "tick-cycles.json"
         told = json.loads(cycles_file.read_text()) if cycles_file.exists() else {}
-        next_cards.report_cycles(cycles, told, notify)
+        next_cards.report_cycles(planned.cycles, told, notify)
         cycles_file.write_text(json.dumps(told))
         before = len(kanban_run.run_files(state_dir))
-        next_cards.run(tracker_, planned, started, prs, active, limit, start, notify, skipped, settled)
+        next_cards.run(tracker_, planned.ready, started, prs, active, limit, start, notify, skipped, settled)
         skip_file.write_text(json.dumps(sorted(skipped)))
         budget = max(0, budget - (len(kanban_run.run_files(state_dir)) - before))
     if as_json:
-        print(json.dumps({"queue": queue, "may_start": budget, "problems": health["problems"]}, ensure_ascii=False))
+        print(json.dumps({"queue": queue, "waiting": waiting, "may_start": budget, "problems": health["problems"]},
+                         ensure_ascii=False))
     return 0
 
 
@@ -592,13 +626,7 @@ def main(argv=None):
         if args.command in ("stop", "stop-all", "start"):
             return run_switch(args.command, machine, mode_path(args.config), controls_path(args.config))
         if args.command == "tracker":
-            if args.project not in machine.projects:
-                raise config.ConfigError(f"no project {args.project}; projects: {', '.join(machine.projects)}")
-            tracker_ = tracker_for(machine.projects[args.project])
-            rows = tracker_.epics() if args.action == "epics" else tracker_.open_cards()
-            print(json.dumps(rows, ensure_ascii=False) if args.json
-                  else "\n".join(r.get("name") or f"{r['number']} {r['title']}" for r in rows))
-            return 0
+            return run_tracker_command(machine, args.project, args.action, args.json)
         if args.command == "notify":
             notifier(machine)(args.text)
             return 0

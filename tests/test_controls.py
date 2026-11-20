@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import controls, next_cards  # noqa: E402
+from agent_harness import controls  # noqa: E402
 
 
 class Store(unittest.TestCase):
@@ -64,27 +64,6 @@ class Store(unittest.TestCase):
     def test_the_file_is_json_a_person_can_read(self):
         controls.update(self.path, jobs={"stack_sync": False})
         self.assertFalse(json.loads(self.path.read_text())["jobs"]["stack_sync"])
-
-
-class Tracker:
-    def __init__(self, epics):
-        self.epics = epics
-
-    def epic_cards(self, name):
-        return self.epics[name]
-
-
-class Plan(unittest.TestCase):
-    def test_epics_and_cards_mix_in_the_queue_order_without_repeats(self):
-        tracker = Tracker({"A": [{"number": 2, "deps": [1]}, {"number": 1, "deps": []}],
-                           "B": [{"number": 7, "deps": []}, {"number": 2, "deps": []}]})
-        queue = [{"kind": "card", "project": "p", "number": 9}, {"kind": "epic", "project": "p", "name": "A"},
-                 {"kind": "epic", "project": "p", "name": "B"}, {"kind": "card", "project": "p", "number": 1}]
-        self.assertEqual(next_cards.plan(tracker, queue), ([9, 1, 2, 7], {}))
-
-    def test_a_cycle_in_an_epic_is_reported_by_its_name(self):
-        tracker = Tracker({"A": [{"number": 1, "deps": [2]}, {"number": 2, "deps": [1]}, {"number": 3, "deps": []}]})
-        self.assertEqual(next_cards.plan(tracker, [{"kind": "epic", "project": "p", "name": "A"}]), ([3], {"A": [1, 2]}))
 
 
 if __name__ == "__main__":

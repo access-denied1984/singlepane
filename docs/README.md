@@ -66,6 +66,14 @@ is edited.
 A PR belongs to the card named in its branch or title (`sc-<n>`, `acme-<n>`). Blockers come from the
 tracker's `blocks` relations.
 
+The plan is built from a neutral port (`agent_harness/planning.py`): each tracker adapter (`forgejo_plan.py`,
+`acmetrack_plan.py`, registered by the project's `tracker` name) answers with card numbers, epic membership, blocker
+edges, tags and normalized availability, so the same graph gives the same order and the same wait reason
+(`skipped`, `busy`, `cycle`, `external-blocker`, `blocked`, `not-ready`, `owned`, `invalid-form`) on any tracker;
+`tick --dry-run --json` lists them in `waiting`. A pull-request delivery lifts a wait for a blocker that has an
+open PR (its own rule, unchanged). A project whose card process is data (acme) is preview only: even a real tick
+shows its plan and runs no sweep, no `gh`, no start, no write; there is no delivery for it yet.
+
 ## Tracker columns
 
 The project's `[statuses]` table (`projects/<name>.toml`) names the column slug per event, and the harness moves the
