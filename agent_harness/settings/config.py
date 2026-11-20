@@ -130,6 +130,10 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         if spec.get("delivery", "push") not in ("push", "pr"):
             raise ConfigError(f"project {name}: delivery must be 'push' or 'pr', not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
+        if workflow_data.is_structured(shared_spec.get("statuses")) \
+                and not workflow_data.is_structured(spec.get("statuses")):
+            raise ConfigError(f"project {name}: the machine file's statuses replaces the structured table of "
+                              f"projects/{name}.toml whole; leave statuses out of it")
         if workflow_data.is_structured(spec.get("statuses")):
             try:
                 workflow_data.parse_statuses(spec["statuses"])

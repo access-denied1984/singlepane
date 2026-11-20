@@ -2,6 +2,11 @@
 relations and claims: the 11 statuses, the form, cascade, claim/release, batches, validation before any write, and
 no way around the policy through the harness's ordinary close/create/edit."""
 import copy
+import os
+import subprocess
+import re
+import sys
+import threading
 import tomllib
 import unittest
 from pathlib import Path
@@ -10,7 +15,8 @@ from agent_harness import config, tracker, workflow_data
 from agent_harness.forgejo_issues import Refused
 from agent_harness.forgejo_relations import ClaimLost
 from agent_harness.forgejo_workflow import PartialTransition, Workflow
-from test_forgejo_relations import RelationsCase
+from test_forgejo_issues import PREFIX
+from test_forgejo_relations import RelationsCase, RelationsServer
 
 ACME = Path(__file__).resolve().parents[2] / "projects" / "acme.toml"
 RAW = tomllib.loads(ACME.read_text(encoding="utf-8"))["statuses"]
@@ -154,6 +160,40 @@ class Validation(unittest.TestCase):
         self.refused(raw, "required_sections")
 
 
+class StrictForm(unittest.TestCase):
+    def refused(self, key, value, text):
+        raw = copy.deepcopy(RAW)
+        raw["form"][key] = value
+        with self.assertRaisesRegex(workflow_data.StatusesError, text):
+            workflow_data.parse_statuses(raw)
+
+    def test_the_id_pattern_must_compose_into_the_title_pattern(self):
+        self.refused("id_pattern", "(?P<id>[A-Z]+)", "id_pattern")
+        self.refused("id_pattern", "(?i)[a-z]+", "id_pattern")
+
+    def test_the_parent_template_must_round_trip_through_the_parent_pattern(self):
+        self.refused("parent_template", "Foo {number}", "parent_template")
+        self.refused("parent_template", "Родитель: #{number} {x}", "parent_template")
+        self.refused("parent_template", "Родитель: #{number:d}{", "parent_template")
+
+    def test_the_journal_markers_must_not_overlap(self):
+        self.refused("release_prefix", RAW["form"]["claim_prefix"], "release_prefix")
+        self.refused("claim_prefix", "Осв", "release_prefix")
+        self.refused("owner_word_prefix", "Занята", "owner_word_prefix")
+
+    def test_the_execution_words_must_differ(self):
+        self.refused("execution_started", RAW["form"]["execution_not_started"], "execution_started")
+
+    def test_the_label_scopes_must_not_overlap(self):
+        self.refused("module_scope", "status/x/", "module_scope")
+        self.refused("module_scope", "stat", "module_scope")
+
+    def test_the_executor_pattern_takes_one_word_and_not_the_no_executor_mark(self):
+        self.refused("executor_pattern", ".+", "executor_pattern")
+        self.refused("executor_pattern", "[A-Za-z—]+", "no_executor")
+        self.refused("no_executor", "", "no_executor")
+
+
 class ConfigCase(unittest.TestCase):
     def load(self, statuses_toml):
         import tempfile
@@ -180,6 +220,23 @@ class ConfigCase(unittest.TestCase):
     def test_the_flat_form_still_loads(self):
         machine = self.load('[statuses]\nstarted = "in-progress"\nmerged = "done"\n')
         self.assertEqual(machine.projects["acme"].statuses, {"started": "in-progress", "merged": "done"})
+
+    def test_a_machine_key_cannot_replace_the_structured_table_by_a_flat_one(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "projects").mkdir()
+            (root / "projects" / "acme.toml").write_text(ACME.read_text(encoding="utf-8"), encoding="utf-8")
+            machine = root / "machine.toml"
+            machine.write_text('[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "/r"\nkey = "ACME"\n'
+                               '[projects.acme.statuses]\nmerged = "done"\n', encoding="utf-8")
+            with self.assertRaisesRegex(config.ConfigError, "acme.*statuses.*structured"):
+                config.load(machine, shared=None, projects_dir=root / "projects")
+
+    def test_a_structured_table_with_a_non_table_part_is_validated_not_taken_for_flat(self):
+        self.assertTrue(workflow_data.is_structured({"events": "x"}))
+        with self.assertRaisesRegex(config.ConfigError, "acme"):
+            self.load('[statuses]\nevents = "x"\n')
 
     def test_the_event_slug_is_read_from_either_form(self):
         self.assertEqual(config.status_event({"merged": "done"}, "merged"), "done")
@@ -378,6 +435,12 @@ class Form(FlowCase):
         self.assertIn("Родитель: #99", body)
         self.assertIn("Ещё.", body)
 
+    def test_set_body_reads_the_execution_marker_like_the_sections_of_a_card(self):
+        old = "Живая проверка: x\n```\n## not a section\n```\nНачало выполнения: да\n\n## Цель\nx\n"
+        number = self.add("F-18", "in-progress", body=old)
+        self.flow().set_body(number, self.body("Новое.\n"))
+        self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: да\n"))
+
     def test_set_body_of_ready_or_idea_restarts_the_execution_marker(self):
         number = self.add("F-15", "ready", body="Начало выполнения: да\n" + self.body())
         self.flow().set_body(number, self.body("Новое.\n"))
@@ -559,6 +622,27 @@ class ClaimRelease(FlowCase):
         with self.assertRaisesRegex(Refused, "Открытые вопросы"):
             self.flow().release(number, "hermes:one", "ready")
         self.assertEqual(self.writes(), [])
+
+    def test_a_finished_release_is_not_repeatable_by_the_old_holder(self):
+        number = self.add("C-21", "ready")
+        self.flow().claim(number, "hermes:one")
+        self.flow().release(number, "hermes:one", "ready")
+        self.writes()
+        for status in ("ready", "awaiting-merge"):
+            with self.assertRaisesRegex(Refused, "not assigned"):
+                self.flow().release(number, "hermes:one", status)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_claim_stopped_after_its_comment_is_finished_by_the_repeat_without_a_second_comment(self):
+        number = self.add("C-22", "ready")
+        self.server.refusals[("PUT", f"/issues/{number}/labels")] = (500, "boom")
+        with self.assertRaises(PartialTransition) as stopped:
+            self.flow().claim(number, "hermes:one")
+        self.assertEqual([name for name, _ in stopped.exception.attached], ["claim"])
+        self.flow().claim(number, "hermes:one")
+        self.assertEqual([c["body"] for c in self.server.comments[number]], ["Занята: hermes:one"])
+        self.assertEqual(self.status_of(number), ["status/in-progress"])
+        self.assertIn("Исполнитель: hermes:one", self.issue(number)["body"])
 
     def test_a_release_stopped_after_its_marker_is_finished_by_the_repeat_without_a_second_marker(self):
         number = self.add("C-20", "ready")
@@ -814,16 +898,23 @@ class Bypass(FlowCase):
         self.assertIsInstance(built.workflow(), Workflow)
 
     def test_other_projects_keep_their_ordinary_api(self):
-        number = self.add("T-6", "ready")
         for statuses in ({}, {"started": "in-progress"}):
-            built = self.tracker(statuses)
-            self.assertFalse(hasattr(built, "workflow"))
-        built.comment(number, "Занята: me")
-        built.edit(number, "новое")
-        built.close(number)
-        self.assertEqual(self.issue(number)["state"], "closed")
-        self.assertEqual(self.issue(number)["body"], "новое")
-        self.assertIsNotNone(ClaimLost)
+            with self.subTest(statuses=statuses):
+                number = self.add("T-6", "ready")
+                built = self.tracker(statuses)
+                self.assertNotIsInstance(built, tracker.WorkflowForgejo)
+                self.assertFalse(hasattr(built, "workflow"))
+                built.comment(number, "Занята: me")
+                built.edit(number, "новое")
+                built.close(number)
+                self.assertEqual(self.issue(number)["state"], "closed")
+                self.assertEqual(self.issue(number)["body"], "новое")
+                self.assertEqual([c["body"] for c in self.server.comments[number]], ["Занята: me"])
+
+    def test_a_malformed_structured_table_is_not_mistaken_for_the_flat_form(self):
+        (self.dir / "token").write_text("t\n")
+        with self.assertRaises(tracker.TrackerError):
+            tracker.build(self.project({"events": "ready"}))
 
 
 class Finding(FlowCase):
@@ -835,6 +926,173 @@ class Finding(FlowCase):
         for text in ("Q-9", "q-1"):
             with self.assertRaises(Refused):
                 flow.find(text)
+
+
+OLD = Path(os.environ.get("OLD_TRACKER", "/repo/tools/tracker/tracker.py"))
+OLD_TEMPLATE = OLD.parents[2] / ".forgejo" / "issue_template" / "task.md"
+GOOD = "Живая проверка: x\n\n## Цель\nx\n"
+BODIES = {
+    "good": GOOD,
+    "no live check": "Живая проверка:\n\n## Цель\nx\n",
+    "dash": "Живая проверка: —\n\n## Цель\nx\n",
+    "empty goal": "Живая проверка: x\n\n## Цель\n",
+    "placeholder": GOOD + "\nЧто нужно сделать, и как понять, что готово.\n",
+    "open questions": GOOD + "\n## Открытые вопросы\n- x\n",
+    "owner question": GOOD + OWNER,
+    "two questions": GOOD + "\n## Вопрос владельцу\n- один\n- два\n",
+    "duplicate field": "Живая проверка: x\nЖивая проверка: y\n\n## Цель\nx\n",
+    "duplicate section": GOOD + "\n## Цель\ny\n",
+    "started": "Начало выполнения: да\n" + GOOD,
+}
+
+
+SAMPLE = ("ready", "needs-owner", "in-progress", "epic", "merged", "cancelled")
+
+
+class UnpagedComments(RelationsServer):
+    """The old CLI reads a journal without paging; the server answers it whole."""
+
+    def handle(self, method, rest, query, raw):
+        if method == "GET" and re.fullmatch(r"/issues/\d+/comments", rest) and "page" not in query:
+            return 200, self.comments.get(int(rest.split("/")[2]), [])
+        return super().handle(method, rest, query, raw)
+
+
+@unittest.skipUnless(OLD.is_file() and OLD_TEMPLATE.is_file(), "tools/tracker/tracker.py is not at /repo")
+class Differential(FlowCase):
+    """The old `tracker.py` CLI and the new executor, each on its own copy of the same cards: the same accept or
+    refuse, and the same cards afterwards (labels, state, body, comments, edges)."""
+
+    def setUp(self):
+        super().setUp()
+        self.template = OLD_TEMPLATE
+
+    def fresh(self):
+        server = UnpagedComments()
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        self.server = server
+        self.api = f"http://127.0.0.1:{server.server_port}{PREFIX}"
+        server.next_id = 1000
+
+    def twin(self):
+        self.fresh()
+        for name in self.statuses.definitions:
+            self.server.add_label(f"status/{name}")
+        self.server.add_label("модуль/agent")
+
+    def state(self):
+        server = self.server
+        return ({n: (i["state"], i["title"], sorted(label["name"] for label in i["labels"]), i["body"])
+                 for n, i in server.issues.items()},
+                {n: sorted(d) for n, d in server.deps.items() if d},
+                {n: [c["body"] for c in cs] for n, cs in server.comments.items()})
+
+    def old(self, *arguments):
+        token = self.dir / "old-token"
+        token.write_text("t\n")
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.dir), "FORGEJO_TOKEN_FILE": str(token),
+               "FORGEJO_URL": self.api.removesuffix(PREFIX), "FORGEJO_REPO": "o/r",
+               "FORGEJO_CACHE": str(self.dir / "old-cache.json")}
+        done = subprocess.run([sys.executable, str(OLD), *arguments], env=env, capture_output=True, text=True,
+                              timeout=60, cwd=str(self.dir))
+        self.assertIn(done.returncode, (0, 1), done.stderr)
+        return done.returncode == 0
+
+    def new(self, call):
+        try:
+            call(self.flow())
+        except (Refused, ClaimLost):
+            return False
+        return True
+
+    def compare(self, build, old_arguments, call, label):
+        self.twin()
+        ids = build()
+        accepted = self.new(call)
+        new_state = self.state()
+        self.twin()
+        build()
+        refused_by_old = not self.old(*old_arguments)
+        self.assertEqual(accepted, not refused_by_old, f"{label}: accept/refuse differ (new accepted={accepted})")
+        self.assertEqual(new_state, self.state(), f"{label}: the cards differ afterwards")
+        return ids
+
+    def test_every_body_shape_against_every_status(self):
+        for shape, body in BODIES.items():
+            for status in SAMPLE:
+                def build(body=body):
+                    self.add("D-1", "idea", body=body)
+                self.compare(build, ("status", "D-1", status), lambda flow, s=status: flow.set_status("D-1", s),
+                             f"{shape} -> {status}")
+
+    def test_relations_against_statuses(self):
+        def alone(kind):
+            def build():
+                blocker_state = {"open": "open", "closed": "closed"}[kind]
+                blocker = self.add("D-2", "merged" if kind == "closed" else "ready", state=blocker_state)
+                self.add("D-1", "ready", deps=[blocker])
+            return build
+
+        def child():
+            parent = self.add("D-1", "epic")
+            self.add("D-2", "ready", parent=parent)
+
+        def child_closed():
+            parent = self.add("D-1", "epic")
+            self.add("D-2", "merged", parent=parent, state="closed")
+
+        def batch_mate():
+            mate = self.add("D-2", "in-batch")
+            self.add("D-1", "ready", deps=[mate])
+            self.add("D-0", "epic", body="Партия: b/x\nОчередь: D-2, D-1\n\n## Цель\nx\n")
+
+        def batch_stranger():
+            mate = self.add("D-2", "in-batch")
+            self.add("D-1", "ready", deps=[mate])
+
+        builds = {"open blocker": alone("open"), "closed blocker": alone("closed"), "open child": child,
+                  "closed child": child_closed, "batch mate": batch_mate, "batch stranger": batch_stranger}
+        for kind, build in builds.items():
+            for status in SAMPLE:
+                self.compare(build, ("status", "D-1", status), lambda flow, s=status: flow.set_status("D-1", s),
+                             f"{kind} -> {status}")
+
+    def test_the_cascade_against_the_chain(self):
+        def chain():
+            top = self.add("D-1", "epic")
+            mid = self.add("D-2", "epic", parent=top)
+            self.add("D-3", "in-progress", parent=mid)
+        for status in ("merged", "verified-live", "cancelled", "ready", "in-progress", "awaiting-merge"):
+            self.compare(chain, ("status", "D-3", status), lambda flow, s=status: flow.set_status("D-3", s),
+                         f"chain -> {status}")
+
+    def test_claim_and_release_against_the_journal(self):
+        def ready():
+            self.add("D-1", "ready")
+
+        def held():
+            number = self.add("D-1", "ready")
+            self.server.comments[number] = [{"id": 1, "body": "Занята: other", "html_url": "x", "assets": []}]
+
+        def blocked():
+            self.add("D-1", "ready", deps=[self.add("D-2", "ready")])
+
+        for name, build in (("free", ready), ("held", held), ("blocked", blocked), ("idea", lambda: self.add("D-1", "idea")),
+                            ("closed", lambda: self.add("D-1", "merged", state="closed"))):
+            self.compare(build, ("claim", "D-1", "me"), lambda flow: flow.claim("D-1", "me"), f"claim {name}")
+        for status in ("ready", "idea", "awaiting-merge", "merged", "needs-owner", "epic"):
+            def mine():
+                number = self.add("D-1", "ready")
+                self.server.comments[number] = [{"id": 1, "body": "Занята: me", "html_url": "x", "assets": []}]
+                self.issue(number)["body"] = "Начало выполнения: да\nИсполнитель: me\n\n" + GOOD
+            self.compare(mine, ("release", "D-1", "me", status), lambda flow, s=status: flow.release("D-1", "me", s),
+                         f"release -> {status}")
+            self.compare(mine, ("release", "D-1", "you", status), lambda flow, s=status: flow.release("D-1", "you", s),
+                         f"release by another -> {status}")
 
 
 if __name__ == "__main__":

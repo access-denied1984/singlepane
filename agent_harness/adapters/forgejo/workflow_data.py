@@ -35,7 +35,7 @@ FIELDS = {"color", "meaning", "state", "with_children", "section", "need", "need
 FORM_KEYS = {
     "id_pattern": "pattern", "title_separator": "text", "status_scope": "text", "module_scope": "text",
     "module_color": "color", "parent_pattern": "pattern", "parent_template": "text", "executor_prefix": "text",
-    "executor_pattern": "pattern", "execution_prefix": "text", "execution_started": "text",
+    "executor_pattern": "pattern", "no_executor": "text", "execution_prefix": "text", "execution_started": "text",
     "execution_not_started": "text", "queue_prefix": "text", "batch_prefix": "text", "claim_prefix": "text",
     "release_prefix": "text", "owner_word_prefix": "text", "open_questions": "heading", "owner_question": "heading",
     "required_header": "lines", "required_sections": "headings", "template": "text",
@@ -70,6 +70,7 @@ class Form:
     parent_template: str
     executor_prefix: str
     executor_pattern: str
+    no_executor: str
     execution_prefix: str
     execution_started: str
     execution_not_started: str
@@ -109,9 +110,10 @@ class Statuses:
 
 
 def is_structured(raw: Any) -> bool:
-    """A `[statuses]` value is structured when it carries one of the structured tables; a flat event map never does
-    (its values are column slugs, not tables)."""
-    return isinstance(raw, Mapping) and any(isinstance(raw.get(key), Mapping) for key in TABLES)
+    """A `[statuses]` value is structured when it names one of the structured keys, whatever it holds there (a
+    malformed one is then refused by `parse_statuses`, never taken for the flat form); a flat event map never has
+    these keys (they are not events)."""
+    return isinstance(raw, Mapping) and any(key in raw for key in TABLES)
 
 
 def _fail(where: str, text: str) -> StatusesError:
@@ -200,11 +202,45 @@ def _form(raw: Any) -> Form:
             values[key] = tuple(value)
         else:
             values[key] = _text(where, value)
+    _consistent(values)
+    return Form(**values)
+
+
+def _overlap(first: str, second: str) -> bool:
+    return first.startswith(second) or second.startswith(first)
+
+
+def _consistent(values: dict[str, Any]) -> None:
+    """The parts of the form that must agree with each other, so that what the executor writes it can read back."""
     if "number" not in re.compile(values["parent_pattern"]).groupindex:
         raise _fail("form.parent_pattern", "needs a group named number")
-    if "{number}" not in values["parent_template"]:
-        raise _fail("form.parent_template", "needs {number}")
-    return Form(**values)
+    try:
+        composed = re.compile(rf"(?P<id>{values['id_pattern']}){re.escape(values['title_separator'])}(?P<name>.+)")
+    except re.error as error:
+        raise _fail("form.id_pattern", f"does not compose into the title pattern ({error})") from None
+    if composed.groupindex.keys() != {"id", "name"}:
+        raise _fail("form.id_pattern", "must not have named groups")
+    try:
+        line = values["parent_template"].format(number=1)
+    except (KeyError, IndexError, ValueError) as error:
+        raise _fail("form.parent_template", f"must be a format string with only {{number}} ({error!r})") from None
+    found = re.fullmatch(values["parent_pattern"], line)
+    if "{number}" not in values["parent_template"] or found is None or found.group("number") != "1":
+        raise _fail("form.parent_template", "must render a line that parent_pattern reads back as the number")
+    markers = ("claim_prefix", "release_prefix", "owner_word_prefix")
+    for index, first in enumerate(markers):
+        for second in markers[index + 1:]:
+            if _overlap(values[first], values[second]):
+                raise _fail(f"form.{second}", f"must not overlap {first} (one starts with the other)")
+    if values["execution_started"] == values["execution_not_started"]:
+        raise _fail("form.execution_started", "must differ from execution_not_started")
+    if _overlap(values["status_scope"], values["module_scope"]):
+        raise _fail("form.module_scope", "must not overlap status_scope (one starts with the other)")
+    executor = re.compile(values["executor_pattern"])
+    if any(executor.fullmatch(text) for text in (" ", "a b", "a\n", "")):
+        raise _fail("form.executor_pattern", "must match one word: no spaces, line breaks or empty text")
+    if executor.fullmatch(values["no_executor"]):
+        raise _fail("form.no_executor", "must not be a value that executor_pattern accepts")
 
 
 def parse_statuses(raw: Any) -> Statuses:

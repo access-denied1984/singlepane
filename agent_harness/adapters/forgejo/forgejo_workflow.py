@@ -387,7 +387,16 @@ class Workflow:
         return "\n".join([f"{form.execution_prefix} {value}", *header, *lines[end:]]) + "\n"
 
     def execution_started(self, body: str) -> bool:
-        return header_field(body, self.form.execution_prefix) not in ("", self.form.execution_not_started)
+        """Whether the header says the execution started; the header is read as the sections of a card read it
+        (a fenced `## ` is not a heading), and a repeated heading is a refusal, as for a prepared card."""
+        try:
+            header = sections(body)[""].splitlines()
+        except ValueError as failure:
+            raise self.refuse(f"preparation is not confirmed: {failure}") from None
+        for line in header:
+            if line.startswith(self.form.execution_prefix):
+                return line[len(self.form.execution_prefix):].strip() not in ("", self.form.execution_not_started)
+        return False
 
     def execution_body(self, body: str, status: str) -> str:
         if status == self.working:
@@ -400,7 +409,7 @@ class Workflow:
         prefix = self.form.executor_prefix
         lines = body.splitlines()
         end = header_end(lines)
-        line = prefix + (executor or self.form.execution_not_started)
+        line = prefix + (executor or self.form.no_executor)
         index = next((i for i, text in enumerate(lines[:end]) if text.startswith(prefix)), None)
         if index is None:
             lines.insert(1 if lines and self.relations.line.parse(lines[0]) is not None else 0, line)
@@ -573,7 +582,10 @@ class Workflow:
         holder = self.claims.holder(task.number)
         resumed = False
         if holder != executor:
-            if holder is None and self.released_by(task.number, executor):
+            # a release that stopped after its marker: the journal ends with the marker and the card still names
+            # the executor (the executor line is the last thing a release clears)
+            if holder is None and self.released_by(task.number, executor) \
+                    and header_field(task.body, self.form.executor_prefix) == executor:
                 resumed = True
             else:
                 raise self.refuse(f"{task.reference}: executor {holder or 'not assigned'}, not {executor}")
