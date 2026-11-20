@@ -37,6 +37,10 @@ class ClaimLost(_Carried):
     """Marker: the issue is held by someone else (found before the write, or ordered first after it)."""
 
 
+class MissingIssue(Refused):
+    """Marker: the issue the call names is not on the server (HTTP 404)."""
+
+
 class ClaimUnconfirmed(_Carried):
     """Marker: the claim comment was written and the journal could not be read back: the outcome is unknown.
     A repeat of the same claim by the same executor writes nothing when it did land."""
@@ -49,6 +53,10 @@ class PartialRelations(_Carried):
 
 class RelationsUnconfirmed(_Carried):
     """Marker: a write was answered and the readback did not show it."""
+
+
+def is_missing(failure: Exception) -> bool:
+    return getattr(failure, "status", None) == 404
 
 
 @dataclass(frozen=True)
@@ -112,8 +120,8 @@ class Relations:
         except Refused:
             raise
         except Exception as exc:
-            if getattr(exc, "status", None) == 404:
-                raise error(self.transport, Refused, f"#{number}: такой задачи нет") from None
+            if is_missing(exc):
+                raise error(self.transport, MissingIssue, f"#{number}: такой задачи нет") from None
             raise
 
     def dependency_issues(self, number: int) -> list[dict[str, Any]]:
@@ -127,17 +135,15 @@ class Relations:
         try:
             return self.dependencies_of(number)
         except Exception as exc:
-            if getattr(exc, "status", None) == 404:
+            if is_missing(exc):
                 return set()
             raise
 
     def parent_if_present(self, number: int) -> int | None:
         try:
             return self.parent_of(number)
-        except Refused as exc:
-            if "такой задачи нет" in str(exc):
-                return None                 # a deleted ancestor ends the chain
-            raise
+        except MissingIssue:
+            return None                     # a deleted ancestor ends the chain
 
     def parent_of(self, number: int) -> int | None:
         return self.line.parse(self.exists(number).get("body") or "")
@@ -182,9 +188,15 @@ class Relations:
             problems.append(f"#{number}: в шапке несколько строк родителя — действует первая")
         parent = self.line.parse(body)
         if parent is not None:
-            if number not in self.dependencies_if_present(parent):
-                problems.append(f"#{number}: родитель #{parent} назван в теле, ребра «#{parent} зависит от "
-                                f"#{number}» нет — повторить set_parent(#{number}, #{parent})")
+            try:
+                self.exists(parent)
+            except MissingIssue:
+                problems.append(f"#{number}: родителя #{parent} из тела на сервере нет — назначить другого "
+                                f"родителя или снять: set_parent(#{number}, None)")
+            else:
+                if number not in self.dependencies_of(parent):
+                    problems.append(f"#{number}: родитель #{parent} назван в теле, ребра «#{parent} зависит от "
+                                    f"#{number}» нет — повторить set_parent(#{number}, #{parent})")
             if parent in self.dependencies_of(number):
                 problems.append(f"#{number}: родитель #{parent} одновременно блокирует её ребром — "
                                 f"убрать блокер (remove_blocker(#{number}, #{parent}))")
@@ -286,14 +298,15 @@ class Relations:
             raise error(self.transport, Refused, f"#{task} не может быть родителем самой себе")
         self.exists(parent)
         ancestor: int | None = parent
-        for _ in range(MAX_DEPTH):
-            if ancestor is None:
-                break
+        steps = 0
+        while ancestor is not None:
             if ancestor == task:
                 raise error(self.transport, Refused, f"цикл: #{parent} — потомок #{task}")
+            steps += 1
+            if steps > MAX_DEPTH:
+                raise error(self.transport, Refused,
+                            f"#{parent}: цепочка родителей длиннее {MAX_DEPTH}, цикл не проверить")
             ancestor = self.parent_if_present(ancestor)
-        else:
-            raise error(self.transport, Refused, f"#{parent}: цепочка родителей длиннее {MAX_DEPTH}, цикл не проверить")
         if parent in self.dependencies_of(task):
             raise error(self.transport, Refused, f"#{parent} блокирует #{task}: сначала убрать блокер")
         if self.depends_transitively(task, parent):
