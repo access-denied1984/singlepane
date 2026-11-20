@@ -3,11 +3,12 @@
 Each check is `(name, blocking, fn)`; `fn()` returns `(ok, detail)`. A failed blocking check stops new cards (the
 work cannot reach the owner or cannot run); a failed warning is reported and work goes on. The tick runs the
 doctor on every pass and reports each problem through the owner channel (alarms.report); `harness doctor` prints
-them. The model check calls the model, so it is cached for an hour while it passes.
+them. The model check calls the model, so it is cached for an hour while it passes and not repeated for 10 minutes after a failure.
 """
 import json
 import os
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -28,9 +29,11 @@ def run(checks):
     return {"problems": problems, "stop": any(p["blocking"] for p in problems)}
 
 
-def cached(path, key, fn, ttl):
-    """`fn` at most once per `ttl` while it passes; a failure is not remembered, so the next call checks again."""
+def cached(path, key, fn, ttl, pause):
+    """`fn` at most once per `ttl` while it passes; after a failure the failure stands for `pause` without a new
+    call, then `fn` is asked again."""
     path = Path(path)
+    failed_key = key + "_failed"
 
     def check(now):
         try:
@@ -40,11 +43,18 @@ def cached(path, key, fn, ttl):
         last = seen.get(key)
         if last and now - datetime.fromisoformat(last) < ttl:
             return True, ""
+        failure = seen.get(failed_key)
+        if failure and now - datetime.fromisoformat(failure["at"]) < pause:
+            return False, failure["detail"]
         ok, detail = fn()
+        seen.pop(key, None)
+        seen.pop(failed_key, None)
         if ok:
             seen[key] = now.isoformat()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(seen))
+        else:
+            seen[failed_key] = {"at": now.isoformat(), "detail": detail}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(seen))
         return ok, "" if ok else detail
     return check
 
@@ -142,11 +152,18 @@ def github():
     return code == 0, "" if code == 0 else f"gh is not logged in: {out[-200:]}"
 
 
-def tracker_reachable(project):
+def tracker_reachable(project, attempts=3, sleep=time.sleep):
+    """A call that fails is repeated: one dropped connection must not stop every card."""
     def check():
         from . import tracker
-        tracker.build(project).reachable()
-        return True, ""
+        for attempt in range(attempts):
+            try:
+                tracker.build(project).reachable()
+                return True, ""
+            except Exception:
+                if attempt == attempts - 1:
+                    raise
+                sleep(2 ** attempt)
     return check
 
 
@@ -187,7 +204,7 @@ def orchestrator_answers():
 
 def checks(machine):
     profiles = sorted({pool.profile for pool in machine.pools.values() if pool.profile})
-    model = cached(HOME / "harness-doctor.json", "model", default_model, timedelta(hours=1))
+    model = cached(HOME / "harness-doctor.json", "model", default_model, timedelta(hours=1), timedelta(minutes=10))
     out = [("owner channel", True, owner_channel(machine.owner_channel)),
            ("default model", True, lambda: model(datetime.now(timezone.utc))),
            ("webhook route", True, webhook_route),

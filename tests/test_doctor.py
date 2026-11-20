@@ -32,19 +32,21 @@ class Run(unittest.TestCase):
 
 
 class Cached(unittest.TestCase):
-    def test_a_slow_check_runs_once_an_hour_and_again_after_a_failure(self):
+    def test_a_slow_check_runs_once_an_hour_and_a_failure_is_rechecked_after_a_pause(self):
         path = Path(tempfile.mkdtemp()) / "doctor-cache.json"
         calls = []
 
         def check():
             calls.append(1)
             return len(calls) != 2, "no answer"
-        cached = doctor.cached(path, "model", check, timedelta(hours=1))
+        cached = doctor.cached(path, "model", check, timedelta(hours=1), timedelta(minutes=10))
         self.assertEqual(cached(NOW), (True, ""))
         self.assertEqual(cached(NOW + timedelta(minutes=30)), (True, ""))
         self.assertEqual(len(calls), 1)
         self.assertEqual(cached(NOW + timedelta(minutes=61)), (False, "no answer"))
-        self.assertEqual(cached(NOW + timedelta(minutes=62)), (True, ""))      # a failure is not cached
+        self.assertEqual(cached(NOW + timedelta(minutes=62)), (False, "no answer"))   # the failure stands, no new call
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(cached(NOW + timedelta(minutes=72)), (True, ""))
         self.assertEqual(len(calls), 3)
 
 
@@ -96,6 +98,22 @@ class Scope(unittest.TestCase):
         with mock.patch("agent_harness.tracker.build", lambda project: built):
             self.assertEqual(doctor.tracker_reachable(SimpleNamespace(name="a"))(), (True, ""))
         built.reachable.assert_called_once_with()
+
+    def test_a_tracker_that_fails_a_call_is_asked_again_before_it_counts_as_down(self):
+        from unittest import mock
+        pauses = []
+        flaky = SimpleNamespace(reachable=mock.Mock(side_effect=[OSError("reset"), OSError("reset"), None]))
+        with mock.patch("agent_harness.tracker.build", lambda project: flaky):
+            check = doctor.tracker_reachable(SimpleNamespace(name="a"), sleep=pauses.append)
+            self.assertEqual(check(), (True, ""))
+        self.assertEqual(flaky.reachable.call_count, 3)
+        self.assertEqual(len(pauses), 2)
+
+        down = SimpleNamespace(reachable=mock.Mock(side_effect=OSError("refused")))
+        with mock.patch("agent_harness.tracker.build", lambda project: down):
+            with self.assertRaisesRegex(OSError, "refused"):
+                doctor.tracker_reachable(SimpleNamespace(name="a"), sleep=pauses.append)()
+        self.assertEqual(down.reachable.call_count, 3)
 
 
 class TickPass(unittest.TestCase):
