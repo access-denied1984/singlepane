@@ -11,7 +11,7 @@ from . import workflow_data
 from .forgejo_issues import Refused
 from .forgejo_workflow import NUMBER_RE, header_field
 from .planning import Access, Blocker, Card, Member, PortError, register_port
-from .tracker import TrackerError, build
+from .tracker import build
 
 DENIED = (401, 403)
 

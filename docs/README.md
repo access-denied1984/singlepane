@@ -72,7 +72,10 @@ edges, tags and normalized availability, so the same graph gives the same order 
 (`skipped`, `busy`, `cycle`, `external-blocker`, `blocked`, `not-ready`, `owned`, `invalid-form`) on any tracker;
 `tick --dry-run --json` lists them in `waiting`. A pull-request delivery lifts a wait for a blocker that has an
 open PR (its own rule, unchanged). A project whose card process is data (acme) is preview only: even a real tick
-shows its plan and runs no sweep, no `gh`, no start, no write; there is no delivery for it yet.
+shows its plan and runs no sweep, no `gh`, no start, no write, no stack sync, no comment pinning; there is no
+delivery for it yet. The machine-wide parts of a pass are not tied to a project and keep running: the doctor (a
+read-only look at each tracker; `gh auth status` only when a project delivers by PR) and the colleague-review job
+(off by default, GitHub only).
 
 ## Tracker columns
 

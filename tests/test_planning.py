@@ -142,6 +142,17 @@ class SamePlan(ForgejoGraph):
         plan = planning.plan(self.port(), self.entries(), skip={2})
         self.assertEqual(plan.waiting[3], planning.Wait("blocked", (2,)))
 
+    def test_a_card_whose_start_failed_is_told_apart_from_one_with_a_run(self):
+        plan = planning.plan(self.port(), self.entries(), busy={6}, failed={2})
+        self.assertEqual((plan.waiting[6], plan.waiting[2]), (planning.Wait("busy"), planning.Wait("failed")))
+
+    def test_the_reason_does_not_depend_on_which_queue_entry_names_the_card_first(self):
+        card = {"kind": "card", "project": "p", "number": 3}
+        first = planning.plan(self.port(), [card, *self.entries()]).waiting[3]
+        second = planning.plan(self.port(), [*self.entries(), card]).waiting[3]
+        self.assertEqual(first, second)
+        self.assertEqual(first, planning.Wait("blocked", (2,)))
+
     def test_a_delivery_that_accepts_a_blocker_lifts_the_wait(self):
         plan = planning.plan(self.port(), self.entries(), accepts=lambda blocker: blocker == 2)
         self.assertIn(3, plan.ready)
@@ -172,6 +183,17 @@ class Picker(ForgejoGraph):
                 mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(a[0])):
             cli.run_tracker_command(machine, "acme", "epics", True)
         self.assertEqual(json.loads(out[0])[0]["name"], "1")
+
+
+class Order(unittest.TestCase):
+    def test_a_card_comes_after_the_cards_that_block_it_and_ties_go_by_number(self):
+        cards = [{"number": 3, "deps": [2]}, {"number": 1, "deps": []}, {"number": 2, "deps": [1]},
+                 {"number": 5, "deps": []}]
+        self.assertEqual(planning.order(cards), ([1, 2, 3, 5], []))
+
+    def test_a_cycle_is_reported_and_its_cards_are_left_out(self):
+        cards = [{"number": 1, "deps": [2]}, {"number": 2, "deps": [1]}, {"number": 3, "deps": []}]
+        self.assertEqual(planning.order(cards), ([3], [1, 2]))
 
 
 class Registry(unittest.TestCase):
@@ -214,14 +236,14 @@ class Adapters(unittest.TestCase):
 class Tick(ForgejoGraph):
     """The existing `run_tick` over a acme-shaped project: it shows the plan and does nothing else."""
 
-    def run_tick(self, dry_run, as_json=True):
+    def run_tick(self, dry_run, as_json=True, port=None):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         mode, controls_file = work / "mode.json", work / "controls.json"
         controls.update(controls_file, queue=[{"kind": "epic", "project": "acme", "name": "1"}], skip=[
             {"project": "acme", "number": 5}])
         project = config.Project(name="acme", repo=str(work), key="ACME", tracker="forgejo", api=self.api,
-                                 statuses={"events": {}}, token_file=None,
+                                 statuses={"events": {}}, token_file=None, delivery="pr",
                                  skip_labels=("модуль/frontend",))
         machine = config.Machine({}, {}, None, {"acme": project})
         calls = []
@@ -229,7 +251,7 @@ class Tick(ForgejoGraph):
         forbidden = mock.Mock(side_effect=AssertionError("effect"))
         with mock.patch.object(cli, "controls_path_of_mode", return_value=controls_file), \
                 mock.patch.object(cli, "state_dir_of", return_value=work / "state"), \
-                mock.patch.object(cli.planning, "build_port", return_value=ForgejoPort(tracker_flow, watch=project.skip_labels)), \
+                mock.patch.object(cli.planning, "build_port", return_value=port or ForgejoPort(tracker_flow, watch=project.skip_labels)), \
                 mock.patch.object(cli.kanban_run, "sweep", forbidden), \
                 mock.patch.object(cli.kanban_run, "start", forbidden), \
                 mock.patch.object(cli, "pin_comments", forbidden), \
@@ -237,13 +259,21 @@ class Tick(ForgejoGraph):
                 mock.patch.object(cli.modes, "load", return_value={"kind": "nonstop"}), \
                 mock.patch.object(cli.modes, "allowed", return_value=(3, "")), \
                 mock.patch.object(cli.modes, "last_start", return_value=None), \
+                mock.patch.object(cli.modes, "describe", return_value="mode"), \
                 mock.patch.object(cli, "active_runs", return_value=0), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
                 mock.patch.object(cli.next_cards, "ready", forbidden), \
-                mock.patch.object(cli.planning, "preview_only", return_value=True), \
+                mock.patch.object(cli, "sync_stacks", forbidden), \
+                mock.patch.object(cli.stack_sync, "run", forbidden), \
                 mock.patch("builtins.print", side_effect=lambda *a, **k: calls.append(a[0] if a else "")):
             cli.run_tick(machine, calls.append, dry_run, mode, as_json=as_json)
         return calls, work
+
+    def test_a_queued_epic_the_tracker_does_not_have_stops_only_its_project(self):
+        port = ForgejoPort(self.flow())
+        with mock.patch.object(port, "epic", side_effect=planning.PortError("no epic '1'")):
+            calls, _ = self.run_tick(dry_run=True, as_json=False, port=port)
+        self.assertIn("acme: nothing planned (no epic '1')", calls)
 
     def test_a_real_tick_of_a_preview_project_only_shows_the_plan(self):
         before = list(self.server.log)

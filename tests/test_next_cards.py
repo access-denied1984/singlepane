@@ -98,17 +98,6 @@ class Ready(unittest.TestCase):
         self.assertEqual(ready(cards, [1530, 1533]), [(1530, [])])
 
 
-class Order(unittest.TestCase):
-    def test_a_card_comes_after_the_cards_that_block_it_and_ties_go_by_number(self):
-        cards = [{"number": 3, "deps": [2]}, {"number": 1, "deps": []}, {"number": 2, "deps": [1]},
-                 {"number": 5, "deps": []}]
-        self.assertEqual(next_cards.order(cards), ([1, 2, 3, 5], []))
-
-    def test_a_cycle_is_reported_and_its_cards_are_left_out(self):
-        cards = [{"number": 1, "deps": [2]}, {"number": 2, "deps": [1]}, {"number": 3, "deps": []}]
-        self.assertEqual(next_cards.order(cards), ([3], [1, 2]))
-
-
 class Cycles(unittest.TestCase):
     def test_a_cycle_is_told_once_until_it_changes(self):
         notes, told = [], {}

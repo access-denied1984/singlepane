@@ -15,21 +15,6 @@ class StartFailed(Exception):
     """A ready card could not be started (for example its blockers' branches do not merge)."""
 
 
-def order(cards):
-    """`([numbers in dependency order], [numbers caught in a cycle])` for `[{number, deps}]`; deps outside the list
-    are the tracker's to check later (`ready`), not an order constraint here."""
-    numbers = {c["number"] for c in cards}
-    deps = {c["number"]: {d for d in c["deps"] if d in numbers} for c in cards}
-    done, out = set(), []
-    while True:
-        free = sorted(n for n in numbers - done if deps[n] <= done)
-        if not free:
-            break
-        out.append(free[0])
-        done.add(free[0])
-    return out, sorted(numbers - done)
-
-
 def report_cycles(cycles, told, notify):
     """Tells the owner once about each epic whose relations form a cycle (its cards cannot start); `told` is the
     caller's memory between ticks, `{epic: [cards]}`, and drops a cycle that is gone."""

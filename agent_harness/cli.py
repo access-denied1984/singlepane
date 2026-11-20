@@ -244,8 +244,10 @@ REVIEW_DRAFTS = Path.home() / ".hermes" / "state" / "pr-review" / "pending.json"
 
 
 def pr_projects(machine):
-    """The projects that deliver through pull requests: only they have PR stacks (a push project has no gh)."""
-    return [project for project in machine.projects.values() if project.delivery == "pr"]
+    """The projects that deliver through pull requests: only they have PR stacks (a push project has no gh). A
+    preview-only project is never acted on."""
+    return [project for project in machine.projects.values()
+            if project.delivery == "pr" and not planning.preview_only(project)]
 
 
 def sync_stacks(machine, project, notify):
@@ -368,12 +370,21 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             cwd=project.repo, check=True, capture_output=True, text=True).stdout)
         skip_file = state_dir / "next-skipped.json"
         skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
-        port = planning.build_port(project)
+        try:
+            port = planning.build_port(project)
+        except planning.PortError as error:      # one project with no plan to read must not stop the others
+            print(f"{project.name}: nothing planned ({error})")
+            continue
         # a delivery by pull requests accepts a blocker that has an open PR (the card is stacked on it; next_cards.ready)
         stacked = set(next_cards.pr_cards(prs))
         current = controls.load(controls_path_of_mode(mode_file))
-        planned = planning.plan(port, entries, skip=controls.skipped_cards(current, project.name),
-                                busy=started | skipped, skip_tags=project.skip_labels, accepts=stacked.__contains__)
+        try:
+            planned = planning.plan(port, entries, skip=controls.skipped_cards(current, project.name),
+                                    busy=started | stacked, failed=skipped, skip_tags=project.skip_labels,
+                                    accepts=stacked.__contains__)
+        except planning.PortError as error:      # a queued card or epic the tracker does not have
+            print(f"{project.name}: nothing planned ({error})")
+            continue
         if planned.denied:
             print(f"{project.name}: cards cannot be read ({planned.denied}), nothing planned")
             continue

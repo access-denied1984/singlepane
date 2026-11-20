@@ -12,7 +12,21 @@ owner's queue picker `epics()` -> `[{name, total, completed}]` and `open_cards()
 from dataclasses import dataclass, field
 from typing import Callable
 
-from .next_cards import order as dependency_order
+
+
+def order(cards):
+    """`([numbers in dependency order], [numbers caught in a cycle])` for `[{number, deps}]`: a card after the cards
+    that block it, ties by number; deps outside the list are the port's to check later, not an order constraint."""
+    numbers = {c["number"] for c in cards}
+    deps = {c["number"]: {d for d in c["deps"] if d in numbers} for c in cards}
+    done, out = set(), []
+    while True:
+        free = sorted(n for n in numbers - done if deps[n] <= done)
+        if not free:
+            break
+        out.append(free[0])
+        done.add(free[0])
+    return out, sorted(numbers - done)
 
 
 class PortError(Exception):
@@ -22,7 +36,7 @@ class PortError(Exception):
 @dataclass(frozen=True)
 class Access:
     ok: bool
-    reason: str | None = None       # "scope" (the credential may not read cards) or "unreachable"
+    reason: str | None = None       # "scope": the credential may not read cards
 
 
 @dataclass(frozen=True)
@@ -50,8 +64,9 @@ class Card:
 
 @dataclass(frozen=True)
 class Wait:
-    """Why a card is not started: skipped, busy, cycle, external-blocker, blocked (`cards` are the blockers) or the
-    card's own reason (`Card.why`)."""
+    """Why a card is not started: skipped, busy (it has a run or a delivery of its own), failed (its last start
+    failed and the owner was told), cycle, external-blocker, blocked (`cards` are the blockers) or the card's own
+    reason (`Card.why`)."""
     kind: str
     cards: tuple = ()
 
@@ -96,17 +111,18 @@ def preview_only(project):
     return bool(found and found.preview_only(project))
 
 
-def plan(port, entries, skip=frozenset(), busy=frozenset(), skip_tags=frozenset(), accepts=lambda blocker: False):
+def plan(port, entries, skip=frozenset(), busy=frozenset(), failed=frozenset(), skip_tags=frozenset(),
+         accepts=lambda blocker: False):
     """The plan of one project's queue entries (controls.py): an epic gives its cards in dependency order, a card
     itself; a card listed twice is tried at its first place.
 
-    `skip` (owner's cards) and `skip_tags` remove candidates, not their edges; `busy` are cards with a run;
-    `accepts(blocker number)` is the delivery's word that an open blocker is enough."""
+    `skip` (owner's cards) and `skip_tags` remove candidates, not their edges; `busy` are cards with a run or a
+    delivery, `failed` those whose start failed; `accepts(blocker number)` is the delivery's word that an open blocker is enough."""
     access = port.access()
     if not access.ok:
         return Plan([], [], {}, {}, denied=access.reason)
     skip_tags = frozenset(skip_tags)
-    members, order, cycles, entry_of = {}, [], {}, {}
+    members, tried, cycles, entry_of = {}, [], {}, {}
     for entry in entries:
         if entry["kind"] == "card":
             card = port.card(entry["number"])
@@ -114,20 +130,20 @@ def plan(port, entries, skip=frozenset(), busy=frozenset(), skip_tags=frozenset(
             numbers, cycle = [card.number], []
         else:
             found = list(port.epic(entry["name"]))
-            numbers, cycle = dependency_order([{"number": m.number, "deps": list(m.blockers)} for m in found])
+            numbers, cycle = order([{"number": m.number, "deps": list(m.blockers)} for m in found])
             if cycle:
                 cycles[entry["name"]] = cycle
         for member in found:
             members.setdefault(member.number, member)
-            entry_of.setdefault(member.number, {m.number for m in found})
-        order += [n for n in numbers if n not in order]
+            entry_of.setdefault(member.number, set()).update(m.number for m in found)
+        tried += [n for n in numbers if n not in tried]
     waiting = {n: Wait("cycle") for cycle in cycles.values() for n in cycle}
     waiting.update({n: Wait("skipped") for n in members if n in skip or members[n].tags & skip_tags})
-    order = [n for n in order if n not in waiting]
+    tried = [n for n in tried if n not in waiting]
     ready = []
-    for number in order:
-        if number in busy:
-            waiting[number] = Wait("busy")
+    for number in tried:
+        if number in busy or number in failed:
+            waiting[number] = Wait("busy" if number in busy else "failed")
             continue
         card = port.card(number)
         if not card.takeable:
@@ -142,4 +158,4 @@ def plan(port, entries, skip=frozenset(), busy=frozenset(), skip_tags=frozenset(
             waiting[number] = Wait("blocked", tuple(sorted(held)))
         else:
             ready.append(number)
-    return Plan(order, ready, dict(sorted(waiting.items())), cycles)
+    return Plan(tried, ready, dict(sorted(waiting.items())), cycles)
