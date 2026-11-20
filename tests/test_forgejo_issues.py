@@ -13,8 +13,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from agent_harness import forgejo_issues, tracker
-from agent_harness.forgejo_issues import Issues, IssueError, PartialWrite
-from agent_harness.forgejo_transport import Transport
+from agent_harness.forgejo_issues import Issues, PartialUpload, Refused, UploadFailed
+from agent_harness.forgejo_transport import ForgejoError, Transport
 
 TOKEN = "issues-test-token"
 BASE = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone.utc)
@@ -48,8 +48,10 @@ class Handler(BaseHTTPRequestHandler):
             server.faults.pop((self.command, rest), None)
             self.close_connection = True
             return
-        status, payload = server.handle(self.command, rest, parse_qs(url.query), body)
-        data = json.dumps(payload).encode()
+        refusal = server.refusals.pop((self.command, rest), None)
+        status, payload = ((refusal[0], {"message": refusal[1]}) if refusal
+                           else server.handle(self.command, rest, parse_qs(url.query), body))
+        data = b"" if status == 204 else json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -61,7 +63,8 @@ class Handler(BaseHTTPRequestHandler):
 class FakeForgejo(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
-        self.log, self.faults = [], {}
+        self.log, self.faults, self.refusals = [], {}, {}
+        self.comment_without_url = False
         self.clock = BASE
         self.issues, self.labels, self.deps, self.comments, self.assets = {}, {}, {}, {}, {}
         self.next_number = 1
@@ -115,6 +118,8 @@ class FakeForgejo(ThreadingHTTPServer):
                 comment = {"id": len(self.comments.get(number, [])) + 1, "body": body["body"],
                            "html_url": f"http://x/o/r/issues/{number}#c", "assets": []}
                 self.comments.setdefault(number, []).append(comment)
+                if self.comment_without_url:
+                    comment.pop("html_url")
                 return 201, comment
             if tail == "/assets" and method == "GET":
                 return 200, self.assets.get(number, [])
@@ -143,6 +148,9 @@ class FakeForgejo(ThreadingHTTPServer):
             label = self.add_label(body["name"])
             label.update(body)
             return 201, label
+        if (found := re.fullmatch(r"/labels/(\d+)", rest)) and method == "DELETE":
+            self.labels = {n: l for n, l in self.labels.items() if l["id"] != int(found.group(1))}
+            return 204, None
         if (found := re.fullmatch(r"/labels/(\d+)", rest)) and method == "PATCH":
             label = next(l for l in self.labels.values() if l["id"] == int(found.group(1)))
             label.update(body)
@@ -205,6 +213,25 @@ class Snapshot(IssuesCase):
         self.assertEqual(second["1"]["number"], 1)
         self.assertNotIn("3", second)
 
+    def test_blocker_changed_alone_shows_its_new_state_and_the_dependent_keeps_its_edge(self):
+        self.server.add_issue("A-1 — blocker")
+        self.server.add_issue("A-2 — blocked")
+        self.server.add_issue("A-3 — unrelated, updated last: the watermark moves past the dependent")
+        self.server.deps[2] = [1]
+        first = self.issues().snapshot()
+        self.assertEqual((first["1"]["state"], first["2"]["deps"]), ("open", [1]))
+        dependent_stamp = self.server.issues[2]["updated_at"]
+        self.server.touch(self.server.issues[1], state="closed")       # only the blocker is updated
+        self.assertEqual(self.server.issues[2]["updated_at"], dependent_stamp)
+        self.server.log.clear()
+        store = self.issues()
+        second = store.snapshot()
+        self.assertEqual(store.received, 2)                             # the blocker and the watermark's own issue
+        self.assertEqual(self.requests("GET", "/issues/2"), [])         # the dependent was not read again
+        self.assertEqual(second["1"]["state"], "closed")
+        self.assertEqual(second["2"]["deps"], [1])                      # the cached edge, the blocker's new state
+        self.assertEqual([n for n in second["2"]["deps"] if second[str(n)]["state"] != "closed"], [])
+
     def test_delta_read_sends_the_watermark_and_asks_only_for_what_changed(self):
         self.server.add_issue("A-1 — one")
         self.issues().snapshot()
@@ -219,7 +246,7 @@ class Snapshot(IssuesCase):
         self.issues().snapshot()
         del self.server.issues[1]
         store = self.issues()
-        with self.assertRaisesRegex(IssueError, "A-1 нет"):
+        with self.assertRaisesRegex(Refused, "A-1 нет"):
             store.find("A-1")
         self.assertNotIn("1", json.loads(self.cache.read_text())["issues"])
 
@@ -228,7 +255,7 @@ class Snapshot(IssuesCase):
         self.server.add_issue("pr", pull=True)
         store = self.issues()
         self.assertEqual(store.find("#1")["title"], "A-1 — one")
-        with self.assertRaisesRegex(IssueError, "#2 — не задача"):
+        with self.assertRaisesRegex(Refused, "#2 — не задача"):
             store.find("2")
         with self.assertRaises(tracker.TrackerError) as caught:
             store.find("9")
@@ -237,12 +264,12 @@ class Snapshot(IssuesCase):
     def test_find_by_id_refuses_two_issues_with_one_id(self):
         self.server.add_issue("A-1 — one")
         self.server.add_issue("A-1 — twin")
-        with self.assertRaisesRegex(IssueError, r"A-1: несколько задач — #1, #2"):
+        with self.assertRaisesRegex(Refused, r"A-1: несколько задач — #1, #2"):
             self.issues().find("A-1")
 
     def test_find_without_identify_takes_numbers_only(self):
         self.server.add_issue("A-1 — one")
-        with self.assertRaisesRegex(IssueError, "A-1 нет"):
+        with self.assertRaisesRegex(Refused, "A-1 нет"):
             self.issues(identify=None).find("A-1")
 
     def test_server_clock_rolled_back_rebuilds_instead_of_trusting_the_watermark(self):
@@ -301,7 +328,7 @@ class Writes(IssuesCase):
         seen = store.issue(1)
         self.assertEqual((seen["title"], seen["body"], seen["state"]), ("A-1 — new", "body", "closed"))
         self.assertEqual([l["name"] for l in seen["labels"]], ["area/x"])
-        with self.assertRaises(IssueError):
+        with self.assertRaises(Refused):
             store.set_state(1, "merged")
 
     def test_replace_labels_keeps_labels_put_by_someone_else(self):
@@ -314,7 +341,7 @@ class Writes(IssuesCase):
 
     def test_empty_comment_is_refused_without_a_request(self):
         self.server.add_issue("A-1 — one")
-        with self.assertRaisesRegex(IssueError, "комментарий пуст"):
+        with self.assertRaisesRegex(Refused, "комментарий пуст"):
             self.issues().comment(1, "  ")
         self.assertEqual(self.server.log, [])
 
@@ -347,7 +374,7 @@ class Writes(IssuesCase):
         second.write_bytes(b"b")
         store = self.issues()
         self.server.faults[("POST", "/issues/1/assets")] = 2        # the connection drops on the second file
-        with self.assertRaises(PartialWrite) as caught:
+        with self.assertRaises(PartialUpload) as caught:
             store.attach(1, [str(first), str(second)], None)
         self.assertEqual(caught.exception.attached, (("a.txt", "http://x/attachments/u-a.txt"),))
         self.assertIsNone(caught.exception.status)
@@ -362,7 +389,7 @@ class Writes(IssuesCase):
         file = self.dir / "a.txt"
         file.write_bytes(b"a")
         self.server.faults[("POST", "/issues/1/comments")] = "drop"
-        with self.assertRaises(PartialWrite) as caught:
+        with self.assertRaises(PartialUpload) as caught:
             self.issues().attach(1, [str(file)], "caption")
         self.assertEqual(caught.exception.attached, (("a.txt", "http://x/attachments/u-a.txt"),))
         self.assertIn("исход записи неизвестен", str(caught.exception))
@@ -372,13 +399,13 @@ class Writes(IssuesCase):
     def test_attach_refuses_an_empty_caption_and_a_missing_file_before_any_request(self):
         self.server.add_issue("A-1 — one")
         store = self.issues()
-        with self.assertRaisesRegex(IssueError, "подпись комментария пуста"):
+        with self.assertRaisesRegex(Refused, "подпись комментария пуста"):
             store.attach(1, [], " ")
-        with self.assertRaisesRegex(IssueError, "не читается"):
+        with self.assertRaisesRegex(Refused, "не читается"):
             store.attach(1, [str(self.dir / "missing")], None)
         self.assertEqual(self.server.log, [])
 
-    def test_token_is_masked_in_a_partial_write_message(self):
+    def test_token_is_masked_in_an_upload_failure_message(self):
         self.server.add_issue("A-1 — one")
         file = self.dir / "a.txt"
         file.write_bytes(b"a")
@@ -388,11 +415,151 @@ class Writes(IssuesCase):
         def leak(transport, method, path, *args, **kwargs):
             raise transport.failure(f"{method} {path}: HTTP 500: {TOKEN}", 500)
 
-        with patch.object(Transport, "exchange", leak), self.assertRaises(PartialWrite) as caught:
+        with patch.object(Transport, "exchange", leak), self.assertRaises(UploadFailed) as caught:
             store.attach(1, [str(file)], None)
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual(caught.exception.status, 500)
         self.assertIs(Transport.exchange, original)
+
+
+class Cache(IssuesCase):
+    def test_corrupt_or_foreign_cache_falls_back_to_a_full_rebuild(self):
+        self.server.add_issue("A-1 — one")
+        self.issues().snapshot()
+        good = json.loads(self.cache.read_text())
+        for name, text in (("not json", "{"), ("foreign schema", json.dumps({**good, "schema": "other/v9"})),
+                           ("bad record", json.dumps({**good, "issues": {"1": {"number": "1"}}})),
+                           ("bad watermark", json.dumps({**good, "watermark": "yesterday"}))):
+            with self.subTest(name):
+                self.cache.write_text(text)
+                self.server.log.clear()
+                self.assertEqual(self.issues().snapshot()["1"]["title"], "A-1 — one")
+                self.assertNotIn("since=", self.requests("GET", "/issues?")[0][1])
+                self.assertEqual(json.loads(self.cache.read_text())["schema"], good["schema"])
+
+    def test_first_read_with_a_clock_behind_the_issues_clamps_the_watermark_to_the_server_time(self):
+        self.server.add_issue("A-1 — one")
+        self.server.clock = BASE - timedelta(days=1)
+        self.issues().snapshot()
+        self.assertEqual(forgejo_issues.moment(json.loads(self.cache.read_text())["watermark"]), self.server.clock)
+
+
+class Errors(IssuesCase):
+    def bare(self):
+        transport = Transport(self.api, TOKEN)
+        self.addCleanup(transport.disconnect)
+        return Issues(transport, "http://127.0.0.1", "o/r", cache=self.cache)
+
+    def upload(self, *names):
+        paths = []
+        for name in names:
+            path = self.dir / name
+            path.write_bytes(name.encode())
+            paths.append(str(path))
+        return paths
+
+    def test_over_the_harness_transport_every_error_is_a_tracker_error(self):
+        self.server.add_issue("A-1 — one")
+        store = self.issues()
+        first, = self.upload("a.txt")
+        self.server.refusals[("POST", "/issues/1/assets")] = (422, "refused")
+        cases = [("refused", Refused, lambda: store.comment(1, " ")),
+                 ("zero landed", UploadFailed, lambda: store.attach(1, [first], None)),
+                 ("transport", None, lambda: store.issue(7))]
+        for name, kind, call in cases:
+            with self.subTest(name), self.assertRaises(tracker.TrackerError) as caught:
+                call()
+            if kind is not None:
+                self.assertIsInstance(caught.exception, kind)
+
+    def test_over_a_bare_transport_every_error_is_a_forgejo_error(self):
+        self.server.add_issue("A-1 — one")
+        store = self.bare()
+        first, = self.upload("a.txt")
+        self.server.refusals[("POST", "/issues/1/assets")] = (422, "refused")
+        for call in (lambda: store.comment(1, " "), lambda: store.attach(1, [first], None)):
+            with self.assertRaises(ForgejoError) as caught:
+                call()
+            self.assertNotIsInstance(caught.exception, tracker.TrackerError)
+
+    def test_refusal_zero_landed_and_partial_landed_are_three_different_types(self):
+        self.server.add_issue("A-1 — one")
+        store = self.issues()
+        first, second = self.upload("a.txt", "b.txt")
+        with self.assertRaises(Refused) as refused:
+            store.attach(1, [str(self.dir / "missing")], None)
+        self.assertEqual(self.server.log, [])
+        self.assertNotIsInstance(refused.exception, UploadFailed)
+
+        self.server.refusals[("POST", "/issues/1/assets")] = (422, "too big")
+        with self.assertRaises(UploadFailed) as zero:
+            store.attach(1, [first, second], None)
+        self.assertNotIsInstance(zero.exception, (Refused, PartialUpload))
+        self.assertEqual((zero.exception.attached, zero.exception.status), ((), 422))
+        self.assertNotIn("вложено до отказа", str(zero.exception))
+        self.assertNotIn("что легло на сервер", str(zero.exception))       # a refusal: nothing is unknown
+
+        self.server.faults[("POST", "/issues/1/assets")] = 2
+        with self.assertRaises(PartialUpload) as partial:
+            store.attach(1, [first, second], None)
+        self.assertIsInstance(partial.exception, UploadFailed)
+        self.assertNotIsInstance(partial.exception, Refused)
+        self.assertEqual(len(partial.exception.attached), 1)
+        self.assertIsNone(partial.exception.status)
+
+    def test_a_dropped_first_upload_is_an_unknown_outcome_with_nothing_landed(self):
+        self.server.add_issue("A-1 — one")
+        first, = self.upload("a.txt")
+        self.server.faults[("POST", "/issues/1/assets")] = "drop"
+        with self.assertRaises(UploadFailed) as caught:
+            self.issues().attach(1, [first], None)
+        self.assertNotIsInstance(caught.exception, PartialUpload)
+        self.assertIsNone(caught.exception.status)
+        self.assertIn("что легло на сервер", str(caught.exception))
+        self.assertEqual(len(self.requests("POST", "/issues/1/assets")), 1)
+
+    def test_comment_without_html_url_is_a_partial_upload_that_names_the_files(self):
+        self.server.add_issue("A-1 — one")
+        first, = self.upload("a.txt")
+        self.server.comment_without_url = True
+        with self.assertRaisesRegex(PartialUpload, "в ответе нет html_url") as caught:
+            self.issues().attach(1, [first], "caption")
+        self.assertEqual(caught.exception.attached, (("a.txt", "http://x/attachments/u-a.txt"),))
+        self.assertIsNone(getattr(caught.exception, "status"))
+
+    def test_a_refused_caption_only_comment_is_an_upload_that_landed_nothing(self):
+        self.server.add_issue("A-1 — one")
+        self.server.refusals[("POST", "/issues/1/comments")] = (403, "no")
+        with self.assertRaises(UploadFailed) as caught:
+            self.issues().attach(1, [], "caption")
+        self.assertEqual((caught.exception.attached, caught.exception.status), ((), 403))
+
+    def test_errors_survive_pickling_with_type_status_and_attached(self):
+        import pickle
+        self.server.add_issue("A-1 — one")
+        first, second = self.upload("a.txt", "b.txt")
+        self.server.faults[("POST", "/issues/1/assets")] = 2
+        for store, family in ((self.issues(), tracker.TrackerError), (self.bare(), ForgejoError)):
+            self.server.faults[("POST", "/issues/1/assets")] = 2
+            with self.assertRaises(PartialUpload) as caught:
+                store.attach(1, [first, second], None)
+            copy = pickle.loads(pickle.dumps(caught.exception))
+            self.assertIs(type(copy), type(caught.exception))
+            self.assertIsInstance(copy, family)
+            self.assertEqual((str(copy), copy.status, copy.attached),
+                             (str(caught.exception), None, caught.exception.attached))
+        with self.assertRaises(Refused) as refused:
+            self.issues().comment(1, " ")
+        self.assertIs(type(pickle.loads(pickle.dumps(refused.exception))), type(refused.exception))
+
+    def test_delete_label_sends_the_delete_and_drops_the_snapshot(self):
+        label = self.server.add_label("old")
+        store = self.issues()
+        store.snapshot()
+        store.delete_label(label["id"])
+        self.assertEqual([r[:2] for r in self.requests("DELETE", "/labels/")], [("DELETE", f"/labels/{label['id']}")])
+        self.assertIsNone(store.store)
+        self.assertEqual(store.labels(), {})
 
 
 if __name__ == "__main__":
