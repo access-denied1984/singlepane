@@ -232,6 +232,11 @@ def _consistent(values: dict[str, Any]) -> None:
         for second in markers[index + 1:]:
             if _overlap(values[first], values[second]):
                 raise _fail(f"form.{second}", f"must not overlap {first} (one starts with the other)")
+    lines = ("executor_prefix", "execution_prefix", "queue_prefix", "batch_prefix")
+    for index, first in enumerate(lines):
+        for second in lines[index + 1:]:
+            if _overlap(values[first], values[second]):
+                raise _fail(f"form.{second}", f"must not overlap {first}: both are matched by the start of a header line")
     if values["execution_started"] == values["execution_not_started"]:
         raise _fail("form.execution_started", "must differ from execution_not_started")
     if _overlap(values["status_scope"], values["module_scope"]):

@@ -184,6 +184,12 @@ class StrictForm(unittest.TestCase):
     def test_the_execution_words_must_differ(self):
         self.refused("execution_started", RAW["form"]["execution_not_started"], "execution_started")
 
+    def test_the_header_line_prefixes_must_not_overlap(self):
+        self.refused("queue_prefix", "Партия:x", "queue_prefix|batch_prefix")
+        self.refused("batch_prefix", "Исполнитель", "batch_prefix|executor_prefix")
+        self.refused("execution_prefix", "Исполнитель: x", "execution_prefix|executor_prefix")
+        self.refused("batch_prefix", "Очередь", "batch_prefix|queue_prefix")
+
     def test_the_label_scopes_must_not_overlap(self):
         self.refused("module_scope", "status/x/", "module_scope")
         self.refused("module_scope", "stat", "module_scope")
@@ -929,7 +935,7 @@ class Finding(FlowCase):
 
 
 OLD = Path(os.environ.get("OLD_TRACKER", "/repo/tools/tracker/tracker.py"))
-OLD_TEMPLATE = OLD.parents[2] / ".forgejo" / "issue_template" / "task.md"
+OLD_TEMPLATE = OLD.parent.parent.parent / ".forgejo" / "issue_template" / "task.md"
 GOOD = "Живая проверка: x\n\n## Цель\nx\n"
 BODIES = {
     "good": GOOD,
@@ -1000,6 +1006,8 @@ class Differential(FlowCase):
         done = subprocess.run([sys.executable, str(OLD), *arguments], env=env, capture_output=True, text=True,
                               timeout=60, cwd=str(self.dir))
         self.assertIn(done.returncode, (0, 1), done.stderr)
+        if done.returncode == 1:
+            self.assertTrue(done.stderr.startswith("tracker: ") and "Traceback" not in done.stderr, done.stderr)
         return done.returncode == 0
 
     def new(self, call):
@@ -1069,6 +1077,32 @@ class Differential(FlowCase):
         for status in ("merged", "verified-live", "cancelled", "ready", "in-progress", "awaiting-merge"):
             self.compare(chain, ("status", "D-3", status), lambda flow, s=status: flow.set_status("D-3", s),
                          f"chain -> {status}")
+
+    def test_body_parent_and_block_against_the_old_cli(self):
+        new_bodies = {"same": GOOD + "Ещё.\n", "no live check": "Живая проверка:\n\n## Цель\nx\n",
+                      "open questions": GOOD + "\n## Открытые вопросы\n- x\n", "with marker": "Начало выполнения: —\n" + GOOD,
+                      "fenced": "Живая проверка: x\n```\n## no\n```\nНачало выполнения: да\n\n## Цель\nx\n"}
+        for status in ("idea", "ready", "in-progress", "awaiting-merge", "merged"):
+            for shape, text in new_bodies.items():
+                def build(status=status):
+                    self.add("D-1", status, body="Начало выполнения: да\n" + GOOD,
+                             state="closed" if status == "merged" else "open")
+                self.dir.joinpath("new-body.md").write_text(text, encoding="utf-8")
+                self.compare(build, ("body", "D-1", "--file", str(self.dir / "new-body.md")),
+                             lambda flow, text=text: flow.set_body("D-1", text), f"body {shape} on {status}")
+
+        def two(first, second):
+            def build():
+                self.add("D-1", first)
+                self.add("D-2", second)
+            return build
+        for first, second in (("ready", "epic"), ("ready", "idea"), ("ready", "ready"), ("ready", "merged"),
+                              ("epic", "ready"), ("idea", "idea")):
+            build = two(first, second)
+            self.compare(build, ("parent", "D-1", "D-2"), lambda flow: flow.set_parent("D-1", "D-2"),
+                         f"parent {first} under {second}")
+            self.compare(build, ("block", "D-1", "--by", "D-2"), lambda flow: flow.block("D-1", "D-2"),
+                         f"block {first} by {second}")
 
     def test_claim_and_release_against_the_journal(self):
         def ready():
