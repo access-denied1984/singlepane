@@ -131,6 +131,9 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         if spec.get("delivery", "push") not in ("push", "pr", "preview"):
             raise ConfigError(f"project {name}: delivery must be 'push', 'pr' or 'preview', not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
+        if shared_spec.get("delivery") == "preview" and spec.get("delivery") != "preview":
+            raise ConfigError(f"project {name}: projects/{name}.toml sets delivery = 'preview'; the machine file cannot "
+                              "replace it with an acting delivery: remove `delivery` from the machine file or set it to 'preview'")
         if workflow_data.is_structured(shared_spec.get("statuses")) \
                 and not workflow_data.is_structured(spec.get("statuses")):
             raise ConfigError(f"project {name}: the machine file's statuses replaces the structured table of "

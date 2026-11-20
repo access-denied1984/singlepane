@@ -77,7 +77,9 @@ and those PRs form one stack, and hands the PR to stack on back inside the plan;
 a PR. What a project may do is its own setting, `delivery`: `push` and `pr` start and deliver (a tick applies the
 PR stack rules to both, as it always has), `preview` (acme, `projects/acme.toml`) only shows the plan: even a real tick
 runs no sweep, no `gh`, no start, no write, no stack sync, no comment pinning for it, and no PR list or missing `gh`
-answer ever grants a start. Nothing but this setting decides it. The machine-wide parts of a pass are not tied to a
+answer ever grants a start. The manual `harness kanban start`, `fix-pr`, `publish` and `deliver` refuse such a project
+before touching the tracker or the pool, the manual `sweep` leaves it out, `show`, `list` and `blocked` still read it, and
+the machine file cannot replace a `delivery = "preview"` of the project file with an acting delivery. Nothing but this setting decides it. The machine-wide parts of a pass are not tied to a
 project and keep running: the doctor (a read-only look at each tracker; `gh auth status` only when a project
 delivers by PR) and the colleague-review job (off by default, GitHub only).
 

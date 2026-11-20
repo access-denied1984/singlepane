@@ -435,13 +435,23 @@ def kanban_project(machine, run_or_project):
     raise config.ConfigError(f"no project for {run_or_project}; projects: {', '.join(machine.projects)}")
 
 
+def acting_project(project):
+    """The project of a command that starts, delivers or writes: its delivery must allow it (delivery.acts), the same
+    capability the tick checks. Called before the tracker, the pool or any mutation is touched."""
+    if not delivery.acts(project):
+        raise kanban_run.KanbanError(f"project {project.name}: delivery is {project.delivery!r} (preview only): its "
+                                     "cards are shown, never started, delivered or written")
+    return project
+
+
 def run_kanban_command(args, machine):
     notify = notifier(machine)
     gate = functools.partial(approvals.gate, controls_path(args.config))
     try:
         if args.action == "sweep":
-            for run, phase in kanban_run.sweep(list(machine.projects.values()), state_dir_of, tracker_for, notify,
-                                               gate=gate).items():
+            swept = [p for p in machine.projects.values() if delivery.acts(p)]
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate).items()
+                               if swept else ()):
                 print(f"{run} {phase}")
             return 0
         if args.action == "blocked":
@@ -469,7 +479,7 @@ def run_kanban_command(args, machine):
                 print(json.dumps(views, ensure_ascii=False))
             return 0
         if args.action == "start":
-            project = kanban_project(machine, args.project)
+            project = acting_project(kanban_project(machine, args.project))
             worker, reviewer = pick_pair(machine, args)
             s = kanban_run.start(project, args.number, state_dir_of(project.repo), tracker_for(project), on=args.on,
                                  worker=worker, reviewer=reviewer,
@@ -481,7 +491,7 @@ def run_kanban_command(args, machine):
             if not controls.load(controls_path(args.config))["jobs"]["pr_fixes"]:
                 print("harness: review fixes on our PRs are switched off (Automation tab); nothing started")
                 return 0
-            project = kanban_project(machine, args.project)
+            project = acting_project(kanban_project(machine, args.project))
             worker, reviewer = pick_pair(machine, args)
             s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer,
                                   tracker=tracker_for(project))
@@ -489,6 +499,8 @@ def run_kanban_command(args, machine):
                   f"{len(s['threads'])} threads, worktree {s['worktree']}")
             return 0
         project = kanban_project(machine, args.run)
+        if args.action in ("publish", "deliver"):
+            acting_project(project)
         state_dir = state_dir_of(project.repo)
         if args.action == "publish":
             print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project), gate=gate))
