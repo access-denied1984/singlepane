@@ -85,6 +85,13 @@ class Cases(FlowCase):
         self.assertEqual(caught.exception.case, "partial_transition")
 
 
+class OwnParams(unittest.TestCase):
+    def test_a_refusal_built_directly_does_not_share_its_params(self) -> None:
+        first, second = Refused("one"), Refused("two")
+        first.params["task"] = 1
+        self.assertEqual(second.params, {})
+
+
 class Reads(FlowCase):
     def test_the_journal_is_one_request_without_paging(self):
         number = self.add("J-1", "ready")

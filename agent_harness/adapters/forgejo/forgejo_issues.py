@@ -28,9 +28,13 @@ class _Carried(Exception):
     status and `attached`, which a class made at run time could not do on its own."""
     attached: tuple[tuple[str, str], ...] = ()
     case: str | None = None
-    params: dict[str, Any] = {}
+    params: dict[str, Any]
     kind: type
     base: type
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.params = {}
 
     def __reduce__(self):
         return _rebuild, (self.kind, self.base, str(self), getattr(self, "status", None), self.attached, self.case,
