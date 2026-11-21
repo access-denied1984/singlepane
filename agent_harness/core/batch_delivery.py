@@ -7,16 +7,18 @@ done by the harness, in Git and in the tracker, from the batch branch to the loc
   nothing (the fence). The status `in-batch` is written only after the readback of the ref. A member of another batch,
   the check task and a batch whose branch is checked out somewhere are refused.
 - The check task is taken last (every other member `in-batch` or closed) in a worktree on the batch branch itself.
-- The delivery: the final tests run on the batch head, a live check of that head is demanded where the runbook's
-  table demands it (an evidence of another head, or from before a change in a delivery path, is stale), the merge
-  into the target is one `--no-ff` merge of the tested SHA under the lock, with the batch ref checked again inside
-  it. Then the members' statuses by the table, each read back, and the batch line goes last. A stop anywhere after
-  the merge is settled from Git and the tracker: the next call finds the head merged and writes only what is left,
-  never a second merge, never a second test run.
+- The delivery: the final tests run on the batch head; where the runbook's table puts the live check before the
+  merge (a live step and a changed delivery path) nothing merges: there is no channel the harness trusts to bring the
+  result of a live check (see README, «Local delivery of a batch»), so it stays `LiveBlocked`. Where the live check
+  follows the merge, the merge waits for the owner's word, read from the tracker for this head. The merge into the
+  target is one `--no-ff` merge of the tested SHA under the lock, with the batch ref checked again inside it. Then the
+  members' statuses by the table (`awaiting-live-check` after a merge that awaits a live check; never `verified-live`:
+  nothing here can say it was done), each read back, and the batch line goes last. A stop anywhere after the merge is
+  settled from Git and the tracker: the next call finds the head merged and writes only what is left, never a second
+  merge, never a second test run.
 - Nothing here touches a remote: no fetch, no push, no pull request; nothing runs a scenario, takes a lease or
-  starts a game (live_handoff.py hands that to the main session).
+  starts a game.
 """
-import json
 import os
 import re
 import subprocess
@@ -28,8 +30,8 @@ from .git_tools import git
 from .local_delivery import LOCK_WAIT, LockBusy, exclusive, merged_in, message_problems, worktrees
 
 IN_BATCH, MERGED = "in-batch", "merged"
-AWAITING_MERGE, AWAITING_LIVE, VERIFIED = "awaiting-merge", "awaiting-live-check", "verified-live"
-FINAL = {"plain": MERGED, "before": VERIFIED, "after": AWAITING_LIVE}
+AWAITING_MERGE, AWAITING_LIVE = "awaiting-merge", "awaiting-live-check"
+FINAL = {"plain": MERGED, "after": AWAITING_LIVE}
 
 # The runbook's table of deliveries: a change touches one when it changes a path of it; `*.md` never does.
 DELIVERIES = {
@@ -73,8 +75,9 @@ class TestsFailed(Refused):
     __test__ = False
 
 
-class EvidenceMissing(Refused):
-    """The live check the table demands is missing, failed, unfinished or of another head."""
+class LiveBlocked(BatchError):
+    """The runbook puts a live check before this merge and nothing the harness trusts can bring its result: nothing is
+    merged and the run waits."""
 
 
 class Conflict(Refused):
@@ -96,18 +99,11 @@ class StatusPending(BatchError):
 @dataclass(frozen=True)
 class Delivered:
     phase: str                  # PAUSED (waits for the owner's word), LIVE_PENDING (merged, live check awaited), MERGED
-    mode: str                   # plain, before, after
+    mode: str                   # plain, after, settled (an earlier call finished it all)
     merged: str | None = None
 
 
-def require_local(project):
-    """Only a project that delivers locally; production `acme` is a preview and stays one."""
-    if project.delivery != "local":
-        raise Refused(f"project {project.name}: delivery is {project.delivery!r}; a batch is delivered by a project "
-                      "that delivers locally, and nothing else stands in for it")
-
-
-# -- paths and evidence --------------------------------------------------------------------------------------
+# -- paths ----------------------------------------------------------------------------------------------------
 
 
 def delivery_of(paths):
@@ -131,26 +127,10 @@ def is_ancestor(repo, old, new):
                           capture_output=True).returncode == 0
 
 
-def evidence_valid(repo, evidence, head, exact=False):
-    """A live check counts for `head` when it passed with its cleanup done and is of that head, or (unless `exact`)
-    of an ancestor of it with no change in a delivery path since: a changed head or path voids a check (the
-    runbook's table)."""
-    if evidence is None or not evidence.passed or not evidence.cleanup_complete:
-        return False
-    if evidence.sha == head:
-        return True
-    if exact:
-        return False
-    try:
-        return is_ancestor(repo, evidence.sha, head) and not delivery_of(changed(repo, evidence.sha, head))
-    except subprocess.CalledProcessError:
-        return False
-
-
 def classify(members, touches):
     """`plain`: no card has a live step. `before`: a live step and a change in a delivery path: checked on the batch
-    head before the merge. `after`: a live step and no delivery touched: the merge waits for the owner's word, the
-    check follows it."""
+    head before the merge (blocked, see `LiveBlocked`). `after`: a live step and no delivery touched: the merge waits
+    for the owner's word, the check follows it."""
     if not any(member.live for member in members):
         return "plain"
     return "before" if touches else "after"
@@ -298,44 +278,28 @@ def add_checker(repo, branch, path):
 # -- the delivery --------------------------------------------------------------------------------------------
 
 
-def state_path(repo, branch):
-    return common_dir(repo) / "harness" / "batch" / (re.sub(r"[^A-Za-z0-9._-]+", "_", branch) + ".json")
-
-
-def save_state(repo, branch, **fields):
-    path = state_path(repo, branch)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(fields, indent=1))
-
-
-def load_state(repo, branch):
-    path = state_path(repo, branch)
-    return json.loads(path.read_text()) if path.exists() else {}
-
-
-def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests, evidence=None, identity=None,
-            utc=False, wait=LOCK_WAIT):
+def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests, identity=None, utc=False,
+            wait=LOCK_WAIT):
     """The check task's delivery of the batch. `run_tests(worktree)` is the final run on the batch head (True on a
-    pass). `evidence` is the live check's result for the head (live_handoff.Evidence). A batch whose live check
-    follows the merge waits for the owner's word, which is read from the tracker (`port.owner_word`), bound to this
-    head, never passed in. Returns `Delivered`; raises a `BatchError`."""
+    pass). A batch whose live check follows the merge waits for the owner's word, which is read from the tracker
+    (`port.owner_word`), bound to this head, never passed in. Returns `Delivered`; raises a `BatchError`."""
+    head = ref_of(repo, branch)
+    if port.batch(number) is None and merged_in(repo, target, head):     # the batch line went: all of it was done
+        return Delivered("MERGED", "settled", merged_in(repo, target, head))
     view = batch_of(port, number, branch)
     if view.members[-1].number != number:
         raise Foreign(f"#{number} is not the check task of {branch}")
-    head = ref_of(repo, branch)
     merged = merged_in(repo, target, head)
-    if merged:      # settled from Git: what the merge brought decides the mode, whatever the state file says
+    if merged:      # settled from Git: what the merge brought decides the mode
         touches = delivery_of(changed(repo, f"{merged}^1", merged))
     else:
         touches = delivery_of(changed(repo, git(repo, "merge-base", target, head), head))
     mode = classify(view.members, touches)
     if not merged:
-        merged = pre_merge(repo, port, view, branch, target, worktree, run_tests, evidence, mode, touches, executor,
-                           identity, utc, wait, head)
+        merged = pre_merge(repo, port, view, branch, target, worktree, run_tests, mode, touches, executor, identity,
+                           utc, wait, head)
         if merged is None:
             return Delivered("PAUSED", mode)
-    save_state(repo, branch, mode=mode, merged=merged, target=target, checker=number,
-               members=[m.number for m in view.members])
     settle_members(port, number, branch, view.members, FINAL[mode], executor, merged)
     after = port.batch(number)
     if after is not None and after.branch == branch:
@@ -347,8 +311,8 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     return Delivered("LIVE_PENDING" if mode == "after" else "MERGED", mode, merged)
 
 
-def pre_merge(repo, port, view, branch, target, worktree, run_tests, evidence, mode, touches, executor, identity,
-              utc, wait, head):
+def pre_merge(repo, port, view, branch, target, worktree, run_tests, mode, touches, executor, identity, utc, wait,
+              head):
     if worktrees(repo).get(os.path.realpath(worktree)) != branch:
         raise Foreign(f"{worktree} is not a worktree on the batch branch {branch}: the check runs on the branch itself")
     if not clean(worktree) or git(worktree, "rev-parse", "HEAD") != head:
@@ -359,10 +323,10 @@ def pre_merge(repo, port, view, branch, target, worktree, run_tests, evidence, m
     problems = commit_problems(worktree, target, head, view.members)
     if problems:
         raise Refused("the commits above the target are not in order: " + "; ".join(problems))
-    if mode == "before" and not evidence_valid(repo, evidence, head):
-        raise EvidenceMissing(f"{branch}: the batch changes a delivery path ({', '.join(sorted(touches))}): a live "
-                              f"check of the head {head[:9]} that passed with its cleanup done is needed before the "
-                              "merge; a check of another head or from before a change in a delivery path does not count")
+    if mode == "before":
+        raise LiveBlocked(f"{branch}: the batch changes a delivery path ({', '.join(sorted(touches))}), so the live "
+                          f"check of the head {head[:9]} belongs before the merge, and no channel the harness trusts "
+                          "can bring its result: nothing is merged")
     if not run_tests(worktree):
         raise TestsFailed(f"the final tests failed on {head[:9]}")
     if ref_of(repo, branch) != head or git(worktree, "rev-parse", "HEAD") != head or not clean(worktree):
@@ -371,7 +335,7 @@ def pre_merge(repo, port, view, branch, target, worktree, run_tests, evidence, m
         checker = view.members[-1]
         port.ask_word(checker.number, head)
         if not port.owner_word(checker.number, head):
-            port.settle(checker.number, AWAITING_MERGE, executor)
+            port.settle(checker.number, AWAITING_MERGE, executor, hold=True)
             return None
     return locked(repo, wait, lambda: merge_into_target(repo, branch, target, head, view.members[-1], identity, utc))
 
@@ -436,24 +400,3 @@ def settle_members(port, number, branch, members, status, executor, merged):
         after = status_of(port, number, branch, member.number)
         if after is not None and after != status:
             raise StatusPending(f"{member.reference}: the status did not read back as {status}", merged)
-
-
-def finish_live(repo, port, number, *, branch, executor, evidence):
-    """After the owner's word and the merge (`after` mode): the live check of the merged head passed with its
-    cleanup done, then every member is `verified-live`. A repeat writes nothing."""
-    state = load_state(repo, branch)
-    merged = state.get("merged")
-    if not merged or state.get("mode") != "after" or state.get("checker") != number:
-        raise Refused(f"{branch}: no merged batch awaits a live check for #{number}")
-    target = state["target"]
-    current = ref_of(repo, target)
-    if not evidence_valid(repo, evidence, merged, exact=True) or not is_ancestor(repo, merged, current) \
-            or delivery_of(changed(repo, merged, current)):
-        raise EvidenceMissing(f"{branch}: a live check of the merged head {merged[:9]} that passed with its cleanup "
-                              f"done is needed, and {target} must not have changed a delivery path since "
-                              f"({current[:9]})")
-    for member_number in state["members"]:
-        try:
-            port.settle(member_number, VERIFIED, executor)
-        except handoff.HandoffError as error:
-            raise StatusPending(f"#{member_number} is not written as {VERIFIED}: {error}", merged) from error

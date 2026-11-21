@@ -159,6 +159,16 @@ def start_line(s):
 def local_commit_lines(s):
     """A card the harness merges into the local target itself: the commit carries the trailer the repository's hook
     and the merge check read."""
+    if s.get("batch"):
+        batch = s["batch"]
+        where = (f"You are on the batch branch {batch['branch']} itself: you are its check task, every other card of the "
+                 "batch is merged in. Run the project's final check and fix what fails with commits"
+                 if batch["checker"] else f"The harness merges your branch into the batch branch {batch['branch']} "
+                 "(not into the target) after review, with no project check of your own")
+        return [f"- {where}. Commit with explicit paths; the message is a Conventional Commit whose body ends with the "
+                f"line `Task: {s['trailer']}` (every commit, a merge of the batch branch too). Never push, never open a "
+                "PR, never merge into the target, never write to the tracker, never run the game, the stand server or a "
+                "lease: a live check of the batch is the main session's, not yours."]
     return [f"- Commit on {s['branch']} with explicit paths; the message is a Conventional Commit whose body ends with "
             f"the line `Task: {s['trailer']}` (every commit, a merge of {s['target']} too). Never push, never open a PR, "
             "never merge into the target, never write to the tracker: the harness merges locally after the project check "
@@ -202,7 +212,7 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
 
 
 def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=(), trailer=None, executor=None,
-             made=None):
+             made=None, batch=None):
     run_id = f"{project.key}-{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
         raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
@@ -211,7 +221,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
         raise KanbanError(f"{run_id} is closed in the tracker")
     repo = Path(project.repo)
     target, source = resolve_target(repo, project.target)
-    base_ref, parent = source, None
+    base_ref, parent = (batch["branch"] if batch else source), None     # a batch member is cut from its batch's head
     if on:
         parent = load(state_dir, on)
         if parent.get("phase") != "PR_OPEN":
@@ -231,12 +241,18 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     ref = f"{project.key}-{number}".upper()
     branch = f"{project.branch_type}/{project.key}-{number}/{slug(issue['title'])}".lower()
     worktree = worktree_path(repo, run_id)
-    git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
+    if batch and batch["checker"]:     # the check task works on the batch branch itself, under the integration lock
+        from . import batch_delivery
+        branch = batch["branch"]
+        batch_delivery.locked(repo, batch_delivery.LOCK_WAIT, lambda: batch_delivery.add_checker(repo, branch, worktree))
+    else:
+        git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
     if made is not None:       # the proof that this call made them, for a cleanup after a later failure; the stamp
         # is the identity of the worktree's `.git` file, so a worktree re-made at this path by someone else is not it.
         # (An interrupt between the add and this line leaves a worktree behind, never removes one: it fails safe.)
         stamp = (worktree / ".git").stat()
-        made.update(path=str(worktree), branch=branch, stamp=(stamp.st_ino, stamp.st_ctime_ns))
+        made.update(path=str(worktree), branch=branch, stamp=(stamp.st_ino, stamp.st_ctime_ns),
+                    keep_branch=bool(batch and batch["checker"]))
     merging = []     # [(PR number, branch)]: the first conflicting merge and every PR after it, left to the worker
     for number_, other in stack[1:]:
         if merging:
@@ -257,7 +273,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
          "base": base_ref, "base_sha": git(repo, "rev-parse", "--short", base_ref), "branch": branch,
          "start_sha": git(worktree, "rev-parse", "--short", "HEAD"),
          "worktree": str(worktree), "parent": on,
-         **({"trailer": trailer, "executor": executor} if trailer else {}),
+         **({"trailer": trailer, "executor": executor} if trailer else {}), **({"batch": batch} if batch else {}),
          "stacked_prs": [{"number": n, "branch": b} for n, b in stack],
          "merging": [{"number": n, "branch": b, "conflicts": git(worktree, "diff", "--name-only", "--diff-filter=U").splitlines()
                       if i == 0 else None} for i, (n, b) in enumerate(merging)], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0}
@@ -555,7 +571,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
 
 PHASES = {"STATUS_PENDING": "RUN", "RUNNING": "RUN", "VERIFY_FIX": "RUN", "PREPARE": "RUN", "WAITING_DECISION": "RUN",
           "WAITING_OWNER": "WAITING_OWNER", "NO_CHANGES": "WAITING_OWNER", "PREPARE_FAILED": "STOPPED",
-          "PR_OPEN": "DONE", "PUBLISHED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED"}
+          "PR_OPEN": "DONE", "PUBLISHED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED", "IN_BATCH": "DONE"}
 OUTCOMES = {"review_requested": "handed to review", "changes_requested": "changes requested", "completed": "approved",
             "blocked": "asked the owner", None: "working"}
 
@@ -706,7 +722,11 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     local = project.delivery == "local"
     if s["phase"] not in ("RUNNING", "VERIFY_FIX") + (("STATUS_PENDING",) if local else ()):
         return s["phase"]
+    batch = s.get("batch") if local else None
     if local and s["phase"] == "STATUS_PENDING":       # merged already: only the status is left (local_delivery.py)
+        if batch:
+            return local_delivery.deliver_batch(project, state_dir, s, tracker, notify,
+                                                git(s["worktree"], "rev-parse", "HEAD"))
         return local_delivery.settle(project, state_dir, s, tracker, notify)
     shown = board_task(s["tasks"][-1])
     status = shown["task"]["status"]
@@ -733,10 +753,12 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return verify_failed(project, state_dir, s, "The worktree has uncommitted changes after review: commit "
                              "them (or remove them), then request review again.", notify)
     head = git(worktree, "rev-parse", "HEAD")
-    if local and local_delivery.merged_in(project.repo, s["target"], head):
+    if batch and local_delivery.batch_merged(project, s, head):
+        return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head)
+    if local and not batch and local_delivery.merged_in(project.repo, s["target"], head):
         # a pass that died between the merge and the record: Git says it is merged, only the status is left
         return local_delivery.integrate(project, state_dir, s, tracker, notify, head)
-    if git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") == "0":
+    if not (batch and batch["checker"]) and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") == "0":
         s.update(phase="NO_CHANGES")
         save(state_dir, s)
         notify(f"❓ {s['ref']} «{s['title']}»: задача на доске закрыта, но commit нет. Что сделать: спроси Hermes в чате, "
@@ -746,6 +768,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         stopped = local_delivery.precheck(project, state_dir, s, tracker, notify, head)
         if stopped:
             return stopped
+    if batch:      # a member has no check of its own, the check task runs the final one on the batch head
+        return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head)
     if project.verify and s.get("verified") != head:
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
         s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})

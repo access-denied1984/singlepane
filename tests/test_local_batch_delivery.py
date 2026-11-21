@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
-"""The local delivery of a batch (batch_delivery.py) and the boundary of the live check (live_handoff.py).
+"""The library under the batch strategy (batch_delivery.py), tested on its own: the merge of a task into the batch
+branch under `integration.lock` with a fence on the head, the check task taken last on the branch itself, the final
+tests, the merge into the target, the statuses read back and a stop after the merge finished from Git without a second
+merge. A live check the runbook puts before the merge blocks it: nothing the harness trusts can bring its result.
+The strategy that calls it (start, sweep, planner) is tested in test_batch_strategy.py.
 
-A batch: tasks are merged one by one into the batch branch under `integration.lock` with a fence on the expected
-head (`update-ref` with the old value), the status `in-batch` is written only after the Git readback, the check task
-is taken last on the batch branch itself, the final tests and the scenario run on the batch head, then one merge into
-the local target, the statuses of the members and the removal of the `Партия:` line. A stop midway is settled from Git
-and the tracker without a second merge. The live step is handed to the main session only, bound to the SHA and the
-lease; with no channel nothing is permitted.
-
-Real Git repositories in a temporary directory; the tracker's batch port, the channel and the lease are fakes. No
-game, no stand server, no real lease.
+Real Git repositories in a temporary directory; the tracker's batch port is a fake. No game, no stand server, no lease.
 """
-import json
-import re
 import shutil
 import subprocess
 import sys
@@ -21,7 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import batch_delivery, handoff, live_handoff, local_delivery  # noqa: E402
+from agent_harness import batch_delivery, handoff, local_delivery  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 
 BRANCH = "batch/q-1"
@@ -59,7 +53,7 @@ class FakePort:
                         for n in self.order)
         return handoff.BatchView(holder=10, branch=self.branch, members=members)
 
-    def settle(self, number, status, executor):
+    def settle(self, number, status, executor, hold=False):
         if self.fail.get(status):
             self.fail[status] -= 1
             raise handoff.SettlePending(f"#{number}: status {status} step failed, repeat the call")
@@ -68,7 +62,7 @@ class FakePort:
         card = self.cards[number]
         if card["status"] != status:
             self.writes.append((number, status))
-        card.update(status=status, holder=None, open=status not in ("merged", "verified-live"))
+        card.update(status=status, holder=executor if hold else None, open=status not in ("merged", "verified-live"))
 
     def ask_word(self, number, head):
         if (number, head) not in self.asked:
@@ -141,10 +135,6 @@ class BatchCase(unittest.TestCase):
         kw.setdefault("run_tests", lambda path: self.tests_run.append(str(path)) or True)
         return batch_delivery.deliver(self.repo, self.port, 3, branch=BRANCH, target="master", worktree=tree,
                                       executor=EXECUTOR, identity=self.identity, utc=True, wait=0.3, **kw)
-
-    def evidence(self, sha, **kw):
-        return live_handoff.Evidence(sha=sha, passed=kw.pop("passed", True),
-                                     cleanup_complete=kw.pop("cleanup_complete", True))
 
     def status(self, number):
         return self.port.cards[number]["status"]
@@ -309,57 +299,6 @@ class Checker(BatchCase):
             batch_delivery.open_checker(self.repo, self.port, 3, self.repo / ".worktrees" / "c2", branch=BRANCH)
 
 
-class Evidence(BatchCase):
-    def commit_on_batch(self, tree, path, text):
-        (tree / path).write_text(text)
-        git(tree, "add", path)
-        git(tree, *ID, "commit", "-q", "-m", f"fix: {path}\n\nTask: B.3 #3")
-
-    def test_an_evidence_of_the_same_head_is_valid(self):
-        head = self.ref()
-        self.assertTrue(batch_delivery.evidence_valid(self.repo, self.evidence(head), head))
-
-    def test_an_unfinished_or_failed_evidence_is_never_valid(self):
-        head = self.ref()
-        self.assertFalse(batch_delivery.evidence_valid(self.repo, self.evidence(head, passed=False), head))
-        self.assertFalse(batch_delivery.evidence_valid(self.repo, self.evidence(head, cleanup_complete=False), head))
-        self.assertFalse(batch_delivery.evidence_valid(self.repo, None, head))
-
-    def test_a_later_commit_outside_the_delivery_paths_keeps_it_and_one_inside_voids_it(self):
-        self.both_in_batch()
-        tree = self.checker()
-        seen = self.ref()
-        self.commit_on_batch(tree, "x.py", "x = 5\n")
-        self.assertTrue(batch_delivery.evidence_valid(self.repo, self.evidence(seen), self.ref()))
-        self.commit_on_batch(tree, "server/app.py", "app = 2\n")
-        self.assertFalse(batch_delivery.evidence_valid(self.repo, self.evidence(seen), self.ref()))
-
-    def test_a_commit_that_changes_a_delivery_file_by_markdown_only_does_not_void_it(self):
-        self.both_in_batch()
-        tree = self.checker()
-        seen = self.ref()
-        self.commit_on_batch(tree, "README.md", "doc 2\n")
-        self.assertTrue(batch_delivery.evidence_valid(self.repo, self.evidence(seen), self.ref()))
-
-    def test_an_evidence_of_a_sha_that_is_not_an_ancestor_is_void(self):
-        self.both_in_batch()
-        git(self.repo, "checkout", "-q", "-b", "side", "master")
-        (self.repo / "y.py").write_text("y = 77\n")
-        git(self.repo, "add", "y.py")
-        git(self.repo, *ID, "commit", "-q", "-m", "side")
-        other = git(self.repo, "rev-parse", "HEAD")
-        git(self.repo, "checkout", "-q", "master")
-        self.assertFalse(batch_delivery.evidence_valid(self.repo, self.evidence(other), self.ref()))
-
-    def test_delivery_paths_follow_the_runbook_table(self):
-        touched = batch_delivery.delivery_of
-        self.assertEqual(touched(["addon/a.lua", "node/lib/addon-exclude.txt"]), {"addon"})
-        self.assertEqual(touched(["server/a.ts", "web/x", "stand/server-agent/agent.py", "stand/observability/y"]),
-                         {"server"})
-        self.assertEqual(touched(["server/README.md", "docs/x.py", "stand/server-agent/other.py"]), set())
-        self.assertEqual(touched(["unlocker/u.c", "package.json"]), {"addon", "server"})
-
-
 class Deliver(BatchCase):
     def all_live_none(self):
         for card in self.port.cards.values():
@@ -517,33 +456,24 @@ class Deliver(BatchCase):
         self.deliver(tree)
         self.assertEqual((self.merges("master"), self.port.dropped), (merges, 1))
 
-    def test_a_delivery_that_touches_the_delivery_paths_needs_a_live_check_of_the_current_head(self):
+    def test_a_delivery_that_touches_the_delivery_paths_is_blocked_before_the_merge_whatever_is_brought(self):
         self.integrate(self.task("one", 1, path="server/app.py", text="app = 2\n"), 1)
         self.integrate(self.task("two", 2, path="y.py", text="y = 2\n"), 2)
         tree = self.checker()
-        head = self.ref()
-        for evidence in (None, self.evidence(head, passed=False), self.evidence(head, cleanup_complete=False),
-                         self.evidence(git(self.repo, "rev-parse", "master"))):
-            with self.assertRaises(batch_delivery.EvidenceMissing):
-                self.deliver(tree, evidence=evidence)
-        self.assertEqual((self.merges("master"), self.tests_run), ([], []))      # not even the tests: nothing to follow
-        result = self.deliver(tree, evidence=self.evidence(head))
-        self.assertEqual((result.phase, result.mode), ("MERGED", "before"))
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
+        with self.assertRaises(batch_delivery.LiveBlocked):
+            self.deliver(tree)
+        self.assertEqual((self.merges("master"), self.tests_run, self.port.dropped), ([], [], 0))
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-batch", "in-batch", "in-progress"])
+        with self.assertRaises(TypeError):                     # no result of a live check is taken from a caller
+            self.deliver(tree, evidence=object())
 
-    def test_a_stale_live_check_is_not_used_after_the_head_changed_in_a_delivery_path(self):
-        self.integrate(self.task("one", 1, path="server/app.py", text="app = 2\n"), 1)
-        self.integrate(self.task("two", 2, path="y.py", text="y = 2\n"), 2)
-        tree = self.checker()
-        seen = self.ref()
-        (tree / "server" / "app.py").write_text("app = 3\n")
-        git(tree, "add", "server/app.py")
-        git(tree, *ID, "commit", "-q", "-m", "fix\n\nTask: B.3 #3")
-        with self.assertRaises(batch_delivery.EvidenceMissing):
-            self.deliver(tree, evidence=self.evidence(seen))
-        self.assertEqual(self.merges("master"), [])
-        self.deliver(tree, evidence=self.evidence(self.ref()))
-        self.assertEqual(len(self.merges("master")), 1)
+    def test_delivery_paths_follow_the_runbook_table(self):
+        touched = batch_delivery.delivery_of
+        self.assertEqual(touched(["addon/a.lua", "node/lib/addon-exclude.txt"]), {"addon"})
+        self.assertEqual(touched(["server/a.ts", "web/x", "stand/server-agent/agent.py", "stand/observability/y"]),
+                         {"server"})
+        self.assertEqual(touched(["server/README.md", "docs/x.py", "stand/server-agent/other.py"]), set())
+        self.assertEqual(touched(["unlocker/u.c", "package.json"]), {"addon", "server"})
 
     def test_a_batch_outside_the_delivery_paths_waits_for_the_owner_word_before_the_merge(self):
         self.both_in_batch()
@@ -590,44 +520,13 @@ class Deliver(BatchCase):
         self.assertEqual(self.deliver(tree).phase, "LIVE_PENDING")
         return self.merges("master")[0]
 
-    def test_after_the_owner_word_it_merges_then_awaits_the_live_check_then_verifies_it(self):
+    def test_after_the_owner_word_it_merges_and_awaits_the_live_check_and_never_verifies_it(self):
         merged = self.merged_after_the_word()
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["awaiting-live-check"] * 3)
         self.assertEqual(self.port.dropped, 1)
-        for evidence in (None, self.evidence(merged, passed=False), self.evidence(merged, cleanup_complete=False),
-                         self.evidence(git(self.repo, "rev-parse", "master^1"))):
-            with self.assertRaises(batch_delivery.EvidenceMissing):
-                batch_delivery.finish_live(self.repo, self.port, 3, branch=BRANCH, executor=EXECUTOR, evidence=evidence)
-        self.assertEqual(self.status(3), "awaiting-live-check")
-        batch_delivery.finish_live(self.repo, self.port, 3, branch=BRANCH, executor=EXECUTOR,
-                                   evidence=self.evidence(merged))
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
-
-    def test_a_target_that_moved_in_a_delivery_path_after_the_check_voids_it(self):
-        merged = self.merged_after_the_word()
-        (self.repo / "server" / "app.py").write_text("app = 99\n")
-        git(self.repo, "add", "server/app.py")
-        git(self.repo, *ID, "commit", "-q", "-m", "someone else's server change")
-        with self.assertRaises(batch_delivery.EvidenceMissing):
-            batch_delivery.finish_live(self.repo, self.port, 3, branch=BRANCH, executor=EXECUTOR,
-                                       evidence=self.evidence(merged))
-        self.assertEqual(self.status(3), "awaiting-live-check")
-
-    def test_a_target_that_moved_outside_the_delivery_paths_keeps_the_check(self):
-        merged = self.merged_after_the_word()
-        (self.repo / "README.md").write_text("doc 2\n")
-        git(self.repo, "add", "README.md")
-        git(self.repo, *ID, "commit", "-q", "-m", "docs")
-        batch_delivery.finish_live(self.repo, self.port, 3, branch=BRANCH, executor=EXECUTOR,
-                                   evidence=self.evidence(merged))
-        self.assertEqual(self.status(3), "verified-live")
-
-    def test_finishing_the_live_check_twice_writes_nothing_the_second_time(self):
-        merged = self.merged_after_the_word()
-        for _ in range(2):
-            batch_delivery.finish_live(self.repo, self.port, 3, branch=BRANCH, executor=EXECUTOR,
-                                       evidence=self.evidence(merged))
-        self.assertEqual(self.port.writes.count((3, "verified-live")), 1)
+        self.assertEqual(self.deliver(self.repo / ".worktrees" / "check").mode, "settled")        # a repeat: nothing
+        self.assertEqual((self.merges("master"), [w for w in self.port.writes if w[1] == "verified-live"]),
+                         ([merged], []))
 
     def test_classification_follows_the_runbook_table(self):
         member = lambda live: handoff.Member("A.1", 1, "t", "in-batch", True, live, None)       # noqa: E731
@@ -635,186 +534,6 @@ class Deliver(BatchCase):
         self.assertEqual(batch_delivery.classify([member(False)], {"server"}), "plain")
         self.assertEqual(batch_delivery.classify([member(True)], {"server"}), "before")
         self.assertEqual(batch_delivery.classify([member(True), member(False)], set()), "after")
-
-
-class Handoff(BatchCase):
-    """The live step goes to the main session only, bound to a SHA and a lease; no channel, no permission."""
-
-    NOW = 1_000_000.0
-    SESSION = "hermes:main-1"
-
-    def prepared(self):
-        self.both_in_batch()
-        head = self.ref()
-        steps = [live_handoff.Step("lease", "lease", "lease.py acquire <request>", "farm_container:ct1", "ids printed"),
-                 live_handoff.Step("game", "game", "play the scenario", "farm_container:ct1", "state matches"),
-                 live_handoff.Step("read", "read", "lease.py status", "farm_container:ct1", "no open lease")]
-        return live_handoff.prepare(self.repo, branch=BRANCH, holder=self.SESSION, steps=steps,
-                                    store=self.dir / "live"), head
-
-    def lease(self, **kw):
-        base = dict(id="L1", holder=self.SESSION, expires_at=self.NOW + 600, released=False)
-        base.update(kw)
-        return live_handoff.Lease(**base)
-
-    def allow(self, handoff_, step="game", channel=None, **kw):
-        """The gate with a stand-in channel installed (the real one does not exist: `_channel` is `NO_CHANNEL`)."""
-        from unittest import mock
-        kw.setdefault("session", self.SESSION)
-        kw.setdefault("lease", self.lease())
-        with mock.patch.object(live_handoff, "_channel", Channel() if channel is None else channel):
-            return live_handoff.authorize(handoff_, step=step, repo=self.repo, now=self.NOW, **kw)
-
-    def test_the_handoff_is_bound_to_the_head_and_names_the_commands_and_the_resource(self):
-        prepared, head = self.prepared()
-        self.assertEqual((prepared.sha, prepared.branch, prepared.holder), (head, BRANCH, self.SESSION))
-        again = live_handoff.load(self.dir / "live", BRANCH)
-        self.assertEqual(again, prepared)
-        self.assertEqual(again.steps[1].command, "play the scenario")
-
-    def test_a_valid_step_of_the_main_session_with_a_channel_and_a_live_lease_is_permitted(self):
-        prepared, _ = self.prepared()
-        self.assertTrue(self.allow(prepared))
-
-    def test_with_no_channel_nothing_is_permitted_by_default(self):
-        prepared, _ = self.prepared()
-        for step in ("lease", "game", "read"):
-            with self.assertRaises(live_handoff.Denied) as denied:
-                live_handoff.authorize(prepared, step=step, session=self.SESSION, repo=self.repo, now=self.NOW,
-                                       lease=self.lease())
-            self.assertIn("channel", str(denied.exception))
-        with self.assertRaises(live_handoff.Denied):
-            self.allow(prepared, channel=live_handoff.NO_CHANNEL)
-
-    def test_a_caller_cannot_bring_its_own_channel_or_its_own_label_of_who_it_is(self):
-        prepared, _ = self.prepared()
-        with self.assertRaises(TypeError):
-            live_handoff.authorize(prepared, step="game", session=self.SESSION, repo=self.repo, now=self.NOW,
-                                   lease=self.lease(), channel=Channel())
-        with self.assertRaises(TypeError):
-            live_handoff.authorize(prepared, step="game", actor="main-session", repo=self.repo, now=self.NOW,
-                                   lease=self.lease())
-
-    def test_nothing_of_the_harness_but_the_gate_itself_asks_for_a_live_effect(self):
-        root = Path(__file__).resolve().parent.parent / "agent_harness"
-        users = [p.name for p in root.glob("*.py") if p.name != "live_handoff.py"
-                 and re.search(r"^\s*(from\s+\S*live_handoff|import\s+\S*live_handoff|from\s+\.\s+import\s+.*live_handoff)",
-                               p.read_text(), re.M)]
-        self.assertEqual(users, [])
-    def test_a_background_session_is_denied_the_game_the_stand_server_and_the_lease(self):
-        prepared, _ = self.prepared()
-        for session in ("background", "worker", "", None, "hermes:other"):
-            for step in ("lease", "game", "read"):
-                with self.assertRaises(live_handoff.Denied) as denied:
-                    self.allow(prepared, step=step, session=session)
-                self.assertIn("main session", str(denied.exception))
-
-    def test_a_step_that_is_not_in_the_prepared_scenario_is_denied(self):
-        prepared, _ = self.prepared()
-        with self.assertRaises(live_handoff.Denied):
-            self.allow(prepared, step="rm-everything")
-
-    def test_a_moved_head_denies_the_step(self):
-        prepared, _ = self.prepared()
-        tree = self.checker()
-        (tree / "x.py").write_text("x = 7\n")
-        git(tree, "add", "x.py")
-        git(tree, *ID, "commit", "-q", "-m", "fix\n\nTask: B.3 #3")
-        with self.assertRaises(live_handoff.Denied) as denied:
-            self.allow(prepared)
-        self.assertIn("head", str(denied.exception))
-
-    def test_an_expired_lease_denies_the_game_but_the_lease_step_itself_needs_none(self):
-        prepared, _ = self.prepared()
-        for lease in (self.lease(expires_at=self.NOW - 1), self.lease(expires_at=self.NOW), self.lease(released=True),
-                      self.lease(holder="hermes:other"), None):
-            with self.assertRaises(live_handoff.Denied) as denied:
-                self.allow(prepared, step="game", lease=lease)
-            self.assertIn("lease", str(denied.exception))
-        self.assertTrue(self.allow(prepared, step="lease", lease=None))
-        self.assertTrue(self.allow(prepared, step="read", lease=None))
-
-    def test_a_step_on_the_sessions_own_grant_copy_needs_no_lease_as_the_runbook_says(self):
-        self.both_in_batch()
-        steps = [live_handoff.Step("own", "game", "play it", "grant:12", "state matches"),
-                 live_handoff.Step("farm", "game", "play it", "farm_container:ct1", "state matches"),
-                 live_handoff.Step("odd", "game", "play it", "prod_server:main", "state matches")]
-        prepared = live_handoff.prepare(self.repo, branch=BRANCH, holder=self.SESSION, steps=steps,
-                                        store=self.dir / "live")
-        self.assertTrue(self.allow(prepared, step="own", lease=None))
-        with self.assertRaises(live_handoff.Denied):
-            self.allow(prepared, step="farm", lease=None)
-        self.assertTrue(self.allow(prepared, step="farm"))
-        with self.assertRaises(live_handoff.Denied) as denied:           # a resource kind nobody named: deny by default
-            self.allow(prepared, step="odd")
-        self.assertIn("resource", str(denied.exception))
-
-    def test_a_step_with_an_effect_nobody_named_cannot_be_prepared(self):
-        with self.assertRaises(ValueError):
-            live_handoff.prepare(self.repo, branch=BRANCH, holder=self.SESSION, store=self.dir / "live",
-                                 steps=[live_handoff.Step("x", "format-disk", "rm", "grant:1", "")])
-
-    def test_a_channel_that_says_no_denies_even_a_valid_step(self):
-        prepared, _ = self.prepared()
-        with self.assertRaises(live_handoff.Denied):
-            self.allow(prepared, channel=Channel(allowed=False))
-
-    def test_a_result_of_a_moved_head_or_with_unfinished_cleanup_is_not_an_evidence(self):
-        prepared, head = self.prepared()
-        good = live_handoff.record_result(prepared, self.repo, sha=head, passed=True, cleanup_complete=True)
-        self.assertEqual(good, live_handoff.Evidence(sha=head, passed=True, cleanup_complete=True))
-        with self.assertRaises(live_handoff.Denied):
-            live_handoff.record_result(prepared, self.repo, sha=head, passed=True, cleanup_complete=False)
-        with self.assertRaises(live_handoff.Denied):
-            live_handoff.record_result(prepared, self.repo, sha=git(self.repo, "rev-parse", "master"), passed=True,
-                                       cleanup_complete=True)
-
-    def test_a_failed_scenario_is_recorded_as_failed_not_as_missing(self):
-        prepared, head = self.prepared()
-        evidence = live_handoff.record_result(prepared, self.repo, sha=head, passed=False, cleanup_complete=True)
-        self.assertFalse(evidence.passed)
-        self.assertFalse(batch_delivery.evidence_valid(self.repo, evidence, head))
-
-    def test_the_module_never_runs_a_command_of_the_scenario(self):
-        prepared, _ = self.prepared()
-        from unittest import mock
-        real, seen = subprocess.run, []
-
-        def spy(args, *a, **kw):
-            seen.append(args)
-            return real(args, *a, **kw)
-
-        with mock.patch.object(live_handoff.subprocess, "run", spy):
-            self.assertTrue(self.allow(prepared))
-            self.assertTrue(self.allow(prepared, step="lease", lease=None))
-        self.assertTrue(seen and all(args[0] == "git" and "rev-parse" in args for args in seen), seen)
-
-
-class Channel:
-    """The channel that permits effects; a stand-in: the real one does not exist yet."""
-
-    def __init__(self, allowed=True):
-        self.allowed = allowed
-
-    def permits(self, handoff_, step):
-        return self.allowed
-
-
-class Boundary(unittest.TestCase):
-    def test_production_acme_stays_a_preview(self):
-        from agent_harness import config
-        project = config.Project(name="acme", repo="/x", key="acme", target="master", delivery="preview")
-        with self.assertRaises(batch_delivery.Refused):
-            batch_delivery.require_local(project)
-        batch_delivery.require_local(config.Project(name="t", repo="/x", key="t", target="master", delivery="local"))
-
-    def test_the_batch_modules_never_touch_the_remote_or_the_lease_tool(self):
-        for name in ("batch_delivery.py", "live_handoff.py"):
-            text = (Path(__file__).resolve().parent.parent / "agent_harness" / name).read_text()
-            for word in ("push", "fetch", "lease.py\"", "gh(", "ssh", "pct "):
-                self.assertNotIn(f"git(repo, \"{word}", text)
-            self.assertNotIn("\"push\"", text)
-            self.assertNotIn("\"fetch\"", text)
 
 
 if __name__ == "__main__":

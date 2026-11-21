@@ -81,9 +81,33 @@ def worktrees(repo):
     return found
 
 
+def batch_of(project, number, run_id, port):
+    """`{"branch", "checker"}` when the card belongs to an open batch (the port's `batch`), else None. A batch whose
+    branch is not in the local repository, or a check task before every other card is `in-batch` or closed, is a
+    refusal: the run waits for the tick or the owner to start it later."""
+    from . import batch_delivery       # it builds on this module's lock and Git helpers
+    read = getattr(port, "batch", None)
+    try:
+        view = read(number) if read else None
+    except handoff.HandoffError as error:
+        raise kanban_run.KanbanError(f"{run_id}: the batch of the card cannot be read: {error}") from error
+    if view is None:
+        return None
+    if subprocess.run(["git", "-C", str(project.repo), "rev-parse", "--verify", "--quiet",
+                       f"refs/heads/{view.branch}^{{commit}}"], capture_output=True).returncode:
+        raise kanban_run.KanbanError(f"{run_id}: the batch branch {view.branch} is not in {project.repo}: not taken")
+    checker = view.members[-1].number == number
+    waiting = batch_delivery.waiting_members(view) if checker else []
+    if waiting:
+        raise kanban_run.KanbanError(f"{run_id} is the check task of {view.branch}: it is not taken before every other "
+                                     "card is in the batch or closed: "
+                                     + ", ".join(f"{m.task_id} ({m.status})" for m in waiting))
+    return {"branch": view.branch, "checker": checker}
+
+
 def take(project, number, run_id, port):
-    """Reads the card and claims it for the run's executor; returns the `Look`. Every refusal is a `KanbanError`
-    raised before anything exists: no worktree, no branch, no board task."""
+    """Reads the card and claims it for the run's executor; returns the `Look` and its batch (None for a single
+    card). Every refusal is a `KanbanError` raised before anything exists: no worktree, no branch, no board task."""
     executor = executor_of(run_id)
     try:
         look = port.look(number)
@@ -98,11 +122,12 @@ def take(project, number, run_id, port):
         raise kanban_run.KanbanError(f"{run_id} is held by {look.holder}: not taken")
     if look.holder is None and not look.takeable:
         raise kanban_run.KanbanError(f"{run_id} is not takeable now (status or form): not taken")
+    batch = batch_of(project, number, run_id, port)
     try:
         port.claim(number, executor)
     except handoff.HandoffError as error:
         raise kanban_run.KanbanError(f"{run_id}: not claimed: {error}") from error
-    return look
+    return look, batch
 
 
 def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
@@ -119,10 +144,10 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
     with exclusive(kanban_run.runs_dir(state_dir) / f"{run_id}.start.lock", LOCK_WAIT):
         if (kanban_run.runs_dir(state_dir) / f"{run_id}.json").exists():
             raise kanban_run.KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
-        look = take(project, number, run_id, port)
+        look, batch = take(project, number, run_id, port)
         made = {}              # filled by `worktree add` itself, once it succeeded: the only proof of ownership
         try:
-            return make(trailer=look.reference, executor=executor_of(run_id), made=made)
+            return make(trailer=look.reference, executor=executor_of(run_id), made=made, batch=batch)
         except BaseException as failure:
             give_back(project, state_dir, run_id, number, port, made, failure)
             raise
@@ -151,7 +176,8 @@ def give_back(project, state_dir, run_id, number, port, made, failure):
             and still_made(made):
         subprocess.run(["git", "-C", str(project.repo), "worktree", "remove", "--force", made["path"]],
                        capture_output=True)
-        subprocess.run(["git", "-C", str(project.repo), "branch", "-D", made["branch"]], capture_output=True)
+        if not made.get("keep_branch"):         # the check task's branch is the batch's own: never deleted
+            subprocess.run(["git", "-C", str(project.repo), "branch", "-D", made["branch"]], capture_output=True)
     try:
         port.release(number, executor_of(run_id))
     except handoff.HandoffError as error:
@@ -230,7 +256,12 @@ def precheck(project, state_dir, s, tracker, notify, head):
     stopped = changed_under_the_run(state_dir, s, notify, look)
     if stopped:
         return stopped
-    problems = message_problems(Path(s["worktree"]), s["target"], head, look.reference)
+    batch = s.get("batch")
+    if batch and batch["checker"]:        # the commits of the whole batch are checked by its delivery (a member's `Task:`)
+        problems = []
+    else:                                 # a member's commits above its batch branch, a single card's above the target
+        problems = message_problems(Path(s["worktree"]), batch["branch"] if batch else s["target"], head,
+                                    look.reference)
     if problems:
         return kanban_run.verify_failed(project, state_dir, s, "The commits are not ready to be merged:\n- "
                                         + "\n- ".join(problems) + f"\n\nEvery commit above {s['target']} carries the line "
@@ -338,4 +369,98 @@ def settle(project, state_dir, s, tracker, notify):
     kanban_run.save(state_dir, s)
     notify(f"✅ {s['ref']} «{s['title']}»: влито в локальный {s['target']} ({s['merged'][:9]}), статус записан. "
            "Remote не тронут; master отправляешь ты.")
+    return s["phase"]
+
+
+# -- a batch -------------------------------------------------------------------------------------------------
+
+
+def batch_merged(project, s, head):
+    """Whether Git shows this run's work merged: a member's head in its batch branch, the batch head in the target."""
+    batch = s["batch"]
+    return merged_in(project.repo, batch["branch"] if not batch["checker"] else s["target"], head)
+
+
+def final_check(project, state_dir, s, box):
+    """The check task's final run of the project check on the batch head: once per head, the run's `verified` says so."""
+    def run(path):
+        head = git(path, "rev-parse", "HEAD")
+        if s.get("verified") == head or not project.verify:
+            return True
+        code, tail = kanban_run.shell(project.verify.replace("{base}", s["base_sha"]), path)
+        s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
+        if code:
+            box["tail"] = tail
+            kanban_run.save(state_dir, s)
+            return False
+        s["verified"] = head
+        kanban_run.save(state_dir, s)
+        return True
+    return run
+
+
+def deliver_batch(project, state_dir, s, tracker, notify, head):
+    """One pass of a batch run whose board task is done: a member is merged into its batch branch (no check of its own:
+    the final run is the check task's), the check task runs the final check on the batch head and merges the batch into
+    the target. A refusal that clears by itself keeps the run `RUNNING` with `waiting`; a stop after the merge is
+    `STATUS_PENDING` and the next pass finishes it from Git without a second merge."""
+    from . import batch_delivery
+    port = handoff.build(tracker, project)
+    batch, executor = s["batch"], s.get("executor") or executor_of(s["id"])
+    given = dict(identity=project.identity, utc=project.utc)
+    box = {}
+    try:
+        if not batch["checker"]:
+            merge = batch_delivery.integrate_member(project.repo, port, s["number"], Path(s["worktree"]),
+                                                    branch=batch["branch"], executor=executor, **given)
+            result = None
+        else:
+            result = batch_delivery.deliver(project.repo, port, s["number"], branch=batch["branch"],
+                                            target=s["target"], worktree=Path(s["worktree"]), executor=executor,
+                                            run_tests=final_check(project, state_dir, s, box), **given)
+            merge = result.merged
+    except batch_delivery.StatusPending as error:
+        s.update(phase=PENDING, merged=error.merge, merged_head=head)
+        kanban_run.save(state_dir, s)
+        if s.get("status_error") != str(error):
+            s["status_error"] = str(error)
+            kanban_run.save(state_dir, s)
+            notify(f"⛔ {s['ref']} «{s['title']}»: {error}. Повторю сам; второго вливания не будет.")
+        return s["phase"]
+    except batch_delivery.LiveBlocked as error:
+        return wait(state_dir, s, notify, f"живая проверка до вливания (live), канала, которому harness доверяет, нет: "
+                    f"{error}")
+    except (batch_delivery.Waiting, batch_delivery.NotReady) as error:
+        return wait(state_dir, s, notify, str(error))
+    except batch_delivery.TestsFailed as error:
+        return kanban_run.verify_failed(project, state_dir, s, f"The final check failed on the batch head: {error}\n\n"
+                                        f"```\n{box.get('tail', '')}\n```", notify)
+    except batch_delivery.Conflict as error:
+        return kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge "
+                                        f"{s['target']}`, give the merge commit the line `Task: {s['trailer']}`, resolve "
+                                        "it, run the project check again.", notify)
+    except batch_delivery.Stale as error:
+        if batch["checker"]:                  # the head moved while the final check ran: the next pass runs it again
+            return s["phase"]
+        return kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge "
+                                        f"{batch['branch']}`, give the merge commit the line `Task: {s['trailer']}`, "
+                                        "resolve conflicts if any, run the check again.", notify)
+    except batch_delivery.BatchError as error:
+        return stop(state_dir, s, notify, str(error), f"партия не принимает карточку: {error}.")
+    s.pop("waiting", None)
+    s.pop("status_error", None)
+    if result is not None and result.phase == "PAUSED":
+        return wait(state_dir, s, notify, f"слово владельца на вливание партии {batch['branch']} в {s['target']} "
+                    f"(голова {head[:9]}): напиши его комментарием «Слово владельца: …» к карточке")
+    if result is None:
+        s.update(phase="IN_BATCH", merged=merge, merged_head=head)
+        kanban_run.save(state_dir, s)
+        notify(f"✅ {s['ref']} «{s['title']}»: влито в партию {batch['branch']} ({merge[:9]}), статус in-batch записан.")
+        return s["phase"]
+    s.update(phase="MERGED", merged=merge, merged_head=head, live_pending=result.phase == "LIVE_PENDING" if result.mode != "settled"
+             else s.get("live_pending", False))
+    kanban_run.save(state_dir, s)
+    notify(f"✅ {s['ref']} «{s['title']}»: партия {batch['branch']} влита в локальный {s['target']} ({merge[:9]}). "
+           + ("Живая проверка ещё не выполнена: карточки в awaiting-live-check, сюда её результат не приходит. "
+              if s["live_pending"] else "") + "Remote не тронут; master отправляешь ты.")
     return s["phase"]

@@ -79,13 +79,21 @@ class ForgejoPort:
             flow.check_readiness(task.label, task.body)
         except Refused:
             return Card(number, False, "invalid-form")
-        mates = flow.batch_mates(task, list(self.tasks().values()))
+        tasks = list(self.tasks().values())
+        batch = next((order for _, _, order in flow.batches(tasks) if task.task_id in order), None)
+        if batch is not None and task.task_id == batch[-1]:     # the check task goes last: after every other member
+            by_id = {item.task_id: item for item in tasks if item.task_id}
+            if any(by_id[member].open and by_id[member].statuses != (flow.batch_status,)
+                   for member in batch[:-1] if member in by_id):
+                return Card(number, False, "batch-waiting")
+        mates = flow.batch_mates(task, tasks)
         blockers = []
         for dep in self.deps(number):
             other = self.tasks().get(dep)
             settled = other is not None and (not other.open or (dep in mates and other.statuses == (flow.batch_status,)))
             blockers.append(Blocker(dep, settled))
-        return Card(number, True, None, tuple(blockers), self.tags(number), live=flow.live_line(task))
+        return Card(number, True, None, tuple(blockers), self.tags(number), live=flow.live_line(task),
+                    batch=batch is not None)
 
     def epics(self):
         """The cards that have cards: `[{name, title, total, completed}]`; `name` is what a queue entry names."""

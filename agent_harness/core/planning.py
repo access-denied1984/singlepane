@@ -69,11 +69,12 @@ class Blocker:
 class Card:
     number: int
     takeable: bool                  # open, prepared and free for the owner's process, blockers aside
-    why: str | None = None          # when not takeable: "closed", "not-ready", "invalid-form" or "owned"
+    why: str | None = None          # when not takeable: "closed", "not-ready", "invalid-form", "owned" or "batch-waiting"
     blockers: tuple = ()
     tags: frozenset = frozenset()
     title: str = ""                 # for the owner's messages
     live: bool = False              # the card has a step that needs a live check (a delivery may not run it)
+    batch: bool = False             # the card is a member of an open batch (a delivery that runs batches may take it)
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,7 @@ class Free:
     """The default delivery: a card is admitted when nothing holds it. `refuses_live`: a delivery that cannot run a
     card's live step says so, and the planner keeps such a card on the manual boundary."""
     refuses_live = False
+    runs_batches = False            # a delivery that merges the members of a batch itself takes their live lines as the batch's
 
     def admit(self, number, held):
         return Admission(not held)
@@ -161,7 +163,8 @@ def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), fai
             if card.why != "closed":
                 waiting[number] = Wait(card.why or "not-ready")
             continue
-        if card.live and getattr(delivery, "refuses_live", False):
+        if card.live and getattr(delivery, "refuses_live", False) \
+                and not (card.batch and getattr(delivery, "runs_batches", False)):
             waiting[number] = Wait("live")       # a live step stays on the manual boundary of this delivery
             continue
         held = tuple(sorted(b.number for b in card.blockers if not b.settled))

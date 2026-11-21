@@ -61,7 +61,8 @@ def build(tracker, project):
 # line; its members are the queue's cards in order, the last one is the batch's check card.
 #
 #   batch(number) -> BatchView | None   the batch the card belongs to, read fresh; None when the card is in no batch
-#   settle(number, status, executor)    the card gets the status; a card the executor holds is released into it
+#   settle(number, status, executor, hold=False)  the card gets the status; a card the executor holds is released into
+#                                       it, unless `hold`: the executor keeps it (a pause its run resumes from)
 #                                       (`SettlePending` when a multi-write change stopped; the same call repeats it)
 #   drop_batch(holder)                  takes the batch line off the queue card (the last write of a delivery)
 #   ask_word(number, head)              asks the owner, on the check card, for the word to merge this head (once per head)

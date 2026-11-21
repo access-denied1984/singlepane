@@ -69,6 +69,7 @@ class Local(Free):
     """The local delivery (local_delivery.py): a card is admitted when nothing holds it, as by `Free`; no card with a
     live step (until a live check is supported, it stays on the manual boundary), no pull request and no stack."""
     refuses_live = True
+    runs_batches = True       # the members of a batch are delivered into the batch branch (batch_delivery.py)
 
     def busy(self):
         return frozenset()

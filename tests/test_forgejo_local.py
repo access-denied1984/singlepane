@@ -217,6 +217,43 @@ class BatchPort(FlowCase):
         self.assertIsNone(self.port(owners=()).owner_word(check, head))
         self.assertIsNone(ForgejoBatch(self.flow()).owner_word(check, head))
 
+    def test_a_member_of_a_batch_has_no_live_step_of_its_own_in_the_look_but_a_single_card_keeps_it(self):
+        _, ids = self.batch("ready", "ready", "ready")
+        self.assertFalse(self.port().look(ids[0]).live)
+        single = self.add("S-1", "ready", body=self.body(live="Живая проверка: на стенде"))
+        self.assertTrue(self.port().look(single).live)
+
+    def plan(self, numbers, delivery_):
+        from agent_harness import planning
+        from agent_harness.forgejo_plan import ForgejoPort
+        return planning.plan(ForgejoPort(self.flow()), [{"kind": "card", "number": n} for n in numbers], delivery_)
+
+    def test_the_planner_takes_the_members_of_a_batch_under_a_local_delivery_and_still_holds_a_live_single_card(self):
+        from agent_harness import delivery
+        _, ids = self.batch("ready", "ready", "ready")
+        single = self.add("S-2", "ready", body=self.body(live="Живая проверка: на стенде"))
+        plan = self.plan([ids[0], ids[1], single], delivery.Local())
+        self.assertEqual(plan.ready, [ids[0], ids[1]])
+        self.assertEqual(plan.waiting[single].kind, "live")
+
+    def test_a_delivery_that_does_not_run_batches_keeps_a_member_with_a_live_step_on_the_manual_boundary(self):
+        from agent_harness import planning
+        class NoBatches(planning.Free):
+            refuses_live = True
+        _, ids = self.batch("ready", "ready", "ready")
+        self.assertEqual(self.plan([ids[0]], NoBatches()).waiting[ids[0]].kind, "live")
+
+    def test_the_check_task_waits_as_batch_waiting_until_every_other_member_is_in_batch_or_closed(self):
+        from agent_harness import delivery
+        _, ids = self.batch("in-batch", "ready", "ready")
+        plan = self.plan([ids[2]], delivery.Local())
+        self.assertEqual((plan.ready, plan.waiting[ids[2]].kind), ([], "batch-waiting"))
+
+    def test_the_check_task_is_ready_once_every_other_member_is_in_batch(self):
+        from agent_harness import delivery
+        _, ids = self.batch("in-batch", "in-batch", "ready")
+        self.assertEqual(self.plan([ids[2]], delivery.Local()).ready, [ids[2]])
+
 
 if __name__ == "__main__":
     unittest.main()

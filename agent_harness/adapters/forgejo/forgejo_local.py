@@ -5,6 +5,7 @@ a claim is the journal marker plus the working status, the finish is the release
 event's status. Nothing here is shared with the planning adapter (forgejo_plan.py) except the workflow it is handed.
 Errors of the workflow layer leave as the neutral errors of handoff.py: the strategy never sees a Forgejo type.
 """
+import dataclasses
 from contextlib import contextmanager
 
 from . import handoff
@@ -86,6 +87,12 @@ class ForgejoBatch(ForgejoHandoff):
         super().__init__(flow)
         self.owners = {login.lower() for login in owners}
 
+    def look(self, number):
+        """As the single-card port, except that a card of an open batch has no live step of its own: its live check is
+        the batch's, which the batch delivery blocks or waits for itself."""
+        look = super().look(number)
+        return dataclasses.replace(look, live=False) if look.live and self.batch(number) is not None else look
+
     def batch(self, number):
         with neutral(f"batch of #{number}"):
             flow = self.flow
@@ -108,13 +115,14 @@ class ForgejoBatch(ForgejoHandoff):
                 return handoff.BatchView(holder.number, branch, tuple(members))
             return None
 
-    def settle(self, number, status, executor):
+    def settle(self, number, status, executor, hold=False):
+        """`hold`: the executor keeps the card (a pause the run resumes from), else a held card is released into it."""
         with neutral(f"settle #{number} as {status}"):
             flow = self.flow
             task = flow.task(number)
             if task.statuses == (status,):
                 return
-            if flow.claims.holder(number) == executor:
+            if flow.claims.holder(number) == executor and not hold:
                 flow.release(number, executor, status)
             else:
                 flow.set_status(number, status)
