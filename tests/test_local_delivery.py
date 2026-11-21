@@ -416,6 +416,19 @@ class FailedStart(LocalCase):
         self.assertEqual(self.port.released, [(7, "harness:acme-7")])
         self.assertIs(kanban_run.save, real)
 
+    def test_a_worktree_whose_git_file_changed_after_our_add_is_left_for_the_owner(self):
+        mine = self.repo / ".worktrees" / "acme-7"
+        stamp = []
+
+        def touched_then_save_fails(state_dir, s):
+            os.chmod(mine / ".git", 0o600)             # any change of the file's metadata: the stamp no longer matches
+            stamp.append(1)
+            raise OSError("disk full")
+        with mock.patch.object(kanban_run, "save", touched_then_save_fails), self.assertRaises(OSError):
+            self.start()
+        self.assertTrue(mine.is_dir())                 # fails safe: left behind, never removed on a guess
+        self.assertEqual(self.port.released, [(7, "harness:acme-7")])
+
     def test_a_repository_given_by_a_symlink_is_cleaned_after_a_failed_start_all_the_same(self):
         link = self.dir / "link"
         link.symlink_to(self.repo)

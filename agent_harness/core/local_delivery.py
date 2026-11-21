@@ -129,6 +129,8 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
 
 
 def still_made(made):
+    """Whether the worktree at the path is still the one our add made. A changed stamp (someone re-made it, or even
+    touched its `.git` file) means «leave it»: a stale worktree is left for the owner, never a foreign one removed."""
     try:
         stamp = (Path(made["path"]) / ".git").stat()
     except OSError:
