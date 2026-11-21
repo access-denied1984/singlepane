@@ -188,6 +188,9 @@ class BoardCheck:
                 self.close(record)
             except CheckError as left:
                 raise CheckError(f"{error}; {left}") from error
+            if record.get("allocation"):        # the closed Allocation is an attempt: the next create has its own key
+                self.run.setdefault("check_history", []).append({**record, "voided": f"the tester's task was not created: {error}"})
+                self.save(self.run)
             raise
         record["task"] = created["id"]
         self.run["check"] = record
@@ -219,18 +222,23 @@ class BoardCheck:
         shown = self.board_task(record["task"])
         finished = shown["task"]["status"] == "done"
         if record.get("allocation") and not record.get("closed"):
+            # a result is taken only on a heartbeat the server answered: a DELETE that succeeds does not show the lease
+            # was alive (the server deletes an expired Allocation of the user too). Once the tester is done, a heartbeat
+            # that fails is a state that clears by itself (the next pass asks again), not a result and not an owner's matter
             try:
                 status, _ = self.server("POST", f"/allocations/{record['allocation']}/heartbeat", {})
-            except CheckError:
-                if not finished:                    # a dead server while the tester works is not a result
-                    raise
-                status = 0                          # the tester is done: the DELETE below is the pass's business
+            except CheckError as error:
+                if finished:
+                    raise AllocationOpen(f"the lease of allocation {record['allocation']} is not confirmed, the result "
+                                         f"is not taken: {error}") from error
+                raise
             if status in (404, 410):
                 record["closed"] = True             # the server dropped it: nothing is left to delete
                 self.void(record, "the lease ran out")
                 raise LeaseLost(f"allocation {record['allocation']} of the check of {head[:9]} is gone from the server")
-            if status >= 400 and not finished:
-                raise CheckError(f"the heartbeat of allocation {record['allocation']} was refused ({status})")
+            if status >= 400:
+                refused = f"the heartbeat of allocation {record['allocation']} was refused ({status})"
+                raise AllocationOpen(f"{refused}: the result is not taken") if finished else CheckError(refused)
         if not finished:
             return None
         runs = [r for r in shown.get("runs", []) if r.get("outcome") == "completed"]

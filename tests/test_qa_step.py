@@ -478,6 +478,47 @@ class Voided(StepCase):
         with self.assertRaises(check_step.LeaseLost):
             step(HEAD, "before")
 
+    def test_a_pass_after_a_failed_heartbeat_is_not_taken_even_when_the_delete_then_succeeds(self):
+        for failure in (check_step.CheckError("POST heartbeat: 503 or a cut connection"), 503):
+            with self.subTest(failure=failure):
+                self.setUp()
+                step = self.step()
+                step(HEAD, "before")
+                self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
+
+                def flaky(method, url, body=None, token=None, headers=None):
+                    if method == "POST" and url.endswith("/heartbeat"):
+                        if isinstance(failure, Exception):
+                            raise failure
+                        return failure, {}
+                    return self.server(method, url, body, token, headers)
+                with self.assertRaises(check_step.CheckError):
+                    self.step(http=flaky, run=self.state)(HEAD, "before")
+                self.assertNotIn("verdict", self.state["check"])
+                self.assertNotIn("DELETE", [m for m, _ in self.server.verbs()])     # the lease was never confirmed
+                self.assertEqual(self.step(run=self.state)(HEAD, "before").outcome, "pass")    # a healthy heartbeat: taken
+
+    def test_a_create_of_the_testers_task_that_fails_closes_the_allocation_and_the_next_attempt_has_a_new_key(self):
+        broken = {"on": True}
+        real = self.board.kanban
+
+        def kanban(*args):
+            if broken["on"]:
+                raise RuntimeError("hermes kanban create failed")
+            return real(*args)
+        step = check_step.BoardCheck(self.project, "/state", self.state, scenario=CARD, kanban=kanban,
+                                     board_task=self.board.board_task, save=lambda s: self.saved.append(json.dumps(s)),
+                                     taken=(), http=self.server)
+        with self.assertRaises(RuntimeError):
+            step(HEAD, "before")
+        self.assertEqual(self.server.alive, set())                      # closed
+        broken["on"] = False
+        self.assertIsNone(step(HEAD, "before"))
+        keys = [h["Idempotency-Key"] for (m, p, *_), h in zip(self.server.calls, self.server.headers) if (m, p) == ("POST", "allocations")]
+        self.assertEqual(len(set(keys)), 2)                             # the server would hand back the closed a-1
+        self.assertEqual(self.state["check"]["allocation"], "a-2")
+        self.assertEqual(self.server.alive, {"a-2"})
+
     def test_the_state_is_saved_with_the_step(self):
         self.step()(HEAD, "before")
         self.assertTrue(any('"task": "t_1"' in text for text in self.saved))

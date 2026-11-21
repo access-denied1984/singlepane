@@ -743,7 +743,7 @@ class LiveSingle(LocalCase):
         self.step.says(head, "before")
         self.assertEqual(self.deliver(), "MERGED")
 
-    def test_a_server_that_stays_down_is_asked_to_delete_in_every_pass_through_the_real_check_and_the_card_goes_on(self):
+    def test_a_server_that_stays_down_is_asked_for_the_lease_in_every_pass_and_takes_no_result_through_the_real_check_and_the_card_goes_on(self):
         import dataclasses
         head = self.work("server/app.py", "app = 1\n")
         board, server = TesterBoard(), AllocationServer()
@@ -761,7 +761,8 @@ class LiveSingle(LocalCase):
             server.calls.clear()
             self.assertEqual(self.deliver(), "RUNNING")                   # never WAITING_OWNER: the next pass tries again
             self.assertIn("a-1", self.run_state()["waiting"])
-            self.assertIn(("DELETE", "allocations/a-1"), server.verbs())
+            self.assertIn(("POST", "allocations/a-1/heartbeat"), server.verbs())      # the lease is asked first ...
+            self.assertNotIn("DELETE", [m for m, _ in server.verbs()])               # ... and a DELETE does not stand in for it
         self.assertEqual((self.merges(), self.port.settled_as, self.asked), ([], [], []))
         server.down = False
         self.assertEqual(self.deliver(), "MERGED")
