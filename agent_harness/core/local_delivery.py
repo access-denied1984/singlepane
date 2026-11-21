@@ -359,8 +359,8 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
     except batch_delivery.CheckLeaseLost as error:
         return None, wait(state_dir, s, notify, f"аренда стенда для проверки истекла, результат не принят: {error}")
     except batch_delivery.CheckPending as error:
-        return None, wait(state_dir, s, notify, f"стенд не подтвердил закрытие Allocation шага check: {error}; "
-                          "повторю DELETE сам")
+        return None, wait(state_dir, s, notify, f"стенд не подтвердил шаг check: {error}; "
+                          "повторю проверку сам")
     except batch_delivery.Stale:
         return None, s["phase"]            # the head moved or the answer is for another one: the next pass asks again
     except batch_delivery.CheckBroken as error:
