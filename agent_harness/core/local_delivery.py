@@ -74,7 +74,7 @@ def worktrees(repo):
     found, path = {}, None
     for line in git(repo, "worktree", "list", "--porcelain").splitlines():
         if line.startswith("worktree "):
-            path = line.removeprefix("worktree ")
+            path = os.path.realpath(line.removeprefix("worktree "))      # one spelling of a path, as Git prints it
             found[path] = None
         elif line.startswith("branch ") and path:
             found[path] = line.removeprefix("branch refs/heads/")
@@ -136,7 +136,7 @@ def give_back(project, state_dir, run_id, number, port, before, failure):
     if run and run.get("tasks"):
         return
     if run is None:
-        ours = str(kanban_run.worktree_path(project.repo, run_id))      # never another start's worktree
+        ours = os.path.realpath(kanban_run.worktree_path(project.repo, run_id))      # never another start's worktree
         for tree, branch in worktrees(project.repo).items():
             if tree == ours and tree not in before:
                 subprocess.run(["git", "-C", str(project.repo), "worktree", "remove", "--force", tree], capture_output=True)

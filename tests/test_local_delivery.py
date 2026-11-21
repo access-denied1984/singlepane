@@ -388,6 +388,18 @@ class FailedStart(LocalCase):
         self.assertIn("feat/acme-8/other", git(self.repo, "branch", "--list", "feat/*"))
         self.assertEqual(self.port.released, [(7, "harness:acme-7")])       # the claim still goes back
 
+    def test_a_repository_given_by_a_symlink_is_cleaned_after_a_failed_start_all_the_same(self):
+        link = self.dir / "link"
+        link.symlink_to(self.repo)
+        self.project = Project(**{**self.project.__dict__, "repo": str(link)})
+        def fail(state_dir, s):
+            raise OSError("disk full")
+        with mock.patch.object(kanban_run, "save", fail), self.assertRaises(OSError):
+            kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w", reviewer="r")
+        self.assertFalse((self.repo / ".worktrees" / "acme-7").exists())       # made through the link, removed
+        self.assertEqual(git(self.repo, "branch", "--list", "feat/*"), "")
+        self.assertEqual(self.port.released, [(7, "harness:acme-7")])
+
     def test_a_claim_that_cannot_be_given_back_is_said(self):
         git(self.repo, "branch", "feat/acme-7/acme-tracker-harness-7-make-x-fast")
         self.port.release = mock.Mock(side_effect=handoff.HandoffError("tracker down"))
