@@ -101,12 +101,19 @@ class BoardCheck:
                 raise CheckError(f"the allocation token cannot be read: {error}") from error
         return self.http(method, f"{base}{path}", body, token, headers)
 
+    def attempt(self, head, stage):
+        """The number of earlier attempts of this (head, stage) that were voided: the Idempotency-Key of a create is
+        stable for every repeat of one create (a crash before the record was saved asks for the same Allocation) and
+        new after a void, since the server hands back the earlier Allocation, expired or closed, for a key it knows."""
+        return sum(1 for old in self.run.get("check_history", [])
+                   if (old.get("sha"), old.get("stage")) == (head, stage) and old.get("allocation"))
+
     def allocate(self, head, stage):
         """`POST /allocations` as acme's contract has it (`createAllocationSchema`, strict): the answer is
         `{allocation: {id, ...}, resources: [...]}`; the policy, the scope and the resources (`initialResources`: what's
         handed out) are the project's settings. The server refuses a create without an `Idempotency-Key`; the key is the
-        step's own (run, stage, head), so a repeat of the same step is the same request and an empty `initialResources`
-        would be an Allocation with nothing in it."""
+        step's own (run, stage, head, attempt): a repeat of one create is the same request, a new attempt after a void
+        is another, and an empty `initialResources` would be an Allocation with nothing in it."""
         policy, scope = self.project.allocation_policy, self.project.allocation_scope
         resources = list(self.project.allocation_resources or [])
         if not policy or not scope or not resources:
@@ -116,7 +123,7 @@ class BoardCheck:
             "schemaVersion": 1, "purpose": f"check {self.run['ref']} {stage} {head[:9]}",
             "externalRef": {"namespace": "agent-harness", "key": f"{self.run['id']}:{stage}:{head}"},
             "policyId": policy, "requestedScope": scope, "initialResources": resources},
-            {"Idempotency-Key": f"harness:{self.run['id']}:{stage}:{head}"})
+            {"Idempotency-Key": f"harness:{self.run['id']}:{stage}:{head}:{self.attempt(head, stage)}"})
         found = answer.get("allocation") if isinstance(answer, dict) else None
         if status not in (200, 201) or not isinstance(found, dict) or not found.get("id"):
             raise CheckError(f"the server gave no allocation ({status}): {json.dumps(answer, ensure_ascii=False)[:300]}")
@@ -209,16 +216,22 @@ class BoardCheck:
                 self.start(head, stage)             # and is never kept: a new step for this head
                 return None
             return Verdict(**record["verdict"])
+        shown = self.board_task(record["task"])
+        finished = shown["task"]["status"] == "done"
         if record.get("allocation") and not record.get("closed"):
-            status, _ = self.server("POST", f"/allocations/{record['allocation']}/heartbeat", {})
+            try:
+                status, _ = self.server("POST", f"/allocations/{record['allocation']}/heartbeat", {})
+            except CheckError:
+                if not finished:                    # a dead server while the tester works is not a result
+                    raise
+                status = 0                          # the tester is done: the DELETE below is the pass's business
             if status in (404, 410):
                 record["closed"] = True             # the server dropped it: nothing is left to delete
                 self.void(record, "the lease ran out")
                 raise LeaseLost(f"allocation {record['allocation']} of the check of {head[:9]} is gone from the server")
-            if status >= 400:
+            if status >= 400 and not finished:
                 raise CheckError(f"the heartbeat of allocation {record['allocation']} was refused ({status})")
-        shown = self.board_task(record["task"])
-        if shown["task"]["status"] != "done":
+        if not finished:
             return None
         runs = [r for r in shown.get("runs", []) if r.get("outcome") == "completed"]
         meta = (runs[-1].get("metadata") if runs else None) or {}

@@ -6,6 +6,7 @@ scenario and criterion, and takes `pass`/`fail` with evidence from the task's re
 was asked for; a head or a stage that changed voids the earlier step. The board and the server are fakes here.
 """
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -44,11 +45,71 @@ class Board:
 
 
 POLICY = "11111111-1111-4111-8111-111111111111"
-SCOPE = {"resourceSelectors": [{"kind": "world", "poolId": "22222222-2222-4222-8222-222222222222"}],
-         "actions": ["game.read", "game.operate"]}
+WORLD = "22222222-2222-4222-8222-222222222222"
+SCOPE = {"resourceSelectors": [{"kind": "world", "ids": [WORLD]}], "actions": ["game.read", "game.operate"]}
 RESOURCES = [{"requestKey": "world", "type": "world", "source": {"kind": "template", "version": 1, "selector": "grant-default"},
-              "spec": {}}]
+              "spec": {"name": "check-world"}}]
 CREATE_KEYS = {"schemaVersion", "purpose", "externalRef", "policyId", "requestedScope", "initialResources"}
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+REQUEST_KEY = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+KINDS = {"world", "game", "server", "service", "workspace", "gateway", "farm", "template", "artifact"}
+ACTIONS = {"game.read", "game.operate", "results.read", "events.read"}
+
+
+def create_refusal(headers, body):
+    """`(status, code)` the real `POST /allocations` gives, or None when it accepts: the `Idempotency-Key` check of
+    allocations.service.create, then `createAllocationSchema` (contract/src/allocations.ts, strict) with the
+    resource registry of contract/src/resource-requests.ts (`world`/`template` takes a `grant-default` or a
+    `templateId` source and a copy spec: a required slug `name`), then the selector a pool cannot satisfy."""
+    key = (headers or {}).get("Idempotency-Key")
+    if not key or not key.strip() or len(key) > 200:
+        return 400, "idempotency_key_required"
+    bad = (400, "invalid_allocation")
+    if not isinstance(body, dict) or not body.keys() <= CREATE_KEYS or not {"schemaVersion", "purpose", "policyId", "requestedScope"} <= body.keys():
+        return bad
+    if body["schemaVersion"] != 1 or not isinstance(body["purpose"], str) or not 1 <= len(body["purpose"]) <= 200:
+        return bad
+    ref = body.get("externalRef", {"namespace": "x", "key": "x"})
+    if not isinstance(ref, dict) or not ref.keys() <= {"namespace", "key", "url"} or not all(
+            isinstance(ref.get(k), str) and 1 <= len(ref[k]) <= 200 for k in ("namespace", "key")):
+        return bad
+    if not isinstance(body["policyId"], str) or not UUID.match(body["policyId"]):
+        return bad
+    scope = body["requestedScope"]
+    if not isinstance(scope, dict) or set(scope) != {"resourceSelectors", "actions"} or not isinstance(scope["actions"], list) \
+            or not set(scope["actions"]) <= ACTIONS or len(set(scope["actions"])) != len(scope["actions"]):
+        return bad
+    for selector in scope["resourceSelectors"]:
+        if not isinstance(selector, dict) or not selector.keys() <= {"kind", "ids", "poolId"} or selector.get("kind") not in KINDS \
+                or ("ids" not in selector and "poolId" not in selector):
+            return bad
+        if "ids" in selector and (not isinstance(selector["ids"], list) or not selector["ids"]
+                                  or not all(isinstance(i, str) and UUID.match(i) for i in selector["ids"])):
+            return bad
+        if "poolId" in selector and not (isinstance(selector["poolId"], str) and UUID.match(selector["poolId"])):
+            return bad
+    requests = body.get("initialResources", [])
+    if not isinstance(requests, list) or len(requests) > 100:
+        return bad
+    for request in requests:
+        if not isinstance(request, dict) or not request.keys() <= {"requestKey", "type", "source", "spec", "placement", "dependsOn", "references"} \
+                or not isinstance(request.get("requestKey"), str) or not REQUEST_KEY.match(request["requestKey"]):
+            return bad
+        source, spec = request.get("source"), request.get("spec")
+        if request.get("type") != "world" or not isinstance(source, dict) or source.get("kind") != "template" or source.get("version") != 1:
+            return bad                                   # only world/template is registered here
+        if source.keys() not in ({"kind", "version", "selector"}, {"kind", "version", "templateId"}) \
+                or source.get("selector", "grant-default") != "grant-default" or not UUID.match(source.get("templateId", WORLD)):
+            return bad
+        if not isinstance(spec, dict) or not spec.keys() <= {"name", "worldName", "realm", "snapshotOf"} \
+                or not isinstance(spec.get("name"), str) or not 1 <= len(spec["name"]) <= 64 or not SLUG.match(spec["name"]):
+            return bad
+    if len({r["requestKey"] for r in requests}) != len(requests):
+        return bad
+    if any("poolId" in s for s in scope["resourceSelectors"]):
+        return 409, "capability_unavailable"
+    return None
 
 
 def accepted(body, count):
@@ -64,21 +125,26 @@ class Server:
 
     def __init__(self):
         self.calls, self.headers, self.alive, self.count, self.delete_status = [], [], set(), 0, 200
+        self.keys, self.down = {}, False            # Idempotency-Key -> (digest, id), like the server's allocation rows
 
     def __call__(self, method, url, body=None, token=None, headers=None):
         self.calls.append((method, url.split("//", 1)[1].split("/", 1)[1], body, token))
         self.headers.append(dict(headers or {}))
+        if self.down:
+            raise check_step.CheckError(f"{method} {url}: connection refused")
         path = url.rsplit("/allocations", 1)[1]
         if method == "POST" and path == "":
-            key = (headers or {}).get("Idempotency-Key")
-            if not key or not key.strip() or len(key) > 200:        # allocations.service.create
-                return 400, {"code": "idempotency_key_required"}
-            if not isinstance(body, dict) or not CREATE_KEYS >= set(body) >= CREATE_KEYS - {"externalRef", "initialResources"} \
-                    or body["schemaVersion"] != 1 or not body["purpose"] or not body["policyId"] \
-                    or set(body["requestedScope"]) != {"resourceSelectors", "actions"}:
-                return 400, {"code": "invalid_allocation"}
+            refusal = create_refusal(headers, body)
+            if refusal:
+                return refusal[0], {"code": refusal[1]}
+            key, digest = headers["Idempotency-Key"], json.dumps(body, sort_keys=True)
+            if key in self.keys:                    # a repeat of the key: the earlier Allocation, open or not
+                prior, known = self.keys[key]
+                return (200, {"allocation": {"id": known, "state": "active"}, "resources": accepted(body, 0)}) if prior == digest \
+                    else (409, {"code": "idempotency_conflict"})
             self.count += 1
             self.alive.add(f"a-{self.count}")
+            self.keys[key] = (digest, f"a-{self.count}")
             return 201, {"allocation": {"id": f"a-{self.count}", "state": "active"}, "resources": accepted(body, self.count)}
         alloc = path.split("/")[1]
         if method == "POST":
@@ -138,6 +204,21 @@ class Start(StepCase):
         again = {k: v for k, v in self.state.items() if k != "check"}
         self.step(run=again)(HEAD, "before")
         self.assertEqual(self.server.headers[0], self.server.headers[1])   # a retry is the same request to the server
+
+    def test_the_project_settings_of_the_tests_are_a_request_the_real_contract_accepts(self):
+        headers = {"Idempotency-Key": "k"}
+        body = {"schemaVersion": 1, "purpose": "p", "policyId": POLICY, "requestedScope": SCOPE, "initialResources": RESOURCES}
+        self.assertIsNone(create_refusal(headers, body))
+        for name, broken in (("a spec without the name", [{**RESOURCES[0], "spec": {}}]),
+                             ("a pool selector", None), ("no key", None), ("no resources key slug", [{**RESOURCES[0], "requestKey": "World"}])):
+            with self.subTest(name):
+                if name == "a pool selector":
+                    refused = create_refusal(headers, {**body, "requestedScope": {**SCOPE, "resourceSelectors": [{"kind": "world", "poolId": WORLD}]}})
+                    self.assertEqual(refused, (409, "capability_unavailable"))
+                elif name == "no key":
+                    self.assertEqual(create_refusal({}, body), (400, "idempotency_key_required"))
+                else:
+                    self.assertEqual(create_refusal(headers, {**body, "initialResources": broken}), (400, "invalid_allocation"))
 
     def test_a_server_without_the_key_header_is_refused_by_the_fake_like_the_real_one(self):
         status, answer = self.server("POST", "https://stand:9000/allocations",
@@ -359,6 +440,36 @@ class Voided(StepCase):
         self.assertEqual(len(self.board.created), 2)
         self.assertEqual(self.server.alive, {"a-2"})
 
+    def test_a_new_attempt_after_a_lost_lease_has_its_own_key_and_gets_a_live_allocation_not_the_dead_one(self):
+        step = self.step()
+        step(HEAD, "before")
+        self.server.alive.clear()
+        with self.assertRaises(check_step.LeaseLost):
+            step(HEAD, "before")
+        self.assertIsNone(step(HEAD, "before"))
+        keys = [h["Idempotency-Key"] for (m, p, *_), h in zip(self.server.calls, self.server.headers) if (m, p) == ("POST", "allocations")]
+        self.assertEqual(len(set(keys)), 2)                          # the server would have handed back the dead a-1
+        self.assertEqual(self.state["check"]["allocation"], "a-2")
+        self.assertIsNone(step(HEAD, "before"))                      # and its heartbeat is answered
+        self.assertEqual(self.server.alive, {"a-2"})
+
+    def test_a_voided_result_for_another_head_also_gets_a_new_key_for_the_next_attempt(self):
+        step = self.step()
+        step(HEAD, "before")
+        self.board.finish("t_1", verdict="pass", sha=OTHER, evidence="x")
+        step(HEAD, "before")
+        step(HEAD, "before")
+        keys = [h["Idempotency-Key"] for (m, p, *_), h in zip(self.server.calls, self.server.headers) if (m, p) == ("POST", "allocations")]
+        self.assertEqual(len(set(keys)), 2)
+        self.assertEqual(self.state["check"]["allocation"], "a-2")
+
+    def test_a_repeat_of_one_create_after_a_crash_keeps_the_key_and_the_allocation(self):
+        self.step()(HEAD, "before")
+        again = {k: v for k, v in self.state.items() if k != "check"}      # the record was never saved
+        self.step(run=again)(HEAD, "before")
+        self.assertEqual(self.server.count, 1)
+        self.assertEqual(again["check"]["allocation"], "a-1")
+
     def test_a_result_that_came_after_the_lease_ran_out_is_not_taken(self):
         step = self.step()
         step(HEAD, "before")
@@ -439,11 +550,9 @@ class Wire(StepCase):
             def do_POST(self):
                 body = json.loads(self.rfile.peek(int(self.headers.get("Content-Length") or 0)) or b"null")
                 if self.path == "/allocations":
-                    ok = bool((self.headers.get("Idempotency-Key") or "").strip()) and body.get("initialResources") == RESOURCES \
-                        and isinstance(body, dict) and set(body) <= CREATE_KEYS and body.get("schemaVersion") == 1 \
-                        and body.get("policyId") == POLICY and set(body.get("requestedScope", {})) == {"resourceSelectors", "actions"}
-                    return self.reply(201, {"allocation": {"id": "a-9"}, "resources": accepted(body, 9)}) if ok \
-                        else self.reply(400, {"code": "invalid_allocation"})
+                    refusal = create_refusal({"Idempotency-Key": self.headers.get("Idempotency-Key")}, body)
+                    return self.reply(refusal[0], {"code": refusal[1]}) if refusal \
+                        else self.reply(201, {"allocation": {"id": "a-9"}, "resources": accepted(body, 9)})
                 return self.reply(200, {}) if body == {} else self.reply(400, {"code": "invalid_allocation_heartbeat"})
 
             def do_DELETE(self):

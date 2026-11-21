@@ -73,7 +73,7 @@ server = ["server/", "package.json"]
     def test_a_server_for_the_step_needs_a_tester_a_policy_and_a_scope_at_load_not_at_the_first_check(self):
         full = {"tester": '"tester"', "allocations": '"https://stand:9000"',
                 "allocation_policy": '"11111111-1111-4111-8111-111111111111"',
-                "allocation_scope": '{resourceSelectors = [{kind = "world", poolId = "22222222-2222-4222-8222-222222222222"}], '
+                "allocation_scope": '{resourceSelectors = [{kind = "world", ids = ["22222222-2222-4222-8222-222222222222"]}], '
                                     'actions = ["game.read"]}',
                 "allocation_resources": '[{requestKey = "world", type = "world", source = {kind = "template", version = 1}, spec = {}}]'}
         render = lambda keep: "".join(f"{k} = {v}\n" for k, v in full.items() if k in keep)       # noqa: E731

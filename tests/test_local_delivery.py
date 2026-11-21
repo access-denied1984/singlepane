@@ -25,6 +25,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent_harness import check_step, cli, config, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
 from agent_harness.config import Project  # noqa: E402
+from test_check_step import RESOURCES, SCOPE, POLICY, Board as TesterBoard, Server as AllocationServer  # noqa: E402
 from test_kanban_run import FAKE_HERMES, ID, git  # noqa: E402
 
 REFERENCE = "ACME-TRACKER-HARNESS.7 #7"
@@ -741,6 +742,30 @@ class LiveSingle(LocalCase):
         self.assertEqual(self.merges(), [])
         self.step.says(head, "before")
         self.assertEqual(self.deliver(), "MERGED")
+
+    def test_a_server_that_stays_down_is_asked_to_delete_in_every_pass_through_the_real_check_and_the_card_goes_on(self):
+        import dataclasses
+        head = self.work("server/app.py", "app = 1\n")
+        board, server = TesterBoard(), AllocationServer()
+        self.project = dataclasses.replace(self.project, tester="tester", allocations="https://stand:9000",
+                                           allocation_policy=POLICY, allocation_scope=SCOPE, allocation_resources=RESOURCES)
+
+        def real_check(project, state_dir, s):          # the real BoardCheck: its heartbeat and its DELETE, in their order
+            return check_step.BoardCheck(project, state_dir, s, scenario="## Сценарий\n1. Зайти.", kanban=board.kanban,
+                                         board_task=board.board_task, http=server, save=lambda r: kanban_run.save(state_dir, r))
+        self.check_for = real_check
+        self.assertEqual(self.deliver(), "RUNNING")                       # the Allocation is made, the tester works
+        board.finish("t_1", verdict="pass", sha=head, evidence="seen")
+        server.down = True                                                # the stand is gone when the tester is done
+        for _ in range(3):
+            server.calls.clear()
+            self.assertEqual(self.deliver(), "RUNNING")                   # never WAITING_OWNER: the next pass tries again
+            self.assertIn("a-1", self.run_state()["waiting"])
+            self.assertIn(("DELETE", "allocations/a-1"), server.verbs())
+        self.assertEqual((self.merges(), self.port.settled_as, self.asked), ([], [], []))
+        server.down = False
+        self.assertEqual(self.deliver(), "MERGED")
+        self.assertEqual((server.alive, len(self.merges())), (set(), 1))
 
     def test_a_result_for_another_head_merges_nothing(self):
         head = self.work("server/app.py", "app = 1\n")
