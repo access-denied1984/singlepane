@@ -4,7 +4,7 @@ nothing here is shared with the planning adapter except the workflow it is hande
 import unittest
 
 from agent_harness import handoff
-from agent_harness.forgejo_local import ForgejoHandoff
+from agent_harness.forgejo_local import ForgejoBatch, ForgejoHandoff
 from test_forgejo_workflow import FlowCase
 
 EXECUTOR = "harness:acme-1"
@@ -103,6 +103,69 @@ class Port(FlowCase):
         self.server.refusals[("PUT", f"/issues/{number}/labels")] = (500, "boom")
         with self.assertRaises(handoff.HandoffError):
             self.port().claim(number, EXECUTOR)
+
+
+class BatchPort(FlowCase):
+    """The batch port (handoff.py) over the same workflow: the batch is read fresh, a status is written through the
+    guards and the batch line goes with one body write."""
+
+    def port(self):
+        return ForgejoBatch(self.flow())
+
+    def batch(self, *statuses, live="Живая проверка: проверяется сценарием в B-3"):
+        ids = [self.add(f"B-{i}", status, body=self.body(live=live)) for i, status in enumerate(statuses, 1)]
+        order = ", ".join(f"B-{i}" for i in range(1, len(ids) + 1))
+        holder = self.add("B-0", "epic", body=f"Партия: batch/x\nОчередь: {order}\n\n## Цель\nx\n")
+        return holder, ids
+
+    def test_the_batch_is_read_with_its_branch_the_order_the_statuses_and_the_live_steps(self):
+        holder, ids = self.batch("in-batch", "in-batch", "ready")
+        view = self.port().batch(ids[1])
+        self.assertEqual((view.holder, view.branch), (holder, "batch/x"))
+        self.assertEqual([(m.task_id, m.number, m.status, m.open, m.live) for m in view.members],
+                         [("B-1", ids[0], "in-batch", True, True), ("B-2", ids[1], "in-batch", True, True),
+                          ("B-3", ids[2], "ready", True, True)])
+        self.assertEqual(view.members[0].reference, f"B-1 #{ids[0]}")
+
+    def test_a_card_in_no_batch_has_none(self):
+        self.batch("ready", "ready")
+        stranger = self.add("X-1", "ready")
+        self.assertIsNone(self.port().batch(stranger))
+
+    def test_a_card_that_the_queue_names_without_a_card_is_a_refusal(self):
+        self.add("B-1", "ready")
+        self.add("B-0", "epic", body="Партия: batch/x\nОчередь: B-1, B-9\n\n## Цель\nx\n")
+        with self.assertRaises(handoff.Refused):
+            self.port().batch(self.flow().by_id("B-1").number)
+
+    def test_settle_releases_a_held_card_into_the_status_and_sets_the_status_of_a_free_one(self):
+        _, ids = self.batch("ready", "in-batch", "in-batch")
+        self.port().claim(ids[0], EXECUTOR)
+        self.port().settle(ids[0], "in-batch", EXECUTOR)
+        self.assertEqual((self.status_of(ids[0]), self.port().look(ids[0]).holder), (["status/in-batch"], None))
+        self.port().settle(ids[1], "merged", EXECUTOR)
+        self.assertEqual(self.status_of(ids[1]), ["status/merged"])
+        self.assertFalse(self.port().batch(ids[0]).members[1].open)
+
+    def test_settle_again_writes_nothing(self):
+        _, ids = self.batch("in-batch", "in-batch")
+        self.port().settle(ids[1], "in-batch", EXECUTOR)
+        self.assertEqual(self.writes(), [])
+
+    def test_a_status_the_table_does_not_have_is_the_neutral_error(self):
+        _, ids = self.batch("in-batch", "in-batch")
+        with self.assertRaises(handoff.HandoffError):
+            self.port().settle(ids[0], "nonsense", EXECUTOR)
+
+    def test_dropping_the_batch_line_takes_the_card_out_of_every_batch_and_repeats_without_a_write(self):
+        holder, ids = self.batch("in-batch", "in-batch")
+        self.port().drop_batch(holder)
+        self.assertIn("Партия: —", self.issue(holder)["body"])
+        self.assertIn("Очередь: B-1, B-2", self.issue(holder)["body"])
+        self.assertIsNone(self.port().batch(ids[0]))
+        self.writes()
+        self.port().drop_batch(holder)
+        self.assertEqual(self.writes(), [])
 
 
 if __name__ == "__main__":

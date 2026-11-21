@@ -53,3 +53,39 @@ def build(tracker, project):
     if make is None:
         raise HandoffError(f"project {project.name}: its tracker has no handoff port, so it cannot deliver locally")
     return make(project)
+
+
+# -- a batch (batch_delivery.py) ------------------------------------------------------------------------------
+#
+# What the delivery of a batch asks of a tracker, on top of the port above. A batch is an open queue card with a batch
+# line; its members are the queue's cards in order, the last one is the batch's check card.
+#
+#   batch(number) -> BatchView | None   the batch the card belongs to, read fresh; None when the card is in no batch
+#   settle(number, status, executor)    the card gets the status; a card the executor holds is released into it
+#                                       (`SettlePending` when a multi-write change stopped; the same call repeats it)
+#   drop_batch(holder)                  takes the batch line off the queue card (the last write of a delivery)
+#
+# A status is a word of the project's own table; the strategy names only `in-batch`, `merged`, `awaiting-merge`,
+# `awaiting-live-check` and `verified-live`, and the adapter refuses a word its table does not have.
+
+
+@dataclass(frozen=True)
+class Member:
+    task_id: str
+    number: int
+    title: str
+    status: str | None      # the card's one status, None when it has none or several
+    open: bool
+    live: bool              # the card's live-check line says anything but none
+    holder: str | None
+
+    @property
+    def reference(self):
+        return f"{self.task_id} #{self.number}"
+
+
+@dataclass(frozen=True)
+class BatchView:
+    holder: int             # the queue card that carries the batch line
+    branch: str
+    members: tuple          # of Member, in the queue's order; the last is the check card

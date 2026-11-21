@@ -109,12 +109,49 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
   finds the head merged in the target and finishes the status without a second merge. A failed write never frees the card
   (READY) or finishes it (DONE): the run stays `STATUS_PENDING`, the owner hears it once, the same call repeats.
 - A card with a live step stays on the manual boundary: the planner shows it as `live`, a start refuses it, a run whose
-  card gained one stops before the merge. Batches, the stand and the game are outside this delivery.
+  card gained one stops before the merge. The stand and the game are outside this delivery; a batch has its own (below).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
   journal and the remote's refs (it refuses a non-loopback API).
 - A tracker plugs in by `handoff_port(project)` (`look`, `claim`, `release`, `finish`; `forgejo_local.py` is the Forgejo
   adapter, independent of the planning adapter); a tracker without it cannot run a local delivery.
+
+## Local delivery of a batch
+
+`agent_harness/batch_delivery.py` (a library, not yet a tick or a CLI step; the tracker side is `handoff.BatchView` and the
+batch port of `forgejo_local.py`) does the runbook's «Партия» for a project that delivers locally (`require_local`:
+production `acme` is a preview and is refused). The Git remote is never touched.
+
+- A task is merged into the batch branch from its worktree under `integration.lock`: the old head must be an ancestor
+  of the task's head (and the expected head, when named), the merge is `commit-tree` and `update-ref <ref> <new> <old>`
+  (a head that moved in between moves nothing), and `in-batch` is written only after the readback of the ref. A card
+  of another batch (the batch line names another branch, or the queue does not hold the card) and the check task are
+  refused; so is any change while the batch branch is checked out in a worktree (the checker's).
+- The check task is taken last: every other member `in-batch` or closed; its worktree is on the batch branch itself
+  (no `-b`).
+- `deliver`: the worktree is the batch head and clean, every commit above the target carries a `Task:` line of a
+  member, a live check is required by the runbook's table (`classify`): no live step in any card → `merged`; a live
+  step and a changed delivery path (`DELIVERIES`, `*.md` never) → the live check of this head first, `verified-live`;
+  a live step and no delivery path → the merge waits for the owner's word (`awaiting-merge`), then
+  `awaiting-live-check`, then `finish_live` → `verified-live`. An evidence (`live_handoff.Evidence`) counts for the head
+  only if it passed with the cleanup done and is of that head or of an ancestor with no delivery path changed since.
+  The final tests run on the head, then under the lock the ref must still be the tested head, the main tree clean and on
+  the target, and the tested SHA is merged `--no-ff`. Then the statuses in the queue's order, each read back, the check
+  task last, and the batch line off the queue card last.
+- A stop after the merge is settled from Git and the tracker: the next `deliver` finds the head merged, computes the
+  mode from what the merge brought, and writes only the statuses that are missing; no second merge, no second test run.
+  A conflict is aborted at once, the target untouched.
+- The live step (`live_handoff.py`) is a paper, never an action: `prepare` writes the steps (commands, resource,
+  expectation, cleanup) bound to the head's SHA and to the main session; `authorize` is what the main session asks
+  before a step: the actor must be the main session (a background session never plays the game, never talks to the
+  stand server, never takes, extends or returns a lease), a channel must permit it (**there is none yet: `NO_CHANNEL`
+  permits nothing**), the head must be the handoff's SHA, and a step on a node resource needs a lease of this session
+  that is not released and not expired; a step on the session's own grant copy needs none; a resource kind the runbook
+  does not name is denied. `record_result` accepts the main session's report only for the same SHA and with the cleanup
+  done. The prepared scenario for the real check is `harness/live-batch-scenario.md`.
+- `harness/tests/live/rehearse_batch_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
+  loopback Forgejo and a temporary Git repository with a bare `origin`: three batches (`before`, `plain` with a status
+  that fails midway, `after`), everything read back (it refuses a non-loopback API).
 
 ## Tracker columns
 
