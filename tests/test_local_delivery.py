@@ -388,6 +388,20 @@ class FailedStart(LocalCase):
         self.assertIn("feat/acme-8/other", git(self.repo, "branch", "--list", "feat/*"))
         self.assertEqual(self.port.released, [(7, "harness:acme-7")])       # the claim still goes back
 
+    def test_an_outside_worktree_add_that_won_this_runs_path_is_not_removed(self):
+        contender = self.repo / ".worktrees" / "acme-7"
+        real = kanban_run.make_run
+
+        def outside_wins_the_path(*args, **kw):       # after any snapshot, before this start's own `worktree add`
+            git(self.repo, "worktree", "add", "-q", "-b", "feat/outside", str(contender), "master")
+            return real(*args, **kw)
+        with mock.patch.object(kanban_run, "make_run", outside_wins_the_path), \
+                self.assertRaises(subprocess.CalledProcessError):
+            self.start()
+        self.assertTrue(contender.is_dir())
+        self.assertIn("feat/outside", git(self.repo, "branch", "--list", "feat/*"))
+        self.assertEqual(self.port.released, [(7, "harness:acme-7")])
+
     def test_a_repository_given_by_a_symlink_is_cleaned_after_a_failed_start_all_the_same(self):
         link = self.dir / "link"
         link.symlink_to(self.repo)

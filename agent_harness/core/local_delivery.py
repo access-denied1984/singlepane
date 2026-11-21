@@ -120,28 +120,27 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
         if (kanban_run.runs_dir(state_dir) / f"{run_id}.json").exists():
             raise kanban_run.KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
         look = take(project, number, run_id, port)
-        before = worktrees(project.repo)
+        made = {}              # filled by `worktree add` itself, once it succeeded: the only proof of ownership
         try:
-            return make(trailer=look.reference, executor=executor_of(run_id))
+            return make(trailer=look.reference, executor=executor_of(run_id), made=made)
         except BaseException as failure:
-            give_back(project, state_dir, run_id, number, port, before, failure)
+            give_back(project, state_dir, run_id, number, port, made, failure)
             raise
 
 
-def give_back(project, state_dir, run_id, number, port, before, failure):
+def give_back(project, state_dir, run_id, number, port, made, failure):
     """A start that failed before a board task took the card over leaves nothing behind and gives the claim back to
     the pool. A run file (a failed `prepare`) stays, with its worktree, for the owner to look at."""
     path = kanban_run.runs_dir(state_dir) / f"{run_id}.json"
     run = json.loads(path.read_text()) if path.exists() else None
     if run and run.get("tasks"):
         return
-    if run is None:
-        ours = os.path.realpath(kanban_run.worktree_path(project.repo, run_id))      # never another start's worktree
-        for tree, branch in worktrees(project.repo).items():
-            if tree == ours and tree not in before:
-                subprocess.run(["git", "-C", str(project.repo), "worktree", "remove", "--force", tree], capture_output=True)
-                if branch:
-                    subprocess.run(["git", "-C", str(project.repo), "branch", "-D", branch], capture_output=True)
+    # only what this start's own `worktree add` reported as made (a refused add proves nothing: nothing is removed),
+    # and only while Git still lists that path on that branch
+    if run is None and made and worktrees(project.repo).get(os.path.realpath(made["path"])) == made["branch"]:
+        subprocess.run(["git", "-C", str(project.repo), "worktree", "remove", "--force", made["path"]],
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(project.repo), "branch", "-D", made["branch"]], capture_output=True)
     try:
         port.release(number, executor_of(run_id))
     except handoff.HandoffError as error:

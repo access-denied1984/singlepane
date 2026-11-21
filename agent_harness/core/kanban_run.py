@@ -201,7 +201,8 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
                                                               reviewer=reviewer, **local))
 
 
-def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=(), trailer=None, executor=None):
+def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=(), trailer=None, executor=None,
+             made=None):
     run_id = f"{project.key}-{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
         raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
@@ -231,6 +232,8 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     branch = f"{project.branch_type}/{project.key}-{number}/{slug(issue['title'])}".lower()
     worktree = worktree_path(repo, run_id)
     git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
+    if made is not None:       # the proof that this call made them, for a cleanup after a later failure
+        made.update(path=str(worktree), branch=branch)
     merging = []     # [(PR number, branch)]: the first conflicting merge and every PR after it, left to the worker
     for number_, other in stack[1:]:
         if merging:
