@@ -12,6 +12,7 @@ Real Git repositories in a temporary directory; the tracker's batch port, the ch
 game, no stand server, no real lease.
 """
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,8 @@ class FakePort:
         self.drop_fails = 0
         self.at_write = []               # what `git_reader` saw when a status was written
         self.git_reader = git_reader
+        self.asked = []                  # (number, head) the owner was asked a word for
+        self.words = {}                  # (number, head) -> the owner's word
 
     def batch(self, number):
         if number not in self.order or self.branch is None:
@@ -66,6 +69,13 @@ class FakePort:
         if card["status"] != status:
             self.writes.append((number, status))
         card.update(status=status, holder=None, open=status not in ("merged", "verified-live"))
+
+    def ask_word(self, number, head):
+        if (number, head) not in self.asked:
+            self.asked.append((number, head))
+
+    def owner_word(self, number, head):
+        return self.words.get((number, head)) if (number, head) in self.asked else None
 
     def drop_batch(self, holder):
         if self.drop_fails:
@@ -538,21 +548,50 @@ class Deliver(BatchCase):
     def test_a_batch_outside_the_delivery_paths_waits_for_the_owner_word_before_the_merge(self):
         self.both_in_batch()
         tree = self.checker()
-        master = self.ref("master")
+        head, master = self.ref(), self.ref("master")
         result = self.deliver(tree)
         self.assertEqual((result.phase, result.mode), ("PAUSED", "after"))
         self.assertEqual((self.ref("master"), self.status(3)), (master, "awaiting-merge"))
-        self.assertEqual(self.port.dropped, 0)
+        self.assertEqual((self.port.dropped, self.port.asked), (0, [(3, head)]))     # the owner is asked for this head
         self.assertEqual(self.deliver(tree).phase, "PAUSED")             # still waiting, still nothing merged
-        self.assertEqual(self.merges("master"), [])
+        self.assertEqual((self.merges("master"), self.port.asked), ([], [(3, head)]))   # and asked once
 
-    def test_after_the_owner_word_it_merges_then_awaits_the_live_check_then_verifies_it(self):
+    def test_a_flag_is_no_owner_word_only_the_trackers_word_for_this_head_is(self):
+        self.both_in_batch()
+        tree = self.checker()
+        with self.assertRaises(TypeError):
+            self.deliver(tree, owner_word=True)
+        head = self.ref()
+        self.deliver(tree)
+        self.port.words[(3, "0" * 40)] = "Слово владельца: влей"      # a word for another head
+        self.assertEqual(self.deliver(tree).phase, "PAUSED")
+        self.assertEqual(self.merges("master"), [])
+        self.port.words[(3, head)] = "Слово владельца: влей"
+        self.assertEqual(self.deliver(tree).phase, "LIVE_PENDING")
+
+    def test_a_word_for_the_old_head_does_not_merge_a_head_that_changed(self):
+        self.both_in_batch()
+        tree = self.checker()
+        old = self.ref()
+        self.deliver(tree)
+        self.port.words[(3, old)] = "Слово владельца: влей"
+        (tree / "x.py").write_text("x = 8\n")
+        git(tree, "add", "x.py")
+        git(tree, *ID, "commit", "-q", "-m", "fix\n\nTask: B.3 #3")
+        self.assertEqual(self.deliver(tree).phase, "PAUSED")
+        self.assertEqual(self.merges("master"), [])
+        self.assertEqual(self.port.asked, [(3, old), (3, self.ref())])
+
+    def merged_after_the_word(self):
         self.both_in_batch()
         tree = self.checker()
         self.deliver(tree)
-        result = self.deliver(tree, owner_word=True)
-        self.assertEqual(result.phase, "LIVE_PENDING")
-        merged = self.merges("master")[0]
+        self.port.words[(3, self.ref())] = "Слово владельца: влей"
+        self.assertEqual(self.deliver(tree).phase, "LIVE_PENDING")
+        return self.merges("master")[0]
+
+    def test_after_the_owner_word_it_merges_then_awaits_the_live_check_then_verifies_it(self):
+        merged = self.merged_after_the_word()
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["awaiting-live-check"] * 3)
         self.assertEqual(self.port.dropped, 1)
         for evidence in (None, self.evidence(merged, passed=False), self.evidence(merged, cleanup_complete=False),
@@ -564,12 +603,27 @@ class Deliver(BatchCase):
                                    evidence=self.evidence(merged))
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
 
+    def test_a_target_that_moved_in_a_delivery_path_after_the_check_voids_it(self):
+        merged = self.merged_after_the_word()
+        (self.repo / "server" / "app.py").write_text("app = 99\n")
+        git(self.repo, "add", "server/app.py")
+        git(self.repo, *ID, "commit", "-q", "-m", "someone else's server change")
+        with self.assertRaises(batch_delivery.EvidenceMissing):
+            batch_delivery.finish_live(self.repo, self.port, 3, branch=BRANCH, executor=EXECUTOR,
+                                       evidence=self.evidence(merged))
+        self.assertEqual(self.status(3), "awaiting-live-check")
+
+    def test_a_target_that_moved_outside_the_delivery_paths_keeps_the_check(self):
+        merged = self.merged_after_the_word()
+        (self.repo / "README.md").write_text("doc 2\n")
+        git(self.repo, "add", "README.md")
+        git(self.repo, *ID, "commit", "-q", "-m", "docs")
+        batch_delivery.finish_live(self.repo, self.port, 3, branch=BRANCH, executor=EXECUTOR,
+                                   evidence=self.evidence(merged))
+        self.assertEqual(self.status(3), "verified-live")
+
     def test_finishing_the_live_check_twice_writes_nothing_the_second_time(self):
-        self.both_in_batch()
-        tree = self.checker()
-        self.deliver(tree)
-        self.deliver(tree, owner_word=True)
-        merged = self.merges("master")[0]
+        merged = self.merged_after_the_word()
         for _ in range(2):
             batch_delivery.finish_live(self.repo, self.port, 3, branch=BRANCH, executor=EXECUTOR,
                                        evidence=self.evidence(merged))
@@ -603,11 +657,13 @@ class Handoff(BatchCase):
         base.update(kw)
         return live_handoff.Lease(**base)
 
-    def allow(self, handoff_, step="game", **kw):
-        kw.setdefault("actor", live_handoff.MAIN)
-        kw.setdefault("channel", Channel())
+    def allow(self, handoff_, step="game", channel=None, **kw):
+        """The gate with a stand-in channel installed (the real one does not exist: `_channel` is `NO_CHANNEL`)."""
+        from unittest import mock
+        kw.setdefault("session", self.SESSION)
         kw.setdefault("lease", self.lease())
-        return live_handoff.authorize(handoff_, step=step, repo=self.repo, now=self.NOW, **kw)
+        with mock.patch.object(live_handoff, "_channel", Channel() if channel is None else channel):
+            return live_handoff.authorize(handoff_, step=step, repo=self.repo, now=self.NOW, **kw)
 
     def test_the_handoff_is_bound_to_the_head_and_names_the_commands_and_the_resource(self):
         prepared, head = self.prepared()
@@ -624,18 +680,33 @@ class Handoff(BatchCase):
         prepared, _ = self.prepared()
         for step in ("lease", "game", "read"):
             with self.assertRaises(live_handoff.Denied) as denied:
-                live_handoff.authorize(prepared, step=step, actor=live_handoff.MAIN, repo=self.repo, now=self.NOW,
+                live_handoff.authorize(prepared, step=step, session=self.SESSION, repo=self.repo, now=self.NOW,
                                        lease=self.lease())
             self.assertIn("channel", str(denied.exception))
         with self.assertRaises(live_handoff.Denied):
             self.allow(prepared, channel=live_handoff.NO_CHANNEL)
 
+    def test_a_caller_cannot_bring_its_own_channel_or_its_own_label_of_who_it_is(self):
+        prepared, _ = self.prepared()
+        with self.assertRaises(TypeError):
+            live_handoff.authorize(prepared, step="game", session=self.SESSION, repo=self.repo, now=self.NOW,
+                                   lease=self.lease(), channel=Channel())
+        with self.assertRaises(TypeError):
+            live_handoff.authorize(prepared, step="game", actor="main-session", repo=self.repo, now=self.NOW,
+                                   lease=self.lease())
+
+    def test_nothing_of_the_harness_but_the_gate_itself_asks_for_a_live_effect(self):
+        root = Path(__file__).resolve().parent.parent / "agent_harness"
+        users = [p.name for p in root.glob("*.py") if p.name != "live_handoff.py"
+                 and re.search(r"^\s*(from\s+\S*live_handoff|import\s+\S*live_handoff|from\s+\.\s+import\s+.*live_handoff)",
+                               p.read_text(), re.M)]
+        self.assertEqual(users, [])
     def test_a_background_session_is_denied_the_game_the_stand_server_and_the_lease(self):
         prepared, _ = self.prepared()
-        for actor in (live_handoff.BACKGROUND, "worker", "", None):
+        for session in ("background", "worker", "", None, "hermes:other"):
             for step in ("lease", "game", "read"):
                 with self.assertRaises(live_handoff.Denied) as denied:
-                    self.allow(prepared, step=step, actor=actor)
+                    self.allow(prepared, step=step, session=session)
                 self.assertIn("main session", str(denied.exception))
 
     def test_a_step_that_is_not_in_the_prepared_scenario_is_denied(self):

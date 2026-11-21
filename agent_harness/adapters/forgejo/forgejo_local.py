@@ -125,3 +125,37 @@ class ForgejoBatch(ForgejoHandoff):
             end = header_end(lines)
             lines = [f"{prefix} —" if i < end and line.startswith(prefix) else line for i, line in enumerate(lines)]
             flow.set_body(holder, "\n".join(lines) + ("\n" if task.body.endswith("\n") else ""))
+
+    ASK = "Жду слова владельца на вливание, голова партии: "
+
+    def asked(self, number):
+        """`(head or None, word)` events of the journal in order: an ask of this module, or a comment that starts as the
+        owner's word does."""
+        flow = self.flow
+        for comment in flow.claims.journal(number):
+            text = (comment.get("body") or "").strip()
+            if text.startswith(self.ASK):
+                yield "ask", text.removeprefix(self.ASK).strip()
+            elif text.startswith(flow.form.owner_word_prefix.strip()):
+                yield "word", text
+
+    def ask_word(self, number, head):
+        """Asks the owner, on the card, for the word to merge `head`; once per head, a newer ask replaces the older."""
+        with neutral(f"ask the owner about #{number}"):
+            events = list(self.asked(number))
+            asks = [value for kind, value in events if kind == "ask"]
+            if asks and asks[-1] == head:
+                return
+            self.flow.issues.comment(number, self.ASK + head)
+
+    def owner_word(self, number, head):
+        """The owner's word written after the latest ask and before any newer one, for exactly this head; else None.
+        A word is the comment that starts with the card form's owner-word prefix: the harness never writes one."""
+        with neutral(f"owner word of #{number}"):
+            current, found = None, None
+            for kind, value in self.asked(number):
+                if kind == "ask":
+                    current, found = value, None
+                elif current == head:
+                    found = value
+            return found

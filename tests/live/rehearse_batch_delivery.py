@@ -209,19 +209,22 @@ def rehearse(api, token_file, work):
     now = 1_000_000.0
     lease = live_handoff.Lease("L-1", "hermes:main-rehearsal", now + 600)
 
-    def denied(**kw):
+    def denied(channel=None, **kw):
+        """The gate with a stand-in channel installed for this call only (`_channel` is `NO_CHANNEL` otherwise)."""
         kw.setdefault("step", "game")
-        kw.setdefault("actor", live_handoff.MAIN)
-        kw.setdefault("channel", Channel())
+        kw.setdefault("session", handed.holder)
         kw.setdefault("lease", lease)
+        live_handoff._channel = channel or Channel()
         try:
             live_handoff.authorize(handed, repo=repo, now=now, **kw)
             return None
         except live_handoff.Denied as error:
             return str(error)
+        finally:
+            live_handoff._channel = live_handoff.NO_CHANNEL
 
     check("no channel: nothing is permitted", denied(channel=live_handoff.NO_CHANNEL) is not None)
-    check("a background session is denied the game", denied(actor=live_handoff.BACKGROUND) is not None)
+    check("a background session is denied the game", denied(session="worker") is not None)
     check("an expired lease is denied", "expired" in (denied(lease=live_handoff.Lease("L-1", handed.holder, now - 1)) or ""))
     check("the main session with a channel and a live lease is permitted", denied() is None)
     ev_stale = live_handoff.Evidence(sha=git(repo, "rev-parse", "master"), passed=True, cleanup_complete=True)
@@ -304,7 +307,12 @@ def rehearse(api, token_file, work):
     check("no owner word: the merge waits, the checker is awaiting-merge",
           result.phase == "PAUSED" and git(repo, "rev-parse", "master") == master and status(a3) == ("awaiting-merge",),
           str(status(a3)))
-    result = deliver(a3, branch, atree, owner_word=True)
+    asked = [c["body"] for c in flow.claims.journal(a3) if c["body"].startswith("Жду слова владельца")]
+    check("the owner was asked once on the check card, for this head",
+          len(asked) == 1 and asked[0].endswith(git(repo, "rev-parse", branch)), str(asked)[-30:])
+    check("...and a second pass without the owner's word stays paused", deliver(a3, branch, atree).phase == "PAUSED")
+    flow.issues.comment(a3, "Слово владельца: влей партию A")        # the owner's word, as the owner writes it
+    result = deliver(a3, branch, atree)
     merged = merges("master")[0]
     check("with the word it merges and awaits the live check",
           result.phase == "LIVE_PENDING" and all(status(n) == ("awaiting-live-check",) for n in (a1, a2, a3)),

@@ -167,6 +167,38 @@ class BatchPort(FlowCase):
         self.port().drop_batch(holder)
         self.assertEqual(self.writes(), [])
 
+    def say(self, number, text):
+        """A comment of somebody else (the owner), numbered as the server numbers them."""
+        self.server.comments[number].append({"id": self.server.next_id, "body": text, "html_url": "x", "assets": []})
+        self.server.next_id += 1
+
+    def comments(self, number):
+        return [c["body"] for c in self.server.comments.get(number, [])]
+
+    def test_the_owner_is_asked_once_per_head_and_a_word_before_the_ask_does_not_count(self):
+        _, ids = self.batch("in-batch", "in-batch", "in-batch")
+        head, check = "a" * 40, ids[2]
+        self.port().ask_word(check, "b" * 40)                        # an old ask
+        self.say(check, "Слово владельца: влей")
+        self.assertIsNone(self.port().owner_word(check, head))        # no ask for this head yet
+        self.port().ask_word(check, head)
+        self.port().ask_word(check, head)
+        self.assertEqual(len([c for c in self.comments(check) if head[:12] in c]), 1)
+        self.assertIsNone(self.port().owner_word(check, head))        # the word above came before the ask
+        self.say(check, "Слово владельца: влей")
+        self.assertEqual(self.port().owner_word(check, head), "Слово владельца: влей")
+
+    def test_a_word_for_another_head_or_a_plain_comment_is_no_word(self):
+        _, ids = self.batch("in-batch", "in-batch", "in-batch")
+        check, head = ids[2], "c" * 40
+        self.port().ask_word(check, head)
+        self.say(check, "ok, влейте")
+        self.assertIsNone(self.port().owner_word(check, head))
+        self.port().ask_word(check, "d" * 40)                          # a newer head: asked again, the word is for it
+        self.say(check, "Слово владельца: влей")
+        self.assertIsNone(self.port().owner_word(check, head))
+        self.assertEqual(self.port().owner_word(check, "d" * 40), "Слово владельца: влей")
+
 
 if __name__ == "__main__":
     unittest.main()

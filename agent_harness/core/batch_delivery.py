@@ -313,11 +313,12 @@ def load_state(repo, branch):
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests, evidence=None, owner_word=False,
-            identity=None, utc=False, wait=LOCK_WAIT):
+def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests, evidence=None, identity=None,
+            utc=False, wait=LOCK_WAIT):
     """The check task's delivery of the batch. `run_tests(worktree)` is the final run on the batch head (True on a
-    pass). `evidence` is the live check's result for the head (live_handoff.Evidence); `owner_word` is the owner's
-    word to merge a batch whose live check follows the merge. Returns `Delivered`; raises a `BatchError`."""
+    pass). `evidence` is the live check's result for the head (live_handoff.Evidence). A batch whose live check
+    follows the merge waits for the owner's word, which is read from the tracker (`port.owner_word`), bound to this
+    head, never passed in. Returns `Delivered`; raises a `BatchError`."""
     view = batch_of(port, number, branch)
     if view.members[-1].number != number:
         raise Foreign(f"#{number} is not the check task of {branch}")
@@ -329,8 +330,8 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
         touches = delivery_of(changed(repo, git(repo, "merge-base", target, head), head))
     mode = classify(view.members, touches)
     if not merged:
-        merged = pre_merge(repo, port, view, branch, target, worktree, run_tests, evidence, owner_word, mode, touches,
-                           executor, identity, utc, wait, head)
+        merged = pre_merge(repo, port, view, branch, target, worktree, run_tests, evidence, mode, touches, executor,
+                           identity, utc, wait, head)
         if merged is None:
             return Delivered("PAUSED", mode)
     save_state(repo, branch, mode=mode, merged=merged, target=target, checker=number,
@@ -346,8 +347,8 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     return Delivered("LIVE_PENDING" if mode == "after" else "MERGED", mode, merged)
 
 
-def pre_merge(repo, port, view, branch, target, worktree, run_tests, evidence, owner_word, mode, touches, executor,
-              identity, utc, wait, head):
+def pre_merge(repo, port, view, branch, target, worktree, run_tests, evidence, mode, touches, executor, identity,
+              utc, wait, head):
     if worktrees(repo).get(os.path.realpath(worktree)) != branch:
         raise Foreign(f"{worktree} is not a worktree on the batch branch {branch}: the check runs on the branch itself")
     if not clean(worktree) or git(worktree, "rev-parse", "HEAD") != head:
@@ -366,9 +367,12 @@ def pre_merge(repo, port, view, branch, target, worktree, run_tests, evidence, o
         raise TestsFailed(f"the final tests failed on {head[:9]}")
     if ref_of(repo, branch) != head or git(worktree, "rev-parse", "HEAD") != head or not clean(worktree):
         raise Stale(f"{branch} moved while the tests ran; the run was on {head[:9]}")
-    if mode == "after" and not owner_word:
-        port.settle(view.members[-1].number, AWAITING_MERGE, executor)
-        return None
+    if mode == "after":
+        checker = view.members[-1]
+        port.ask_word(checker.number, head)
+        if not port.owner_word(checker.number, head):
+            port.settle(checker.number, AWAITING_MERGE, executor)
+            return None
     return locked(repo, wait, lambda: merge_into_target(repo, branch, target, head, view.members[-1], identity, utc))
 
 
@@ -441,9 +445,13 @@ def finish_live(repo, port, number, *, branch, executor, evidence):
     merged = state.get("merged")
     if not merged or state.get("mode") != "after" or state.get("checker") != number:
         raise Refused(f"{branch}: no merged batch awaits a live check for #{number}")
-    if not evidence_valid(repo, evidence, merged, exact=True):
+    target = state["target"]
+    current = ref_of(repo, target)
+    if not evidence_valid(repo, evidence, merged, exact=True) or not is_ancestor(repo, merged, current) \
+            or delivery_of(changed(repo, merged, current)):
         raise EvidenceMissing(f"{branch}: a live check of the merged head {merged[:9]} that passed with its cleanup "
-                              "done is needed")
+                              f"done is needed, and {target} must not have changed a delivery path since "
+                              f"({current[:9]})")
     for member_number in state["members"]:
         try:
             port.settle(member_number, VERIFIED, executor)
