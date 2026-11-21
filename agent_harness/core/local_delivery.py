@@ -20,6 +20,7 @@ agent-coordination.md) itself, in this order:
   it (DONE); the run stays `STATUS_PENDING` and the next pass repeats the same call.
 """
 import fcntl
+import json
 import os
 import re
 import subprocess
@@ -68,6 +69,18 @@ def exclusive(path, wait):
 # -- start ---------------------------------------------------------------------------------------------------
 
 
+def worktrees(repo):
+    """`{path: branch or None}` of the repository's worktrees."""
+    found, path = {}, None
+    for line in git(repo, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            path = line.removeprefix("worktree ")
+            found[path] = None
+        elif line.startswith("branch ") and path:
+            found[path] = line.removeprefix("branch refs/heads/")
+    return found
+
+
 def take(project, number, run_id, port):
     """Reads the card and claims it for the run's executor; returns the `Look`. Every refusal is a `KanbanError`
     raised before anything exists: no worktree, no branch, no board task."""
@@ -107,15 +120,32 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
         if (kanban_run.runs_dir(state_dir) / f"{run_id}.json").exists():
             raise kanban_run.KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
         look = take(project, number, run_id, port)
+        before = worktrees(project.repo)
         try:
-            return make(trailer=look.reference, executor=executor_of(run_id), title=look.title)
-        except BaseException:
-            if not (kanban_run.runs_dir(state_dir) / f"{run_id}.json").exists():
-                try:
-                    port.release(number, executor_of(run_id))     # no run took it over: back to the pool
-                except handoff.HandoffError:
-                    pass
+            return make(trailer=look.reference, executor=executor_of(run_id))
+        except BaseException as failure:
+            give_back(project, state_dir, run_id, number, port, before, failure)
             raise
+
+
+def give_back(project, state_dir, run_id, number, port, before, failure):
+    """A start that failed before a board task took the card over leaves nothing behind and gives the claim back to
+    the pool. A run file (a failed `prepare`) stays, with its worktree, for the owner to look at."""
+    path = kanban_run.runs_dir(state_dir) / f"{run_id}.json"
+    run = json.loads(path.read_text()) if path.exists() else None
+    if run and run.get("tasks"):
+        return
+    if run is None:
+        for tree, branch in worktrees(project.repo).items():
+            if tree not in before:
+                subprocess.run(["git", "-C", str(project.repo), "worktree", "remove", "--force", tree], capture_output=True)
+                if branch:
+                    subprocess.run(["git", "-C", str(project.repo), "branch", "-D", branch], capture_output=True)
+    try:
+        port.release(number, executor_of(run_id))
+    except handoff.HandoffError as error:
+        raise kanban_run.KanbanError(f"{run_id}: {failure}; and the claim could not be given back ({error}): release "
+                                     "it by hand") from failure
 
 
 # -- deliver -------------------------------------------------------------------------------------------------
@@ -168,11 +198,9 @@ def message_problems(worktree, target, head, reference):
     return problems
 
 
-def precheck(project, state_dir, s, tracker, notify, head):
-    """Before the project check: the card is still the run's and the commits are in order. Returns the phase to stop
-    with, or None to go on. A card that cannot be read raises `HandoffError`: nothing changes."""
-    port = handoff.build(tracker, project)
-    look = port.look(s["number"])
+def changed_under_the_run(state_dir, s, notify, look):
+    """The card is no longer the run's to merge (a live step appeared, it was released or retaken): the phase to stop
+    with, else None."""
     executor = s.get("executor") or executor_of(s["id"])
     if look.live:
         return stop(state_dir, s, notify, "live step", "у карточки появился живой шаг; живая проверка остаётся на "
@@ -180,6 +208,17 @@ def precheck(project, state_dir, s, tracker, notify, head):
     if not look.open or look.holder != executor:
         return stop(state_dir, s, notify, f"held by {look.holder}", f"карточку держит {look.holder or 'никто'}, а не "
                     f"{executor}; не вливаю.")
+    return None
+
+
+def precheck(project, state_dir, s, tracker, notify, head):
+    """Before the project check: the card is still the run's and the commits are in order. Returns the phase to stop
+    with, or None to go on. A card that cannot be read raises `HandoffError`: nothing changes."""
+    port = handoff.build(tracker, project)
+    look = port.look(s["number"])
+    stopped = changed_under_the_run(state_dir, s, notify, look)
+    if stopped:
+        return stopped
     problems = message_problems(Path(s["worktree"]), s["target"], head, look.reference)
     if problems:
         return kanban_run.verify_failed(project, state_dir, s, "The commits are not ready to be merged:\n- "
@@ -242,6 +281,10 @@ def integrate(project, state_dir, s, tracker, notify, head):
     """The merge of the checked head, then its status. Returns the run's phase."""
     port = handoff.build(tracker, project)
     look = port.look(s["number"])
+    if not merged_in(project.repo, s["target"], head):      # the check ran long: the card may have moved meanwhile
+        stopped = changed_under_the_run(state_dir, s, notify, look)
+        if stopped:
+            return stopped
     common = git(project.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     try:
         with exclusive(Path(common) / "integration.lock", LOCK_WAIT):
@@ -250,6 +293,7 @@ def integrate(project, state_dir, s, tracker, notify, head):
         return wait(state_dir, s, notify, "integration.lock занят другим вливанием")
     if outcome == "wait":
         return wait(state_dir, s, notify, detail)
+    s.pop("waiting", None)            # the next wait is a new one, told again (saved by whatever follows)
     if outcome == "conflict":
         return kanban_run.verify_failed(
             project, state_dir, s, f"Merging {head[:9]} into {s['target']} conflicts in {', '.join(detail)}; the merge was "

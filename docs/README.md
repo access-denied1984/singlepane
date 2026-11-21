@@ -95,9 +95,10 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
 - Start (a tick or `harness kanban start`, which refuse `--on`/`--on-pr`): the card is read and must be open, free,
   takeable and without a live step; it is claimed for the executor `harness:<run>` before any worktree, branch or board
   task exists. A claim lost to another executor (a `/task` session) leaves nothing behind; two starts of one card meet at
-  a per-run lock and make one run. A worktree that cannot be made gives the claim back to the pool.
+  a per-run lock and make one run. A start that fails before a board task exists (the worktree, `prepare`) removes what it made, gives the claim back to
+  the pool and, when it cannot, says so; a failed `prepare` keeps its run file for the owner.
 - Deliver (sweep): the board task is done and the worktree clean; the card is still held by the run and has no live
-  step (else `WAITING_OWNER`); every commit above the target carries `Task: <ID> #<N>` and passes the repository's
+  step, checked before the project check and again before the merge (else `WAITING_OWNER`); every commit above the target carries `Task: <ID> #<N>` and passes the repository's
   `commit-msg` hook (else a fix task to the worker, at most twice, then the owner); the project check passes on the head;
   then under `<git common dir>/integration.lock` the main tree must be clean and on the target (else the run waits and
   the owner hears it once) and `git merge --no-ff -m "Merge <ID> #<N>: <name>"` runs. A conflict is aborted at once and

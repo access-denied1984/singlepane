@@ -348,6 +348,35 @@ class Start(LocalCase):
         self.assertFalse((self.state_dir / "kanban" / "acme-7.json").exists())
 
 
+class FailedStart(LocalCase):
+    def test_a_failed_prepare_gives_the_claim_back_and_keeps_the_run_for_the_owner(self):
+        self.project = Project(**{**self.project.__dict__, "prepare": "exit 3"})
+        with self.assertRaisesRegex(kanban_run.KanbanError, "prepare failed"):
+            self.start()
+        self.assertEqual(self.port.released, [(7, "harness:acme-7")])
+        self.assertEqual(self.run_state()["phase"], "PREPARE_FAILED")
+        self.assertTrue((self.repo / ".worktrees" / "acme-7").is_dir())
+        self.assertFalse(self.log.exists())
+
+    def test_a_start_that_fails_after_the_worktree_removes_it_and_the_branch(self):
+        real = kanban_run.save
+
+        def fail(state_dir, s):
+            raise OSError("disk full")
+        with mock.patch.object(kanban_run, "save", fail), self.assertRaises(OSError):
+            self.start()
+        self.assertFalse((self.repo / ".worktrees" / "acme-7").exists())
+        self.assertEqual(git(self.repo, "branch", "--list", "feat/*"), "")
+        self.assertEqual(self.port.released, [(7, "harness:acme-7")])
+        self.assertIs(kanban_run.save, real)
+
+    def test_a_claim_that_cannot_be_given_back_is_said(self):
+        git(self.repo, "branch", "feat/acme-7/acme-tracker-harness-7-make-x-fast")
+        self.port.release = mock.Mock(side_effect=handoff.HandoffError("tracker down"))
+        with self.assertRaisesRegex(kanban_run.KanbanError, "release it by hand"):
+            self.start()
+
+
 class Guards(LocalCase):
     def test_a_dirty_main_tree_waits_and_the_next_pass_merges(self):
         self.finish_work()
@@ -397,8 +426,31 @@ class Guards(LocalCase):
     def test_the_head_that_was_checked_is_the_head_that_is_merged(self):
         s = self.finish_work()
         self.assertEqual(self.deliver(), "MERGED")
+        merge = self.merges()[0]
         self.assertEqual(self.run_state()["verified"], git(s["worktree"], "rev-parse", "HEAD"))
-        self.assertEqual(self.run_state()["merged_head"], self.run_state()["verified"])
+        self.assertEqual(git(self.repo, "rev-parse", f"{merge}^2"), self.run_state()["verified"])
+
+    def test_a_card_released_while_the_check_ran_is_not_merged(self):
+        self.finish_work()
+
+        def released_meanwhile(*args, **kw):      # the project check took long: the card moved under the run
+            self.port.cards[7].update(holder="hermes:task")
+        with mock.patch.object(local_delivery, "precheck", side_effect=lambda *a, **k: released_meanwhile()):
+            self.assertEqual(self.deliver(), "WAITING_OWNER")
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.port.finished, [])
+
+    def test_a_wait_that_comes_again_after_a_conflict_is_told_again(self):
+        self.finish_work()
+        (self.repo / "stray.txt").write_text("mine")
+        self.deliver()
+        self.assertEqual(len(self.sent), 1)
+        (self.repo / "stray.txt").unlink()
+        (self.repo / "x.py").write_text("x = 3\nline = 1\n")
+        git(self.repo, "add", "x.py")
+        git(self.repo, *ID, "commit", "-q", "-m", "other work")
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        self.assertNotIn("waiting", self.run_state())
 
 
 class Conflict(LocalCase):
@@ -493,7 +545,15 @@ class Sweep(LocalCase):
 
         def boom(*_a, **_k):
             raise AssertionError("a pull-request call from a local delivery")
-        self.assertEqual(self.sweep(pr_view=boom, merge=boom, retarget=boom, is_ancestor=boom), {"acme-7": "MERGED"})
+        real = subprocess.run
+
+        def guarded(argv, *a, **k):
+            if argv[0] == "gh" or "fetch" in argv or "push" in argv:
+                raise AssertionError(f"a remote call from a local delivery: {argv}")
+            return real(argv, *a, **k)
+        with mock.patch.object(subprocess, "run", guarded):
+            changed = self.sweep(pr_view=boom, merge=boom, retarget=boom, is_ancestor=boom, latest_release=boom)
+        self.assertEqual(changed, {"acme-7": "MERGED"})
 
     def test_a_sweep_finishes_a_pending_status(self):
         self.finish_work()
@@ -530,6 +590,29 @@ class Planner(unittest.TestCase):
         self.assertFalse(delivery.uses_prs(project))
         self.assertTrue(delivery.uses_prs(Project(name="p", repo="/r", key="x", delivery="pr")))
         self.assertFalse(delivery.acts(Project(name="p", repo="/r", key="x", delivery="preview")))
+
+
+class Surroundings(unittest.TestCase):
+    """The machine-wide parts of a pass that read GitHub leave a local project out."""
+
+    def machine(self):
+        projects = {"loc": Project(name="loc", repo="/loc", key="loc", delivery="local"),
+                    "pr": Project(name="pr", repo="/pr", key="pr", delivery="pr")}
+        return config.Machine({}, {}, None, projects)
+
+    def test_the_doctor_asks_for_the_github_login_only_for_a_pull_request_project(self):
+        from agent_harness import doctor
+        projects = self.machine().projects
+        names = lambda *keys: [check[0] for check in doctor.checks(config.Machine({}, {}, None, {k: projects[k] for k in keys}))]
+        self.assertNotIn("GitHub login", names("loc"))
+        self.assertIn("GitHub login", names("pr"))
+
+    def test_the_watch_does_not_ask_github_about_a_local_project(self):
+        from agent_harness import watch
+        asked = []
+        with mock.patch.object(watch, "repo_slug", side_effect=lambda repo: asked.append(repo) or "o/r"):
+            watch.urls(self.machine())
+        self.assertEqual(asked, ["/pr"])
 
 
 class Configuration(unittest.TestCase):
@@ -572,7 +655,8 @@ class Configuration(unittest.TestCase):
 
 
 class Tick(unittest.TestCase):
-    """A real tick of a local project sweeps and starts it, shows a live card as waiting, and never calls `gh`."""
+    """A real tick of a local project sweeps and starts it, shows a live card as waiting, and never calls `gh`.
+    The sweep and the start are stubs here: the real ones are the `Sweep` and `Start` cases."""
 
     class Port:
         def access(self):

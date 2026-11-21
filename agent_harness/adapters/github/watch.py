@@ -64,7 +64,8 @@ def repo_slug(repo):
 
 
 def urls(machine):
-    slugs = sorted({repo_slug(project.repo) for project in machine.projects.values()})
+    # a local delivery has no GitHub repository to watch: it is not asked about
+    slugs = sorted({repo_slug(project.repo) for project in machine.projects.values() if project.delivery != "local"})
     return [f"{API}/notifications"] + [f"{API}/repos/{slug}/events?per_page=1" for slug in slugs]
 
 

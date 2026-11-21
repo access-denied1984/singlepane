@@ -201,8 +201,7 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
                                                               reviewer=reviewer, **local))
 
 
-def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=(), trailer=None, executor=None,
-             title=None):
+def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=(), trailer=None, executor=None):
     run_id = f"{project.key}-{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
         raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
