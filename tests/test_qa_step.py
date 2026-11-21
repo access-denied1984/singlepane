@@ -43,24 +43,41 @@ class Board:
         return args[args.index("--body") + 1]
 
 
+POLICY = "11111111-1111-4111-8111-111111111111"
+SCOPE = {"resourceSelectors": [{"kind": "world", "poolId": "22222222-2222-4222-8222-222222222222"}],
+         "actions": ["game.read", "game.operate"]}
+CREATE_KEYS = {"schemaVersion", "purpose", "externalRef", "policyId", "requestedScope"}
+
+
 class Server:
-    """The allocation API: POST /allocations, POST /allocations/<id>/heartbeat, DELETE /allocations/<id>."""
+    """The real allocation API of acme (contract/src/allocations.ts, allocations.controller.ts): the strict create body
+    (`schemaVersion`, `purpose`, `policyId`, `requestedScope`, `externalRef`), the answer `{allocation: {id, ...},
+    resources}`, a heartbeat that takes `{}` and nothing else, DELETE of the id. `down` makes a DELETE fail."""
 
     def __init__(self):
-        self.calls, self.alive, self.count = [], set(), 0
+        self.calls, self.alive, self.count, self.delete_status = [], set(), 0, 200
 
     def __call__(self, method, url, body=None, token=None):
         self.calls.append((method, url.split("//", 1)[1].split("/", 1)[1], body, token))
         path = url.rsplit("/allocations", 1)[1]
         if method == "POST" and path == "":
+            if not isinstance(body, dict) or not CREATE_KEYS >= set(body) >= CREATE_KEYS - {"externalRef"} \
+                    or body["schemaVersion"] != 1 or not body["purpose"] or not body["policyId"] \
+                    or set(body["requestedScope"]) != {"resourceSelectors", "actions"}:
+                return 400, {"code": "invalid_allocation"}
             self.count += 1
             self.alive.add(f"a-{self.count}")
-            return 201, {"id": f"a-{self.count}", "connection": {"host": "stand-1", "port": 7001}}
+            return 201, {"allocation": {"id": f"a-{self.count}", "state": "active"},
+                         "resources": [{"kind": "world", "id": "w-1", "host": "stand-1", "port": 7001}]}
         alloc = path.split("/")[1]
         if method == "POST":
+            if body != {}:
+                return 400, {"code": "invalid_allocation_heartbeat"}
             return (200, {}) if alloc in self.alive else (404, {})
+        if self.delete_status >= 400:
+            return self.delete_status, {}
         self.alive.discard(alloc)
-        return 204, {}
+        return 200, {}
 
     def verbs(self):
         return [(m, p) for m, p, *_ in self.calls]
@@ -71,7 +88,8 @@ class StepCase(unittest.TestCase):
         self.board, self.server, self.saved = Board(), Server(), []
         self.state = {"id": "acme-9", "ref": "ACME-9", "number": 9, "title": "Check", "worktree": "/w/acme-9",
                     "worker": "claude-a", "reviewer": "codex-r", "target": "master", "tasks": ["t_0"]}
-        self.project = Project(name="p", repo="/r", key="acme", tester="tester", allocations="https://stand:9000")
+        self.project = Project(name="p", repo="/r", key="acme", tester="tester", allocations="https://stand:9000",
+                               allocation_policy=POLICY, allocation_scope=SCOPE)
 
     def step(self, project=None, run=None, **kw):
         kw.setdefault("http", self.server)
@@ -85,7 +103,9 @@ class Start(StepCase):
     def test_the_first_call_asks_the_server_for_an_allocation_and_creates_the_testers_task_and_waits(self):
         self.assertIsNone(self.step()(HEAD, "before"))
         self.assertEqual(self.server.verbs(), [("POST", "allocations")])
-        self.assertEqual(self.server.calls[0][2]["sha"], HEAD)
+        body = self.server.calls[0][2]
+        self.assertEqual((body["schemaVersion"], body["policyId"], body["requestedScope"]), (1, POLICY, SCOPE))
+        self.assertIn(HEAD, body["externalRef"]["key"])
         (create,) = self.board.created
         self.assertEqual(create[create.index("--assignee") + 1], "tester")
         body = self.board.body()
@@ -106,6 +126,7 @@ class Start(StepCase):
             token.write("s3cret\n")
             token.flush()
             step = self.step(Project(name="p", repo="/r", key="acme", tester="tester", allocations="https://stand:9000",
+                                     allocation_policy=POLICY, allocation_scope=SCOPE,
                                      allocations_token_file=token.name))
             step(HEAD, "after")
         self.assertEqual(self.server.calls[0][3], "s3cret")
@@ -180,6 +201,89 @@ class Result(StepCase):
         calls = len(self.server.calls)
         self.assertEqual(step(HEAD, "before").outcome, "pass")
         self.assertEqual((len(self.server.calls), len(self.board.created)), (calls, 1))
+
+
+class Refused(StepCase):
+    def started(self):
+        step = self.step()
+        step(HEAD, "before")
+        return step
+
+    def test_a_pass_without_evidence_is_no_pass(self):
+        for metadata in ({"verdict": "pass", "sha": HEAD}, {"verdict": "pass", "sha": HEAD, "evidence": []},
+                         {"verdict": "pass", "sha": HEAD, "evidence": ["  "]}):
+            with self.subTest(metadata=metadata):
+                self.setUp()
+                step = self.started()
+                self.board.shown["t_1"] = {"task": {"id": "t_1", "status": "done"}, "runs": [
+                    {"outcome": "completed", "summary": "", "metadata": metadata}]}
+                with self.assertRaises(check_step.CheckError) as stopped:
+                    step(HEAD, "before")
+                self.assertIn("evidence", str(stopped.exception))
+                self.assertNotIn("verdict", self.state["check"])
+
+    def test_a_delete_that_fails_keeps_the_allocation_open_and_takes_no_verdict_until_it_closes(self):
+        step = self.started()
+        self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
+        self.server.delete_status = 500
+        with self.assertRaises(check_step.CheckError) as stopped:
+            step(HEAD, "before")
+        self.assertIn("a-1", str(stopped.exception))
+        self.assertEqual(self.server.alive, {"a-1"})
+        self.assertFalse(self.state["check"].get("closed"))
+        self.server.delete_status = 200
+        self.assertEqual(step(HEAD, "before").outcome, "pass")        # the repeat closes it, then answers
+        self.assertEqual(self.server.alive, set())
+
+    def test_a_server_that_is_gone_at_the_delete_is_the_same_refusal(self):
+        calls = []
+
+        def gone(method, url, body=None, token=None):
+            calls.append(method)
+            if method == "DELETE":
+                raise check_step.CheckError("DELETE: connection refused")
+            return self.server(method, url, body, token)
+        step = self.step(http=gone)
+        step(HEAD, "before")
+        self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
+        with self.assertRaises(check_step.CheckError):
+            step(HEAD, "before")
+        self.assertFalse(self.state["check"].get("closed"))
+
+    def test_an_allocation_that_is_already_gone_at_the_delete_counts_as_closed(self):
+        step = self.started()
+        self.board.finish("t_1", verdict="fail", sha=HEAD, evidence="x")
+        self.server.delete_status = 404
+        self.assertEqual(step(HEAD, "before").outcome, "fail")
+        self.assertTrue(self.state["check"]["closed"])
+
+    def test_a_result_for_another_head_is_not_kept_the_next_pass_asks_for_a_new_step(self):
+        step = self.started()
+        self.board.finish("t_1", verdict="pass", sha=OTHER, evidence="x")
+        self.assertEqual(step(HEAD, "before").sha, OTHER)           # returned once, so the caller refuses it
+        self.assertIsNone(step(HEAD, "before"))                      # then it is void: a new task for this head
+        self.assertEqual(len(self.board.created), 2)
+        self.assertEqual(self.state["check"]["task"], "t_2")
+        self.assertNotIn("verdict", self.state["check"])
+        self.assertEqual(self.server.alive, {"a-2"})
+
+    def test_a_project_with_a_server_and_no_policy_or_scope_asks_nothing(self):
+        for kw in ({"allocation_policy": None}, {"allocation_scope": {}}):
+            with self.subTest(kw=kw):
+                self.setUp()
+                project = Project(name="p", repo="/r", key="acme", tester="tester", allocations="https://stand:9000",
+                                  **{"allocation_policy": POLICY, "allocation_scope": SCOPE, **kw})
+                with self.assertRaises(check_step.CheckError) as stopped:
+                    self.step(project)(HEAD, "before")
+                self.assertIn("allocation_", str(stopped.exception))
+                self.assertEqual((self.server.calls, self.board.created), ([], []))
+
+    def test_the_answer_of_the_real_server_nests_the_allocation_and_a_refusal_is_quoted(self):
+        def refusing(method, url, body=None, token=None):
+            return 400, {"code": "invalid_allocation", "errors": [{"path": ["policyId"]}]}
+        with self.assertRaises(check_step.CheckError) as stopped:
+            self.step(http=refusing)(HEAD, "before")
+        self.assertIn("invalid_allocation", str(stopped.exception))
 
 
 class Voided(StepCase):
@@ -265,6 +369,60 @@ class Http(unittest.TestCase):
         self.httpd.shutdown()
         with self.assertRaises(check_step.CheckError):
             check_step.http_json("POST", f"{self.url}/allocations", {}, timeout=2)
+
+
+class Wire(StepCase):
+    """The step over real HTTP (`http_json`, no fake of the client) against a local server that answers as acme's
+    allocations controller does: strict create body, `{allocation, resources}`, a heartbeat of `{}`, DELETE."""
+
+    def setUp(self):
+        super().setUp()
+        import http.server
+        import threading
+        seen = self.seen = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def reply(self, code, body):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen.append((self.command, self.path, json.loads(raw) if raw else None))
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.peek(int(self.headers.get("Content-Length") or 0)) or b"null")
+                if self.path == "/allocations":
+                    ok = isinstance(body, dict) and set(body) <= CREATE_KEYS and body.get("schemaVersion") == 1 \
+                        and body.get("policyId") == POLICY and set(body.get("requestedScope", {})) == {"resourceSelectors", "actions"}
+                    return self.reply(201, {"allocation": {"id": "a-9"}, "resources": []}) if ok \
+                        else self.reply(400, {"code": "invalid_allocation"})
+                return self.reply(200, {}) if body == {} else self.reply(400, {"code": "invalid_allocation_heartbeat"})
+
+            def do_DELETE(self):
+                self.reply(200, {})
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.project = Project(name="p", repo="/r", key="acme", tester="tester", allocation_policy=POLICY,
+                               allocation_scope=SCOPE, allocations=f"http://127.0.0.1:{self.httpd.server_port}")
+
+    def test_a_whole_step_goes_over_the_wire_in_the_shape_the_server_accepts(self):
+        step = self.step(http=check_step.http_json)
+        self.assertIsNone(step(HEAD, "before"))
+        self.assertIsNone(step(HEAD, "before"))
+        self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="seen")
+        self.assertEqual(step(HEAD, "before").outcome, "pass")
+        self.assertEqual([(m, p) for m, p, _ in self.seen],
+                         [("POST", "/allocations"), ("POST", "/allocations/a-9/heartbeat"),
+                          ("POST", "/allocations/a-9/heartbeat"), ("DELETE", "/allocations/a-9")])
+        self.assertEqual(self.seen[1][2], {})
 
 
 if __name__ == "__main__":

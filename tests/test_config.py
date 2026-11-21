@@ -70,6 +70,28 @@ server = ["server/", "package.json"]
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load_project(project_toml=text if not text.startswith("[") else text)
 
+    def test_a_server_for_the_step_needs_a_tester_a_policy_and_a_scope_at_load_not_at_the_first_check(self):
+        full = {"tester": '"tester"', "allocations": '"https://stand:9000"',
+                "allocation_policy": '"11111111-1111-4111-8111-111111111111"',
+                "allocation_scope": '{resourceSelectors = [{kind = "world", poolId = "22222222-2222-4222-8222-222222222222"}], '
+                                    'actions = ["game.read"]}'}
+        render = lambda keep: "".join(f"{k} = {v}\n" for k, v in full.items() if k in keep)       # noqa: E731
+        project = self.load_project(extra=render(full))
+        self.assertEqual((project.allocation_policy, project.allocation_scope["actions"]),
+                         ("11111111-1111-4111-8111-111111111111", ["game.read"]))
+        for missing in ("tester", "allocation_policy", "allocation_scope"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(config.ConfigError, missing):
+                self.load_project(extra=render(set(full) - {missing}))
+        for bad in ('allocation_scope = {actions = []}', 'allocation_scope = "x"', 'allocation_policy = 5'):
+            with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
+                self.load_project(extra=render({"tester", "allocations"}) + bad + "\n"
+                                  + ("" if "policy" in bad else 'allocation_policy = "p"\n')
+                                  + ("" if "scope" in bad else 'allocation_scope = {resourceSelectors = [], actions = []}\n'))
+
+    def test_a_project_without_a_server_needs_none_of_them(self):
+        project = self.load_project()
+        self.assertEqual((project.allocations, project.allocation_policy, project.allocation_scope), (None, None, {}))
+
     def test_the_owner_s_word_has_no_login_list_any_more(self):
         with self.assertRaisesRegex(config.ConfigError, "owner_logins"):
             self.load_project(extra='owner_logins = ["kirill"]\n')
@@ -124,7 +146,7 @@ key = "EC"
         self.assertTrue(machine.projects)
 
     def test_project_with_defaults_and_key_lookup(self):
-        machine = config.load(shared=None, path=self.write("""
+        machine = config.load(shared=None, projects_dir=self.dir / "none", path=self.write("""
 [pools.c]
 client = "claude"
 [owner]

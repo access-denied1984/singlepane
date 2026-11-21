@@ -718,6 +718,19 @@ class LiveSingle(LocalCase):
         self.assertEqual(self.merges(), [])
         self.assertIn("the door stays shut", self.body_of(self.created()[-1]))
 
+    def test_a_change_of_master_in_a_delivery_path_after_the_check_voids_it_and_merges_nothing(self):
+        head = self.work("server/app.py", "app = 1\n")
+        self.deliver()
+        self.step.says(head, "before")
+        (self.repo / "server").mkdir(exist_ok=True)
+        (self.repo / "server" / "other.py").write_text("other = 1\n")
+        git(self.repo, "add", "server/other.py")
+        git(self.repo, *ID, "commit", "-q", "-m", "other work")
+        master = git(self.repo, "rev-parse", "master")
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        self.assertEqual((git(self.repo, "rev-parse", "master"), self.port.settled_as), (master, []))
+        self.assertIn("server/other.py", self.body_of(self.created()[-1]))
+
     def test_a_result_for_another_head_merges_nothing(self):
         head = self.work("server/app.py", "app = 1\n")
         self.step.answers[(head, "before")] = check_step.Verdict("0" * 40, "before", "pass", "x")

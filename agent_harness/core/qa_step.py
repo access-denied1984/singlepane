@@ -4,15 +4,17 @@ project's settings say who tests and where resources come from.
 
 What one step is:
 
-1. The harness asks the project's server for an Allocation for the time of the step (`POST <allocations>/allocations`),
-   when the project has one; what the server hands back (an id, connection data) goes into the tester's brief.
+1. The harness asks the project's server for an Allocation for the time of the step (`POST <allocations>/allocations`:
+   `schemaVersion`, `purpose`, `externalRef`, the project's `allocation_policy` and `allocation_scope`), when the project
+   has one; what the server hands back (`{allocation: {id, ...}, resources}`) goes into the tester's brief.
 2. The harness creates a board task for the tester: a profile that is neither the author nor the reviewer of the run or
    of any other run of its batch. The tester walks the scenario on the head named in the brief and ends with
    `kanban_complete(metadata={"verdict": "pass" | "fail", "sha": <head>, "evidence": [...]})`.
 3. Every pass of the harness while the tester works is a heartbeat of the Allocation
-   (`POST <allocations>/allocations/<id>/heartbeat`); a server that no longer knows it (its lease ran out) voids the step.
-4. When the task is done, the Allocation is closed (`DELETE`) and the result is returned as a `Verdict` bound to the
-   head the tester reported. The caller compares that head with the one it asked for; the decision is the caller's
+   (`POST <allocations>/allocations/<id>/heartbeat` with `{}`); a server that no longer knows it (its lease ran out) voids the step.
+4. When the task is done, the Allocation is closed (`DELETE`; a refusal or a dead server keeps the step open and the
+   next pass deletes again, and no result is taken before) and the result is returned as a `Verdict` bound to the
+   head the tester reported. A `pass` with no evidence is no result at all. The caller compares that head with the one it asked for; the decision is the caller's
    (the orchestrator's), the step only brings the result.
 
 A step is kept in the run's state under `check`: one per (head, stage). Another head or stage voids it (its Allocation
@@ -93,20 +95,34 @@ class BoardCheck:
         return self.http(method, f"{base}{path}", body, token)
 
     def allocate(self, head, stage):
+        """`POST /allocations` as acme's contract has it (`createAllocationSchema`, strict): the answer is
+        `{allocation: {id, ...}, resources: [...]}`; the policy and the scope are the project's settings."""
+        policy, scope = self.project.allocation_policy, self.project.allocation_scope
+        if not policy or not scope:
+            raise CheckError(f"project {self.project.name} has a server for the step but no `allocation_policy` or "
+                             "`allocation_scope`: the server's create request needs both")
         status, answer = self.server("POST", "/allocations", {
-            "holder": f"harness:{self.run['id']}", "sha": head, "stage": stage, "ttl": TTL})
-        if status not in (200, 201) or not answer.get("id"):
-            raise CheckError(f"the server gave no allocation ({status}): {json.dumps(answer, ensure_ascii=False)[:200]}")
+            "schemaVersion": 1, "purpose": f"check {self.run['ref']} {stage} {head[:9]}",
+            "externalRef": {"namespace": "agent-harness", "key": f"{self.run['id']}:{stage}:{head}"},
+            "policyId": policy, "requestedScope": scope})
+        found = answer.get("allocation") if isinstance(answer, dict) else None
+        if status not in (200, 201) or not isinstance(found, dict) or not found.get("id"):
+            raise CheckError(f"the server gave no allocation ({status}): {json.dumps(answer, ensure_ascii=False)[:300]}")
         return answer
 
     def close(self, record):
-        """Closes the Allocation of a step (once); a server that is gone is not a reason to keep the step."""
+        """Closes the Allocation of a step (once). Only the server's word counts: `closed` is written after a 2xx or a
+        404/410 (it is gone already); a refusal or a server that cannot be reached is a `CheckError` and the step stays
+        open, so the next pass deletes it again."""
         if record.get("allocation") and not record.get("closed"):
             try:
-                self.server("DELETE", f"/allocations/{record['allocation']}")
-            except CheckError:
-                pass
+                status, _ = self.server("DELETE", f"/allocations/{record['allocation']}")
+            except CheckError as error:
+                raise CheckError(f"allocation {record['allocation']} is not closed: {error}") from error
+            if status >= 400 and status not in (404, 410):
+                raise CheckError(f"allocation {record['allocation']} is not closed: DELETE was refused ({status})")
             record["closed"] = True
+            self.save(self.run)
 
     # -- the tester
 
@@ -140,15 +156,19 @@ class BoardCheck:
     def start(self, head, stage):
         profile = self.tester()
         answer = self.allocate(head, stage) if self.project.allocations else {}
-        record = {"sha": head, "stage": stage, **({"allocation": answer["id"]} if answer.get("id") else {})}
+        allocation = (answer.get("allocation") or {}).get("id")
+        record = {"sha": head, "stage": stage, **({"allocation": allocation} if allocation else {})}
         try:
             created = json.loads(self.kanban(
                 "create", f"{self.run['ref']} check {stage} {head[:9]}", "--body", self.brief(head, stage, answer),
                 "--assignee", profile, "--workspace", f"dir:{self.run['worktree']}", "--completion-contract", "local-only",
-                "--max-runtime", "2h", "--idempotency-key", f"harness:{self.run['id']}:check:{stage}:{head}:{answer.get('id', '-')}",
+                "--max-runtime", "2h", "--idempotency-key", f"harness:{self.run['id']}:check:{stage}:{head}:{allocation or '-'}",
                 "--json"))
-        except Exception:
-            self.close(record)
+        except Exception as error:
+            try:
+                self.close(record)
+            except CheckError as left:
+                raise CheckError(f"{error}; {left}") from error
             raise
         record["task"] = created["id"]
         self.run["check"] = record
@@ -172,10 +192,15 @@ class BoardCheck:
             self.start(head, stage)
             return None
         if record.get("verdict"):
+            if record["verdict"]["sha"] != head:    # a result for another head is returned once (the caller refuses it)
+                self.void(record, f"the tester reported {record['verdict']['sha'][:9]}, not {head[:9]}")
+                self.start(head, stage)             # and is never kept: a new step for this head
+                return None
             return Verdict(**record["verdict"])
         if record.get("allocation") and not record.get("closed"):
-            status, _ = self.server("POST", f"/allocations/{record['allocation']}/heartbeat")
+            status, _ = self.server("POST", f"/allocations/{record['allocation']}/heartbeat", {})
             if status in (404, 410):
+                record["closed"] = True             # the server dropped it: nothing is left to delete
                 self.void(record, "the lease ran out")
                 raise LeaseLost(f"allocation {record['allocation']} of the check of {head[:9]} is gone from the server")
             if status >= 400:
@@ -185,12 +210,19 @@ class BoardCheck:
             return None
         runs = [r for r in shown.get("runs", []) if r.get("outcome") == "completed"]
         meta = (runs[-1].get("metadata") if runs else None) or {}
-        self.close(record)
         if meta.get("verdict") not in ("pass", "fail"):
+            self.close(record)
             self.save(self.run)
             raise CheckError(f"the tester's task {record['task']} ended without a verdict (`pass` or `fail`): a missing "
                              "result is never a pass")
+        evidence = (evidence_text(meta.get("evidence")).strip() or (runs[-1].get("summary") or "").strip())
+        if meta["verdict"] == "pass" and not evidence:
+            self.close(record)
+            self.save(self.run)
+            raise CheckError(f"the tester's task {record['task']} passed the check without any evidence: a pass with "
+                             "nothing seen is never a pass")
+        self.close(record)                  # no result is taken before the server has the Allocation closed
         record["verdict"] = {"sha": str(meta.get("sha") or ""), "stage": stage, "outcome": meta["verdict"],
-                             "evidence": evidence_text(meta.get("evidence")) or (runs[-1].get("summary") or "")}
+                             "evidence": evidence or "no evidence given"}
         self.save(self.run)
         return Verdict(**record["verdict"])

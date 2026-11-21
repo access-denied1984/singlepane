@@ -30,7 +30,7 @@ Allocation, and nothing else: a step that needs knowledge the card does not give
    pass, closes it (`DELETE`) when the step ends. Which resources it holds and cleaning them up are the server's.
 3. Creates a board task for the project's `tester` profile: neither the author nor the reviewer of any card of the batch.
    The tester walks the scenario and ends with `kanban_complete(metadata={"verdict": "pass"|"fail", "sha": "<SHA>",
-   "evidence": [...]})`. The «only the main session plays the game» rule does not apply: the tester does.
+   "evidence": [...]})`. A `pass` carries evidence for every step.
 4. Takes the result for exactly that head and stage. A result for another head, a head that moved meanwhile, a lease
    the server lost or a task with no verdict is not a `pass`. The orchestrator decides what a `fail` means.
 

@@ -546,6 +546,9 @@ def main(argv=None):
     draft.add_argument("--author", required=True)
     draft.add_argument("--title", required=True)
     draft.add_argument("--summary", required=True, help="verdict and blocker count, for the owner's question")
+    setting = commands.add_parser("project-setting", help="one push rule of a project (what its pre-push hook reads)")
+    setting.add_argument("project")
+    setting.add_argument("key", choices=("remote", "commit_author"))
     commands.add_parser("doctor", help="check every integration against the live system (doctor.py)")
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
@@ -614,6 +617,11 @@ def main(argv=None):
                                   author=args.author, title=args.title, summary=args.summary)
             subprocess.Popen([str(Path(__file__).resolve().parent.parent / "on-board-done.sh")],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return 0
+        if args.command == "project-setting":
+            if args.project not in machine.projects:
+                raise config.ConfigError(f"no project {args.project}; projects: {', '.join(machine.projects)}")
+            print(getattr(machine.projects[args.project], args.key) or "")
             return 0
         if args.command == "watch":
             return watch.run(machine)

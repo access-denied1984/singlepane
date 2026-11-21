@@ -292,11 +292,17 @@ def merged_in(repo, target, head):
 
 
 def merge_locked(project, s, head, title, reference):
-    """Under the lock: `("merged", sha)`, `("wait", why)`, `("conflict", files)` or `("refused", text)`."""
+    """Under the lock: `("merged", sha)`, `("wait", why)`, `("conflict", files)`, `("refused", text)` or `("stale",
+    paths)`: a check before the merge was made for a head the target has since gone away from in a delivery path."""
     repo, target = Path(project.repo), s["target"]
     found = merged_in(repo, target, head)
     if found:
         return "merged", found
+    if s.get("live_mode") == "before":
+        from . import batch_delivery
+        moved = batch_delivery.untested_paths(repo, target, head, project.deliveries)
+        if moved:
+            return "stale", moved
     if git(repo, "status", "--porcelain"):
         return "wait", "в основном дереве есть незакоммиченное (оно должно быть чистым)"
     branch = git(repo, "branch", "--show-current")
@@ -424,6 +430,12 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, check=Non
             f"aborted and {s['target']} is untouched. In {s['worktree']} run `git merge {s['target']}`, give the merge "
             f"commit the line `Task: {look.reference}`, resolve the conflicts so both changes keep their intent, run "
             "the project check again and show the resolution to the reviewer.", notify)
+    if outcome == "stale":
+        return kanban_run.verify_failed(
+            project, state_dir, s, f"{s['target']} changed {', '.join(detail[:5])} after the live check of {head[:9]}: "
+            f"that check does not cover the merge. In {s['worktree']} run `git merge {s['target']}`, give the merge commit "
+            f"the line `Task: {look.reference}`, run the project check again; the step `check` runs on the new head.",
+            notify)
     if outcome == "refused":
         return stop(state_dir, s, notify, detail, f"git отказал во вливании в {s['target']} (hook или состояние репозитория): "
                     f"{detail}")

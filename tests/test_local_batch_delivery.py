@@ -525,6 +525,30 @@ class Deliver(BatchCase):
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
         self.assertEqual((self.port.dropped, self.gate.asked), (1, []))     # the owner's Yes belongs to the other mode
 
+    def master_goes_ahead(self, path, text="other = 1\n"):
+        (self.repo / path).parent.mkdir(exist_ok=True)
+        (self.repo / path).write_text(text)
+        git(self.repo, "add", path)
+        git(self.repo, *ID, "commit", "-q", "-m", f"other work in {path}")
+
+    def test_a_change_of_master_in_a_delivery_path_after_the_check_voids_it_and_merges_nothing(self):
+        tree = self.before_the_merge()
+        head = self.ref()
+        self.check.says(head, "before")
+        self.master_goes_ahead("server/other.py")           # the tested head never met this change
+        master = self.ref("master")
+        with self.assertRaises(batch_delivery.Stale) as stopped:
+            self.deliver(tree)
+        self.assertIn("server/other.py", str(stopped.exception))
+        self.assertEqual((self.ref("master"), self.merges("master"), self.port.dropped), (master, [], 0))
+        self.assertNotIn("verified-live", [w[1] for w in self.port.writes])
+
+    def test_a_change_of_master_outside_the_delivery_paths_does_not_void_the_check(self):
+        tree = self.before_the_merge()
+        self.check.says(self.ref(), "before")
+        self.master_goes_ahead("notes.txt")
+        self.assertEqual(self.deliver(tree).phase, "MERGED")
+
     def test_a_failed_check_merges_nothing_and_carries_the_evidence(self):
         tree = self.before_the_merge()
         master = self.ref("master")
@@ -678,6 +702,25 @@ class Deliver(BatchCase):
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
         self.assertEqual((self.port.dropped, self.merges("master"), self.tests_run), (1, merges, [str(tree)]))
         self.assertEqual(self.deliver(tree).mode, "settled")              # a repeat writes nothing
+
+    def test_a_stop_in_the_final_statuses_is_continued_and_never_reopens_a_card_that_is_verified(self):
+        tree, head = self.merged_after_the_gate()
+        self.check.says(head, "after")
+        real, failed = self.port.settle, []
+
+        def settle(number, status, executor, hold=False):
+            if number == 2 and status == "verified-live" and not failed:
+                failed.append(number)
+                raise handoff.SettlePending("the write of #2 failed")
+            return real(number, status, executor, hold=hold)
+        self.port.settle = settle
+        with self.assertRaises(batch_delivery.StatusPending):
+            self.deliver(tree)
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live", "awaiting-live-check", "awaiting-live-check"])
+        mark = len(self.port.writes)
+        self.assertEqual(self.deliver(tree).phase, "MERGED")
+        self.assertEqual(self.port.writes[mark:], [(2, "verified-live"), (3, "verified-live")])   # card 1 untouched
+        self.assertEqual((self.port.dropped, len(self.merges("master"))), (1, 1))
 
     def test_a_failed_check_after_the_merge_leaves_the_members_awaiting_it_and_says_so(self):
         tree, head = self.merged_after_the_gate()

@@ -49,13 +49,15 @@ class Project:
     prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
     card_forbidden: tuple = ()      # words a card must not contain (the project's tracker rules), checked before the critic
     card_max_lines: int | None = 40  # a card longer than this goes back to the architect (None: no limit)
-    remote: str = ""                # the Git remote a push goes to (the pre-push hook reads it too): empty = none; a local
+    remote: str = ""                # the Git remote a push goes to (a hook reads it with `harness project-setting`): empty = none; a local
     #                                 delivery never touches one
     commit_author: str | None = None  # `Name <email>` the harness commits and merges as (falls back to `identity`)
     deliveries: dict = field(default_factory=dict)   # name -> path prefixes: what a live check is for (batch_delivery.py)
     tester: str | None = None       # the Hermes profile that runs the step `check`: neither the author nor the reviewer
     allocations: str | None = None  # base URL of the server that hands out Allocations for the step; none: no server
     allocations_token_file: str | None = None
+    allocation_policy: str | None = None   # the policy id (UUID) an Allocation of the step is asked under
+    allocation_scope: dict = field(default_factory=dict)   # `requestedScope` of that request: {resourceSelectors, actions}
     skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
     comments: bool | list = True    # True: every kind; False: none; a list of kinds: design, decision, accepted, delivered
@@ -119,6 +121,18 @@ def checked_settings(name, spec):
     author = spec.get("commit_author")
     if author is not None and not (isinstance(author, str) and re.fullmatch(r"\s*.+?\s*<[^>]+>\s*", author)):
         raise ConfigError(f"project {name}: commit_author is `Name <email>`, not {author!r}")
+    policy, scope = spec.get("allocation_policy"), spec.get("allocation_scope")
+    if policy is not None and not (isinstance(policy, str) and policy):
+        raise ConfigError(f"project {name}: allocation_policy is the policy's id, not {policy!r}")
+    if scope is not None and not (isinstance(scope, dict) and set(scope) == {"resourceSelectors", "actions"}
+                                  and isinstance(scope["resourceSelectors"], list) and isinstance(scope["actions"], list)):
+        raise ConfigError(f"project {name}: allocation_scope is a table with `resourceSelectors` and `actions` lists "
+                          f"(the server's requestedScope), not {scope!r}")
+    if spec.get("allocations"):
+        lacking = [key for key in ("tester", "allocation_policy", "allocation_scope") if not spec.get(key)]
+        if lacking:
+            raise ConfigError(f"project {name}: `allocations` names a server for the step `check`, so it needs "
+                              + ", ".join(lacking))
     table = spec.get("deliveries", {})
     if not isinstance(table, dict) or any(
             not isinstance(prefixes, list) or not prefixes or not all(isinstance(p, str) and p for p in prefixes)

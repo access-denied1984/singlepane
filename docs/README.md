@@ -115,8 +115,10 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
   ends `merged` as before. A batch is delivered by it too (below).
 - Who commits and where it goes are project settings (`projects/<name>.toml`, next to `delivery` and `target`):
   `commit_author` (`Name <email>`; the harness commits and merges as it, else as the machine's `identity`) and `remote`
-  (a remote's name or empty, the default: none; the local delivery never touches one, and the `pre-push` hook reads the
-  same two keys).
+  (a remote's name or empty, the default: none; the local delivery never touches one). A hook reads both with
+  `harness project-setting <project> remote|commit_author`; wiring acme's own `.githooks/pre-push` to it is a change in
+  the acme repository. A server for the step needs `tester`, `allocations`, `allocation_policy` and `allocation_scope`
+  in the machine file (all four or none).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
   journal and the remote's refs (it refuses a non-loopback API).

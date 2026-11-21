@@ -307,7 +307,7 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     mode = classify(view.members, touches)
     if not merged:
         merged = pre_merge(repo, port, view, branch, target, worktree, run_tests, check, gate, mode, executor, identity,
-                           utc, wait, head)
+                           utc, wait, head, deliveries)
         if merged is None:
             return Delivered("PAUSED" if mode == "after" else "CHECKING", mode)
     settle_members(port, number, branch, view.members, FINAL[mode], executor, merged)
@@ -350,7 +350,7 @@ def check_of(repo, branch, head, check, stage, merged=None):
 
 
 def pre_merge(repo, port, view, branch, target, worktree, run_tests, check, gate, mode, executor, identity, utc, wait,
-              head):
+              head, deliveries):
     if worktrees(repo).get(os.path.realpath(worktree)) != branch:
         raise Foreign(f"{worktree} is not a worktree on the batch branch {branch}: the check runs on the branch itself")
     if not clean(worktree) or git(worktree, "rev-parse", "HEAD") != head:
@@ -374,7 +374,8 @@ def pre_merge(repo, port, view, branch, target, worktree, run_tests, check, gate
         if answer != "go":
             port.settle(view.members[-1].number, AWAITING_MERGE, executor, hold=True)
             return None
-    return locked(repo, wait, lambda: merge_into_target(repo, branch, target, head, view.members[-1], identity, utc))
+    return locked(repo, wait, lambda: merge_into_target(repo, branch, target, head, view.members[-1], identity, utc,
+                                                        deliveries if mode == "before" else None))
 
 
 def commit_problems(worktree, target, head, members):
@@ -388,14 +389,27 @@ def commit_problems(worktree, target, head, members):
     return problems
 
 
-def merge_into_target(repo, branch, target, head, checker, identity, utc):
+def untested_paths(repo, target, head, deliveries):
+    """The delivery paths the target changed since `head` forked from it: the merge would put them next to the tested
+    head, a combination no check has seen (the runbook: a change of the paths voids the check)."""
+    base = git(repo, "merge-base", target, head)
+    return [path for path in changed(repo, base, target) if delivery_of([path], deliveries)]
+
+
+def merge_into_target(repo, branch, target, head, checker, identity, utc, deliveries=None):
     """Under the lock: the batch ref is still the tested head, the main tree is clean and on the target, and the
-    tested SHA (not the name) is merged `--no-ff`."""
+    tested SHA (not the name) is merged `--no-ff`. `deliveries` (a check before the merge) also means the target has
+    not changed a delivery path since the head forked from it."""
     found = merged_in(repo, target, head)
     if found:
         return found
     if ref_of(repo, branch) != head:
         raise Stale(f"{branch} is not at the tested head {head[:9]} any more: nothing is merged")
+    if deliveries:
+        moved = untested_paths(repo, target, head, deliveries)
+        if moved:
+            raise Stale(f"{target} changed {', '.join(moved[:5])} since {head[:9]} was checked: the check is void; merge "
+                        f"{target} into the batch branch and check the new head")
     if git(repo, "status", "--porcelain"):
         raise Waiting("the main tree has uncommitted changes (it must be clean)")
     current = git(repo, "branch", "--show-current")
@@ -427,7 +441,8 @@ def settle_members(port, number, branch, members, status, executor, merged):
         view = port.batch(number)
         if view is None or view.branch != branch:
             return          # the batch line is gone: every status was written before it
-        if status_of(port, number, branch, member.number) == status:
+        present = status_of(port, number, branch, member.number)
+        if present == status or (status == AWAITING_LIVE and present == VERIFIED):     # never one step back
             continue
         try:
             port.settle(member.number, status, executor)
