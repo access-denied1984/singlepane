@@ -370,6 +370,24 @@ class FailedStart(LocalCase):
         self.assertEqual(self.port.released, [(7, "harness:acme-7")])
         self.assertIs(kanban_run.save, real)
 
+    def test_a_start_that_fails_never_removes_a_worktree_it_did_not_make(self):
+        other = self.repo / ".worktrees" / "acme-8"          # another start's worktree, made while this one runs
+        leftover = self.repo / ".worktrees" / "acme-7"       # a worktree at this run's path that was there before
+        git(self.repo, "worktree", "add", "-q", "-b", "feat/leftover", str(leftover), "master")
+        real = kanban_run.make_run
+
+        def fails_after_a_neighbour_appeared(*args, **kw):
+            git(self.repo, "worktree", "add", "-q", "-b", "feat/acme-8/other", str(other), "master")
+            return real(*args, **kw)           # worktree add fails here: the path of this run is taken
+        with mock.patch.object(kanban_run, "make_run", fails_after_a_neighbour_appeared), \
+                self.assertRaises(subprocess.CalledProcessError):
+            self.start()
+        self.assertTrue(other.is_dir())
+        self.assertTrue(leftover.is_dir())
+        self.assertIn("feat/leftover", git(self.repo, "branch", "--list", "feat/*"))
+        self.assertIn("feat/acme-8/other", git(self.repo, "branch", "--list", "feat/*"))
+        self.assertEqual(self.port.released, [(7, "harness:acme-7")])       # the claim still goes back
+
     def test_a_claim_that_cannot_be_given_back_is_said(self):
         git(self.repo, "branch", "feat/acme-7/acme-tracker-harness-7-make-x-fast")
         self.port.release = mock.Mock(side_effect=handoff.HandoffError("tracker down"))
