@@ -109,6 +109,9 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
   (READY) or finishes it (DONE): the run stays `STATUS_PENDING`, the owner hears it once, the same call repeats.
 - A card with a live step stays on the manual boundary: the planner shows it as `live`, a start refuses it, a run whose
   card gained one stops before the merge. Batches, the stand and the game are outside this delivery.
+- `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
+  loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
+  journal and the remote's refs (it refuses a non-loopback API).
 - A tracker plugs in by `handoff_port(project)` (`look`, `claim`, `release`, `finish`; `forgejo_local.py` is the Forgejo
   adapter, independent of the planning adapter); a tracker without it cannot run a local delivery.
 
