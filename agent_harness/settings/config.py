@@ -42,6 +42,7 @@ class Project:
     utc: bool = False
     detail: str = "minimal"         # owner messages: "minimal" (work) or "full" (home server)
     delivery: str = "push"          # "push": merge into the target; "pr": push a branch and open a pull request;
+    #                                 "local": merge into the local target branch, no remote (local_delivery.py);
     #                                 "preview": the tick shows the plan and acts on nothing (delivery.py)
     review_free: tuple = ()         # path prefixes: a task whose changes all lie under them needs no review
     prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
@@ -128,12 +129,20 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         spec = {**shared_spec, **spec}   # lists and values are replaced, the machine's key wins
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")
-        if spec.get("delivery", "push") not in ("push", "pr", "preview"):
-            raise ConfigError(f"project {name}: delivery must be 'push', 'pr' or 'preview', not {spec['delivery']!r}")
+        if spec.get("delivery", "push") not in ("push", "pr", "preview", "local"):
+            raise ConfigError(f"project {name}: delivery must be 'push', 'pr', 'preview' or 'local', "
+                              f"not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
         if shared_spec.get("delivery") == "preview" and spec.get("delivery") != "preview":
             raise ConfigError(f"project {name}: projects/{name}.toml sets delivery = 'preview'; the machine file cannot "
                               "replace it with an acting delivery: remove `delivery` from the machine file or set it to 'preview'")
+        if spec.get("delivery") == "local":
+            if shared_spec.get("delivery") == "local":
+                raise ConfigError(f"project {name}: projects/{name}.toml sets delivery = 'local'; the local delivery is "
+                                  "enabled by a machine file only (an isolated test configuration), never for everyone")
+            if "*" in str(spec.get("target", "master")):
+                raise ConfigError(f"project {name}: a local delivery needs a plain target branch, not "
+                                  f"{spec['target']!r}: resolving a pattern needs a fetch, and a fetch is no local base")
         if workflow_data.is_structured(shared_spec.get("statuses")) \
                 and not workflow_data.is_structured(spec.get("statuses")):
             raise ConfigError(f"project {name}: the machine file's statuses replaces the structured table of "

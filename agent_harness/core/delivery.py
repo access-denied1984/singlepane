@@ -6,20 +6,28 @@ A delivery by pull requests admits a card whose open blockers each have an open 
 back the PR to stack the card on (`prepared`); it keeps the PR metadata, the planner and the tracker never see it.
 
 What a project may do is its own setting, `delivery` in its project table (config.py): `pr` and `push` start and
-deliver cards (a tick has always applied the PR stack rules to both), `preview` only shows the plan. Anything else
-is not acted on: no PR is no permission.
+deliver cards (a tick has always applied the PR stack rules to both), `local` takes one card at a time and merges it
+into the local target branch (local_delivery.py; enabled only by a machine file), `preview` only shows the plan.
+Anything else is not acted on: no PR is no permission.
 """
 import re
 
 from .planning import Admission, Free
 
 CARD_IN_PR = re.compile(r"(?:sc|acme)-(\d+)", re.IGNORECASE)
-ACTS = ("push", "pr")
+ACTS = ("push", "pr", "local")
+PULL_REQUESTS = ("push", "pr")      # the deliveries a tick applies the PR stack rules to (and that have `gh`)
 
 
 def acts(project):
     """Whether a tick may sweep, start or write for this project. Fail-closed: only a delivery that says so."""
     return project.delivery in ACTS
+
+
+def uses_prs(project):
+    """Whether the project delivers through pull requests (`gh`, a pushed branch): `local` merges into the local
+    target branch and has none, `preview` does nothing."""
+    return project.delivery in PULL_REQUESTS
 
 
 def pr_cards(prs):
@@ -57,6 +65,15 @@ class Preview(Free):
         return frozenset()
 
 
+class Local(Free):
+    """The local delivery (local_delivery.py): a card is admitted when nothing holds it, as by `Free`; no card with a
+    live step (until a live check is supported, it stays on the manual boundary), no pull request and no stack."""
+    refuses_live = True
+
+    def busy(self):
+        return frozenset()
+
+
 class PullRequests:
     """`prs`: the open pull requests `[{number, title, headRefName, baseRefName}]`, read by the caller."""
     def __init__(self, prs):
@@ -81,4 +98,6 @@ class PullRequests:
 
 
 def for_project(project, prs=()):
+    if project.delivery == "local":
+        return Local()
     return PullRequests(prs) if acts(project) else Preview()

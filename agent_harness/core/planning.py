@@ -73,13 +73,14 @@ class Card:
     blockers: tuple = ()
     tags: frozenset = frozenset()
     title: str = ""                 # for the owner's messages
+    live: bool = False              # the card has a step that needs a live check (a delivery may not run it)
 
 
 @dataclass(frozen=True)
 class Wait:
     """Why a card is not started: skipped, busy (it has a run or a delivery of its own), failed (its last start
-    failed and the owner was told), cycle, external-blocker, blocked (`cards` are the blockers) or the card's own
-    reason (`Card.why`). `cards` are the card's open blockers."""
+    failed and the owner was told), cycle, external-blocker, live (it has a live step and the delivery does not run
+    one), blocked (`cards` are the blockers) or the card's own reason (`Card.why`). `cards` are the card's open blockers."""
     kind: str
     cards: tuple = ()
 
@@ -106,7 +107,9 @@ def build_port(project):
 
 
 class Free:
-    """The default delivery: a card is admitted when nothing holds it."""
+    """The default delivery: a card is admitted when nothing holds it. `refuses_live`: a delivery that cannot run a
+    card's live step says so, and the planner keeps such a card on the manual boundary."""
+    refuses_live = False
 
     def admit(self, number, held):
         return Admission(not held)
@@ -157,6 +160,9 @@ def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), fai
         if not card.takeable:
             if card.why != "closed":
                 waiting[number] = Wait(card.why or "not-ready")
+            continue
+        if card.live and getattr(delivery, "refuses_live", False):
+            waiting[number] = Wait("live")       # a live step stays on the manual boundary of this delivery
             continue
         held = tuple(sorted(b.number for b in card.blockers if not b.settled))
         admission = delivery.admit(number, held)

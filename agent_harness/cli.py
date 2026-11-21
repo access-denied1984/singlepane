@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import alarms, approvals, assign, delivery, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, kanban_run, stack_sync, stopping, modes, next_cards, planning, report, tracker, usage, watch
+from . import alarms, approvals, assign, delivery, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, report, tracker, usage, watch
 from .governor import verdict
 
 
@@ -118,7 +118,7 @@ def pick_pair(machine, args):
                             worker=args.worker, reviewer=args.reviewer)
 
 
-ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX")
+ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX", "STATUS_PENDING")
 
 
 def mode_path(machine_path):
@@ -334,7 +334,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             alarms.report(f"colleague reviews not handled: {error}")
     if not dry_run and jobs["comments_to_me"]:
         for project in machine.projects.values():
-            if not delivery.acts(project):
+            if not delivery.uses_prs(project):      # it reads GitHub: a preview or a local project has none
                 continue
             try:
                 pinned = pin_comments(project, jobs["pr_fixes"])
@@ -371,7 +371,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         acts = delivery.acts(project)           # a project that does not act is shown, never acted on, on a real pass too
         prs = json.loads(subprocess.run(
             ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName"],
-            cwd=project.repo, check=True, capture_output=True, text=True).stdout) if acts else []
+            cwd=project.repo, check=True, capture_output=True, text=True).stdout) if delivery.uses_prs(project) else []
         ways = delivery.for_project(project, prs)
         skip_file = state_dir / "next-skipped.json"
         skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
@@ -410,7 +410,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             worker, reviewer = pick_pair(machine, args)
             try:
                 kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
-            except kanban_run.KanbanError as error:
+            except (kanban_run.KanbanError, handoff.HandoffError) as error:
                 raise next_cards.StartFailed(str(error)) from error
             modes.started(mode_file, datetime.now().astimezone())
 
@@ -435,12 +435,16 @@ def kanban_project(machine, run_or_project):
     raise config.ConfigError(f"no project for {run_or_project}; projects: {', '.join(machine.projects)}")
 
 
-def acting_project(project):
+def acting_project(project, pull_requests=False):
     """The project of a command that starts, delivers or writes: its delivery must allow it (delivery.acts), the same
-    capability the tick checks. Called before the tracker, the pool or any mutation is touched."""
+    capability the tick checks. `pull_requests`: the command works on a pull request, which a local delivery has none
+    of. Called before the tracker, the pool or any mutation is touched."""
     if not delivery.acts(project):
         raise kanban_run.KanbanError(f"project {project.name}: delivery is {project.delivery!r} (preview only): its "
                                      "cards are shown, never started, delivered or written")
+    if pull_requests and not delivery.uses_prs(project):
+        raise kanban_run.KanbanError(f"project {project.name}: delivery is {project.delivery!r}: it has no pull "
+                                     "requests to fix or publish")
     return project
 
 
@@ -491,7 +495,7 @@ def run_kanban_command(args, machine):
             if not controls.load(controls_path(args.config))["jobs"]["pr_fixes"]:
                 print("harness: review fixes on our PRs are switched off (Automation tab); nothing started")
                 return 0
-            project = acting_project(kanban_project(machine, args.project))
+            project = acting_project(kanban_project(machine, args.project), pull_requests=True)
             worker, reviewer = pick_pair(machine, args)
             s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer,
                                   tracker=tracker_for(project))
@@ -500,7 +504,7 @@ def run_kanban_command(args, machine):
             return 0
         project = kanban_project(machine, args.run)
         if args.action in ("publish", "deliver"):
-            acting_project(project)
+            acting_project(project, pull_requests=args.action == "publish")
         state_dir = state_dir_of(project.repo)
         if args.action == "publish":
             print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project), gate=gate))
@@ -510,7 +514,7 @@ def run_kanban_command(args, machine):
             return 0
         print(kanban_run.deliver(project, state_dir, args.run, tracker_for(project), notify, gate=gate))
         return 0
-    except kanban_run.KanbanError as error:
+    except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
         return 1
 

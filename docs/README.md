@@ -69,19 +69,48 @@ tracker's `blocks` relations.
 The plan is built from a neutral port (`agent_harness/planning.py`) that the project's tracker client hands out
 (`planning_port(project)`; the adapters are `forgejo_plan.py` and `acmetrack_plan.py`): card numbers, epic membership,
 blocker edges, tags and normalized availability, so the same graph gives the same order and the same wait reason
-(`skipped`, `busy`, `failed`, `cycle`, `external-blocker`, `blocked`, `stack`, `not-ready`, `owned`, `invalid-form`)
+(`skipped`, `busy`, `failed`, `cycle`, `external-blocker`, `blocked`, `stack`, `live`, `not-ready`, `owned`, `invalid-form`)
 on any tracker; `tick --dry-run --json` lists them in `waiting`. The planner is the one place that decides which
-cards are ready, and reads each card once. A card with open blockers is decided by the project's delivery
+cards are ready, and reads each card once. A card with a live step (the neutral `Card.live`: the card's live-check line says anything but none, a missing line counts
+as a step) is held back as `live` by a delivery that cannot run one (`local`). A card with open blockers is decided by the project's delivery
 (`delivery.py`), which keeps all pull-request data: a PR delivery admits it when every open blocker has an open PR
 and those PRs form one stack, and hands the PR to stack on back inside the plan; the tracker and the planner never see
 a PR. What a project may do is its own setting, `delivery`: `push` and `pr` start and deliver (a tick applies the
-PR stack rules to both, as it always has), `preview` (acme, `projects/acme.toml`) only shows the plan: even a real tick
+PR stack rules to both, as it always has), `local` (below) merges into the local target branch, `preview` (acme, `projects/acme.toml`) only shows the plan: even a real tick
 runs no sweep, no `gh`, no start, no write, no stack sync, no comment pinning for it, and no PR list or missing `gh`
 answer ever grants a start. The manual `harness kanban start`, `fix-pr`, `publish` and `deliver` refuse such a project
 before touching the tracker or the pool, the manual `sweep` leaves it out, `show`, `list` and `blocked` still read it, and
 the machine file cannot replace a `delivery = "preview"` of the project file with an acting delivery. Nothing but this setting decides it. The machine-wide parts of a pass are not tied to a
 project and keep running: the doctor (a read-only look at each tracker; `gh auth status` only when a project
 delivers by PR) and the colleague-review job (off by default, GitHub only).
+
+## Local delivery of a single card
+
+`delivery = "local"` (`agent_harness/local_delivery.py`, tracker side `handoff.py`) takes one allowed card without a live
+step, works it on the board and, after the project check, merges it `--no-ff` into the local target branch; the Git remote
+is never touched (no fetch, no push, no PR, no `gh`: nothing stands in for the local base). It is enabled by a machine
+file only, for an isolated test configuration: `projects/<name>.toml` cannot set it, a project file's `preview` cannot be
+replaced by it (production `acme` stays `preview`), and its `target` is a plain branch name, not `release-*`.
+
+- Start (a tick or `harness kanban start`, which refuse `--on`/`--on-pr`): the card is read and must be open, free,
+  takeable and without a live step; it is claimed for the executor `harness:<run>` before any worktree, branch or board
+  task exists. A claim lost to another executor (a `/task` session) leaves nothing behind; two starts of one card meet at
+  a per-run lock and make one run. A worktree that cannot be made gives the claim back to the pool.
+- Deliver (sweep): the board task is done and the worktree clean; the card is still held by the run and has no live
+  step (else `WAITING_OWNER`); every commit above the target carries `Task: <ID> #<N>` and passes the repository's
+  `commit-msg` hook (else a fix task to the worker, at most twice, then the owner); the project check passes on the head;
+  then under `<git common dir>/integration.lock` the main tree must be clean and on the target (else the run waits and
+  the owner hears it once) and `git merge --no-ff -m "Merge <ID> #<N>: <name>"` runs. A conflict is aborted at once and
+  goes back to the worker as a merge of the target into the task branch (the check runs again on the new head); a merge
+  git refuses (the hook) stops with the owner, the tree clean.
+- Status: after the merge the run is `STATUS_PENDING` and the card is finished by `handoff.finish` (acme: the executor is
+  released into the `merged` event's status). A stop between the merge and the status is settled from Git: the next pass
+  finds the head merged in the target and finishes the status without a second merge. A failed write never frees the card
+  (READY) or finishes it (DONE): the run stays `STATUS_PENDING`, the owner hears it once, the same call repeats.
+- A card with a live step stays on the manual boundary: the planner shows it as `live`, a start refuses it, a run whose
+  card gained one stops before the merge. Batches, the stand and the game are outside this delivery.
+- A tracker plugs in by `handoff_port(project)` (`look`, `claim`, `release`, `finish`; `forgejo_local.py` is the Forgejo
+  adapter, independent of the planning adapter); a tracker without it cannot run a local delivery.
 
 ## Tracker columns
 

@@ -466,6 +466,12 @@ class Workflow:
                 return line[len(self.form.execution_prefix):].strip() not in ("", self.form.execution_not_started)
         return False
 
+    def live_line(self, task: Task) -> bool:
+        """Whether the card has a live step: its live-check header line says anything but «no live check». A missing
+        line counts as a live step, never as none: a step nobody wrote down is not a step nobody has to run."""
+        line = header_line(task.body, self.form.live_prefix)
+        return line is None or line.removeprefix(self.form.live_prefix).strip() != self.form.no_live
+
     def execution_body(self, body: str, status: str) -> str:
         if status == self.working:
             return self.with_execution(body, True)

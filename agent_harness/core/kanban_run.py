@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 from . import alarms, config, pr_rules
+from .handoff import HandoffError
 from .git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
@@ -155,6 +156,15 @@ def start_line(s):
             + "; build on all of it, the PR targets the lowest one's branch")
 
 
+def local_commit_lines(s):
+    """A card the harness merges into the local target itself: the commit carries the trailer the repository's hook
+    and the merge check read."""
+    return [f"- Commit on {s['branch']} with explicit paths; the message is a Conventional Commit whose body ends with "
+            f"the line `Task: {s['trailer']}` (every commit, a merge of {s['target']} too). Never push, never open a PR, "
+            "never merge into the target, never write to the tracker: the harness merges locally after the project check "
+            "and writes the status."]
+
+
 def brief(project, issue, s):
     verify = (project.verify or "").replace("{base}", s["base_sha"])
     lines = [
@@ -172,8 +182,9 @@ def brief(project, issue, s):
         "- TDD as AGENTS.md says: list the cases, write the failing tests first, run them red, then the code.",
         *([f"- Project notes: {project.notes.strip()}"] if project.notes else []),
         *([f"- Before you hand off, run the project check: `{verify}`"] if verify else []),
-        f"- Commit on {s['branch']} with explicit paths; the message is a Conventional Commit ending with "
-        f"`[{s['ref']}]`. Never push, never open a PR, never write to the tracker: the harness does that.",
+        *(local_commit_lines(s) if s.get("trailer") else [
+            f"- Commit on {s['branch']} with explicit paths; the message is a Conventional Commit ending with "
+            f"`[{s['ref']}]`. Never push, never open a PR, never write to the tracker: the harness does that."]),
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; put what changed and the "
         "commands you ran with their results in the handoff.",
     ]
@@ -181,6 +192,17 @@ def brief(project, issue, s):
 
 
 def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=()):
+    """A new run. A local delivery claims the card first (local_delivery.start) and then makes the run the same way."""
+    if project.delivery != "local":
+        return make_run(project, number, state_dir, tracker, worker=worker, reviewer=reviewer, on=on, on_prs=on_prs)
+    from . import local_delivery
+    return local_delivery.start(project, number, state_dir, tracker, on=on, on_prs=on_prs,
+                                make=lambda **local: make_run(project, number, state_dir, tracker, worker=worker,
+                                                              reviewer=reviewer, **local))
+
+
+def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=(), trailer=None, executor=None,
+             title=None):
     run_id = f"{project.key}-{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
         raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
@@ -230,6 +252,7 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
          "base": base_ref, "base_sha": git(repo, "rev-parse", "--short", base_ref), "branch": branch,
          "start_sha": git(worktree, "rev-parse", "--short", "HEAD"),
          "worktree": str(worktree), "parent": on,
+         **({"trailer": trailer, "executor": executor} if trailer else {}),
          "stacked_prs": [{"number": n, "branch": b} for n, b in stack],
          "merging": [{"number": n, "branch": b, "conflicts": git(worktree, "diff", "--name-only", "--diff-filter=U").splitlines()
                       if i == 0 else None} for i, (n, b) in enumerate(merging)], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0}
@@ -525,7 +548,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     return s["phase"]
 
 
-PHASES = {"RUNNING": "RUN", "VERIFY_FIX": "RUN", "PREPARE": "RUN", "WAITING_DECISION": "RUN",
+PHASES = {"STATUS_PENDING": "RUN", "RUNNING": "RUN", "VERIFY_FIX": "RUN", "PREPARE": "RUN", "WAITING_DECISION": "RUN",
           "WAITING_OWNER": "WAITING_OWNER", "NO_CHANGES": "WAITING_OWNER", "PREPARE_FAILED": "STOPPED",
           "PR_OPEN": "DONE", "PUBLISHED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED"}
 OUTCOMES = {"review_requested": "handed to review", "changes_requested": "changes requested", "completed": "approved",
@@ -674,8 +697,12 @@ def latest_of(project):
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
             is_ancestor=git_is_ancestor):
     s = load(state_dir, run_id)
-    if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
+    from . import local_delivery
+    local = project.delivery == "local"
+    if s["phase"] not in ("RUNNING", "VERIFY_FIX") + (("STATUS_PENDING",) if local else ()):
         return s["phase"]
+    if local and s["phase"] == "STATUS_PENDING":       # merged already: only the status is left (local_delivery.py)
+        return local_delivery.settle(project, state_dir, s, tracker, notify)
     shown = board_task(s["tasks"][-1])
     status = shown["task"]["status"]
     if status == "blocked":
@@ -701,12 +728,19 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return verify_failed(project, state_dir, s, "The worktree has uncommitted changes after review: commit "
                              "them (or remove them), then request review again.", notify)
     head = git(worktree, "rev-parse", "HEAD")
+    if local and local_delivery.merged_in(project.repo, s["target"], head):
+        # a pass that died between the merge and the record: Git says it is merged, only the status is left
+        return local_delivery.integrate(project, state_dir, s, tracker, notify, head)
     if git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") == "0":
         s.update(phase="NO_CHANGES")
         save(state_dir, s)
         notify(f"❓ {s['ref']} «{s['title']}»: задача на доске закрыта, но commit нет. Что сделать: спроси Hermes в чате, "
                f"что случилось (доска {s['tasks'][-1]}).")
         return s["phase"]
+    if local:
+        stopped = local_delivery.precheck(project, state_dir, s, tracker, notify, head)
+        if stopped:
+            return stopped
     if project.verify and s.get("verified") != head:
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
         s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
@@ -715,6 +749,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
                                  notify)
     s["verified"] = head       # a pass that waits for the owner's Yes below does not run the check again
     save(state_dir, s)
+    if local:                  # the merge into the local target, not a push and a pull request
+        return local_delivery.integrate(project, state_dir, s, tracker, notify, head)
     verdict = gate("open_pr", f"{s['id']}@{head[:9]}", title=f"Open the PR of {s['ref']}?",
                    question=f"«{s['title']}»: review and the project check passed at {head[:9]}. Yes pushes the branch "
                             "and opens the PR with its reviewers.",
@@ -864,7 +900,7 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
     for project in projects:
         state_dir = state_dir_of(project.repo)
         try:
-            latest = latest_release(project)
+            latest = None if project.delivery == "local" else latest_release(project)   # a local base is no release
         except TargetError as error:
             notify(f"⛔ {project.name}: не найден релиз ({error}); PR не открываю и не мержу.")
             continue
@@ -894,13 +930,14 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                 if phase != s["phase"]:
                     changed[s["id"]] = phase
                 continue
-            if s["phase"] not in ("RUNNING", "VERIFY_FIX"):
+            if s["phase"] not in ("RUNNING", "VERIFY_FIX", "STATUS_PENDING"):
                 continue
             try:
                 phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
                                 post=post, gate=gate, latest=latest, is_ancestor=is_ancestor)
-            except (KanbanError, subprocess.CalledProcessError) as error:
-                notify(f"⛔ {s['ref']} «{s['title']}»: не получилось открыть PR или запушить ({error}). Что сделать: "
+            except (KanbanError, subprocess.CalledProcessError, HandoffError) as error:
+                what = "влить в локальный master" if project.delivery == "local" else "открыть PR или запушить"
+                notify(f"⛔ {s['ref']} «{s['title']}»: не получилось {what} ({error}). Что сделать: "
                        f"скажи Hermes в чате «разберись с {s['id']}».")
                 continue
             if phase != s["phase"]:

@@ -85,7 +85,7 @@ class ForgejoPort:
             other = self.tasks().get(dep)
             settled = other is not None and (not other.open or (dep in mates and other.statuses == (flow.batch_status,)))
             blockers.append(Blocker(dep, settled))
-        return Card(number, True, None, tuple(blockers), self.tags(number))
+        return Card(number, True, None, tuple(blockers), self.tags(number), live=flow.live_line(task))
 
     def epics(self):
         """The cards that have cards: `[{name, title, total, completed}]`; `name` is what a queue entry names."""

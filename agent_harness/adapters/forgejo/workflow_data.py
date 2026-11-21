@@ -37,7 +37,8 @@ FORM_KEYS = {
     "module_color": "color", "parent_pattern": "pattern", "parent_template": "text", "executor_prefix": "text",
     "executor_pattern": "pattern", "no_executor": "text", "execution_prefix": "text", "execution_started": "text",
     "execution_not_started": "text", "queue_prefix": "text", "batch_prefix": "text", "claim_prefix": "text",
-    "release_prefix": "text", "owner_word_prefix": "text", "open_questions": "heading", "owner_question": "heading",
+    "release_prefix": "text", "owner_word_prefix": "text", "live_prefix": "text", "no_live": "text",
+    "open_questions": "heading", "owner_question": "heading",
     "required_header": "lines", "required_sections": "headings", "template": "text",
 }
 
@@ -79,6 +80,8 @@ class Form:
     claim_prefix: str
     release_prefix: str
     owner_word_prefix: str
+    live_prefix: str
+    no_live: str
     open_questions: str
     owner_question: str
     required_header: tuple[str, ...]
@@ -232,7 +235,7 @@ def _consistent(values: dict[str, Any]) -> None:
         for second in markers[index + 1:]:
             if _overlap(values[first], values[second]):
                 raise _fail(f"form.{second}", f"must not overlap {first} (one starts with the other)")
-    lines = ("executor_prefix", "execution_prefix", "queue_prefix", "batch_prefix")
+    lines = ("executor_prefix", "execution_prefix", "queue_prefix", "batch_prefix", "live_prefix")
     for index, first in enumerate(lines):
         for second in lines[index + 1:]:
             if _overlap(values[first], values[second]):

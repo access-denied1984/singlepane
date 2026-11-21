@@ -1,0 +1,78 @@
+"""The Forgejo adapter of the handoff port (handoff.py): what the local delivery needs of the acme card process.
+
+Every read is a fresh read of the card, and every write goes through the workflow's guards (forgejo_workflow.py):
+a claim is the journal marker plus the working status, the finish is the release of the executor into the `merged`
+event's status. Nothing here is shared with the planning adapter (forgejo_plan.py) except the workflow it is handed.
+Errors of the workflow layer leave as the neutral errors of handoff.py: the strategy never sees a Forgejo type.
+"""
+from contextlib import contextmanager
+
+from . import handoff
+from .forgejo_issues import Refused
+from .forgejo_relations import ClaimLost, ClaimUnconfirmed, PartialRelations, RelationsUnconfirmed
+from .forgejo_workflow import PartialTransition, header_field
+
+UNFINISHED = (PartialTransition, ClaimUnconfirmed, PartialRelations, RelationsUnconfirmed)
+
+
+@contextmanager
+def neutral(what):
+    """The workflow layer's errors as the port's: a lost claim, a refusal, a change that stopped midway, anything else."""
+    try:
+        yield
+    except handoff.HandoffError:
+        raise
+    except ClaimLost as lost:
+        raise handoff.Claimed(str(lost), lost.params.get("holder")) from lost
+    except UNFINISHED as stopped:
+        raise handoff.SettlePending(f"{what}: {stopped}") from stopped
+    except Refused as refusal:
+        raise handoff.Refused(f"{what}: {refusal}") from refusal
+    except Exception as failure:
+        raise handoff.HandoffError(f"{what}: {failure}") from failure
+
+
+class ForgejoHandoff:
+    def __init__(self, flow):
+        self.flow = flow
+        self.merged = flow.statuses.events.get("merged")
+        if not self.merged:
+            raise handoff.HandoffError("the project's statuses name no `merged` event: the local delivery has no "
+                                       "status to finish a card in")
+
+    def finished(self, task):
+        """Closed as merged with the executor line cleared: the last write of a finish is done."""
+        return (not task.open and task.statuses == (self.merged,)
+                and header_field(task.body, self.flow.form.executor_prefix) == self.flow.form.no_executor)
+
+    def look(self, number):
+        with neutral(f"#{number}"):
+            flow = self.flow
+            task = flow.task(number)
+            if task.task_id is None:
+                raise handoff.Refused(f"#{number}: the title has no card ID, so no `Task:` line can name it")
+            holder = flow.claims.holder(number)
+            line = flow.live_line(task)
+            takeable = (task.open and task.statuses == (flow.takeable_status,) and holder is None
+                        and header_field(task.body, flow.form.executor_prefix) == flow.form.no_executor)
+            if takeable:
+                try:
+                    flow.check_readiness(task.label, task.body)
+                except Refused:
+                    takeable = False
+            return handoff.Look(number, f"{task.task_id} #{number}", task.name, task.open, line, holder, takeable,
+                                self.finished(task))
+
+    def claim(self, number, executor):
+        with neutral(f"claim #{number}"):
+            self.flow.claim(number, executor)
+
+    def release(self, number, executor):
+        with neutral(f"release #{number}"):
+            self.flow.release(number, executor, self.flow.takeable_status)
+
+    def finish(self, number, executor):
+        with neutral(f"finish #{number}"):
+            if self.finished(self.flow.task(number)):
+                return
+            self.flow.release(number, executor, self.merged)
