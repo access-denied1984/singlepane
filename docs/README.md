@@ -185,10 +185,11 @@ decision after a rehearsal. The enabling is a machine-file change (`delivery = "
 acme's `projects/acme.toml` stays `preview` and the machine cannot replace it, config.py) together with the queue in
 `controls.json` and the work mode; nothing else changes.
 
-- Rehearsal: `harness/tests/live/rehearse_cutover.py <sandbox repo API> <token file> [--reader-token F --blind-token F]`
+- Rehearsal: `harness/tests/live/rehearse_cutover.py <sandbox repo API> <token file> --reader-token F --blind-token F`
   on a throwaway loopback Forgejo (the script refuses anything else): the old queue's order (`Очередь:`) against the
   tick's plan; an epic, a single card and a batch through `tick` alone; a repeated tick and a restart over a pending
-  run (no second claim, no second merge); `stop`, `stop-all`, `start`; a `403` on the read and on the write; a card held
+  run (no second claim, no second merge); `stop`, `stop-all`, `start`; a `403` on the read and on the write (mandatory: without both tokens the exit code is 2, and each scene needs
+  exactly status 403 from a GET of the issues / a POST of a comment); a card held
   by another executor; the return to `kanban start` / `kanban sweep`; a preview project beside; no `gh` on `PATH`.
   Every call is a new process (the restart). `HOME` is temporary, the Hermes board is a stand-in. Run `harness doctor`
   for real apart: the rehearsal replaces only the tick's own doctor pass. The step `check` needs the project's server

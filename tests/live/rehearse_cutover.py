@@ -2,7 +2,7 @@
 """A live rehearsal of the cutover of a acme-shaped project to the harness's queue, on a throwaway Forgejo and a
 throwaway Git repository.
 
-  rehearse_cutover.py <api base of the sandbox repo> <token file> [--reader-token FILE --blind-token FILE]
+  rehearse_cutover.py <api base of the sandbox repo> <token file> --reader-token FILE --blind-token FILE
 
 The API base is `http://127.0.0.1:<port>/api/v1/repos/<owner>/<repo>` of an empty sandbox repository; the script refuses
 anything that is not loopback. Everything under test is the harness's CLI as a subprocess, each call a new process (a
@@ -13,7 +13,9 @@ stand-in script (it keeps `hermes kanban` away from the real board, which `stop-
 
 Not played here, because there is no server for it: the step `check` (an Allocation from the project's server and a
 tester on the board). The doctor of the tick is the one thing a `tick` driver replaces: the real `harness doctor` is
-run once separately by the operator (it calls the model and the gateway). Exit code 0 only when every check held.
+run once separately by the operator (it calls the model and the gateway). Exit code 0 only when every check held; without both tokens the 403 scenes cannot run and the exit code is 2
+(incomplete). Each 403 scene probes the sandbox with its token and needs exactly status 403: a GET of the issues for
+the read, a POST of a comment for the write.
 
 Scenes: the order of the old queue (the `Очередь:` line of a queue card) against the new one (the tick's plan);
 a tick over an epic, a single card and a batch; a repeated tick and a restart over a pending run; `stop` and
@@ -27,6 +29,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -81,7 +84,29 @@ def check(name, condition, detail=""):
     print(f"{'ok  ' if condition else 'FAIL'} {name}" + (f"  [{detail}]" if detail else ""))
 
 
+def denied_status(api, token_file, path, number):
+    """The HTTP status the sandbox answers to the token on one path: `read` is a GET of the issues, `write` a POST of a
+    comment on the card. Anything that is not an HTTP answer (a refused connection) is 0, never a 403."""
+    headers = {"Authorization": f"token {Path(token_file).read_text().strip()}", "Content-Type": "application/json"}
+    if path == "read":
+        request = urllib.request.Request(f"{api}/issues?state=all&limit=1", headers=headers)
+    else:
+        request = urllib.request.Request(f"{api}/issues/{number}/comments", method="POST", headers=headers,
+                                         data=json.dumps({"body": "rehearsal: a write the token must not make"}).encode())
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return answer.status
+    except urllib.error.HTTPError as refused:
+        return refused.code
+    except OSError:
+        return 0
+
+
 def main(api, token_file, reader=None, blind=None):
+    if not (reader and blind):
+        print("INCOMPLETE: the 403 scenes (a read and a write) are mandatory; pass --reader-token and --blind-token",
+              file=sys.stderr)
+        return 2
     host = urllib.parse.urlsplit(api).hostname
     if host not in ("127.0.0.1", "localhost", "::1"):
         sys.exit(f"refusing {api}: a rehearsal runs on a loopback sandbox only")
@@ -350,19 +375,21 @@ def rehearse(api, token_file, work, reader, blind):
     check("a card held by another executor is never started: the plan shows it, `kanban start` is refused, the lease stays",
           code == 1 and flow.claims.holder(s6) == "someone-else",
           f"{waits} {err.strip()[-100:]}")
-    if reader and blind:
-        s3 = card("S.3")
-        queue(cards_q([s3]))
-        for label, token_path, what in (("a token that cannot read issues", blind, "reads nothing"),
-                                       ("a token that reads but cannot write", reader, "claims nothing")):
-            cfg = work / f"machine-{what.split()[0]}.toml"
-            cfg.write_text(machine_text("sandbox", token_path), encoding="utf-8")
-            code, out, err = tick(config=cfg)
-            tree = repo / ".worktrees" / f"reh-{s3}"
-            check(f"{label}: the tick {what} (a 403 is no start, no worktree, no run, no claim)",
-                  not claims(s3) and not tree.exists() and status(s3) == ("ready",), (out + err).strip()[-160:])
-    else:
-        print("skipped: the 403 scenes need --reader-token and --blind-token")
+    s3 = card("S.3")
+    queue(cards_q([s3]))
+    for label, token_path, path, what in (("a token that cannot read issues", blind, "read", "reads nothing"),
+                                          ("a token that reads but cannot write", reader, "write", "claims nothing")):
+        status_seen = denied_status(api, token_path, path, s3)
+        check(f"{label}: the tracker answers {path} with exactly 403", status_seen == 403, f"{path}: {status_seen}")
+        cfg = work / f"machine-{path}.toml"
+        cfg.write_text(machine_text("sandbox", token_path), encoding="utf-8")
+        code, out, err = tick(config=cfg)
+        tree = repo / ".worktrees" / f"reh-{s3}"
+        check(f"{label}: the tick {what} (a 403 is no start, no worktree, no run, no claim)",
+              not claims(s3) and not tree.exists() and status(s3) == ("ready",), (out + err).strip()[-160:])
+        if path == "read":
+            check("the blind tick says the cards cannot be read (it met the 403, not another early error)",
+                  "cards cannot be read" in out, out.strip()[-160:])
 
     # ---- the return to the manual path: the queue is empty, the same CLI starts and delivers a card by hand
     queue([])
