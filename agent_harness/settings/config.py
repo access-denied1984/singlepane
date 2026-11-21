@@ -1,4 +1,5 @@
 """The machine configuration: subscription pools, tiers and limits (`~/.config/agent-harness/machine.toml`)."""
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -48,7 +49,13 @@ class Project:
     prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
     card_forbidden: tuple = ()      # words a card must not contain (the project's tracker rules), checked before the critic
     card_max_lines: int | None = 40  # a card longer than this goes back to the architect (None: no limit)
-    owner_logins: tuple = ()        # tracker logins whose `Слово владельца:` comment is the owner's word (a batch delivery)
+    remote: str = ""                # the Git remote a push goes to (the pre-push hook reads it too): empty = none; a local
+    #                                 delivery never touches one
+    commit_author: str | None = None  # `Name <email>` the harness commits and merges as (falls back to `identity`)
+    deliveries: dict = field(default_factory=dict)   # name -> path prefixes: what a live check is for (batch_delivery.py)
+    tester: str | None = None       # the Hermes profile that runs the step `check`: neither the author nor the reviewer
+    allocations: str | None = None  # base URL of the server that hands out Allocations for the step; none: no server
+    allocations_token_file: str | None = None
     skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
     comments: bool | list = True    # True: every kind; False: none; a list of kinds: design, decision, accepted, delivered
@@ -105,6 +112,21 @@ def project_file(projects_dir, name):
         return tomllib.load(handle)
 
 
+def checked_settings(name, spec):
+    """`remote`, `commit_author` and `deliveries` of one project, validated; the table's lists become tuples."""
+    if not isinstance(spec.get("remote", ""), str):
+        raise ConfigError(f"project {name}: remote is a remote's name or empty, not {spec['remote']!r}")
+    author = spec.get("commit_author")
+    if author is not None and not (isinstance(author, str) and re.fullmatch(r"\s*.+?\s*<[^>]+>\s*", author)):
+        raise ConfigError(f"project {name}: commit_author is `Name <email>`, not {author!r}")
+    table = spec.get("deliveries", {})
+    if not isinstance(table, dict) or any(
+            not isinstance(prefixes, list) or not prefixes or not all(isinstance(p, str) and p for p in prefixes)
+            for prefixes in table.values()):
+        raise ConfigError(f"project {name}: deliveries is a table of non-empty lists of path prefixes")
+    return dict(spec, deliveries={key: tuple(prefixes) for key, prefixes in table.items()})
+
+
 def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
     path = Path(path).expanduser()
     try:
@@ -133,7 +155,8 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         if spec.get("delivery", "push") not in ("push", "pr", "preview", "local"):
             raise ConfigError(f"project {name}: delivery must be 'push', 'pr', 'preview' or 'local', "
                               f"not {spec['delivery']!r}")
-        spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
+        spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file", "allocations_token_file")})
+        spec = checked_settings(name, spec)
         if shared_spec.get("delivery") == "preview" and spec.get("delivery") != "preview":
             raise ConfigError(f"project {name}: projects/{name}.toml sets delivery = 'preview'; the machine file cannot "
                               "replace it with an acting delivery: remove `delivery` from the machine file or set it to 'preview'")

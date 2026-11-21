@@ -13,11 +13,10 @@ delivery (no batch_delivery, no kanban_run): it reads back Git (the batch ref, t
 refs) and the tracker (statuses, executor lines, the batch line). The Hermes board is a stand-in script (the board is
 not the subject), and the worker is played by this script: a commit in the run's worktree and the board task done.
 
-Four scenes: a `preview` project that never starts; `plain` (no live step; a status write fails after the merge and the
-next sweep finishes it without a second merge); `blocked` (a live step and a changed delivery path: nothing merges,
-the run shows WAITING); `word` (a live step, no delivery path: the merge waits for the owner's word, then merges and
-the cards await the live check). Nothing plays the game, talks to a stand server or takes a lease.
-In the sandbox the harness token and the owner are one account (`owner_logins`); in production they must differ.
+Two scenes: a `preview` project that never starts; `plain` (no live step; a status write fails after the merge and the
+next sweep finishes it without a second merge). The live-check modes need a tester on the board and an allocation
+server; they are covered by the unit tests on fakes (test_local_batch_delivery.py, test_batch_strategy.py,
+test_check_step.py), not here. Nothing plays the game, talks to a stand server or takes a lease.
 Exit code 0 only when every check held.
 """
 import json
@@ -126,7 +125,7 @@ def rehearse(api, token_file, work):
             "identity": "anon <anon@localhost>", "utc": True}
     machine.write_text(toml_of({"projects": {
         "sandbox": {**base, "key": "reh", "target": "master", "delivery": "local", "prepare": "true",
-                    "verify": "test -f ok.flag", "owner_logins": ["sandbox"], "statuses": acme["statuses"]},
+                    "verify": "test -f ok.flag", "statuses": acme["statuses"]},
         "preview": {**base, "key": "pre", "target": "master", "delivery": "preview", "statuses": acme["statuses"]}}}),
         encoding="utf-8")
     project = Project(name="sandbox", repo=str(repo), key="reh", target="master", delivery="local", tracker="forgejo",
@@ -260,60 +259,6 @@ def rehearse(api, token_file, work):
           f"reh-{p3} MERGED" in out and merges("master") == mid
           and all(status(n) == ("merged",) and not flow.task(n).open for n in (p1, p2, p3)), out)
     check("the batch line is off the queue card, last", "Партия: —" in flow.task(holder).body)
-
-    # ------------------------------------------------------------ blocked: a live step and a delivery path
-    branch = "batch/b-1"
-    (b1, b2, b3), holder2 = make_batch("L", "проверяется сценарием в L.3", branch)
-    ready, waits = plan([b1])
-    check("tick plan: a member with a live line is a ready batch member under the local delivery", ready == [f"REH-{b1}"],
-          f"{ready} {waits}")
-    start(b1)
-    worker(b1, "server/app.py", "app = 2\n")
-    sweep()
-    start(b2)
-    worker(b2, "y.py", "y = 3\n")
-    sweep()
-    check("both members of the live batch are in-batch", status(b1) == ("in-batch",) and status(b2) == ("in-batch",))
-    start(b3)
-    worker(b3, None, None, ok_flag=True)
-    master = ref("master")
-    code, out, err = sweep()
-    wait = shown(b3).get("waiting", "")
-    check("blocked: a live check before the merge, no channel the harness trusts: the run shows WAITING",
-          code == 0 and f"reh-{b3}" not in out and "live" in wait and "доверяет" in wait
-          and shown(b3)["phase"] == "RUNNING", wait[:90])
-    check("...nothing merged, the members and the line untouched, the checker still held",
-          ref("master") == master and status(b1) == ("in-batch",) and status(b3) == ("in-progress",)
-          and f"Партия: {branch}" in flow.task(holder2).body and flow.claims.holder(b3) == f"harness:reh-{b3}")
-    code, out2, err2 = sweep()
-    check("a second sweep changes nothing and tells the owner nothing new",
-          ref("master") == master and "доверяет" not in err2 and shown(b3).get("waiting") == wait)
-
-    # ------------------------------------------------------------ word: a live step, no delivery path
-    branch = "batch/w-1"
-    (w1, w2, w3), holder3 = make_batch("A", "проверяется сценарием в A.3", branch)
-    start(w1)
-    worker(w1, "x.py", "x = 3\n")
-    sweep()
-    start(w2)
-    worker(w2, "z.py", "z = 3\n")
-    sweep()
-    start(w3)
-    worker(w3, None, None, ok_flag=True)
-    master = ref("master")
-    sweep()
-    wait = shown(w3).get("waiting", "")
-    check("no word: the run shows WAITING for the owner's word, the checker is awaiting-merge, nothing merged",
-          "слов" in wait and ref("master") == master and status(w3) == ("awaiting-merge",)
-          and len(asks(w3)) == 1 and asks(w3)[0].endswith(ref(branch)), wait[:80])
-    sweep()
-    check("a second sweep asks nothing again and merges nothing", len(asks(w3)) == 1 and ref("master") == master)
-    flow.issues.comment(w3, "Слово владельца: влей партию A")       # the owner's word, as the owner writes it
-    code, out, err = sweep()
-    check("with the owner's word the batch merges and every card awaits the live check, none is verified",
-          f"reh-{w3} MERGED" in out and all(status(n) == ("awaiting-live-check",) for n in (w1, w2, w3))
-          and len(merges("master")) == 2, str([status(n) for n in (w1, w2, w3)]))
-    check("the run says the live check is not done", shown(w3).get("live_pending") is True)
 
     # ------------------------------------------------------------ the remote and the tree
     remote_after = git(origin, "for-each-ref", "--format=%(refname) %(objectname)")

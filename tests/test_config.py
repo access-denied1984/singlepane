@@ -42,20 +42,47 @@ target = "main"
         self.assertEqual((project.tracker, project.target, project.verify), ("acmetrack", "main", "pnpm test"))
         self.assertEqual(project.review_free, ["bench/"])
 
-    def test_the_owner_logins_come_from_the_machine_file_and_default_to_none(self):
-        machine = config.load(shared=None, projects_dir=self.dir / "none", path=self.write('''
-[pools.c]
-client = "claude"
-[projects.a]
-repo = "/x"
-key = "A"
-owner_logins = ["kirill", "owner"]
-[projects.b]
-repo = "/y"
-key = "B"
-'''))
-        self.assertEqual(list(machine.projects["a"].owner_logins), ["kirill", "owner"])
-        self.assertEqual(machine.projects["b"].owner_logins, ())
+    def load_project(self, extra="", project_toml=None):
+        projects = self.dir / "projects"
+        projects.mkdir(exist_ok=True)
+        if project_toml is not None:
+            (projects / "a.toml").write_text(project_toml)
+        return config.load(shared=None, projects_dir=projects, path=self.write(
+            f'[pools.c]\nclient = "claude"\n[projects.a]\nrepo = "/x"\nkey = "A"\n{extra}')).projects["a"]
+
+    def test_remote_is_empty_by_default_and_the_commit_author_and_the_deliveries_have_no_default(self):
+        project = self.load_project()
+        self.assertEqual((project.remote, project.commit_author, dict(project.deliveries)), ("", None, {}))
+
+    def test_remote_commit_author_and_deliveries_come_from_the_project_file_and_the_machine_overrides_a_key(self):
+        project = self.load_project(extra='remote = "forgejo"\n', project_toml='''remote = ""
+commit_author = "anon <anon@localhost>"
+[deliveries]
+addon = ["addon/", "unlocker/"]
+server = ["server/", "package.json"]
+''')
+        self.assertEqual((project.remote, project.commit_author), ("forgejo", "anon <anon@localhost>"))
+        self.assertEqual(dict(project.deliveries), {"addon": ("addon/", "unlocker/"), "server": ("server/", "package.json")})
+
+    def test_a_malformed_deliveries_table_or_commit_author_is_refused(self):
+        for text in ('deliveries = "server/"', '[deliveries]\nserver = "server/"', '[deliveries]\nserver = [1]',
+                     'commit_author = "anon"', 'remote = 5'):
+            with self.subTest(text=text), self.assertRaises(config.ConfigError):
+                self.load_project(project_toml=text if not text.startswith("[") else text)
+
+    def test_the_owner_s_word_has_no_login_list_any_more(self):
+        with self.assertRaisesRegex(config.ConfigError, "owner_logins"):
+            self.load_project(extra='owner_logins = ["kirill"]\n')
+
+    def test_the_acme_project_file_carries_the_delivery_table_the_remote_and_the_commit_author(self):
+        shared = config.project_file(config.PROJECTS_DIR, "acme")
+        self.assertEqual((shared["remote"], shared["commit_author"]), ("", "anon <anon@localhost>"))
+        project = self.load_project(project_toml=(config.PROJECTS_DIR / "acme.toml").read_text())
+        self.assertEqual(project.deliveries["addon"],
+                         ("addon/", "container/firmware/", "unlocker/", "node/lib/addon-exclude.txt"))
+        self.assertIn("stand/server-agent/agent.py", project.deliveries["server"])
+        self.assertIn("pnpm-workspace.yaml", project.deliveries["server"])
+        self.assertEqual(project.remote, "")
 
     def test_a_pool_names_the_profile_that_runs_on_its_account(self):
         machine = config.load(shared=None, path=self.write('''

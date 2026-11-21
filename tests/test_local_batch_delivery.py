@@ -2,8 +2,8 @@
 """The library under the batch strategy (batch_delivery.py), tested on its own: the merge of a task into the batch
 branch under `integration.lock` with a fence on the head, the check task taken last on the branch itself, the final
 tests, the merge into the target, the statuses read back and a stop after the merge finished from Git without a second
-merge. A live check the runbook puts before the merge blocks it: nothing the harness trusts can bring its result.
-The strategy that calls it (start, sweep, planner) is tested in test_batch_strategy.py.
+merge. The live check is the harness step `check` (check_step.py): before the merge where the table says so, after the
+owner's Yes (`approvals.gate`) otherwise; a result counts only for the head it was made on. The strategy that calls it (start, sweep, planner) is tested in test_batch_strategy.py.
 
 Real Git repositories in a temporary directory; the tracker's batch port is a fake. No game, no stand server, no lease.
 """
@@ -15,11 +15,42 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import batch_delivery, handoff, local_delivery  # noqa: E402
+from agent_harness import batch_delivery, check_step, handoff, local_delivery  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 
 BRANCH = "batch/q-1"
 EXECUTOR = "harness:acme-1"
+# the project's table of deliveries (projects/<name>.toml `deliveries`); the core knows none by name
+TABLE = {"addon": ("addon/", "node/lib/addon-exclude.txt", "unlocker/"),
+         "server": ("server/", "web/", "package.json", "stand/server-agent/agent.py", "stand/observability/")}
+
+
+class FakeCheck:
+    """The step `check` as the library sees it: `(head, stage) -> Verdict | None` (None: the tester is still at it).
+    `answers[(head, stage)]` is what the tester returned; `raises` is raised once by the next call."""
+
+    def __init__(self):
+        self.calls, self.answers, self.raises = [], {}, []
+
+    def __call__(self, head, stage):
+        self.calls.append((head, stage))
+        if self.raises:
+            raise self.raises.pop(0)
+        return self.answers.get((head, stage))
+
+    def says(self, head, stage, outcome="pass", evidence="screens 1-3", sha=None):
+        self.answers[(head, stage)] = check_step.Verdict(sha or head, stage, outcome, evidence)
+
+
+class FakeGate:
+    """`approvals.gate` bound to a head: `go`, `wait` or `stop`."""
+
+    def __init__(self):
+        self.asked, self.answer = [], "wait"
+
+    def __call__(self, head):
+        self.asked.append(head)
+        return self.answer
 
 
 class FakePort:
@@ -41,8 +72,6 @@ class FakePort:
         self.drop_fails = 0
         self.at_write = []               # what `git_reader` saw when a status was written
         self.git_reader = git_reader
-        self.asked = []                  # (number, head) the owner was asked a word for
-        self.words = {}                  # (number, head) -> the owner's word
 
     def batch(self, number):
         if number not in self.order or self.branch is None:
@@ -63,13 +92,6 @@ class FakePort:
         if card["status"] != status:
             self.writes.append((number, status))
         card.update(status=status, holder=executor if hold else None, open=status not in ("merged", "verified-live"))
-
-    def ask_word(self, number, head):
-        if (number, head) not in self.asked:
-            self.asked.append((number, head))
-
-    def owner_word(self, number, head):
-        return self.words.get((number, head)) if (number, head) in self.asked else None
 
     def drop_batch(self, holder):
         if self.drop_fails:
@@ -100,6 +122,7 @@ class BatchCase(unittest.TestCase):
         self.port = FakePort(lambda: git(self.repo, "rev-parse", f"refs/heads/{BRANCH}"))
         self.identity = "anon <anon@localhost>"
         self.tests_run = []
+        self.check, self.gate = FakeCheck(), FakeGate()
 
     # ---- helpers
 
@@ -133,6 +156,9 @@ class BatchCase(unittest.TestCase):
 
     def deliver(self, tree, **kw):
         kw.setdefault("run_tests", lambda path: self.tests_run.append(str(path)) or True)
+        kw.setdefault("check", self.check)
+        kw.setdefault("gate", self.gate)
+        kw.setdefault("deliveries", TABLE)
         return batch_delivery.deliver(self.repo, self.port, 3, branch=BRANCH, target="master", worktree=tree,
                                       executor=EXECUTOR, identity=self.identity, utc=True, wait=0.3, **kw)
 
@@ -456,77 +482,226 @@ class Deliver(BatchCase):
         self.deliver(tree)
         self.assertEqual((self.merges("master"), self.port.dropped), (merges, 1))
 
-    def test_a_delivery_that_touches_the_delivery_paths_is_blocked_before_the_merge_whatever_is_brought(self):
+    # ---- the table of deliveries is the project's, not the core's
+
+    def test_the_core_knows_no_delivery_path_and_no_special_live_case(self):
+        self.assertFalse(hasattr(batch_delivery, "DELIVERIES"))
+        self.assertFalse(hasattr(batch_delivery, "LiveBlocked"))
+
+    def test_delivery_paths_follow_the_table_the_project_gives(self):
+        touched = batch_delivery.delivery_of
+        self.assertEqual(touched(["addon/a.lua", "node/lib/addon-exclude.txt"], TABLE), {"addon"})
+        self.assertEqual(touched(["server/a.ts", "web/x", "stand/server-agent/agent.py", "stand/observability/y"], TABLE),
+                         {"server"})
+        self.assertEqual(touched(["server/README.md", "docs/x.py", "stand/server-agent/other.py"], TABLE), set())
+        self.assertEqual(touched(["unlocker/u.c", "package.json"], TABLE), {"addon", "server"})
+        self.assertEqual(touched(["server/a.ts"], {}), set())              # a project with no table touches none
+        self.assertEqual(touched(["lib/a.ts"], {"lib": ("lib/",)}), {"lib"})   # and any table is as good
+
+    # ---- the check before the merge (a live step and a changed delivery path)
+
+    def before_the_merge(self):
         self.integrate(self.task("one", 1, path="server/app.py", text="app = 2\n"), 1)
         self.integrate(self.task("two", 2, path="y.py", text="y = 2\n"), 2)
-        tree = self.checker()
-        with self.assertRaises(batch_delivery.LiveBlocked):
-            self.deliver(tree)
-        self.assertEqual((self.merges("master"), self.tests_run, self.port.dropped), ([], [], 0))
+        return self.checker()
+
+    def test_a_check_before_the_merge_is_asked_after_the_tests_and_merges_nothing_while_it_runs(self):
+        tree = self.before_the_merge()
+        head, master = self.ref(), self.ref("master")
+        result = self.deliver(tree)
+        self.assertEqual((result.phase, result.mode), ("CHECKING", "before"))
+        self.assertEqual(self.check.calls, [(head, "before")])
+        self.assertEqual(self.tests_run, [str(tree)])              # the final run comes first, the scenario after it
+        self.assertEqual((self.ref("master"), self.port.dropped, self.gate.asked), (master, 0, []))
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-batch", "in-batch", "in-progress"])
-        with self.assertRaises(TypeError):                     # no result of a live check is taken from a caller
-            self.deliver(tree, evidence=object())
 
-    def test_delivery_paths_follow_the_runbook_table(self):
-        touched = batch_delivery.delivery_of
-        self.assertEqual(touched(["addon/a.lua", "node/lib/addon-exclude.txt"]), {"addon"})
-        self.assertEqual(touched(["server/a.ts", "web/x", "stand/server-agent/agent.py", "stand/observability/y"]),
-                         {"server"})
-        self.assertEqual(touched(["server/README.md", "docs/x.py", "stand/server-agent/other.py"]), set())
-        self.assertEqual(touched(["unlocker/u.c", "package.json"]), {"addon", "server"})
+    def test_a_passed_check_of_this_head_lets_the_merge_through_and_every_member_is_verified_live(self):
+        tree = self.before_the_merge()
+        head = self.ref()
+        self.check.says(head, "before")
+        result = self.deliver(tree)
+        self.assertEqual((result.phase, result.mode), ("MERGED", "before"))
+        self.assertEqual(git(self.repo, "rev-parse", f"{self.merges('master')[0]}^2"), head)
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
+        self.assertEqual((self.port.dropped, self.gate.asked), (1, []))     # the owner's Yes belongs to the other mode
 
-    def test_a_batch_outside_the_delivery_paths_waits_for_the_owner_word_before_the_merge(self):
+    def test_a_failed_check_merges_nothing_and_carries_the_evidence(self):
+        tree = self.before_the_merge()
+        master = self.ref("master")
+        self.check.says(self.ref(), "before", "fail", "the door stays shut")
+        with self.assertRaises(batch_delivery.CheckFailed) as stopped:
+            self.deliver(tree)
+        self.assertIn("the door stays shut", str(stopped.exception))
+        self.assertEqual((self.ref("master"), self.port.dropped), (master, 0))
+        self.assertEqual([self.status(n) for n in (1, 2)], ["in-batch"] * 2)
+
+    def test_a_result_made_on_another_head_is_refused_and_nothing_is_merged(self):
+        tree = self.before_the_merge()
+        master = self.ref("master")
+        self.check.says(self.ref(), "before", sha="0" * 40)         # the tester reports a head that is not this one
+        with self.assertRaises(batch_delivery.Stale):
+            self.deliver(tree)
+        self.assertEqual((self.merges("master"), self.ref("master")), ([], master))
+
+    def test_a_result_of_the_other_stage_is_not_the_result_of_this_one(self):
+        tree = self.before_the_merge()
+        head = self.ref()
+        self.check.answers[(head, "before")] = check_step.Verdict(head, "after", "pass", "x")
+        with self.assertRaises(batch_delivery.Stale):
+            self.deliver(tree)
+        self.assertEqual(self.merges("master"), [])
+
+    def test_a_head_that_moved_while_the_check_ran_is_refused_for_the_old_result(self):
+        tree = self.before_the_merge()
+        old = self.ref()
+        self.check.says(old, "before")
+        real = self.check.__call__
+
+        def moving(head, stage):
+            out = real(head, stage)
+            (tree / "x.py").write_text("x = 8\n")
+            git(tree, "add", "x.py")
+            git(tree, *ID, "commit", "-q", "-m", "fix\n\nTask: B.3 #3")
+            return out
+
+        with self.assertRaises(batch_delivery.Stale):
+            self.deliver(tree, check=moving)
+        self.assertEqual(self.merges("master"), [])
+        self.assertNotEqual(self.ref(), old)
+
+    def test_a_lease_that_ran_out_voids_the_result_and_the_next_call_asks_again(self):
+        tree = self.before_the_merge()
+        head = self.ref()
+        self.check.raises.append(check_step.LeaseLost("allocation a-1 expired"))
+        with self.assertRaises(batch_delivery.CheckLeaseLost):
+            self.deliver(tree)
+        self.assertEqual(self.merges("master"), [])
+        self.check.says(head, "before")
+        self.assertEqual(self.deliver(tree).phase, "MERGED")
+        self.assertEqual(self.check.calls, [(head, "before")] * 2)
+
+    def test_a_step_that_cannot_answer_stops_the_delivery_with_its_reason(self):
+        tree = self.before_the_merge()
+        self.check.raises.append(check_step.CheckError("no tester profile"))
+        with self.assertRaises(batch_delivery.CheckBroken) as stopped:
+            self.deliver(tree)
+        self.assertIn("no tester profile", str(stopped.exception))
+        self.assertEqual(self.merges("master"), [])
+
+    def test_the_check_is_not_asked_before_the_tests_pass(self):
+        tree = self.before_the_merge()
+        with self.assertRaises(batch_delivery.TestsFailed):
+            self.deliver(tree, run_tests=lambda path: False)
+        self.assertEqual(self.check.calls, [])
+
+    def test_the_check_is_not_asked_while_a_member_is_not_in_the_batch(self):
+        tree = self.before_the_merge()
+        self.port.cards[2].update(status="in-progress")
+        with self.assertRaises(batch_delivery.NotReady):
+            self.deliver(tree)
+        self.assertEqual((self.check.calls, self.tests_run), ([], []))
+
+    def test_the_check_is_not_asked_for_a_card_of_another_batch(self):
+        tree = self.before_the_merge()
+        with self.assertRaises(batch_delivery.Foreign):
+            batch_delivery.deliver(self.repo, self.port, 9, branch=BRANCH, target="master", worktree=tree,
+                                   executor=EXECUTOR, run_tests=lambda p: True, check=self.check, gate=self.gate,
+                                   deliveries=TABLE)
+        self.assertEqual(self.check.calls, [])
+
+    def test_a_stop_after_a_merge_that_was_checked_is_finished_without_a_second_merge_check_or_test_run(self):
+        tree = self.before_the_merge()
+        head = self.ref()
+        self.check.says(head, "before")
+        self.port.fail["verified-live"] = 1
+        with self.assertRaises(batch_delivery.StatusPending):
+            self.deliver(tree)
+        merges = self.merges("master")
+        self.assertEqual(len(merges), 1)
+        self.assertEqual(self.deliver(tree).phase, "MERGED")
+        self.assertEqual((self.merges("master"), self.tests_run, self.check.calls),
+                         (merges, [str(tree)], [(head, "before")]))
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
+
+    # ---- the owner's Yes (approvals.gate) and the check after the merge
+
+    def test_a_batch_outside_the_delivery_paths_waits_for_the_gate_before_the_merge(self):
         self.both_in_batch()
         tree = self.checker()
         head, master = self.ref(), self.ref("master")
         result = self.deliver(tree)
         self.assertEqual((result.phase, result.mode), ("PAUSED", "after"))
         self.assertEqual((self.ref("master"), self.status(3)), (master, "awaiting-merge"))
-        self.assertEqual((self.port.dropped, self.port.asked), (0, [(3, head)]))     # the owner is asked for this head
-        self.assertEqual(self.deliver(tree).phase, "PAUSED")             # still waiting, still nothing merged
-        self.assertEqual((self.merges("master"), self.port.asked), ([], [(3, head)]))   # and asked once
+        self.assertEqual((self.port.dropped, self.gate.asked, self.check.calls), (0, [head], []))
+        self.assertEqual(self.deliver(tree).phase, "PAUSED")              # still waiting, still nothing merged
+        self.assertEqual(self.merges("master"), [])
 
-    def test_a_flag_is_no_owner_word_only_the_trackers_word_for_this_head_is(self):
+    def test_no_from_the_gate_stops_the_delivery_and_merges_nothing(self):
         self.both_in_batch()
         tree = self.checker()
-        with self.assertRaises(TypeError):
-            self.deliver(tree, owner_word=True)
-        head = self.ref()
-        self.deliver(tree)
-        self.port.words[(3, "0" * 40)] = "Слово владельца: влей"      # a word for another head
-        self.assertEqual(self.deliver(tree).phase, "PAUSED")
-        self.assertEqual(self.merges("master"), [])
-        self.port.words[(3, head)] = "Слово владельца: влей"
-        self.assertEqual(self.deliver(tree).phase, "LIVE_PENDING")
+        self.gate.answer = "stop"
+        with self.assertRaises(batch_delivery.Declined):
+            self.deliver(tree)
+        self.assertEqual((self.merges("master"), self.port.dropped), ([], 0))
 
-    def test_a_word_for_the_old_head_does_not_merge_a_head_that_changed(self):
+    def test_the_gate_is_asked_for_the_head_that_is_tested_so_an_answer_for_an_old_head_is_not_this_ones(self):
         self.both_in_batch()
         tree = self.checker()
         old = self.ref()
         self.deliver(tree)
-        self.port.words[(3, old)] = "Слово владельца: влей"
         (tree / "x.py").write_text("x = 8\n")
         git(tree, "add", "x.py")
         git(tree, *ID, "commit", "-q", "-m", "fix\n\nTask: B.3 #3")
         self.assertEqual(self.deliver(tree).phase, "PAUSED")
-        self.assertEqual(self.merges("master"), [])
-        self.assertEqual(self.port.asked, [(3, old), (3, self.ref())])
+        self.assertEqual(self.gate.asked, [old, self.ref()])
 
-    def merged_after_the_word(self):
+    def merged_after_the_gate(self):
         self.both_in_batch()
         tree = self.checker()
-        self.deliver(tree)
-        self.port.words[(3, self.ref())] = "Слово владельца: влей"
-        self.assertEqual(self.deliver(tree).phase, "LIVE_PENDING")
-        return self.merges("master")[0]
+        self.gate.answer = "go"
+        head = self.ref()
+        result = self.deliver(tree)
+        self.assertEqual((result.phase, result.mode), ("LIVE_PENDING", "after"))
+        return tree, head
 
-    def test_after_the_owner_word_it_merges_and_awaits_the_live_check_and_never_verifies_it(self):
-        merged = self.merged_after_the_word()
+    def test_after_a_yes_it_merges_awaits_the_check_of_the_head_and_keeps_the_batch_line(self):
+        tree, head = self.merged_after_the_gate()
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["awaiting-live-check"] * 3)
-        self.assertEqual(self.port.dropped, 1)
-        self.assertEqual(self.deliver(self.repo / ".worktrees" / "check").mode, "settled")        # a repeat: nothing
-        self.assertEqual((self.merges("master"), [w for w in self.port.writes if w[1] == "verified-live"]),
-                         ([merged], []))
+        self.assertEqual((len(self.merges("master")), self.port.dropped, self.check.calls), (1, 0, [(head, "after")]))
+
+    def test_the_check_after_the_merge_that_passes_verifies_every_member_and_removes_the_batch_line(self):
+        tree, head = self.merged_after_the_gate()
+        merges = self.merges("master")
+        self.check.says(head, "after")
+        result = self.deliver(tree)
+        self.assertEqual((result.phase, result.mode), ("MERGED", "after"))
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
+        self.assertEqual((self.port.dropped, self.merges("master"), self.tests_run), (1, merges, [str(tree)]))
+        self.assertEqual(self.deliver(tree).mode, "settled")              # a repeat writes nothing
+
+    def test_a_failed_check_after_the_merge_leaves_the_members_awaiting_it_and_says_so(self):
+        tree, head = self.merged_after_the_gate()
+        self.check.says(head, "after", "fail", "no gold")
+        with self.assertRaises(batch_delivery.CheckFailed) as stopped:
+            self.deliver(tree)
+        self.assertEqual(stopped.exception.merged, self.merges("master")[0])
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["awaiting-live-check"] * 3)
+        self.assertEqual(self.port.dropped, 0)
+
+    def test_nothing_here_ever_marks_a_check_done_that_was_not_brought_for_this_head(self):
+        tree, head = self.merged_after_the_gate()
+        self.check.says(head, "after", sha="1" * 40)
+        with self.assertRaises(batch_delivery.Stale):
+            self.deliver(tree)
+        self.assertNotIn("verified-live", [w[1] for w in self.port.writes])
+
+    def test_a_flag_is_no_gate_and_no_check_result(self):
+        self.both_in_batch()
+        tree = self.checker()
+        with self.assertRaises(TypeError):
+            self.deliver(tree, owner_word=True)
+        with self.assertRaises(TypeError):
+            self.deliver(tree, evidence=object())
 
     def test_classification_follows_the_runbook_table(self):
         member = lambda live: handoff.Member("A.1", 1, "t", "in-batch", True, live, None)       # noqa: E731

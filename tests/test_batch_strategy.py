@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """A batch inside the local delivery strategy (`delivery = "local"`): the ordinary start and sweep deliver the eligible
-members of a batch into the batch branch, the check task is last, on the batch branch itself, and shows WAITING while
-a live check or the owner's word is missing; a stop after the merge is settled from Git without a second merge.
+members of a batch into the batch branch, the check task is last, on the batch branch itself; the live check is the step
+`check` of the harness (a tester's task on an allocation), the owner's word is a Yes/No of `approvals.gate`; the run
+shows WAITING while either is missing; a stop after the merge is settled from Git without a second merge.
 
 Real Git repositories in a temporary directory; the Hermes board and the tracker's port are fakes. Everything goes
 through `kanban_run.start` and `kanban_run.sweep` (what `harness kanban start` and `sweep` call): nothing here calls
 `batch_delivery` itself.
 """
+import dataclasses
 import json
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import handoff, kanban_run  # noqa: E402
+from agent_harness import check_step, handoff, kanban_run  # noqa: E402
+from agent_harness.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
 
@@ -32,7 +35,7 @@ class BatchHandoff(FakeHandoff):
         self.status = {n: "ready" for n in NAMES}
         self.branch = BRANCH
         self.live_lines = False          # the cards' own live-check lines
-        self.dropped, self.asked, self.words, self.settle_fails = 0, [], {}, {}
+        self.dropped, self.settle_fails = 0, {}
         self.writes = []
 
     def claim(self, number, executor):
@@ -56,16 +59,25 @@ class BatchHandoff(FakeHandoff):
         self.status[number] = status
         self.cards[number].update(holder=executor if hold else None, open=not closed, settled=closed)
 
-    def ask_word(self, number, head):
-        if (number, head) not in self.asked:
-            self.asked.append((number, head))
-
-    def owner_word(self, number, head):
-        return self.words.get((number, head)) if (number, head) in self.asked else None
-
     def drop_batch(self, holder):
         self.dropped += 1
         self.branch = None
+
+
+class Step:
+    """The step `check` as the strategy calls it: `(head, stage) -> Verdict | None`."""
+
+    def __init__(self):
+        self.calls, self.answers, self.raises = [], {}, []
+
+    def __call__(self, head, stage):
+        self.calls.append((head, stage))
+        if self.raises:
+            raise self.raises.pop(0)
+        return self.answers.get((head, stage))
+
+    def says(self, head, stage, outcome="pass", evidence="screens"):
+        self.answers[(head, stage)] = check_step.Verdict(head, stage, outcome, evidence)
 
 
 class BatchCase(LocalCase):
@@ -74,9 +86,16 @@ class BatchCase(LocalCase):
         self.port = BatchHandoff()
         self.tracker = FakeTracker(self.port)
         git(self.repo, "branch", BRANCH, "master")
+        self.asked, self.answer, self.check_runs = [], "wait", []
+        self.step = Step()
 
     def ref(self, name=BRANCH):
         return git(self.repo, "rev-parse", f"refs/heads/{name}")
+
+    def gate(self, action, subject, *, title, question, link=None):
+        """`approvals.gate`: what the owner answered to this question (`go`, `wait` or `stop`)."""
+        self.asked.append((action, subject))
+        return self.answer
 
     def run_of(self, number):
         return kanban_run.load(self.state_dir, f"acme-{number}")
@@ -94,7 +113,12 @@ class BatchCase(LocalCase):
 
     def sweep(self):
         return kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
-                                self.sent.append, open_pr=self.no_pr)
+                                self.sent.append, open_pr=self.no_pr, gate=self.gate, check=self.check_for)
+
+    def check_for(self, project, state_dir, s):
+        """The factory the sweep uses for the step `check`: one fake the test steers."""
+        self.check_runs.append(s["id"])
+        return self.step
 
     def members_in(self):
         self.work(7)
@@ -164,11 +188,10 @@ class Members(BatchCase):
     def last_body_index(self):
         return json.loads(self.log.read_text().splitlines()[-1]).index("--body") + 1
 
-    def test_a_card_of_no_batch_is_still_delivered_as_before_and_a_live_card_still_refused(self):
+    def test_a_card_of_no_batch_with_a_live_step_is_started_like_any_other(self):
         self.port.branch = None
         self.port.cards[7].update(live=True)
-        with self.assertRaisesRegex(kanban_run.KanbanError, "live"):
-            self.start(7)
+        self.assertEqual(self.start(7)["phase"], "RUNNING")
 
     def test_a_batch_whose_branch_does_not_exist_is_not_started(self):
         git(self.repo, "branch", "-D", BRANCH)
@@ -239,12 +262,13 @@ class Checker(BatchCase):
         self.assertEqual((self.ref("master"), self.statuses()), (master, ["in-batch", "in-batch", "in-progress"]))
 
 class Live(BatchCase):
-    """A batch with live steps: the live check cannot be brought by anything the harness trusts, so it never merges
-    before it and never marks the live check done."""
+    """A batch with live steps: the live check is the step `check`, asked of a tester for the batch head: before the
+    merge when a delivery path of the project's table changed, after the owner's Yes otherwise."""
 
     def setUp(self):
         super().setUp()
         self.port.live_lines = True
+        self.project = dataclasses.replace(self.project, deliveries={"server": ("server/",)})
 
     def touch_server(self):
         """A delivery path changed in the batch: the live check belongs before the merge."""
@@ -254,42 +278,94 @@ class Live(BatchCase):
         git(self.repo, *ID, "commit", "-q", "-m", "server")
         git(self.repo, "branch", "-f", BRANCH, "master")
 
-    def test_a_live_check_before_the_merge_shows_waiting_and_merges_nothing(self):
+    def server_batch(self):
         self.touch_server()
         self.work(7, "server/app.py", "app = 2\n")
         self.sweep()
         self.work(8, "y.py", "y = 2\n")
         self.sweep()
-        self.checker()
-        master = self.ref("master")
+        return self.checker()
+
+    def merges(self):
+        return git(self.repo, "rev-list", "--merges", "--first-parent", "master").splitlines()
+
+    def test_a_live_check_before_the_merge_is_asked_and_shows_waiting_and_merges_nothing(self):
+        self.server_batch()
+        head, master = self.ref(), self.ref("master")
         self.assertEqual(self.sweep(), {})
         s = self.run_of(9)
         self.assertEqual(s["phase"], "RUNNING")
-        self.assertIn("live", s["waiting"])
+        self.assertIn("проверк", s["waiting"])
+        self.assertEqual(self.step.calls, [(head, "before")])
         self.assertEqual((self.ref("master"), self.statuses()), (master, ["in-batch", "in-batch", "in-progress"]))
         told = len(self.sent)
         self.assertEqual(self.sweep(), {})                   # the owner hears it once
         self.assertEqual(len(self.sent), told)
-        self.assertEqual(self.port.dropped, 0)
+        self.assertEqual((self.port.dropped, self.asked), (0, []))
 
-    def test_a_batch_outside_the_delivery_paths_waits_for_the_owner_word_then_merges_and_awaits_the_live_check(self):
+    def test_a_passed_check_of_the_head_merges_the_batch_and_every_card_is_verified_live(self):
+        self.server_batch()
+        self.step.says(self.ref(), "before")
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual(self.statuses(), ["verified-live"] * 3)
+        self.assertEqual((len(self.merges()), self.port.dropped), (1, 1))
+
+    def test_a_failed_check_goes_back_to_the_worker_with_the_evidence_and_merges_nothing(self):
+        self.server_batch()
+        self.step.says(self.ref(), "before", "fail", "the door stays shut")
+        self.assertEqual(self.sweep(), {"acme-9": "VERIFY_FIX"})
+        self.assertEqual(self.merges(), [])
+        followup = self.created()[-1]
+        self.assertIn("the door stays shut", self.body_of(followup))
+
+    def test_a_check_that_was_made_for_another_head_is_not_taken(self):
+        self.server_batch()
+        self.step.answers[(self.ref(), "before")] = check_step.Verdict("0" * 40, "before", "pass", "old")
+        self.sweep()
+        self.assertEqual((self.merges(), self.statuses()), ([], ["in-batch", "in-batch", "in-progress"]))
+
+    def test_a_lease_that_ran_out_waits_for_a_new_step_and_merges_nothing(self):
+        self.server_batch()
+        head = self.ref()
+
+        self.step.raises.append(check_step.LeaseLost("allocation a-1 expired"))
+        self.assertEqual(self.sweep(), {})
+        self.assertEqual(self.merges(), [])
+        self.assertIn("аренд", self.run_of(9)["waiting"])
+        self.step.says(head, "before")
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+
+    def test_a_batch_outside_the_delivery_paths_waits_for_the_gate_then_merges_and_awaits_the_check(self):
         self.members_in()
         self.checker()
-        head = self.ref()
-        master = self.ref("master")
+        head, master = self.ref(), self.ref("master")
         self.assertEqual(self.sweep(), {})
         s = self.run_of(9)
         self.assertEqual((s["phase"], self.ref("master"), self.port.status[9]), ("RUNNING", master, "awaiting-merge"))
         self.assertIn("слов", s["waiting"])
-        self.assertEqual(self.port.asked, [(9, head)])
-        self.assertEqual(self.sweep(), {})
-        self.assertEqual(self.port.asked, [(9, head)])       # asked once
-        self.port.words[(9, head)] = "Слово владельца: влей"
-        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.asked[0][0], "merge")
+        self.assertIn(head[:9], self.asked[0][1])            # the question is about this head
+        self.assertEqual(self.step.calls, [])
+        self.answer = "go"
+        self.assertEqual(self.sweep(), {"acme-9": "STATUS_PENDING"})      # merged; the check of the head is awaited
         self.assertEqual(self.statuses(), ["awaiting-live-check"] * 3)
+        self.assertEqual(self.step.calls, [(head, "after")])
+        self.assertEqual(self.port.dropped, 0)
         self.assertNotIn("verified-live", [status for _, status in self.port.writes])
-        self.assertEqual(self.run_of(9)["live_pending"], True)
-        self.assertTrue(any("Живая проверка ещё не выполнена" in text for text in self.sent))
+        merges = self.merges()
+        self.step.says(head, "after")
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual(self.statuses(), ["verified-live"] * 3)
+        self.assertEqual((self.merges(), self.port.dropped), (merges, 1))
+
+    def test_no_from_the_gate_ends_the_run_without_a_merge(self):
+        self.members_in()
+        self.checker()
+        self.answer = "stop"
+        self.sweep()
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.run_of(9)["phase"], "DECLINED")
 
     def test_a_status_that_fails_midway_after_the_checkers_merge_is_finished_without_a_second_merge_or_check(self):
         self.port.live_lines = False

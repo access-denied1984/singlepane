@@ -30,13 +30,6 @@ class Port(FlowCase):
                 number = self.add(f"L-{len(live)}", "ready", body=f"{live}\n\n## Цель\nСделать.\n")
                 self.assertEqual(self.port().look(number).live, expected)
 
-    def test_the_planning_adapter_reads_the_same_live_step_from_the_same_header(self):
-        from agent_harness.forgejo_plan import ForgejoPort
-        plain = self.add("P-1", "ready", body=self.body(live="Живая проверка: —"))
-        live = self.add("P-2", "ready", body=self.body(live="Живая проверка: на стенде"))
-        port = ForgejoPort(self.flow())
-        self.assertEqual((port.card(plain).live, port.card(live).live), (False, True))
-
     def test_a_claim_takes_the_card_and_the_look_shows_the_holder(self):
         number = self.fresh_card()
         self.port().claim(number, EXECUTOR)
@@ -109,8 +102,8 @@ class BatchPort(FlowCase):
     """The batch port (handoff.py) over the same workflow: the batch is read fresh, a status is written through the
     guards and the batch line goes with one body write."""
 
-    def port(self, owners=("owner",)):
-        return ForgejoBatch(self.flow(), owners=owners)
+    def port(self):
+        return ForgejoBatch(self.flow())
 
     def batch(self, *statuses, live="Живая проверка: проверяется сценарием в B-3"):
         ids = [self.add(f"B-{i}", status, body=self.body(live=live)) for i, status in enumerate(statuses, 1)]
@@ -167,55 +160,13 @@ class BatchPort(FlowCase):
         self.port().drop_batch(holder)
         self.assertEqual(self.writes(), [])
 
-    def say(self, number, text, login="owner"):
-        """A comment of somebody else (by default the owner), numbered as the server numbers them."""
-        self.server.comments[number].append({"id": self.server.next_id, "body": text, "html_url": "x", "assets": [],
-                                             "user": {"login": login}})
-        self.server.next_id += 1
-
-    def comments(self, number):
-        return [c["body"] for c in self.server.comments.get(number, [])]
-
-    def test_the_owner_is_asked_once_per_head_and_a_word_before_the_ask_does_not_count(self):
-        _, ids = self.batch("in-batch", "in-batch", "in-batch")
-        head, check = "a" * 40, ids[2]
-        self.port().ask_word(check, "b" * 40)                        # an old ask
-        self.say(check, "Слово владельца: влей")
-        self.assertIsNone(self.port().owner_word(check, head))        # no ask for this head yet
-        self.port().ask_word(check, head)
-        self.port().ask_word(check, head)
-        self.assertEqual(len([c for c in self.comments(check) if head[:12] in c]), 1)
-        self.assertIsNone(self.port().owner_word(check, head))        # the word above came before the ask
-        self.say(check, "Слово владельца: влей")
-        self.assertEqual(self.port().owner_word(check, head), "Слово владельца: влей")
-
-    def test_a_word_for_another_head_or_a_plain_comment_is_no_word(self):
-        _, ids = self.batch("in-batch", "in-batch", "in-batch")
-        check, head = ids[2], "c" * 40
-        self.port().ask_word(check, head)
-        self.say(check, "ok, влейте")
-        self.assertIsNone(self.port().owner_word(check, head))
-        self.port().ask_word(check, "d" * 40)                          # a newer head: asked again, the word is for it
-        self.say(check, "Слово владельца: влей")
-        self.assertIsNone(self.port().owner_word(check, head))
-        self.assertEqual(self.port().owner_word(check, "d" * 40), "Слово владельца: влей")
-
-    def test_a_word_counts_only_from_a_configured_owner_login(self):
-        _, ids = self.batch("in-batch", "in-batch", "in-batch")
-        check, head = ids[2], "e" * 40
-        self.port().ask_word(check, head)
-        self.say(check, "Слово владельца: влей", login="somebody-else")
-        self.assertIsNone(self.port().owner_word(check, head))
-        self.say(check, "Слово владельца: влей", login="Owner")           # logins compare without case
-        self.assertEqual(self.port().owner_word(check, head), "Слово владельца: влей")
-
-    def test_with_no_owner_login_configured_no_word_counts(self):
-        _, ids = self.batch("in-batch", "in-batch", "in-batch")
-        check, head = ids[2], "f" * 40
-        self.port(owners=()).ask_word(check, head)
-        self.say(check, "Слово владельца: влей")
-        self.assertIsNone(self.port(owners=()).owner_word(check, head))
-        self.assertIsNone(ForgejoBatch(self.flow()).owner_word(check, head))
+    def test_the_owner_s_word_is_not_a_comment_of_the_card_any_more(self):
+        """The owner's Yes is `approvals.gate` (controls.json): the port has no ask, no word and no owner logins."""
+        from agent_harness.forgejo_local import ForgejoBatch
+        for name in ("ask_word", "owner_word", "asked"):
+            self.assertFalse(hasattr(ForgejoBatch, name), name)
+        with self.assertRaises(TypeError):
+            ForgejoBatch(self.flow(), owners=("owner",))
 
     def test_a_member_of_a_batch_has_no_live_step_of_its_own_in_the_look_but_a_single_card_keeps_it(self):
         _, ids = self.batch("ready", "ready", "ready")
@@ -228,20 +179,19 @@ class BatchPort(FlowCase):
         from agent_harness.forgejo_plan import ForgejoPort
         return planning.plan(ForgejoPort(self.flow()), [{"kind": "card", "number": n} for n in numbers], delivery_)
 
-    def test_the_planner_takes_the_members_of_a_batch_under_a_local_delivery_and_still_holds_a_live_single_card(self):
+    def test_the_planner_takes_a_live_card_like_any_other_card_since_the_check_is_a_step_of_the_harness(self):
         from agent_harness import delivery
         _, ids = self.batch("ready", "ready", "ready")
         single = self.add("S-2", "ready", body=self.body(live="Живая проверка: на стенде"))
         plan = self.plan([ids[0], ids[1], single], delivery.Local())
-        self.assertEqual(plan.ready, [ids[0], ids[1]])
-        self.assertEqual(plan.waiting[single].kind, "live")
+        self.assertEqual(plan.ready, [ids[0], ids[1], single])
+        self.assertNotIn(single, plan.waiting)
 
-    def test_a_delivery_that_does_not_run_batches_keeps_a_member_with_a_live_step_on_the_manual_boundary(self):
-        from agent_harness import planning
-        class NoBatches(planning.Free):
-            refuses_live = True
-        _, ids = self.batch("ready", "ready", "ready")
-        self.assertEqual(self.plan([ids[0]], NoBatches()).waiting[ids[0]].kind, "live")
+    def test_no_delivery_keeps_the_notion_of_a_card_the_harness_may_not_take_for_its_live_step(self):
+        from agent_harness import delivery, planning
+        self.assertFalse(hasattr(delivery.Local, "refuses_live"))
+        self.assertFalse(hasattr(planning.Free, "refuses_live"))
+        self.assertFalse(hasattr(planning.Card, "live"))
 
     def test_the_check_task_waits_as_batch_waiting_until_every_other_member_is_in_batch_or_closed(self):
         from agent_harness import delivery

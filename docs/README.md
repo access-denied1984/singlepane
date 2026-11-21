@@ -108,8 +108,15 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
   released into the `merged` event's status). A stop between the merge and the status is settled from Git: the next pass
   finds the head merged in the target and finishes the status without a second merge. A failed write never frees the card
   (READY) or finishes it (DONE): the run stays `STATUS_PENDING`, the owner hears it once, the same call repeats.
-- A card with a live step stays on the manual boundary: the planner shows it as `live`, a start refuses it, a run whose
-  card gained one stops before the merge. The stand and the game are outside this delivery; a batch is delivered by it too (below).
+- A card with a live step is taken like any other. Its live check is the step `check` (below), by the runbook's table:
+  a changed delivery path (the project's `deliveries`) → the step before the merge, then `verified-live`; none → the
+  owner's Yes (`approvals.gate`, action `merge`, bound to the head) before the merge (`awaiting-merge` held by the run
+  meanwhile), then `awaiting-live-check` and the step on the merged head, then `verified-live`. A card without a live step
+  ends `merged` as before. A batch is delivered by it too (below).
+- Who commits and where it goes are project settings (`projects/<name>.toml`, next to `delivery` and `target`):
+  `commit_author` (`Name <email>`; the harness commits and merges as it, else as the machine's `identity`) and `remote`
+  (a remote's name or empty, the default: none; the local delivery never touches one, and the `pre-push` hook reads the
+  same two keys).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
   journal and the remote's refs (it refuses a non-loopback API).
@@ -123,10 +130,9 @@ line, its tasks, and a check task last. It is not a second strategy and not a se
 "local"`, the same `tick` / `kanban start` / `kanban sweep`, the same planner, the same card form. A project that does
 not deliver locally never sees it, and production `acme` stays a `preview` (no start, no sweep, no write).
 
-- Planning. A card of an open batch is `Card.batch`; under the local delivery (`Local.runs_batches`) a member's live
-  line is the batch's, so it is no longer held back as `live`; a delivery that does not run batches still holds it. The
-  check task is not ready (`batch-waiting`) until every other member is `in-batch` or closed. Order inside a batch is the
-  `blocks` order, as everywhere.
+- Planning. Nothing is special about a card with a live step: the planner takes it like any other. The check task is
+  not ready (`batch-waiting`) until every other member is `in-batch` or closed. Order inside a batch is the `blocks`
+  order, as everywhere.
 - Start (`local_delivery.batch_of`, before any claim or worktree). A member's worktree is cut from the batch branch's
   head, not from the target. The check task is refused until its members are in, and then works in a worktree on the batch
   branch itself (no `-b`); a failed start never deletes that branch.
@@ -138,26 +144,36 @@ not deliver locally never sees it, and production `acme` stays a `preview` (no s
 - Sweep, the check task (`batch_delivery.deliver`). The project check runs once per head on the batch head; the merge into
   the target is one `--no-ff` merge of the tested SHA under the lock with the batch ref and the main tree checked again
   inside it (clean, on the target); then the statuses in the queue's order, each read back, and the batch line off the
-  queue card last. Mode by the runbook's table: no live step in any card → `merged`; a live step and a changed delivery
-  path (`DELIVERIES`, `*.md` never) → the live check belongs before the merge, **blocked**: the run stays `RUNNING` with
-  `waiting` («живая проверка до вливания (live)…») and nothing merges; a live step and no delivery path → the card gets
-  `awaiting-merge` (held by the run) and one ask naming the head, waits for the owner's word, then merges and every card
-  is `awaiting-live-check`, never `verified-live`, and the run says `live_pending`. The word is a `Слово владельца:`
-  comment of one of the project's `owner_logins` (machine file; none configured, no word counts) after the ask for that
-  head; in production the logins must be accounts other than the harness token's.
+  queue card last. Mode by the runbook's table, with the paths of the project's `deliveries` table (`*.md` never counts):
+  no live step in any card → `merged`; a live step and a changed delivery path → the step `check` on the batch head
+  after the final tests, the merge only after its `pass` for that head, every card `verified-live`; a live step and no
+  delivery path → the card gets `awaiting-merge` (held by the run) and one `approvals.gate` question (action `merge`,
+  settings in `controls.json`) naming the head; on Yes it merges, every card is `awaiting-live-check`, the step runs on
+  the same head and, on `pass`, every card is `verified-live` and the batch line goes; on No the run ends `DECLINED`
+  with nothing merged. While a step runs, the run stays `RUNNING` (before) or `STATUS_PENDING` (after the merge) with
+  `waiting`; a `fail` before the merge goes back to the worker with the evidence, after it to the orchestrator
+  (`WAITING_OWNER`, the cards stay `awaiting-live-check`).
 - Partial failures. A stop after the merge is `STATUS_PENDING`; the next sweep finds the head merged in Git, computes the
   mode from what the merge brought and writes only the missing statuses and the batch line: no second merge, no second
-  check. A crash after the batch line went is settled the same way.
-- The live check is the main session's and is not wired. The harness has no channel it can trust to bring a live result
-  or to tell the main session from another process of the same user (a holder string, a flag, an environment variable or a
-  passed callable is none); see `harness/live-batch-scenario.md`, which names what exists, the operation that is missing and
-  a recipe for a manual check. No command of the harness takes a live result, takes a lease or touches the game or the
-  stand server.
-- `harness/tests/live/rehearse_batch_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
+  test run, no second step before the merge. A crash after the batch line went is settled the same way.
+- The step `check` (`check_step.py`) is the same for every project; the core knows no game or server. A card, an epic or a
+  task, describes the scenario step by step and the criterion of success. The harness asks the project's server for an
+  Allocation for the time of the step (`allocations` base URL, `allocations_token_file`: `POST /allocations`, a
+  heartbeat `POST /allocations/<id>/heartbeat` on every pass, `DELETE /allocations/<id>` when the step ends; a project
+  with no `allocations` asks none), creates a board task for the project's `tester` profile (a worker with the tester
+  role, never the run's or the batch's author or reviewer) with the scenario, the head and the Allocation, and takes
+  `kanban_complete(metadata={"verdict": "pass"|"fail", "sha": <head>, "evidence": [...]})` from it. The result is bound to
+  the head and the stage it was asked for: another head, another stage, a head that moved while it ran or a lease the
+  server no longer knows void it (the next pass starts a new step; an old result is never reused); a task that ends
+  without a verdict is an error, never a pass. Which resources the Allocation holds, and cleaning them up, is the
+  server's. The decision on a `fail` is the orchestrator's. See `harness/live-batch-scenario.md` for how a card
+  describes the scenario.
+- `harness/tests/live/rehearse_batch_delivery.py <sandbox repo API> <token file>` rehearses the plain batch on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, through the public commands only (`tick
-  --dry-run --json`, `kanban start`, `kanban sweep`, `kanban show`): a preview project that never starts, a plain
-  batch with a status that fails after the merge, a blocked live batch and a batch that waits for the owner's word (it
-  refuses a non-loopback API).
+  --dry-run --json`, `kanban start`, `kanban sweep`, `kanban show`): a preview project that never starts, and a plain
+  batch with a status that fails after the merge (it refuses a non-loopback API). The live-check modes are covered by the
+  unit tests (`test_local_batch_delivery.py`, `test_batch_strategy.py`, `test_check_step.py`) on fakes of the board and
+  the server.
 
 ## Tracker columns
 

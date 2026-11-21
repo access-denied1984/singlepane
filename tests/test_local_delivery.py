@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import cli, config, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
+from agent_harness import check_step, cli, config, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
 from agent_harness.config import Project  # noqa: E402
 from test_kanban_run import FAKE_HERMES, ID, git  # noqa: E402
 
@@ -39,6 +39,7 @@ class FakeHandoff:
                               takeable=True, settled=False)}
         self.claims, self.finished, self.released = [], [], []
         self.finish_fails = 0
+        self.settled_as = []             # (number, status) a live card was given by the strategy
 
     def look(self, number):
         return handoff.Look(number, **self.cards[number])
@@ -54,6 +55,11 @@ class FakeHandoff:
     def release(self, number, executor):
         self.released.append((number, executor))
         self.cards[number].update(holder=None, takeable=True)
+
+    def settle(self, number, status, executor, hold=False):
+        self.settled_as.append((number, status))
+        self.cards[number].update(settled=status == "verified-live", open=status != "verified-live",
+                                  holder=executor if hold else None)
 
     def finish(self, number, executor):
         if self.finish_fails:
@@ -87,6 +93,20 @@ class NoPort:
 
     def issue(self, number):
         return {"number": number, "title": "t", "body": CARD, "state": "open"}
+
+
+class Step:
+    """The step `check`: `(head, stage) -> Verdict | None`."""
+
+    def __init__(self):
+        self.calls, self.answers = [], {}
+
+    def __call__(self, head, stage):
+        self.calls.append((head, stage))
+        return self.answers.get((head, stage))
+
+    def says(self, head, stage, outcome="pass", evidence="screens"):
+        self.answers[(head, stage)] = check_step.Verdict(head, stage, outcome, evidence)
 
 
 class LocalCase(unittest.TestCase):
@@ -124,6 +144,8 @@ class LocalCase(unittest.TestCase):
         self.port = FakeHandoff()
         self.tracker = FakeTracker(self.port)
         self.sent = []
+        self.asked, self.answer = [], "wait"
+        self.step = Step()
         self.origin_refs = self.refs(self.origin)
 
     # ---- helpers
@@ -151,7 +173,14 @@ class LocalCase(unittest.TestCase):
 
     def deliver(self, run_id="acme-7"):
         return kanban_run.deliver(self.project, self.state_dir, run_id, self.tracker, self.sent.append,
-                                  open_pr=self.no_pr)
+                                  open_pr=self.no_pr, gate=self.gate, check=self.check_for)
+
+    def gate(self, action, subject, *, title, question, link=None):
+        self.asked.append((action, subject))
+        return self.answer
+
+    def check_for(self, project, state_dir, s):
+        return self.step
 
     def run_state(self):
         return kanban_run.load(self.state_dir, "acme-7")
@@ -314,12 +343,12 @@ class Start(LocalCase):
         self.assertEqual(self.port.claims, [(7, "harness:acme-7")])
         self.assertEqual(len(self.created()), 1)
 
-    def test_a_card_with_a_live_step_stays_on_the_manual_boundary(self):
+    def test_a_card_with_a_live_step_is_taken_like_any_other_its_live_check_is_a_step_of_the_harness(self):
         self.port.cards[7].update(live=True)
-        with self.assertRaisesRegex(kanban_run.KanbanError, "live"):
-            self.start()
-        self.assertEqual(self.port.claims, [])
-        self.assertFalse((self.repo / ".worktrees" / "acme-7").exists())
+        s = self.start()
+        self.assertEqual(self.port.claims, [(7, "harness:acme-7")])
+        self.assertTrue((self.repo / ".worktrees" / "acme-7").exists())
+        self.assertEqual(s["phase"], "RUNNING")
 
     def test_a_closed_card_and_a_card_that_is_not_takeable_are_not_started(self):
         self.port.cards[7].update(takeable=False)
@@ -479,13 +508,13 @@ class Guards(LocalCase):
             self.assertEqual(self.merges(), [])
         self.assertEqual(self.deliver(), "MERGED")
 
-    def test_a_card_that_gained_a_live_step_is_not_merged(self):
+    def test_a_card_that_gained_a_live_step_is_not_merged_without_the_owner_s_yes_and_is_not_finished_as_merged(self):
         self.finish_work()
         self.port.cards[7].update(live=True)
-        self.assertEqual(self.deliver(), "WAITING_OWNER")
+        self.assertEqual(self.deliver(), "RUNNING")
         self.assertEqual(self.merges(), [])
-        self.assertEqual(self.port.finished, [])
-        self.assertEqual(self.port.released, [])
+        self.assertEqual((self.port.finished, self.port.released), ([], []))
+        self.assertEqual(self.port.settled_as, [(7, "awaiting-merge")])
 
     def test_a_card_someone_else_holds_now_is_not_merged(self):
         self.finish_work()
@@ -634,22 +663,111 @@ class Sweep(LocalCase):
         self.assertEqual(len(self.merges()), 1)
 
 
+class Author(LocalCase):
+    def test_the_merge_is_made_in_the_name_the_project_gives_as_its_commit_author(self):
+        import dataclasses
+        self.project = dataclasses.replace(self.project, identity="someone <else@x>", commit_author="bot <bot@localhost>")
+        self.finish_work()
+        self.assertEqual(self.deliver(), "MERGED")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", self.merges()[0]),
+                         "bot <bot@localhost>|bot <bot@localhost>")
+
+    def test_the_remote_of_the_project_is_empty_by_default_and_a_local_delivery_never_touches_one(self):
+        self.assertEqual(self.project.remote, "")
+        self.finish_work()
+        self.deliver()
+        self.assert_remote_untouched()
+
+
+class LiveSingle(LocalCase):
+    """A single card with a live step follows the runbook's table through the step `check`, as a batch does."""
+
+    def setUp(self):
+        super().setUp()
+        import dataclasses
+        self.project = dataclasses.replace(self.project, deliveries={"server": ("server/",)})
+        self.port.cards[7].update(live=True)
+
+    def work(self, path="x.py", text="x = 2\nline = 1\n"):
+        s = self.start()
+        tree = Path(s["worktree"])
+        (tree / path).parent.mkdir(exist_ok=True)
+        (tree / path).write_text(text)
+        git(tree, "add", path)
+        git(tree, *ID, "commit", "-q", "--no-verify", "-m", f"perf(x): make x fast\n\nTask: {REFERENCE}")
+        (tree / "ok.flag").write_text("")
+        self.board_set(s["tasks"][-1], "done")
+        return git(tree, "rev-parse", "HEAD")
+
+    def test_a_delivery_path_means_the_check_before_the_merge_and_verified_live_after_it(self):
+        head = self.work("server/app.py", "app = 1\n")
+        master = git(self.repo, "rev-parse", "master")
+        self.assertEqual(self.deliver(), "RUNNING")
+        self.assertEqual((self.step.calls, git(self.repo, "rev-parse", "master")), ([(head, "before")], master))
+        self.assertIn("проверк", self.run_state()["waiting"])
+        self.assertEqual((self.asked, self.port.settled_as, self.port.finished), ([], [], []))
+        self.step.says(head, "before")
+        self.assertEqual(self.deliver(), "MERGED")
+        self.assertEqual(len(self.merges()), 1)
+        self.assertEqual(self.port.settled_as, [(7, "verified-live")])
+
+    def test_a_failed_check_goes_back_to_the_worker_and_merges_nothing(self):
+        head = self.work("server/app.py", "app = 1\n")
+        self.step.says(head, "before", "fail", "the door stays shut")
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        self.assertEqual(self.merges(), [])
+        self.assertIn("the door stays shut", self.body_of(self.created()[-1]))
+
+    def test_a_result_for_another_head_merges_nothing(self):
+        head = self.work("server/app.py", "app = 1\n")
+        self.step.answers[(head, "before")] = check_step.Verdict("0" * 40, "before", "pass", "x")
+        self.deliver()
+        self.assertEqual((self.merges(), self.port.settled_as), ([], []))
+
+    def test_outside_the_delivery_paths_the_gate_comes_first_then_the_merge_then_the_check(self):
+        head = self.work()
+        self.assertEqual(self.deliver(), "RUNNING")
+        self.assertEqual((self.merges(), self.port.settled_as, self.step.calls), ([], [(7, "awaiting-merge")], []))
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn(head[:9], self.asked[0][1])
+        self.answer = "go"
+        self.assertEqual(self.deliver(), "STATUS_PENDING")             # merged, the check of the head is awaited
+        self.assertEqual(len(self.merges()), 1)
+        self.assertEqual((self.port.settled_as[-1], self.step.calls), ((7, "awaiting-live-check"), [(head, "after")]))
+        self.step.says(head, "after")
+        self.assertEqual(self.deliver(), "MERGED")
+        self.assertEqual(self.port.settled_as[-1], (7, "verified-live"))
+        self.assertEqual(len(self.merges()), 1)
+        self.assertNotIn("verified-live", [status for _, status in self.port.settled_as[:-1]])
+
+    def test_no_from_the_gate_ends_the_run_without_a_merge(self):
+        self.work()
+        self.answer = "stop"
+        self.assertEqual(self.deliver(), "DECLINED")
+        self.assertEqual(self.merges(), [])
+
+    def test_a_card_without_a_live_step_is_merged_as_before_and_the_step_is_never_asked(self):
+        self.port.cards[7].update(live=False)
+        self.work()
+        self.assertEqual(self.deliver(), "MERGED")
+        self.assertEqual((self.step.calls, self.asked, self.port.finished), ([], [], [(7, "harness:acme-7")]))
+
+
 class Planner(unittest.TestCase):
     class Port:
         def access(self):
             return planning.Access(True)
 
         def card(self, number):
-            return planning.Card(number, True, None, (), frozenset(), "t", live=number == 2)
+            return planning.Card(number, True, None, (), frozenset(), "t")
 
     def plan(self, delivery_name, *numbers):
         project = Project(name="p", repo="/r", key="acme", delivery=delivery_name)
         return planning.plan(self.Port(), [{"kind": "card", "number": n} for n in numbers], delivery.for_project(project))
 
-    def test_a_card_with_a_live_step_waits_on_the_manual_boundary_of_a_local_delivery(self):
+    def test_a_card_with_a_live_step_is_ready_under_a_local_delivery_like_the_others(self):
         found = self.plan("local", 1, 2)
-        self.assertEqual(found.ready, [1])
-        self.assertEqual(found.waiting[2].kind, "live")
+        self.assertEqual((found.ready, found.waiting), ([1, 2], {}))
 
     def test_other_deliveries_do_not_know_a_live_step(self):
         for name in ("push", "pr"):
@@ -734,7 +852,7 @@ class Tick(unittest.TestCase):
             return planning.Access(True)
 
         def card(self, number):
-            return planning.Card(number, True, None, (), frozenset(), f"card {number}", live=number == 2)
+            return planning.Card(number, True, None, (), frozenset(), f"card {number}")
 
     def tick(self, dry_run):
         from agent_harness import controls
@@ -769,16 +887,16 @@ class Tick(unittest.TestCase):
             cli.run_tick(machine, out.append, dry_run, mode, as_json=dry_run)
         return out, started, swept
 
-    def test_a_dry_tick_shows_the_live_card_as_waiting_and_the_other_as_ready(self):
+    def test_a_dry_tick_shows_the_live_card_as_ready_like_the_other(self):
         out, started, swept = self.tick(dry_run=True)
         shown = json.loads(out[-1])
-        self.assertEqual([item["ref"] for item in shown["queue"]], ["ACME-1"])
-        self.assertEqual(shown["waiting"], [{"project": "p", "ref": "ACME-2", "reason": {"kind": "live", "cards": []}}])
+        self.assertEqual([item["ref"] for item in shown["queue"]], ["ACME-1", "ACME-2"])
+        self.assertEqual(shown["waiting"], [])
         self.assertEqual((started, swept), ([], []))
 
-    def test_a_real_tick_sweeps_and_starts_the_ready_card_only_without_gh(self):
+    def test_a_real_tick_sweeps_and_starts_the_ready_cards_only_without_gh(self):
         out, started, swept = self.tick(dry_run=False)
-        self.assertEqual(started, [1])
+        self.assertEqual(started, [1, 2])
         self.assertEqual([[p.name for p in projects] for projects in swept], [["p"]])
 
 

@@ -41,7 +41,7 @@ class Look:
     reference: str          # what a commit's `Task:` line names: "<ID> #<N>"
     title: str              # the card's name, for the merge commit's title
     open: bool
-    live: bool              # the card has a step that needs a live check: the strategy does not run it
+    live: bool              # the card has a step that needs a live check: the delivery runs the step `check` for it
     holder: str | None      # the executor that holds the card, if any
     takeable: bool          # open and free for the owner's process to take
     settled: bool           # finished by `finish`: nothing is left to write
@@ -65,8 +65,6 @@ def build(tracker, project):
 #                                       it, unless `hold`: the executor keeps it (a pause its run resumes from)
 #                                       (`SettlePending` when a multi-write change stopped; the same call repeats it)
 #   drop_batch(holder)                  takes the batch line off the queue card (the last write of a delivery)
-#   ask_word(number, head)              asks the owner, on the check card, for the word to merge this head (once per head)
-#   owner_word(number, head) -> str|None  the owner's word given after that ask for that head, else None
 #
 # A status is a word of the project's own table; the strategy names only `in-batch`, `merged`, `awaiting-merge`,
 # `awaiting-live-check` and `verified-live`, and the adapter refuses a word its table does not have.

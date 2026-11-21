@@ -81,15 +81,11 @@ class ForgejoHandoff:
 
 class ForgejoBatch(ForgejoHandoff):
     """The batch port (handoff.py) over the same workflow: every write goes through its guards, every read is fresh.
-    `owners`: the tracker logins whose `Слово владельца:` comment is the owner's word; with none, no word counts."""
-
-    def __init__(self, flow, owners=()):
-        super().__init__(flow)
-        self.owners = {login.lower() for login in owners}
+    The owner's Yes to a merge is not here: it is an `approvals.gate` question (controls.json), not a card comment."""
 
     def look(self, number):
         """As the single-card port, except that a card of an open batch has no live step of its own: its live check is
-        the batch's, which the batch delivery blocks or waits for itself."""
+        the batch's, the step `check` of the batch delivery."""
         look = super().look(number)
         return dataclasses.replace(look, live=False) if look.live and self.batch(number) is not None else look
 
@@ -138,39 +134,3 @@ class ForgejoBatch(ForgejoHandoff):
             end = header_end(lines)
             lines = [f"{prefix} —" if i < end and line.startswith(prefix) else line for i, line in enumerate(lines)]
             flow.set_body(holder, "\n".join(lines) + ("\n" if task.body.endswith("\n") else ""))
-
-    ASK = "Жду слова владельца на вливание, голова партии: "
-
-    def asked(self, number):
-        """`(head or None, word)` events of the journal in order: an ask of this module, or a comment that starts as the
-        owner's word does."""
-        flow = self.flow
-        for comment in flow.claims.journal(number):
-            text = (comment.get("body") or "").strip()
-            if text.startswith(self.ASK):
-                yield "ask", text.removeprefix(self.ASK).strip()
-            elif text.startswith(flow.form.owner_word_prefix.strip()) \
-                    and str((comment.get("user") or {}).get("login", "")).lower() in self.owners:
-                yield "word", text
-
-    def ask_word(self, number, head):
-        """Asks the owner, on the card, for the word to merge `head`; once per head, a newer ask replaces the older."""
-        with neutral(f"ask the owner about #{number}"):
-            events = list(self.asked(number))
-            asks = [value for kind, value in events if kind == "ask"]
-            if asks and asks[-1] == head:
-                return
-            self.flow.issues.comment(number, self.ASK + head)
-
-    def owner_word(self, number, head):
-        """The owner's word written after the latest ask and before any newer one, for exactly this head; else None.
-        A word is a comment of one of the configured owner logins that starts with the card form's owner-word prefix
-        (the harness never writes one: the client refuses such a comment)."""
-        with neutral(f"owner word of #{number}"):
-            current, found = None, None
-            for kind, value in self.asked(number):
-                if kind == "ask":
-                    current, found = value, None
-                elif current == head:
-                    found = value
-            return found
