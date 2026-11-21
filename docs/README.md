@@ -177,6 +177,31 @@ not deliver locally never sees it, and production `acme` stays a `preview` (no s
   unit tests (`test_local_batch_delivery.py`, `test_batch_strategy.py`, `test_check_step.py`) on fakes of the board and
   the server.
 
+## Cutover of a project to the queue
+
+A project goes from its manual cycle to the harness in two separate acts: the code is laid out (every project file and
+machine file keeps `delivery = "preview"` or its old value, so nothing acts), and the owner enables it by his own
+decision after a rehearsal. The enabling is a machine-file change (`delivery = "local"` for an isolated test project;
+acme's `projects/acme.toml` stays `preview` and the machine cannot replace it, config.py) together with the queue in
+`controls.json` and the work mode; nothing else changes.
+
+- Rehearsal: `harness/tests/live/rehearse_cutover.py <sandbox repo API> <token file> [--reader-token F --blind-token F]`
+  on a throwaway loopback Forgejo (the script refuses anything else): the old queue's order (`Очередь:`) against the
+  tick's plan; an epic, a single card and a batch through `tick` alone; a repeated tick and a restart over a pending
+  run (no second claim, no second merge); `stop`, `stop-all`, `start`; a `403` on the read and on the write; a card held
+  by another executor; the return to `kanban start` / `kanban sweep`; a preview project beside; no `gh` on `PATH`.
+  Every call is a new process (the restart). `HOME` is temporary, the Hermes board is a stand-in. Run `harness doctor`
+  for real apart: the rehearsal replaces only the tick's own doctor pass. The step `check` needs the project's server
+  and tester and is not played there.
+- Back to the manual path: take the project's queue entries out of `controls.json` (or `harness stop`) and wait for the
+  active runs (`harness kanban list`) or stop them (`harness stop-all`, `harness start` to resume); the cards, the
+  claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,
+  `kanban sweep`). A project of another delivery keeps its own path.
+- The push rules of a hook: `harness project-setting <project> remote` prints the remote's name (an empty line: none, a
+  push is refused) and `commit_author` prints `Name <email>`. A hook must read both from there, refuse a push to any
+  remote other than the named one, and compare `git config user.name` / `user.email` with the author it read; acme
+  registers on the machine in `[projects.acme]` (`repo`, `key`) for the command to know it.
+
 ## Tracker columns
 
 The project's `[statuses]` table (`projects/<name>.toml`) names the column slug per event, and the harness moves the

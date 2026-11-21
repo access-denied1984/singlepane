@@ -11,7 +11,7 @@ class StartFailed(Exception):
     """A ready card could not be started (for example its blockers' branches do not merge)."""
 
 
-def report_cycles(cycles, told, notify):
+def report_cycles(cycles, told, notify, ref=lambda number: f"ACME-{number}"):
     """Tells the owner once about each epic whose relations form a cycle (its cards cannot start); `told` is the
     caller's memory between ticks, `{epic: [cards]}`, and drops a cycle that is gone."""
     for name in list(told):
@@ -21,14 +21,14 @@ def report_cycles(cycles, told, notify):
         if told.get(name) == cards:
             continue
         told[name] = cards
-        listed = ", ".join(f"ACME-{n}" for n in cards)
+        listed = ", ".join(ref(n) for n in cards)
         notify(f"⚠️ Эпик «{name}»: связи «блокирует» образуют цикл, эти карточки не стартуют: {listed}.\n"
                "Что сделать: скажи architect, какую связь убрать.")
 
 
-def run(ready, title_of, active, limit, start, notify, skipped):
+def run(ready, title_of, active, limit, start, notify, skipped, ref=lambda number: f"ACME-{number}"):
     """Starts the planned cards while there is capacity: `ready` is `[(number, on_prs)]` from the planner (planning.py
-    plus the project's delivery). `start(number, on_prs)` makes the run; a `StartFailed` is told to the owner once
+    plus the project's delivery). `start(number, on_prs)` makes the run; `ref(number)` names the card to the owner (the project's key); a `StartFailed` is told to the owner once
     and the card goes into `skipped` (the caller keeps that set between calls)."""
     free = limit - active
     for number, stack in ready:
@@ -39,9 +39,9 @@ def run(ready, title_of, active, limit, start, notify, skipped):
             start(number, stack)
         except StartFailed as error:
             skipped.add(number)
-            notify(f"⚠️ ACME-{number} «{title}» не запустилась сама: {error}\n"
+            notify(f"⚠️ {ref(number)} «{title}» не запустилась сама: {error}\n"
                    f"Что сделать: скажи Hermes, как её запустить (например, только на части PR).")
             continue
         free -= 1
         on = f", стопкой на PR {', '.join('#' + str(n) for n in stack)}" if stack else ""
-        notify(f"▶️ ACME-{number} «{title}» запущена{on}.")
+        notify(f"▶️ {ref(number)} «{title}» запущена{on}.")

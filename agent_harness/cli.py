@@ -414,12 +414,14 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                 raise next_cards.StartFailed(str(error)) from error
             modes.started(mode_file, datetime.now().astimezone())
 
+        state_dir.mkdir(parents=True, exist_ok=True)     # the first tick of a project may be the first thing to write there
         cycles_file = state_dir / "tick-cycles.json"
         told = json.loads(cycles_file.read_text()) if cycles_file.exists() else {}
-        next_cards.report_cycles(planned.cycles, told, notify)
+        card_ref = lambda number, key=project.key: f"{key}-{number}".upper()
+        next_cards.report_cycles(planned.cycles, told, notify, card_ref)
         cycles_file.write_text(json.dumps(told))
         before = len(kanban_run.run_files(state_dir))
-        next_cards.run(ready, planned.titles.__getitem__, active, limit, start, notify, skipped)
+        next_cards.run(ready, planned.titles.__getitem__, active, limit, start, notify, skipped, card_ref)
         skip_file.write_text(json.dumps(sorted(skipped)))
         budget = max(0, budget - (len(kanban_run.run_files(state_dir)) - before))
     if as_json:
