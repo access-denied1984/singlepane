@@ -58,6 +58,7 @@ class Project:
     allocations_token_file: str | None = None
     allocation_policy: str | None = None   # the policy id (UUID) an Allocation of the step is asked under
     allocation_scope: dict = field(default_factory=dict)   # `requestedScope` of that request: {resourceSelectors, actions}
+    allocation_resources: list = field(default_factory=list)   # `initialResources` of that request: what the server hands out
     skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
     comments: bool | list = True    # True: every kind; False: none; a list of kinds: design, decision, accepted, delivered
@@ -128,8 +129,13 @@ def checked_settings(name, spec):
                                   and isinstance(scope["resourceSelectors"], list) and isinstance(scope["actions"], list)):
         raise ConfigError(f"project {name}: allocation_scope is a table with `resourceSelectors` and `actions` lists "
                           f"(the server's requestedScope), not {scope!r}")
+    resources = spec.get("allocation_resources")
+    if resources is not None and not (isinstance(resources, list) and all(isinstance(r, dict) and r for r in resources)):
+        raise ConfigError(f"project {name}: allocation_resources is a list of the server's resource requests "
+                          f"(`initialResources`), not {resources!r}")
     if spec.get("allocations"):
-        lacking = [key for key in ("tester", "allocation_policy", "allocation_scope") if not spec.get(key)]
+        lacking = [key for key in ("tester", "allocation_policy", "allocation_scope", "allocation_resources")
+                   if not spec.get(key)]
         if lacking:
             raise ConfigError(f"project {name}: `allocations` names a server for the step `check`, so it needs "
                               + ", ".join(lacking))

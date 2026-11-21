@@ -335,6 +335,39 @@ class Live(BatchCase):
         self.step.says(head, "before")
         self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
 
+    def test_a_change_of_master_in_a_delivery_path_after_the_check_goes_back_to_the_worker_not_into_a_wait(self):
+        self.server_batch()
+        head, master = self.ref(), self.ref("master")
+        self.step.says(head, "before")
+        (self.repo / "server" / "other.py").write_text("other = 1\n")
+        git(self.repo, "add", "server/other.py")
+        git(self.repo, *ID, "commit", "-q", "-m", "other work")
+        master = self.ref("master")
+        self.assertEqual(self.sweep(), {"acme-9": "VERIFY_FIX"})        # a sweep that only repeats would be a wait for ever
+        self.assertEqual((self.ref("master"), self.merges()), (master, []))
+        followup = self.created()[-1]
+        self.assertIn("server/other.py", self.body_of(followup))
+        self.assertIn("git merge master", self.body_of(followup))
+
+    def test_an_allocation_that_is_not_closed_is_deleted_again_by_the_next_sweep_and_the_batch_goes_on(self):
+        self.server_batch()
+        head = self.ref()
+        self.step.raises.append(check_step.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
+        self.assertEqual(self.sweep(), {})
+        s = self.run_of(9)
+        self.assertEqual(s["phase"], "RUNNING")                          # not WAITING_OWNER: the sweep takes it again
+        self.assertIn("a-1", s["waiting"])
+        self.assertEqual(self.merges(), [])
+        self.step.says(head, "before")
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual(self.step.calls, [(head, "before")] * 2)        # the same step asked again, nothing else changed
+
+    def test_a_step_that_cannot_answer_for_another_reason_still_stops_with_the_owner(self):
+        self.server_batch()
+        self.step.raises.append(check_step.CheckError("no tester profile"))
+        self.sweep()
+        self.assertEqual(self.run_of(9)["phase"], "WAITING_OWNER")
+
     def test_a_batch_outside_the_delivery_paths_waits_for_the_gate_then_merges_and_awaits_the_check(self):
         self.members_in()
         self.checker()

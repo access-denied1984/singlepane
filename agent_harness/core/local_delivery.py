@@ -358,6 +358,9 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
                                               notify)
     except batch_delivery.CheckLeaseLost as error:
         return None, wait(state_dir, s, notify, f"аренда стенда для проверки истекла, результат не принят: {error}")
+    except batch_delivery.CheckPending as error:
+        return None, wait(state_dir, s, notify, f"стенд не подтвердил закрытие Allocation шага check: {error}; "
+                          "повторю DELETE сам")
     except batch_delivery.Stale:
         return None, s["phase"]            # the head moved or the answer is for another one: the next pass asks again
     except batch_delivery.CheckBroken as error:
@@ -583,12 +586,19 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, check
                                         "check again.", notify)
     except batch_delivery.CheckLeaseLost as error:
         return wait(state_dir, s, notify, f"аренда стенда для проверки истекла, результат не принят: {error}")
+    except batch_delivery.CheckPending as error:
+        return wait(state_dir, s, notify, f"стенд не подтвердил закрытие Allocation шага check: {error}; "
+                    "повторю DELETE сам")
     except batch_delivery.Declined:
         return declined(state_dir, s, notify, head)
     except batch_delivery.Conflict as error:
         return kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge "
                                         f"{s['target']}`, give the merge commit the line `Task: {s['trailer']}`, resolve "
                                         "it, run the project check again.", notify)
+    except batch_delivery.TargetMoved as error:      # the check is void: waiting would repeat the same check for ever
+        return kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge "
+                                        f"{s['target']}`, give the merge commit the line `Task: {s['trailer']}`, resolve "
+                                        "conflicts if any, run the project check again.", notify)
     except batch_delivery.Stale as error:
         if batch["checker"]:                  # the head moved while the final check ran: the next pass runs it again
             return s["phase"]

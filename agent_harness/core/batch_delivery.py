@@ -79,6 +79,16 @@ class CheckLeaseLost(Refused):
     """The Allocation of the step ran out: its result is void; the next call asks for a new step."""
 
 
+class CheckPending(Refused):
+    """The step's Allocation is not closed on the server yet (a refused or unreachable DELETE): the delivery waits and
+    the next pass deletes it again; no result is taken before."""
+
+
+class TargetMoved(Stale):
+    """The target changed a delivery path after the head was checked: the check is void and the batch branch has to take
+    the target in first (the worker's merge), then the new head is checked."""
+
+
 class CheckBroken(BatchError):
     """The step cannot answer (no tester, no server, a task without a verdict): the owner looks at it."""
 
@@ -335,6 +345,8 @@ def check_of(repo, branch, head, check, stage, merged=None):
     except check_step.LeaseLost as error:
         raise CheckLeaseLost(f"the lease of the check of {head[:9]} ran out ({error}): its result is void; the next "
                              "call asks for a new step") from error
+    except check_step.AllocationOpen as error:
+        raise CheckPending(str(error)) from error
     except check_step.CheckError as error:
         raise CheckBroken(f"the check of {head[:9]} cannot be made: {error}") from error
     if ref_of(repo, branch) != head:
@@ -408,7 +420,7 @@ def merge_into_target(repo, branch, target, head, checker, identity, utc, delive
     if deliveries:
         moved = untested_paths(repo, target, head, deliveries)
         if moved:
-            raise Stale(f"{target} changed {', '.join(moved[:5])} since {head[:9]} was checked: the check is void; merge "
+            raise TargetMoved(f"{target} changed {', '.join(moved[:5])} since {head[:9]} was checked: the check is void; merge "
                         f"{target} into the batch branch and check the new head")
     if git(repo, "status", "--porcelain"):
         raise Waiting("the main tree has uncommitted changes (it must be clean)")

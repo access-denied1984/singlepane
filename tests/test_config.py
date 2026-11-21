@@ -74,17 +74,20 @@ server = ["server/", "package.json"]
         full = {"tester": '"tester"', "allocations": '"https://stand:9000"',
                 "allocation_policy": '"11111111-1111-4111-8111-111111111111"',
                 "allocation_scope": '{resourceSelectors = [{kind = "world", poolId = "22222222-2222-4222-8222-222222222222"}], '
-                                    'actions = ["game.read"]}'}
+                                    'actions = ["game.read"]}',
+                "allocation_resources": '[{requestKey = "world", type = "world", source = {kind = "template", version = 1}, spec = {}}]'}
         render = lambda keep: "".join(f"{k} = {v}\n" for k, v in full.items() if k in keep)       # noqa: E731
         project = self.load_project(extra=render(full))
         self.assertEqual((project.allocation_policy, project.allocation_scope["actions"]),
                          ("11111111-1111-4111-8111-111111111111", ["game.read"]))
-        for missing in ("tester", "allocation_policy", "allocation_scope"):
+        for missing in ("tester", "allocation_policy", "allocation_scope", "allocation_resources"):
             with self.subTest(missing=missing), self.assertRaisesRegex(config.ConfigError, missing):
                 self.load_project(extra=render(set(full) - {missing}))
-        for bad in ('allocation_scope = {actions = []}', 'allocation_scope = "x"', 'allocation_policy = 5'):
+        for bad in ('allocation_scope = {actions = []}', 'allocation_scope = "x"', 'allocation_policy = 5',
+                    'allocation_resources = "x"', 'allocation_resources = [1]'):
             with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
-                self.load_project(extra=render({"tester", "allocations"}) + bad + "\n"
+                self.load_project(extra=render({"tester", "allocations"} | ({"allocation_resources"} if "resources" not in bad else set()))
+                                  + bad + "\n"
                                   + ("" if "policy" in bad else 'allocation_policy = "p"\n')
                                   + ("" if "scope" in bad else 'allocation_scope = {resourceSelectors = [], actions = []}\n'))
 

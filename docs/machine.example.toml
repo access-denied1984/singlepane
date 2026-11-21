@@ -45,7 +45,7 @@ prepare = "/home/<you>/work/study-app/.venv/bin/pip install -q -e ."
 # before the pull request is opened.
 verify = "/home/<you>/work/study-app/.venv/bin/python -m pytest -q tests"
 # remote / commit_author / deliveries: usually in projects/<name>.toml. tester / allocations / allocations_token_file /
-# allocation_policy (the policy's UUID) / allocation_scope ({resourceSelectors, actions}): this machine's own; a server
+# allocation_policy (the policy's UUID) / allocation_scope ({resourceSelectors, actions}) / allocation_resources (the `initialResources` list): this machine's own; a server
 # for the step needs all of them.
 # remote: the Git remote a push goes to, empty (the default) for none; commit_author = "Name <email>": who the harness
 # commits and merges as. deliveries: a table of path prefixes the project's live check is for. tester: the Hermes profile

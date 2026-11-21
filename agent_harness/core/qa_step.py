@@ -5,7 +5,8 @@ project's settings say who tests and where resources come from.
 What one step is:
 
 1. The harness asks the project's server for an Allocation for the time of the step (`POST <allocations>/allocations`:
-   `schemaVersion`, `purpose`, `externalRef`, the project's `allocation_policy` and `allocation_scope`), when the project
+   `schemaVersion`, `purpose`, `externalRef`, the project's `allocation_policy`, `allocation_scope` and
+   `allocation_resources` as `initialResources`, with an `Idempotency-Key` header), when the project
    has one; what the server hands back (`{allocation: {id, ...}, resources}`) goes into the tester's brief.
 2. The harness creates a board task for the tester: a profile that is neither the author nor the reviewer of the run or
    of any other run of its batch. The tester walks the scenario on the head named in the brief and ends with
@@ -14,7 +15,7 @@ What one step is:
    (`POST <allocations>/allocations/<id>/heartbeat` with `{}`); a server that no longer knows it (its lease ran out) voids the step.
 4. When the task is done, the Allocation is closed (`DELETE`; a refusal or a dead server keeps the step open and the
    next pass deletes again, and no result is taken before) and the result is returned as a `Verdict` bound to the
-   head the tester reported. A `pass` with no evidence is no result at all. The caller compares that head with the one it asked for; the decision is the caller's
+   head the tester reported. A `pass` with no `evidence` in the tester's metadata is no result at all (a summary does not stand in for it). The caller compares that head with the one it asked for; the decision is the caller's
    (the orchestrator's), the step only brings the result.
 
 A step is kept in the run's state under `check`: one per (head, stage). Another head or stage voids it (its Allocation
@@ -33,6 +34,11 @@ class CheckError(Exception):
     """The step cannot be made or answered: no tester, a server that refuses, a task that ended without a verdict."""
 
 
+class AllocationOpen(CheckError):
+    """The server did not confirm the close of the step's Allocation (a refused or unreachable DELETE). The step stays
+    open and the next pass deletes again: a state that clears by itself, not one for the owner."""
+
+
 class LeaseLost(CheckError):
     """The server no longer knows the Allocation of the step: the step and its result are void."""
 
@@ -45,9 +51,10 @@ class Verdict:
     evidence: str
 
 
-def http_json(method, url, body=None, token=None, timeout=30):
+def http_json(method, url, body=None, token=None, headers=None, timeout=30):
     """`(status, parsed body or {})` of one call; a refusal is a status, an unreachable server a `CheckError`."""
-    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {}),
+               **(headers or {})}
     request = urllib.request.Request(url, method=method, headers=headers,
                                      data=json.dumps(body).encode() if body is not None else None)
     try:
@@ -84,7 +91,7 @@ class BoardCheck:
 
     # -- the server
 
-    def server(self, method, path, body=None):
+    def server(self, method, path, body=None, headers=None):
         base = (self.project.allocations or "").rstrip("/")
         token = None
         if self.project.allocations_token_file:
@@ -92,19 +99,24 @@ class BoardCheck:
                 token = Path(self.project.allocations_token_file).read_text().strip()
             except OSError as error:
                 raise CheckError(f"the allocation token cannot be read: {error}") from error
-        return self.http(method, f"{base}{path}", body, token)
+        return self.http(method, f"{base}{path}", body, token, headers)
 
     def allocate(self, head, stage):
         """`POST /allocations` as acme's contract has it (`createAllocationSchema`, strict): the answer is
-        `{allocation: {id, ...}, resources: [...]}`; the policy and the scope are the project's settings."""
+        `{allocation: {id, ...}, resources: [...]}`; the policy, the scope and the resources (`initialResources`: what's
+        handed out) are the project's settings. The server refuses a create without an `Idempotency-Key`; the key is the
+        step's own (run, stage, head), so a repeat of the same step is the same request and an empty `initialResources`
+        would be an Allocation with nothing in it."""
         policy, scope = self.project.allocation_policy, self.project.allocation_scope
-        if not policy or not scope:
-            raise CheckError(f"project {self.project.name} has a server for the step but no `allocation_policy` or "
-                             "`allocation_scope`: the server's create request needs both")
+        resources = list(self.project.allocation_resources or [])
+        if not policy or not scope or not resources:
+            raise CheckError(f"project {self.project.name} has a server for the step but no `allocation_policy`, "
+                             "`allocation_scope` or `allocation_resources`: the server's create request needs all three")
         status, answer = self.server("POST", "/allocations", {
             "schemaVersion": 1, "purpose": f"check {self.run['ref']} {stage} {head[:9]}",
             "externalRef": {"namespace": "agent-harness", "key": f"{self.run['id']}:{stage}:{head}"},
-            "policyId": policy, "requestedScope": scope})
+            "policyId": policy, "requestedScope": scope, "initialResources": resources},
+            {"Idempotency-Key": f"harness:{self.run['id']}:{stage}:{head}"})
         found = answer.get("allocation") if isinstance(answer, dict) else None
         if status not in (200, 201) or not isinstance(found, dict) or not found.get("id"):
             raise CheckError(f"the server gave no allocation ({status}): {json.dumps(answer, ensure_ascii=False)[:300]}")
@@ -118,9 +130,9 @@ class BoardCheck:
             try:
                 status, _ = self.server("DELETE", f"/allocations/{record['allocation']}")
             except CheckError as error:
-                raise CheckError(f"allocation {record['allocation']} is not closed: {error}") from error
+                raise AllocationOpen(f"allocation {record['allocation']} is not closed: {error}") from error
             if status >= 400 and status not in (404, 410):
-                raise CheckError(f"allocation {record['allocation']} is not closed: DELETE was refused ({status})")
+                raise AllocationOpen(f"allocation {record['allocation']} is not closed: DELETE was refused ({status})")
             record["closed"] = True
             self.save(self.run)
 
@@ -215,7 +227,7 @@ class BoardCheck:
             self.save(self.run)
             raise CheckError(f"the tester's task {record['task']} ended without a verdict (`pass` or `fail`): a missing "
                              "result is never a pass")
-        evidence = (evidence_text(meta.get("evidence")).strip() or (runs[-1].get("summary") or "").strip())
+        evidence = evidence_text(meta.get("evidence")).strip()      # a pass stands on the tester's evidence only
         if meta["verdict"] == "pass" and not evidence:
             self.close(record)
             self.save(self.run)
@@ -223,6 +235,6 @@ class BoardCheck:
                              "nothing seen is never a pass")
         self.close(record)                  # no result is taken before the server has the Allocation closed
         record["verdict"] = {"sha": str(meta.get("sha") or ""), "stage": stage, "outcome": meta["verdict"],
-                             "evidence": evidence or "no evidence given"}
+                             "evidence": evidence or (runs[-1].get("summary") or "").strip() or "no evidence given"}
         self.save(self.run)
         return Verdict(**record["verdict"])

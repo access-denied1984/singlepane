@@ -99,10 +99,12 @@ class Step:
     """The step `check`: `(head, stage) -> Verdict | None`."""
 
     def __init__(self):
-        self.calls, self.answers = [], {}
+        self.calls, self.answers, self.raises = [], {}, []
 
     def __call__(self, head, stage):
         self.calls.append((head, stage))
+        if self.raises:
+            raise self.raises.pop(0)
         return self.answers.get((head, stage))
 
     def says(self, head, stage, outcome="pass", evidence="screens"):
@@ -730,6 +732,15 @@ class LiveSingle(LocalCase):
         self.assertEqual(self.deliver(), "VERIFY_FIX")
         self.assertEqual((git(self.repo, "rev-parse", "master"), self.port.settled_as), (master, []))
         self.assertIn("server/other.py", self.body_of(self.created()[-1]))
+
+    def test_an_allocation_that_is_not_closed_is_deleted_again_by_the_next_pass_and_the_card_goes_on(self):
+        head = self.work("server/app.py", "app = 1\n")
+        self.step.raises.append(check_step.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
+        self.assertEqual(self.deliver(), "RUNNING")                       # not WAITING_OWNER: the sweep takes it again
+        self.assertIn("a-1", self.run_state()["waiting"])
+        self.assertEqual(self.merges(), [])
+        self.step.says(head, "before")
+        self.assertEqual(self.deliver(), "MERGED")
 
     def test_a_result_for_another_head_merges_nothing(self):
         head = self.work("server/app.py", "app = 1\n")
