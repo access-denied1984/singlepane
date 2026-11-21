@@ -136,8 +136,9 @@ def give_back(project, state_dir, run_id, number, port, before, failure):
     if run and run.get("tasks"):
         return
     if run is None:
+        ours = str(kanban_run.worktree_path(project.repo, run_id))      # never another start's worktree
         for tree, branch in worktrees(project.repo).items():
-            if tree not in before:
+            if tree == ours and tree not in before:
                 subprocess.run(["git", "-C", str(project.repo), "worktree", "remove", "--force", tree], capture_output=True)
                 if branch:
                     subprocess.run(["git", "-C", str(project.repo), "branch", "-D", branch], capture_output=True)
