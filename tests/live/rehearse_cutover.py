@@ -14,14 +14,15 @@ stand-in script (it keeps `hermes kanban` away from the real board, which `stop-
 Not played here, because there is no server for it: the step `check` (an Allocation from the project's server and a
 tester on the board). The doctor of the tick is the one thing a `tick` driver replaces: the real `harness doctor` is
 run once separately by the operator (it calls the model and the gateway). Exit code 0 only when every check held; without both tokens the 403 scenes cannot run and the exit code is 2
-(incomplete). Each 403 scene probes the sandbox with its token and needs exactly status 403: a GET of the issues for
-the read, a POST of a comment for the write.
+(incomplete). Each 403 scene runs the tick through a loopback recording proxy and needs the tick's own request answered with
+exactly 403: its GET of the issues for the read, its claim POST of a comment on the card for the write.
 
 Scenes: the order of the old queue (the `Очередь:` line of a queue card) against the new one (the tick's plan);
 a tick over an epic, a single card and a batch; a repeated tick and a restart over a pending run; `stop` and
 `stop-all` with `start`; a `403` on the tracker read and on the write; a card held by another executor (the lease);
 the return to the manual path through the same CLI; a preview project beside the local one.
 """
+import http.server
 import json
 import os
 import shutil
@@ -29,6 +30,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -84,22 +86,54 @@ def check(name, condition, detail=""):
     print(f"{'ok  ' if condition else 'FAIL'} {name}" + (f"  [{detail}]" if detail else ""))
 
 
-def denied_status(api, token_file, path, number):
-    """The HTTP status the sandbox answers to the token on one path: `read` is a GET of the issues, `write` a POST of a
-    comment on the card. Anything that is not an HTTP answer (a refused connection) is 0, never a 403."""
-    headers = {"Authorization": f"token {Path(token_file).read_text().strip()}", "Content-Type": "application/json"}
+class Recorder:
+    """A loopback forwarding proxy in front of the sandbox: the tick's config points at it, so it sees the method, the
+    path, the answered status and the token of every request the tick process itself sent (and nothing else)."""
+
+    def __init__(self, upstream):
+        parts = urllib.parse.urlsplit(upstream)
+        self.upstream = f"{parts.scheme}://{parts.netloc}"
+        self.entries = []
+        recorder = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _forward(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)) if self.command != "GET" else None
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
+                request = urllib.request.Request(recorder.upstream + self.path, data=body, method=self.command,
+                                                 headers=headers)
+                try:
+                    with urllib.request.urlopen(request, timeout=60) as answer:
+                        code, data = answer.status, answer.read()
+                except urllib.error.HTTPError as refused:
+                    code, data = refused.code, refused.read()
+                recorder.entries.append((self.command, self.path, code, self.headers.get("Authorization", "")))
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(data)
+            do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = _forward
+
+            def log_message(self, *args):
+                pass
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.api = f"http://127.0.0.1:{self.server.server_port}{parts.path}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def tick_met_403(entries, path, number):
+    """Did the tick's own recorded requests meet a 403 where the scene needs it? `read`: a GET of the issues answered
+    403. `write`: a POST of the comment on this card (the claim) answered 403, and no POST of it was accepted."""
     if path == "read":
-        request = urllib.request.Request(f"{api}/issues?state=all&limit=1", headers=headers)
-    else:
-        request = urllib.request.Request(f"{api}/issues/{number}/comments", method="POST", headers=headers,
-                                         data=json.dumps({"body": "rehearsal: a write the token must not make"}).encode())
-    try:
-        with urllib.request.urlopen(request, timeout=30) as answer:
-            return answer.status
-    except urllib.error.HTTPError as refused:
-        return refused.code
-    except OSError:
-        return 0
+        hits = [e for e in entries if e[0] == "GET" and urllib.parse.urlsplit(e[1]).path.endswith("/issues")]
+        return (bool(hits) and all(e[2] == 403 for e in hits)), f"{[(m, p, c) for m, p, c, _ in entries][-4:]}"
+    hits = [e for e in entries if e[0] == "POST" and urllib.parse.urlsplit(e[1]).path.endswith(f"/issues/{number}/comments")]
+    return (bool(hits) and all(e[2] == 403 for e in hits)), f"{[(m, p, c) for m, p, c, _ in entries][-4:]}"
 
 
 def main(api, token_file, reader=None, blind=None):
@@ -159,9 +193,9 @@ def rehearse(api, token_file, work, reader, blind):
             "identity": "anon <anon@localhost>", "utc": True}
     acme_table = {k: v for k, v in acme.items() if k in ("statuses", "deliveries")}
 
-    def machine_text(name, token, key="reh"):
+    def machine_text(name, token, key="reh", api=api):
         return toml_of({"projects": {
-            name: {**base, "key": key, "target": "master", "delivery": "local", "prepare": "true",
+            name: {**{**base, "api": api}, "key": key, "target": "master", "delivery": "local", "prepare": "true",
                    "verify": "test -f ok.flag", "token_file": str(token), "statuses": acme_table["statuses"]},
             "preview": {**base, "key": "pre", "target": "master", "delivery": "preview",
                         "statuses": acme_table["statuses"]}}})
@@ -379,11 +413,19 @@ def rehearse(api, token_file, work, reader, blind):
     queue(cards_q([s3]))
     for label, token_path, path, what in (("a token that cannot read issues", blind, "read", "reads nothing"),
                                           ("a token that reads but cannot write", reader, "write", "claims nothing")):
-        status_seen = denied_status(api, token_path, path, s3)
-        check(f"{label}: the tracker answers {path} with exactly 403", status_seen == 403, f"{path}: {status_seen}")
         cfg = work / f"machine-{path}.toml"
-        cfg.write_text(machine_text("sandbox", token_path), encoding="utf-8")
-        code, out, err = tick(config=cfg)
+        recorder = Recorder(api)
+        try:
+            cfg.write_text(machine_text("sandbox", token_path, api=recorder.api), encoding="utf-8")
+            code, out, err = tick(config=cfg)
+            seen = list(recorder.entries)
+        finally:
+            recorder.close()
+        met, detail = tick_met_403(seen, path, s3)
+        check(f"{label}: the tick's own {'GET of the issues' if path == 'read' else 'claim POST on the card'} was "
+              f"answered with exactly 403 (seen by the recorder on the tick's requests)", met, detail)
+        check(f"{label}: the tick used the scene's token on its requests",
+              bool(seen) and all(e[3] == f"token {Path(token_path).read_text().strip()}" for e in seen), "")
         tree = repo / ".worktrees" / f"reh-{s3}"
         check(f"{label}: the tick {what} (a 403 is no start, no worktree, no run, no claim)",
               not claims(s3) and not tree.exists() and status(s3) == ("ready",), (out + err).strip()[-160:])

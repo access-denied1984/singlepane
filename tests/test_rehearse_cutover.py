@@ -1,11 +1,13 @@
 """The cutover rehearsal's mandatory negative scenes: without the two 403 tokens the rehearsal is incomplete (not 0),
-and with them it confirms the status 403 on the read path and on the write path, not only that nothing changed."""
+and with them it confirms the tick's own request met the status 403 on the read path and on the write path."""
 import io
 import json
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -59,38 +61,52 @@ class Mandatory(unittest.TestCase):
             self.assertNotIn(code, (0, None), tokens)
 
 
-class Confirm(unittest.TestCase):
+class Observed(unittest.TestCase):
+    """The 403 scenes watch the tick's own requests through a loopback recorder, not a probe with the same token."""
+    server = proxy = None
+
     def tearDown(self):
-        self.server.shutdown()
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+        if self.proxy:
+            self.proxy.close()
 
-    def api(self):
-        return f"http://127.0.0.1:{self.server.server_port}/api/v1/repos/o/r"
-
-    def token(self):
-        path = Path(tempfile.mkdtemp()) / "tok"
-        path.write_text("secret\n")
-        return str(path)
-
-    def test_read_probe_is_a_get_of_issues_and_needs_403(self):
+    def test_recorder_keeps_method_path_status_and_token_of_what_passes(self):
         self.server, seen = serve(lambda method: 403)
-        self.assertEqual(rc.denied_status(self.api(), self.token(), "read", 7), 403)
-        self.assertEqual([(m, p) for m, p, _ in seen], [("GET", "/api/v1/repos/o/r/issues?state=all&limit=1")])
-        self.assertEqual(seen[0][2], "token secret")
-
-    def test_write_probe_is_a_post_of_a_comment_and_needs_403(self):
-        self.server, seen = serve(lambda method: 403)
-        self.assertEqual(rc.denied_status(self.api(), self.token(), "write", 7), 403)
+        self.proxy = rc.Recorder(f"http://127.0.0.1:{self.server.server_port}/api/v1/repos/o/r")
+        request = urllib.request.Request(self.proxy.api + "/issues/7/comments", method="POST", data=b"{}",
+                                         headers={"Authorization": "token abc"})
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(request, timeout=10)
+        self.assertEqual(refused.exception.code, 403)
+        self.assertEqual(self.proxy.entries, [("POST", "/api/v1/repos/o/r/issues/7/comments", 403, "token abc")])
         self.assertEqual([(m, p) for m, p, _ in seen], [("POST", "/api/v1/repos/o/r/issues/7/comments")])
 
-    def test_another_status_is_reported_as_it_is(self):
-        self.server, _ = serve(lambda method: 200)
-        self.assertEqual(rc.denied_status(self.api(), self.token(), "read", 7), 200)
-        self.assertEqual(rc.denied_status(self.api(), self.token(), "write", 7), 200)
+    def test_a_tick_that_never_reached_the_write_is_not_a_confirmed_403(self):
+        """The substitution: the tick stops early (config, network, no budget); no write was sent, so no 403 on it."""
+        reads = [("GET", "/api/v1/repos/o/r/issues?state=all&limit=50", 200, "token r")]
+        ok, detail = rc.tick_met_403(reads, "write", 7)
+        self.assertFalse(ok, detail)
+        ok, detail = rc.tick_met_403([], "read", 7)
+        self.assertFalse(ok, detail)
 
-    def test_an_unreachable_server_is_not_a_403(self):
-        self.server, _ = serve(lambda method: 403)
-        api = self.api().replace(str(self.server.server_port), "9")
-        self.assertNotEqual(rc.denied_status(api, self.token(), "read", 7), 403)
+    def test_the_claim_post_answered_403_confirms_the_write(self):
+        entries = [("GET", "/api/v1/repos/o/r/issues?state=all", 200, "token r"),
+                   ("POST", "/api/v1/repos/o/r/issues/7/comments", 403, "token r")]
+        self.assertTrue(rc.tick_met_403(entries, "write", 7)[0])
+
+    def test_a_write_to_another_card_or_another_status_does_not_confirm(self):
+        other = [("POST", "/api/v1/repos/o/r/issues/8/comments", 403, "t")]
+        self.assertFalse(rc.tick_met_403(other, "write", 7)[0])
+        self.assertFalse(rc.tick_met_403([("POST", "/api/v1/repos/o/r/issues/7/comments", 201, "t")], "write", 7)[0])
+        self.assertFalse(rc.tick_met_403([("POST", "/api/v1/repos/o/r/issues/7/comments", 403, "t"),
+                                          ("POST", "/api/v1/repos/o/r/issues/7/comments", 201, "t")], "write", 7)[0])
+
+    def test_a_read_needs_a_get_of_the_issues_answered_403(self):
+        self.assertTrue(rc.tick_met_403([("GET", "/api/v1/repos/o/r/issues?state=all", 403, "t")], "read", 7)[0])
+        self.assertFalse(rc.tick_met_403([("GET", "/api/v1/repos/o/r/labels", 403, "t")], "read", 7)[0])
+        self.assertFalse(rc.tick_met_403([("GET", "/api/v1/repos/o/r/issues?state=all", 200, "t")], "read", 7)[0])
 
 
 if __name__ == "__main__":
