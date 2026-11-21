@@ -133,8 +133,8 @@ production `acme` is a preview and is refused). The Git remote is never touched.
   member, a live check is required by the runbook's table (`classify`): no live step in any card → `merged`; a live
   step and a changed delivery path (`DELIVERIES`, `*.md` never) → the live check of this head first, `verified-live`;
   a live step and no delivery path → the merge waits for the owner's word (`awaiting-merge`; the check card gets one
-  ask naming the head, and the word is the owner's `Слово владельца:` comment after that ask for that head, read from
-  the tracker, never a flag of the caller), then `awaiting-live-check`, then `finish_live` → `verified-live` (the
+  ask naming the head, and the word is a `Слово владельца:` comment of one of the project's `owner_logins` (machine file; none configured, no
+  word counts) after that ask for that head, read from the tracker, never a flag of the caller), then `awaiting-live-check`, then `finish_live` → `verified-live` (the
   evidence is of the merged head and the target must not have changed a delivery path since). An evidence (`live_handoff.Evidence`) counts for the head
   only if it passed with the cleanup done and is of that head or of an ancestor with no delivery path changed since.
   The final tests run on the head, then under the lock the ref must still be the tested head, the main tree clean and on
@@ -147,7 +147,7 @@ production `acme` is a preview and is refused). The Git remote is never touched.
   expectation, cleanup) bound to the head's SHA and to the main session; `authorize` is what the main session asks
   before a step: the asking session's key must be the handoff's holder, the main session (a background program has no
   key and never plays the game, never talks to the stand server, never takes, extends or returns a lease; no other
-  module of the harness imports `live_handoff`), the module's one channel must permit it (**there is none yet:
+  module of the harness imports `live_handoff`; the key is not authenticated in-process, the channel is what will be), the module's one channel must permit it (**there is none yet:
   `NO_CHANNEL` permits nothing**, and a caller cannot bring its own), the head must be the handoff's SHA, and a step on a node resource needs a lease of this session
   that is not released and not expired; a step on the session's own grant copy needs none; a resource kind the runbook
   does not name is denied. `record_result` accepts the main session's report only for the same SHA and with the cleanup

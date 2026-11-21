@@ -109,8 +109,8 @@ class BatchPort(FlowCase):
     """The batch port (handoff.py) over the same workflow: the batch is read fresh, a status is written through the
     guards and the batch line goes with one body write."""
 
-    def port(self):
-        return ForgejoBatch(self.flow())
+    def port(self, owners=("owner",)):
+        return ForgejoBatch(self.flow(), owners=owners)
 
     def batch(self, *statuses, live="Живая проверка: проверяется сценарием в B-3"):
         ids = [self.add(f"B-{i}", status, body=self.body(live=live)) for i, status in enumerate(statuses, 1)]
@@ -167,9 +167,10 @@ class BatchPort(FlowCase):
         self.port().drop_batch(holder)
         self.assertEqual(self.writes(), [])
 
-    def say(self, number, text):
-        """A comment of somebody else (the owner), numbered as the server numbers them."""
-        self.server.comments[number].append({"id": self.server.next_id, "body": text, "html_url": "x", "assets": []})
+    def say(self, number, text, login="owner"):
+        """A comment of somebody else (by default the owner), numbered as the server numbers them."""
+        self.server.comments[number].append({"id": self.server.next_id, "body": text, "html_url": "x", "assets": [],
+                                             "user": {"login": login}})
         self.server.next_id += 1
 
     def comments(self, number):
@@ -198,6 +199,23 @@ class BatchPort(FlowCase):
         self.say(check, "Слово владельца: влей")
         self.assertIsNone(self.port().owner_word(check, head))
         self.assertEqual(self.port().owner_word(check, "d" * 40), "Слово владельца: влей")
+
+    def test_a_word_counts_only_from_a_configured_owner_login(self):
+        _, ids = self.batch("in-batch", "in-batch", "in-batch")
+        check, head = ids[2], "e" * 40
+        self.port().ask_word(check, head)
+        self.say(check, "Слово владельца: влей", login="somebody-else")
+        self.assertIsNone(self.port().owner_word(check, head))
+        self.say(check, "Слово владельца: влей", login="Owner")           # logins compare without case
+        self.assertEqual(self.port().owner_word(check, head), "Слово владельца: влей")
+
+    def test_with_no_owner_login_configured_no_word_counts(self):
+        _, ids = self.batch("in-batch", "in-batch", "in-batch")
+        check, head = ids[2], "f" * 40
+        self.port(owners=()).ask_word(check, head)
+        self.say(check, "Слово владельца: влей")
+        self.assertIsNone(self.port(owners=()).owner_word(check, head))
+        self.assertIsNone(ForgejoBatch(self.flow()).owner_word(check, head))
 
 
 if __name__ == "__main__":

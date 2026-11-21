@@ -48,6 +48,7 @@ class Project:
     prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
     card_forbidden: tuple = ()      # words a card must not contain (the project's tracker rules), checked before the critic
     card_max_lines: int | None = 40  # a card longer than this goes back to the architect (None: no limit)
+    owner_logins: tuple = ()        # tracker logins whose `Слово владельца:` comment is the owner's word (a batch delivery)
     skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
     comments: bool | list = True    # True: every kind; False: none; a list of kinds: design, decision, accepted, delivered

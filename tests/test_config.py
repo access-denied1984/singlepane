@@ -42,6 +42,21 @@ target = "main"
         self.assertEqual((project.tracker, project.target, project.verify), ("acmetrack", "main", "pnpm test"))
         self.assertEqual(project.review_free, ["bench/"])
 
+    def test_the_owner_logins_come_from_the_machine_file_and_default_to_none(self):
+        machine = config.load(shared=None, projects_dir=self.dir / "none", path=self.write('''
+[pools.c]
+client = "claude"
+[projects.a]
+repo = "/x"
+key = "A"
+owner_logins = ["kirill", "owner"]
+[projects.b]
+repo = "/y"
+key = "B"
+'''))
+        self.assertEqual(list(machine.projects["a"].owner_logins), ["kirill", "owner"])
+        self.assertEqual(machine.projects["b"].owner_logins, ())
+
     def test_a_pool_names_the_profile_that_runs_on_its_account(self):
         machine = config.load(shared=None, path=self.write('''
 [pools.a]

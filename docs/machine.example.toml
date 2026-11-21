@@ -44,4 +44,7 @@ prepare = "/home/<you>/work/study-app/.venv/bin/pip install -q -e ."
 # verify: a shell command the harness itself runs on the task HEAD (in the task worktree, with the harness's network)
 # before the pull request is opened.
 verify = "/home/<you>/work/study-app/.venv/bin/python -m pytest -q tests"
+# owner_logins: tracker logins whose `Слово владельца:` comment is the owner's word for a batch delivery (batch_delivery.py);
+# none, no word counts.
+# owner_logins = ["<your tracker login>"]
 notes = """Run the tests with /home/<you>/work/study-app/.venv/bin/python -m pytest -q tests (from your worktree; absolute paths: role sessions have their own HOME)."""

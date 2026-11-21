@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from agent_harness import batch_delivery, handoff, live_handoff, tracker  # noqa: E402
 from agent_harness.config import Project  # noqa: E402
+from agent_harness.forgejo_local import ForgejoBatch  # noqa: E402
 
 ACME = Path(__file__).resolve().parents[3] / "projects" / "acme.toml"
 ID = ("-c", "user.name=anon", "-c", "user.email=anon@localhost")
@@ -92,7 +93,7 @@ def rehearse(api, token_file, work):
     git(repo, "push", "-q", "origin", "master")
     remote_before = git(origin, "for-each-ref", "--format=%(refname) %(objectname)")
     project = Project(name="sandbox", repo=str(repo), key="reh", target="master", delivery="local", tracker="forgejo",
-                      token_file=str(token_file), api=api, statuses=statuses, identity=IDENTITY, utc=True)
+                      token_file=str(token_file), api=api, statuses=statuses, identity=IDENTITY, utc=True, owner_logins=("sandbox",))
     batch_delivery.require_local(project)
     client = tracker.build(project)
     flow = client.workflow(modules={"agent": "агент"})
@@ -312,6 +313,10 @@ def rehearse(api, token_file, work):
           len(asked) == 1 and asked[0].endswith(git(repo, "rev-parse", branch)), str(asked)[-30:])
     check("...and a second pass without the owner's word stays paused", deliver(a3, branch, atree).phase == "PAUSED")
     flow.issues.comment(a3, "Слово владельца: влей партию A")        # the owner's word, as the owner writes it
+    head_a = git(repo, "rev-parse", branch)
+    check("a word of a login that is no configured owner does not count",
+          ForgejoBatch(flow, owners=("nobody",)).owner_word(a3, head_a) is None
+          and ForgejoBatch(flow, owners=("sandbox",)).owner_word(a3, head_a) is not None)
     result = deliver(a3, branch, atree)
     merged = merges("master")[0]
     check("with the word it merges and awaits the live check",

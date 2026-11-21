@@ -79,7 +79,12 @@ class ForgejoHandoff:
 
 
 class ForgejoBatch(ForgejoHandoff):
-    """The batch port (handoff.py) over the same workflow: every write goes through its guards, every read is fresh."""
+    """The batch port (handoff.py) over the same workflow: every write goes through its guards, every read is fresh.
+    `owners`: the tracker logins whose `Слово владельца:` comment is the owner's word; with none, no word counts."""
+
+    def __init__(self, flow, owners=()):
+        super().__init__(flow)
+        self.owners = {login.lower() for login in owners}
 
     def batch(self, number):
         with neutral(f"batch of #{number}"):
@@ -136,7 +141,8 @@ class ForgejoBatch(ForgejoHandoff):
             text = (comment.get("body") or "").strip()
             if text.startswith(self.ASK):
                 yield "ask", text.removeprefix(self.ASK).strip()
-            elif text.startswith(flow.form.owner_word_prefix.strip()):
+            elif text.startswith(flow.form.owner_word_prefix.strip()) \
+                    and str((comment.get("user") or {}).get("login", "")).lower() in self.owners:
                 yield "word", text
 
     def ask_word(self, number, head):
@@ -150,7 +156,8 @@ class ForgejoBatch(ForgejoHandoff):
 
     def owner_word(self, number, head):
         """The owner's word written after the latest ask and before any newer one, for exactly this head; else None.
-        A word is the comment that starts with the card form's owner-word prefix: the harness never writes one."""
+        A word is a comment of one of the configured owner logins that starts with the card form's owner-word prefix
+        (the harness never writes one: the client refuses such a comment)."""
         with neutral(f"owner word of #{number}"):
             current, found = None, None
             for kind, value in self.asked(number):
