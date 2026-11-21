@@ -402,6 +402,20 @@ class FailedStart(LocalCase):
         self.assertIn("feat/outside", git(self.repo, "branch", "--list", "feat/*"))
         self.assertEqual(self.port.released, [(7, "harness:acme-7")])
 
+    def test_a_worktree_re_made_at_our_path_after_our_add_is_not_removed(self):
+        mine = self.repo / ".worktrees" / "acme-7"
+        real = kanban_run.save
+
+        def outside_swaps_it_then_save_fails(state_dir, s):
+            git(self.repo, "worktree", "remove", "--force", str(mine))
+            git(self.repo, "worktree", "add", "-q", "-B", s["branch"], str(mine), "master")   # same path, same branch name
+            raise OSError("disk full")
+        with mock.patch.object(kanban_run, "save", outside_swaps_it_then_save_fails), self.assertRaises(OSError):
+            self.start()
+        self.assertTrue(mine.is_dir())
+        self.assertEqual(self.port.released, [(7, "harness:acme-7")])
+        self.assertIs(kanban_run.save, real)
+
     def test_a_repository_given_by_a_symlink_is_cleaned_after_a_failed_start_all_the_same(self):
         link = self.dir / "link"
         link.symlink_to(self.repo)

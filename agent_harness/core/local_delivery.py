@@ -128,6 +128,14 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
             raise
 
 
+def still_made(made):
+    try:
+        stamp = (Path(made["path"]) / ".git").stat()
+    except OSError:
+        return False
+    return (stamp.st_ino, stamp.st_ctime_ns) == tuple(made["stamp"])
+
+
 def give_back(project, state_dir, run_id, number, port, made, failure):
     """A start that failed before a board task took the card over leaves nothing behind and gives the claim back to
     the pool. A run file (a failed `prepare`) stays, with its worktree, for the owner to look at."""
@@ -136,8 +144,9 @@ def give_back(project, state_dir, run_id, number, port, made, failure):
     if run and run.get("tasks"):
         return
     # only what this start's own `worktree add` reported as made (a refused add proves nothing: nothing is removed),
-    # and only while Git still lists that path on that branch
-    if run is None and made and worktrees(project.repo).get(os.path.realpath(made["path"])) == made["branch"]:
+    # and only while Git still lists that path on that branch and its `.git` file is the one the add wrote
+    if run is None and made and worktrees(project.repo).get(os.path.realpath(made["path"])) == made["branch"] \
+            and still_made(made):
         subprocess.run(["git", "-C", str(project.repo), "worktree", "remove", "--force", made["path"]],
                        capture_output=True)
         subprocess.run(["git", "-C", str(project.repo), "branch", "-D", made["branch"]], capture_output=True)

@@ -232,8 +232,11 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     branch = f"{project.branch_type}/{project.key}-{number}/{slug(issue['title'])}".lower()
     worktree = worktree_path(repo, run_id)
     git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
-    if made is not None:       # the proof that this call made them, for a cleanup after a later failure
-        made.update(path=str(worktree), branch=branch)
+    if made is not None:       # the proof that this call made them, for a cleanup after a later failure; the stamp
+        # is the identity of the worktree's `.git` file, so a worktree re-made at this path by someone else is not it.
+        # (An interrupt between the add and this line leaves a worktree behind, never removes one: it fails safe.)
+        stamp = (worktree / ".git").stat()
+        made.update(path=str(worktree), branch=branch, stamp=(stamp.st_ino, stamp.st_ctime_ns))
     merging = []     # [(PR number, branch)]: the first conflicting merge and every PR after it, left to the worker
     for number_, other in stack[1:]:
         if merging:
