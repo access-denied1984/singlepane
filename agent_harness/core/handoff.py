@@ -66,8 +66,8 @@ def build(tracker, project):
 #                                       (`SettlePending` when a multi-write change stopped; the same call repeats it)
 #   drop_batch(holder)                  takes the batch line off the queue card (the last write of a delivery)
 #
-# A status is a word of the project's own table; the strategy names only `in-batch`, `merged`, `awaiting-merge`,
-# `awaiting-live-check` and `verified-live`, and the adapter refuses a word its table does not have.
+# A status is a word of the project's own table; the strategy names only `in-batch` and `merged`, and the adapter
+# refuses a word its table does not have.
 
 
 @dataclass(frozen=True)

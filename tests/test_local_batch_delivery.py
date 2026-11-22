@@ -91,7 +91,7 @@ class FakePort:
         card = self.cards[number]
         if card["status"] != status:
             self.writes.append((number, status))
-        card.update(status=status, holder=executor if hold else None, open=status not in ("merged", "verified-live"))
+        card.update(status=status, holder=executor if hold else None, open=status != "merged")
 
     def drop_batch(self, holder):
         if self.drop_fails:
@@ -515,14 +515,14 @@ class Deliver(BatchCase):
         self.assertEqual((self.ref("master"), self.port.dropped, self.gate.asked), (master, 0, []))
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-batch", "in-batch", "in-progress"])
 
-    def test_a_passed_check_of_this_head_lets_the_merge_through_and_every_member_is_verified_live(self):
+    def test_a_passed_check_of_this_head_lets_the_merge_through_and_every_member_is_merged_live(self):
         tree = self.before_the_merge()
         head = self.ref()
         self.check.says(head, "before")
         result = self.deliver(tree)
         self.assertEqual((result.phase, result.mode), ("MERGED", "before"))
         self.assertEqual(git(self.repo, "rev-parse", f"{self.merges('master')[0]}^2"), head)
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["merged"] * 3)
         self.assertEqual((self.port.dropped, self.gate.asked), (1, []))     # the owner's Yes belongs to the other mode
 
     def master_goes_ahead(self, path, text="other = 1\n"):
@@ -541,7 +541,7 @@ class Deliver(BatchCase):
             self.deliver(tree)
         self.assertIn("server/other.py", str(stopped.exception))
         self.assertEqual((self.ref("master"), self.merges("master"), self.port.dropped), (master, [], 0))
-        self.assertNotIn("verified-live", [w[1] for w in self.port.writes])
+        self.assertNotIn("merged", [w[1] for w in self.port.writes])
 
     def test_a_change_of_master_outside_the_delivery_paths_does_not_void_the_check(self):
         tree = self.before_the_merge()
@@ -637,7 +637,7 @@ class Deliver(BatchCase):
         tree = self.before_the_merge()
         head = self.ref()
         self.check.says(head, "before")
-        self.port.fail["verified-live"] = 1
+        self.port.fail["merged"] = 1
         with self.assertRaises(batch_delivery.StatusPending):
             self.deliver(tree)
         merges = self.merges("master")
@@ -645,7 +645,7 @@ class Deliver(BatchCase):
         self.assertEqual(self.deliver(tree).phase, "MERGED")
         self.assertEqual((self.merges("master"), self.tests_run, self.check.calls),
                          (merges, [str(tree)], [(head, "before")]))
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["merged"] * 3)
 
     # ---- the owner's Yes (approvals.gate) and the check after the merge
 
@@ -655,7 +655,7 @@ class Deliver(BatchCase):
         head, master = self.ref(), self.ref("master")
         result = self.deliver(tree)
         self.assertEqual((result.phase, result.mode), ("PAUSED", "after"))
-        self.assertEqual((self.ref("master"), self.status(3)), (master, "awaiting-merge"))
+        self.assertEqual((self.ref("master"), self.status(3)), (master, "in-progress"))
         self.assertEqual((self.port.dropped, self.gate.asked, self.check.calls), (0, [head], []))
         self.assertEqual(self.deliver(tree).phase, "PAUSED")              # still waiting, still nothing merged
         self.assertEqual(self.merges("master"), [])
@@ -690,45 +690,45 @@ class Deliver(BatchCase):
 
     def test_after_a_yes_it_merges_awaits_the_check_of_the_head_and_keeps_the_batch_line(self):
         tree, head = self.merged_after_the_gate()
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["awaiting-live-check"] * 3)
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-batch", "in-batch", "in-progress"])
         self.assertEqual((len(self.merges("master")), self.port.dropped, self.check.calls), (1, 0, [(head, "after")]))
 
-    def test_the_check_after_the_merge_that_passes_verifies_every_member_and_removes_the_batch_line(self):
+    def test_the_check_after_the_merge_that_passes_merges_every_member_and_removes_the_batch_line(self):
         tree, head = self.merged_after_the_gate()
         merges = self.merges("master")
         self.check.says(head, "after")
         result = self.deliver(tree)
         self.assertEqual((result.phase, result.mode), ("MERGED", "after"))
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live"] * 3)
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["merged"] * 3)
         self.assertEqual((self.port.dropped, self.merges("master"), self.tests_run), (1, merges, [str(tree)]))
         self.assertEqual(self.deliver(tree).mode, "settled")              # a repeat writes nothing
 
-    def test_a_stop_in_the_final_statuses_is_continued_and_never_reopens_a_card_that_is_verified(self):
+    def test_a_stop_in_the_final_statuses_is_continued_and_never_reopens_a_card_that_is_merged(self):
         tree, head = self.merged_after_the_gate()
         self.check.says(head, "after")
         real, failed = self.port.settle, []
 
         def settle(number, status, executor, hold=False):
-            if number == 2 and status == "verified-live" and not failed:
+            if number == 2 and status == "merged" and not failed:
                 failed.append(number)
                 raise handoff.SettlePending("the write of #2 failed")
             return real(number, status, executor, hold=hold)
         self.port.settle = settle
         with self.assertRaises(batch_delivery.StatusPending):
             self.deliver(tree)
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["verified-live", "awaiting-live-check", "awaiting-live-check"])
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["merged", "in-batch", "in-progress"])
         mark = len(self.port.writes)
         self.assertEqual(self.deliver(tree).phase, "MERGED")
-        self.assertEqual(self.port.writes[mark:], [(2, "verified-live"), (3, "verified-live")])   # card 1 untouched
+        self.assertEqual(self.port.writes[mark:], [(2, "merged"), (3, "merged")])   # card 1 untouched
         self.assertEqual((self.port.dropped, len(self.merges("master"))), (1, 1))
 
-    def test_a_failed_check_after_the_merge_leaves_the_members_awaiting_it_and_says_so(self):
+    def test_a_failed_check_after_the_merge_leaves_the_members_with_the_run_and_says_so(self):
         tree, head = self.merged_after_the_gate()
         self.check.says(head, "after", "fail", "no gold")
         with self.assertRaises(batch_delivery.QaFailed) as stopped:
             self.deliver(tree)
         self.assertEqual(stopped.exception.merged, self.merges("master")[0])
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["awaiting-live-check"] * 3)
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-batch", "in-batch", "in-progress"])
         self.assertEqual(self.port.dropped, 0)
 
     def test_nothing_here_ever_marks_a_check_done_that_was_not_brought_for_this_head(self):
@@ -736,7 +736,7 @@ class Deliver(BatchCase):
         self.check.says(head, "after", sha="1" * 40)
         with self.assertRaises(batch_delivery.Stale):
             self.deliver(tree)
-        self.assertNotIn("verified-live", [w[1] for w in self.port.writes])
+        self.assertNotIn("merged", [w[1] for w in self.port.writes])
 
     def test_a_flag_is_no_gate_and_no_check_result(self):
         self.both_in_batch()

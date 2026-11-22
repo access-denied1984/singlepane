@@ -1,5 +1,5 @@
 """The acme card process as data (`projects/acme.toml` [statuses]) run by one shared executor over Forgejo issues,
-relations and claims: the 11 statuses, the form, cascade, claim/release, batches, validation before any write, and
+relations and claims: the statuses, the form, cascade, claim/release, batches, validation before any write, and
 no way around the policy through the harness's ordinary close/create/edit."""
 import copy
 import os
@@ -28,14 +28,11 @@ EXPECTED = [
     ("in-progress", "#ffb74d", "open", False, "active", True),
     ("epic", "#7986cb", "when-dependencies-close", True, "epics", False),
     ("needs-owner", "#e57373", "open", False, "waiting", False),
-    ("awaiting-merge", "#4db6ac", "open", False, "waiting", True),
-    ("awaiting-live-check", "#aed581", "open", False, "active", True),
     ("in-batch", "#ce93d8", "open", False, "active", True),
     ("merged", "#81c784", "closed", False, None, True),
-    ("verified-live", "#388e3c", "closed", False, None, True),
     ("cancelled", "#9e9e9e", "closed", True, None, False),
 ]
-CLOSING = ["merged", "verified-live", "cancelled"]
+CLOSING = ["merged", "cancelled"]
 WITH_CHILDREN = ["idea", "epic", "cancelled"]
 OWNER = "\n## Вопрос владельцу\nКакой порт брать?\n"
 LIVE = "Живая проверка: на стенде"
@@ -43,7 +40,7 @@ GOAL = "## Цель\nСделать.\n"
 
 
 class Definitions(unittest.TestCase):
-    def test_all_eleven_definitions_are_data_with_the_values_of_the_flat_table(self):
+    def test_all_eight_definitions_are_data_with_the_values_of_the_flat_table(self):
         parsed = workflow_data.parse_statuses(RAW)
         found = [(d.name, d.color, d.state, d.with_children, d.section, d.prepared)
                  for d in parsed.definitions.values()]
@@ -52,7 +49,6 @@ class Definitions(unittest.TestCase):
     def test_needs_are_data(self):
         parsed = workflow_data.parse_statuses(RAW)
         self.assertEqual(parsed.definitions["needs-owner"].need, "owner-or-first-open-question")
-        self.assertEqual(parsed.definitions["awaiting-merge"].need_text, "слово на вливание")
 
     def test_roles_name_definitions(self):
         parsed = workflow_data.parse_statuses(RAW)
@@ -216,7 +212,7 @@ class ConfigCase(unittest.TestCase):
         machine = self.load(ACME.read_text(encoding="utf-8"))
         statuses = machine.projects["acme"].statuses
         self.assertTrue(workflow_data.is_structured(statuses))
-        self.assertEqual(len(statuses["definitions"]), 11)
+        self.assertEqual(len(statuses["definitions"]), 8)
 
     def test_a_broken_table_stops_the_load_before_any_run(self):
         text = ACME.read_text(encoding="utf-8").replace('takeable = "ready"', 'takeable = "nowhere"')
@@ -373,7 +369,7 @@ class Form(FlowCase):
 
     def test_a_prepared_status_needs_the_live_check_line(self):
         number = self.add("F-1", "idea", body="Живая проверка:\n\n## Цель\nx\n")
-        for status in ("ready", "in-progress", "awaiting-merge", "merged"):
+        for status in ("ready", "in-progress", "merged"):
             with self.subTest(status=status):
                 self.refused_before_writing(number, status, "Живая проверка")
 
@@ -424,9 +420,7 @@ class Form(FlowCase):
     def test_the_board_need_comes_from_the_data(self):
         flow = self.flow()
         asking = self.add("F-11", "needs-owner", extra=OWNER)
-        waiting = self.add("F-12", "awaiting-merge")
         self.assertEqual(flow.needed(flow.task(asking)), "Какой порт брать?")
-        self.assertEqual(flow.needed(flow.task(waiting)), "слово на вливание")
         self.assertEqual(flow.needed(flow.task(self.add("F-13", "ready"))), "—")
 
     def test_set_body_checks_the_form_of_prepared_cards_and_keeps_header_markers(self):
@@ -466,7 +460,7 @@ class Form(FlowCase):
         self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: —\n"))
         flow.set_status(number, "in-progress")
         self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: да\n"))
-        flow.set_status(number, "awaiting-merge")
+        flow.set_status(number, "merged")
         self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: да\n"))
         flow.set_status(number, "idea")
         self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: —\n"))
@@ -605,7 +599,7 @@ class ClaimRelease(FlowCase):
     def test_a_release_to_a_later_status_keeps_the_execution_marker(self):
         number = self.add("C-16", "ready")
         self.flow().claim(number, "hermes:one")
-        self.flow().release(number, "hermes:one", "awaiting-merge")
+        self.flow().release(number, "hermes:one", "merged")
         body = self.issue(number)["body"]
         self.assertTrue(body.startswith("Начало выполнения: да\n"))
         self.assertIn("Исполнитель: —", body)
@@ -634,7 +628,7 @@ class ClaimRelease(FlowCase):
         self.flow().claim(number, "hermes:one")
         self.flow().release(number, "hermes:one", "ready")
         self.writes()
-        for status in ("ready", "awaiting-merge"):
+        for status in ("ready", "merged"):
             with self.assertRaisesRegex(Refused, "not assigned"):
                 self.flow().release(number, "hermes:one", status)
         self.assertEqual(self.writes(), [])
@@ -816,7 +810,7 @@ class Labels(FlowCase):
         report = dict(flow.reconcile_labels())
         self.assertEqual(report["status/ready"], "создан")
         self.assertEqual(report["модуль/agent"], "создан")
-        self.assertEqual(len([n for n in self.server.labels if n.startswith("status/")]), 11)
+        self.assertEqual(len([n for n in self.server.labels if n.startswith("status/")]), 8)
         ready = self.server.labels["status/ready"]
         self.assertEqual((ready["color"], ready["exclusive"], ready["description"]),
                          ("#64b5f6", True, "описана, брать можно"))
@@ -1074,7 +1068,7 @@ class Differential(FlowCase):
             top = self.add("D-1", "epic")
             mid = self.add("D-2", "epic", parent=top)
             self.add("D-3", "in-progress", parent=mid)
-        for status in ("merged", "verified-live", "cancelled", "ready", "in-progress", "awaiting-merge"):
+        for status in ("merged", "cancelled", "ready", "in-progress"):
             self.compare(chain, ("status", "D-3", status), lambda flow, s=status: flow.set_status("D-3", s),
                          f"chain -> {status}")
 
@@ -1082,7 +1076,7 @@ class Differential(FlowCase):
         new_bodies = {"same": GOOD + "Ещё.\n", "no live check": "Живая проверка:\n\n## Цель\nx\n",
                       "open questions": GOOD + "\n## Открытые вопросы\n- x\n", "with marker": "Начало выполнения: —\n" + GOOD,
                       "fenced": "Живая проверка: x\n```\n## no\n```\nНачало выполнения: да\n\n## Цель\nx\n"}
-        for status in ("idea", "ready", "in-progress", "awaiting-merge", "merged"):
+        for status in ("idea", "ready", "in-progress", "merged"):
             for shape, text in new_bodies.items():
                 def build(status=status):
                     self.add("D-1", status, body="Начало выполнения: да\n" + GOOD,
@@ -1118,7 +1112,7 @@ class Differential(FlowCase):
         for name, build in (("free", ready), ("held", held), ("blocked", blocked), ("idea", lambda: self.add("D-1", "idea")),
                             ("closed", lambda: self.add("D-1", "merged", state="closed"))):
             self.compare(build, ("claim", "D-1", "me"), lambda flow: flow.claim("D-1", "me"), f"claim {name}")
-        for status in ("ready", "idea", "awaiting-merge", "merged", "needs-owner", "epic"):
+        for status in ("ready", "idea", "merged", "needs-owner", "epic"):
             def mine():
                 number = self.add("D-1", "ready")
                 self.server.comments[number] = [{"id": 1, "body": "Занята: me", "html_url": "x", "assets": []}]

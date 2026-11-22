@@ -12,9 +12,8 @@ done by the harness, in Git and in the tracker, from the batch branch to the loc
   deliveries): the step `qa` (qa_step.py) on the batch head, and the merge only after its `pass` for that head.
   `after` (a live step and no delivery path touched): the owner's Yes/No (`approvals.gate`, bound to this head) before
   the merge, the step `qa` after it. The merge into the target is one `--no-ff` merge of the tested SHA under the
-  lock, with the batch ref checked again inside it. Then the members' statuses by the table (`merged`; `verified-live`
-  after a passed check; `awaiting-live-check` after a merge that awaits its check), each read back, and the batch line
-  goes last, after the last status. A stop anywhere after the merge is settled from Git and the tracker: the next call
+  lock, with the batch ref checked again inside it. Then the members' status `merged`, each read back (after a merge that awaits
+  its step `qa`, only once the step has passed), and the batch line goes last, after the last status. A stop anywhere after the merge is settled from Git and the tracker: the next call
   finds the head merged and writes only what is left, never a second merge, never a second test run. The core knows no
   project: the table of deliveries, the gate and the step come in as arguments.
 - Nothing here touches a remote: no fetch, no push, no pull request; the scenario is run by the step's QA, not
@@ -30,9 +29,7 @@ from . import qa_step, handoff
 from .git_tools import git
 from .local_delivery import LOCK_WAIT, LockBusy, exclusive, merged_in, message_problems, worktrees
 
-IN_BATCH, MERGED, VERIFIED = "in-batch", "merged", "verified-live"
-AWAITING_MERGE, AWAITING_LIVE = "awaiting-merge", "awaiting-live-check"
-FINAL = {"plain": MERGED, "before": VERIFIED, "after": AWAITING_LIVE}
+IN_BATCH, MERGED = "in-batch", "merged"
 
 
 class BatchError(Exception):
@@ -320,11 +317,10 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
                            utc, wait, head, deliveries)
         if merged is None:
             return Delivered("PAUSED" if mode == "after" else "CHECKING", mode)
-    settle_members(port, number, branch, view.members, FINAL[mode], executor, merged)
-    if mode == "after":     # merged and awaiting its check: the batch line stays until the check passed
+    if mode == "after":     # merged, the step `qa` follows: the members stay as they are until it has passed
         if qa_of(repo, branch, head, qa, "after", merged) is None:
             return Delivered("LIVE_PENDING", mode, merged)
-        settle_members(port, number, branch, view.members, VERIFIED, executor, merged)
+    settle_members(port, number, branch, view.members, MERGED, executor, merged)
     after = port.batch(number)
     if after is not None and after.branch == branch:
         try:
@@ -384,7 +380,6 @@ def pre_merge(repo, port, view, branch, target, worktree, run_tests, qa, gate, m
         if answer == "stop":
             raise Declined(f"the owner said No to the merge of {branch} at {head[:9]}")
         if answer != "go":
-            port.settle(view.members[-1].number, AWAITING_MERGE, executor, hold=True)
             return None
     return locked(repo, wait, lambda: merge_into_target(repo, branch, target, head, view.members[-1], identity, utc,
                                                         deliveries if mode == "before" else None))
@@ -454,7 +449,7 @@ def settle_members(port, number, branch, members, status, executor, merged):
         if view is None or view.branch != branch:
             return          # the batch line is gone: every status was written before it
         present = status_of(port, number, branch, member.number)
-        if present == status or (status == AWAITING_LIVE and present == VERIFIED):     # never one step back
+        if present == status:
             continue
         try:
             port.settle(member.number, status, executor)

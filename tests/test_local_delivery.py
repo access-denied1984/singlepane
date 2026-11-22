@@ -60,7 +60,7 @@ class FakeHandoff:
 
     def settle(self, number, status, executor, hold=False):
         self.settled_as.append((number, status))
-        self.cards[number].update(settled=status == "verified-live", open=status != "verified-live",
+        self.cards[number].update(settled=status == "merged", open=status != "merged",
                                   holder=executor if hold else None)
 
     def finish(self, number, executor):
@@ -518,7 +518,7 @@ class Guards(LocalCase):
         self.assertEqual(self.deliver(), "RUNNING")
         self.assertEqual(self.merges(), [])
         self.assertEqual((self.port.finished, self.port.released), ([], []))
-        self.assertEqual(self.port.settled_as, [(7, "awaiting-merge")])
+        self.assertEqual(self.port.settled_as, [])
 
     def test_a_card_someone_else_holds_now_is_not_merged(self):
         self.finish_work()
@@ -703,7 +703,7 @@ class LiveSingle(LocalCase):
         self.board_set(s["tasks"][-1], "done")
         return git(tree, "rev-parse", "HEAD")
 
-    def test_a_delivery_path_means_the_check_before_the_merge_and_verified_live_after_it(self):
+    def test_a_delivery_path_means_the_check_before_the_merge_and_the_card_is_merged_after_it(self):
         head = self.work("server/app.py", "app = 1\n")
         master = git(self.repo, "rev-parse", "master")
         self.assertEqual(self.deliver(), "RUNNING")
@@ -713,7 +713,7 @@ class LiveSingle(LocalCase):
         self.step.says(head, "before")
         self.assertEqual(self.deliver(), "MERGED")
         self.assertEqual(len(self.merges()), 1)
-        self.assertEqual(self.port.settled_as, [(7, "verified-live")])
+        self.assertEqual((self.port.settled_as, self.port.finished), ([], [(7, "harness:acme-7")]))
 
     def test_a_failed_check_goes_back_to_the_worker_and_merges_nothing(self):
         head = self.work("server/app.py", "app = 1\n")
@@ -779,18 +779,17 @@ class LiveSingle(LocalCase):
     def test_outside_the_delivery_paths_the_gate_comes_first_then_the_merge_then_the_check(self):
         head = self.work()
         self.assertEqual(self.deliver(), "RUNNING")
-        self.assertEqual((self.merges(), self.port.settled_as, self.step.calls), ([], [(7, "awaiting-merge")], []))
+        self.assertEqual((self.merges(), self.port.settled_as, self.step.calls), ([], [], []))
         self.assertEqual(len(self.asked), 1)
         self.assertIn(head[:9], self.asked[0][1])
         self.answer = "go"
         self.assertEqual(self.deliver(), "STATUS_PENDING")             # merged, the check of the head is awaited
         self.assertEqual(len(self.merges()), 1)
-        self.assertEqual((self.port.settled_as[-1], self.step.calls), ((7, "awaiting-live-check"), [(head, "after")]))
+        self.assertEqual((self.port.settled_as, self.step.calls), ([], [(head, "after")]))
         self.step.says(head, "after")
         self.assertEqual(self.deliver(), "MERGED")
-        self.assertEqual(self.port.settled_as[-1], (7, "verified-live"))
+        self.assertEqual((self.port.settled_as, self.port.finished), ([], [(7, "harness:acme-7")]))
         self.assertEqual(len(self.merges()), 1)
-        self.assertNotIn("verified-live", [status for _, status in self.port.settled_as[:-1]])
 
     def test_no_from_the_gate_ends_the_run_without_a_merge(self):
         self.work()

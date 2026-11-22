@@ -109,10 +109,9 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
   finds the head merged in the target and finishes the status without a second merge. A failed write never frees the card
   (READY) or finishes it (DONE): the run stays `STATUS_PENDING`, the owner hears it once, the same call repeats.
 - A card with a live step is taken like any other. Its live check is the step `qa` (below), by the runbook's table:
-  a changed delivery path (the project's `deliveries`) → the step before the merge, then `verified-live`; none → the
-  owner's Yes (`approvals.gate`, action `merge`, bound to the head) before the merge (`awaiting-merge` held by the run
-  meanwhile), then `awaiting-live-check` and the step on the merged head, then `verified-live`. A card without a live step
-  ends `merged` as before. A batch is delivered by it too (below).
+  a changed delivery path (the project's `deliveries`) → the step before the merge, then `merged`; none → the
+  owner's Yes (`approvals.gate`, action `merge`, bound to the head) before the merge (the run holds the card meanwhile),
+  then the step on the merged head, and `merged` only after its `pass`. A card without a live step ends `merged` as before. A batch is delivered by it too (below).
 - Who commits and where it goes are project settings (`projects/<name>.toml`, next to `delivery` and `target`):
   `commit_author` (`Name <email>`; the harness commits and merges as it, else as the machine's `identity`) and `remote`
   (a remote's name or empty, the default: none; the local delivery never touches one). A hook reads both with
@@ -148,13 +147,13 @@ not deliver locally never sees it, and production `acme` stays a `preview` (no s
   inside it (clean, on the target); then the statuses in the queue's order, each read back, and the batch line off the
   queue card last. Mode by the runbook's table, with the paths of the project's `deliveries` table (`*.md` never counts):
   no live step in any card → `merged`; a live step and a changed delivery path → the step `qa` on the batch head
-  after the final tests, the merge only after its `pass` for that head, every card `verified-live`; a live step and no
-  delivery path → the card gets `awaiting-merge` (held by the run) and one `approvals.gate` question (action `merge`,
-  settings in `controls.json`) naming the head; on Yes it merges, every card is `awaiting-live-check`, the step runs on
-  the same head and, on `pass`, every card is `verified-live` and the batch line goes; on No the run ends `DECLINED`
+  after the final tests, the merge only after its `pass` for that head, every card `merged`; a live step and no
+  delivery path → one `approvals.gate` question (action `merge`,
+  settings in `controls.json`) naming the head; on Yes it merges, the step runs on
+  the same head and, on `pass`, every card is `merged` and the batch line goes; on No the run ends `DECLINED`
   with nothing merged. While a step runs, the run stays `RUNNING` (before) or `STATUS_PENDING` (after the merge) with
   `waiting`; a `fail` before the merge goes back to the worker with the evidence, after it to the orchestrator
-  (`WAITING_OWNER`, the cards stay `awaiting-live-check`).
+  (`WAITING_OWNER`, the cards stay with the run).
 - Partial failures. A stop after the merge is `STATUS_PENDING`; the next sweep finds the head merged in Git, computes the
   mode from what the merge brought and writes only the missing statuses and the batch line: no second merge, no second
   test run, no second step before the merge. A crash after the batch line went is settled the same way.

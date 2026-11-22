@@ -373,7 +373,7 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
     except batch_delivery.QaFailed as error:
         if error.merged:
             return None, stop(state_dir, s, notify, "live check failed", f"живая проверка после вливания не прошла: "
-                              f"{error.evidence}. Карточки остались в awaiting-live-check; решает оркестратор.")
+                              f"{error.evidence}. Карточка влита и осталась у исполнителя; решает оркестратор.")
         return None, kanban_run.verify_failed(project, state_dir, s, f"The live check of the head {head[:9]} failed. "
                                               f"Evidence:\n\n{error.evidence}\n\nFix it, run the project check again.",
                                               notify)
@@ -420,7 +420,6 @@ def live_gate(project, state_dir, s, port, notify, head, gate, qa, tracker):
     if answer == "stop":
         return declined(state_dir, s, notify, head)
     if answer != "go":
-        port.settle(s["number"], batch_delivery.AWAITING_MERGE, executor, hold=True)
         return wait(state_dir, s, notify, f"слово владельца на вливание {s['branch']} в {s['target']} (голова "
                     f"{head[:9]}): ответь Yes или No на вопросе в corkboard")
     return None
@@ -472,20 +471,17 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
 
 
 def settle_live(project, state_dir, s, tracker, notify, qa):
-    """The statuses of a merged card with a live step: `verified-live` after a check that came first, else
-    `awaiting-live-check` and then the step `qa` on the merged head; `verified-live` only after its `pass`."""
-    from . import batch_delivery
+    """The status of a merged card with a live step: `merged` once the step `qa` has passed: before the merge, or on
+    the merged head after it. Until then the card stays with its executor."""
     port = handoff.build(tracker, project)
     executor = s.get("executor") or executor_of(s["id"])
-    after = s["live_mode"] == "after"
     try:
-        port.settle(s["number"], batch_delivery.AWAITING_LIVE if after else batch_delivery.VERIFIED, executor)
-        if after:
+        if s["live_mode"] == "after":
             verdict, phase = check_result(project, state_dir, s, notify, s["merged_head"], "after",
                                           step_of(project, state_dir, s, tracker, qa), s["branch"], s["merged"])
             if verdict is None:
                 return phase
-            port.settle(s["number"], batch_delivery.VERIFIED, executor)
+        port.finish(s["number"], executor)
     except handoff.HandoffError as error:
         if s.get("status_error") != str(error):
             s["status_error"] = str(error)
@@ -498,7 +494,7 @@ def settle_live(project, state_dir, s, tracker, notify, qa):
     s["phase"] = "MERGED"
     kanban_run.save(state_dir, s)
     notify(f"✅ {s['ref']} «{s['title']}»: влито в локальный {s['target']} ({s['merged'][:9]}), живая проверка пройдена на "
-           f"голове {s['merged_head'][:9]}, статус verified-live записан. Remote не тронут.")
+           f"голове {s['merged_head'][:9]}, статус merged записан. Remote не тронут.")
     return s["phase"]
 
 
@@ -601,7 +597,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
             s.update(phase=PENDING, merged=error.merged, merged_head=head)
             kanban_run.save(state_dir, s)
             return stop(state_dir, s, notify, "live check failed", f"живая проверка после вливания не прошла: "
-                        f"{error.evidence}. Карточки остались в awaiting-live-check; решает оркестратор.")
+                        f"{error.evidence}. Карточки влиты и остались у исполнителя; решает оркестратор.")
         return kanban_run.verify_failed(project, state_dir, s, f"The live check of the batch head {head[:9]} failed. "
                                         f"Evidence:\n\n{error.evidence}\n\nFix it in {s['worktree']}, run the project "
                                         "check again.", notify)
@@ -644,11 +640,11 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     if result.phase == "LIVE_PENDING":      # merged; the check after the merge runs: the batch line stays until it passed
         s.update(phase=PENDING, merged=merge, merged_head=head)
         kanban_run.save(state_dir, s)
-        return wait(state_dir, s, notify, f"партия влита в {s['target']} ({merge[:9]}), статусы awaiting-live-check; "
+        return wait(state_dir, s, notify, f"партия влита в {s['target']} ({merge[:9]}); "
                     f"проверка после вливания идёт на голове {head[:9]}")
     s.update(phase="MERGED", merged=merge, merged_head=head, live_mode=result.mode)
     kanban_run.save(state_dir, s)
     notify(f"✅ {s['ref']} «{s['title']}»: партия {batch['branch']} влита в локальный {s['target']} ({merge[:9]}). "
-           + ("Живая проверка пройдена на голове партии, карточки в verified-live. " if result.mode in ("before", "after") else "")
+           + ("Живая проверка пройдена на голове партии, карточки merged. " if result.mode in ("before", "after") else "")
            + "Remote не тронут; master отправляешь ты.")
     return s["phase"]

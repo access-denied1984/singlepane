@@ -55,7 +55,7 @@ class BatchHandoff(FakeHandoff):
             raise handoff.SettlePending(f"#{number}: the status write failed")
         if self.status[number] != status:
             self.writes.append((number, status))
-        closed = status in ("merged", "verified-live")
+        closed = status == "merged"
         self.status[number] = status
         self.cards[number].update(holder=executor if hold else None, open=not closed, settled=closed)
 
@@ -303,11 +303,11 @@ class Live(BatchCase):
         self.assertEqual(len(self.sent), told)
         self.assertEqual((self.port.dropped, self.asked), (0, []))
 
-    def test_a_passed_check_of_the_head_merges_the_batch_and_every_card_is_verified_live(self):
+    def test_a_passed_check_of_the_head_merges_the_batch_and_every_card_is_merged(self):
         self.server_batch()
         self.step.says(self.ref(), "before")
         self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
-        self.assertEqual(self.statuses(), ["verified-live"] * 3)
+        self.assertEqual(self.statuses(), ["merged"] * 3)
         self.assertEqual((len(self.merges()), self.port.dropped), (1, 1))
 
     def test_a_failed_check_goes_back_to_the_worker_with_the_evidence_and_merges_nothing(self):
@@ -374,7 +374,7 @@ class Live(BatchCase):
         head, master = self.ref(), self.ref("master")
         self.assertEqual(self.sweep(), {})
         s = self.run_of(9)
-        self.assertEqual((s["phase"], self.ref("master"), self.port.status[9]), ("RUNNING", master, "awaiting-merge"))
+        self.assertEqual((s["phase"], self.ref("master"), self.port.status[9]), ("RUNNING", master, "in-progress"))
         self.assertIn("слов", s["waiting"])
         self.assertEqual(len(self.asked), 1)
         self.assertEqual(self.asked[0][0], "merge")
@@ -382,14 +382,14 @@ class Live(BatchCase):
         self.assertEqual(self.step.calls, [])
         self.answer = "go"
         self.assertEqual(self.sweep(), {"acme-9": "STATUS_PENDING"})      # merged; the check of the head is awaited
-        self.assertEqual(self.statuses(), ["awaiting-live-check"] * 3)
+        self.assertEqual(self.statuses(), ["in-batch", "in-batch", "in-progress"])
         self.assertEqual(self.step.calls, [(head, "after")])
         self.assertEqual(self.port.dropped, 0)
-        self.assertNotIn("verified-live", [status for _, status in self.port.writes])
+        self.assertNotIn("merged", [status for _, status in self.port.writes])
         merges = self.merges()
         self.step.says(head, "after")
         self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
-        self.assertEqual(self.statuses(), ["verified-live"] * 3)
+        self.assertEqual(self.statuses(), ["merged"] * 3)
         self.assertEqual((self.merges(), self.port.dropped), (merges, 1))
 
     def test_no_from_the_gate_ends_the_run_without_a_merge(self):
