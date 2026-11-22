@@ -176,9 +176,10 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
                               f"not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file", "allocations_token_file")})
         spec = checked_settings(name, spec)
-        if shared_spec.get("delivery") == "preview" and spec.get("delivery") != "preview":
-            raise ConfigError(f"project {name}: projects/{name}.toml sets delivery = 'preview'; the machine file cannot "
-                              "replace it with an acting delivery: remove `delivery` from the machine file or set it to 'preview'")
+        if shared_spec.get("delivery") == "preview" and spec.get("delivery") not in ("preview", "local"):
+            raise ConfigError(f"project {name}: projects/{name}.toml sets delivery = 'preview'; the machine file may "
+                              "replace it only with the local delivery (no push, no PR): remove `delivery` from the "
+                              "machine file or set it to 'preview' or 'local'")
         if spec.get("delivery") == "local":
             if shared_spec.get("delivery") == "local":
                 raise ConfigError(f"project {name}: projects/{name}.toml sets delivery = 'local'; the local delivery is "

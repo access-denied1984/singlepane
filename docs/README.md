@@ -80,7 +80,7 @@ PR stack rules to both, as it always has), `local` (below) merges into the local
 runs no sweep, no `gh`, no start, no write, no stack sync, no comment pinning for it, and no PR list or missing `gh`
 answer ever grants a start. The manual `harness kanban start`, `fix-pr`, `publish` and `deliver` refuse such a project
 before touching the tracker or the pool, the manual `sweep` leaves it out, `show`, `list` and `blocked` still read it, and
-the machine file cannot replace a `delivery = "preview"` of the project file with an acting delivery. Nothing but this setting decides it. The machine-wide parts of a pass are not tied to a
+the machine file can replace a `delivery = "preview"` of the project file only with the `local` delivery (no remote, no PR), never with `push` or `pr`. Nothing but this setting decides it. The machine-wide parts of a pass are not tied to a
 project and keep running: the doctor (a read-only look at each tracker; `gh auth status` only when a project
 delivers by PR) and the colleague-review job (off by default, GitHub only).
 
@@ -89,8 +89,8 @@ delivers by PR) and the colleague-review job (off by default, GitHub only).
 `delivery = "local"` (`agent_harness/local_delivery.py`, tracker side `handoff.py`) takes one allowed card without a live
 step, works it on the board and, after the project check, merges it `--no-ff` into the local target branch; the Git remote
 is never touched (no fetch, no push, no PR, no `gh`: nothing stands in for the local base). It is enabled by a machine
-file only, for an isolated test configuration: `projects/<name>.toml` cannot set it, a project file's `preview` cannot be
-replaced by it (production `acme` stays `preview`), and its `target` is a plain branch name, not `release-*`.
+file only, for an isolated test configuration: `projects/<name>.toml` cannot set it, a project file's `preview` can be
+replaced by it, which is how production `acme` is enabled (a machine-file change, reversed by removing it), and its `target` is a plain branch name, not `release-*`.
 
 - Start (a tick or `harness kanban start`, which refuse `--on`/`--on-pr`): the card is read and must be open, free,
   takeable and without a live step; it is claimed for the executor `harness:<run>` before any worktree, branch or board
@@ -131,7 +131,7 @@ last member is the one that carries the batch to the target. It is not a second 
 same `delivery = "local"`, the same `tick` / `kanban start` / `kanban sweep`, the same planner, the same card form.
 There is no batch status, no header line and no check task: membership is read from Git (a member is in the batch when
 its `Task: <ID> #<N>` commits are on the batch branch), the claim stays with the member's own run until the delivery.
-A project that does not deliver locally never sees it, and production `acme` stays a `preview` (no start, no sweep, no write).
+A project that does not deliver locally never sees it, and production `acme` stays a `preview` (no start, no sweep, no write) until the machine file sets `delivery = "local"` for it.
 
 - Planning. A card with a live step is taken like any other. The last member is not ready (`batch-waiting`) until every
   other member is in the batch or closed; a blocker that is in the batch counts as settled.
@@ -178,7 +178,7 @@ A project that does not deliver locally never sees it, and production `acme` sta
 A project goes from its manual cycle to the harness in two separate acts: the code is laid out (every project file and
 machine file keeps `delivery = "preview"` or its old value, so nothing acts), and the owner enables it by his own
 decision after a rehearsal. The enabling is a machine-file change (`delivery = "local"` for an isolated test project;
-acme's `projects/acme.toml` stays `preview` and the machine cannot replace it, config.py) together with the queue in
+acme's `projects/acme.toml` stays `preview`; the machine file replaces it with `local` only, config.py) together with the queue in
 `controls.json` and the work mode; nothing else changes.
 
 - Rehearsal: `harness/tests/live/rehearse_cutover.py <sandbox repo API> <token file> --reader-token F --blind-token F`

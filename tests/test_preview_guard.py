@@ -106,6 +106,9 @@ class Override(unittest.TestCase):
             with self.subTest(machine=machine), self.assertRaisesRegex(config.ConfigError, "preview"):
                 self.load("preview", machine)
 
+    def test_the_machine_file_may_turn_a_preview_into_the_local_delivery(self):
+        self.assertEqual(self.load("preview", "local").delivery, "local")
+
     def test_preview_stays_preview_and_other_deliveries_still_override(self):
         self.assertEqual(self.load("preview", None).delivery, "preview")
         self.assertEqual(self.load("preview", "preview").delivery, "preview")

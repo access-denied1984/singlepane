@@ -874,9 +874,12 @@ class Configuration(unittest.TestCase):
         machine = self.load('delivery = "local"\ntarget = "master"\n')
         self.assertEqual(machine.projects["p"].delivery, "local")
 
-    def test_a_preview_project_file_cannot_be_turned_into_a_local_delivery(self):
+    def test_a_preview_project_file_can_be_turned_into_a_local_delivery_by_the_machine(self):
+        self.assertEqual(self.load('delivery = "local"\n', 'delivery = "preview"\n').projects["p"].delivery, "local")
+
+    def test_a_preview_project_file_cannot_be_turned_into_a_pushing_delivery(self):
         with self.assertRaisesRegex(config.ConfigError, "preview"):
-            self.load('delivery = "local"\n', 'delivery = "preview"\n')
+            self.load('delivery = "push"\n', 'delivery = "preview"\n')
 
     def test_a_project_file_of_the_playbook_cannot_enable_it_for_everyone(self):
         with self.assertRaisesRegex(config.ConfigError, "machine file"):
@@ -886,12 +889,14 @@ class Configuration(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, "target"):
             self.load('delivery = "local"\ntarget = "release-*"\n')
 
-    def test_production_acme_stays_a_preview_and_the_machine_cannot_enable_it(self):
+    def test_production_acme_stays_a_preview_in_its_file_and_the_machine_enables_only_the_local_delivery(self):
         acme = Path(__file__).resolve().parents[2] / "projects" / "acme.toml"
         text = acme.read_text(encoding="utf-8")
         self.assertEqual(tomllib.loads(text)["delivery"], "preview")
-        with self.assertRaisesRegex(config.ConfigError, "preview"):
-            self.load('delivery = "local"\n', text, name="acme")
+        self.assertEqual(self.load('delivery = "local"\n', text, name="acme").projects["acme"].delivery, "local")
+        for acting in ("push", "pr"):
+            with self.subTest(acting=acting), self.assertRaisesRegex(config.ConfigError, "preview"):
+                self.load(f'delivery = "{acting}"\n', text, name="acme")
 
 
 class Tick(unittest.TestCase):
