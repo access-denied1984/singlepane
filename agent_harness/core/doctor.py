@@ -94,6 +94,18 @@ def sh(*argv, timeout=60, env=None):
     return done.returncode, (done.stdout + done.stderr).strip()
 
 
+def run_json(*argv, timeout=60, env=None):
+    """`(0, parsed stdout)`, or `(code, text)` when the command failed or printed no JSON: a line on stderr is not
+    part of the answer."""
+    done = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, env=env or clean_env())
+    if done.returncode:
+        return done.returncode, (done.stdout + done.stderr).strip()
+    try:
+        return 0, json.loads(done.stdout)
+    except ValueError as error:
+        return 1, f"{argv[0]} printed no JSON ({error}): {(done.stdout + done.stderr)[-200:]}"
+
+
 def owner_channel(channel):
     def check():
         if channel != "desktop":
@@ -189,15 +201,15 @@ def project_rules(projects):
 
 
 def orchestrator_answers():
-    code, out = sh("hermes", "kanban", "list", "--json")
+    code, tasks = run_json("hermes", "kanban", "list", "--json")
     if code:
-        return False, f"board not read: {out[-200:]}"
+        return False, f"board not read: {tasks[-200:]}"
     shown = []
-    for task in json.loads(out):
+    for task in tasks:
         if task.get("status") == "blocked":
-            c, o = sh("hermes", "kanban", "show", task["id"], "--json")
+            c, card = run_json("hermes", "kanban", "show", task["id"], "--json")
             if c == 0:
-                shown.append(json.loads(o))
+                shown.append(card)
     silent = unanswered(shown, datetime.now(timezone.utc))
     return not silent, "nobody answered these blocked tasks for 15 minutes: " + "; ".join(silent)
 

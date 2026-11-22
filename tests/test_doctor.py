@@ -14,6 +14,18 @@ from agent_harness import doctor  # noqa: E402
 NOW = datetime(2026, 11, 19, 20, 0, tzinfo=timezone.utc)
 
 
+class JsonOutput(unittest.TestCase):
+    def test_a_line_on_stderr_does_not_break_the_json_of_stdout(self):
+        code, value = doctor.run_json(sys.executable, "-c",
+                                      "import sys; print('[1, 2]'); print('shell-init: cwd gone', file=sys.stderr)")
+        self.assertEqual((code, value), (0, [1, 2]))
+
+    def test_a_failed_command_gives_its_code_and_the_text_it_printed(self):
+        code, value = doctor.run_json(sys.executable, "-c", "import sys; print('boom', file=sys.stderr); sys.exit(3)")
+        self.assertEqual(code, 3)
+        self.assertIn("boom", value)
+
+
 class Run(unittest.TestCase):
     def test_a_failed_blocking_check_stops_new_cards_and_a_warning_does_not(self):
         checks = [("owner channel", True, lambda: (False, "corkboard missing")),
