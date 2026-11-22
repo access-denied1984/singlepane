@@ -11,8 +11,8 @@ restart): `tick --dry-run --json`, `tick`, `stop`, `stop-all`, `start`, `kanban 
 executor lines, the claim journal). `HOME` is a temporary directory, `gh` is not on `PATH`, and the Hermes board is a
 stand-in script (it keeps `hermes kanban` away from the real board, which `stop-all` would otherwise block).
 
-Not played here, because there is no server for it: the step `check` (an Allocation from the project's server and a
-tester on the board). The doctor of the tick is the one thing a `tick` driver replaces: the real `harness doctor` is
+Not played here, because there is no server for it: the step `qa` (an Allocation from the project's server and a
+qa on the board). The doctor of the tick is the one thing a `tick` driver replaces: the real `harness doctor` is
 run once separately by the operator (it calls the model and the gateway). Exit code 0 only when every check held; without both tokens the 403 scenes cannot run and the exit code is 2
 (incomplete). Each 403 scene runs the tick through a loopback recording proxy and needs the tick's own request answered with
 exactly 403: its GET of the issues for the read, its claim POST of a comment on the card for the write.

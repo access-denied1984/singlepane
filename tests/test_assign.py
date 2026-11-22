@@ -100,11 +100,11 @@ class Pick(unittest.TestCase):
             pick(usage, worker="nope")
 
 
-class PickTester(unittest.TestCase):
-    """The tester is a role, not an account: the least busy open pool, one that wrote or reviewed nothing of the work first."""
+class PickQa(unittest.TestCase):
+    """The QA is a role, not an account: the least busy open pool, one that wrote or reviewed nothing of the work first."""
 
     def choose(self, usage, taken=()):
-        return assign.pick_tester(POOLS, usage, NOW, LIMITS, taken=taken)
+        return assign.pick_qa(POOLS, usage, NOW, LIMITS, taken=taken)
 
     def test_the_least_busy_open_pool(self):
         usage = {"claude-personal": idle(wk=20), "claude-work": idle(wk=5), "codex": idle(wk=10)}

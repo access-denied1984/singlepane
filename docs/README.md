@@ -31,7 +31,7 @@ request go out by themselves and the owner gets one line; a thread the writer le
 orchestrator, which records its verdict and runs `harness kanban publish <run>`.
 `harness kanban list [--json]` lists the runs (the agent-harness desktop plugin reads it); `show <run>` prints one.
 
-Roles: `roles/worker.md`, `roles/reviewer.md` and `roles/tester.md`, section "On the Hermes Kanban board"; a profile reads the role
+Roles: `roles/worker.md`, `roles/reviewer.md` and `roles/qa.md`, section "On the Hermes Kanban board"; a profile reads the role
 its card names for it. A pool is a `[pools.<name>]` table in `shared.toml` with `profile = "<Hermes profile>"`; a
 pool without a profile takes no cards. The architect is the
 skill `architect` of the default Hermes profile (design in a dialogue, cards written to the tracker after the
@@ -108,7 +108,7 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
   released into the `merged` event's status). A stop between the merge and the status is settled from Git: the next pass
   finds the head merged in the target and finishes the status without a second merge. A failed write never frees the card
   (READY) or finishes it (DONE): the run stays `STATUS_PENDING`, the owner hears it once, the same call repeats.
-- A card with a live step is taken like any other. Its live check is the step `check` (below), by the runbook's table:
+- A card with a live step is taken like any other. Its live check is the step `qa` (below), by the runbook's table:
   a changed delivery path (the project's `deliveries`) → the step before the merge, then `verified-live`; none → the
   owner's Yes (`approvals.gate`, action `merge`, bound to the head) before the merge (`awaiting-merge` held by the run
   meanwhile), then `awaiting-live-check` and the step on the merged head, then `verified-live`. A card without a live step
@@ -147,7 +147,7 @@ not deliver locally never sees it, and production `acme` stays a `preview` (no s
   the target is one `--no-ff` merge of the tested SHA under the lock with the batch ref and the main tree checked again
   inside it (clean, on the target); then the statuses in the queue's order, each read back, and the batch line off the
   queue card last. Mode by the runbook's table, with the paths of the project's `deliveries` table (`*.md` never counts):
-  no live step in any card → `merged`; a live step and a changed delivery path → the step `check` on the batch head
+  no live step in any card → `merged`; a live step and a changed delivery path → the step `qa` on the batch head
   after the final tests, the merge only after its `pass` for that head, every card `verified-live`; a live step and no
   delivery path → the card gets `awaiting-merge` (held by the run) and one `approvals.gate` question (action `merge`,
   settings in `controls.json`) naming the head; on Yes it merges, every card is `awaiting-live-check`, the step runs on
@@ -158,11 +158,11 @@ not deliver locally never sees it, and production `acme` stays a `preview` (no s
 - Partial failures. A stop after the merge is `STATUS_PENDING`; the next sweep finds the head merged in Git, computes the
   mode from what the merge brought and writes only the missing statuses and the batch line: no second merge, no second
   test run, no second step before the merge. A crash after the batch line went is settled the same way.
-- The step `check` (`check_step.py`) is the same for every project; the core knows no game or server. A card, an epic or a
+- The step `qa` (`qa_step.py`) is the same for every project; the core knows no game or server. A card, an epic or a
   task, describes the scenario step by step and the criterion of success. The harness asks the project's server for an
   Allocation for the time of the step (`allocations` base URL, `allocations_token_file`: `POST /allocations`, a
   heartbeat `POST /allocations/<id>/heartbeat` on every pass, `DELETE /allocations/<id>` when the step ends; a project
-  with no `allocations` asks none), creates a board task for the role `tester` (`roles/tester.md`), run by the least busy open pool's profile,
+  with no `allocations` asks none), creates a board task for the role `qa` (`roles/qa.md`), run by the least busy open pool's profile,
   one that is not the run's or the batch's author or reviewer when another is open, with the scenario, the head and the Allocation, and takes
   `kanban_complete(metadata={"verdict": "pass"|"fail", "sha": <head>, "evidence": [...]})` from it. The result is bound to
   the head and the stage it was asked for: another head, another stage, a head that moved while it ran or a lease the
@@ -174,7 +174,7 @@ not deliver locally never sees it, and production `acme` stays a `preview` (no s
   loopback Forgejo and a temporary Git repository with a bare `origin`, through the public commands only (`tick
   --dry-run --json`, `kanban start`, `kanban sweep`, `kanban show`): a preview project that never starts, and a plain
   batch with a status that fails after the merge (it refuses a non-loopback API). The live-check modes are covered by the
-  unit tests (`test_local_batch_delivery.py`, `test_batch_strategy.py`, `test_check_step.py`) on fakes of the board and
+  unit tests (`test_local_batch_delivery.py`, `test_batch_strategy.py`, `test_qa_step.py`) on fakes of the board and
   the server.
 
 ## Cutover of a project to the queue
@@ -192,8 +192,8 @@ acme's `projects/acme.toml` stays `preview` and the machine cannot replace it, c
   the tick's own request, seen by a loopback recording proxy, answered with exactly 403: its GET of the issues / its claim POST of a comment); a card held
   by another executor; the return to `kanban start` / `kanban sweep`; a preview project beside; no `gh` on `PATH`.
   Every call is a new process (the restart). `HOME` is temporary, the Hermes board is a stand-in. Run `harness doctor`
-  for real apart: the rehearsal replaces only the tick's own doctor pass. The step `check` needs the project's server
-  and tester and is not played there.
+  for real apart: the rehearsal replaces only the tick's own doctor pass. The step `qa` needs the project's server
+  and the QA role and is not played there.
 - Back to the manual path: take the project's queue entries out of `controls.json` (or `harness stop`) and wait for the
   active runs (`harness kanban list`) or stop them (`harness stop-all`, `harness start` to resume); the cards, the
   claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,

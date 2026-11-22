@@ -168,7 +168,7 @@ def local_commit_lines(s):
         return [f"- {where}. Commit with explicit paths; the message is a Conventional Commit whose body ends with the "
                 f"line `Task: {s['trailer']}` (every commit, a merge of the batch branch too). Never push, never open a "
                 "PR, never merge into the target, never write to the tracker, never take a stand server's "
-                "Allocation for yourself: the live check of the batch is the harness's step `check`, run by a tester."]
+                "Allocation for yourself: the live check of the batch is the harness's step `qa`, run by a QA."]
     return [f"- Commit on {s['branch']} with explicit paths; the message is a Conventional Commit whose body ends with "
             f"the line `Task: {s['trailer']}` (every commit, a merge of {s['target']} too). Never push, never open a PR, "
             "never merge into the target, never write to the tracker: the harness merges locally after the project check "
@@ -716,8 +716,8 @@ def latest_of(project):
 
 
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
-            is_ancestor=git_is_ancestor, check=None):
-    """`check(project, state_dir, run) -> step` makes the step `check` of a run (check_step.py); None: the board's own."""
+            is_ancestor=git_is_ancestor, qa=None):
+    """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
     s = load(state_dir, run_id)
     from . import local_delivery
     local = project.delivery == "local"
@@ -727,8 +727,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if local and s["phase"] == "STATUS_PENDING":       # merged already: only the status is left (local_delivery.py)
         if batch:
             return local_delivery.deliver_batch(project, state_dir, s, tracker, notify,
-                                                git(s["worktree"], "rev-parse", "HEAD"), gate=gate, check=check)
-        return local_delivery.settle(project, state_dir, s, tracker, notify, check)
+                                                git(s["worktree"], "rev-parse", "HEAD"), gate=gate, qa=qa)
+        return local_delivery.settle(project, state_dir, s, tracker, notify, qa)
     shown = board_task(s["tasks"][-1])
     status = shown["task"]["status"]
     if status == "blocked":
@@ -755,10 +755,10 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
                              "them (or remove them), then request review again.", notify)
     head = git(worktree, "rev-parse", "HEAD")
     if batch and local_delivery.batch_merged(project, s, head):
-        return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, check=check)
+        return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if local and not batch and local_delivery.merged_in(project.repo, s["target"], head):
         # a pass that died between the merge and the record: Git says it is merged, only the status is left
-        return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, check=check)
+        return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if not (batch and batch["checker"]) and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") == "0":
         s.update(phase="NO_CHANGES")
         save(state_dir, s)
@@ -770,7 +770,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         if stopped:
             return stopped
     if batch:      # a member has no check of its own, the check task runs the final one on the batch head
-        return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, check=check)
+        return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if project.verify and s.get("verified") != head:
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
         s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
@@ -780,7 +780,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     s["verified"] = head       # a pass that waits for the owner's Yes below does not run the check again
     save(state_dir, s)
     if local:                  # the merge into the local target, not a push and a pull request
-        return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, check=check)
+        return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     verdict = gate("open_pr", f"{s['id']}@{head[:9]}", title=f"Open the PR of {s['ref']}?",
                    question=f"«{s['title']}»: review and the project check passed at {head[:9]}. Yes pushes the branch "
                             "and opens the PR with its reviewers.",
@@ -924,7 +924,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
-          check=None):
+          qa=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed."""
     changed = {}
@@ -965,7 +965,7 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                 continue
             try:
                 phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
-                                post=post, gate=gate, latest=latest, is_ancestor=is_ancestor, check=check)
+                                post=post, gate=gate, latest=latest, is_ancestor=is_ancestor, qa=qa)
             except (KanbanError, subprocess.CalledProcessError, HandoffError) as error:
                 what = "влить в локальный master" if project.delivery == "local" else "открыть PR или запушить"
                 notify(f"⛔ {s['ref']} «{s['title']}»: не получилось {what} ({error}). Что сделать: "

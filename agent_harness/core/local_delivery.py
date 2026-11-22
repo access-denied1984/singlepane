@@ -1,5 +1,5 @@
 """The local delivery strategy (`delivery = "local"`): one allowed single card (a live step included: its live check is
-the step `check`, check_step.py), delivered into the local target branch, and the Git remote is never touched.
+the step `qa`, qa_step.py), delivered into the local target branch, and the Git remote is never touched.
 
 The harness does the Git and the tracker side of the runbook's «Вливание результата» (docs/runbooks/
 agent-coordination.md) itself, in this order:
@@ -13,7 +13,7 @@ agent-coordination.md) itself, in this order:
   `integration.lock`, `git merge --no-ff` into the target in the main tree, which must be clean and on the target.
   A conflict is aborted at once and goes back to the worker as a merge of the target into the task branch (the
   check runs again on the new head); a refused merge (the hook) and a card that changed under the run (another holder) stop with the owner. A card with a live step follows the runbook's table (batch_delivery.py,
-  `classify`): the step `check` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. Nothing is fetched, pushed or opened: no pull request stands in for the base.
+  `classify`): the step `qa` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. Nothing is fetched, pushed or opened: no pull request stands in for the base.
 - the status: after the merge the run is `STATUS_PENDING` and the card is finished through the handoff port
   (handoff.py). A stop between the merge and the status is settled from Git: the next pass finds the head in the
   target and finishes the status without a second merge. A failed write never frees the card (READY) or finishes
@@ -323,12 +323,12 @@ def merge_locked(project, s, head, title, reference):
     return ("conflict", files) if files else ("refused", (merge.stderr or merge.stdout).strip()[-300:])
 
 
-def choose_tester(taken, machine=None, read=None, now=None):
-    """The profile that runs the role `tester` of a check: an open pool of this machine chosen like the reviewer's
-    (assign.pick_tester), a pool that wrote or reviewed nothing of the work first. Pools whose limits cannot be read are
-    not chosen; with none open the step cannot be made (`CheckError`)."""
+def choose_qa(taken, machine=None, read=None, now=None):
+    """The profile that runs the role `qa` of the step: an open pool of this machine chosen like the reviewer's
+    (assign.pick_qa), a pool that wrote or reviewed nothing of the work first. Pools whose limits cannot be read are
+    not chosen; with none open the step cannot be made (`QaError`)."""
     from datetime import datetime, timezone
-    from . import alarms, assign, check_step, config, usage
+    from . import alarms, assign, qa_step, config, usage
     try:
         machine = machine or config.load()
         read, now = read or usage.read_pool, now or datetime.now(timezone.utc)
@@ -338,23 +338,23 @@ def choose_tester(taken, machine=None, read=None, now=None):
                 try:
                     used[name] = read(pool, now)
                 except (usage.UsageError, OSError, ValueError) as error:
-                    alarms.report(f"limits of {name} not read, it is not chosen for the tester: {error}")
-        return assign.pick_tester(machine.pools, used, now, machine.limits, taken=taken)
+                    alarms.report(f"limits of {name} not read, it is not chosen for the QA: {error}")
+        return assign.pick_qa(machine.pools, used, now, machine.limits, taken=taken)
     except (assign.AssignError, config.ConfigError) as error:
-        raise check_step.CheckError(str(error)) from error
+        raise qa_step.QaError(str(error)) from error
 
 
-def step_of(project, state_dir, s, tracker, check):
-    """The step `check` of this run: the caller's factory, else the board's own (check_step.BoardCheck)."""
-    if check is not None:
-        return check(project, state_dir, s)
-    from . import check_step
+def step_of(project, state_dir, s, tracker, qa):
+    """The step `qa` of this run: the caller's factory, else the board's own (qa_step.BoardQa)."""
+    if qa is not None:
+        return qa(project, state_dir, s)
+    from . import qa_step
     number, branch = s["number"], (s.get("batch") or {}).get("branch")
     runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
     taken = {run.get(key) for run in runs if run["id"] == s["id"] or (branch and (run.get("batch") or {}).get("branch") == branch)
              for key in ("worker", "reviewer")}
-    return check_step.BoardCheck(project, state_dir, s, scenario=tracker.issue(number)["body"],
-                                 tester=choose_tester, link=getattr(tracker, "url", lambda n: None)(number), taken=taken - {None})
+    return qa_step.BoardQa(project, state_dir, s, scenario=tracker.issue(number)["body"],
+                                 qa=choose_qa, link=getattr(tracker, "url", lambda n: None)(number), taken=taken - {None})
 
 
 def merge_question(s, head):
@@ -367,24 +367,24 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
     """`(verdict, None)` when the step passed for this head, else `(None, phase)`: what the run is left in. A result for
     another head, a head that moved and a lease that ran out change nothing; a failure goes back to the worker (before
     the merge) or to the owner (after it); a step that cannot answer stops with the owner."""
-    from . import batch_delivery, check_step
+    from . import batch_delivery, qa_step
     try:
-        verdict = batch_delivery.check_of(project.repo, branch, head, step, stage, merged)
-    except batch_delivery.CheckFailed as error:
+        verdict = batch_delivery.qa_of(project.repo, branch, head, step, stage, merged)
+    except batch_delivery.QaFailed as error:
         if error.merged:
             return None, stop(state_dir, s, notify, "live check failed", f"живая проверка после вливания не прошла: "
                               f"{error.evidence}. Карточки остались в awaiting-live-check; решает оркестратор.")
         return None, kanban_run.verify_failed(project, state_dir, s, f"The live check of the head {head[:9]} failed. "
                                               f"Evidence:\n\n{error.evidence}\n\nFix it, run the project check again.",
                                               notify)
-    except batch_delivery.CheckLeaseLost as error:
+    except batch_delivery.QaLeaseLost as error:
         return None, wait(state_dir, s, notify, f"аренда стенда для проверки истекла, результат не принят: {error}")
     except batch_delivery.CheckPending as error:
         return None, wait(state_dir, s, notify, f"стенд не подтвердил шаг check: {error}; "
                           "повторю проверку сам")
     except batch_delivery.Stale:
         return None, s["phase"]            # the head moved or the answer is for another one: the next pass asks again
-    except batch_delivery.CheckBroken as error:
+    except batch_delivery.QaBroken as error:
         return None, stop(state_dir, s, notify, str(error), f"шаг check не работает: {error}.")
     if verdict is None:
         return None, wait(state_dir, s, notify, f"проверка {stage == 'before' and 'до' or 'после'} вливания идёт: "
@@ -400,9 +400,9 @@ def declined(state_dir, s, notify, head):
     return s["phase"]
 
 
-def live_gate(project, state_dir, s, port, notify, head, gate, check, tracker):
+def live_gate(project, state_dir, s, port, notify, head, gate, qa, tracker):
     """Before the merge of a card with a live step: the runbook's table. Returns the phase to stop with, or None when the
-    merge may go on. `before` (a delivery path changed): the step `check` first. `after`: the owner's Yes first."""
+    merge may go on. `before` (a delivery path changed): the step `qa` first. `after`: the owner's Yes first."""
     from . import batch_delivery
     repo = project.repo
     touches = batch_delivery.delivery_of(batch_delivery.changed(repo, git(repo, "merge-base", s["target"], head), head),
@@ -413,7 +413,7 @@ def live_gate(project, state_dir, s, port, notify, head, gate, check, tracker):
     executor = s.get("executor") or executor_of(s["id"])
     if s["live_mode"] == "before":
         verdict, phase = check_result(project, state_dir, s, notify, head, "before",
-                                      step_of(project, state_dir, s, tracker, check), s["branch"])
+                                      step_of(project, state_dir, s, tracker, qa), s["branch"])
         return phase if verdict is None else None
     answer = gate("merge", f"{s['id']}@{head[:12]}", link=getattr(tracker, "url", lambda n: None)(s["number"]),
                   **merge_question(s, head))
@@ -426,7 +426,7 @@ def live_gate(project, state_dir, s, port, notify, head, gate, check, tracker):
     return None
 
 
-def integrate(project, state_dir, s, tracker, notify, head, gate=None, check=None):
+def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
     """The merge of the checked head, then its status. Returns the run's phase."""
     port = handoff.build(tracker, project)
     look = port.look(s["number"])
@@ -436,7 +436,7 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, check=Non
         if stopped:
             return stopped
         if look.live or s.get("live_mode"):
-            stopped = live_gate(project, state_dir, s, port, notify, head, gate, check, tracker)
+            stopped = live_gate(project, state_dir, s, port, notify, head, gate, qa, tracker)
             if stopped:
                 return stopped
     common = git(project.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -458,7 +458,7 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, check=Non
         return kanban_run.verify_failed(
             project, state_dir, s, f"{s['target']} changed {', '.join(detail[:5])} after the live check of {head[:9]}: "
             f"that check does not cover the merge. In {s['worktree']} run `git merge {s['target']}`, give the merge commit "
-            f"the line `Task: {look.reference}`, run the project check again; the step `check` runs on the new head.",
+            f"the line `Task: {look.reference}`, run the project check again; the step `qa` runs on the new head.",
             notify)
     if outcome == "refused":
         return stop(state_dir, s, notify, detail, f"git отказал во вливании в {s['target']} (hook или состояние репозитория): "
@@ -468,12 +468,12 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, check=Non
     if look.live or s.get("live_mode"):
         s["live_mode"] = s.get("live_mode") or "after"
     kanban_run.save(state_dir, s)
-    return settle(project, state_dir, s, tracker, notify, check)
+    return settle(project, state_dir, s, tracker, notify, qa)
 
 
-def settle_live(project, state_dir, s, tracker, notify, check):
+def settle_live(project, state_dir, s, tracker, notify, qa):
     """The statuses of a merged card with a live step: `verified-live` after a check that came first, else
-    `awaiting-live-check` and then the step `check` on the merged head; `verified-live` only after its `pass`."""
+    `awaiting-live-check` and then the step `qa` on the merged head; `verified-live` only after its `pass`."""
     from . import batch_delivery
     port = handoff.build(tracker, project)
     executor = s.get("executor") or executor_of(s["id"])
@@ -482,7 +482,7 @@ def settle_live(project, state_dir, s, tracker, notify, check):
         port.settle(s["number"], batch_delivery.AWAITING_LIVE if after else batch_delivery.VERIFIED, executor)
         if after:
             verdict, phase = check_result(project, state_dir, s, notify, s["merged_head"], "after",
-                                          step_of(project, state_dir, s, tracker, check), s["branch"], s["merged"])
+                                          step_of(project, state_dir, s, tracker, qa), s["branch"], s["merged"])
             if verdict is None:
                 return phase
             port.settle(s["number"], batch_delivery.VERIFIED, executor)
@@ -502,11 +502,11 @@ def settle_live(project, state_dir, s, tracker, notify, check):
     return s["phase"]
 
 
-def settle(project, state_dir, s, tracker, notify, check=None):
+def settle(project, state_dir, s, tracker, notify, qa=None):
     """The status of a merged run. A stopped write leaves `STATUS_PENDING` and tells the owner once; the same call
     again finishes it. Never READY, never DONE by a guess."""
     if s.get("live_mode"):
-        return settle_live(project, state_dir, s, tracker, notify, check)
+        return settle_live(project, state_dir, s, tracker, notify, qa)
     port = handoff.build(tracker, project)
     try:
         port.finish(s["number"], s.get("executor") or executor_of(s["id"]))
@@ -552,10 +552,10 @@ def final_check(project, state_dir, s, box):
     return run
 
 
-def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, check=None):
+def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
     """One pass of a batch run whose board task is done: a member is merged into its batch branch (no check of its own:
     the final run is the check task's), the check task runs the final check on the batch head, then the runbook's table:
-    the step `check` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. A refusal
+    the step `qa` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. A refusal
     that clears by itself keeps the run `RUNNING` with `waiting`; a stop after the merge is `STATUS_PENDING` and the next
     pass finishes it from Git without a second merge (a merged batch whose check after the merge runs stays there)."""
     from . import batch_delivery
@@ -580,7 +580,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, check
             result = batch_delivery.deliver(project.repo, port, s["number"], branch=batch["branch"],
                                             target=s["target"], worktree=Path(s["worktree"]), executor=executor,
                                             run_tests=final_check(project, state_dir, s, box),
-                                            check=step_of(project, state_dir, s, tracker, check), gate=ask,
+                                            qa=step_of(project, state_dir, s, tracker, qa), gate=ask,
                                             deliveries=project.deliveries, **given)
             merge = result.merged
     except batch_delivery.StatusPending as error:
@@ -596,7 +596,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, check
     except batch_delivery.TestsFailed as error:
         return kanban_run.verify_failed(project, state_dir, s, f"The final check failed on the batch head: {error}\n\n"
                                         f"```\n{box.get('tail', '')}\n```", notify)
-    except batch_delivery.CheckFailed as error:
+    except batch_delivery.QaFailed as error:
         if error.merged:
             s.update(phase=PENDING, merged=error.merged, merged_head=head)
             kanban_run.save(state_dir, s)
@@ -605,7 +605,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, check
         return kanban_run.verify_failed(project, state_dir, s, f"The live check of the batch head {head[:9]} failed. "
                                         f"Evidence:\n\n{error.evidence}\n\nFix it in {s['worktree']}, run the project "
                                         "check again.", notify)
-    except batch_delivery.CheckLeaseLost as error:
+    except batch_delivery.QaLeaseLost as error:
         return wait(state_dir, s, notify, f"аренда стенда для проверки истекла, результат не принят: {error}")
     except batch_delivery.CheckPending as error:
         return wait(state_dir, s, notify, f"стенд не подтвердил закрытие Allocation шага check: {error}; "

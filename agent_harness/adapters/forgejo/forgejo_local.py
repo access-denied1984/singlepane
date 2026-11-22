@@ -85,7 +85,7 @@ class ForgejoBatch(ForgejoHandoff):
 
     def look(self, number):
         """As the single-card port, except that a card of an open batch has no live step of its own: its live check is
-        the batch's, the step `check` of the batch delivery."""
+        the batch's, the step `qa` of the batch delivery."""
         look = super().look(number)
         return dataclasses.replace(look, live=False) if look.live and self.batch(number) is not None else look
 

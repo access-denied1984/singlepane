@@ -136,7 +136,7 @@ def checked_settings(name, spec):
         lacking = [key for key in ("allocation_policy", "allocation_scope", "allocation_resources")
                    if not spec.get(key)]
         if lacking:
-            raise ConfigError(f"project {name}: `allocations` names a server for the step `check`, so it needs "
+            raise ConfigError(f"project {name}: `allocations` names a server for the step `qa`, so it needs "
                               + ", ".join(lacking))
     table = spec.get("deliveries", {})
     if not isinstance(table, dict) or any(

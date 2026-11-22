@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A batch inside the local delivery strategy (`delivery = "local"`): the ordinary start and sweep deliver the eligible
 members of a batch into the batch branch, the check task is last, on the batch branch itself; the live check is the step
-`check` of the harness (a tester's task on an allocation), the owner's word is a Yes/No of `approvals.gate`; the run
+`check` of the harness (a QA's task on an allocation), the owner's word is a Yes/No of `approvals.gate`; the run
 shows WAITING while either is missing; a stop after the merge is settled from Git without a second merge.
 
 Real Git repositories in a temporary directory; the Hermes board and the tracker's port are fakes. Everything goes
@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import check_step, handoff, kanban_run  # noqa: E402
+from agent_harness import qa_step, handoff, kanban_run  # noqa: E402
 from agent_harness.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
@@ -65,7 +65,7 @@ class BatchHandoff(FakeHandoff):
 
 
 class Step:
-    """The step `check` as the strategy calls it: `(head, stage) -> Verdict | None`."""
+    """The step `qa` as the strategy calls it: `(head, stage) -> Verdict | None`."""
 
     def __init__(self):
         self.calls, self.answers, self.raises = [], {}, []
@@ -77,7 +77,7 @@ class Step:
         return self.answers.get((head, stage))
 
     def says(self, head, stage, outcome="pass", evidence="screens"):
-        self.answers[(head, stage)] = check_step.Verdict(head, stage, outcome, evidence)
+        self.answers[(head, stage)] = qa_step.Verdict(head, stage, outcome, evidence)
 
 
 class BatchCase(LocalCase):
@@ -113,10 +113,10 @@ class BatchCase(LocalCase):
 
     def sweep(self):
         return kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
-                                self.sent.append, open_pr=self.no_pr, gate=self.gate, check=self.check_for)
+                                self.sent.append, open_pr=self.no_pr, gate=self.gate, qa=self.check_for)
 
     def check_for(self, project, state_dir, s):
-        """The factory the sweep uses for the step `check`: one fake the test steers."""
+        """The factory the sweep uses for the step `qa`: one fake the test steers."""
         self.check_runs.append(s["id"])
         return self.step
 
@@ -262,7 +262,7 @@ class Checker(BatchCase):
         self.assertEqual((self.ref("master"), self.statuses()), (master, ["in-batch", "in-batch", "in-progress"]))
 
 class Live(BatchCase):
-    """A batch with live steps: the live check is the step `check`, asked of a tester for the batch head: before the
+    """A batch with live steps: the live check is the step `qa`, asked of a QA for the batch head: before the
     merge when a delivery path of the project's table changed, after the owner's Yes otherwise."""
 
     def setUp(self):
@@ -320,7 +320,7 @@ class Live(BatchCase):
 
     def test_a_check_that_was_made_for_another_head_is_not_taken(self):
         self.server_batch()
-        self.step.answers[(self.ref(), "before")] = check_step.Verdict("0" * 40, "before", "pass", "old")
+        self.step.answers[(self.ref(), "before")] = qa_step.Verdict("0" * 40, "before", "pass", "old")
         self.sweep()
         self.assertEqual((self.merges(), self.statuses()), ([], ["in-batch", "in-batch", "in-progress"]))
 
@@ -328,7 +328,7 @@ class Live(BatchCase):
         self.server_batch()
         head = self.ref()
 
-        self.step.raises.append(check_step.LeaseLost("allocation a-1 expired"))
+        self.step.raises.append(qa_step.LeaseLost("allocation a-1 expired"))
         self.assertEqual(self.sweep(), {})
         self.assertEqual(self.merges(), [])
         self.assertIn("аренд", self.run_of(9)["waiting"])
@@ -352,7 +352,7 @@ class Live(BatchCase):
     def test_an_allocation_that_is_not_closed_is_deleted_again_by_the_next_sweep_and_the_batch_goes_on(self):
         self.server_batch()
         head = self.ref()
-        self.step.raises.append(check_step.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
+        self.step.raises.append(qa_step.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
         self.assertEqual(self.sweep(), {})
         s = self.run_of(9)
         self.assertEqual(s["phase"], "RUNNING")                          # not WAITING_OWNER: the sweep takes it again
@@ -364,7 +364,7 @@ class Live(BatchCase):
 
     def test_a_step_that_cannot_answer_for_another_reason_still_stops_with_the_owner(self):
         self.server_batch()
-        self.step.raises.append(check_step.CheckError("no tester profile"))
+        self.step.raises.append(qa_step.QaError("no qa profile"))
         self.sweep()
         self.assertEqual(self.run_of(9)["phase"], "WAITING_OWNER")
 

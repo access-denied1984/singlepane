@@ -67,7 +67,7 @@ class Preview(Free):
 
 class Local(Free):
     """The local delivery (local_delivery.py): a card is admitted when nothing holds it, as by `Free`; a card with a
-    live step is taken like any other (its live check is the step `check`); no pull request and no stack."""
+    live step is taken like any other (its live check is the step `qa`); no pull request and no stack."""
 
     def busy(self):
         return frozenset()

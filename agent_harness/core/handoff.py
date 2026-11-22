@@ -41,7 +41,7 @@ class Look:
     reference: str          # what a commit's `Task:` line names: "<ID> #<N>"
     title: str              # the card's name, for the merge commit's title
     open: bool
-    live: bool              # the card has a step that needs a live check: the delivery runs the step `check` for it
+    live: bool              # the card has a step that needs a live check: the delivery runs the step `qa` for it
     holder: str | None      # the executor that holds the card, if any
     takeable: bool          # open and free for the owner's process to take
     settled: bool           # finished by `finish`: nothing is left to write

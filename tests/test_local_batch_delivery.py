@@ -2,7 +2,7 @@
 """The library under the batch strategy (batch_delivery.py), tested on its own: the merge of a task into the batch
 branch under `integration.lock` with a fence on the head, the check task taken last on the branch itself, the final
 tests, the merge into the target, the statuses read back and a stop after the merge finished from Git without a second
-merge. The live check is the harness step `check` (check_step.py): before the merge where the table says so, after the
+merge. The live check is the harness step `qa` (qa_step.py): before the merge where the table says so, after the
 owner's Yes (`approvals.gate`) otherwise; a result counts only for the head it was made on. The strategy that calls it (start, sweep, planner) is tested in test_batch_strategy.py.
 
 Real Git repositories in a temporary directory; the tracker's batch port is a fake. No game, no stand server, no lease.
@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import batch_delivery, check_step, handoff, local_delivery  # noqa: E402
+from agent_harness import batch_delivery, qa_step, handoff, local_delivery  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 
 BRANCH = "batch/q-1"
@@ -26,8 +26,8 @@ TABLE = {"addon": ("addon/", "node/lib/addon-exclude.txt", "unlocker/"),
 
 
 class FakeCheck:
-    """The step `check` as the library sees it: `(head, stage) -> Verdict | None` (None: the tester is still at it).
-    `answers[(head, stage)]` is what the tester returned; `raises` is raised once by the next call."""
+    """The step `qa` as the library sees it: `(head, stage) -> Verdict | None` (None: the QA is still at it).
+    `answers[(head, stage)]` is what the QA returned; `raises` is raised once by the next call."""
 
     def __init__(self):
         self.calls, self.answers, self.raises = [], {}, []
@@ -39,7 +39,7 @@ class FakeCheck:
         return self.answers.get((head, stage))
 
     def says(self, head, stage, outcome="pass", evidence="screens 1-3", sha=None):
-        self.answers[(head, stage)] = check_step.Verdict(sha or head, stage, outcome, evidence)
+        self.answers[(head, stage)] = qa_step.Verdict(sha or head, stage, outcome, evidence)
 
 
 class FakeGate:
@@ -152,11 +152,11 @@ class BatchCase(unittest.TestCase):
         self.integrate(self.task("two", 2, path="y.py", text="y = 2\n"), 2)
 
     def checker(self):
-        return batch_delivery.open_checker(self.repo, self.port, 3, self.repo / ".worktrees" / "check", branch=BRANCH)
+        return batch_delivery.open_checker(self.repo, self.port, 3, self.repo / ".worktrees" / "qa", branch=BRANCH)
 
     def deliver(self, tree, **kw):
         kw.setdefault("run_tests", lambda path: self.tests_run.append(str(path)) or True)
-        kw.setdefault("check", self.check)
+        kw.setdefault("qa", self.check)
         kw.setdefault("gate", self.gate)
         kw.setdefault("deliveries", TABLE)
         return batch_delivery.deliver(self.repo, self.port, 3, branch=BRANCH, target="master", worktree=tree,
@@ -199,7 +199,7 @@ class IntegrateMember(BatchCase):
         self.assertEqual((self.ref(), self.port.writes), (before, []))
 
     def test_the_check_task_is_not_merged_as_a_task(self):
-        tree = self.task("check", 3)
+        tree = self.task("qa", 3)
         with self.assertRaises(batch_delivery.Foreign):
             self.integrate(tree, 3)
 
@@ -300,7 +300,7 @@ class Checker(BatchCase):
         with self.assertRaises(batch_delivery.NotReady) as stopped:
             self.checker()
         self.assertIn("B.2", str(stopped.exception))
-        self.assertFalse((self.repo / ".worktrees" / "check").exists())
+        self.assertFalse((self.repo / ".worktrees" / "qa").exists())
 
     def test_the_checker_is_taken_on_the_batch_branch_itself_once_the_others_are_ready(self):
         self.both_in_batch()
@@ -553,7 +553,7 @@ class Deliver(BatchCase):
         tree = self.before_the_merge()
         master = self.ref("master")
         self.check.says(self.ref(), "before", "fail", "the door stays shut")
-        with self.assertRaises(batch_delivery.CheckFailed) as stopped:
+        with self.assertRaises(batch_delivery.QaFailed) as stopped:
             self.deliver(tree)
         self.assertIn("the door stays shut", str(stopped.exception))
         self.assertEqual((self.ref("master"), self.port.dropped), (master, 0))
@@ -562,7 +562,7 @@ class Deliver(BatchCase):
     def test_a_result_made_on_another_head_is_refused_and_nothing_is_merged(self):
         tree = self.before_the_merge()
         master = self.ref("master")
-        self.check.says(self.ref(), "before", sha="0" * 40)         # the tester reports a head that is not this one
+        self.check.says(self.ref(), "before", sha="0" * 40)         # the QA reports a head that is not this one
         with self.assertRaises(batch_delivery.Stale):
             self.deliver(tree)
         self.assertEqual((self.merges("master"), self.ref("master")), ([], master))
@@ -570,7 +570,7 @@ class Deliver(BatchCase):
     def test_a_result_of_the_other_stage_is_not_the_result_of_this_one(self):
         tree = self.before_the_merge()
         head = self.ref()
-        self.check.answers[(head, "before")] = check_step.Verdict(head, "after", "pass", "x")
+        self.check.answers[(head, "before")] = qa_step.Verdict(head, "after", "pass", "x")
         with self.assertRaises(batch_delivery.Stale):
             self.deliver(tree)
         self.assertEqual(self.merges("master"), [])
@@ -589,15 +589,15 @@ class Deliver(BatchCase):
             return out
 
         with self.assertRaises(batch_delivery.Stale):
-            self.deliver(tree, check=moving)
+            self.deliver(tree, qa=moving)
         self.assertEqual(self.merges("master"), [])
         self.assertNotEqual(self.ref(), old)
 
     def test_a_lease_that_ran_out_voids_the_result_and_the_next_call_asks_again(self):
         tree = self.before_the_merge()
         head = self.ref()
-        self.check.raises.append(check_step.LeaseLost("allocation a-1 expired"))
-        with self.assertRaises(batch_delivery.CheckLeaseLost):
+        self.check.raises.append(qa_step.LeaseLost("allocation a-1 expired"))
+        with self.assertRaises(batch_delivery.QaLeaseLost):
             self.deliver(tree)
         self.assertEqual(self.merges("master"), [])
         self.check.says(head, "before")
@@ -606,10 +606,10 @@ class Deliver(BatchCase):
 
     def test_a_step_that_cannot_answer_stops_the_delivery_with_its_reason(self):
         tree = self.before_the_merge()
-        self.check.raises.append(check_step.CheckError("no tester profile"))
-        with self.assertRaises(batch_delivery.CheckBroken) as stopped:
+        self.check.raises.append(qa_step.QaError("no qa profile"))
+        with self.assertRaises(batch_delivery.QaBroken) as stopped:
             self.deliver(tree)
-        self.assertIn("no tester profile", str(stopped.exception))
+        self.assertIn("no qa profile", str(stopped.exception))
         self.assertEqual(self.merges("master"), [])
 
     def test_the_check_is_not_asked_before_the_tests_pass(self):
@@ -629,7 +629,7 @@ class Deliver(BatchCase):
         tree = self.before_the_merge()
         with self.assertRaises(batch_delivery.Foreign):
             batch_delivery.deliver(self.repo, self.port, 9, branch=BRANCH, target="master", worktree=tree,
-                                   executor=EXECUTOR, run_tests=lambda p: True, check=self.check, gate=self.gate,
+                                   executor=EXECUTOR, run_tests=lambda p: True, qa=self.check, gate=self.gate,
                                    deliveries=TABLE)
         self.assertEqual(self.check.calls, [])
 
@@ -725,7 +725,7 @@ class Deliver(BatchCase):
     def test_a_failed_check_after_the_merge_leaves_the_members_awaiting_it_and_says_so(self):
         tree, head = self.merged_after_the_gate()
         self.check.says(head, "after", "fail", "no gold")
-        with self.assertRaises(batch_delivery.CheckFailed) as stopped:
+        with self.assertRaises(batch_delivery.QaFailed) as stopped:
             self.deliver(tree)
         self.assertEqual(stopped.exception.merged, self.merges("master")[0])
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["awaiting-live-check"] * 3)

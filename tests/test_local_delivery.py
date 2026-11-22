@@ -24,9 +24,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import check_step, cli, config, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
+from agent_harness import qa_step, cli, config, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
 from agent_harness.config import Project  # noqa: E402
-from test_check_step import RESOURCES, SCOPE, POLICY, Board as TesterBoard, Server as AllocationServer  # noqa: E402
+from test_qa_step import RESOURCES, SCOPE, POLICY, Board as QaBoard, Server as AllocationServer  # noqa: E402
 from test_kanban_run import FAKE_HERMES, ID, git  # noqa: E402
 
 REFERENCE = "ACME-TRACKER-HARNESS.7 #7"
@@ -98,7 +98,7 @@ class NoPort:
 
 
 class Step:
-    """The step `check`: `(head, stage) -> Verdict | None`."""
+    """The step `qa`: `(head, stage) -> Verdict | None`."""
 
     def __init__(self):
         self.calls, self.answers, self.raises = [], {}, []
@@ -110,7 +110,7 @@ class Step:
         return self.answers.get((head, stage))
 
     def says(self, head, stage, outcome="pass", evidence="screens"):
-        self.answers[(head, stage)] = check_step.Verdict(head, stage, outcome, evidence)
+        self.answers[(head, stage)] = qa_step.Verdict(head, stage, outcome, evidence)
 
 
 class LocalCase(unittest.TestCase):
@@ -177,7 +177,7 @@ class LocalCase(unittest.TestCase):
 
     def deliver(self, run_id="acme-7"):
         return kanban_run.deliver(self.project, self.state_dir, run_id, self.tracker, self.sent.append,
-                                  open_pr=self.no_pr, gate=self.gate, check=self.check_for)
+                                  open_pr=self.no_pr, gate=self.gate, qa=self.check_for)
 
     def gate(self, action, subject, *, title, question, link=None):
         self.asked.append((action, subject))
@@ -684,7 +684,7 @@ class Author(LocalCase):
 
 
 class LiveSingle(LocalCase):
-    """A single card with a live step follows the runbook's table through the step `check`, as a batch does."""
+    """A single card with a live step follows the runbook's table through the step `qa`, as a batch does."""
 
     def setUp(self):
         super().setUp()
@@ -737,7 +737,7 @@ class LiveSingle(LocalCase):
 
     def test_an_allocation_that_is_not_closed_is_deleted_again_by_the_next_pass_and_the_card_goes_on(self):
         head = self.work("server/app.py", "app = 1\n")
-        self.step.raises.append(check_step.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
+        self.step.raises.append(qa_step.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
         self.assertEqual(self.deliver(), "RUNNING")                       # not WAITING_OWNER: the sweep takes it again
         self.assertIn("a-1", self.run_state()["waiting"])
         self.assertEqual(self.merges(), [])
@@ -747,18 +747,18 @@ class LiveSingle(LocalCase):
     def test_a_server_that_stays_down_is_asked_for_the_lease_in_every_pass_and_takes_no_result_through_the_real_check_and_the_card_goes_on(self):
         import dataclasses
         head = self.work("server/app.py", "app = 1\n")
-        board, server = TesterBoard(), AllocationServer()
+        board, server = QaBoard(), AllocationServer()
         self.project = dataclasses.replace(self.project, allocations="https://stand:9000",
                                            allocation_policy=POLICY, allocation_scope=SCOPE, allocation_resources=RESOURCES)
 
-        def real_check(project, state_dir, s):          # the real BoardCheck: its heartbeat and its DELETE, in their order
-            return check_step.BoardCheck(project, state_dir, s, scenario="## Сценарий\n1. Зайти.", kanban=board.kanban,
+        def real_check(project, state_dir, s):          # the real BoardQa: its heartbeat and its DELETE, in their order
+            return qa_step.BoardQa(project, state_dir, s, scenario="## Сценарий\n1. Зайти.", kanban=board.kanban,
                                          board_task=board.board_task, http=server, save=lambda r: kanban_run.save(state_dir, r),
-                                         tester=lambda taken: "tester-profile")
+                                         qa=lambda taken: "qa-profile")
         self.check_for = real_check
-        self.assertEqual(self.deliver(), "RUNNING")                       # the Allocation is made, the tester works
+        self.assertEqual(self.deliver(), "RUNNING")                       # the Allocation is made, the QA works
         board.finish("t_1", verdict="pass", sha=head, evidence="seen")
-        server.down = True                                                # the stand is gone when the tester is done
+        server.down = True                                                # the stand is gone when the QA is done
         for _ in range(3):
             server.calls.clear()
             self.assertEqual(self.deliver(), "RUNNING")                   # never WAITING_OWNER: the next pass tries again
@@ -772,7 +772,7 @@ class LiveSingle(LocalCase):
 
     def test_a_result_for_another_head_merges_nothing(self):
         head = self.work("server/app.py", "app = 1\n")
-        self.step.answers[(head, "before")] = check_step.Verdict("0" * 40, "before", "pass", "x")
+        self.step.answers[(head, "before")] = qa_step.Verdict("0" * 40, "before", "pass", "x")
         self.deliver()
         self.assertEqual((self.merges(), self.port.settled_as), ([], []))
 
@@ -984,8 +984,8 @@ class Commands(LocalCase):
             self.assertIn("local", err)
 
 
-class ChooseTester(unittest.TestCase):
-    """`choose_tester`: the pool for the role `tester` from this machine's pools and their limits."""
+class ChooseQa(unittest.TestCase):
+    """`choose_qa`: the pool for the role `qa` from this machine's pools and their limits."""
 
     def machine(self):
         from agent_harness.config import Pool
@@ -1006,13 +1006,13 @@ class ChooseTester(unittest.TestCase):
 
     def test_the_least_busy_pool_that_wrote_or_reviewed_nothing(self):
         now = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
-        self.assertEqual(local_delivery.choose_tester(set(), self.machine(), self.read(now), now), "pa")
-        self.assertEqual(local_delivery.choose_tester({"pa"}, self.machine(), self.read(now), now), "pb")
+        self.assertEqual(local_delivery.choose_qa(set(), self.machine(), self.read(now), now), "pa")
+        self.assertEqual(local_delivery.choose_qa({"pa"}, self.machine(), self.read(now), now), "pb")
 
     def test_no_pool_that_can_be_read_is_a_check_error(self):
         now = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
-        with self.assertRaises(check_step.CheckError):
-            local_delivery.choose_tester(set(), self.machine(), self.read(now, fail=("a", "b")), now)
+        with self.assertRaises(qa_step.QaError):
+            local_delivery.choose_qa(set(), self.machine(), self.read(now, fail=("a", "b")), now)
 
 
 if __name__ == "__main__":
