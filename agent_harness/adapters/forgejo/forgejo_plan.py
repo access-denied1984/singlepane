@@ -4,8 +4,8 @@ and nothing is written.
 
 An epic is addressed by its issue number (or its card ID); its cards are the issues whose header names it as parent.
 A card is takeable when it is open, has the one takeable status, no executor and a valid form; its blockers are all
-its open dependencies in the repository, and a blocker is settled when it is closed or is an in-batch card of the
-same batch (`Workflow.batch_mates`).
+its open dependencies in the repository, and a blocker is settled when it is closed or its work is already in the
+batch branch of its epic (`Workflow.in_batch`, read from Git).
 """
 import dataclasses
 
@@ -80,17 +80,18 @@ class ForgejoPort:
         except Refused:
             return Card(number, False, "invalid-form")
         tasks = list(self.tasks().values())
-        batch = next((order for _, _, order in flow.batches(tasks) if task.task_id in order), None)
-        if batch is not None and task.task_id == batch[-1]:     # the check task goes last: after every other member
-            by_id = {item.task_id: item for item in tasks if item.task_id}
-            if any(by_id[member].open and by_id[member].statuses != (flow.batch_status,)
-                   for member in batch[:-1] if member in by_id):
+        epic = flow.epic_of(task, tasks)
+        try:
+            order = flow.batch_order(epic, tasks) if epic is not None else []
+        except Refused:         # blockers that make a cycle are the planner's own reason; the batch is not asked then
+            order = []
+        if order and order[-1].number == number:        # the last card delivers the batch: after every other member
+            if any(item.open and not flow.in_batch(item, tasks) for item in order[:-1]):
                 return Card(number, False, "batch-waiting")
-        mates = flow.batch_mates(task, tasks)
         blockers = []
         for dep in self.deps(number):
             other = self.tasks().get(dep)
-            settled = other is not None and (not other.open or (dep in mates and other.statuses == (flow.batch_status,)))
+            settled = other is not None and (not other.open or flow.in_batch(other, tasks))
             blockers.append(Blocker(dep, settled))
         return Card(number, True, None, tuple(blockers), self.tags(number))
 

@@ -4,18 +4,21 @@ done by the harness, in Git and in the tracker, from the batch branch to the loc
 - A member task is merged into the batch branch from its worktree under `integration.lock`: the old head is read, must
   be an ancestor of the task's head and, when the caller names one, must be the expected head; the merge commit is made
   with `commit-tree` and the ref moves with `update-ref <ref> <new> <old>`, so a head that moved meanwhile moves
-  nothing (the fence). The status `in-batch` is written only after the readback of the ref. A member of another batch,
-  the check task and a batch whose branch is checked out somewhere are refused.
-- The check task is taken last (every other member `in-batch` or closed) in a worktree on the batch branch itself.
-- The delivery: the final tests run on the batch head, then the runbook's table decides what stands between them and
-  the merge. `plain` (no live step): nothing. `before` (a live step and a change in a path of the project's table of
-  deliveries): the step `qa` (qa_step.py) on the batch head, and the merge only after its `pass` for that head.
-  `after` (a live step and no delivery path touched): the owner's Yes/No (`approvals.gate`, bound to this head) before
-  the merge, the step `qa` after it. The merge into the target is one `--no-ff` merge of the tested SHA under the
-  lock, with the batch ref checked again inside it. Then the members' status `merged`, each read back (after a merge that awaits
-  its step `qa`, only once the step has passed), and the batch line goes last, after the last status. A stop anywhere after the merge is settled from Git and the tracker: the next call
-  finds the head merged and writes only what is left, never a second merge, never a second test run. The core knows no
-  project: the table of deliveries, the gate and the step come in as arguments.
+  nothing (the fence). That the member is in the batch is read back from the ref (`in_batch`); no status is written
+  and the member stays with its run until the batch is delivered. A member of another batch, the last card of the
+  batch and a batch whose branch is checked out somewhere are refused.
+- The last card of the batch (the last of its blockers' order) delivers it: it is taken once every other member is in
+  the batch or closed, in a worktree on the batch branch itself.
+- The delivery: the final tests run on the batch head, then the project's table decides what stands between them and
+  the merge. `plain` (no QA block in the epic or a member): nothing. `before` (a QA block and a change in a path of the
+  project's table of deliveries): the step `qa` (qa_step.py) on the batch head, and the merge only after its `pass` for
+  that head. `after` (a QA block and no delivery path touched): the owner's Yes/No (`approvals.gate`, bound to this
+  head) before the merge, the step `qa` after it. The merge into the target is one `--no-ff` merge of the tested SHA
+  under the lock, with the batch ref checked again inside it. Then every member is finished (status `merged`, each read
+  back; after a merge that awaits its step `qa`, only once the step has passed). A stop anywhere after the merge is
+  settled from Git and the tracker: the next call finds the head merged and writes only what is left, never a second
+  merge, never a second test run. The core knows no project: the table of deliveries, the gate and the step come in as
+  arguments.
 - Nothing here touches a remote: no fetch, no push, no pull request; the scenario is run by the step's QA, not
   here.
 """
@@ -29,7 +32,7 @@ from . import qa_step, handoff
 from .git_tools import git
 from .local_delivery import LOCK_WAIT, LockBusy, exclusive, merged_in, message_problems, worktrees
 
-IN_BATCH, MERGED = "in-batch", "merged"
+MERGED = "merged"
 
 
 class BatchError(Exception):
@@ -57,7 +60,7 @@ class CheckerOpen(Refused):
 
 
 class NotReady(Refused):
-    """A member is not `in-batch` or closed yet."""
+    """A member is not in the batch or closed yet."""
 
 
 class TestsFailed(Refused):
@@ -142,11 +145,11 @@ def is_ancestor(repo, old, new):
                           capture_output=True).returncode == 0
 
 
-def classify(members, touches):
-    """`plain`: no card has a live step. `before`: a live step and a change in a delivery path: the step `qa` on
-    the batch head before the merge. `after`: a live step and no delivery touched: the merge waits for the owner's Yes,
-    the step follows it."""
-    if not any(member.live for member in members):
+def classify(view, touches):
+    """`plain`: no QA block in the epic or a member. `before`: a QA block and a change in a delivery path: the step `qa`
+    on the batch head before the merge. `after`: a QA block and no delivery touched: the merge waits for the owner's
+    Yes, the step follows it."""
+    if not view.live and not any(member.live for member in view.members):
         return "plain"
     return "before" if touches else "after"
 
@@ -197,25 +200,38 @@ def locked(repo, wait, action):
         raise Waiting("integration.lock is taken by another merge") from None
 
 
-def status_of(port, number, branch, member_number):
+def in_batch(repo, branch, target, reference):
+    """Whether the card `reference` ("<ID> #<N>") is merged into the batch branch above the target, or the batch is in
+    the target already. Read from Git only: the merge commit `integrate_member` makes names the card."""
+    ref = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
+                         capture_output=True, text=True)
+    if ref.returncode:
+        return False
+    if merged_in(repo, target, ref.stdout.strip()):
+        return True
+    log = subprocess.run(["git", "-C", str(repo), "log", "--first-parent", "--format=%s", f"{target}..{branch}"],
+                         capture_output=True, text=True)
+    return any(line.startswith(f"Merge {reference}: ") for line in log.stdout.splitlines())
+
+
+def open_of(port, number, branch, member_number):
     view = port.batch(number)
     if view is None or view.branch != branch:
         return None
-    return next((m.status for m in view.members if m.number == member_number), None)
+    return next((m.open for m in view.members if m.number == member_number), None)
 
 
 # -- a member task -------------------------------------------------------------------------------------------
 
 
-def integrate_member(repo, port, number, worktree, *, branch, executor, expected=None, identity=None, utc=False,
+def integrate_member(repo, port, number, worktree, *, branch, target, expected=None, identity=None, utc=False,
                      wait=LOCK_WAIT):
-    """Merges the head of the task's worktree into the batch branch and writes `in-batch` after the readback.
-    Returns the merge commit. A repeat after a complete or a half-complete integration finds the head merged in the
-    branch and writes only the status."""
+    """Merges the head of the task's worktree into the batch branch and reads it back from the ref. Returns the merge
+    commit. A repeat after a complete integration finds the head merged in the branch and makes no second merge."""
     view = batch_of(port, number, branch)
     member = next((m for m in view.members if m.number == number), None)
     if member is None or member is view.members[-1]:
-        raise Foreign(f"#{number} is not a task of the batch {branch}: the last card of the queue is its check task")
+        raise Foreign(f"#{number} is not a task of the batch {branch}: the last card of the batch delivers it")
     if not clean(worktree):
         raise Refused(f"{worktree} has uncommitted changes")
     head = git(worktree, "rev-parse", "HEAD")
@@ -224,12 +240,8 @@ def integrate_member(repo, port, number, worktree, *, branch, executor, expected
         if problems:
             raise Refused("the commits are not ready to be merged: " + "; ".join(problems))
     merge = locked(repo, wait, lambda: merge_into_batch(repo, branch, head, expected, member, identity, utc))
-    try:
-        port.settle(number, IN_BATCH, executor)
-    except handoff.HandoffError as error:
-        raise StatusPending(f"merged into {branch} ({merge[:9]}), the status is not written: {error}", merge) from error
-    if status_of(port, number, branch, number) != IN_BATCH:
-        raise StatusPending(f"{member.reference}: the status did not read back as {IN_BATCH}", merge)
+    if not in_batch(repo, branch, target, member.reference):
+        raise BatchError(f"the readback of {branch} does not show the merge of {member.reference}")
     return merge
 
 
@@ -264,19 +276,19 @@ def merge_into_batch(repo, branch, head, expected, member, identity, utc):
 # -- the check task ------------------------------------------------------------------------------------------
 
 
-def waiting_members(view):
-    return [m for m in view.members[:-1] if m.open and m.status != IN_BATCH]
+def waiting_members(repo, view, branch, target):
+    return [m for m in view.members[:-1] if m.open and not in_batch(repo, branch, target, m.reference)]
 
 
-def open_checker(repo, port, number, path, *, branch, wait=LOCK_WAIT):
-    """The worktree of the check task, on the batch branch itself (no `-b`), once every other member is `in-batch` or
+def open_checker(repo, port, number, path, *, branch, target, wait=LOCK_WAIT):
+    """The worktree of the last card, on the batch branch itself (no `-b`), once every other member is in the batch or
     closed. Only one worktree can hold the branch; with it open the batch does not change."""
     view = batch_of(port, number, branch)
     if view.members[-1].number != number:
-        raise Foreign(f"#{number} is not the check task of {branch}: the last card of the queue is")
-    waiting = waiting_members(view)
+        raise Foreign(f"#{number} is not the last card of {branch}: the last card of the batch is")
+    waiting = waiting_members(repo, view, branch, target)
     if waiting:
-        raise NotReady(f"{branch}: not in the batch yet: " + ", ".join(f"{m.task_id} ({m.status})" for m in waiting))
+        raise NotReady(f"{branch}: not in the batch yet: " + ", ".join(m.task_id for m in waiting))
     locked(repo, wait, lambda: add_checker(repo, branch, path))
     return Path(path)
 
@@ -301,7 +313,7 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     `deliveries` is the project's table of paths. None of them is a flag the caller sets: a verdict counts only for the
     head it names. Returns `Delivered`; raises a `BatchError`."""
     head = ref_of(repo, branch)
-    if port.batch(number) is None and merged_in(repo, target, head):     # the batch line went: all of it was done
+    if port.batch(number) is None and merged_in(repo, target, head):     # the epic closed: all of it was done
         return Delivered("MERGED", "settled", merged_in(repo, target, head))
     view = batch_of(port, number, branch)
     if view.members[-1].number != number:
@@ -311,7 +323,7 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
         touches = delivery_of(changed(repo, f"{merged}^1", merged), deliveries)
     else:
         touches = delivery_of(changed(repo, git(repo, "merge-base", target, head), head), deliveries)
-    mode = classify(view.members, touches)
+    mode = classify(view, touches)
     if not merged:
         merged = pre_merge(repo, port, view, branch, target, worktree, run_tests, qa, gate, mode, executor, identity,
                            utc, wait, head, deliveries)
@@ -321,13 +333,6 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
         if qa_of(repo, branch, head, qa, "after", merged) is None:
             return Delivered("LIVE_PENDING", mode, merged)
     settle_members(port, number, branch, view.members, MERGED, executor, merged)
-    after = port.batch(number)
-    if after is not None and after.branch == branch:
-        try:
-            port.drop_batch(after.holder)
-        except handoff.HandoffError as error:
-            raise StatusPending(f"the statuses are written, the batch line of #{after.holder} is not: {error}",
-                                merged) from error
     return Delivered("MERGED", mode, merged)
 
 
@@ -363,9 +368,9 @@ def pre_merge(repo, port, view, branch, target, worktree, run_tests, qa, gate, m
         raise Foreign(f"{worktree} is not a worktree on the batch branch {branch}: the check runs on the branch itself")
     if not clean(worktree) or git(worktree, "rev-parse", "HEAD") != head:
         raise Stale(f"{worktree} is not clean at the batch head {head[:9]}")
-    waiting = waiting_members(view)
+    waiting = waiting_members(repo, view, branch, target)
     if waiting:
-        raise NotReady(f"{branch}: not in the batch: " + ", ".join(f"{m.task_id} ({m.status})" for m in waiting))
+        raise NotReady(f"{branch}: not in the batch: " + ", ".join(m.task_id for m in waiting))
     problems = commit_problems(worktree, target, head, view.members)
     if problems:
         raise Refused("the commits above the target are not in order: " + "; ".join(problems))
@@ -442,20 +447,19 @@ def merge_into_target(repo, branch, target, head, checker, identity, utc, delive
 
 
 def settle_members(port, number, branch, members, status, executor, merged):
-    """The members' statuses in the queue's order (the check task last), each read back; the first that fails stops
-    the call with `StatusPending` and the repeat starts where it stopped."""
+    """The members' statuses in the batch's order (the last card last), each read back; the first that fails stops the
+    call with `StatusPending` and the repeat starts where it stopped. A member is released by the executor that holds it."""
     for member in members:
         view = port.batch(number)
         if view is None or view.branch != branch:
-            return          # the batch line is gone: every status was written before it
-        present = status_of(port, number, branch, member.number)
-        if present == status:
+            return          # the epic is closed: every status was written
+        current = next((m for m in view.members if m.number == member.number), member)
+        if not current.open:
             continue
         try:
-            port.settle(member.number, status, executor)
+            port.settle(member.number, status, current.holder or executor)
         except handoff.HandoffError as error:
             raise StatusPending(f"merged ({merged[:9]}); the status of {member.reference} is not written: {error}",
                                 merged) from error
-        after = status_of(port, number, branch, member.number)
-        if after is not None and after != status:
+        if open_of(port, number, branch, member.number):
             raise StatusPending(f"{member.reference}: the status did not read back as {status}", merged)

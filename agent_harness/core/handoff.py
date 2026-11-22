@@ -57,17 +57,18 @@ def build(tracker, project):
 
 # -- a batch (batch_delivery.py) ------------------------------------------------------------------------------
 #
-# What the delivery of a batch asks of a tracker, on top of the port above. A batch is an open queue card with a batch
-# line; its members are the queue's cards in order, the last one is the batch's check card.
+# What the delivery of a batch asks of a tracker, on top of the port above. A batch is an open epic: its members are the
+# epic's subtasks in the order their blockers allow, the last one delivers the batch. Which member is already in the
+# batch is read from Git (batch_delivery.in_batch), never from a status.
 #
 #   batch(number) -> BatchView | None   the batch the card belongs to, read fresh; None when the card is in no batch
+#   scenario(number) -> str             what the step `qa` is told to do: the «QA» blocks of the epic and its members
 #   settle(number, status, executor, hold=False)  the card gets the status; a card the executor holds is released into
 #                                       it, unless `hold`: the executor keeps it (a pause its run resumes from)
 #                                       (`SettlePending` when a multi-write change stopped; the same call repeats it)
-#   drop_batch(holder)                  takes the batch line off the queue card (the last write of a delivery)
 #
-# A status is a word of the project's own table; the strategy names only `in-batch` and `merged`, and the adapter
-# refuses a word its table does not have.
+# A status is a word of the project's own table; the strategy names only `merged`, and the adapter refuses a word its
+# table does not have.
 
 
 @dataclass(frozen=True)
@@ -75,9 +76,8 @@ class Member:
     task_id: str
     number: int
     title: str
-    status: str | None      # the card's one status, None when it has none or several
     open: bool
-    live: bool              # the card's live-check line says anything but none
+    live: bool              # the card has a «QA» block
     holder: str | None
 
     @property
@@ -87,6 +87,7 @@ class Member:
 
 @dataclass(frozen=True)
 class BatchView:
-    holder: int             # the queue card that carries the batch line
+    epic: int               # the epic card whose subtasks the members are
     branch: str
-    members: tuple          # of Member, in the queue's order; the last is the check card
+    members: tuple          # of Member, in the order of their blockers; the last delivers the batch
+    live: bool              # the epic has a «QA» block of its own

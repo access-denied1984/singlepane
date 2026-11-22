@@ -125,11 +125,10 @@ class SamePlan(ForgejoGraph):
         self.assertEqual(dataclasses.replace(forgejo, cycles={"E": forgejo.cycles["1"]}, titles={}), EXPECTED)
         self.assertEqual(dataclasses.replace(acmetrack, titles={}), EXPECTED)
 
-    def test_an_open_blocker_of_the_same_batch_that_is_in_batch_does_not_hold_a_card(self):
+    def test_an_open_blocker_whose_work_is_in_the_batch_branch_does_not_hold_a_card(self):
         self.server.deps[3] = [2]
-        self.server.issues[2]["labels"] = [self.server.labels["status/in-batch"]]
-        self.add("Q-0", "epic", body="Партия: batch/x\nОчередь: C-2, C-3\n\n## Цель\nx\n")
-        plan = planning.plan(self.port(), self.entries())
+        port = ForgejoPort(self.flow(probe=lambda flow, task, tasks=None: task.number == 2), watch=("модуль/frontend",))
+        plan = planning.plan(port, self.entries())
         self.assertIn(3, plan.ready)
         self.assertNotIn(3, plan.waiting)
 

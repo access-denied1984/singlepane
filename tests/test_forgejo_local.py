@@ -14,8 +14,8 @@ class Port(FlowCase):
     def port(self):
         return ForgejoHandoff(self.flow())
 
-    def fresh_card(self, status="ready", live="Живая проверка: —", **kw):
-        return self.add("C-1", status, body=self.body(live=live), **kw)
+    def fresh_card(self, status="ready", **kw):
+        return self.add("C-1", status, **kw)
 
     def test_look_names_the_card_as_the_trailer_does_and_says_what_holds_it(self):
         number = self.fresh_card()
@@ -23,11 +23,10 @@ class Port(FlowCase):
         self.assertEqual((look.reference, look.title, look.open, look.live, look.holder, look.takeable, look.settled),
                          (f"C-1 #{number}", "c-1", True, False, None, True, False))
 
-    def test_a_live_step_is_read_from_the_header_and_a_missing_line_counts_as_live(self):
-        for live, expected in (("Живая проверка: —", False), ("Живая проверка: на стенде", True),
-                               ("", True), ("Живая проверка:", True)):
-            with self.subTest(live=live):
-                number = self.add(f"L-{len(live)}", "ready", body=f"{live}\n\n## Цель\nСделать.\n")
+    def test_a_live_step_is_a_filled_qa_block(self):
+        for extra, expected in (("", False), ("\n## QA\nОткрыть страницу входа.\n", True), ("\n## QA\n", False)):
+            with self.subTest(extra=extra):
+                number = self.add(f"L-{len(extra)}", "ready", extra=extra)
                 self.assertEqual(self.port().look(number).live, expected)
 
     def test_a_claim_takes_the_card_and_the_look_shows_the_holder(self):
@@ -99,66 +98,66 @@ class Port(FlowCase):
 
 
 class BatchPort(FlowCase):
-    """The batch port (handoff.py) over the same workflow: the batch is read fresh, a status is written through the
-    guards and the batch line goes with one body write."""
+    """The batch port (handoff.py) over the same workflow: the batch is the open epic of the card, read fresh, a status
+    is written through the guards."""
 
     def port(self):
         return ForgejoBatch(self.flow())
 
-    def batch(self, *statuses, live="Живая проверка: проверяется сценарием в B-3"):
-        ids = [self.add(f"B-{i}", status, body=self.body(live=live)) for i, status in enumerate(statuses, 1)]
-        order = ", ".join(f"B-{i}" for i in range(1, len(ids) + 1))
-        holder = self.add("B-0", "epic", body=f"Партия: batch/x\nОчередь: {order}\n\n## Цель\nx\n")
-        return holder, ids
+    def batch(self, *statuses, qa="\n## QA\nПройти сценарий.\n"):
+        epic = self.add("B-0", "epic")
+        ids = [self.add(f"B-{i}", status, parent=epic, extra=qa) for i, status in enumerate(statuses, 1)]
+        return epic, ids
 
-    def test_the_batch_is_read_with_its_branch_the_order_the_statuses_and_the_live_steps(self):
-        holder, ids = self.batch("in-batch", "in-batch", "ready")
+    def test_the_batch_is_read_with_its_branch_the_order_and_the_qa_blocks(self):
+        epic, ids = self.batch("in-progress", "in-progress", "ready")
         view = self.port().batch(ids[1])
-        self.assertEqual((view.holder, view.branch), (holder, "batch/x"))
-        self.assertEqual([(m.task_id, m.number, m.status, m.open, m.live) for m in view.members],
-                         [("B-1", ids[0], "in-batch", True, True), ("B-2", ids[1], "in-batch", True, True),
-                          ("B-3", ids[2], "ready", True, True)])
+        self.assertEqual((view.epic, view.branch, view.live), (epic, "batch/b-0", False))
+        self.assertEqual([(m.task_id, m.number, m.open, m.live) for m in view.members],
+                         [("B-1", ids[0], True, True), ("B-2", ids[1], True, True), ("B-3", ids[2], True, True)])
         self.assertEqual(view.members[0].reference, f"B-1 #{ids[0]}")
+
+    def test_the_qa_block_of_the_epic_is_the_batch_s_own(self):
+        epic = self.add("E-0", "epic", extra="\n## QA\nСценарий партии.\n")
+        card = self.add("E-1", "ready", parent=epic)
+        self.assertTrue(self.port().batch(card).live)
+
+    def test_a_member_holds_the_executor_that_took_it(self):
+        _, ids = self.batch("ready", "ready")
+        self.port().claim(ids[0], EXECUTOR)
+        self.assertEqual([m.holder for m in self.port().batch(ids[1]).members], [EXECUTOR, None])
 
     def test_a_card_in_no_batch_has_none(self):
         self.batch("ready", "ready")
         stranger = self.add("X-1", "ready")
         self.assertIsNone(self.port().batch(stranger))
 
-    def test_a_card_that_the_queue_names_without_a_card_is_a_refusal(self):
-        self.add("B-1", "ready")
-        self.add("B-0", "epic", body="Партия: batch/x\nОчередь: B-1, B-9\n\n## Цель\nx\n")
+    def test_a_subtask_without_a_card_id_is_a_refusal(self):
+        epic = self.add("B-0", "epic")
+        self.server.add_issue("no id here", body=f"Родитель: #{epic}\n", labels=["status/ready"])
+        self.server.deps.setdefault(epic, []).append(max(self.server.issues))
+        card = self.add("B-1", "ready", parent=epic)
         with self.assertRaises(handoff.Refused):
-            self.port().batch(self.flow().by_id("B-1").number)
+            self.port().batch(card)
 
     def test_settle_releases_a_held_card_into_the_status_and_sets_the_status_of_a_free_one(self):
-        _, ids = self.batch("ready", "in-batch", "in-batch")
+        _, ids = self.batch("ready", "in-progress", "in-progress")
         self.port().claim(ids[0], EXECUTOR)
-        self.port().settle(ids[0], "in-batch", EXECUTOR)
-        self.assertEqual((self.status_of(ids[0]), self.port().look(ids[0]).holder), (["status/in-batch"], None))
+        self.port().settle(ids[0], "merged", EXECUTOR)
+        self.assertEqual((self.status_of(ids[0]), self.port().look(ids[0]).holder), (["status/merged"], None))
         self.port().settle(ids[1], "merged", EXECUTOR)
         self.assertEqual(self.status_of(ids[1]), ["status/merged"])
         self.assertFalse(self.port().batch(ids[0]).members[1].open)
 
     def test_settle_again_writes_nothing(self):
-        _, ids = self.batch("in-batch", "in-batch")
-        self.port().settle(ids[1], "in-batch", EXECUTOR)
+        _, ids = self.batch("merged", "in-progress")
+        self.port().settle(ids[0], "merged", EXECUTOR)
         self.assertEqual(self.writes(), [])
 
     def test_a_status_the_table_does_not_have_is_the_neutral_error(self):
-        _, ids = self.batch("in-batch", "in-batch")
+        _, ids = self.batch("in-progress", "in-progress")
         with self.assertRaises(handoff.HandoffError):
             self.port().settle(ids[0], "nonsense", EXECUTOR)
-
-    def test_dropping_the_batch_line_takes_the_card_out_of_every_batch_and_repeats_without_a_write(self):
-        holder, ids = self.batch("in-batch", "in-batch")
-        self.port().drop_batch(holder)
-        self.assertIn("Партия: —", self.issue(holder)["body"])
-        self.assertIn("Очередь: B-1, B-2", self.issue(holder)["body"])
-        self.assertIsNone(self.port().batch(ids[0]))
-        self.writes()
-        self.port().drop_batch(holder)
-        self.assertEqual(self.writes(), [])
 
     def test_the_owner_s_word_is_not_a_comment_of_the_card_any_more(self):
         """The owner's Yes is `approvals.gate` (controls.json): the port has no ask, no word and no owner logins."""
@@ -168,21 +167,33 @@ class BatchPort(FlowCase):
         with self.assertRaises(TypeError):
             ForgejoBatch(self.flow(), owners=("owner",))
 
+    def test_the_scenario_is_the_qa_blocks_of_the_epic_and_of_the_members_in_order(self):
+        epic = self.add("E-0", "epic", extra="\n## QA\nСценарий партии.\n")
+        first = self.add("E-1", "ready", parent=epic, extra="\n## QA\nШаг первой.\n")
+        self.add("E-2", "ready", parent=epic)
+        last = self.add("E-3", "ready", parent=epic, extra="\n## QA\nШаг последней.\n")
+        text = self.port().scenario(last)
+        self.assertEqual(text, "### E-0\nСценарий партии.\n\n### E-1\nШаг первой.\n\n### E-3\nШаг последней.")
+        single = self.add("S-1", "ready", extra="\n## QA\nОдна карточка.\n")
+        self.assertEqual(self.port().scenario(single), "### S-1\nОдна карточка.")
+        self.assertIsNotNone(first)
+
     def test_a_member_of_a_batch_has_no_live_step_of_its_own_in_the_look_but_a_single_card_keeps_it(self):
         _, ids = self.batch("ready", "ready", "ready")
         self.assertFalse(self.port().look(ids[0]).live)
-        single = self.add("S-1", "ready", body=self.body(live="Живая проверка: на стенде"))
+        single = self.add("S-1", "ready", extra="\n## QA\nПройти сценарий.\n")
         self.assertTrue(self.port().look(single).live)
 
-    def plan(self, numbers, delivery_):
+    def plan(self, numbers, delivery_, in_batch=()):
         from agent_harness import planning
         from agent_harness.forgejo_plan import ForgejoPort
-        return planning.plan(ForgejoPort(self.flow()), [{"kind": "card", "number": n} for n in numbers], delivery_)
+        flow = self.flow(probe=lambda flow, task, tasks=None: task.number in in_batch)
+        return planning.plan(ForgejoPort(flow), [{"kind": "card", "number": n} for n in numbers], delivery_)
 
     def test_the_planner_takes_a_live_card_like_any_other_card_since_the_check_is_a_step_of_the_harness(self):
         from agent_harness import delivery
         _, ids = self.batch("ready", "ready", "ready")
-        single = self.add("S-2", "ready", body=self.body(live="Живая проверка: на стенде"))
+        single = self.add("S-2", "ready", extra="\n## QA\nПройти сценарий.\n")
         plan = self.plan([ids[0], ids[1], single], delivery.Local())
         self.assertEqual(plan.ready, [ids[0], ids[1], single])
         self.assertNotIn(single, plan.waiting)
@@ -193,16 +204,16 @@ class BatchPort(FlowCase):
         self.assertFalse(hasattr(planning.Free, "refuses_live"))
         self.assertFalse(hasattr(planning.Card, "live"))
 
-    def test_the_check_task_waits_as_batch_waiting_until_every_other_member_is_in_batch_or_closed(self):
+    def test_the_last_card_waits_as_batch_waiting_until_every_other_member_is_in_the_batch_or_closed(self):
         from agent_harness import delivery
-        _, ids = self.batch("in-batch", "ready", "ready")
-        plan = self.plan([ids[2]], delivery.Local())
+        _, ids = self.batch("in-progress", "ready", "ready")
+        plan = self.plan([ids[2]], delivery.Local(), in_batch=[ids[0]])
         self.assertEqual((plan.ready, plan.waiting[ids[2]].kind), ([], "batch-waiting"))
 
-    def test_the_check_task_is_ready_once_every_other_member_is_in_batch(self):
+    def test_the_last_card_is_ready_once_every_other_member_is_in_the_batch(self):
         from agent_harness import delivery
-        _, ids = self.batch("in-batch", "in-batch", "ready")
-        self.assertEqual(self.plan([ids[2]], delivery.Local()).ready, [ids[2]])
+        _, ids = self.batch("in-progress", "in-progress", "ready")
+        self.assertEqual(self.plan([ids[2]], delivery.Local(), in_batch=[ids[0], ids[1]]).ready, [ids[2]])
 
 
 if __name__ == "__main__":

@@ -161,8 +161,9 @@ def local_commit_lines(s):
     and the merge check read."""
     if s.get("batch"):
         batch = s["batch"]
-        where = (f"You are on the batch branch {batch['branch']} itself: you are its check task, every other card of the "
-                 "batch is merged in. Run the project's final check and fix what fails with commits"
+        where = (f"You are on the batch branch {batch['branch']} itself: you are the last card of the batch, every other "
+                 "card is merged in. Do your own work here, on top of theirs; the harness runs the project's final check and "
+                 "the delivery of the whole batch after you"
                  if batch["checker"] else f"The harness merges your branch into the batch branch {batch['branch']} "
                  "(not into the target) after review, with no project check of your own")
         return [f"- {where}. Commit with explicit paths; the message is a Conventional Commit whose body ends with the "

@@ -170,7 +170,8 @@ class Workflow:
     the module scope). `template`: the path of the card template that lists the placeholder lines."""
 
     def __init__(self, issues: Issues, statuses: data.Statuses, *, modules: dict[str, str] | None = None,
-                 template: Path | str | None = None):
+                 template: Path | str | None = None, batch_probe: Callable[..., bool] | None = None):
+        self.batch_probe = batch_probe
         self.issues, self.statuses, self.form = issues, statuses, statuses.form
         self.transport = issues.transport
         self.relations = Relations(issues, ParentLine(self.form.parent_pattern, self.form.parent_template))
@@ -182,7 +183,6 @@ class Workflow:
         self.executor_re = re.compile(self.form.executor_pattern)
         self.working = statuses.event("working")
         self.takeable_status = statuses.event("takeable")
-        self.batch_status = statuses.event("batch")
         self.epic_status = statuses.event("epic")
         self.idea_status = statuses.event("idea")
         self.owner_status = statuses.event("owner")
@@ -415,9 +415,8 @@ class Workflow:
                               "has_subtasks", label=task.label, children=children,
                               allowed=list(self.statuses.with_children), epic_status=self.epic_status)
         if status == self.working:
-            mates = self.batch_mates(task)
             blockers = [item for item in dependencies if item.open and item.parent != task.number
-                        and not (item.number in mates and item.statuses == (self.batch_status,))]
+                        and not self.in_batch(item)]
             if blockers:
                 raise self.refuse(f"{task.label} is blocked: " + references(blockers), "blocked", label=task.label,
                                   blockers=blockers)
@@ -466,11 +465,10 @@ class Workflow:
                 return line[len(self.form.execution_prefix):].strip() not in ("", self.form.execution_not_started)
         return False
 
-    def live_line(self, task: Task) -> bool:
-        """Whether the card has a live step: its live-check header line says anything but «no live check». A missing
-        line counts as a live step, never as none: a step nobody wrote down is not a step nobody has to run."""
-        line = header_line(task.body, self.form.live_prefix)
-        return line is None or line.removeprefix(self.form.live_prefix).strip() != self.form.no_live
+    def qa_scenario(self, task: Task) -> list[str]:
+        """The lines of the card's «QA» block: the scenario of the step `qa` and what counts as success. A card with no
+        such block, or an empty one, has no step `qa`."""
+        return section_lines(task.body, self.form.qa_heading)
 
     def execution_body(self, body: str, status: str) -> str:
         if status == self.working:
@@ -493,95 +491,35 @@ class Workflow:
 
     # -- batches and readiness --------------------------------------------------------------------------------
 
-    def queue_line(self, task: Task) -> str | None:
-        return header_line(task.body, self.form.queue_prefix)
-
-    def queue_of(self, task: Task) -> list[str]:
-        line = self.queue_line(task)
-        if line is None:
-            raise self.refuse(f"{task.reference}: the header has no «{self.form.queue_prefix} <ID>, <ID>, …» line",
-                              "queue_missing", task=task, prefix=self.form.queue_prefix)
-        text = line.removeprefix(self.form.queue_prefix).strip()
-        if text in ("", "—"):
-            return []
-        return list(dict.fromkeys(item.strip() for item in text.split(",")))
-
-    def batch_of(self, task: Task) -> str | None:
-        branch = header_field(task.body, self.form.batch_prefix)
-        return None if branch == "—" else branch
-
-    def batches(self, tasks: list[Task] | None = None) -> list[tuple[Task, str, list[str]]]:
-        """Open queues with a batch line: the holder, the batch branch, the order (the last is the batch's
-        check card)."""
-        found = []
-        for holder in self.tasks("open") if tasks is None else [task for task in tasks if task.open]:
-            branch = self.batch_of(holder)
-            if branch is not None and self.queue_line(holder) is not None:
-                found.append((holder, branch, self.queue_of(holder)))
-        return found
-
-    def batch_mates(self, task: Task, tasks: list[Task] | None = None) -> set[int]:
+    def epic_of(self, task: Task, tasks: list[Task] | None = None) -> Task | None:
+        """The open epic the card is a subtask of: its batch. A card of no epic, or of a closed one, is delivered alone."""
+        if task.parent is None:
+            return None
         known = self.tasks() if tasks is None else tasks
-        by_id = {item.task_id: item.number for item in known if item.task_id}
-        mates: set[int] = set()
-        for _, _, order in self.batches(known):
-            if task.task_id in order:
-                mates.update(by_id[task_id] for task_id in order if task_id in by_id)
-        return mates
+        parent = next((item for item in known if item.number == task.parent), None)
+        return parent if parent is not None and parent.open and parent.statuses == (self.epic_status,) else None
 
-    def next_in_queue(self, queue: Task, skip: Sequence[str], tasks: list[Task] | None = None) -> Task | None:
-        """The first card of the queue that can be taken: the queue's ID order, skipped IDs left out, the batch's
-        check card (the last) only once every other card of the batch is in the batch status or closed."""
-        order = self.queue_of(queue)
-        known: dict[str, list[Task]] = {task_id: [] for task_id in order}
-        for task in self.tasks() if tasks is None else tasks:
-            if task.task_id in known:
-                known[task.task_id].append(task)
-        unknown = [task_id for task_id in order if not known[task_id]]
-        if unknown:
-            raise self.refuse(f"{queue.reference}: no cards for " + ", ".join(f"«{task_id}»" for task_id in unknown),
-                              "queue_unknown", queue=queue, unknown=unknown)
-        repeated = [(task_id, found) for task_id, found in known.items() if len(found) > 1]
-        if repeated:
-            raise self.refuse(f"{queue.reference}: IDs with several cards — "
-                              + "; ".join(f"{task_id} ({references(found)})" for task_id, found in repeated),
-                              "queue_repeated", queue=queue, repeated=repeated)
-        skipped = {self.check_id(task_id) for task_id in skip}
-        candidates = [task_id for task_id in order if task_id not in skipped]
-        if self.batch_of(queue) is not None and order:
-            waiting = [known[task_id][0] for task_id in order[:-1]
-                       if known[task_id][0].open and known[task_id][0].statuses != (self.batch_status,)]
-            if waiting:
-                candidates = [task_id for task_id in candidates if task_id != order[-1]]
-        takeable = self.takeable([known[task_id][0] for task_id in candidates])
-        return takeable[0] if takeable else None
+    def batch_branch(self, epic: Task) -> str:
+        slug = re.sub(r"[^a-z0-9]+", "-", (epic.task_id or f"epic-{epic.number}").lower()).strip("-")
+        return f"batch/{slug}"
 
-    def next_in_any_queue(self, skip: Sequence[str]) -> tuple[Task | None, list[Task], list[Exception]]:
-        """The card to take over every open queue, the queues, and the refusals of the queues broken by their own
-        make-up (an ID with no card, an ID of several): the call names them and the other queues answer. A
-        server or network failure stops the whole call."""
-        for task_id in skip:
-            self.check_id(task_id)
-        tasks = self.tasks()
-        queues = [task for task in tasks if task.open and self.queue_line(task) is not None]
-        found: dict[int, tuple[Task, list[Task]]] = {}
-        broken: list[Exception] = []
-        for queue in queues:
-            try:
-                task = self.next_in_queue(queue, skip, tasks)
-            except Refused as refusal:
-                if getattr(refusal, "status", None) is not None:
-                    raise
-                broken.append(refusal)
-                continue
-            if task is not None:
-                found.setdefault(task.number, (task, []))[1].append(queue)
-        if len(found) > 1:
-            raise self.refuse("cards to take in several queues — "
-                              + "; ".join(f"{', '.join(q.reference for q in by)}: {task.task_id}"
-                                          for task, by in found.values()) + " — name the queue",
-                              "several_queues", found=list(found.values()))
-        return (next(iter(found.values()))[0] if found else None), queues, broken
+    def batch_order(self, epic: Task, tasks: list[Task] | None = None) -> list[Task]:
+        """The subtasks of the epic in the order their blockers allow, the lower number first among the free ones; the
+        last one delivers the batch. A cycle among them is a refusal."""
+        known = self.tasks() if tasks is None else tasks
+        records = self.issues.snapshot()
+        children = sorted((item for item in known if item.parent == epic.number), key=lambda item: item.number)
+        numbers = {item.number for item in children}
+        before = {item.number: {int(n) for n in records.get(str(item.number), {}).get("deps") or []} & numbers
+                  for item in children}
+        order: list[Task] = []
+        while len(order) < len(children):
+            placed = {item.number for item in order}
+            free = [item for item in children if item.number not in placed and before[item.number] <= placed]
+            if not free:
+                raise self.refuse(f"{epic.reference}: the blockers of its subtasks make a cycle", "batch_cycle", epic=epic)
+            order.append(free[0])
+        return order
 
     def section(self, tasks: list[Task], section: str) -> list[Task]:
         definitions = self.statuses.definitions
@@ -589,25 +527,27 @@ class Workflow:
                 and definitions[task.statuses[0]].section == section]
 
     def takeable(self, tasks: list[Task]) -> list[Task]:
-        """The open cards of the takeable section whose every open dependency is an in-batch card of their own
-        batch."""
+        """The open cards of the takeable section whose every open blocker is in the batch of the card's epic."""
         known = self.tasks()
         records = self.issues.snapshot()
         found = []
         for task in self.section(tasks, data.TAKEABLE):
             if not task.open:
                 continue
-            mates = self.batch_mates(task, known)
             deps = records.get(str(task.number), {}).get("deps")
             if deps is None:
                 deps = [int(item["number"]) for item in self.relations.dependency_issues(task.number)]
             open_deps = [number for number in deps if records.get(str(number), {}).get("state") != "closed"]
             held = [number for number in open_deps
-                    if not (number in mates and str(number) in records
-                            and self.task_of(records[str(number)]).statuses == (self.batch_status,))]
+                    if not (str(number) in records and self.in_batch(self.task_of(records[str(number)]), known))]
             if not held:
                 found.append(task)
         return found
+
+    def in_batch(self, task: Task, tasks: list[Task] | None = None) -> bool:
+        """Whether the card's work is already in its epic's batch branch: asked of Git by the adapter that has the
+        repository (`batch_probe`); a workflow without one has no card in a batch."""
+        return self.batch_probe is not None and self.batch_probe(self, task, tasks)
 
     def needed(self, task: Task) -> str:
         definition = self.statuses.definitions[task.statuses[0]]

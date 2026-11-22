@@ -126,39 +126,37 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
 
 ## Local delivery of a batch
 
-A batch is the runbook's «Партия» (docs/runbooks/agent-coordination.md): an open queue card with a `Партия: <branch>`
-line, its tasks, and a check task last. It is not a second strategy and not a second queue: the same `delivery =
-"local"`, the same `tick` / `kanban start` / `kanban sweep`, the same planner, the same card form. A project that does
-not deliver locally never sees it, and production `acme` stays a `preview` (no start, no sweep, no write).
+A batch is an epic: its subtasks are the members, and the order is the Forgejo `blocks` relations (ties by number); the
+last member is the one that carries the batch to the target. It is not a second strategy and not a second queue: the
+same `delivery = "local"`, the same `tick` / `kanban start` / `kanban sweep`, the same planner, the same card form.
+There is no batch status, no header line and no check task: membership is read from Git (a member is in the batch when
+its `Task: <ID> #<N>` commits are on the batch branch), the claim stays with the member's own run until the delivery.
+A project that does not deliver locally never sees it, and production `acme` stays a `preview` (no start, no sweep, no write).
 
-- Planning. Nothing is special about a card with a live step: the planner takes it like any other. The check task is
-  not ready (`batch-waiting`) until every other member is `in-batch` or closed. Order inside a batch is the `blocks`
-  order, as everywhere.
+- Planning. A card with a live step is taken like any other. The last member is not ready (`batch-waiting`) until every
+  other member is in the batch or closed; a blocker that is in the batch counts as settled.
 - Start (`local_delivery.batch_of`, before any claim or worktree). A member's worktree is cut from the batch branch's
-  head, not from the target. The check task is refused until its members are in, and then works in a worktree on the batch
-  branch itself (no `-b`); a failed start never deletes that branch.
+  head (the branch is created from the target when it is missing), not from the target. The last member works in a
+  worktree on the batch branch itself (no `-b`); a failed start never deletes that branch.
 - Sweep, a member (`local_delivery.deliver_batch`, `batch_delivery.integrate_member`). The commits above the batch branch
-  carry `Task: <ID> #<N>`; there is no project check (the runbook: the final run is the check task's); under
-  `integration.lock` the merge is `commit-tree` and `update-ref <ref> <new> <old>` (a head that moved moves nothing); a
-  batch that went ahead goes back to the worker as a merge of it into the task branch; `in-batch` is written only after
-  the readback of the ref. The run ends `IN_BATCH`.
-- Sweep, the check task (`batch_delivery.deliver`). The project check runs once per head on the batch head; the merge into
+  carry `Task: <ID> #<N>`; there is no project check; under `integration.lock` the merge is `commit-tree` and
+  `update-ref <ref> <new> <old>` (a head that moved moves nothing); a batch that went ahead goes back to the worker as a
+  merge of it into the task branch; the member counts as in only after the readback of the ref (`in_batch`). The run ends
+  `IN_BATCH` and keeps its claim.
+- Sweep, the last member (`batch_delivery.deliver`). The project check runs once per head on the batch head; the merge into
   the target is one `--no-ff` merge of the tested SHA under the lock with the batch ref and the main tree checked again
-  inside it (clean, on the target); then the statuses in the queue's order, each read back, and the batch line off the
-  queue card last. Mode by the runbook's table, with the paths of the project's `deliveries` table (`*.md` never counts):
-  no live step in any card → `merged`; a live step and a changed delivery path → the step `qa` on the batch head
-  after the final tests, the merge only after its `pass` for that head, every card `merged`; a live step and no
-  delivery path → one `approvals.gate` question (action `merge`,
-  settings in `controls.json`) naming the head; on Yes it merges, the step runs on
-  the same head and, on `pass`, every card is `merged` and the batch line goes; on No the run ends `DECLINED`
-  with nothing merged. While a step runs, the run stays `RUNNING` (before) or `STATUS_PENDING` (after the merge) with
-  `waiting`; a `fail` before the merge goes back to the worker with the evidence, after it to the orchestrator
-  (`WAITING_OWNER`, the cards stay with the run).
+  inside it (clean, on the target); then `merged` on every member, each read back (`settle_members`). Mode by the
+  runbook's table, with the paths of the project's `deliveries` table (`*.md` never counts): no QA block in any card →
+  `merged`; a QA block and a changed delivery path → the step `qa` on the batch head after the final tests, the merge only
+  after its `pass` for that head; a QA block and no delivery path → one `approvals.gate` question (action `merge`,
+  settings in `controls.json`) naming the head; on Yes it merges, the step runs on the same head and, on `pass`, every
+  card is `merged`; on No the run ends `DECLINED` with nothing merged. While a step runs, the run stays `RUNNING` (before)
+  or `STATUS_PENDING` (after the merge) with `waiting`; a `fail` before the merge goes back to the worker with the
+  evidence, after it to the orchestrator (`WAITING_OWNER`, the cards stay with the run).
 - Partial failures. A stop after the merge is `STATUS_PENDING`; the next sweep finds the head merged in Git, computes the
-  mode from what the merge brought and writes only the missing statuses and the batch line: no second merge, no second
-  test run, no second step before the merge. A crash after the batch line went is settled the same way.
-- The step `qa` (`qa_step.py`) is the same for every project; the core knows no game or server. A card, an epic or a
-  task, describes the scenario step by step and the criterion of success. The harness asks the project's server for an
+  mode from what the merge brought and writes only the missing statuses: no second merge, no second test run, no second
+  step before the merge.
+- The step `qa` (`qa_step.py`) is the same for every project; the core knows no game or server. The scenario is the `## QA` block of the card: the epic's block first, then its members' in the batch's order (a card in no batch: its own). The harness asks the project's server for an
   Allocation for the time of the step (`allocations` base URL, `allocations_token_file`: `POST /allocations`, a
   heartbeat `POST /allocations/<id>/heartbeat` on every pass, `DELETE /allocations/<id>` when the step ends; a project
   with no `allocations` asks none), creates a board task for the role `qa` (`roles/qa.md`), run by the least busy open pool's profile,
@@ -167,8 +165,7 @@ not deliver locally never sees it, and production `acme` stays a `preview` (no s
   the head and the stage it was asked for: another head, another stage, a head that moved while it ran or a lease the
   server no longer knows void it (the next pass starts a new step; an old result is never reused); a task that ends
   without a verdict is an error, never a pass. Which resources the Allocation holds, and cleaning them up, is the
-  server's. The decision on a `fail` is the orchestrator's. See `harness/live-batch-scenario.md` for how a card
-  describes the scenario.
+  server's. The decision on a `fail` is the orchestrator's. See `harness/live-batch-scenario.md` for the block.
 - `harness/tests/live/rehearse_batch_delivery.py <sandbox repo API> <token file>` rehearses the plain batch on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, through the public commands only (`tick
   --dry-run --json`, `kanban start`, `kanban sweep`, `kanban show`): a preview project that never starts, and a plain
@@ -185,7 +182,7 @@ acme's `projects/acme.toml` stays `preview` and the machine cannot replace it, c
 `controls.json` and the work mode; nothing else changes.
 
 - Rehearsal: `harness/tests/live/rehearse_cutover.py <sandbox repo API> <token file> --reader-token F --blind-token F`
-  on a throwaway loopback Forgejo (the script refuses anything else): the old queue's order (`Очередь:`) against the
+  on a throwaway loopback Forgejo (the script refuses anything else): the order of the cards against the
   tick's plan; an epic, a single card and a batch through `tick` alone; a repeated tick and a restart over a pending
   run (no second claim, no second merge); `stop`, `stop-all`, `start`; a `403` on the read and on the write (mandatory: without both tokens the exit code is 2, and each scene needs
   the tick's own request, seen by a loopback recording proxy, answered with exactly 403: its GET of the issues / its claim POST of a comment); a card held

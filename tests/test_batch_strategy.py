@@ -35,7 +35,7 @@ class BatchHandoff(FakeHandoff):
         self.status = {n: "ready" for n in NAMES}
         self.branch = BRANCH
         self.live_lines = False          # the cards' own live-check lines
-        self.dropped, self.settle_fails = 0, {}
+        self.settle_fails = {}
         self.writes = []
 
     def claim(self, number, executor):
@@ -43,11 +43,16 @@ class BatchHandoff(FakeHandoff):
         self.status[number] = "in-progress"
 
     def batch(self, number):
-        if self.branch is None:
+        if self.branch is None or self.dropped:
             return None
         return handoff.BatchView(7, self.branch, tuple(
-            handoff.Member(NAMES[n][0], n, NAMES[n][1], self.status[n], self.cards[n]["open"], self.live_lines,
-                           self.cards[n]["holder"]) for n in NAMES))
+            handoff.Member(NAMES[n][0], n, NAMES[n][1], self.cards[n]["open"], self.live_lines,
+                           self.cards[n]["holder"]) for n in NAMES), False)
+
+    @property
+    def dropped(self):
+        """1 once every member is closed: the epic is closed by its subtasks and the batch is gone."""
+        return int(all(not card["open"] for card in self.cards.values()))
 
     def settle(self, number, status, executor, hold=False):
         if self.settle_fails.get(number):
@@ -58,10 +63,6 @@ class BatchHandoff(FakeHandoff):
         closed = status == "merged"
         self.status[number] = status
         self.cards[number].update(holder=executor if hold else None, open=not closed, settled=closed)
-
-    def drop_batch(self, holder):
-        self.dropped += 1
-        self.branch = None
 
 
 class Step:
@@ -153,7 +154,7 @@ class Members(BatchCase):
         self.assertEqual(git(self.repo, "rev-parse", f"{merge}^2"), head)
         self.assertEqual(git(self.repo, "log", "-1", "--format=%s", merge), "Merge B.1 #7: First")
         self.assertEqual((self.ref("master"), self.refs(self.origin)), (master, remote))
-        self.assertEqual(self.port.status[7], "in-batch")
+        self.assertEqual((self.port.status[7], self.port.cards[7]["holder"]), ("in-progress", "harness:acme-7"))   # held until the batch is delivered
         self.assertEqual(self.run_of(7)["merged"], merge)
         self.assertEqual(self.port.finished, [])          # the single-card finish is not the batch's
 
@@ -162,17 +163,7 @@ class Members(BatchCase):
         self.sweep()
         merge = self.ref()
         self.assertEqual(self.sweep(), {})
-        self.assertEqual((self.ref(), self.port.writes), (merge, [(7, "in-batch")]))
-
-    def test_a_failed_status_write_is_finished_by_the_next_sweep_without_a_second_merge(self):
-        self.port.settle_fails[7] = 1
-        self.work(7)
-        self.assertEqual(self.sweep(), {"acme-7": "STATUS_PENDING"})
-        merge = self.ref()
-        self.assertEqual(self.port.status[7], "in-progress")      # neither free nor finished by a guess
-        self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
-        self.assertEqual((self.ref(), len(git(self.repo, "rev-list", "--merges", BRANCH).splitlines())), (merge, 1))
-        self.assertEqual(self.port.status[7], "in-batch")
+        self.assertEqual((self.ref(), self.port.writes), (merge, []))
 
     def test_a_batch_that_went_ahead_goes_back_to_the_worker_as_a_merge_into_its_branch(self):
         self.work(7)
@@ -183,7 +174,7 @@ class Members(BatchCase):
         git(tree, *ID, "merge", "-q", "-m", f"Merge the batch\n\nTask: {self.port.cards[8]['reference']}", BRANCH)
         self.board_set(self.run_of(8)["tasks"][-1], "done")
         self.assertEqual(self.sweep(), {"acme-8": "IN_BATCH"})
-        self.assertEqual(self.port.status[8], "in-batch")
+        self.assertEqual(self.port.status[8], "in-progress")
 
     def last_body_index(self):
         return json.loads(self.log.read_text().splitlines()[-1]).index("--body") + 1
@@ -193,12 +184,10 @@ class Members(BatchCase):
         self.port.cards[7].update(live=True)
         self.assertEqual(self.start(7)["phase"], "RUNNING")
 
-    def test_a_batch_whose_branch_does_not_exist_is_not_started(self):
+    def test_a_batch_whose_branch_does_not_exist_is_made_from_the_target_when_its_first_card_is_taken(self):
         git(self.repo, "branch", "-D", BRANCH)
-        with self.assertRaisesRegex(kanban_run.KanbanError, "batch"):
-            self.start(7)
-        self.assertEqual(self.port.claims, [])
-        self.assertFalse((self.repo / ".worktrees" / "acme-7").exists())
+        self.assertEqual(self.start(7)["phase"], "RUNNING")
+        self.assertEqual(self.ref(), self.ref("master"))
 
 
 class Checker(BatchCase):
@@ -259,7 +248,7 @@ class Checker(BatchCase):
         (Path(s["worktree"]) / "ok.flag").unlink()
         master = self.ref("master")
         self.assertEqual(self.sweep(), {"acme-9": "VERIFY_FIX"})
-        self.assertEqual((self.ref("master"), self.statuses()), (master, ["in-batch", "in-batch", "in-progress"]))
+        self.assertEqual((self.ref("master"), self.statuses()), (master, ["in-progress", "in-progress", "in-progress"]))
 
 class Live(BatchCase):
     """A batch with live steps: the live check is the step `qa`, asked of a QA for the batch head: before the
@@ -297,7 +286,7 @@ class Live(BatchCase):
         self.assertEqual(s["phase"], "RUNNING")
         self.assertIn("проверк", s["waiting"])
         self.assertEqual(self.step.calls, [(head, "before")])
-        self.assertEqual((self.ref("master"), self.statuses()), (master, ["in-batch", "in-batch", "in-progress"]))
+        self.assertEqual((self.ref("master"), self.statuses()), (master, ["in-progress", "in-progress", "in-progress"]))
         told = len(self.sent)
         self.assertEqual(self.sweep(), {})                   # the owner hears it once
         self.assertEqual(len(self.sent), told)
@@ -322,7 +311,7 @@ class Live(BatchCase):
         self.server_batch()
         self.step.answers[(self.ref(), "before")] = qa_step.Verdict("0" * 40, "before", "pass", "old")
         self.sweep()
-        self.assertEqual((self.merges(), self.statuses()), ([], ["in-batch", "in-batch", "in-progress"]))
+        self.assertEqual((self.merges(), self.statuses()), ([], ["in-progress", "in-progress", "in-progress"]))
 
     def test_a_lease_that_ran_out_waits_for_a_new_step_and_merges_nothing(self):
         self.server_batch()
@@ -382,7 +371,7 @@ class Live(BatchCase):
         self.assertEqual(self.step.calls, [])
         self.answer = "go"
         self.assertEqual(self.sweep(), {"acme-9": "STATUS_PENDING"})      # merged; the check of the head is awaited
-        self.assertEqual(self.statuses(), ["in-batch", "in-batch", "in-progress"])
+        self.assertEqual(self.statuses(), ["in-progress", "in-progress", "in-progress"])
         self.assertEqual(self.step.calls, [(head, "after")])
         self.assertEqual(self.port.dropped, 0)
         self.assertNotIn("merged", [status for _, status in self.port.writes])
@@ -408,7 +397,7 @@ class Live(BatchCase):
         self.assertEqual(self.sweep(), {"acme-9": "STATUS_PENDING"})
         merges = git(self.repo, "rev-list", "--merges", "--first-parent", "master").splitlines()
         self.assertEqual(len(merges), 1)
-        self.assertEqual(self.statuses(), ["merged", "in-batch", "in-progress"])
+        self.assertEqual(self.statuses(), ["merged", "in-progress", "in-progress"])
         self.assertEqual(self.port.dropped, 0)
         (Path(self.run_of(9)["worktree"]) / "ok.flag").unlink()          # a second check would fail
         self.assertEqual(self.sweep(), {"acme-9": "MERGED"})

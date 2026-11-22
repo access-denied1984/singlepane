@@ -20,6 +20,9 @@ from test_forgejo_relations import RelationsCase, RelationsServer
 
 ACME = Path(__file__).resolve().parents[2] / "projects" / "acme.toml"
 RAW = tomllib.loads(ACME.read_text(encoding="utf-8"))["statuses"]
+# the process machinery is tested with a form that requires one header line; acme's own form requires none
+FLOW_RAW = copy.deepcopy(RAW)
+FLOW_RAW["form"]["required_header"] = ["Примечание:"]
 
 # the table `tools/tracker/tracker.py` has today: name, colour, state, with_children, section, prepared
 EXPECTED = [
@@ -28,14 +31,13 @@ EXPECTED = [
     ("in-progress", "#ffb74d", "open", False, "active", True),
     ("epic", "#7986cb", "when-dependencies-close", True, "epics", False),
     ("needs-owner", "#e57373", "open", False, "waiting", False),
-    ("in-batch", "#ce93d8", "open", False, "active", True),
-    ("merged", "#81c784", "closed", False, None, True),
+        ("merged", "#81c784", "closed", False, None, True),
     ("cancelled", "#9e9e9e", "closed", True, None, False),
 ]
 CLOSING = ["merged", "cancelled"]
 WITH_CHILDREN = ["idea", "epic", "cancelled"]
 OWNER = "\n## Вопрос владельцу\nКакой порт брать?\n"
-LIVE = "Живая проверка: на стенде"
+LIVE = "Примечание: на стенде"
 GOAL = "## Цель\nСделать.\n"
 
 
@@ -52,9 +54,9 @@ class Definitions(unittest.TestCase):
 
     def test_roles_name_definitions(self):
         parsed = workflow_data.parse_statuses(RAW)
-        self.assertEqual((parsed.event("takeable"), parsed.event("working"), parsed.event("batch"),
+        self.assertEqual((parsed.event("takeable"), parsed.event("working"),
                           parsed.event("epic"), parsed.event("idea"), parsed.event("owner")),
-                         ("ready", "in-progress", "in-batch", "epic", "idea", "needs-owner"))
+                         ("ready", "in-progress", "epic", "idea", "needs-owner"))
 
     def test_changing_a_colour_or_a_meaning_or_a_section_is_a_data_change(self):
         raw = copy.deepcopy(RAW)
@@ -91,8 +93,8 @@ class Validation(unittest.TestCase):
 
     def test_a_missing_role(self):
         raw = copy.deepcopy(RAW)
-        del raw["events"]["batch"]
-        self.refused(raw, "batch")
+        del raw["events"]["epic"]
+        self.refused(raw, "epic")
 
     def test_an_unknown_event(self):
         raw = copy.deepcopy(RAW)
@@ -181,10 +183,7 @@ class StrictForm(unittest.TestCase):
         self.refused("execution_started", RAW["form"]["execution_not_started"], "execution_started")
 
     def test_the_header_line_prefixes_must_not_overlap(self):
-        self.refused("queue_prefix", "Партия:x", "form.batch_prefix.*overlap queue_prefix")
-        self.refused("batch_prefix", "Исполнитель", "form.batch_prefix.*overlap executor_prefix")
         self.refused("execution_prefix", "Исполнитель: x", "form.execution_prefix.*overlap executor_prefix")
-        self.refused("batch_prefix", "Очередь", "form.batch_prefix.*overlap queue_prefix")
 
     def test_the_label_scopes_must_not_overlap(self):
         self.refused("module_scope", "status/x/", "module_scope")
@@ -212,7 +211,7 @@ class ConfigCase(unittest.TestCase):
         machine = self.load(ACME.read_text(encoding="utf-8"))
         statuses = machine.projects["acme"].statuses
         self.assertTrue(workflow_data.is_structured(statuses))
-        self.assertEqual(len(statuses["definitions"]), 8)
+        self.assertEqual(len(statuses["definitions"]), 7)
 
     def test_a_broken_table_stops_the_load_before_any_run(self):
         text = ACME.read_text(encoding="utf-8").replace('takeable = "ready"', 'takeable = "nowhere"')
@@ -251,19 +250,19 @@ class ConfigCase(unittest.TestCase):
 class FlowCase(RelationsCase):
     def setUp(self):
         super().setUp()
-        self.statuses = workflow_data.parse_statuses(RAW)
+        self.statuses = workflow_data.parse_statuses(FLOW_RAW)
         for name in self.statuses.definitions:
             self.server.add_label(f"status/{name}")
         self.server.add_label("модуль/agent")
         self.template = self.dir / "task.md"
         self.template.write_text("---\nname: Задача\n---\nВетка / worktree: `<task/...>`\nИсполнитель: —\n"
-                                 "Живая проверка: <что проверить>\n\n## Цель\nЧто нужно сделать.\n",
+                                 "Примечание: <что проверить>\n\n## Цель\nЧто нужно сделать.\n",
                                  encoding="utf-8")
         self.mark = 0
 
-    def flow(self, modules=None):
+    def flow(self, modules=None, probe=None):
         return Workflow(self.issues(cache=None), self.statuses, modules={"agent": "агент"} if modules is None
-                        else modules, template=self.template)
+                        else modules, template=self.template, batch_probe=probe)
 
     def body(self, extra="", live=LIVE, goal=GOAL):
         return f"{live}\n\n{goal}{extra}"
@@ -304,7 +303,7 @@ class Matrix(FlowCase):
                 self.assertEqual(self.issue(number)["state"], "closed" if state == "closed" else "open")
 
     def test_the_epic_closes_with_its_dependencies_and_opens_without_them(self):
-        lone = self.add("E-1", "idea", body="Живая проверка: —\n\n## Цель\nx\n")
+        lone = self.add("E-1", "idea", body="Примечание: —\n\n## Цель\nx\n")
         self.flow().set_status(lone, "epic")
         self.assertEqual(self.issue(lone)["state"], "open")          # no dependencies: stays open
         closed = self.add("E-2", "merged", state="closed")
@@ -351,8 +350,8 @@ class Matrix(FlowCase):
                     self.flow().set_status(number, name)
                 self.assertEqual(self.writes(), [])
 
-    def test_starting_is_refused_while_a_blocker_is_open_even_a_batch_one_outside_the_batch(self):
-        blocker = self.add("S-1", "in-batch")
+    def test_starting_is_refused_while_a_blocker_is_open_and_not_in_a_batch(self):
+        blocker = self.add("S-1", "in-progress")
         number = self.add("S-2", "ready", deps=[blocker])
         self.writes()
         with self.assertRaisesRegex(Refused, "S-1"):
@@ -368,28 +367,28 @@ class Form(FlowCase):
         self.assertEqual(self.writes(), [])
 
     def test_a_prepared_status_needs_the_live_check_line(self):
-        number = self.add("F-1", "idea", body="Живая проверка:\n\n## Цель\nx\n")
+        number = self.add("F-1", "idea", body="Примечание:\n\n## Цель\nx\n")
         for status in ("ready", "in-progress", "merged"):
             with self.subTest(status=status):
-                self.refused_before_writing(number, status, "Живая проверка")
+                self.refused_before_writing(number, status, "Примечание")
 
     def test_a_prepared_status_needs_a_filled_goal_section(self):
-        number = self.add("F-2", "idea", body="Живая проверка: x\n\n## Цель\n")
+        number = self.add("F-2", "idea", body="Примечание: x\n\n## Цель\n")
         self.refused_before_writing(number, "ready", "Цель")
 
     def test_a_dash_is_an_answer_for_the_live_check_line(self):
-        number = self.add("F-0", "idea", body="Живая проверка: —\n\n## Цель\nx\n")
+        number = self.add("F-0", "idea", body="Примечание: —\n\n## Цель\nx\n")
         self.flow().set_status(number, "ready")
         self.assertEqual(self.status_of(number), ["status/ready"])
 
     def test_a_template_placeholder_is_refused(self):
-        number = self.add("F-3", "idea", body="Живая проверка: x\n\n## Цель\nЧто нужно сделать.\n")
+        number = self.add("F-3", "idea", body="Примечание: x\n\n## Цель\nЧто нужно сделать.\n")
         self.refused_before_writing(number, "ready", "Что нужно сделать")
 
     def test_a_repeated_header_field_or_section_is_refused(self):
-        number = self.add("F-4", "idea", body="Живая проверка: x\nЖивая проверка: y\n\n## Цель\nx\n")
+        number = self.add("F-4", "idea", body="Примечание: x\nПримечание: y\n\n## Цель\nx\n")
         self.refused_before_writing(number, "ready", "repeat")
-        number = self.add("F-5", "idea", body="Живая проверка: x\n\n## Цель\nx\n\n## Цель\ny\n")
+        number = self.add("F-5", "idea", body="Примечание: x\n\n## Цель\nx\n\n## Цель\ny\n")
         self.refused_before_writing(number, "ready", "repeat")
 
     def test_a_missing_template_is_a_refusal_not_a_pass(self):
@@ -426,8 +425,8 @@ class Form(FlowCase):
     def test_set_body_checks_the_form_of_prepared_cards_and_keeps_header_markers(self):
         number = self.add("F-14", "in-progress", body="Родитель: #99\nНачало выполнения: да\n" + self.body())
         self.writes()
-        with self.assertRaisesRegex(Refused, "Живая проверка"):
-            self.flow().set_body(number, "Живая проверка:\n\n## Цель\nx\n")
+        with self.assertRaisesRegex(Refused, "Примечание"):
+            self.flow().set_body(number, "Примечание:\n\n## Цель\nx\n")
         self.assertEqual(self.writes(), [])
         self.flow().set_body(number, self.body("Ещё.\n"))
         body = self.issue(number)["body"]
@@ -436,7 +435,7 @@ class Form(FlowCase):
         self.assertIn("Ещё.", body)
 
     def test_set_body_reads_the_execution_marker_like_the_sections_of_a_card(self):
-        old = "Живая проверка: x\n```\n## not a section\n```\nНачало выполнения: да\n\n## Цель\nx\n"
+        old = "Примечание: x\n```\n## not a section\n```\nНачало выполнения: да\n\n## Цель\nx\n"
         number = self.add("F-18", "in-progress", body=old)
         self.flow().set_body(number, self.body("Новое.\n"))
         self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: да\n"))
@@ -471,14 +470,14 @@ class Create(FlowCase):
         for word in (None, "", "  "):
             with self.subTest(word=word):
                 with self.assertRaisesRegex(Refused, "owner word"):
-                    self.flow().create("N-1", "Новая", "idea", "Живая проверка: —\n\n## Цель\nx\n", ["agent"],
+                    self.flow().create("N-1", "Новая", "idea", "Примечание: —\n\n## Цель\nx\n", ["agent"],
                                        owner_word=word)
         self.assertEqual(self.writes(), [])
 
     def test_a_card_is_created_with_labels_parent_blockers_state_and_the_owner_word(self):
         parent = self.add("N-P", "epic")
         blocker = self.add("N-B", "ready")
-        made = self.flow().create("N-2", "Новая", "idea", "Живая проверка: —\n\n## Цель\nx\n", ["agent"],
+        made = self.flow().create("N-2", "Новая", "idea", "Примечание: —\n\n## Цель\nx\n", ["agent"],
                                   parent="N-P", blocked_by=[f"#{blocker}"], owner_word="  ок   делай ")
         issue = self.issue(made.number)
         self.assertEqual(issue["title"], "N-2 — Новая")
@@ -499,13 +498,13 @@ class Create(FlowCase):
             ("no module", dict(modules=[]), "module"),
             ("unknown module", dict(modules=["zz"]), "zz"),
             ("not an epic parent", dict(parent="N-4"), "N-4"),
-            ("prepared without form", dict(status="ready", body="x\n"), "Живая проверка"),
+            ("prepared without form", dict(status="ready", body="x\n"), "Примечание"),
             ("open questions", dict(body="## Открытые вопросы\n- x\n"), "Открытые вопросы"),
             ("parent is a blocker", dict(parent="N-P", blocked_by=["N-P"]), "parent"),
         ]
         self.add("N-P", "epic")
         for name, change, text in cases:
-            args = dict(task_id="N-9", name="Имя", status="idea", body="Живая проверка: —\n\n## Цель\nx\n",
+            args = dict(task_id="N-9", name="Имя", status="idea", body="Примечание: —\n\n## Цель\nx\n",
                         modules=["agent"], owner_word="ок")
             args.update(change)
             with self.subTest(name):
@@ -564,9 +563,9 @@ class ClaimRelease(FlowCase):
     def test_a_blocked_or_malformed_card_is_not_claimed(self):
         blocker = self.add("C-7", "ready")
         blocked = self.add("C-8", "ready", deps=[blocker])
-        bad = self.add("C-9", "ready", body="Живая проверка:\n\n## Цель\nx\n")
+        bad = self.add("C-9", "ready", body="Примечание:\n\n## Цель\nx\n")
         self.writes()
-        for number, text in ((blocked, "C-7"), (bad, "Живая проверка")):
+        for number, text in ((blocked, "C-7"), (bad, "Примечание")):
             with self.assertRaisesRegex(Refused, text):
                 self.flow().claim(number, "x")
         self.assertEqual(self.writes(), [])
@@ -577,12 +576,13 @@ class ClaimRelease(FlowCase):
         with self.assertRaises(Refused):
             self.flow().claim(epic, "x")
 
-    def test_a_card_of_the_same_batch_in_batch_does_not_block_a_claim(self):
-        mate = self.add("C-12", "in-batch")
-        check = self.add("C-13", "ready", deps=[mate])
-        self.add("C-14", "epic", body="Партия: batch/x\nОчередь: C-12, C-13\n\n## Цель\nx\n")
-        self.flow().claim(check, "x")
-        self.assertEqual(self.status_of(check), ["status/in-progress"])
+    def test_a_blocker_whose_work_is_in_the_batch_branch_does_not_block_a_claim(self):
+        epic = self.add("C-14", "epic")
+        mate = self.add("C-12", "in-progress", parent=epic)
+        last = self.add("C-13", "ready", parent=epic, deps=[mate])
+        flow = self.flow(probe=lambda flow, task, tasks=None: task.number == mate)
+        flow.claim(last, "x")
+        self.assertEqual(self.status_of(last), ["status/in-progress"])
 
     def test_a_release_writes_the_marker_clears_the_executor_and_sets_the_status(self):
         number = self.add("C-15", "ready")
@@ -750,23 +750,22 @@ class Cascade(FlowCase):
 
 class Batches(FlowCase):
     def batch(self, *statuses):
-        ids = [self.add(f"B-{i}", status) for i, status in enumerate(statuses, 1)]
-        order = ", ".join(f"B-{i}" for i in range(1, len(ids) + 1))
-        holder = self.add("B-0", "epic", body=f"Партия: batch/x\nОчередь: {order}\n\n## Цель\nx\n")
-        return holder, ids
+        epic = self.add("B-0", "epic")
+        ids = [self.add(f"B-{i}", status, parent=epic) for i, status in enumerate(statuses, 1)]
+        return epic, ids
 
-    def test_an_in_batch_blocker_of_the_same_batch_does_not_hold_a_card(self):
-        _, (first, second) = self.batch("in-batch", "ready")
+    def test_a_blocker_that_is_in_the_batch_does_not_hold_a_card(self):
+        _, (first, second) = self.batch("in-progress", "ready")
         self.server.deps[second] = [first]
-        self.assertEqual([t.number for t in self.flow().takeable(self.flow().tasks())], [second])
+        flow = self.flow(probe=lambda flow, task, tasks=None: task.number == first)
+        self.assertEqual([t.number for t in flow.takeable(flow.tasks())], [second])
 
-    def test_an_in_batch_blocker_outside_the_batch_holds_it(self):
-        outsider = self.add("X-1", "in-batch")
-        card = self.add("X-2", "ready", deps=[outsider])
+    def test_a_blocker_that_is_not_in_the_batch_holds_it(self):
+        _, (first, second) = self.batch("in-progress", "ready")
+        self.server.deps[second] = [first]
         self.assertEqual(self.flow().takeable(self.flow().tasks()), [])
-        self.assertIsNotNone(card)
 
-    def test_a_ready_blocker_of_the_same_batch_holds_it(self):
+    def test_a_ready_blocker_holds_it_and_is_the_one_to_take(self):
         _, (first, second) = self.batch("ready", "ready")
         self.server.deps[second] = [first]
         self.assertEqual([t.number for t in self.flow().takeable(self.flow().tasks())], [first])
@@ -776,21 +775,26 @@ class Batches(FlowCase):
         card = self.add("X-4", "ready", deps=[done])
         self.assertEqual([t.number for t in self.flow().takeable(self.flow().tasks())], [card])
 
-    def test_the_batch_mates_are_those_of_the_queue_that_holds_the_card(self):
-        holder, (first, second, third) = self.batch("in-batch", "ready", "ready")
+    def test_the_batch_is_the_open_epic_of_the_card_and_the_order_follows_the_blockers(self):
+        epic, (first, second, third) = self.batch("ready", "ready", "ready")
+        self.server.deps[first] = [third]          # the first waits for the third; the free ones go by number
         flow = self.flow()
-        mates = flow.batch_mates(flow.task(second))
-        self.assertEqual(mates, {first, second, third})
-        stranger = self.add("X-5", "ready")
-        self.assertEqual(flow.batch_mates(flow.task(stranger)), set())
-        self.assertIsNotNone(holder)
+        self.assertEqual(flow.epic_of(flow.task(second)).number, epic)
+        self.assertEqual([t.number for t in flow.batch_order(flow.task(epic))], [second, third, first])
+        self.assertEqual(flow.batch_branch(flow.task(epic)), "batch/b-0")
+        self.assertIsNone(flow.epic_of(flow.task(self.add("X-5", "ready"))))
 
-    def test_a_closed_queue_holder_is_no_batch(self):
-        mate = self.add("Y-1", "in-batch")
-        card = self.add("Y-2", "ready", deps=[mate])
-        self.add("Y-0", "epic", state="closed", body="Партия: b\nОчередь: Y-1, Y-2\n\n## Цель\nx\n")
-        self.assertEqual(self.flow().takeable(self.flow().tasks()), [])
-        self.assertIsNotNone(card)
+    def test_a_cycle_among_the_subtasks_is_a_refusal(self):
+        epic, (first, second) = self.batch("ready", "ready")
+        self.server.deps[first] = [second]
+        self.server.deps[second] = [first]
+        with self.assertRaisesRegex(Refused, "cycle"):
+            self.flow().batch_order(self.flow().task(epic))
+
+    def test_a_closed_epic_is_no_batch(self):
+        epic = self.add("Y-0", "epic", state="closed")
+        card = self.add("Y-2", "ready", parent=epic)
+        self.assertIsNone(self.flow().epic_of(self.flow().task(card)))
 
     def test_a_card_is_takeable_only_when_open_ready_and_alone_in_its_status(self):
         open_ready = self.add("Z-1", "ready")
@@ -810,7 +814,7 @@ class Labels(FlowCase):
         report = dict(flow.reconcile_labels())
         self.assertEqual(report["status/ready"], "создан")
         self.assertEqual(report["модуль/agent"], "создан")
-        self.assertEqual(len([n for n in self.server.labels if n.startswith("status/")]), 8)
+        self.assertEqual(len([n for n in self.server.labels if n.startswith("status/")]), 7)
         ready = self.server.labels["status/ready"]
         self.assertEqual((ready["color"], ready["exclusive"], ready["description"]),
                          ("#64b5f6", True, "описана, брать можно"))
@@ -926,201 +930,6 @@ class Finding(FlowCase):
         for text in ("Q-9", "q-1"):
             with self.assertRaises(Refused):
                 flow.find(text)
-
-
-OLD = Path(os.environ.get("OLD_TRACKER", "/repo/tools/tracker/tracker.py"))
-OLD_TEMPLATE = OLD.parent.parent.parent / ".forgejo" / "issue_template" / "task.md"
-GOOD = "Живая проверка: x\n\n## Цель\nx\n"
-BODIES = {
-    "good": GOOD,
-    "no live check": "Живая проверка:\n\n## Цель\nx\n",
-    "dash": "Живая проверка: —\n\n## Цель\nx\n",
-    "empty goal": "Живая проверка: x\n\n## Цель\n",
-    "placeholder": GOOD + "\nЧто нужно сделать, и как понять, что готово.\n",
-    "open questions": GOOD + "\n## Открытые вопросы\n- x\n",
-    "owner question": GOOD + OWNER,
-    "two questions": GOOD + "\n## Вопрос владельцу\n- один\n- два\n",
-    "duplicate field": "Живая проверка: x\nЖивая проверка: y\n\n## Цель\nx\n",
-    "duplicate section": GOOD + "\n## Цель\ny\n",
-    "started": "Начало выполнения: да\n" + GOOD,
-}
-
-
-SAMPLE = ("ready", "needs-owner", "in-progress", "epic", "merged", "cancelled")
-
-
-class UnpagedComments(RelationsServer):
-    """The old CLI reads a journal without paging; the server answers it whole."""
-
-    def handle(self, method, rest, query, raw):
-        if method == "GET" and re.fullmatch(r"/issues/\d+/comments", rest) and "page" not in query:
-            return 200, self.comments.get(int(rest.split("/")[2]), [])
-        return super().handle(method, rest, query, raw)
-
-
-@unittest.skipUnless(OLD.is_file() and OLD_TEMPLATE.is_file(), "tools/tracker/tracker.py is not at /repo")
-class Differential(FlowCase):
-    """The old `tracker.py` CLI and the new executor, each on its own copy of the same cards: the same accept or
-    refuse, and the same cards afterwards (labels, state, body, comments, edges)."""
-
-    def setUp(self):
-        super().setUp()
-        self.template = OLD_TEMPLATE
-
-    def fresh(self):
-        server = UnpagedComments()
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(thread.join, 2)
-        self.addCleanup(server.shutdown)
-        self.server = server
-        self.api = f"http://127.0.0.1:{server.server_port}{PREFIX}"
-        server.next_id = 1000
-
-    def twin(self):
-        self.fresh()
-        for name in self.statuses.definitions:
-            self.server.add_label(f"status/{name}")
-        self.server.add_label("модуль/agent")
-
-    def state(self):
-        server = self.server
-        return ({n: (i["state"], i["title"], sorted(label["name"] for label in i["labels"]), i["body"])
-                 for n, i in server.issues.items()},
-                {n: sorted(d) for n, d in server.deps.items() if d},
-                {n: [c["body"] for c in cs] for n, cs in server.comments.items()})
-
-    def old(self, *arguments):
-        token = self.dir / "old-token"
-        token.write_text("t\n")
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.dir), "FORGEJO_TOKEN_FILE": str(token),
-               "FORGEJO_URL": self.api.removesuffix(PREFIX), "FORGEJO_REPO": "o/r",
-               "FORGEJO_CACHE": str(self.dir / "old-cache.json")}
-        done = subprocess.run([sys.executable, str(OLD), *arguments], env=env, capture_output=True, text=True,
-                              timeout=60, cwd=str(self.dir))
-        self.assertIn(done.returncode, (0, 1), done.stderr)
-        if done.returncode == 1:
-            self.assertTrue(done.stderr.startswith("tracker: ") and "Traceback" not in done.stderr, done.stderr)
-        return done.returncode == 0
-
-    def new(self, call):
-        try:
-            call(self.flow())
-        except (Refused, ClaimLost):
-            return False
-        return True
-
-    def compare(self, build, old_arguments, call, label):
-        self.twin()
-        ids = build()
-        accepted = self.new(call)
-        new_state = self.state()
-        self.twin()
-        build()
-        refused_by_old = not self.old(*old_arguments)
-        self.assertEqual(accepted, not refused_by_old, f"{label}: accept/refuse differ (new accepted={accepted})")
-        self.assertEqual(new_state, self.state(), f"{label}: the cards differ afterwards")
-        return ids
-
-    def test_every_body_shape_against_every_status(self):
-        for shape, body in BODIES.items():
-            for status in SAMPLE:
-                def build(body=body):
-                    self.add("D-1", "idea", body=body)
-                self.compare(build, ("status", "D-1", status), lambda flow, s=status: flow.set_status("D-1", s),
-                             f"{shape} -> {status}")
-
-    def test_relations_against_statuses(self):
-        def alone(kind):
-            def build():
-                blocker_state = {"open": "open", "closed": "closed"}[kind]
-                blocker = self.add("D-2", "merged" if kind == "closed" else "ready", state=blocker_state)
-                self.add("D-1", "ready", deps=[blocker])
-            return build
-
-        def child():
-            parent = self.add("D-1", "epic")
-            self.add("D-2", "ready", parent=parent)
-
-        def child_closed():
-            parent = self.add("D-1", "epic")
-            self.add("D-2", "merged", parent=parent, state="closed")
-
-        def batch_mate():
-            mate = self.add("D-2", "in-batch")
-            self.add("D-1", "ready", deps=[mate])
-            self.add("D-0", "epic", body="Партия: b/x\nОчередь: D-2, D-1\n\n## Цель\nx\n")
-
-        def batch_stranger():
-            mate = self.add("D-2", "in-batch")
-            self.add("D-1", "ready", deps=[mate])
-
-        builds = {"open blocker": alone("open"), "closed blocker": alone("closed"), "open child": child,
-                  "closed child": child_closed, "batch mate": batch_mate, "batch stranger": batch_stranger}
-        for kind, build in builds.items():
-            for status in SAMPLE:
-                self.compare(build, ("status", "D-1", status), lambda flow, s=status: flow.set_status("D-1", s),
-                             f"{kind} -> {status}")
-
-    def test_the_cascade_against_the_chain(self):
-        def chain():
-            top = self.add("D-1", "epic")
-            mid = self.add("D-2", "epic", parent=top)
-            self.add("D-3", "in-progress", parent=mid)
-        for status in ("merged", "cancelled", "ready", "in-progress"):
-            self.compare(chain, ("status", "D-3", status), lambda flow, s=status: flow.set_status("D-3", s),
-                         f"chain -> {status}")
-
-    def test_body_parent_and_block_against_the_old_cli(self):
-        new_bodies = {"same": GOOD + "Ещё.\n", "no live check": "Живая проверка:\n\n## Цель\nx\n",
-                      "open questions": GOOD + "\n## Открытые вопросы\n- x\n", "with marker": "Начало выполнения: —\n" + GOOD,
-                      "fenced": "Живая проверка: x\n```\n## no\n```\nНачало выполнения: да\n\n## Цель\nx\n"}
-        for status in ("idea", "ready", "in-progress", "merged"):
-            for shape, text in new_bodies.items():
-                def build(status=status):
-                    self.add("D-1", status, body="Начало выполнения: да\n" + GOOD,
-                             state="closed" if status == "merged" else "open")
-                self.dir.joinpath("new-body.md").write_text(text, encoding="utf-8")
-                self.compare(build, ("body", "D-1", "--file", str(self.dir / "new-body.md")),
-                             lambda flow, text=text: flow.set_body("D-1", text), f"body {shape} on {status}")
-
-        def two(first, second):
-            def build():
-                self.add("D-1", first)
-                self.add("D-2", second)
-            return build
-        for first, second in (("ready", "epic"), ("ready", "idea"), ("ready", "ready"), ("ready", "merged"),
-                              ("epic", "ready"), ("idea", "idea")):
-            build = two(first, second)
-            self.compare(build, ("parent", "D-1", "D-2"), lambda flow: flow.set_parent("D-1", "D-2"),
-                         f"parent {first} under {second}")
-            self.compare(build, ("block", "D-1", "--by", "D-2"), lambda flow: flow.block("D-1", "D-2"),
-                         f"block {first} by {second}")
-
-    def test_claim_and_release_against_the_journal(self):
-        def ready():
-            self.add("D-1", "ready")
-
-        def held():
-            number = self.add("D-1", "ready")
-            self.server.comments[number] = [{"id": 1, "body": "Занята: other", "html_url": "x", "assets": []}]
-
-        def blocked():
-            self.add("D-1", "ready", deps=[self.add("D-2", "ready")])
-
-        for name, build in (("free", ready), ("held", held), ("blocked", blocked), ("idea", lambda: self.add("D-1", "idea")),
-                            ("closed", lambda: self.add("D-1", "merged", state="closed"))):
-            self.compare(build, ("claim", "D-1", "me"), lambda flow: flow.claim("D-1", "me"), f"claim {name}")
-        for status in ("ready", "idea", "merged", "needs-owner", "epic"):
-            def mine():
-                number = self.add("D-1", "ready")
-                self.server.comments[number] = [{"id": 1, "body": "Занята: me", "html_url": "x", "assets": []}]
-                self.issue(number)["body"] = "Начало выполнения: да\nИсполнитель: me\n\n" + GOOD
-            self.compare(mine, ("release", "D-1", "me", status), lambda flow, s=status: flow.release("D-1", "me", s),
-                         f"release -> {status}")
-            self.compare(mine, ("release", "D-1", "you", status), lambda flow, s=status: flow.release("D-1", "you", s),
-                         f"release by another -> {status}")
 
 
 if __name__ == "__main__":

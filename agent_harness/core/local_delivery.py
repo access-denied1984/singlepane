@@ -82,9 +82,10 @@ def worktrees(repo):
 
 
 def batch_of(project, number, run_id, port):
-    """`{"branch", "checker"}` when the card belongs to an open batch (the port's `batch`), else None. A batch whose
-    branch is not in the local repository, or a check task before every other card is `in-batch` or closed, is a
-    refusal: the run waits for the tick or the owner to start it later."""
+    """`{"branch", "checker"}` when the card belongs to an open batch (the port's `batch`), else None. `checker` is the
+    last card of the batch: it delivers it. The batch branch is made from the target when the first card of the batch is
+    taken. The last card before every other card is in the batch or closed is a refusal: the run waits for the tick or
+    the owner to start it later."""
     from . import batch_delivery       # it builds on this module's lock and Git helpers
     read = getattr(port, "batch", None)
     try:
@@ -95,13 +96,16 @@ def batch_of(project, number, run_id, port):
         return None
     if subprocess.run(["git", "-C", str(project.repo), "rev-parse", "--verify", "--quiet",
                        f"refs/heads/{view.branch}^{{commit}}"], capture_output=True).returncode:
-        raise kanban_run.KanbanError(f"{run_id}: the batch branch {view.branch} is not in {project.repo}: not taken")
+        made = subprocess.run(["git", "-C", str(project.repo), "branch", view.branch, project.target],
+                              capture_output=True, text=True)
+        if made.returncode:
+            raise kanban_run.KanbanError(f"{run_id}: the batch branch {view.branch} cannot be made from {project.target}: "
+                                         f"{made.stderr.strip()[-200:]}")
     checker = view.members[-1].number == number
-    waiting = batch_delivery.waiting_members(view) if checker else []
+    waiting = batch_delivery.waiting_members(project.repo, view, view.branch, project.target) if checker else []
     if waiting:
-        raise kanban_run.KanbanError(f"{run_id} is the check task of {view.branch}: it is not taken before every other "
-                                     "card is in the batch or closed: "
-                                     + ", ".join(f"{m.task_id} ({m.status})" for m in waiting))
+        raise kanban_run.KanbanError(f"{run_id} is the last card of {view.branch}: it is not taken before every other "
+                                     "card is in the batch or closed: " + ", ".join(m.task_id for m in waiting))
     return {"branch": view.branch, "checker": checker}
 
 
@@ -353,7 +357,8 @@ def step_of(project, state_dir, s, tracker, qa):
     runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
     taken = {run.get(key) for run in runs if run["id"] == s["id"] or (branch and (run.get("batch") or {}).get("branch") == branch)
              for key in ("worker", "reviewer")}
-    return qa_step.BoardQa(project, state_dir, s, scenario=tracker.issue(number)["body"],
+    scenario = handoff.build(tracker, project).scenario(number)
+    return qa_step.BoardQa(project, state_dir, s, scenario=scenario,
                                  qa=choose_qa, link=getattr(tracker, "url", lambda n: None)(number), taken=taken - {None})
 
 
@@ -570,7 +575,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     try:
         if not batch["checker"]:
             merge = batch_delivery.integrate_member(project.repo, port, s["number"], Path(s["worktree"]),
-                                                    branch=batch["branch"], executor=executor, **given)
+                                                    branch=batch["branch"], target=s["target"], **given)
             result = None
         else:
             result = batch_delivery.deliver(project.repo, port, s["number"], branch=batch["branch"],
@@ -635,7 +640,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     if result is None:
         s.update(phase="IN_BATCH", merged=merge, merged_head=head)
         kanban_run.save(state_dir, s)
-        notify(f"✅ {s['ref']} «{s['title']}»: влито в партию {batch['branch']} ({merge[:9]}), статус in-batch записан.")
+        notify(f"✅ {s['ref']} «{s['title']}»: влито в партию {batch['branch']} ({merge[:9]}); карточка у прогона, пока партия не влита.")
         return s["phase"]
     if result.phase == "LIVE_PENDING":      # merged; the check after the merge runs: the batch line stays until it passed
         s.update(phase=PENDING, merged=merge, merged_head=head)

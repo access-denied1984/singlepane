@@ -23,7 +23,7 @@ STATES = (OPEN, CLOSED, WHEN_DEPENDENCIES_CLOSE)
 TAKEABLE, WAITING, ACTIVE, EPICS = "takeable", "waiting", "active", "epics"
 SECTIONS = (TAKEABLE, WAITING, ACTIVE, EPICS)
 NEEDS = ("owner-question", "owner-or-first-open-question")
-ROLES = ("takeable", "working", "batch", "epic", "idea", "owner")
+ROLES = ("takeable", "working", "epic", "idea", "owner")
 COLUMN_EVENTS = ("started", "pr_open", "fix", "published", "merged")
 TABLES = ("events", "definitions", "form")
 NAME_RE = re.compile(r"[a-z][a-z0-9-]*")
@@ -36,9 +36,8 @@ FORM_KEYS = {
     "id_pattern": "pattern", "title_separator": "text", "status_scope": "text", "module_scope": "text",
     "module_color": "color", "parent_pattern": "pattern", "parent_template": "text", "executor_prefix": "text",
     "executor_pattern": "pattern", "no_executor": "text", "execution_prefix": "text", "execution_started": "text",
-    "execution_not_started": "text", "queue_prefix": "text", "batch_prefix": "text", "claim_prefix": "text",
-    "release_prefix": "text", "owner_word_prefix": "text", "live_prefix": "text", "no_live": "text",
-    "open_questions": "heading", "owner_question": "heading",
+    "execution_not_started": "text", "claim_prefix": "text",
+    "release_prefix": "text", "owner_word_prefix": "text", "open_questions": "heading", "owner_question": "heading", "qa_heading": "heading",
     "required_header": "lines", "required_sections": "headings", "template": "text",
 }
 
@@ -75,15 +74,12 @@ class Form:
     execution_prefix: str
     execution_started: str
     execution_not_started: str
-    queue_prefix: str
-    batch_prefix: str
     claim_prefix: str
     release_prefix: str
     owner_word_prefix: str
-    live_prefix: str
-    no_live: str
     open_questions: str
     owner_question: str
+    qa_heading: str
     required_header: tuple[str, ...]
     required_sections: tuple[str, ...]
     template: str
@@ -235,7 +231,7 @@ def _consistent(values: dict[str, Any]) -> None:
         for second in markers[index + 1:]:
             if _overlap(values[first], values[second]):
                 raise _fail(f"form.{second}", f"must not overlap {first} (one starts with the other)")
-    lines = ("executor_prefix", "execution_prefix", "queue_prefix", "batch_prefix", "live_prefix")
+    lines = ("executor_prefix", "execution_prefix")
     for index, first in enumerate(lines):
         for second in lines[index + 1:]:
             if _overlap(values[first], values[second]):

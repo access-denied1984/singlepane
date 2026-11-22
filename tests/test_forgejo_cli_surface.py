@@ -7,7 +7,7 @@ import unittest
 from agent_harness.forgejo_issues import Refused
 from agent_harness.forgejo_relations import ClaimLost
 from agent_harness.forgejo_workflow import PartialTransition
-from test_forgejo_workflow import GOAL, LIVE, FlowCase
+from test_forgejo_workflow import GOAL, LIVE, FlowCase  # noqa: F401
 
 
 def case(failure):
@@ -25,13 +25,13 @@ class Cases(FlowCase):
         self.assertEqual(case(caught), ("no_card", {"reference": "Z-9"}))
 
     def test_a_readiness_refusal_carries_what_is_missing(self):
-        self.add("R-2", "idea", body="Живая проверка:\n\n## Цель\n")
+        self.add("R-2", "idea", body="Примечание:\n\n## Цель\n")
         with self.assertRaises(Refused) as caught:
             self.flow().set_status("R-2", "ready")
         name, params = case(caught)
         self.assertEqual(name, "not_ready")
         self.assertEqual((params["name"], params["missing_header"], params["empty_sections"]),
-                         ("R-2", ["Живая проверка:"], ["Цель"]))
+                         ("R-2", ["Примечание:"], ["Цель"]))
 
     def test_a_repeated_section_is_a_case_of_its_own(self):
         self.add("R-3", "idea", body=self.body() + "\n## Цель\nдва\n")
@@ -172,73 +172,6 @@ class Reads(FlowCase):
             flow.set_modules("M-1", ["nope"])
         self.assertEqual(case(caught)[0], "unknown_module")
         self.assertEqual(self.status_of(number), ["status/ready"])
-
-
-class Queues(FlowCase):
-    def queue(self, order, extra="", status="epic"):
-        return self.add("Q-0", status, body=f"Очередь: {order}\n{extra}\n## Цель\nx\n")
-
-    def test_the_first_takeable_card_of_the_queue_answers(self):
-        done, first, second = self.add("U-1", "merged", state="closed"), self.add("U-2", "ready"), self.add("U-3", "ready")
-        queue = self.queue("U-1, U-2, U-3")
-        flow = self.flow()
-        self.assertEqual(flow.next_in_queue(flow.task(queue), []).number, first)
-        self.assertEqual(flow.next_in_queue(flow.task(queue), ["U-2"]).number, second)
-        self.assertIsNone(flow.next_in_queue(flow.task(queue), ["U-2", "U-3"]))
-        self.assertIsNotNone(done)
-
-    def test_a_queue_names_what_breaks_it(self):
-        self.add("V-1", "ready")
-        self.add("V-2", "ready")
-        self.add("V-2", "ready")
-        flow = self.flow()
-        with self.assertRaises(Refused) as caught:
-            flow.next_in_queue(flow.task(self.queue("V-1, V-9")), [])
-        self.assertEqual((case(caught)[0], case(caught)[1]["unknown"]), ("queue_unknown", ["V-9"]))
-        with self.assertRaises(Refused) as caught:
-            flow.next_in_queue(flow.task(self.queue("V-2")), [])
-        self.assertEqual(case(caught)[0], "queue_repeated")
-        plain = self.add("V-3", "ready")
-        with self.assertRaises(Refused) as caught:
-            flow.next_in_queue(flow.task(plain), [])
-        self.assertEqual(case(caught)[0], "queue_missing")
-        with self.assertRaises(Refused) as caught:
-            flow.next_in_queue(flow.task(self.queue("V-1")), ["bad id"])
-        self.assertEqual(case(caught)[0], "bad_id")
-
-    def test_the_check_card_of_a_batch_waits_for_the_others(self):
-        self.add("W-1", "ready")
-        self.add("W-2", "ready")
-        queue = self.queue("W-1, W-2", "Партия: batch/x")
-        flow = self.flow()
-        self.assertEqual(flow.next_in_queue(flow.task(queue), ["W-1"]), None)
-
-    def test_every_open_queue_answers_and_a_broken_one_is_named(self):
-        self.add("X-1", "ready")
-        self.add("Q-A", "epic", body="Очередь: X-1\n\n## Цель\nx\n")
-        self.add("Q-B", "epic", body="Очередь: X-9\n\n## Цель\nx\n")
-        found, queues, broken = self.flow().next_in_any_queue([])
-        self.assertEqual((found.task_id, [q.task_id for q in queues], len(broken)), ("X-1", ["Q-A", "Q-B"], 1))
-        self.assertEqual(broken[0].case, "queue_unknown")
-
-    def test_several_queues_with_different_cards_are_refused(self):
-        self.add("Y-1", "ready")
-        self.add("Y-2", "ready")
-        self.add("Q-A", "epic", body="Очередь: Y-1\n\n## Цель\nx\n")
-        self.add("Q-B", "epic", body="Очередь: Y-2\n\n## Цель\nx\n")
-        with self.assertRaises(Refused) as caught:
-            self.flow().next_in_any_queue([])
-        self.assertEqual(case(caught)[0], "several_queues")
-
-    def test_a_server_failure_in_one_queue_fails_the_call(self):
-        self.add("Z-1", "ready")
-        self.add("Q-A", "epic", body="Очередь: Z-1\n\n## Цель\nx\n")
-        flow = self.flow()
-        self.server.refusals[("GET", "/issues/1/dependencies")] = (500, "scripted")
-        with self.assertRaises(Exception) as caught:
-            flow.next_in_any_queue([])
-        self.assertEqual(getattr(caught.exception, "status", None), 500)
-        self.assertNotIsInstance(caught.exception, Refused)
 
 
 class Labels(FlowCase):

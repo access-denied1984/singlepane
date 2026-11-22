@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from . import handoff
 from .forgejo_issues import Refused
 from .forgejo_relations import ClaimLost, ClaimUnconfirmed, PartialRelations, RelationsUnconfirmed
-from .forgejo_workflow import PartialTransition, header_end, header_field
+from .forgejo_workflow import PartialTransition, header_field
 
 UNFINISHED = (PartialTransition, ClaimUnconfirmed, PartialRelations, RelationsUnconfirmed)
 
@@ -53,7 +53,7 @@ class ForgejoHandoff:
             if task.task_id is None:
                 raise handoff.Refused(f"#{number}: the title has no card ID, so no `Task:` line can name it")
             holder = flow.claims.holder(number)
-            line = flow.live_line(task)
+            line = bool(flow.qa_scenario(task))
             takeable = (task.open and task.statuses == (flow.takeable_status,) and holder is None
                         and header_field(task.body, flow.form.executor_prefix) == flow.form.no_executor)
             if takeable:
@@ -94,22 +94,30 @@ class ForgejoBatch(ForgejoHandoff):
             flow = self.flow
             tasks = flow.tasks()
             task = next((item for item in tasks if item.number == number), None)
-            if task is None:
+            epic = flow.epic_of(task, tasks) if task is not None else None
+            if epic is None:
                 return None
-            for holder, branch, order in flow.batches(tasks):
-                if task.task_id not in order:
-                    continue
-                by_id = {item.task_id: item for item in tasks if item.task_id}
-                members = []
-                for task_id in order:
-                    item = by_id.get(task_id)
-                    if item is None:
-                        raise handoff.Refused(f"the queue of #{holder} names {task_id}, which has no card")
-                    members.append(handoff.Member(task_id, item.number, item.name,
-                                                  item.statuses[0] if len(item.statuses) == 1 else None, item.open,
-                                                  flow.live_line(item), flow.claims.holder(item.number)))
-                return handoff.BatchView(holder.number, branch, tuple(members))
-            return None
+            ordered = flow.batch_order(epic, tasks)
+            if any(item.task_id is None for item in ordered):
+                raise handoff.Refused(f"{epic.reference}: a subtask has no card ID, so no `Task:` line can name it")
+            members = tuple(handoff.Member(item.task_id, item.number, item.name, item.open,
+                                           bool(flow.qa_scenario(item)), flow.claims.holder(item.number))
+                            for item in ordered)
+            return handoff.BatchView(epic.number, flow.batch_branch(epic), members, bool(flow.qa_scenario(epic)))
+
+    def scenario(self, number):
+        """What the step `qa` is told to do: the «QA» blocks of the epic and of its subtasks in the batch's order, or
+        the card's own block when it is in no batch."""
+        with neutral(f"scenario of #{number}"):
+            flow = self.flow
+            tasks = flow.tasks()
+            task = next((item for item in tasks if item.number == number), None)
+            if task is None:
+                raise handoff.Refused(f"no card #{number}")
+            epic = flow.epic_of(task, tasks)
+            cards = [epic, *flow.batch_order(epic, tasks)] if epic is not None else [task]
+            return "\n\n".join(f"### {card.label}\n" + "\n".join(flow.qa_scenario(card))
+                                for card in cards if flow.qa_scenario(card))
 
     def settle(self, number, status, executor, hold=False):
         """`hold`: the executor keeps the card (a pause the run resumes from), else a held card is released into it."""
@@ -122,15 +130,3 @@ class ForgejoBatch(ForgejoHandoff):
                 flow.release(number, executor, status)
             else:
                 flow.set_status(number, status)
-
-    def drop_batch(self, holder):
-        with neutral(f"drop the batch line of #{holder}"):
-            flow = self.flow
-            task = flow.task(holder)
-            prefix = flow.form.batch_prefix
-            if header_field(task.body, prefix) == "—":
-                return
-            lines = task.body.splitlines()
-            end = header_end(lines)
-            lines = [f"{prefix} —" if i < end and line.startswith(prefix) else line for i, line in enumerate(lines)]
-            flow.set_body(holder, "\n".join(lines) + ("\n" if task.body.endswith("\n") else ""))

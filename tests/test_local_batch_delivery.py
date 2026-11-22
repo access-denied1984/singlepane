@@ -55,7 +55,7 @@ class FakeGate:
 
 class FakePort:
     """The tracker side of a batch as handoff.py promises it. Cards 1 and 2 are the batch's tasks, 3 is its check
-    task (the last of the queue), 9 is a card of another batch, 10 holds the queue."""
+    task (the last of the batch), 9 is a card of another batch, 10 is the epic."""
 
     def __init__(self, git_reader=None):
         self.cards = {
@@ -67,20 +67,23 @@ class FakePort:
         self.order = [1, 2, 3]
         self.branch = BRANCH
         self.writes = []                 # (number, status)
-        self.dropped = 0
         self.fail = {}                   # status -> how many writes fail
-        self.drop_fails = 0
         self.at_write = []               # what `git_reader` saw when a status was written
         self.git_reader = git_reader
 
+    @property
+    def dropped(self):
+        """1 once every member is closed: the epic is closed by its subtasks and the batch is gone."""
+        return int(all(not self.cards[n]["open"] for n in self.order))
+
     def batch(self, number):
-        if number not in self.order or self.branch is None:
+        if number not in self.order or self.branch is None or self.dropped:
             return None
         members = tuple(handoff.Member(task_id=self.cards[n]["task_id"], number=n, title=self.cards[n]["title"],
-                                       status=self.cards[n]["status"], open=self.cards[n]["open"],
-                                       live=self.cards[n]["live"], holder=self.cards[n]["holder"])
+                                       open=self.cards[n]["open"], live=self.cards[n]["live"],
+                                       holder=self.cards[n]["holder"])
                         for n in self.order)
-        return handoff.BatchView(holder=10, branch=self.branch, members=members)
+        return handoff.BatchView(epic=10, branch=self.branch, members=members, live=False)
 
     def settle(self, number, status, executor, hold=False):
         if self.fail.get(status):
@@ -92,13 +95,6 @@ class FakePort:
         if card["status"] != status:
             self.writes.append((number, status))
         card.update(status=status, holder=executor if hold else None, open=status != "merged")
-
-    def drop_batch(self, holder):
-        if self.drop_fails:
-            self.drop_fails -= 1
-            raise handoff.SettlePending("the body write failed")
-        self.dropped += 1
-        self.branch = None
 
 
 class BatchCase(unittest.TestCase):
@@ -137,8 +133,7 @@ class BatchCase(unittest.TestCase):
         return tree
 
     def integrate(self, tree, number, **kw):
-        kw.setdefault("executor", EXECUTOR)
-        return batch_delivery.integrate_member(self.repo, self.port, number, tree, branch=BRANCH,
+        return batch_delivery.integrate_member(self.repo, self.port, number, tree, branch=BRANCH, target="master",
                                                identity=self.identity, utc=True, wait=0.3, **kw)
 
     def ref(self, name=BRANCH):
@@ -152,7 +147,8 @@ class BatchCase(unittest.TestCase):
         self.integrate(self.task("two", 2, path="y.py", text="y = 2\n"), 2)
 
     def checker(self):
-        return batch_delivery.open_checker(self.repo, self.port, 3, self.repo / ".worktrees" / "qa", branch=BRANCH)
+        return batch_delivery.open_checker(self.repo, self.port, 3, self.repo / ".worktrees" / "qa", branch=BRANCH,
+                                           target="master")
 
     def deliver(self, tree, **kw):
         kw.setdefault("run_tests", lambda path: self.tests_run.append(str(path)) or True)
@@ -167,7 +163,7 @@ class BatchCase(unittest.TestCase):
 
 
 class IntegrateMember(BatchCase):
-    def test_a_task_is_merged_into_the_batch_branch_only_and_in_batch_follows_the_readback(self):
+    def test_a_task_is_merged_into_the_batch_branch_only_and_stays_with_its_run(self):
         tree = self.task("one", 1)
         head, master = git(tree, "rev-parse", "HEAD"), self.ref("master")
         old = self.ref()
@@ -178,9 +174,9 @@ class IntegrateMember(BatchCase):
         self.assertEqual(git(self.repo, "log", "-1", "--format=%s", merge), "Merge B.1 #1: First")
         self.assertEqual(git(self.repo, "log", "-1", "--format=%an <%ae>", merge), self.identity)
         self.assertEqual(self.ref("master"), master)
-        self.assertEqual(self.status(1), "in-batch")
-        # the status was written when Git already showed the merge on the branch
-        self.assertEqual(self.port.at_write, [(1, "in-batch", merge)])
+        self.assertEqual((self.status(1), self.port.cards[1]["holder"], self.port.writes), ("in-progress", EXECUTOR, []))
+        self.assertTrue(batch_delivery.in_batch(self.repo, BRANCH, "master", "B.1 #1"))
+        self.assertFalse(batch_delivery.in_batch(self.repo, BRANCH, "master", "B.2 #2"))
         self.assertEqual(git(self.origin, "for-each-ref", "--format=%(refname) %(objectname)"), self.origin_refs)
 
     def test_a_task_of_another_batch_is_refused_and_nothing_moves(self):
@@ -273,25 +269,12 @@ class IntegrateMember(BatchCase):
                 self.integrate(tree, 1)
         self.assertEqual((self.ref(), self.status(1)), (before, "in-progress"))
 
-    def test_a_failed_status_write_is_finished_by_the_repeat_without_a_second_merge(self):
-        tree = self.task("one", 1)
-        self.port.fail["in-batch"] = 1
-        with self.assertRaises(batch_delivery.StatusPending) as stopped:
-            self.integrate(tree, 1)
-        merge = self.ref()
-        self.assertEqual(stopped.exception.merge, merge)
-        self.assertEqual(self.status(1), "in-progress")        # neither finished nor freed by a guess
-        again = self.integrate(tree, 1)
-        self.assertEqual((again, self.ref()), (merge, merge))
-        self.assertEqual(len(self.merges(BRANCH)), 1)
-        self.assertEqual(self.status(1), "in-batch")
-
     def test_a_repeat_after_a_complete_integration_changes_nothing(self):
         tree = self.task("one", 1)
         merge = self.integrate(tree, 1)
         self.assertEqual(self.integrate(tree, 1), merge)
         self.assertEqual(len(self.merges(BRANCH)), 1)
-        self.assertEqual(self.port.writes, [(1, "in-batch")])
+        self.assertEqual(self.port.writes, [])
 
 
 class Checker(BatchCase):
@@ -310,19 +293,21 @@ class Checker(BatchCase):
 
     def test_a_closed_member_does_not_hold_the_checker(self):
         self.integrate(self.task("one", 1), 1)
-        self.port.cards[2].update(status="merged", open=False)
+        self.port.cards[2].update(status="merged", open=False, holder=None)
         self.checker()
 
     def test_only_the_last_card_of_the_queue_is_the_checker(self):
         self.both_in_batch()
         with self.assertRaises(batch_delivery.Foreign):
-            batch_delivery.open_checker(self.repo, self.port, 2, self.repo / ".worktrees" / "c2", branch=BRANCH)
+            batch_delivery.open_checker(self.repo, self.port, 2, self.repo / ".worktrees" / "c2", branch=BRANCH,
+                                         target="master")
 
     def test_a_second_checker_worktree_is_refused_by_git_and_leaves_one(self):
         self.both_in_batch()
         self.checker()
         with self.assertRaises(batch_delivery.CheckerOpen):
-            batch_delivery.open_checker(self.repo, self.port, 3, self.repo / ".worktrees" / "c2", branch=BRANCH)
+            batch_delivery.open_checker(self.repo, self.port, 3, self.repo / ".worktrees" / "c2", branch=BRANCH,
+                                         target="master")
 
 
 class Deliver(BatchCase):
@@ -345,17 +330,18 @@ class Deliver(BatchCase):
         self.assertEqual(self.port.dropped, 1)
         self.assertEqual(git(self.origin, "for-each-ref", "--format=%(refname) %(objectname)"), self.origin_refs)
 
-    def test_the_batch_line_goes_after_every_status_and_a_status_follows_the_merge(self):
+    def test_every_member_is_finished_in_the_order_of_the_batch_by_the_executor_that_holds_it(self):
         self.all_live_none()
         self.both_in_batch()
         tree = self.checker()
-        self.port.at_write.clear()
+        self.port.cards[1]["holder"] = "harness:acme-1"
+        self.port.cards[2]["holder"] = "harness:acme-2"
         order = []
-        real_drop, real_settle = self.port.drop_batch, self.port.settle
-        self.port.drop_batch = lambda holder: (order.append("drop"), real_drop(holder))
-        self.port.settle = lambda n, s, e: (order.append((n, s)), real_settle(n, s, e))
+        real = self.port.settle
+        self.port.settle = lambda n, s, e: (order.append((n, s, e)), real(n, s, e))
         self.deliver(tree)
-        self.assertEqual(order, [(1, "merged"), (2, "merged"), (3, "merged"), "drop"])
+        self.assertEqual(order, [(1, "merged", "harness:acme-1"), (2, "merged", "harness:acme-2"),
+                                 (3, "merged", EXECUTOR)])
 
     def test_failing_final_tests_merge_nothing_and_write_nothing(self):
         self.all_live_none()
@@ -365,13 +351,14 @@ class Deliver(BatchCase):
         with self.assertRaises(batch_delivery.TestsFailed):
             self.deliver(tree, run_tests=lambda path: False)
         self.assertEqual((self.ref("master"), self.port.dropped), (master, 0))
-        self.assertEqual([self.status(n) for n in (1, 2)], ["in-batch"] * 2)
+        self.assertEqual([self.status(n) for n in (1, 2)], ["in-progress"] * 2)
 
-    def test_the_checker_is_last_and_a_member_not_in_batch_stops_the_delivery(self):
+    def test_the_last_card_is_last_and_a_member_that_is_in_no_batch_stops_the_delivery(self):
         self.all_live_none()
-        self.both_in_batch()
+        self.integrate(self.task("one", 1), 1)
+        self.port.cards[2].update(open=False, holder=None)
         tree = self.checker()
-        self.port.cards[2].update(status="in-progress")      # a member came back to work after the checker opened
+        self.port.cards[2].update(open=True)      # a member closed meanwhile is open again and was never merged in
         with self.assertRaises(batch_delivery.NotReady):
             self.deliver(tree)
         self.assertEqual(self.tests_run, [])
@@ -461,8 +448,8 @@ class Deliver(BatchCase):
             self.deliver(tree)
         merges = self.merges("master")
         self.assertEqual(len(merges), 1)
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["merged", "in-batch", "in-progress"])
-        self.assertEqual(self.port.dropped, 0)          # the batch line stays until every status is written
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["merged", "in-progress", "in-progress"])
+        self.assertEqual(self.port.dropped, 0)          # the epic closes with its last subtask
         self.port.settle = real
         result = self.deliver(tree)
         self.assertEqual(result.phase, "MERGED")
@@ -470,17 +457,6 @@ class Deliver(BatchCase):
         self.assertEqual([self.status(n) for n in (1, 2, 3)], ["merged"] * 3)
         self.assertEqual(self.port.dropped, 1)
         self.assertEqual(self.tests_run, [str(tree)])    # the recovery does not test or merge again
-
-    def test_a_failed_removal_of_the_batch_line_is_repeated_alone(self):
-        self.all_live_none()
-        self.both_in_batch()
-        tree = self.checker()
-        self.port.drop_fails = 1
-        with self.assertRaises(batch_delivery.StatusPending):
-            self.deliver(tree)
-        merges = self.merges("master")
-        self.deliver(tree)
-        self.assertEqual((self.merges("master"), self.port.dropped), (merges, 1))
 
     # ---- the table of deliveries is the project's, not the core's
 
@@ -513,7 +489,7 @@ class Deliver(BatchCase):
         self.assertEqual(self.check.calls, [(head, "before")])
         self.assertEqual(self.tests_run, [str(tree)])              # the final run comes first, the scenario after it
         self.assertEqual((self.ref("master"), self.port.dropped, self.gate.asked), (master, 0, []))
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-batch", "in-batch", "in-progress"])
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-progress", "in-progress", "in-progress"])
 
     def test_a_passed_check_of_this_head_lets_the_merge_through_and_every_member_is_merged_live(self):
         tree = self.before_the_merge()
@@ -557,7 +533,7 @@ class Deliver(BatchCase):
             self.deliver(tree)
         self.assertIn("the door stays shut", str(stopped.exception))
         self.assertEqual((self.ref("master"), self.port.dropped), (master, 0))
-        self.assertEqual([self.status(n) for n in (1, 2)], ["in-batch"] * 2)
+        self.assertEqual([self.status(n) for n in (1, 2)], ["in-progress"] * 2)
 
     def test_a_result_made_on_another_head_is_refused_and_nothing_is_merged(self):
         tree = self.before_the_merge()
@@ -619,8 +595,10 @@ class Deliver(BatchCase):
         self.assertEqual(self.check.calls, [])
 
     def test_the_check_is_not_asked_while_a_member_is_not_in_the_batch(self):
-        tree = self.before_the_merge()
-        self.port.cards[2].update(status="in-progress")
+        self.integrate(self.task("one", 1, path="server/app.py", text="app = 2\n"), 1)
+        self.port.cards[2].update(open=False, holder=None)
+        tree = self.checker()
+        self.port.cards[2].update(open=True)
         with self.assertRaises(batch_delivery.NotReady):
             self.deliver(tree)
         self.assertEqual((self.check.calls, self.tests_run), ([], []))
@@ -688,12 +666,12 @@ class Deliver(BatchCase):
         self.assertEqual((result.phase, result.mode), ("LIVE_PENDING", "after"))
         return tree, head
 
-    def test_after_a_yes_it_merges_awaits_the_check_of_the_head_and_keeps_the_batch_line(self):
+    def test_after_a_yes_it_merges_awaits_the_check_of_the_head_and_keeps_the_members_with_the_run(self):
         tree, head = self.merged_after_the_gate()
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-batch", "in-batch", "in-progress"])
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-progress", "in-progress", "in-progress"])
         self.assertEqual((len(self.merges("master")), self.port.dropped, self.check.calls), (1, 0, [(head, "after")]))
 
-    def test_the_check_after_the_merge_that_passes_merges_every_member_and_removes_the_batch_line(self):
+    def test_the_check_after_the_merge_that_passes_merges_every_member_and_the_epic_closes(self):
         tree, head = self.merged_after_the_gate()
         merges = self.merges("master")
         self.check.says(head, "after")
@@ -716,7 +694,7 @@ class Deliver(BatchCase):
         self.port.settle = settle
         with self.assertRaises(batch_delivery.StatusPending):
             self.deliver(tree)
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["merged", "in-batch", "in-progress"])
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["merged", "in-progress", "in-progress"])
         mark = len(self.port.writes)
         self.assertEqual(self.deliver(tree).phase, "MERGED")
         self.assertEqual(self.port.writes[mark:], [(2, "merged"), (3, "merged")])   # card 1 untouched
@@ -728,7 +706,7 @@ class Deliver(BatchCase):
         with self.assertRaises(batch_delivery.QaFailed) as stopped:
             self.deliver(tree)
         self.assertEqual(stopped.exception.merged, self.merges("master")[0])
-        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-batch", "in-batch", "in-progress"])
+        self.assertEqual([self.status(n) for n in (1, 2, 3)], ["in-progress", "in-progress", "in-progress"])
         self.assertEqual(self.port.dropped, 0)
 
     def test_nothing_here_ever_marks_a_check_done_that_was_not_brought_for_this_head(self):
@@ -747,11 +725,13 @@ class Deliver(BatchCase):
             self.deliver(tree, evidence=object())
 
     def test_classification_follows_the_runbook_table(self):
-        member = lambda live: handoff.Member("A.1", 1, "t", "in-batch", True, live, None)       # noqa: E731
-        self.assertEqual(batch_delivery.classify([member(False)], set()), "plain")
-        self.assertEqual(batch_delivery.classify([member(False)], {"server"}), "plain")
-        self.assertEqual(batch_delivery.classify([member(True)], {"server"}), "before")
-        self.assertEqual(batch_delivery.classify([member(True), member(False)], set()), "after")
+        member = lambda live: handoff.Member("A.1", 1, "t", True, live, None)       # noqa: E731
+        view = lambda *members, live=False: handoff.BatchView(10, "batch/x", members, live)       # noqa: E731
+        self.assertEqual(batch_delivery.classify(view(member(False)), set()), "plain")
+        self.assertEqual(batch_delivery.classify(view(member(False)), {"server"}), "plain")
+        self.assertEqual(batch_delivery.classify(view(member(True)), {"server"}), "before")
+        self.assertEqual(batch_delivery.classify(view(member(True), member(False)), set()), "after")
+        self.assertEqual(batch_delivery.classify(view(member(False), live=True), {"server"}), "before")      # the epic's QA block
 
 
 if __name__ == "__main__":
