@@ -3,9 +3,11 @@ corkboard (`hermes corkboard add --kind yes_no`, dedupe key `harness:<action>:<s
 the next pass go on, No or a dismissed pin stops it. `auto` goes at once.
 
 The answer is read from corkboard's own database (`<hermes root>/plugin-data/corkboard/data.db`, read-only): the
-CLI prints no answers. A missing database or pin counts as no answer yet.
+CLI prints no answers. A missing database or pin counts as no answer yet. A new question is also sent to the owner's channel (`notify`) with
+the command that answers it.
 """
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -22,6 +24,8 @@ def corkboard_pin(argv):
         why = (done.stderr or done.stdout).strip()[-200:]
         alarms.fallback(f"approval question not pinned: {argv[3] if len(argv) > 3 else argv}", why)
         alarms.report(f"approval question not pinned: {why}")
+        return None
+    return done.stdout
 
 
 def pinned(db, key):
@@ -39,15 +43,19 @@ def pinned(db, key):
     return row
 
 
-def gate(controls_path, action, subject, *, title, question, link=None, db=DB, pin=corkboard_pin):
+def gate(controls_path, action, subject, *, title, question, link=None, db=DB, pin=corkboard_pin, notify=None):
     """`go`, `wait` or `stop` for one action on one subject (a run and its commit, a PR and its head)."""
     if controls.load(controls_path)["approvals"].get(action) != "ask":
         return "go"
     key = f"harness:{action}:{subject}"
     row = pinned(db, key)
     if row is None:
-        pin(["hermes", "corkboard", "add", title, "--kind", "yes_no", "--question", question,
-             *(["--link", link] if link else []), "--dedupe-key", key])
+        added = pin(["hermes", "corkboard", "add", title, "--kind", "yes_no", "--question", question,
+                     *(["--link", link] if link else []), "--dedupe-key", key])
+        found = re.match(r"pinned (\S+)", added or "")
+        if notify and found:
+            notify("\n".join([title, question, *([link] if link else []),
+                              f"Ответ: /corkboard answer {found.group(1)} yes  или  no"]))
         return "wait"
     status, answer = row
     if status == "done":

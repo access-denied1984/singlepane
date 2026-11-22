@@ -309,7 +309,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     publish, merged cards), then, as far as the work mode allows (modes.py), the ready cards of each project's
     `epics` start (see next_cards.py)."""
     if not dry_run:
-        gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file))
+        gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
         for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate).items()
                            if swept else ()):
@@ -324,7 +324,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     jobs = controls.load(controls_path_of_mode(mode_file))["jobs"]
     if not dry_run and jobs["review_colleagues"]:
         try:
-            colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file)),
+            colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify),
                                   colleague_reviews.gh_head, colleague_reviews.gh_post, notify)
         except (subprocess.CalledProcessError, OSError) as error:
             alarms.report(f"colleague reviews not handled: {error}")
@@ -448,7 +448,7 @@ def acting_project(project, pull_requests=False):
 
 def run_kanban_command(args, machine):
     notify = notifier(machine)
-    gate = functools.partial(approvals.gate, controls_path(args.config))
+    gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
     try:
         if args.action == "sweep":
             swept = [p for p in machine.projects.values() if delivery.acts(p)]

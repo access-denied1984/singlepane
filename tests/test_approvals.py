@@ -47,6 +47,28 @@ class Gate(unittest.TestCase):
         self.assertEqual(argv[argv.index("--dedupe-key") + 1], "harness:open_pr:acme-1586@abc")
         self.assertEqual(argv[argv.index("--link") + 1], "https://t/1586")
 
+    def test_a_new_question_is_also_sent_to_the_owner_with_the_answer_command(self):
+        controls.update(self.controls, approvals={"open_pr": "ask"})
+        sent = []
+        self.pin = lambda argv: "pinned 89fccdef Open the PR of ACME-1586?"
+        approvals.gate(self.controls, "open_pr", "acme-1586@abc", title="Open the PR of ACME-1586?",
+                       question="The check passed at abc.", link="https://t/1586", db=self.db, pin=self.pin,
+                       notify=sent.append)
+        self.assertEqual(len(sent), 1)
+        for part in ("Open the PR of ACME-1586?", "The check passed at abc.", "https://t/1586",
+                     "/corkboard answer 89fccdef yes"):
+            self.assertIn(part, sent[0])
+
+    def test_an_open_pin_does_not_notify_again_and_a_failed_pin_does_not_notify(self):
+        controls.update(self.controls, approvals={"open_pr": "ask"})
+        sent = []
+        self.answer("open_pr:acme-1586@abc", "open", None)
+        approvals.gate(self.controls, "open_pr", "acme-1586@abc", title="t", question="q", db=self.db,
+                       pin=lambda argv: "pinned 1 t", notify=sent.append)
+        approvals.gate(self.controls, "open_pr", "other", title="t", question="q", db=self.db,
+                       pin=lambda argv: None, notify=sent.append)
+        self.assertEqual(sent, [])
+
     def test_an_open_pin_is_not_pinned_again(self):
         controls.update(self.controls, approvals={"open_pr": "ask"})
         self.answer("open_pr:acme-1586@abc", "open", None)
