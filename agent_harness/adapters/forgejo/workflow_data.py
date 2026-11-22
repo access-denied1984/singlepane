@@ -18,12 +18,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-OPEN, CLOSED, WHEN_DEPENDENCIES_CLOSE = "open", "closed", "when-dependencies-close"
-STATES = (OPEN, CLOSED, WHEN_DEPENDENCIES_CLOSE)
-TAKEABLE, WAITING, ACTIVE, EPICS = "takeable", "waiting", "active", "epics"
-SECTIONS = (TAKEABLE, WAITING, ACTIVE, EPICS)
+OPEN, CLOSED = "open", "closed"
+STATES = (OPEN, CLOSED)
+TAKEABLE, WAITING, ACTIVE = "takeable", "waiting", "active"
+SECTIONS = (TAKEABLE, WAITING, ACTIVE)
 NEEDS = ("owner-question", "owner-or-first-open-question")
-ROLES = ("takeable", "working", "epic", "idea", "owner")
+ROLES = ("takeable", "working", "idea", "owner", "merged")
 COLUMN_EVENTS = ("started", "pr_open", "fix", "published", "merged")
 TABLES = ("events", "definitions", "form")
 NAME_RE = re.compile(r"[a-z][a-z0-9-]*")
@@ -270,11 +270,13 @@ def parse_statuses(raw: Any) -> Statuses:
     absent = [role for role in ROLES if role not in events]
     if absent:
         raise _fail("events", f"missing role(s) {', '.join(absent)}")
-    epic, takeable, working = (definitions[events[role]] for role in ("epic", "takeable", "working"))
-    if epic.state != WHEN_DEPENDENCIES_CLOSE:
-        raise _fail(f"definitions.{epic.name}.state", f"the epic role needs {WHEN_DEPENDENCIES_CLOSE}")
-    if not epic.with_children:
-        raise _fail(f"definitions.{epic.name}.with_children", "the epic role needs with_children = true")
+    takeable, working, idea, merged = (definitions[events[role]] for role in ("takeable", "working", "idea", "merged"))
+    for role, definition in (("working", working), ("idea", idea), ("merged", merged)):
+        if not definition.with_children:
+            raise _fail(f"definitions.{definition.name}.with_children",
+                        f"the {role} role needs with_children = true: a card with subtasks takes it from its subtasks")
+    if merged.state != CLOSED:
+        raise _fail(f"definitions.{merged.name}.state", "the merged role needs state = closed")
     if takeable.section != TAKEABLE:
         raise _fail(f"definitions.{takeable.name}.section", f"the takeable role needs section = {TAKEABLE!r}")
     if working.state != OPEN:

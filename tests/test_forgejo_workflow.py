@@ -28,14 +28,13 @@ FLOW_RAW["form"]["required_header"] = ["Примечание:"]
 EXPECTED = [
     ("idea", "#c5cae9", "open", True, None, False),
     ("ready", "#64b5f6", "open", False, "takeable", True),
-    ("in-progress", "#ffb74d", "open", False, "active", True),
-    ("epic", "#7986cb", "when-dependencies-close", True, "epics", False),
+    ("in-progress", "#ffb74d", "open", True, "active", True),
     ("needs-owner", "#e57373", "open", False, "waiting", False),
-        ("merged", "#81c784", "closed", False, None, True),
+        ("done", "#81c784", "closed", True, None, True),
     ("cancelled", "#9e9e9e", "closed", True, None, False),
 ]
-CLOSING = ["merged", "cancelled"]
-WITH_CHILDREN = ["idea", "epic", "cancelled"]
+CLOSING = ["done", "cancelled"]
+WITH_CHILDREN = ["idea", "in-progress", "done", "cancelled"]
 OWNER = "\n## Вопрос владельцу\nКакой порт брать?\n"
 LIVE = "Примечание: на стенде"
 GOAL = "## Цель\nСделать.\n"
@@ -55,14 +54,14 @@ class Definitions(unittest.TestCase):
     def test_roles_name_definitions(self):
         parsed = workflow_data.parse_statuses(RAW)
         self.assertEqual((parsed.event("takeable"), parsed.event("working"),
-                          parsed.event("epic"), parsed.event("idea"), parsed.event("owner")),
-                         ("ready", "in-progress", "epic", "idea", "needs-owner"))
+                          parsed.event("idea"), parsed.event("owner"), parsed.event("merged")),
+                         ("ready", "in-progress", "idea", "needs-owner", "done"))
 
     def test_changing_a_colour_or_a_meaning_or_a_section_is_a_data_change(self):
         raw = copy.deepcopy(RAW)
-        raw["definitions"]["merged"].update(color="#000001", meaning="другое", section="waiting")
+        raw["definitions"]["done"].update(color="#000001", meaning="другое", section="waiting")
         parsed = workflow_data.parse_statuses(raw)
-        merged = parsed.definitions["merged"]
+        merged = parsed.definitions["done"]
         self.assertEqual((merged.color, merged.meaning, merged.section), ("#000001", "другое", "waiting"))
 
     def test_the_flat_form_of_other_projects_is_not_structured(self):
@@ -93,8 +92,8 @@ class Validation(unittest.TestCase):
 
     def test_a_missing_role(self):
         raw = copy.deepcopy(RAW)
-        del raw["events"]["epic"]
-        self.refused(raw, "epic")
+        del raw["events"]["idea"]
+        self.refused(raw, "idea")
 
     def test_an_unknown_event(self):
         raw = copy.deepcopy(RAW)
@@ -125,13 +124,17 @@ class Validation(unittest.TestCase):
         raw["definitions"]["needs-owner"]["need_text"] = "x"
         self.refused(raw, "needs-owner.*need")
 
-    def test_the_epic_must_close_with_its_dependencies_and_take_children(self):
+    def test_the_statuses_an_epic_takes_from_its_subtasks_take_children(self):
+        for name in ("idea", "in-progress", "done"):
+            with self.subTest(status=name):
+                raw = copy.deepcopy(RAW)
+                raw["definitions"][name]["with_children"] = False
+                self.refused(raw, f"{name}.*with_children")
+
+    def test_the_status_that_ends_a_card_is_closed(self):
         raw = copy.deepcopy(RAW)
-        raw["definitions"]["epic"]["state"] = "open"
-        self.refused(raw, "epic.*when-dependencies-close")
-        raw = copy.deepcopy(RAW)
-        raw["definitions"]["epic"]["with_children"] = False
-        self.refused(raw, "epic.*with_children")
+        raw["definitions"]["done"]["state"] = "open"
+        self.refused(raw, "done.*state")
 
     def test_the_takeable_role_needs_the_takeable_section(self):
         raw = copy.deepcopy(RAW)
@@ -211,7 +214,7 @@ class ConfigCase(unittest.TestCase):
         machine = self.load(ACME.read_text(encoding="utf-8"))
         statuses = machine.projects["acme"].statuses
         self.assertTrue(workflow_data.is_structured(statuses))
-        self.assertEqual(len(statuses["definitions"]), 7)
+        self.assertEqual(len(statuses["definitions"]), 6)
 
     def test_a_broken_table_stops_the_load_before_any_run(self):
         text = ACME.read_text(encoding="utf-8").replace('takeable = "ready"', 'takeable = "nowhere"')
@@ -294,44 +297,65 @@ class FlowCase(RelationsCase):
 class Matrix(FlowCase):
     def test_every_status_sets_its_label_and_its_state(self):
         for name, _, state, _, _, _ in EXPECTED:
-            if name == "epic":
-                continue
             with self.subTest(status=name):
                 number = self.add(f"M-{name}", "idea", extra=OWNER if name == "needs-owner" else "")
                 self.flow().set_status(number, name)
                 self.assertEqual(self.status_of(number), [f"status/{name}"])
                 self.assertEqual(self.issue(number)["state"], "closed" if state == "closed" else "open")
 
-    def test_the_epic_closes_with_its_dependencies_and_opens_without_them(self):
-        lone = self.add("E-1", "idea", body="Примечание: —\n\n## Цель\nx\n")
-        self.flow().set_status(lone, "epic")
-        self.assertEqual(self.issue(lone)["state"], "open")          # no dependencies: stays open
-        closed = self.add("E-2", "merged", state="closed")
-        epic = self.add("E-3", "idea", deps=[closed])
-        self.flow().set_status(epic, "epic")
-        self.assertEqual(self.issue(epic)["state"], "closed")
-        pending = self.add("E-4", "ready")
-        self.server.deps[epic].append(pending)
-        self.flow().set_status(epic, "epic")
-        self.assertEqual(self.issue(epic)["state"], "open")
+    def test_an_epic_takes_its_status_from_its_subtasks(self):
+        epic = self.add("E-1", "idea")
+        first, second = self.add("E-2", "ready", parent=epic), self.add("E-3", "ready", parent=epic)
+        self.server.deps[epic] = [first, second]
+        self.flow().settle_epic(epic)
+        self.assertEqual((self.status_of(epic), self.issue(epic)["state"]), (["status/idea"], "open"))
+        self.flow().claim(first, "hermes:one")
+        self.assertEqual((self.status_of(epic), self.issue(epic)["state"]), (["status/in-progress"], "open"))
+        self.flow().release(first, "hermes:one", "done")
+        self.assertEqual((self.status_of(epic), self.issue(epic)["state"]), (["status/in-progress"], "open"))
+        self.flow().set_status(second, "done")
+        self.assertEqual((self.status_of(epic), self.issue(epic)["state"]), (["status/done"], "closed"))
+        self.flow().set_status(second, "ready")
+        self.assertEqual((self.status_of(epic), self.issue(epic)["state"]), (["status/in-progress"], "open"))
+
+    def test_an_epic_whose_subtasks_are_not_started_is_an_idea_again(self):
+        epic = self.add("E-4", "in-progress")
+        child = self.add("E-5", "in-progress", parent=epic)
+        self.server.deps[epic] = [child]
+        self.flow().set_status(child, "ready")
+        self.assertEqual(self.status_of(epic), ["status/idea"])
+
+    def test_an_epic_that_waits_for_an_owner_answer_in_a_subtask_is_in_progress(self):
+        epic = self.add("E-6", "idea")
+        child = self.add("E-7", "idea", parent=epic, extra=OWNER)
+        self.server.deps[epic] = [child]
+        self.flow().set_status(child, "needs-owner")
+        self.assertEqual(self.status_of(epic), ["status/in-progress"])
+
+    def test_a_cancelled_epic_keeps_its_status(self):
+        epic = self.add("E-8", "cancelled", state="closed")
+        child = self.add("E-9", "ready", parent=epic)
+        self.server.deps[epic] = [child]
+        self.flow().claim(child, "hermes:one")
+        self.assertEqual(self.status_of(epic), ["status/cancelled"])
 
     def test_an_unknown_status_is_refused_before_any_write(self):
         number = self.add("U-1", "idea")
         with self.assertRaises(Refused):
-            self.flow().set_status(number, "done")
+            self.flow().set_status(number, "finished")
         self.assertEqual(self.writes(), [])
 
     def test_an_epic_with_children_takes_only_the_with_children_statuses(self):
         for name, *_ in EXPECTED:
             with self.subTest(status=name):
-                epic = self.add(f"P-{name}", "epic")
+                epic = self.add(f"P-{name}", "idea")
                 child = self.add(f"P-{name}-1", "ready", parent=epic)
                 self.server.deps[epic] = [child]
                 self.writes()
-                if name in ("idea", "epic"):
+                if name in ("idea", "in-progress"):
                     self.flow().set_status(epic, name)
                     self.assertEqual(self.status_of(epic), [f"status/{name}"])
-                elif name == "cancelled":       # allowed for a card with children, closed only when they are
+                elif name in ("cancelled", "done"):       # allowed for a card with children, closed only when they are
                     with self.assertRaisesRegex(Refused, "cannot be closed"):
                         self.flow().set_status(epic, name)
                     self.assertEqual(self.writes(), [])
@@ -368,7 +392,7 @@ class Form(FlowCase):
 
     def test_a_prepared_status_needs_the_live_check_line(self):
         number = self.add("F-1", "idea", body="Примечание:\n\n## Цель\nx\n")
-        for status in ("ready", "in-progress", "merged"):
+        for status in ("ready", "in-progress", "done"):
             with self.subTest(status=status):
                 self.refused_before_writing(number, status, "Примечание")
 
@@ -402,7 +426,7 @@ class Form(FlowCase):
 
     def test_open_questions_stop_a_prepared_or_closing_status_and_not_an_idea(self):
         number = self.add("F-7", "idea", extra="\n## Открытые вопросы\n- что?\n")
-        for status in ("ready", "merged", "cancelled"):
+        for status in ("ready", "done", "cancelled"):
             with self.subTest(status=status):
                 self.refused_before_writing(number, status, "Открытые вопросы")
         self.flow().set_status(number, "idea")
@@ -459,7 +483,7 @@ class Form(FlowCase):
         self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: —\n"))
         flow.set_status(number, "in-progress")
         self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: да\n"))
-        flow.set_status(number, "merged")
+        flow.set_status(number, "done")
         self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: да\n"))
         flow.set_status(number, "idea")
         self.assertTrue(self.issue(number)["body"].startswith("Начало выполнения: —\n"))
@@ -475,7 +499,7 @@ class Create(FlowCase):
         self.assertEqual(self.writes(), [])
 
     def test_a_card_is_created_with_labels_parent_blockers_state_and_the_owner_word(self):
-        parent = self.add("N-P", "epic")
+        parent = self.add("N-P", "idea")
         blocker = self.add("N-B", "ready")
         made = self.flow().create("N-2", "Новая", "idea", "Примечание: —\n\n## Цель\nx\n", ["agent"],
                                   parent="N-P", blocked_by=[f"#{blocker}"], owner_word="  ок   делай ")
@@ -494,7 +518,7 @@ class Create(FlowCase):
             ("bad id", dict(task_id="n-5"), "ID"),
             ("duplicate", dict(task_id="N-3"), "already exists"),
             ("bad name", dict(name="a\nb"), "name"),
-            ("bad status", dict(status="done"), "done"),
+            ("bad status", dict(status="finished"), "finished"),
             ("no module", dict(modules=[]), "module"),
             ("unknown module", dict(modules=["zz"]), "zz"),
             ("not an epic parent", dict(parent="N-4"), "N-4"),
@@ -502,7 +526,7 @@ class Create(FlowCase):
             ("open questions", dict(body="## Открытые вопросы\n- x\n"), "Открытые вопросы"),
             ("parent is a blocker", dict(parent="N-P", blocked_by=["N-P"]), "parent"),
         ]
-        self.add("N-P", "epic")
+        self.add("N-P", "idea")
         for name, change, text in cases:
             args = dict(task_id="N-9", name="Имя", status="idea", body="Примечание: —\n\n## Цель\nx\n",
                         modules=["agent"], owner_word="ок")
@@ -550,7 +574,7 @@ class ClaimRelease(FlowCase):
 
     def test_an_idea_a_closed_card_and_a_bad_executor_are_refused_before_any_write(self):
         idea = self.add("C-4", "idea")
-        closed = self.add("C-5", "merged", state="closed")
+        closed = self.add("C-5", "done", state="closed")
         ready = self.add("C-6", "ready")
         self.writes()
         for number, executor, text in ((idea, "x", "idea"), (closed, "x", "is closed"),
@@ -571,13 +595,13 @@ class ClaimRelease(FlowCase):
         self.assertEqual(self.writes(), [])
 
     def test_a_card_with_children_is_not_claimed(self):
-        epic = self.add("C-10", "epic")
+        epic = self.add("C-10", "idea")
         self.add("C-11", "ready", parent=epic)
         with self.assertRaises(Refused):
             self.flow().claim(epic, "x")
 
     def test_a_blocker_whose_work_is_in_the_batch_branch_does_not_block_a_claim(self):
-        epic = self.add("C-14", "epic")
+        epic = self.add("C-14", "idea")
         mate = self.add("C-12", "in-progress", parent=epic)
         last = self.add("C-13", "ready", parent=epic, deps=[mate])
         flow = self.flow(probe=lambda flow, task, tasks=None: task.number == mate)
@@ -599,7 +623,7 @@ class ClaimRelease(FlowCase):
     def test_a_release_to_a_later_status_keeps_the_execution_marker(self):
         number = self.add("C-16", "ready")
         self.flow().claim(number, "hermes:one")
-        self.flow().release(number, "hermes:one", "merged")
+        self.flow().release(number, "hermes:one", "done")
         body = self.issue(number)["body"]
         self.assertTrue(body.startswith("Начало выполнения: да\n"))
         self.assertIn("Исполнитель: —", body)
@@ -628,7 +652,7 @@ class ClaimRelease(FlowCase):
         self.flow().claim(number, "hermes:one")
         self.flow().release(number, "hermes:one", "ready")
         self.writes()
-        for status in ("ready", "merged"):
+        for status in ("ready", "done"):
             with self.assertRaisesRegex(Refused, "not assigned"):
                 self.flow().release(number, "hermes:one", status)
         self.assertEqual(self.writes(), [])
@@ -659,8 +683,8 @@ class ClaimRelease(FlowCase):
 
 class Cascade(FlowCase):
     def chain(self):
-        top = self.add("K-1", "epic")
-        mid = self.add("K-2", "epic", parent=top)
+        top = self.add("K-1", "idea")
+        mid = self.add("K-2", "idea", parent=top)
         child = self.add("K-3", "in-progress", parent=mid)
         return top, mid, child
 
@@ -668,19 +692,19 @@ class Cascade(FlowCase):
         top, mid, child = self.chain()
         self.server.refusals[("PATCH", f"/issues/{mid}")] = (500, "boom")
         with self.assertRaises(PartialTransition) as stopped:
-            self.flow().set_status(child, "merged")
+            self.flow().set_status(child, "done")
         self.assertEqual(self.issue(child)["state"], "closed")
         self.assertEqual((self.issue(mid)["state"], self.issue(top)["state"]), ("open", "open"))
         self.assertIn("set_status", str(stopped.exception))
         self.writes()
-        self.flow().set_status(child, "merged")
+        self.flow().set_status(child, "done")
         self.assertEqual((self.issue(mid)["state"], self.issue(top)["state"]), ("closed", "closed"))
         self.assertEqual(self.server.comments, {})
         self.assertFalse([w for w in self.writes() if w[1].endswith("/comments")])
 
     def test_a_repeat_after_a_reopen_stopped_midway_opens_the_whole_chain(self):
         top, mid, child = self.chain()
-        self.flow().set_status(child, "merged")
+        self.flow().set_status(child, "done")
         self.assertEqual((self.issue(mid)["state"], self.issue(top)["state"]), ("closed", "closed"))
         self.server.refusals[("PATCH", f"/issues/{top}")] = (500, "boom")
         with self.assertRaises(PartialTransition):
@@ -694,26 +718,26 @@ class Cascade(FlowCase):
         plain = self.add("K-4", "in-progress")
         child = self.add("K-5", "in-progress")
         self.server.deps[plain] = [child]
-        self.flow().set_status(child, "merged")
+        self.flow().set_status(child, "done")
         self.assertEqual(self.issue(plain)["state"], "open")
 
     def test_a_failure_of_the_first_write_is_not_partial(self):
         _, _, child = self.chain()
         self.server.refusals[("PUT", f"/issues/{child}/labels")] = (500, "boom")
         with self.assertRaises(Exception) as stopped:
-            self.flow().set_status(child, "merged")
+            self.flow().set_status(child, "done")
         self.assertNotIsInstance(stopped.exception, PartialTransition)
 
     def test_set_parent_moves_the_card_and_settles_the_old_and_the_new_parent(self):
-        old = self.add("K-6", "epic")
-        child = self.add("K-7", "merged", parent=old, state="closed")
-        self.flow().set_status(old, "epic")
+        old = self.add("K-6", "idea")
+        child = self.add("K-7", "done", parent=old, state="closed")
+        self.flow().settle_epic(old)
         self.assertEqual(self.issue(old)["state"], "closed")
-        new = self.add("K-8", "epic")
+        new = self.add("K-8", "idea")
         self.server.deps[new] = [self.add("K-9", "ready")]
-        self.flow().set_status(new, "epic")
+        self.flow().settle_epic(new)
         self.flow().set_parent(child, new)
-        self.assertEqual(self.issue(old)["state"], "open")        # no child left: an epic without dependencies is open
+        self.assertEqual(self.issue(old)["state"], "closed")      # no child left: a plain card keeps its status
         self.assertEqual(self.issue(child)["body"].splitlines()[0], f"Родитель: #{new}")
         self.assertEqual(self.issue(new)["state"], "open")
         self.assertNotIn(child, self.server.deps.get(old, []))
@@ -721,7 +745,7 @@ class Cascade(FlowCase):
     def test_a_parent_must_be_an_open_card_that_takes_children(self):
         child = self.add("K-10", "ready")
         plain = self.add("K-11", "ready")
-        closed = self.add("K-12", "merged", state="closed")
+        closed = self.add("K-12", "cancelled", state="closed")
         self.writes()
         for parent, text in ((plain, "K-11"), (closed, "is closed")):
             with self.assertRaisesRegex(Refused, text):
@@ -732,25 +756,26 @@ class Cascade(FlowCase):
         child = self.add("K-13", "ready")
         idea = self.add("K-14", "idea")
         self.flow().set_parent(child, idea)
-        done = self.add("K-15", "merged", state="closed")
-        epic = self.add("K-16", "epic", state="closed", deps=[done])
+        done = self.add("K-15", "done", state="closed")
+        epic = self.add("K-16", "done", state="closed", deps=[done])
         self.flow().set_parent(self.add("K-17", "ready"), epic)
 
     def test_block_and_unblock_settle_the_blocked_epic(self):
-        done = self.add("K-18", "merged", state="closed")
-        epic = self.add("K-19", "epic", deps=[done])
-        self.flow().set_status(epic, "epic")
-        self.assertEqual(self.issue(epic)["state"], "closed")
+        epic = self.add("K-19", "idea")
+        done = self.add("K-18", "done", state="closed", parent=epic)
+        self.server.deps[epic] = [done]
+        self.flow().settle_epic(epic)
+        self.assertEqual((self.status_of(epic), self.issue(epic)["state"]), (["status/done"], "closed"))
         pending = self.add("K-20", "ready")
         self.flow().block(epic, pending)
-        self.assertEqual(self.issue(epic)["state"], "open")
+        self.assertEqual((self.status_of(epic), self.issue(epic)["state"]), (["status/in-progress"], "open"))
         self.flow().unblock(epic, pending)
-        self.assertEqual(self.issue(epic)["state"], "closed")
+        self.assertEqual((self.status_of(epic), self.issue(epic)["state"]), (["status/done"], "closed"))
 
 
 class Batches(FlowCase):
     def batch(self, *statuses):
-        epic = self.add("B-0", "epic")
+        epic = self.add("B-0", "idea")
         ids = [self.add(f"B-{i}", status, parent=epic) for i, status in enumerate(statuses, 1)]
         return epic, ids
 
@@ -771,7 +796,7 @@ class Batches(FlowCase):
         self.assertEqual([t.number for t in self.flow().takeable(self.flow().tasks())], [first])
 
     def test_a_closed_blocker_and_no_blocker_do_not_hold(self):
-        done = self.add("X-3", "merged", state="closed")
+        done = self.add("X-3", "done", state="closed")
         card = self.add("X-4", "ready", deps=[done])
         self.assertEqual([t.number for t in self.flow().takeable(self.flow().tasks())], [card])
 
@@ -792,7 +817,7 @@ class Batches(FlowCase):
             self.flow().batch_order(self.flow().task(epic))
 
     def test_a_closed_epic_is_no_batch(self):
-        epic = self.add("Y-0", "epic", state="closed")
+        epic = self.add("Y-0", "done", state="closed")
         card = self.add("Y-2", "ready", parent=epic)
         self.assertIsNone(self.flow().epic_of(self.flow().task(card)))
 
@@ -814,7 +839,7 @@ class Labels(FlowCase):
         report = dict(flow.reconcile_labels())
         self.assertEqual(report["status/ready"], "создан")
         self.assertEqual(report["модуль/agent"], "создан")
-        self.assertEqual(len([n for n in self.server.labels if n.startswith("status/")]), 7)
+        self.assertEqual(len([n for n in self.server.labels if n.startswith("status/")]), 6)
         ready = self.server.labels["status/ready"]
         self.assertEqual((ready["color"], ready["exclusive"], ready["description"]),
                          ("#64b5f6", True, "описана, брать можно"))
@@ -823,12 +848,12 @@ class Labels(FlowCase):
     def test_a_changed_definition_is_fixed_on_the_label_by_the_data_alone(self):
         self.flow().reconcile_labels()
         raw = copy.deepcopy(RAW)
-        raw["definitions"]["merged"].update(color="#000001", meaning="новое")
+        raw["definitions"]["done"].update(color="#000001", meaning="новое")
         self.statuses = workflow_data.parse_statuses(raw)
         report = dict(self.flow().reconcile_labels())
-        self.assertEqual(report["status/merged"], "цвет, описание")
+        self.assertEqual(report["status/done"], "цвет, описание")
         self.assertEqual(report["status/ready"], "есть")
-        self.assertEqual(self.server.labels["status/merged"]["description"], "новое")
+        self.assertEqual(self.server.labels["status/done"]["description"], "новое")
 
     def test_an_obsolete_status_label_is_deleted_or_reported_with_its_holders(self):
         self.flow().reconcile_labels()

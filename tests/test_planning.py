@@ -89,11 +89,11 @@ class ForgejoGraph(FlowCase):
     def setUp(self):
         super().setUp()
         self.server.add_label("модуль/frontend")
-        epic = self.add("E-0", "epic")                                  # #1
+        epic = self.add("E-0", "idea")                                  # #1
         self.assertEqual(epic, 1)
         numbers = {}
         spec = [(2, "ready"), (3, "ready"), (4, "ready"), (5, "ready"), (6, "ready"), (7, "ready"), (8, "ready"),
-                (9, None), (10, "idea"), (11, "ready"), (12, "ready"), (13, "merged"), (14, "ready")]
+                (9, None), (10, "idea"), (11, "ready"), (12, "ready"), (13, "done"), (14, "ready")]
         for number, status in spec:
             body = None
             if number == 11:
@@ -195,7 +195,7 @@ class Picker(ForgejoGraph):
         self.assertEqual(port.epics(), [{"name": "1", "title": "E-0 — e-0", "total": 12, "completed": 1}])
         cards = port.open_cards()
         self.assertEqual([c["number"] for c in cards], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14])
-        self.assertEqual(cards[0], {"number": 1, "title": "E-0 — e-0", "status": "epic"})
+        self.assertEqual(cards[0], {"number": 1, "title": "E-0 — e-0", "status": "idea"})
 
     def test_a_acmetrack_project_keeps_its_picker_rows(self):
         fake = FakeAcmetrack()

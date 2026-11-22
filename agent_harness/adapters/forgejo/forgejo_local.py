@@ -123,6 +123,7 @@ class ForgejoBatch(ForgejoHandoff):
         """`hold`: the executor keeps the card (a pause the run resumes from), else a held card is released into it."""
         with neutral(f"settle #{number} as {status}"):
             flow = self.flow
+            status = self.merged if status == "merged" else status
             task = flow.task(number)
             if task.statuses == (status,):
                 return

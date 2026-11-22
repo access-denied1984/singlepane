@@ -183,7 +183,7 @@ class Workflow:
         self.executor_re = re.compile(self.form.executor_pattern)
         self.working = statuses.event("working")
         self.takeable_status = statuses.event("takeable")
-        self.epic_status = statuses.event("epic")
+        self.done_status = statuses.event("merged")
         self.idea_status = statuses.event("idea")
         self.owner_status = statuses.event("owner")
 
@@ -413,7 +413,7 @@ class Workflow:
             raise self.refuse(f"{task.label} has subtasks ({references(children)}): allowed are "
                               f"{', '.join(self.statuses.with_children)}; the work goes in the subtasks",
                               "has_subtasks", label=task.label, children=children,
-                              allowed=list(self.statuses.with_children), epic_status=self.epic_status)
+                              allowed=list(self.statuses.with_children))
         if status == self.working:
             blockers = [item for item in dependencies if item.open and item.parent != task.number
                         and not self.in_batch(item)]
@@ -427,13 +427,12 @@ class Workflow:
                                   label=task.label, waiting=waiting)
 
     def check_parent(self, parent: Task) -> Task:
-        if not parent.open and parent.statuses != (self.epic_status,):
+        if not parent.open and parent.statuses != (self.done_status,):
             raise self.refuse(f"parent {parent.reference} is closed", "parent_closed", parent=parent)
         if len(parent.statuses) != 1 or parent.statuses[0] not in self.statuses.with_children:
-            raise self.refuse(f"parent {parent.reference} is not {self.epic_status}: only "
-                              f"{', '.join(self.statuses.with_children)} take subtasks; set the status first",
-                              "parent_not_epic", parent=parent, allowed=list(self.statuses.with_children),
-                              epic_status=self.epic_status)
+            raise self.refuse(f"parent {parent.reference} cannot have subtasks: only "
+                              f"{', '.join(self.statuses.with_children)} take them; set the status first",
+                              "parent_not_epic", parent=parent, allowed=list(self.statuses.with_children))
         return parent
 
     def label_id(self, labels: dict[str, dict[str, Any]], name: str) -> int:
@@ -497,7 +496,7 @@ class Workflow:
             return None
         known = self.tasks() if tasks is None else tasks
         parent = next((item for item in known if item.number == task.parent), None)
-        return parent if parent is not None and parent.open and parent.statuses == (self.epic_status,) else None
+        return parent if parent is not None and parent.open else None
 
     def batch_branch(self, epic: Task) -> str:
         slug = re.sub(r"[^a-z0-9]+", "-", (epic.task_id or f"epic-{epic.number}").lower()).strip("-")
@@ -521,10 +520,16 @@ class Workflow:
             order.append(free[0])
         return order
 
+    def epics(self, tasks: list[Task]) -> list[Task]:
+        """The open cards that have subtasks: an epic is a card with subtasks, not a status."""
+        parents = {task.parent for task in tasks if task.parent is not None}
+        return [task for task in tasks if task.open and task.number in parents]
+
     def section(self, tasks: list[Task], section: str) -> list[Task]:
         definitions = self.statuses.definitions
+        parents = {task.parent for task in tasks if task.parent is not None}
         return [task for task in tasks if len(task.statuses) == 1 and task.statuses[0] in definitions
-                and definitions[task.statuses[0]].section == section]
+                and definitions[task.statuses[0]].section == section and task.number not in parents]
 
     def takeable(self, tasks: list[Task]) -> list[Task]:
         """The open cards of the takeable section whose every open blocker is in the batch of the card's epic."""
@@ -560,10 +565,7 @@ class Workflow:
     # -- state and cascade ------------------------------------------------------------------------------------
 
     def wanted_state(self, status: str, dependencies: list[Task]) -> str:
-        rule = self.statuses.definitions[status].state
-        if rule == data.WHEN_DEPENDENCIES_CLOSE:
-            return data.CLOSED if dependencies and not any(item.open for item in dependencies) else data.OPEN
-        return rule
+        return self.statuses.definitions[status].state
 
     def apply_state(self, task: Task, status: str, dependencies: list[Task], steps: Steps) -> Task:
         wanted = self.wanted_state(status, dependencies)
@@ -574,9 +576,30 @@ class Workflow:
         return task
 
     def settle(self, task: Task, steps: Steps) -> Task:
-        if task.statuses != (self.epic_status,):
+        """A card with subtasks takes its status from them: `merged`'s word when everything it waits for is closed, the
+        working status once a subtask is started or closed, the idea status before that."""
+        if len(task.statuses) != 1 or task.statuses[0] not in (self.idea_status, self.working, self.done_status):
             return task
-        return self.apply_state(task, self.epic_status, steps.read(lambda: self.dependencies(task)), steps)
+        dependencies = steps.read(lambda: self.dependencies(task))
+        children = [item for item in dependencies if item.parent == task.number]
+        if not children:
+            return task
+        started = (self.working, self.owner_status)
+        if not any(item.open for item in dependencies):
+            wanted = self.done_status
+        elif any(not item.open or item.statuses[:1] in [(status,) for status in started + (self.done_status,)]
+                 for item in children):
+            wanted = self.working
+        else:
+            wanted = self.idea_status
+        if task.statuses != (wanted,):
+            task = self.replace_status(task, wanted, steps, self.issues.labels())
+        return self.apply_state(task, wanted, dependencies, steps)
+
+    def settle_epic(self, reference: Task | int | str) -> Task:
+        """Brings a card with subtasks to the status its subtasks give it (the repair of a cascade nobody ran)."""
+        task = self.resolve(reference)
+        return self.settle(task, Steps(self, f"#{task.number}", f"settle_epic(#{task.number})"))
 
     def settle_dependents(self, task: Task, steps: Steps) -> None:
         for dependent in self.dependents(task):
@@ -617,6 +640,8 @@ class Workflow:
         task = self.resolve(reference)
         if not task.open:
             raise self.refuse(f"{task.reference} is closed", "closed", task=task)
+        if any(item.parent == task.number for item in self.dependencies(task)):
+            raise self.refuse(f"{task.reference} has subtasks: the work goes in them", "epic_not_taken", task=task)
         if self.idea_status in task.statuses:
             raise self.refuse(f"{task.reference}: an idea is not taken — prepare it first (acceptance, "
                               f"{self.takeable_status})", "idea_not_taken", task=task,

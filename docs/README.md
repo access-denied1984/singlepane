@@ -105,7 +105,7 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
   goes back to the worker as a merge of the target into the task branch (the check runs again on the new head); a merge
   git refuses (the hook) stops with the owner, the tree clean.
 - Status: after the merge the run is `STATUS_PENDING` and the card is finished by `handoff.finish` (acme: the executor is
-  released into the `merged` event's status). A stop between the merge and the status is settled from Git: the next pass
+  released into the status the project's `merged` event names; acme: `done`). A stop between the merge and the status is settled from Git: the next pass
   finds the head merged in the target and finishes the status without a second merge. A failed write never frees the card
   (READY) or finishes it (DONE): the run stays `STATUS_PENDING`, the owner hears it once, the same call repeats.
 - A card with a live step is taken like any other. Its live check is the step `qa` (below), by the runbook's table:
@@ -126,7 +126,7 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
 
 ## Local delivery of a batch
 
-A batch is an epic: its subtasks are the members, and the order is the Forgejo `blocks` relations (ties by number); the
+An epic is a card that has subtasks, not a status: its own status follows them (`idea` before any is started, `in-progress` once one is started or closed, `done` and closed when everything it waits for is closed; `Workflow.settle`). A batch is an epic: its subtasks are the members, and the order is the Forgejo `blocks` relations (ties by number); the
 last member is the one that carries the batch to the target. It is not a second strategy and not a second queue: the
 same `delivery = "local"`, the same `tick` / `kanban start` / `kanban sweep`, the same planner, the same card form.
 There is no batch status, no header line and no check task: membership is read from Git (a member is in the batch when

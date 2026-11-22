@@ -54,7 +54,7 @@ class Port(FlowCase):
         self.port().finish(number, EXECUTOR)
         look = self.port().look(number)
         self.assertEqual((look.open, look.settled, look.holder), (False, True, None))
-        self.assertEqual(self.status_of(number), ["status/merged"])
+        self.assertEqual(self.status_of(number), ["status/done"])
         self.assertIn("Исполнитель: —", self.issue(number)["body"])
 
     def test_a_finished_card_is_finished_again_without_a_write(self):
@@ -105,7 +105,7 @@ class BatchPort(FlowCase):
         return ForgejoBatch(self.flow())
 
     def batch(self, *statuses, qa="\n## QA\nПройти сценарий.\n"):
-        epic = self.add("B-0", "epic")
+        epic = self.add("B-0", "idea")
         ids = [self.add(f"B-{i}", status, parent=epic, extra=qa) for i, status in enumerate(statuses, 1)]
         return epic, ids
 
@@ -118,7 +118,7 @@ class BatchPort(FlowCase):
         self.assertEqual(view.members[0].reference, f"B-1 #{ids[0]}")
 
     def test_the_qa_block_of_the_epic_is_the_batch_s_own(self):
-        epic = self.add("E-0", "epic", extra="\n## QA\nСценарий партии.\n")
+        epic = self.add("E-0", "idea", extra="\n## QA\nСценарий партии.\n")
         card = self.add("E-1", "ready", parent=epic)
         self.assertTrue(self.port().batch(card).live)
 
@@ -133,7 +133,7 @@ class BatchPort(FlowCase):
         self.assertIsNone(self.port().batch(stranger))
 
     def test_a_subtask_without_a_card_id_is_a_refusal(self):
-        epic = self.add("B-0", "epic")
+        epic = self.add("B-0", "idea")
         self.server.add_issue("no id here", body=f"Родитель: #{epic}\n", labels=["status/ready"])
         self.server.deps.setdefault(epic, []).append(max(self.server.issues))
         card = self.add("B-1", "ready", parent=epic)
@@ -144,13 +144,13 @@ class BatchPort(FlowCase):
         _, ids = self.batch("ready", "in-progress", "in-progress")
         self.port().claim(ids[0], EXECUTOR)
         self.port().settle(ids[0], "merged", EXECUTOR)
-        self.assertEqual((self.status_of(ids[0]), self.port().look(ids[0]).holder), (["status/merged"], None))
+        self.assertEqual((self.status_of(ids[0]), self.port().look(ids[0]).holder), (["status/done"], None))
         self.port().settle(ids[1], "merged", EXECUTOR)
-        self.assertEqual(self.status_of(ids[1]), ["status/merged"])
+        self.assertEqual(self.status_of(ids[1]), ["status/done"])
         self.assertFalse(self.port().batch(ids[0]).members[1].open)
 
     def test_settle_again_writes_nothing(self):
-        _, ids = self.batch("merged", "in-progress")
+        _, ids = self.batch("done", "in-progress")
         self.port().settle(ids[0], "merged", EXECUTOR)
         self.assertEqual(self.writes(), [])
 
@@ -168,7 +168,7 @@ class BatchPort(FlowCase):
             ForgejoBatch(self.flow(), owners=("owner",))
 
     def test_the_scenario_is_the_qa_blocks_of_the_epic_and_of_the_members_in_order(self):
-        epic = self.add("E-0", "epic", extra="\n## QA\nСценарий партии.\n")
+        epic = self.add("E-0", "idea", extra="\n## QA\nСценарий партии.\n")
         first = self.add("E-1", "ready", parent=epic, extra="\n## QA\nШаг первой.\n")
         self.add("E-2", "ready", parent=epic)
         last = self.add("E-3", "ready", parent=epic, extra="\n## QA\nШаг последней.\n")

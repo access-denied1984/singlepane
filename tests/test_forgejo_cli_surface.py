@@ -143,7 +143,7 @@ class Reads(FlowCase):
         self.assertNotIsInstance(caught.exception, Refused)
 
     def test_the_neighbours_of_a_card(self):
-        epic = self.add("N-1", "epic")
+        epic = self.add("N-1", "idea")
         child = self.add("N-2", "ready", parent=epic)
         blocker = self.add("N-3", "ready")
         number = self.add("N-4", "ready", parent=epic, deps=[blocker])
@@ -156,8 +156,8 @@ class Reads(FlowCase):
         self.assertEqual((top.parent, sorted(t.number for t in top.children)), (None, sorted([child, number])))
 
     def test_the_closed_children_of_an_epic_are_counted_from_the_snapshot(self):
-        epic = self.add("C-1", "epic")
-        self.add("C-2", "merged", parent=epic, state="closed")
+        epic = self.add("C-1", "idea")
+        self.add("C-2", "done", parent=epic, state="closed")
         self.add("C-3", "ready", parent=epic)
         flow = self.flow()
         self.assertEqual(flow.children_closed(flow.task(epic)), (1, 2))
