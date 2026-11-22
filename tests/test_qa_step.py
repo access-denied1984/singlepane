@@ -165,7 +165,7 @@ class StepCase(unittest.TestCase):
         self.board, self.server, self.saved = Board(), Server(), []
         self.state = {"id": "acme-9", "ref": "ACME-9", "number": 9, "title": "Check", "worktree": "/w/acme-9",
                     "worker": "claude-a", "reviewer": "codex-r", "target": "master", "tasks": ["t_0"]}
-        self.project = Project(name="p", repo="/r", key="acme", tester="tester", allocations="https://stand:9000",
+        self.project = Project(name="p", repo="/r", key="acme", allocations="https://stand:9000",
                                allocation_policy=POLICY, allocation_scope=SCOPE, allocation_resources=RESOURCES)
 
     def step(self, project=None, run=None, **kw):
@@ -173,7 +173,11 @@ class StepCase(unittest.TestCase):
         return check_step.BoardCheck(project or self.project, "/state", run if run is not None else self.state,
                                      scenario=CARD, kanban=self.board.kanban, board_task=self.board.board_task,
                                      save=lambda s: self.saved.append(json.dumps(s)),
-                                     taken=kw.pop("taken", ()), **kw)
+                                     taken=kw.pop("taken", ()), tester=kw.pop("tester", self.chosen), **kw)
+
+    def chosen(self, taken):
+        self.asked = getattr(self, "asked", []) + [tuple(sorted(taken))]
+        return "tester-profile"
 
 
 class Start(StepCase):
@@ -184,7 +188,9 @@ class Start(StepCase):
         self.assertEqual((body["schemaVersion"], body["policyId"], body["requestedScope"]), (1, POLICY, SCOPE))
         self.assertIn(HEAD, body["externalRef"]["key"])
         (create,) = self.board.created
-        self.assertEqual(create[create.index("--assignee") + 1], "tester")
+        self.assertEqual(create[create.index("--assignee") + 1], "tester-profile")
+        self.assertEqual(self.asked, [("claude-a", "codex-r")])
+        self.assertIn("roles/tester.md", self.board.body())
         body = self.board.body()
         for wanted in (HEAD, "Открыть дверь", "Дверь открыта", "c-world", "a-1", "kanban_complete"):
             self.assertIn(wanted, body)
@@ -237,31 +243,29 @@ class Start(StepCase):
         with tempfile.NamedTemporaryFile("w", suffix=".token") as token:
             token.write("s3cret\n")
             token.flush()
-            step = self.step(Project(name="p", repo="/r", key="acme", tester="tester", allocations="https://stand:9000",
+            step = self.step(Project(name="p", repo="/r", key="acme", allocations="https://stand:9000",
                                      allocation_policy=POLICY, allocation_scope=SCOPE,
                                      allocation_resources=RESOURCES, allocations_token_file=token.name))
             step(HEAD, "after")
         self.assertEqual(self.server.calls[0][3], "s3cret")
-        bare = Project(name="p", repo="/r", key="acme", tester="tester")
+        bare = Project(name="p", repo="/r", key="acme")
         run = {k: v for k, v in self.state.items() if k != "check"}
         check_step.BoardCheck(bare, "/state", run, scenario=CARD, kanban=self.board.kanban,
-                              board_task=self.board.board_task, http=self.server, save=lambda s: None)(HEAD, "after")
+                              board_task=self.board.board_task, http=self.server, save=lambda s: None, tester=self.chosen)(HEAD, "after")
         self.assertEqual(len(self.server.calls), 1)                 # the second project has nothing to allocate
         self.assertNotIn("allocation", run["check"])
         self.assertEqual(len(self.board.created), 2)
 
-    def test_the_tester_is_neither_the_author_nor_the_reviewer_of_the_run_or_of_the_batch(self):
-        for profile in ("claude-a", "codex-r", "member-worker"):
-            project = Project(name="p", repo="/r", key="acme", tester=profile)
-            with self.assertRaises(check_step.CheckError) as stopped:
-                self.step(project, taken=("member-worker",))(HEAD, "before")
-            self.assertIn("tester", str(stopped.exception))
-        self.assertEqual((self.board.created, self.server.calls), ([], []))
+    def test_the_tester_is_chosen_among_the_pools_by_the_chooser_given_the_profiles_that_wrote_or_reviewed(self):
+        self.step(taken=("member-worker",))(HEAD, "before")
+        self.assertEqual(self.asked, [("claude-a", "codex-r", "member-worker")])
 
-    def test_a_project_with_no_tester_has_no_check_and_asks_for_nothing(self):
+    def test_no_pool_to_run_the_tester_is_a_check_error_and_asks_the_server_for_nothing(self):
+        def nobody(taken):
+            raise check_step.CheckError("no open pool for the tester")
         with self.assertRaises(check_step.CheckError):
-            self.step(Project(name="p", repo="/r", key="acme", allocations="https://stand:9000"))(HEAD, "before")
-        self.assertEqual(self.server.calls, [])
+            self.step(tester=nobody)(HEAD, "before")
+        self.assertEqual((self.board.created, self.server.calls), ([], []))
 
     def test_an_allocation_the_server_refuses_creates_no_task(self):
         def refusing(method, url, body=None, token=None, headers=None):
@@ -396,7 +400,7 @@ class Refused(StepCase):
         for kw in ({"allocation_policy": None}, {"allocation_scope": {}}, {"allocation_resources": []}):
             with self.subTest(kw=kw):
                 self.setUp()
-                project = Project(name="p", repo="/r", key="acme", tester="tester", allocations="https://stand:9000",
+                project = Project(name="p", repo="/r", key="acme", allocations="https://stand:9000",
                                   **{"allocation_policy": POLICY, "allocation_scope": SCOPE,
                                      "allocation_resources": RESOURCES, **kw})
                 with self.assertRaises(check_step.CheckError) as stopped:
@@ -508,7 +512,7 @@ class Voided(StepCase):
             return real(*args)
         step = check_step.BoardCheck(self.project, "/state", self.state, scenario=CARD, kanban=kanban,
                                      board_task=self.board.board_task, save=lambda s: self.saved.append(json.dumps(s)),
-                                     taken=(), http=self.server)
+                                     taken=(), http=self.server, tester=self.chosen)
         with self.assertRaises(RuntimeError):
             step(HEAD, "before")
         self.assertEqual(self.server.alive, set())                      # closed
@@ -606,7 +610,7 @@ class Wire(StepCase):
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
-        self.project = Project(name="p", repo="/r", key="acme", tester="tester", allocation_policy=POLICY,
+        self.project = Project(name="p", repo="/r", key="acme", allocation_policy=POLICY,
                                allocation_scope=SCOPE, allocation_resources=RESOURCES, allocations=f"http://127.0.0.1:{self.httpd.server_port}")
 
     def test_a_whole_step_goes_over_the_wire_in_the_shape_the_server_accepts(self):

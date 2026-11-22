@@ -18,6 +18,7 @@ import threading
 import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -747,12 +748,13 @@ class LiveSingle(LocalCase):
         import dataclasses
         head = self.work("server/app.py", "app = 1\n")
         board, server = TesterBoard(), AllocationServer()
-        self.project = dataclasses.replace(self.project, tester="tester", allocations="https://stand:9000",
+        self.project = dataclasses.replace(self.project, allocations="https://stand:9000",
                                            allocation_policy=POLICY, allocation_scope=SCOPE, allocation_resources=RESOURCES)
 
         def real_check(project, state_dir, s):          # the real BoardCheck: its heartbeat and its DELETE, in their order
             return check_step.BoardCheck(project, state_dir, s, scenario="## Сценарий\n1. Зайти.", kanban=board.kanban,
-                                         board_task=board.board_task, http=server, save=lambda r: kanban_run.save(state_dir, r))
+                                         board_task=board.board_task, http=server, save=lambda r: kanban_run.save(state_dir, r),
+                                         tester=lambda taken: "tester-profile")
         self.check_for = real_check
         self.assertEqual(self.deliver(), "RUNNING")                       # the Allocation is made, the tester works
         board.finish("t_1", verdict="pass", sha=head, evidence="seen")
@@ -980,6 +982,37 @@ class Commands(LocalCase):
             code, out, err = self.run_command(action)
             self.assertEqual(code, 1, action)
             self.assertIn("local", err)
+
+
+class ChooseTester(unittest.TestCase):
+    """`choose_tester`: the pool for the role `tester` from this machine's pools and their limits."""
+
+    def machine(self):
+        from agent_harness.config import Pool
+        from agent_harness.governor import Limits
+        return SimpleNamespace(
+            pools={"a": Pool("a", "claude", "claude", profile="pa"), "b": Pool("b", "codex", "codex", profile="pb")},
+            limits=Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10))
+
+    def read(self, now, week_a=10, week_b=20, fail=()):
+        from agent_harness import usage
+        from agent_harness.usage import Window
+
+        def read(pool, at):
+            if pool.name in fail:
+                raise usage.UsageError("unreadable")
+            return Window(0, at + timedelta(hours=4)), Window(week_a if pool.name == "a" else week_b, at + timedelta(days=6))
+        return read
+
+    def test_the_least_busy_pool_that_wrote_or_reviewed_nothing(self):
+        now = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
+        self.assertEqual(local_delivery.choose_tester(set(), self.machine(), self.read(now), now), "pa")
+        self.assertEqual(local_delivery.choose_tester({"pa"}, self.machine(), self.read(now), now), "pb")
+
+    def test_no_pool_that_can_be_read_is_a_check_error(self):
+        now = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
+        with self.assertRaises(check_step.CheckError):
+            local_delivery.choose_tester(set(), self.machine(), self.read(now, fail=("a", "b")), now)
 
 
 if __name__ == "__main__":

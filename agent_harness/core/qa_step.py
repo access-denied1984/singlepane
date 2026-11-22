@@ -1,6 +1,6 @@
 """The step `check`: a live check as a harness step, the same for every project. The harness knows no game, stand or
 server by name; a card (an epic or a task) describes the scenario step by step and the criterion of success, and the
-project's settings say who tests and where resources come from.
+project's settings say where resources come from.
 
 What one step is:
 
@@ -8,8 +8,8 @@ What one step is:
    `schemaVersion`, `purpose`, `externalRef`, the project's `allocation_policy`, `allocation_scope` and
    `allocation_resources` as `initialResources`, with an `Idempotency-Key` header), when the project
    has one; what the server hands back (`{allocation: {id, ...}, resources}`) goes into the tester's brief.
-2. The harness creates a board task for the tester: a profile that is neither the author nor the reviewer of the run or
-   of any other run of its batch. The tester walks the scenario on the head named in the brief and ends with
+2. The harness creates a board task for the role `tester` (roles/tester.md), run by an open pool's profile chosen like the
+   reviewer's (`assign.pick_tester`), one that is neither the author nor the reviewer of the run or of its batch when another is open. The tester walks the scenario on the head named in the brief and ends with
    `kanban_complete(metadata={"verdict": "pass" | "fail", "sha": <head>, "evidence": [...]})`.
 3. Every pass of the harness while the tester works is a heartbeat of the Allocation
    (`POST <allocations>/allocations/<id>/heartbeat` with `{}`); a server that no longer knows it (its lease ran out) voids the step.
@@ -78,15 +78,16 @@ def evidence_text(value):
 
 class BoardCheck:
     """`step(head, stage) -> Verdict | None`: `None` while the tester works (the step is started on the first call).
-    Raises `LeaseLost` and `CheckError`. `taken`: profiles that wrote or reviewed any part of the work."""
+    Raises `LeaseLost` and `CheckError`. `taken`: profiles that wrote or reviewed any part of the work. `tester(taken)`:
+    the profile (an account) that runs the role `tester` for it; a `CheckError` when no pool is open."""
 
-    def __init__(self, project, state_dir, run, *, scenario, link=None, kanban=None, board_task=None, http=http_json,
-                 save=None, taken=()):
+    def __init__(self, project, state_dir, run, *, scenario, tester, link=None, kanban=None, board_task=None,
+                 http=http_json, save=None, taken=()):
         from . import kanban_run
         self.project, self.run, self.scenario, self.link = project, run, scenario, link
         self.kanban = kanban or kanban_run.kanban
         self.board_task = board_task or kanban_run.board_task
-        self.http, self.taken = http, tuple(taken)
+        self.http, self.taken, self.choose_tester = http, tuple(taken), tester
         self.save = save or (lambda s: kanban_run.save(state_dir, s))
 
     # -- the server
@@ -146,19 +147,15 @@ class BoardCheck:
     # -- the tester
 
     def tester(self):
-        profile = self.project.tester
         busy = {self.run.get("worker"), self.run.get("reviewer"), *self.taken} - {None}
-        if not profile:
-            raise CheckError(f"project {self.project.name} names no `tester` profile: the step `check` has nobody to run it")
-        if profile in busy:
-            raise CheckError(f"the tester {profile} wrote or reviewed this work: a tester is neither the author nor the "
-                             "reviewer; name another `tester` profile")
-        return profile
+        return self.choose_tester(busy)
 
     def brief(self, head, stage, answer):
+        from . import kanban_run
         where = {"before": "before the merge: the head is only on its branch", "after": "after the merge into the target"}[stage]
         return "\n".join([
-            f"You are the tester of {self.run['ref']} «{self.run['title']}». You are neither its author nor its reviewer; "
+            f"You are the tester of {self.run['ref']} «{self.run['title']}»: follow {kanban_run.PLAYBOOK / 'roles' / 'tester.md'}, "
+            "its section \"On the Hermes Kanban board\" included. You are neither its author nor its reviewer; "
             "you change no code and merge nothing.",
             "", f"Check the head `{head}` ({where}). The worktree {self.run['worktree']} is on it; if `git rev-parse HEAD` "
                 "there is another SHA, stop and report `fail` with that fact.",

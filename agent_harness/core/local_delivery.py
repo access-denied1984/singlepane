@@ -323,6 +323,27 @@ def merge_locked(project, s, head, title, reference):
     return ("conflict", files) if files else ("refused", (merge.stderr or merge.stdout).strip()[-300:])
 
 
+def choose_tester(taken, machine=None, read=None, now=None):
+    """The profile that runs the role `tester` of a check: an open pool of this machine chosen like the reviewer's
+    (assign.pick_tester), a pool that wrote or reviewed nothing of the work first. Pools whose limits cannot be read are
+    not chosen; with none open the step cannot be made (`CheckError`)."""
+    from datetime import datetime, timezone
+    from . import alarms, assign, check_step, config, usage
+    try:
+        machine = machine or config.load()
+        read, now = read or usage.read_pool, now or datetime.now(timezone.utc)
+        used = {}
+        for name, pool in machine.pools.items():
+            if pool.profile:
+                try:
+                    used[name] = read(pool, now)
+                except (usage.UsageError, OSError, ValueError) as error:
+                    alarms.report(f"limits of {name} not read, it is not chosen for the tester: {error}")
+        return assign.pick_tester(machine.pools, used, now, machine.limits, taken=taken)
+    except (assign.AssignError, config.ConfigError) as error:
+        raise check_step.CheckError(str(error)) from error
+
+
 def step_of(project, state_dir, s, tracker, check):
     """The step `check` of this run: the caller's factory, else the board's own (check_step.BoardCheck)."""
     if check is not None:
@@ -333,7 +354,7 @@ def step_of(project, state_dir, s, tracker, check):
     taken = {run.get(key) for run in runs if run["id"] == s["id"] or (branch and (run.get("batch") or {}).get("branch") == branch)
              for key in ("worker", "reviewer")}
     return check_step.BoardCheck(project, state_dir, s, scenario=tracker.issue(number)["body"],
-                                 link=getattr(tracker, "url", lambda n: None)(number), taken=taken - {None})
+                                 tester=choose_tester, link=getattr(tracker, "url", lambda n: None)(number), taken=taken - {None})
 
 
 def merge_question(s, head):

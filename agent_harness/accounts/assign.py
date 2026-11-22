@@ -48,3 +48,18 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None):
         return pools[partner("worker", by_profile[reviewer])].profile, reviewer
     writer = least(open_pools) if open_pools else partner("worker", None)
     return pools[writer].profile, pools[partner("reviewer", writer)].profile
+
+
+def pick_tester(pools, usage, now, limits, taken=()):
+    """The profile of the tester of a check: the tester is a role, an account only runs it. The least busy open pool
+    among those whose profile wrote or reviewed nothing of the work (`taken`); when every open pool did, the least busy
+    of them: the task is a session of its own, neither the author's nor the reviewer's."""
+    order = [name for name, pool in pools.items() if pool.profile]
+    reasons = {name: verdict(*usage[name], now, limits) for name in order if name in usage}
+    open_pools = [name for name in order if reasons.get(name, (False,))[0]]
+    if not open_pools:
+        closed = "; ".join(f"{name}: {reason}" for name, (_, reason) in reasons.items()) or "no pool could be read"
+        raise AssignError(f"no open pool for the tester ({closed})")
+    free = [name for name in open_pools if pools[name].profile not in set(taken)] or open_pools
+    best = min(free, key=lambda name: (round(pressure(*usage[name], now, limits), 6), order.index(name)))
+    return pools[best].profile

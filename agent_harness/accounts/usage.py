@@ -134,3 +134,10 @@ def codex_models(binary="codex", timeout=30):
     """Model ids the Codex account may use, e.g. `gpt-6.1-terra`."""
     [result] = _codex_rpc(binary, [("model/list", {})], timeout)
     return [m.get("id") or m.get("model") for m in result.get("data") or result.get("models") or []]
+
+
+def read_pool(pool, now):
+    """(five_hour, week) of a pool, read from its provider."""
+    if pool.client == "claude":
+        return claude_usage(pool.env.get("CLAUDE_CONFIG_DIR", "~/.claude"), now, binary=pool.binary)
+    return codex_usage(pool.binary)

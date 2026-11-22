@@ -70,8 +70,8 @@ server = ["server/", "package.json"]
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load_project(project_toml=text if not text.startswith("[") else text)
 
-    def test_a_server_for_the_step_needs_a_tester_a_policy_and_a_scope_at_load_not_at_the_first_check(self):
-        full = {"tester": '"tester"', "allocations": '"https://stand:9000"',
+    def test_a_server_for_the_step_needs_a_policy_and_a_scope_at_load_not_at_the_first_check(self):
+        full = {"allocations": '"https://stand:9000"',
                 "allocation_policy": '"11111111-1111-4111-8111-111111111111"',
                 "allocation_scope": '{resourceSelectors = [{kind = "world", ids = ["22222222-2222-4222-8222-222222222222"]}], '
                                     'actions = ["game.read"]}',
@@ -80,13 +80,13 @@ server = ["server/", "package.json"]
         project = self.load_project(extra=render(full))
         self.assertEqual((project.allocation_policy, project.allocation_scope["actions"]),
                          ("11111111-1111-4111-8111-111111111111", ["game.read"]))
-        for missing in ("tester", "allocation_policy", "allocation_scope", "allocation_resources"):
+        for missing in ("allocation_policy", "allocation_scope", "allocation_resources"):
             with self.subTest(missing=missing), self.assertRaisesRegex(config.ConfigError, missing):
                 self.load_project(extra=render(set(full) - {missing}))
         for bad in ('allocation_scope = {actions = []}', 'allocation_scope = "x"', 'allocation_policy = 5',
                     'allocation_resources = "x"', 'allocation_resources = [1]'):
             with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
-                self.load_project(extra=render({"tester", "allocations"} | ({"allocation_resources"} if "resources" not in bad else set()))
+                self.load_project(extra=render({"allocations"} | ({"allocation_resources"} if "resources" not in bad else set()))
                                   + bad + "\n"
                                   + ("" if "policy" in bad else 'allocation_policy = "p"\n')
                                   + ("" if "scope" in bad else 'allocation_scope = {resourceSelectors = [], actions = []}\n'))

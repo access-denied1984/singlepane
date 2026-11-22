@@ -28,7 +28,7 @@ Allocation, and nothing else: a step that needs knowledge the card does not give
    merge otherwise.
 2. Asks the project's server for an Allocation for the time of the step (`POST /allocations`), heartbeats it on every
    pass, closes it (`DELETE`) when the step ends. Which resources it holds and cleaning them up are the server's.
-3. Creates a board task for the project's `tester` profile: neither the author nor the reviewer of any card of the batch.
+3. Creates a board task for the role `tester` (`roles/tester.md`), run by an open pool's profile that is not the author or the reviewer of any card of the batch when another is open.
    The tester walks the scenario and ends with `kanban_complete(metadata={"verdict": "pass"|"fail", "sha": "<SHA>",
    "evidence": [...]})`. A `pass` carries evidence for every step.
 4. Takes the result for exactly that head and stage. A result for another head, a head that moved meanwhile, a lease

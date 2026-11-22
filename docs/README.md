@@ -31,7 +31,7 @@ request go out by themselves and the owner gets one line; a thread the writer le
 orchestrator, which records its verdict and runs `harness kanban publish <run>`.
 `harness kanban list [--json]` lists the runs (the agent-harness desktop plugin reads it); `show <run>` prints one.
 
-Roles: `roles/worker.md` and `roles/reviewer.md`, section "On the Hermes Kanban board"; a profile reads the role
+Roles: `roles/worker.md`, `roles/reviewer.md` and `roles/tester.md`, section "On the Hermes Kanban board"; a profile reads the role
 its card names for it. A pool is a `[pools.<name>]` table in `shared.toml` with `profile = "<Hermes profile>"`; a
 pool without a profile takes no cards. The architect is the
 skill `architect` of the default Hermes profile (design in a dialogue, cards written to the tracker after the
@@ -117,7 +117,7 @@ replaced by it (production `acme` stays `preview`), and its `target` is a plain 
   `commit_author` (`Name <email>`; the harness commits and merges as it, else as the machine's `identity`) and `remote`
   (a remote's name or empty, the default: none; the local delivery never touches one). A hook reads both with
   `harness project-setting <project> remote|commit_author`; wiring acme's own `.githooks/pre-push` to it is a change in
-  the acme repository. A server for the step needs `tester`, `allocations`, `allocation_policy`, `allocation_scope` and `allocation_resources` (the create request's `initialResources`)
+  the acme repository. A server for the step needs `allocations`, `allocation_policy`, `allocation_scope` and `allocation_resources` (the create request's `initialResources`)
   in the machine file (all five or none).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
@@ -162,8 +162,8 @@ not deliver locally never sees it, and production `acme` stays a `preview` (no s
   task, describes the scenario step by step and the criterion of success. The harness asks the project's server for an
   Allocation for the time of the step (`allocations` base URL, `allocations_token_file`: `POST /allocations`, a
   heartbeat `POST /allocations/<id>/heartbeat` on every pass, `DELETE /allocations/<id>` when the step ends; a project
-  with no `allocations` asks none), creates a board task for the project's `tester` profile (a worker with the tester
-  role, never the run's or the batch's author or reviewer) with the scenario, the head and the Allocation, and takes
+  with no `allocations` asks none), creates a board task for the role `tester` (`roles/tester.md`), run by the least busy open pool's profile,
+  one that is not the run's or the batch's author or reviewer when another is open, with the scenario, the head and the Allocation, and takes
   `kanban_complete(metadata={"verdict": "pass"|"fail", "sha": <head>, "evidence": [...]})` from it. The result is bound to
   the head and the stage it was asked for: another head, another stage, a head that moved while it ran or a lease the
   server no longer knows void it (the next pass starts a new step; an old result is never reused); a task that ends

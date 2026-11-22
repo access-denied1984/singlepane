@@ -53,7 +53,6 @@ class Project:
     #                                 delivery never touches one
     commit_author: str | None = None  # `Name <email>` the harness commits and merges as (falls back to `identity`)
     deliveries: dict = field(default_factory=dict)   # name -> path prefixes: what a live check is for (batch_delivery.py)
-    tester: str | None = None       # the Hermes profile that runs the step `check`: neither the author nor the reviewer
     allocations: str | None = None  # base URL of the server that hands out Allocations for the step; none: no server
     allocations_token_file: str | None = None
     allocation_policy: str | None = None   # the policy id (UUID) an Allocation of the step is asked under
@@ -134,7 +133,7 @@ def checked_settings(name, spec):
         raise ConfigError(f"project {name}: allocation_resources is a list of the server's resource requests "
                           f"(`initialResources`), not {resources!r}")
     if spec.get("allocations"):
-        lacking = [key for key in ("tester", "allocation_policy", "allocation_scope", "allocation_resources")
+        lacking = [key for key in ("allocation_policy", "allocation_scope", "allocation_resources")
                    if not spec.get(key)]
         if lacking:
             raise ConfigError(f"project {name}: `allocations` names a server for the step `check`, so it needs "

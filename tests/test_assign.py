@@ -100,5 +100,30 @@ class Pick(unittest.TestCase):
             pick(usage, worker="nope")
 
 
+class PickTester(unittest.TestCase):
+    """The tester is a role, not an account: the least busy open pool, one that wrote or reviewed nothing of the work first."""
+
+    def choose(self, usage, taken=()):
+        return assign.pick_tester(POOLS, usage, NOW, LIMITS, taken=taken)
+
+    def test_the_least_busy_open_pool(self):
+        usage = {"claude-personal": idle(wk=20), "claude-work": idle(wk=5), "codex": idle(wk=10)}
+        self.assertEqual(self.choose(usage), "w-profile")
+
+    def test_a_pool_that_wrote_or_reviewed_the_work_is_passed_over_while_another_is_open(self):
+        usage = {"claude-personal": idle(wk=20), "claude-work": idle(wk=5), "codex": idle(wk=10)}
+        self.assertEqual(self.choose(usage, taken={"w-profile"}), "c-profile")
+
+    def test_when_every_open_pool_is_taken_the_least_busy_of_them_tests_in_a_session_of_its_own(self):
+        usage = {"claude-personal": idle(wk=20), "claude-work": idle(wk=5), "codex": idle(wk=10)}
+        self.assertEqual(self.choose(usage, taken={"p-profile", "w-profile", "c-profile"}), "w-profile")
+
+    def test_a_pool_that_cannot_be_read_is_not_chosen_and_none_open_is_an_error(self):
+        self.assertEqual(self.choose({"codex": idle(wk=10)}), "c-profile")
+        with self.assertRaises(assign.AssignError):
+            self.choose({})
+
+
+
 if __name__ == "__main__":
     unittest.main()

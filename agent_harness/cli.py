@@ -15,11 +15,7 @@ from . import alarms, approvals, assign, delivery, doctor, colleague_reviews, co
 from .governor import verdict
 
 
-def read_pool(pool, now):
-    """(five_hour, week) of a pool, read from its provider."""
-    if pool.client == "claude":
-        return usage.claude_usage(pool.env.get("CLAUDE_CONFIG_DIR", "~/.claude"), now, binary=pool.binary)
-    return usage.codex_usage(pool.binary)
+read_pool = usage.read_pool
 
 
 def pool_status(machine, now):
