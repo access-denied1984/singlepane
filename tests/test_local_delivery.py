@@ -939,6 +939,7 @@ class Tick(unittest.TestCase):
                 mock.patch.object(cli.modes, "describe", return_value="mode"), \
                 mock.patch.object(cli, "active_runs", return_value=0), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
+                mock.patch.object(cli, "start_pr_fixes", return_value=0), \
                 mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(a[0] if a else "")):
             cli.run_tick(machine, out.append, dry_run, mode, as_json=dry_run)
         return out, started, swept

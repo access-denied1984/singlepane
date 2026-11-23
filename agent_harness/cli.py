@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import alarms, approvals, assign, delivery, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, report, tracker, usage, watch
+from . import alarms, approvals, assign, delivery, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report, tracker, usage, watch
 from .governor import verdict
 
 
@@ -140,9 +140,10 @@ def set_controls(path, change):
         change = json.loads(change)
     except ValueError as error:
         raise controls.ControlsError(f"not JSON: {error}") from error
-    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals"}:
-        raise controls.ControlsError("a change has queue, jobs or approvals")
-    out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"))
+    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals", "policy"}:
+        raise controls.ControlsError("a change has queue, jobs, approvals or policy")
+    out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"),
+                          policy=change.get("policy"))
     for name, value in (change.get("jobs") or {}).items():
         if name in CRON_JOBS:
             done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
@@ -303,6 +304,45 @@ def run_tracker_command(machine, name, action, as_json):
     return 0
 
 
+def start_pr_fixes(machine, budget, notify, mode_file):
+    """Fix runs for our PRs that have unanswered review comments (pr_fix_queue.py), as many as free slots allow;
+    returns how many it started. The same slots as the cards (the work mode's limit)."""
+    started = 0
+    for project in pr_projects(machine):
+        if budget - started <= 0:
+            break
+        state_dir = state_dir_of(project.repo)
+        seen_file = state_dir / "pr-fixes-seen.json"
+        try:
+            me = kanban_run.gh("api", "user", "--jq", ".login", cwd=project.repo).strip()
+            prs = [p["number"] for p in json.loads(kanban_run.gh(
+                "pr", "list", "--author", me, "--state", "open", "--limit", "100", "--json", "number",
+                cwd=project.repo))]
+
+            def phase_of(number):
+                path = kanban_run.runs_dir(state_dir) / f"{project.key}-pr{number}.json"
+                return json.loads(path.read_text())["phase"] if path.exists() else None
+            todo, seen = pr_fix_queue.pending(prs, lambda n: kanban_run.pr_feedback(project.repo, n), me,
+                                              pr_fix_queue.load(seen_file), phase_of)
+            pr_fix_queue.save(seen_file, seen)       # a PR is recorded before its run starts: no double start
+            for number in todo[:budget - started]:
+                if phase_of(number) is not None:
+                    pr_fix_queue.archive(state_dir, f"{project.key}-pr{number}",
+                                         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S"))
+                worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+                s = kanban_run.fix_pr(project, number, state_dir, worker=worker, reviewer=reviewer,
+                                      tracker=tracker_for(project))
+                started += 1
+                notify(f"ℹ️ PR #{number}: новые комментарии, запущена правка ({len(s['threads'])} threads), "
+                       f"{worker} пишет, {reviewer} проверяет. Ничего не уйдёт на GitHub без твоего Yes.")
+            for number in todo[budget - started:]:       # no free slot now: forget it so the next pass takes it
+                seen.get(str(number), {}).clear()
+            pr_fix_queue.save(seen_file, seen)
+        except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError, ValueError) as error:
+            alarms.report(f"PR fixes of {project.name} not started: {error}")
+    return started
+
+
 def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
@@ -346,6 +386,11 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                     print(f"PR #{number} {what}")
             except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError) as error:
                 alarms.report(f"stack sync of {project.name} stopped: {error}")
+    policy = controls.load(controls_path_of_mode(mode_file))["policy"]
+    fixes_first = policy["priority"].index("pr_fixes") < policy["priority"].index("cards")
+    fixes_on = not dry_run and jobs["pr_fixes"] and budget > 0
+    if fixes_on and fixes_first:
+        budget -= start_pr_fixes(machine, budget, notify, mode_file)
     queue, waiting = [], []   # with --json: the cards that would start next, in order, and why the others wait
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode))}")
@@ -431,6 +476,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         next_cards.run(ready, planned.titles.__getitem__, active, limit, start, notify, skipped, card_ref)
         skip_file.write_text(json.dumps(sorted(skipped)))
         budget = max(0, budget - (len(kanban_run.run_files(state_dir)) - before))
+    if fixes_on and not fixes_first:
+        budget -= start_pr_fixes(machine, budget, notify, mode_file)
     if as_json:
         print(json.dumps({"queue": queue, "waiting": waiting, "may_start": budget, "problems": health["problems"]},
                          ensure_ascii=False))

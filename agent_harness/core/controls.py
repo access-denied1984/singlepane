@@ -27,6 +27,12 @@ APPROVALS = {
     "tracker_move": "auto",       # move a card between tracker columns
 }
 CHOICES = ("ask", "auto")
+WORKS = ("pr_fixes", "cards")       # what tick takes next, most urgent first (colleague reviews join when tick runs them)
+POLICY = {
+    "priority": list(WORKS),        # the order tick fills free slots in
+    "on_comment": "ask",            # a new comment on our PR: `ask` (the owner decides each publish) or `fix` (auto)
+}
+ON_COMMENT = ("ask", "fix")
 
 
 class ControlsError(Exception):
@@ -34,7 +40,8 @@ class ControlsError(Exception):
 
 
 def defaults():
-    return {"queue": [], "jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": [], "skip": []}
+    return {"queue": [], "jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": [], "skip": [],
+            "policy": {"priority": list(POLICY["priority"]), "on_comment": POLICY["on_comment"]}}
 
 
 def load(path):
@@ -49,6 +56,12 @@ def load(path):
     out["approvals"].update({k: v for k, v in (stored.get("approvals") or {}).items() if k in APPROVALS})
     out["stopped"] = list(stored.get("stopped") or [])
     out["skip"] = list(stored.get("skip") or [])
+    policy = stored.get("policy") or {}
+    priority = policy.get("priority")
+    if isinstance(priority, list) and sorted(priority) == sorted(WORKS):
+        out["policy"]["priority"] = list(priority)
+    if policy.get("on_comment") in ON_COMMENT:
+        out["policy"]["on_comment"] = policy["on_comment"]
     return out
 
 
@@ -90,7 +103,18 @@ def check_queue(queue):
         yield clean
 
 
-def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=None):
+def check_policy(policy):
+    if not isinstance(policy, dict) or set(policy) - set(POLICY):
+        raise ControlsError(f"policy has only {', '.join(POLICY)}")
+    priority = policy.get("priority")
+    if priority is not None and (not isinstance(priority, list) or sorted(priority) != sorted(WORKS)):
+        raise ControlsError(f"priority lists each of {', '.join(WORKS)} once, most urgent first")
+    if policy.get("on_comment") not in (None, *ON_COMMENT):
+        raise ControlsError(f"on_comment is one of {', '.join(ON_COMMENT)}")
+    return policy
+
+
+def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=None, policy=None):
     """Validates the change, merges it into the file and writes it atomically; a bad value writes nothing."""
     current = load(path)
     if queue is not None:
@@ -107,6 +131,8 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
         current["stopped"] = sorted(set(stopped))
     if skip is not None:
         current["skip"] = check_skip(skip)
+    if policy is not None:
+        current["policy"].update(check_policy(policy))
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

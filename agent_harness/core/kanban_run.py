@@ -321,6 +321,30 @@ def pr_feedback(repo, number):
     return {"slug": slug, **data, "threads": threads}
 
 
+def thread_digest(threads, size=220):
+    """What each thread says, for the owner's question: `{thread id: "who: the last words (path:line)"}`."""
+    out = {}
+    for t in threads:
+        last = (t["comments"]["nodes"] or [None])[-1]
+        if last:
+            text = " ".join(last["body"].split())
+            who = (last.get("author") or {}).get("login", "?")
+            out[t["id"]] = f"{who}: {text[:size]}{'…' if len(text) > size else ''} ({t['path']}:{t['line']})"
+    return out
+
+
+def publish_question(s, assessment):
+    """The owner's question before the fixes go out: each thread, what the reviewer wrote and what the agent
+    decided about it and why, so the owner can judge whether the comment was fair."""
+    said = s.get("said") or {}
+    names = {"fixed": "исправлено", "fixed_differently": "исправлено иначе", "disagree": "не согласен", "owner": "решать тебе"}
+    lines = [f"«{s['title']}»: Yes отправит исправления, ответы и запросит ревью снова."]
+    for item in assessment:
+        lines.append(f"• {said.get(item['thread'], item['thread'])}\n  → {names.get(item.get('verdict'), item.get('verdict'))}: "
+                     f"{item.get('why', '')}")
+    return "\n".join(lines)
+
+
 def fix_brief(project, pr, s):
     verify = (project.verify or "").replace("{base}", s["base_sha"])
     lines = [f"Repository worktree: {s['worktree']} (branch {s['branch']}, the head of PR #{pr['number']} "
@@ -391,7 +415,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
          "base_sha": git(repo, "rev-parse", "--short", f"origin/{pr['headRefName']}"), "branch": pr["headRefName"],
          "worktree": str(worktree), "assessment": str(runs_dir(state_dir) / f"{run_id}.assessment.json"),
          "threads": [t["id"] for t in pr["threads"]], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0,
-         "reviewers": to_ask_again(pr)}
+         "reviewers": to_ask_again(pr), "said": thread_digest(pr["threads"])}
     save(state_dir, s)
     if project.prepare:
         code, tail = shell(project.prepare, worktree)
@@ -540,8 +564,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     declined = sum(1 for item in assessment if item.get("verdict") == "disagree")
     verdict = gate("publish_fixes", f"{s['id']}@{s.get('ready', '')[:9]}",
                    title=f"Publish the fixes on PR #{s['pr_number']}?",
-                   question=f"«{s['title']}»: {fixed} fixed, {declined} answered without a change. Yes pushes the "
-                            "fixes, posts the replies and asks the reviewers again.",
+                   question=publish_question(s, assessment),
                    link=s.get("url"))
     if verdict != "go":
         s.update(awaiting="publish_fixes" if verdict == "wait" else None,

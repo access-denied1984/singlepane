@@ -45,7 +45,10 @@ def pinned(db, key):
 
 def gate(controls_path, action, subject, *, title, question, link=None, db=DB, pin=corkboard_pin, notify=None):
     """`go`, `wait` or `stop` for one action on one subject (a run and its commit, a PR and its head)."""
-    if controls.load(controls_path)["approvals"].get(action) != "ask":
+    loaded = controls.load(controls_path)
+    asks = loaded["approvals"].get(action) == "ask" \
+        or (action == "publish_fixes" and loaded["policy"]["on_comment"] == "ask")   # policy: the owner decides
+    if not asks:
         return "go"
     key = f"harness:{action}:{subject}"
     row = pinned(db, key)

@@ -70,6 +70,7 @@ class Cutover(LocalCase):
                 mock.patch.object(cli, "pick_pair", return_value=("w", "r")), \
                 mock.patch.object(cli.planning, "build_port", return_value=port), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
+                mock.patch.object(cli, "start_pr_fixes", return_value=0), \
                 mock.patch.object(cli.subprocess, "run", no_gh), \
                 mock.patch.object(cli.kanban_run, "board_tasks", lambda ids: []), \
                 mock.patch("builtins.print", side_effect=lambda *a, **k: lines.append(a[0] if a else "")):
