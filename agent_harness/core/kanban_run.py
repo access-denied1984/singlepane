@@ -530,6 +530,25 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
     return s
 
 
+def pull_moved_branch(project, s, worktree):
+    """After a rejected push of a sync run: merge the PR branch's new remote commits into the worktree, run the
+    check and push. Returns None when pushed, else the message for the worker (a conflict, a failed check)."""
+    git(worktree, "fetch", "-q", "origin", s["branch"])
+    merged = subprocess.run(["git", "-C", str(worktree), "merge", "-q", "--no-edit", f"origin/{s['branch']}"],
+                            capture_output=True, text=True)
+    if merged.returncode:
+        files = git(worktree, "diff", "--name-only", "--diff-filter=U").replace("\n", ", ")
+        subprocess.run(["git", "-C", str(worktree), "merge", "--abort"], capture_output=True)
+        return (f"The PR branch got new commits while you worked and they conflict with the merge ({files}). Run "
+                f"`git merge origin/{s['branch']}`, resolve, commit, then request review again.")
+    if project.verify:
+        code, tail = shell(project.verify.replace("{base}", f"origin/{s['target']}"), worktree)
+        if code:
+            return f"The check failed after taking in the new commits of the PR branch:\n\n```\n{tail[-800:]}\n```"
+    git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
+    return None
+
+
 def sync_ready(project, state_dir, s, notify):
     """Board task done for a sync run: the base is in, the check passes, then a fast-forward push."""
     worktree = Path(s["worktree"])
@@ -547,7 +566,15 @@ def sync_ready(project, state_dir, s, notify):
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
-    git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
+    try:
+        git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
+    except subprocess.CalledProcessError:
+        # the PR branch moved while the worker merged (its own worker pushed): take its new commits in, check
+        # again, push once more; a conflict with them goes back to the sync worker
+        moved = pull_moved_branch(project, s, worktree)
+        if moved is not None:
+            return verify_failed(project, state_dir, s, moved, notify)
+        head = git(worktree, "rev-parse", "HEAD")
     s.update(phase="SYNCED", pushed=head)
     save(state_dir, s)
     notify(f"ℹ️ PR #{s['pr_number']} «{s['title']}»: подтянут {s['target']}, конфликт разрешён.")

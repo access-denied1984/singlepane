@@ -90,6 +90,48 @@ class OldWorktree(unittest.TestCase):
             run("worktree", "add", "-q", "-B", "harness/nt-pr5", str(wt))     # no more exit 128
 
 
+class MovedBranch(unittest.TestCase):
+    def setUp(self):
+        import subprocess
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.run_git = lambda cwd, *a: subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(cwd), *a], check=True, capture_output=True,
+            text=True).stdout.strip()
+        self.remote, self.mine, self.theirs = root / "remote.git", root / "mine", root / "theirs"
+        self.run_git(root, "init", "-q", "--bare", "-b", "feat", str(self.remote))
+        for clone in (self.mine, self.theirs):
+            self.run_git(root, "clone", "-q", str(self.remote), str(clone))
+        (self.mine / "a.txt").write_text("a\n")
+        self.run_git(self.mine, "add", "."); self.run_git(self.mine, "commit", "-qm", "a"); self.run_git(self.mine, "push", "-q", "origin", "HEAD:feat")
+        self.run_git(self.theirs, "pull", "-q", "origin", "feat")
+        self.s = {"branch": "feat", "target": "main"}
+        self.project = type("P", (), {"verify": None})()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_branch_that_moved_is_merged_and_pushed(self):
+        from agent_harness import kanban_run
+        (self.theirs / "b.txt").write_text("b\n")
+        self.run_git(self.theirs, "add", "."); self.run_git(self.theirs, "commit", "-qm", "b"); self.run_git(self.theirs, "push", "-q", "origin", "HEAD:feat")
+        (self.mine / "c.txt").write_text("c\n")
+        self.run_git(self.mine, "add", "."); self.run_git(self.mine, "commit", "-qm", "c")
+        self.assertIsNone(kanban_run.pull_moved_branch(self.project, self.s, self.mine))
+        self.assertEqual(self.run_git(self.remote, "log", "--format=%s", "feat").count("\n"), 3)   # a, b, c, merge
+
+    def test_a_conflict_with_the_new_commits_goes_back_to_the_worker(self):
+        from agent_harness import kanban_run
+        (self.theirs / "a.txt").write_text("theirs\n")
+        self.run_git(self.theirs, "commit", "-qam", "t"); self.run_git(self.theirs, "push", "-q", "origin", "HEAD:feat")
+        (self.mine / "a.txt").write_text("mine\n")
+        self.run_git(self.mine, "commit", "-qam", "m")
+        message = kanban_run.pull_moved_branch(self.project, self.s, self.mine)
+        self.assertIn("conflict", message)
+        self.assertIn("a.txt", message)
+        self.assertEqual(self.run_git(self.mine, "status", "--porcelain"), "")      # the merge was aborted
+
+
 class Policy(unittest.TestCase):
     def test_defaults_ask_and_fixes_before_cards_and_both_can_change(self):
         with tempfile.TemporaryDirectory() as tmp:
