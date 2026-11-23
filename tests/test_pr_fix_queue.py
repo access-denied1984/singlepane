@@ -70,14 +70,24 @@ class Policy(unittest.TestCase):
 
 
 class OwnerQuestion(unittest.TestCase):
-    def test_the_question_shows_what_the_reviewer_wrote_and_what_the_agent_decided(self):
+    def test_the_question_is_russian_short_and_one_block_per_thread(self):
         from agent_harness import kanban_run
-        threads = [{"id": "T1", "path": "a.ts", "line": 3,
-                    "comments": {"nodes": [{"author": {"login": "alena"}, "body": "Use a   map\nhere", "createdAt": "x"}]}}]
-        s = {"title": "feat X", "said": kanban_run.thread_digest(threads)}
-        text = kanban_run.publish_question(s, [{"thread": "T1", "verdict": "disagree", "why": "Slower here."}])
-        self.assertIn("alena: Use a map here (a.ts:3)", text)
-        self.assertIn("не согласен: Slower here.", text)
+        s = {"title": "feat X", "said": {"T1": "alena: Use a   map here (a.ts:3)", "T2": "alena: " + "word " * 100 + "(b.ts:1)"}}
+        text = kanban_run.publish_question(s, [
+            {"thread": "T1", "verdict": "disagree", "why": "Slower here.", "comment_ru": "Просит map вместо цикла.",
+             "did_ru": "Не согласен: map медленнее."},
+            {"thread": "T2", "verdict": "fixed", "why": "x " * 300}])
+        self.assertIn("Комментариев: 2", text)
+        self.assertIn("━━ 1 из 2 ━━ ❌ не согласен", text)
+        self.assertIn("Просит: Просит map вместо цикла.", text)
+        self.assertIn("Что сделано: Не согласен: map медленнее.", text)
+        second = text.split("━━ 2 из 2")[1]
+        self.assertLess(len(second), 500)          # an older assessment is cut, never a wall
+        self.assertTrue(second.split("Что сделано:")[1].strip().endswith("…"))
+
+    def test_the_agent_is_told_to_write_the_two_russian_lines(self):
+        from agent_harness import kanban_run
+        self.assertIn("comment_ru", open(kanban_run.__file__).read())
 
 
 if __name__ == "__main__":

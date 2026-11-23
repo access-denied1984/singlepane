@@ -333,15 +333,31 @@ def thread_digest(threads, size=220):
     return out
 
 
+def _cut(text, size):
+    text = " ".join((text or "").split())
+    if len(text) <= size:
+        return text
+    cut = text[:size].rsplit(" ", 1)[0]
+    return cut.rstrip(",;:") + "…"
+
+
 def publish_question(s, assessment):
-    """The owner's question before the fixes go out: each thread, what the reviewer wrote and what the agent
-    decided about it and why, so the owner can judge whether the comment was fair."""
+    """The owner's question before the fixes go out, in Russian and short: one block per thread, what the reviewer
+    asks, what the agent did, so the owner can judge whether the comment was fair. The agent writes `comment_ru` and
+    `did_ru` itself; an assessment without them (an older run) falls back to a cut of the English text."""
     said = s.get("said") or {}
-    names = {"fixed": "исправлено", "fixed_differently": "исправлено иначе", "disagree": "не согласен", "owner": "решать тебе"}
-    lines = [f"«{s['title']}»: Yes отправит исправления, ответы и запросит ревью снова."]
+    names = {"fixed": "✅ исправлено", "fixed_differently": "✅ исправлено по-другому", "disagree": "❌ не согласен, отвечаем",
+             "owner": "❓ решать тебе"}
+    count = {}
     for item in assessment:
-        lines.append(f"• {said.get(item['thread'], item['thread'])}\n  → {names.get(item.get('verdict'), item.get('verdict'))}: "
-                     f"{item.get('why', '')}")
+        count[item.get("verdict")] = count.get(item.get("verdict"), 0) + 1
+    total = ", ".join(f"{names[v][2:].strip()}: {n}" for v, n in count.items() if v in names)
+    lines = [f"Комментариев: {len(assessment)} ({total}). Yes отправит правки и ответы и позовёт ревьюера снова."]
+    for number, item in enumerate(assessment, 1):
+        asks = item.get("comment_ru") or _cut(said.get(item["thread"], item["thread"]).split(": ", 1)[-1], 160)
+        did = item.get("did_ru") or _cut(item.get("why"), 200)
+        lines.append(f"━━ {number} из {len(assessment)} ━━ {names.get(item.get('verdict'), item.get('verdict'))}\n"
+                     f"Просит: {asks}\nЧто сделано: {did}")
     return "\n".join(lines)
 
 
@@ -368,7 +384,9 @@ def fix_brief(project, pr, s):
         *([f"- Run the project check before you hand off: `{verify}`"] if verify else []),
         f"- Write the assessment as JSON to {s['assessment']}: a list with one object per thread: "
         '`{"thread": "<id>", "verdict": "fixed" | "fixed_differently" | "disagree" | "owner", '
-        '"why": "<one or two sentences in English>", "reply": "<the reply to post, English, team format, or '
+        '"why": "<one or two sentences in English>", "comment_ru": "<what the reviewer asks, ONE short plain '
+        'Russian sentence for the owner, no code, no file names>", "did_ru": "<what you did or why you disagree, ONE '
+        'short plain Russian sentence, no code>", "reply": "<the reply to post, English, team format, or '
         'null>"}`. A thread fixed as asked has reply null (the commit answers it); a different fix or a '
         "disagreement gets a short reply; \"owner\" is a question only the owner can decide, with your recommendation "
         "in why.",
