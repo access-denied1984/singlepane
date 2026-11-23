@@ -851,6 +851,14 @@ def ready_waiters(state_dir, board=None):
     return out
 
 
+def owner_thread_ids(s):
+    """The threads of a fix run's assessment that the writer left to the owner."""
+    try:
+        return [i["thread"] for i in json.loads(Path(s["assessment"]).read_text()) if i.get("verdict") == "owner"]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
 def owner_threads(state_dir):
     """Fix runs whose assessment has threads the writer left to the owner: the orchestrator decides them (a code
     change goes back to a writer, a question is answered), records the verdict in the assessment and runs
@@ -1130,9 +1138,10 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
-          qa=None):
+          qa=None, wake=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
-    `{run: phase}` of what changed."""
+    `{run: phase}` of what changed. `wake(run)` calls the orchestrator for a fix run with threads left to the owner,
+    once per verified head (a failed call is tried again by the next sweep)."""
     changed = {}
     for project in projects:
         state_dir = state_dir_of(project.repo)
@@ -1160,6 +1169,16 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                     save(state_dir, s)
                     move(project, tracker_for(project), s, "merged")
                     changed[s["id"]] = "MERGED"
+                continue
+            if wake and s["phase"] == "WAITING_DECISION" and s.get("kind") == "fix" and s.get("ready") \
+                    and s.get("woken") != s["ready"] and owner_thread_ids(s):
+                try:
+                    wake(s)
+                except (OSError, ValueError, KeyError) as error:
+                    alarms.report(f"orchestrator not woken for {s['id']}: {error}")
+                else:
+                    s["woken"] = s["ready"]
+                    save(state_dir, s)
                 continue
             if s["phase"] == "WAITING_DECISION" and s.get("awaiting") == "publish_fixes":
                 phase = publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker_for(project),

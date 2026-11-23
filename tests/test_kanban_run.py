@@ -739,6 +739,47 @@ class FixPr(KanbanRun):
         self.assertTrue(self.sent[0].startswith("ℹ️ PR #9"))
         self.assertEqual(kanban_run.owner_threads(self.state_dir), [])
 
+    def waiting_on_owner_threads(self, verdicts):
+        s = self.start_fix()
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "-am", "fix(x): six [NT-7]")
+        (tree / "ok.flag").write_text("")
+        Path(s["assessment"]).write_text(json.dumps(
+            [{"thread": f"T{n}", "verdict": v, "why": "w", "reply": None} for n, v in enumerate(verdicts, 1)]))
+        self.board_set("t_1", "done")
+        self.deliver_fix("nt-pr9")
+
+    def sweep_waking(self, woken, fail=False):
+        def wake(run):
+            if fail:
+                raise OSError("gateway is down")
+            woken.append(run["id"])
+        kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                         pr_view=lambda repo, url: {"state": "CLOSED"}, wake=wake)
+
+    def test_a_fix_run_with_threads_for_the_owner_wakes_the_orchestrator_once(self):
+        """A finished fix run raises no board block, so no hook fires: the sweep must wake the orchestrator itself,
+        or its owner threads are decided by nobody and the owner is never asked."""
+        self.waiting_on_owner_threads(["owner", "fixed"])
+        woken = []
+        self.sweep_waking(woken)
+        self.sweep_waking(woken)
+        self.assertEqual(woken, ["nt-pr9"])
+
+    def test_a_fix_run_without_threads_for_the_owner_wakes_nobody(self):
+        self.waiting_on_owner_threads(["fixed", "disagree"])
+        woken = []
+        self.sweep_waking(woken)
+        self.assertEqual(woken, [])
+
+    def test_a_failed_wake_is_tried_again_by_the_next_sweep(self):
+        self.waiting_on_owner_threads(["owner"])
+        self.sweep_waking([], fail=True)
+        woken = []
+        self.sweep_waking(woken)
+        self.assertEqual(woken, ["nt-pr9"])
+
     def test_publishing_fixes_set_to_ask_waits_and_the_sweep_publishes_after_yes(self):
         s = self.start_fix()
         tree = Path(s["worktree"])
