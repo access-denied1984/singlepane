@@ -247,7 +247,8 @@ function AddEpic({ project, queued, onAdd, onClose }) {
       ...items.map(e => jsxs('button', {
         type: 'button', className: 'flex gap-2 rounded px-1.5 py-1 text-left text-sm hover:bg-(--chrome-action-hover)',
         onClick: () => onAdd({ kind: 'epic', project, name: e.name }),
-        children: [jsx('span', { className: 'flex-1', children: e.name }),
+        children: [jsx('span', { className: 'w-10 shrink-0 tabular-nums text-(--ui-text-tertiary)', children: `#${e.name}` }),
+          jsx('span', { className: 'flex-1 truncate', children: e.title ?? '' }),
           e.total != null && jsx('span', { className: muted, children: `${e.completed ?? 0}/${e.total} done` })]
       }, e.name))
     ]
@@ -285,6 +286,7 @@ function QueueTab() {
   const { data } = useControls()
   const { data: next } = useQueue()
   const { data: cards } = usePicker(data?.projects?.[0], 'cards', !!data?.ok)
+  const { data: epics } = usePicker(data?.projects?.[0], 'epics', !!data?.ok)
   const [list, setList] = useState(null)
   const [adding, setAdding] = useState(null)
   const [drag, setDrag] = useState(null)
@@ -296,6 +298,7 @@ function QueueTab() {
   const items = list ?? []
   const queued = new Set(items.map(entryKey))
   const titles = Object.fromEntries((cards?.items ?? []).map(c => [c.number, c.title]))
+  const epicTitles = Object.fromEntries((epics?.items ?? []).map(x => [x.name, x.title]))
   const save = async next_ => { setList(next_); await saveControls(client, { queue: next_ }) }
   const move = (from, to) => {
     if (to < 0 || to >= items.length || from === to) return
@@ -329,7 +332,9 @@ function QueueTab() {
           jsx('span', { className: 'cursor-grab select-none text-(--ui-text-tertiary)', title: 'drag to reorder', children: '⋮⋮' }),
           jsx('span', { className: 'w-14 shrink-0 rounded border border-(--ui-stroke-secondary) px-1 text-center text-[0.6875rem] text-(--ui-text-tertiary)', children: e.kind }),
           e.kind === 'epic'
-            ? jsx('span', { className: 'flex-1 truncate font-medium', children: e.name })
+            ? jsxs('span', { className: 'flex flex-1 gap-2 truncate', children: [
+                jsx('span', { className: 'font-medium tabular-nums', children: `#${e.name}` }),
+                jsx('span', { className: 'truncate', children: epicTitles[e.name] ?? '' })] })
             : jsxs('span', { className: 'flex flex-1 gap-2 truncate', children: [
                 jsx('span', { className: 'font-medium tabular-nums', children: `#${e.number}` }),
                 jsx('span', { className: 'truncate', children: titles[e.number] ?? '' })] }),
