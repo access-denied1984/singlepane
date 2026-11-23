@@ -380,7 +380,7 @@ const JOBS = [
 const APPROVALS = [
   { id: 'merge', label: 'Merge a PR' },
   { id: 'post_review', label: "Post a review on a colleague's PR" },
-  { id: 'publish_fixes', label: 'Reply to reviewers and push fixes' },
+  { id: 'publish_fixes', label: 'Reply to reviewers and push fixes', hint: 'always asks while Automation → review comments is Ask' },
   { id: 'open_pr', label: 'Open a PR for a card' },
   { id: 'tracker_move', label: 'Move a card in the tracker', soon: true }
 ]
@@ -389,9 +389,37 @@ function AutomationTab() {
   const client = useQueryClient()
   const { data } = useControls()
   if (!data?.ok) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
-  return jsx('div', {
+  const policy = data.policy ?? { priority: ['pr_fixes', 'cards'], on_comment: 'ask' }
+  const fixesFirst = policy.priority[0] === 'pr_fixes'
+  const setPolicy = (change, label) => { haptic('tap'); saveControls(client, { policy: change }, label) }
+  const policyRow = (title, hint, options, value, onChange) => jsxs('div', {
+    key: title,
+    className: 'flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm',
+    children: [
+      jsxs('span', { className: 'flex flex-1 flex-col', children: [jsx('span', { children: title }), jsx('span', { className: muted, children: hint })] }),
+      jsx(SegmentedControl, { options, value, onChange })
+    ]
+  })
+  return jsxs('div', {
     className: 'flex flex-col',
-    children: JOBS.map(j => jsxs('label', {
+    children: [
+      jsx('div', { className: 'pt-1 pb-1 text-xs font-medium uppercase text-(--ui-text-tertiary)', children: 'How the harness handles work' }),
+      policyRow('A new review comment on our PR',
+        'Ask: the agent assesses and fixes locally, then you get what the reviewer wrote, the agent\'s verdict and why, and decide to publish. Fix: published without asking.',
+        [{ id: 'ask', label: 'Ask' }, { id: 'fix', label: 'Fix' }], policy.on_comment,
+        v => setPolicy({ on_comment: v }, `Review comments: ${v}`)),
+      policyRow('What takes the free slots first',
+        'Fixes and cards share one limit (see Mode). Fixes first: review comments on our PRs before new cards.',
+        [{ id: 'fixes', label: 'Fixes first' }, { id: 'cards', label: 'Cards first' }], fixesFirst ? 'fixes' : 'cards',
+        v => setPolicy({ priority: v === 'fixes' ? ['pr_fixes', 'cards'] : ['cards', 'pr_fixes'] }, `Priority: ${v === 'fixes' ? 'fixes first' : 'cards first'}`)),
+      jsx('div', { className: 'pt-3 pb-1 text-xs font-medium uppercase text-(--ui-text-tertiary)', children: 'Jobs' }),
+      ...automationJobs(data, client)
+    ]
+  })
+}
+
+function automationJobs(data, client) {
+  return JOBS.map(j => jsxs('label', {
       className: cn('flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0', j.soon && 'opacity-60'),
       children: [
         jsx(Switch, { checked: !!data.jobs[j.id], disabled: j.soon,
@@ -400,7 +428,6 @@ function AutomationTab() {
         jsx('span', { className: muted, children: j.soon ? 'coming next' : j.hint ?? '' })
       ]
     }, j.id))
-  })
 }
 
 function ApprovalsTab() {
@@ -414,7 +441,7 @@ function ApprovalsTab() {
       ...APPROVALS.map(a => jsxs('div', {
         className: cn('flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0', a.soon && 'pointer-events-none opacity-60'),
         children: [
-          jsx('span', { className: 'flex-1', children: a.label }),
+          jsx('span', { className: 'flex flex-1 flex-col', children: [jsx('span', { key: 'l', children: a.label }), a.hint && jsx('span', { key: 'h', className: muted, children: a.hint })] }),
           a.soon && jsx('span', { className: muted, children: 'coming next' }),
           jsx(SegmentedControl, { options: [{ id: 'ask', label: 'Ask' }, { id: 'auto', label: 'Auto' }], value: data.approvals[a.id],
             onChange: v => { haptic('tap'); saveControls(client, { approvals: { [a.id]: v } }, `${a.label}: ${v}`) } })
