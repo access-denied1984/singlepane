@@ -292,6 +292,7 @@ function QueueTab() {
   const [drag, setDrag] = useState(null)
   const [over, setOver] = useState(null)
   const [project, setProject] = useState(null)
+  const [refreshing, setRefreshing] = useState(false)
   useEffect(() => { if (data?.ok) { setList(data.queue); setProject(p => p ?? data.projects?.[0]) } }, [data])
   if (!data) return jsx('div', { className: muted, children: 'loading…' })
   if (!data.ok) return jsx('div', { className: muted, children: data.error })
@@ -305,6 +306,23 @@ function QueueTab() {
     const copy = [...items]; const [it] = copy.splice(from, 1); copy.splice(to, 0, it); save(copy)
   }
   const add = entry => { haptic('tap'); setAdding(null); save([...items, entry]) }
+  // the lists are cached for 5 minutes (here and on the backend): read the tracker now
+  const refresh = async () => {
+    haptic('tap')
+    setRefreshing(true)
+    try {
+      await Promise.all(['cards', 'epics'].map(async what => {
+        const fresh = await rest(`/tracker/${project ?? data.projects?.[0]}/${what}?fresh=true`)
+        client.setQueryData([ID, 'picker', project ?? data.projects?.[0], what], fresh)
+      }))
+    } catch (error) {
+      host.notify({ kind: 'error', message: `Refresh failed: ${error?.message ?? error}` })
+    } finally {
+      setRefreshing(false)
+      client.invalidateQueries({ queryKey: [ID, 'queue'] })
+      client.invalidateQueries({ queryKey: [ID, 'controls'] })
+    }
+  }
   return jsxs('div', {
     className: 'flex flex-col gap-2',
     children: [
@@ -314,7 +332,9 @@ function QueueTab() {
         (data.projects?.length ?? 0) > 1 && jsx('select', { value: project ?? '', onChange: e => setProject(e.currentTarget.value),
           className: 'rounded border border-(--ui-stroke-secondary) bg-transparent px-1 text-sm',
           children: data.projects.map(p => jsx('option', { value: p, children: p }, p)) }),
-        jsx('span', { className: muted, children: 'drag ⋮⋮ or use ↑↓ to reorder · lists come from the tracker' })
+        jsx('span', { className: muted, children: 'drag ⋮⋮ or use ↑↓ to reorder · lists come from the tracker' }),
+        jsx(Button, { size: 'sm', variant: 'outline', className: 'ml-auto', disabled: refreshing,
+          title: 'Read the cards and epics from the tracker now', onClick: refresh, children: refreshing ? '…' : '↻ Refresh' })
       ] }),
       adding === 'epic' && jsx(AddEpic, { project, queued, onAdd: add, onClose: () => setAdding(null) }),
       adding === 'card' && jsx(AddCard, { project, queued, onAdd: add, onClose: () => setAdding(null) }),
