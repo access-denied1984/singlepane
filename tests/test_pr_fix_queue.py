@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -163,6 +164,71 @@ class Leftovers(unittest.TestCase):
             kanban_run.discard_worktree(repo, wt)
             self.assertFalse(wt.exists())
             kanban_run.discard_worktree(repo, wt)          # nothing there: nothing to do
+
+
+class RunningProcess(unittest.TestCase):
+    """An Nx daemon started in the worktree keeps the directory as its cwd and recreates `.nx` while git deletes
+    the tree (git exit 255 or 128, 'Directory not empty')."""
+
+    def start_daemon(self, wt):
+        import subprocess
+        import sys
+        code = ("import os, time\n"
+                "while True:\n"
+                "    os.makedirs('.nx/d', exist_ok=True)\n"
+                "    open('.nx/d/daemon.log', 'a').write('x' * 4096)\n"
+                "    time.sleep(0.001)\n")
+        process = subprocess.Popen([sys.executable, "-c", code], cwd=wt)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        for _ in range(500):
+            if (wt / ".nx").exists():
+                break
+            time.sleep(0.01)
+        return process
+
+    def test_a_known_worktree_with_a_running_daemon_is_removed(self):
+        import subprocess
+        from agent_harness import kanban_run
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, wt = Path(tmp) / "repo", Path(tmp) / "wt"
+            run = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
+            repo.mkdir()
+            run("init", "-q", "-b", "main")
+            run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+            run("worktree", "add", "-q", "-B", "harness/nt-sync5", str(wt))
+            process = self.start_daemon(wt)
+            kanban_run.discard_worktree(repo, wt)
+            self.assertFalse(wt.exists())
+            self.assertIsNotNone(process.poll())
+            self.assertNotIn(str(wt), subprocess.run(["git", "worktree", "list"], cwd=repo, check=True,
+                                                     capture_output=True, text=True).stdout)
+
+    def test_a_directory_git_does_not_know_with_a_running_daemon_is_deleted(self):
+        import subprocess
+        from agent_harness import kanban_run
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, wt = Path(tmp) / "repo", Path(tmp) / "wt"
+            repo.mkdir()
+            wt.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            process = self.start_daemon(wt)
+            kanban_run.discard_worktree(repo, wt)
+            self.assertFalse(wt.exists())
+            self.assertIsNotNone(process.poll())
+
+    def test_a_process_in_a_sibling_directory_with_the_same_prefix_is_left_alone(self):
+        from agent_harness import kanban_run
+        with tempfile.TemporaryDirectory() as tmp:
+            import subprocess
+            repo, wt, sibling = Path(tmp) / "repo", Path(tmp) / "nt-pr49", Path(tmp) / "nt-pr491"
+            repo.mkdir()
+            wt.mkdir()
+            sibling.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            process = self.start_daemon(sibling)
+            kanban_run.discard_worktree(repo, wt)
+            self.assertFalse(wt.exists())
+            self.assertIsNone(process.poll())
 
 
 class Policy(unittest.TestCase):

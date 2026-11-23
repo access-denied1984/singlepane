@@ -175,6 +175,7 @@ def give_back(project, state_dir, run_id, number, port, made, failure):
     # and only while Git still lists that path on that branch and its `.git` file is the one the add wrote
     if run is None and made and worktrees(project.repo).get(os.path.realpath(made["path"])) == made["branch"] \
             and still_made(made):
+        kanban_run.stop_processes_in(made["path"])      # an Nx daemon of the failed `prepare` blocks the removal
         subprocess.run(["git", "-C", str(project.repo), "worktree", "remove", "--force", made["path"]],
                        capture_output=True)
         if not made.get("keep_branch"):         # the check task's branch is the batch's own: never deleted

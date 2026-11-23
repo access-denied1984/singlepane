@@ -406,15 +406,58 @@ def to_ask_again(pr):
                   if state != "APPROVED" and login != author and (state == "CHANGES_REQUESTED" or login in in_threads))
 
 
+def stop_processes_in(worktree, grace=5.0):
+    """Stops every process that lives in the worktree (its cwd or its command line is inside): an Nx daemon started
+    by a run outlives it, keeps the directory as its cwd and recreates `.nx` while the tree is deleted, so removal
+    fails with 'Directory not empty' (git exit 128 or 255). The harness's own process is never stopped."""
+    import signal
+    import time
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return
+    root = str(Path(worktree).resolve())
+    inside = lambda path: path == root or path.startswith(root + "/")
+    mine = {os.getpid(), os.getppid()}
+
+    def found():
+        pids = []
+        for entry in proc.iterdir():
+            if not entry.name.isdigit() or int(entry.name) in mine:
+                continue
+            try:
+                cwd = os.readlink(entry / "cwd")
+                cmd = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            except OSError:
+                continue
+            if inside(cwd) or root + "/" in cmd:
+                pids.append(int(entry.name))
+        return pids
+
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, grace)):
+        pids = found()
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and found():
+            time.sleep(0.05)
+
+
 def discard_worktree(repo, worktree):
-    """Removes a worktree directory of a finished run. `git worktree remove` fails (128 or 255) on a directory git no
+    """Removes a worktree directory of a finished run. The processes still running in it are stopped first (an Nx
+    daemon recreates `.nx` under the deletion). `git worktree remove` fails (128 or 255) on a directory git no
     longer knows (only leftovers such as `.nx` are there): that one is deleted as a plain directory."""
     import shutil
     worktree = Path(worktree)
+    stop_processes_in(worktree)
     known = str(worktree.resolve()) in git(repo, "worktree", "list", "--porcelain")
     if known:
         git(repo, "worktree", "remove", "--force", str(worktree))
-    elif worktree.exists():
+    if worktree.exists():                   # a leftover (`.nx`) that git did not or could not delete
         shutil.rmtree(worktree)
     git(repo, "worktree", "prune")
 
