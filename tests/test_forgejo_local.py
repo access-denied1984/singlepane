@@ -251,6 +251,9 @@ class BatchPort(FlowCase):
                  extra="\n## QA\nПроверить до удаления.\n\n## QA checkpoint\npre-retirement\n")
         final = self.add("E-2", "ready", parent=epic, extra="\n## QA\nПроверить после удаления.\n")
         self.assertEqual(self.port().scenario(final), "### E-2\nПроверить после удаления.")
+        view = self.port().batch(final)
+        assert view is not None
+        self.assertEqual([member.live for member in view.members], [False, True])
 
     def test_the_last_card_is_ready_once_every_other_member_is_in_the_batch(self):
         from agent_harness import delivery

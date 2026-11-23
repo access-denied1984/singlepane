@@ -196,6 +196,12 @@ def brief(project, issue, s):
         *(local_commit_lines(s) if s.get("trailer") else [
             f"- Commit on {s['branch']} with explicit paths; the message is a Conventional Commit ending with "
             f"`[{s['ref']}]`. Never push, never open a PR, never write to the tracker: the harness does that."]),
+        *([f"- This change retires old paths over checkpoint `{s['retirement_base']}`. Do not change the replacement. "
+           "If the replacement needs a change, stop and report it: it must be checked before removal.",
+           f"- Reviewer: inspect the entire diff from `{s['retirement_base']}`. Approve only if it leaves the proved "
+           "replacement unchanged except for retiring its legacy paths. On approval complete with "
+           f'`metadata={{"retirement": {{"base": "{s["retirement_base"]}", "head": "<full reviewed SHA>", '
+           '"replacementUnchanged": true}}}`.'] if s.get("retirement_base") else []),
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; put what changed and the "
         "commands you ran with their results in the handoff.",
     ]
@@ -242,16 +248,28 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     ref = f"{project.key}-{number}".upper()
     branch = f"{project.branch_type}/{project.key}-{number}/{slug(issue['title'])}".lower()
     worktree = worktree_path(repo, run_id)
-    if batch and batch["checker"]:     # the check task works on the batch branch itself, under the integration lock
-        from . import batch_delivery, handoff, local_delivery
-        branch = batch["branch"]
+    retirement_base = port = None
+    if batch:
+        from . import handoff
+        port = handoff.build(tracker, project)
+        retirement = bool(getattr(port, "checkpoint_dependencies", lambda number: ())(number))
+    else:
+        retirement = False
+    if batch and (batch["checker"] or retirement):
+        from . import batch_delivery, local_delivery
+        if batch["checker"]:
+            branch = batch["branch"]
 
         def open_checked_branch():
-            port = handoff.build(tracker, project)
             local_delivery.require_checkpoints(port, number, run_id)
-            batch_delivery.add_checker(repo, branch, worktree)
+            base = batch_delivery.ref_of(repo, batch["branch"]) if retirement else None
+            if batch["checker"]:
+                batch_delivery.add_checker(repo, branch, worktree)
+            else:
+                git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base)
+            return base
 
-        batch_delivery.locked(repo, batch_delivery.LOCK_WAIT, open_checked_branch)
+        retirement_base = batch_delivery.locked(repo, batch_delivery.LOCK_WAIT, open_checked_branch)
     else:
         git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
     if made is not None:       # the proof that this call made them, for a cleanup after a later failure; the stamp
@@ -280,6 +298,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
          "base": base_ref, "base_sha": git(repo, "rev-parse", "--short", base_ref), "branch": branch,
          "start_sha": git(worktree, "rev-parse", "--short", "HEAD"),
          "worktree": str(worktree), "parent": on,
+         **({"retirement_base": retirement_base} if retirement_base else {}),
          **({"trailer": trailer, "executor": executor} if trailer else {}), **({"batch": batch} if batch else {}),
          "stacked_prs": [{"number": n, "branch": b} for n, b in stack],
          "merging": [{"number": n, "branch": b, "conflicts": git(worktree, "diff", "--name-only", "--diff-filter=U").splitlines()
@@ -918,6 +937,14 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return verify_failed(project, state_dir, s, "The worktree has uncommitted changes after review: commit "
                              "them (or remove them), then request review again.", notify)
     head = git(worktree, "rev-parse", "HEAD")
+    if s.get("retirement_base") and s.get("retirement_reviewed_head") != head:
+        from . import checkpoint
+        if not checkpoint.retirement_review(shown, s["reviewer"], s["retirement_base"], head):
+            return verify_failed(project, state_dir, s,
+                                 "The retirement review must attest that the replacement is unchanged, for the full "
+                                 f"base `{s['retirement_base']}` and head `{head}`. Request that review again.", notify)
+        s["retirement_reviewed_head"] = head
+        save(state_dir, s)
     if batch and local_delivery.batch_merged(project, s, head):
         return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if local and not batch and local_delivery.merged_in(project.repo, s["target"], head):

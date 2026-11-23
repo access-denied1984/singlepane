@@ -109,11 +109,11 @@ def batch_of(project, number, run_id, port):
     return {"branch": view.branch, "checker": checker}
 
 
-def require_checkpoints(port, number, run_id):
+def require_checkpoints(port, number, run_id, *, head=None):
     checkpoint_blockers = getattr(port, "checkpoint_blockers", None)
     if checkpoint_blockers is not None:
         try:
-            waiting = checkpoint_blockers(number)
+            waiting = checkpoint_blockers(number, head=head) if head else checkpoint_blockers(number)
         except handoff.HandoffError as error:
             raise kanban_run.KanbanError(f"{run_id}: checkpoint prerequisites cannot be read: {error}") from error
         if waiting:
@@ -616,7 +616,15 @@ def refresh_checkpoint(project, state_dir, s, tracker, notify, qa):
     head = batch_delivery.ref_of(project.repo, branch)
     if batch_delivery.merged_in(project.repo, s["target"], head):
         return
-    if not checkpoint.valid_proof(s.get("checkpoint_proof"), s["number"], branch, head, scenario):
+    proof = s.get("checkpoint_proof") or {}
+    for path in kanban_run.run_files(state_dir):
+        dependent = json.loads(path.read_text())
+        if (dependent.get("retirement_base") == proof.get("sha")
+                and (dependent.get("batch") or {}).get("branch") == branch and dependent.get("trailer")
+                and dependent.get("retirement_reviewed_head")
+                and batch_delivery.in_batch(project.repo, branch, s["target"], dependent["trailer"])):
+            return
+    if not checkpoint.valid_proof(proof, s["number"], branch, head, scenario):
         s.pop("checkpoint_proof", None)
         s["phase"] = "RUNNING"
         kanban_run.save(state_dir, s)
@@ -660,7 +668,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     the step `qa` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. A refusal
     that clears by itself keeps the run `RUNNING` with `waiting`; a stop after the merge is `STATUS_PENDING` and the next
     pass finishes it from Git without a second merge (a merged batch whose check after the merge runs stays there)."""
-    from . import batch_delivery
+    from . import batch_delivery, qa_step
     port = handoff.build(tracker, project)
     batch, executor = s["batch"], s.get("executor") or executor_of(s["id"])
     gate = gate or kanban_run.no_gate
@@ -674,9 +682,17 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
                              f"{s['target']}; its live check follows the merge.")
 
     try:
+        retirement_base = s.get("retirement_base")
+        if getattr(port, "checkpoint_dependencies", lambda number: ())(s["number"]):
+            if not (retirement_base and s.get("retirement_reviewed_head") == head
+                    and batch_delivery.is_ancestor(project.repo, retirement_base, head)):
+                raise batch_delivery.Refused("retirement head is not reviewed over the proved base")
+            if not batch_delivery.merged_in(project.repo, s["target"], head):
+                require_checkpoints(port, s["number"], s["id"], head=retirement_base)
         if not batch["checker"]:
             merge = batch_delivery.integrate_member(project.repo, port, s["number"], Path(s["worktree"]),
-                                                    branch=batch["branch"], target=s["target"], **given)
+                                                    branch=batch["branch"], target=s["target"],
+                                                    expected=retirement_base, **given)
             scenario = getattr(port, "checkpoint", lambda number: "")(s["number"])
             if scenario:
                 pending = member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa)
@@ -720,6 +736,13 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
                                         "check again.", notify)
     except batch_delivery.QaLeaseLost as error:
         return wait(state_dir, s, notify, f"аренда стенда для проверки истекла, результат не принят: {error}")
+    except qa_step.CleanupBlocked as error:
+        if s.get("cleanup_blocked") != str(error):
+            s.update(phase=PENDING, cleanup_blocked=str(error))
+            kanban_run.save(state_dir, s)
+            notify(f"⛔ {s['ref']} «{s['title']}»: уборка QA не подтверждена: {error}. "
+                   "Нужна сверка Allocation на сервере; повторного вливания не будет.")
+        return s["phase"]
     except batch_delivery.CheckPending as error:
         return wait(state_dir, s, notify, f"стенд не подтвердил закрытие Allocation шага check: {error}; "
                     "повторю DELETE сам")

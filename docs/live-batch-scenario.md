@@ -40,8 +40,10 @@ Allocation, and nothing else: a step that needs knowledge the card does not give
 A batch member whose `## QA checkpoint` section contains `pre-retirement` runs its own `## QA` on a detached
 checkout of the integrated batch head. A card that `blocks` depends on it cannot start, even manually, until
 there is a passing result for the current batch head and scenario backed by the checkpoint's QA task and
-Allocation. Moving the batch or changing the scenario invalidates the result. Ordinary dependencies and cards
-without a checkpoint keep their existing behaviour.
+Allocation. The QA report names both the stage and Allocation. Moving the batch or changing the scenario
+invalidates the result before retirement starts. The dependent's review must attest the exact proved base and
+reviewed head and confirm that the replacement did not change. Ordinary dependencies and cards without a
+checkpoint keep their existing behaviour.
 
 The checkpoint scenario is not repeated in final QA. Test resources for a batch with a checkpoint are retained
 at a verdict, including failure. After final QA and the merge, finalization requests cleanup and reads back the

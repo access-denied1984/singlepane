@@ -105,18 +105,28 @@ class ForgejoBatch(ForgejoHandoff):
             if any(item.task_id is None for item in ordered):
                 raise handoff.Refused(f"{epic.reference}: a subtask has no card ID, so no `Task:` line can name it")
             members = tuple(handoff.Member(item.task_id, item.number, item.name, item.open,
-                                           bool(flow.qa_scenario(item)), flow.claims.holder(item.number))
+                                           not flow.qa_checkpoint(item) and bool(flow.qa_scenario(item)),
+                                           flow.claims.holder(item.number))
                             for item in ordered)
             return handoff.BatchView(epic.number, flow.batch_branch(epic), members, bool(flow.qa_scenario(epic)))
 
-    def checkpoint_blockers(self, number):
+    def checkpoint_dependencies(self, number):
+        with neutral(f"checkpoint dependencies of #{number}"):
+            flow = self.flow
+            task = flow.task(number)
+            return tuple(sorted(blocker.number for blocker in flow.dependencies(task)
+                                if blocker.parent != task.number and flow.qa_checkpoint(blocker)))
+
+    def checkpoint_blockers(self, number, *, head=None):
         with neutral(f"checkpoint blockers of #{number}"):
             flow = self.flow
             task = flow.task(number)
             batch = flow.epic_of(task)
+            reader = self.checkpoint_passed
+            accepted = (lambda n, branch, scenario: reader(n, branch, scenario, head=head)) if head and reader else reader
             return tuple(sorted(blocker.number for blocker in flow.dependencies(task)
                                 if blocker.parent != task.number
-                                and not flow.checkpoint_satisfied(blocker, batch, self.checkpoint_passed)))
+                                and not flow.checkpoint_satisfied(blocker, batch, accepted)))
 
     def checkpoint(self, number):
         with neutral(f"checkpoint of #{number}"):

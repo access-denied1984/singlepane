@@ -199,7 +199,8 @@ class RetirementCheckpoint(BatchCase):
         self.check.says(head, checkpoint.STAGE)
         self.assertIsNone(run_qa())
         kanban_run.save(state_dir, run)
-        metadata = {"sha": head, "verdict": "pass", "evidence": ["restored"]}
+        metadata = {"sha": head, "verdict": "pass", "stage": checkpoint.STAGE,
+                    "allocationId": "a-1", "evidence": ["restored"]}
         accepted = checkpoint.reader(project, read_board=lambda task: {
             "task": {"id": task, "status": "done"}, "runs": [{"outcome": "completed", "metadata": metadata}]})
         self.assertTrue(accepted(2, BRANCH, scenario))
@@ -209,6 +210,32 @@ class RetirementCheckpoint(BatchCase):
         metadata["verdict"] = "pass"
         git(self.repo, "branch", "-f", BRANCH, f"{head}^1")
         self.assertFalse(accepted(2, BRANCH, scenario))
+
+    def test_retirement_cannot_integrate_on_top_of_an_unproved_batch_change(self):
+        from agent_harness import checkpoint
+        self.port.order = [1, 2, 9, 3]
+        self.integrate(self.task("first", 1), 1)
+        base = self.ref()
+        candidate = self.task("retirement", 2, path="y.py", text="y = 2\n")
+        head = git(candidate, "rev-parse", "HEAD")
+        review = {"runs": [{"profile": "reviewer", "outcome": "completed", "metadata": {
+            "retirement": {"base": base, "head": head, "replacementUnchanged": True}}}]}
+        self.assertTrue(checkpoint.retirement_review(review, "reviewer", base, head))
+        self.assertFalse(checkpoint.retirement_review(review, "worker", base, head))
+        self.assertFalse(checkpoint.retirement_review(review, "reviewer", base, "changed head"))
+        advanced = self.integrate(self.task("unrelated", 9, path="README.md", text="next\n"), 9)
+        state_dir = batch_delivery.common_dir(self.repo) / "harness"
+        project = SimpleNamespace(repo=self.repo, key="acme", commit_author=self.identity, utc=True)
+        run = {"id": "acme-2", "ref": "ACME-2", "title": "Retirement", "phase": "RUNNING", "number": 2,
+               "worktree": str(candidate), "target": "master", "retirement_base": base,
+               "retirement_reviewed_head": head, "batch": {"branch": BRANCH, "checker": False}}
+        with (patch.object(local_delivery.handoff, "build", return_value=self.port),
+              patch.object(self.port, "checkpoint_dependencies", return_value=(1,), create=True),
+              patch.object(self.port, "checkpoint_blockers", return_value=(), create=True)):
+            self.assertEqual(local_delivery.deliver_batch(project, state_dir, run, None, lambda _: None, head),
+                             "WAITING_OWNER")
+        self.assertEqual(self.ref(), advanced)
+        self.assertNotIn("y = 2", git(self.repo, "show", f"{BRANCH}:y.py"))
 
     def test_cleanup_pending_does_not_settle_cards_or_repeat_the_merge(self):
         self.both_in_batch()

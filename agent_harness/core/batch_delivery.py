@@ -335,6 +335,8 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     if finalize is not None:
         try:
             finalize(head)
+        except qa_step.CleanupBlocked:
+            raise
         except qa_step.QaError as error:
             raise CheckPending(str(error)) from error
     settle_members(port, number, branch, view.members, MERGED, executor, merged)

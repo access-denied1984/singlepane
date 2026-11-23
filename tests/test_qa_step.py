@@ -294,12 +294,33 @@ class Result(StepCase):
     def test_retained_checkpoint_failure_preserves_allocation_for_diagnosis(self):
         step = self.step(retain=True)
         self.assertIsNone(step(HEAD, "pre-retirement"))
-        self.board.finish("t_1", verdict="fail", sha=HEAD, evidence=["restore failed"])
+        self.board.finish("t_1", verdict="fail", sha=HEAD, stage="pre-retirement", allocationId="a-1",
+                          evidence=["restore failed"])
         expected = qa_step.Verdict(HEAD, "pre-retirement", "fail", "restore failed")
         self.assertEqual(step(HEAD, "pre-retirement"), expected)
         self.assertEqual(step(HEAD, "pre-retirement"), expected)
         self.assertIn("a-1", self.server.alive)
         self.assertFalse(any(method == "DELETE" for method, _ in self.server.verbs()))
+
+    def test_unknown_cleanup_never_becomes_done_without_authoritative_readback(self):
+        for status in (403, 404, 410):
+            with self.subTest(status=status):
+                step = self.step(http=lambda *args: (status, {}), retain=True)
+                record = {"allocation": "a-1", "expired": True}
+                with self.assertRaises(qa_step.CleanupBlocked):
+                    step.finalize(record)
+                self.assertNotIn("cleanup_verified", record)
+
+    def test_checkpoint_rejects_mismatched_stage_or_allocation(self):
+        step = self.step(retain=True)
+        self.assertIsNone(step(HEAD, "pre-retirement"))
+        for metadata in ({}, {"stage": "before", "allocationId": "a-1"},
+                         {"stage": "pre-retirement", "allocationId": "a-2"}):
+            with self.subTest(metadata=metadata):
+                self.board.finish("t_1", verdict="pass", sha=HEAD, evidence=["restored"], **metadata)
+                with self.assertRaisesRegex(qa_step.QaError, "assigned stage and Allocation"):
+                    step(HEAD, "pre-retirement")
+                self.assertNotIn("verdict", step.run["qa"])
 
     def test_finalization_requires_readback_and_does_not_repeat_an_accepted_delete(self):
         allocation = {"id": "a-1", "state": "active", "pendingOperationIds": [], "cleanupBlockers": []}

@@ -39,6 +39,10 @@ class AllocationOpen(QaError):
     open and the next pass deletes again: a state that clears by itself, not one for the owner."""
 
 
+class CleanupBlocked(AllocationOpen):
+    pass
+
+
 class LeaseLost(QaError):
     """The server no longer knows the Allocation of the step: the step and its result are void."""
 
@@ -151,6 +155,8 @@ class BoardQa:
             return
         path = f"/allocations/{allocation}"
         status, answer = self.server("GET", path)
+        if status in (401, 403, 404, 410):
+            raise CleanupBlocked(f"allocation {allocation}: no authoritative cleanup evidence ({status})")
         if status != 200 or not isinstance(answer, dict) or not isinstance(answer.get("allocation"), dict):
             raise AllocationOpen(f"allocation {allocation}: cleanup readback unavailable ({status})")
         state = answer["allocation"]
@@ -161,7 +167,11 @@ class BoardQa:
             if not 200 <= status < 300:
                 raise AllocationOpen(f"allocation {allocation}: cleanup request refused ({status})")
             status, answer = self.server("GET", path)
+            if status in (401, 403, 404, 410):
+                raise CleanupBlocked(f"allocation {allocation}: no authoritative cleanup evidence ({status})")
             state = (answer.get("allocation") or {}) if status == 200 and isinstance(answer, dict) else {}
+        if isinstance(state, dict) and state.get("state") in ("cleanup_blocked", "expired"):
+            raise CleanupBlocked(f"allocation {allocation}: cleanup could not be proved ({state['state']})")
         if (not isinstance(state, dict) or state.get("id") != allocation or state.get("state") != "closed"
                 or state.get("pendingOperationIds") != [] or state.get("cleanupBlockers") != []):
             label = state.get("state", "unknown") if isinstance(state, dict) else "unknown"
@@ -179,6 +189,8 @@ class BoardQa:
         from . import kanban_run
         where = {"before": "before the merge: the head is only on its branch", "after": "after the merge into the target",
                  "pre-retirement": "on the batch head, before the old paths are removed"}[stage]
+        report_identity = (f'"stage": "{stage}", "allocationId": '
+                           f'{json.dumps((answer.get("allocation") or {}).get("id"))}, ' if self.retain else "")
         return "\n".join([
             f"You are the QA of {self.run['ref']} «{self.run['title']}»: follow {kanban_run.PLAYBOOK / 'roles' / 'qa.md'}, "
             "its section \"On the Hermes Kanban board\" included. You are neither its author nor its reviewer; "
@@ -190,7 +202,8 @@ class BoardQa:
             "", "## The scenario and the criterion of success (from the card)", "", self.scenario.strip(), "",
             "## How to finish",
             "Walk the scenario step by step and judge it by the criterion. End with `kanban_complete`, a summary of what you "
-            f"saw and `metadata={{\"verdict\": \"pass\" | \"fail\", \"sha\": \"{head}\", \"evidence\": [<what you saw, "
+            f"saw and `metadata={{\"verdict\": \"pass\" | \"fail\", \"sha\": \"{head}\", {report_identity}"
+            "\"evidence\": [<what you saw, "
             "step by step, with paths of screenshots or logs>]}`. A `pass` needs evidence for every step; a doubt is a "
             "`fail`. The orchestrator decides what follows.",
         ])
@@ -283,6 +296,9 @@ class BoardQa:
             self.save(self.run)
             raise QaError(f"the QA's task {record['task']} ended without a verdict (`pass` or `fail`): a missing "
                              "result is never a pass")
+        if self.retain and (not record.get("allocation") or meta.get("allocationId") != record["allocation"]
+                            or meta.get("stage") != stage):
+            raise QaError(f"the QA's task {record['task']} did not report the assigned stage and Allocation")
         evidence = evidence_text(meta.get("evidence")).strip()      # a pass stands on the QA's evidence only
         if meta["verdict"] == "pass" and not evidence:
             if not self.retain:
