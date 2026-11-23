@@ -1,4 +1,5 @@
-"""The budget governor: no window of any pool may be exceeded, the week is spent evenly."""
+"""The budget governor: no window of any pool may be exceeded; the week is spent roughly evenly because the least
+busy pool takes the card (`pressure`), not because a pool ahead of pace is shut."""
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -13,16 +14,11 @@ class Limits:
 
 
 def verdict(five_hour, week, now, limits):
-    """(open, reason) for one pool's windows."""
+    """(open, reason) for one pool's windows: closed only at a hard maximum, never for being ahead of an even pace."""
     if five_hour.used_pct >= limits.five_hour_max:
         return False, f"5h window at {five_hour.used_pct}% (max {limits.five_hour_max}%)"
     if week.used_pct >= limits.weekly_max:
         return False, f"week at {week.used_pct}% (max {limits.weekly_max}%)"
-    if week.resets_at is not None:
-        elapsed = min(max((now - (week.resets_at - WEEK)) / WEEK, 0.0), 1.0)
-        allowed = elapsed * 100 + limits.weekly_buffer
-        if week.used_pct > allowed:
-            return False, f"week at {week.used_pct}%, ahead of pace ({allowed:.0f}% allowed now)"
     return True, "ok"
 
 

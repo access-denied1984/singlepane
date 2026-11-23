@@ -26,12 +26,12 @@ class Verdict(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("5h", reason)
 
-    def test_week_ahead_of_pace_closes(self):
-        # 1 day of 7 elapsed: pace 14%, +10 buffer -> 24% allowed
-        ok, reason = verdict(Window(0, None), week(30, 6), NOW, LIMITS)
-        self.assertFalse(ok)
-        self.assertIn("pace", reason)
-        self.assertTrue(verdict(Window(0, None), week(20, 6), NOW, LIMITS)[0])
+    def test_week_ahead_of_pace_stays_open_until_its_cap(self):
+        # 1 day of 7 elapsed: pace 14%, +10 buffer -> 24%. The pace only orders the pools (`pressure`), it never
+        # shuts one: a pool that spends faster than an even pace still takes cards while the week has room.
+        self.assertEqual(verdict(Window(0, None), week(30, 6), NOW, LIMITS), (True, "ok"))
+        self.assertEqual(verdict(Window(0, None), week(94, 6), NOW, LIMITS), (True, "ok"))
+        self.assertFalse(verdict(Window(0, None), week(95, 6), NOW, LIMITS)[0])
 
     def test_week_near_its_cap_closes_even_late_in_the_week(self):
         ok, reason = verdict(Window(0, None), week(98, 0.05), NOW, LIMITS)
