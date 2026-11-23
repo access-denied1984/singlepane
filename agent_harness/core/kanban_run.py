@@ -342,23 +342,21 @@ def _cut(text, size):
 
 
 def publish_question(s, assessment):
-    """The owner's question before the fixes go out, in Russian and short: one block per thread, what the reviewer
-    asks, what the agent did, so the owner can judge whether the comment was fair. The agent writes `comment_ru` and
-    `did_ru` itself; an assessment without them (an older run) falls back to a cut of the English text."""
+    """The owner's question before the fixes go out. The corkboard shows it as one paragraph (line breaks are lost),
+    so it is short: the counts, and one line only for each thread that is not a plain fix (a disagreement, a
+    question for the owner), because only those need his judgement. The agent writes `comment_ru` and `did_ru`; an
+    assessment without them falls back to a short cut of the English text."""
     said = s.get("said") or {}
-    names = {"fixed": "✅ исправлено", "fixed_differently": "✅ исправлено по-другому", "disagree": "❌ не согласен, отвечаем",
-             "owner": "❓ решать тебе"}
-    count = {}
-    for item in assessment:
-        count[item.get("verdict")] = count.get(item.get("verdict"), 0) + 1
-    total = ", ".join(f"{names[v][2:].strip()}: {n}" for v, n in count.items() if v in names)
-    lines = [f"Комментариев: {len(assessment)} ({total}). Yes отправит правки и ответы и позовёт ревьюера снова."]
-    for number, item in enumerate(assessment, 1):
-        asks = item.get("comment_ru") or _cut(said.get(item["thread"], item["thread"]).split(": ", 1)[-1], 160)
-        did = item.get("did_ru") or _cut(item.get("why"), 200)
-        lines.append(f"━━ {number} из {len(assessment)} ━━ {names.get(item.get('verdict'), item.get('verdict'))}\n"
-                     f"Просит: {asks}\nЧто сделано: {did}")
-    return "\n".join(lines)
+    fixed = [i for i in assessment if i.get("verdict") in ("fixed", "fixed_differently")]
+    disputed = [i for i in assessment if i.get("verdict") not in ("fixed", "fixed_differently")]
+    head = f"Исправлено {len(fixed)} из {len(assessment)}" + (f", спорных {len(disputed)}" if disputed else ", спорных нет")
+    out = [f"{head}. Yes: отправить правки и ответы и позвать ревьюера снова."]
+    names = {"disagree": "НЕ СОГЛАСЕН", "owner": "РЕШАТЬ ТЕБЕ"}
+    for item in disputed:
+        asks = item.get("comment_ru") or _cut(said.get(item["thread"], item["thread"]).split(": ", 1)[-1], 90)
+        did = item.get("did_ru") or _cut(item.get("why"), 110)
+        out.append(f"▪ {names.get(item.get('verdict'), item.get('verdict'))}: просит «{asks}» — {did}")
+    return "  ".join(out)
 
 
 def fix_brief(project, pr, s):

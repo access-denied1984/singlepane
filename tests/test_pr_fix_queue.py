@@ -70,20 +70,25 @@ class Policy(unittest.TestCase):
 
 
 class OwnerQuestion(unittest.TestCase):
-    def test_the_question_is_russian_short_and_one_block_per_thread(self):
+    def test_the_question_is_one_short_paragraph_with_a_line_only_for_what_needs_his_judgement(self):
         from agent_harness import kanban_run
-        s = {"title": "feat X", "said": {"T1": "alena: Use a   map here (a.ts:3)", "T2": "alena: " + "word " * 100 + "(b.ts:1)"}}
+        s = {"title": "feat X", "said": {"T1": "alena: Use a   map here (a.ts:3)", "T2": "alena: " + "word " * 100}}
         text = kanban_run.publish_question(s, [
-            {"thread": "T1", "verdict": "disagree", "why": "Slower here.", "comment_ru": "Просит map вместо цикла.",
-             "did_ru": "Не согласен: map медленнее."},
-            {"thread": "T2", "verdict": "fixed", "why": "x " * 300}])
-        self.assertIn("Комментариев: 2", text)
-        self.assertIn("━━ 1 из 2 ━━ ❌ не согласен", text)
-        self.assertIn("Просит: Просит map вместо цикла.", text)
-        self.assertIn("Что сделано: Не согласен: map медленнее.", text)
-        second = text.split("━━ 2 из 2")[1]
-        self.assertLess(len(second), 500)          # an older assessment is cut, never a wall
-        self.assertTrue(second.split("Что сделано:")[1].strip().endswith("…"))
+            {"thread": "T1", "verdict": "disagree", "why": "Slower here.", "comment_ru": "map вместо цикла",
+             "did_ru": "map медленнее, не меняю"},
+            {"thread": "T2", "verdict": "fixed", "why": "x " * 300},
+            {"thread": "T3", "verdict": "fixed_differently", "why": "y"}])
+        self.assertNotIn("\n", text)
+        self.assertIn("Исправлено 2 из 3, спорных 1", text)
+        self.assertIn("▪ НЕ СОГЛАСЕН: просит «map вместо цикла» — map медленнее, не меняю", text)
+        self.assertNotIn("word word", text)        # a plain fix is only counted
+        self.assertLess(len(text), 260)
+
+    def test_an_assessment_without_russian_lines_is_cut_short(self):
+        from agent_harness import kanban_run
+        text = kanban_run.publish_question({"said": {"T": "alena: " + "word " * 100}},
+                                           [{"thread": "T", "verdict": "owner", "why": "reason " * 100}])
+        self.assertLess(len(text), 330)
 
     def test_the_agent_is_told_to_write_the_two_russian_lines(self):
         from agent_harness import kanban_run
