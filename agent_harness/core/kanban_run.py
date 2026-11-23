@@ -406,6 +406,19 @@ def to_ask_again(pr):
                   if state != "APPROVED" and login != author and (state == "CHANGES_REQUESTED" or login in in_threads))
 
 
+def discard_worktree(repo, worktree):
+    """Removes a worktree directory of a finished run. `git worktree remove` fails (128 or 255) on a directory git no
+    longer knows (only leftovers such as `.nx` are there): that one is deleted as a plain directory."""
+    import shutil
+    worktree = Path(worktree)
+    known = str(worktree.resolve()) in git(repo, "worktree", "list", "--porcelain")
+    if known:
+        git(repo, "worktree", "remove", "--force", str(worktree))
+    elif worktree.exists():
+        shutil.rmtree(worktree)
+    git(repo, "worktree", "prune")
+
+
 def release_old_worktree(repo, worktree):
     """The worktree of an earlier, finished fix run of the same PR blocks `worktree add` (exit 128). A clean one is
     removed (its commits are on the PR branch, the run is done); one with uncommitted work is never touched."""
@@ -416,7 +429,7 @@ def release_old_worktree(repo, worktree):
     dirty = git(worktree, "status", "--porcelain").strip()
     if dirty:
         raise KanbanError(f"{worktree} has uncommitted work of an earlier run; look at it before a new fix run")
-    git(repo, "worktree", "remove", "--force", str(worktree))
+    discard_worktree(repo, worktree)
 
 
 def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback, tracker=None):
@@ -496,8 +509,7 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
     repo = Path(project.repo)
     git(repo, "fetch", "-q", "origin", pr["headRefName"], pr["baseRefName"])
     worktree = worktree_path(repo, run_id)
-    if worktree.exists():
-        git(repo, "worktree", "remove", "--force", str(worktree))
+    discard_worktree(repo, worktree)
     git(repo, "worktree", "add", "-q", "-B", f"harness/{run_id}", str(worktree), f"origin/{pr['headRefName']}")
     if (repo / "AGENTS.md").is_file() and not (worktree / "AGENTS.md").exists():
         (worktree / "AGENTS.md").write_text((repo / "AGENTS.md").read_text())

@@ -151,6 +151,20 @@ class FixCountsForTheInterval(unittest.TestCase):
             self.assertEqual(started.call_count, 1)
 
 
+class Leftovers(unittest.TestCase):
+    def test_a_directory_git_no_longer_knows_is_deleted_not_removed_as_a_worktree(self):
+        import subprocess
+        from agent_harness import kanban_run
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, wt = Path(tmp) / "repo", Path(tmp) / "wt"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            (wt / ".nx").mkdir(parents=True)
+            kanban_run.discard_worktree(repo, wt)
+            self.assertFalse(wt.exists())
+            kanban_run.discard_worktree(repo, wt)          # nothing there: nothing to do
+
+
 class Policy(unittest.TestCase):
     def test_defaults_ask_and_fixes_before_cards_and_both_can_change(self):
         with tempfile.TemporaryDirectory() as tmp:
