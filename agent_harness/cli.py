@@ -342,6 +342,7 @@ def start_pr_fixes(machine, budget, notify, mode_file):
                     pr_fix_queue.save(seen_file, seen)
                     raise error
                 started += 1
+                modes.started(mode_file, datetime.now().astimezone())     # a fix counts for «раз в N минут» too
                 notify(f"ℹ️ PR #{number}: новые комментарии, запущена правка ({len(s['threads'])} threads), "
                        f"{worker} пишет, {reviewer} проверяет. Ничего не уйдёт на GitHub без твоего Yes.")
             for number in todo[budget - started:]:       # no free slot now: keep what was known before, so the next

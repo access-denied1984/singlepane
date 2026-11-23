@@ -132,6 +132,25 @@ class MovedBranch(unittest.TestCase):
         self.assertEqual(self.run_git(self.mine, "status", "--porcelain"), "")      # the merge was aborted
 
 
+class FixCountsForTheInterval(unittest.TestCase):
+    def test_a_started_fix_sets_the_last_start_of_the_work_mode(self):
+        from unittest import mock
+        from agent_harness import cli, modes
+        project = mock.Mock(delivery="pr", key="nt", repo="/r", name="p")
+        machine = mock.Mock(projects={"p": project})
+        with tempfile.TemporaryDirectory() as tmp:
+            run = {"id": "nt-pr5", "threads": ["t"], "tasks": ["t_1"]}
+            with mock.patch.object(cli.kanban_run, "gh", side_effect=["me", '[{"number": 5}]']), \
+                    mock.patch.object(cli.kanban_run, "pr_feedback", return_value={"threads": [thread("t1", "alena")]}), \
+                    mock.patch.object(cli.kanban_run, "fix_pr", return_value=run), \
+                    mock.patch.object(cli, "state_dir_of", return_value=Path(tmp)), \
+                    mock.patch.object(cli, "pick_pair", return_value=("w", "r")), \
+                    mock.patch.object(cli, "tracker_for"), \
+                    mock.patch.object(modes, "started") as started:
+                self.assertEqual(cli.start_pr_fixes(machine, 1, lambda text: None, Path(tmp) / "mode.json"), 1)
+            self.assertEqual(started.call_count, 1)
+
+
 class Policy(unittest.TestCase):
     def test_defaults_ask_and_fixes_before_cards_and_both_can_change(self):
         with tempfile.TemporaryDirectory() as tmp:
