@@ -140,10 +140,10 @@ def set_controls(path, change):
         change = json.loads(change)
     except ValueError as error:
         raise controls.ControlsError(f"not JSON: {error}") from error
-    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals", "policy"}:
-        raise controls.ControlsError("a change has queue, jobs, approvals or policy")
+    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals", "policy", "skip"}:
+        raise controls.ControlsError("a change has queue, jobs, approvals, policy or skip")
     out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"),
-                          policy=change.get("policy"))
+                          policy=change.get("policy"), skip=change.get("skip"))
     for name, value in (change.get("jobs") or {}).items():
         if name in CRON_JOBS:
             done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
