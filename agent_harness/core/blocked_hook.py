@@ -82,14 +82,27 @@ def board_events(task):
     return json.loads(done.stdout).get("events", []) if done.returncode == 0 else []
 
 
+def post_wake(body):
+    data = json.dumps(body).encode()
+    request = urllib.request.Request(URL, data, signed_headers(data, route_secret()), method="POST")
+    urllib.request.urlopen(request, timeout=10).read()
+
+
+def wake_owner_threads(run):
+    """A fix run that left threads to the owner raises no board block, so no hook fires: the sweep wakes the
+    orchestrator through the same route, kind `owner_threads` (it decides them or asks the owner on the corkboard)."""
+    post_wake({"event_type": EVENT, "profile": run.get("worker"),
+               "extra": {"task_id": run["tasks"][-1], "kind": "owner_threads",
+                         "reason": f"Fix run {run['id']} of PR #{run['pr_number']} left threads for the owner",
+                         "assignee": run.get("worker"), "run_id": run["id"]}})
+
+
 def main():
     payload = json.load(sys.stdin)
     task = (payload.get("extra") or {}).get("task_id")
     action = decide(payload, board_events(task) if task else [], notified(STATE, task) if task else 0)
     if action["do"] == "wake":
-        body = json.dumps(action["body"]).encode()
-        request = urllib.request.Request(URL, body, signed_headers(body, route_secret()), method="POST")
-        urllib.request.urlopen(request, timeout=10).read()
+        post_wake(action["body"])
         if action["body"]["extra"]["kind"] == "repeat":
             remember(STATE, task, action["recurrences"])
     print("{}")

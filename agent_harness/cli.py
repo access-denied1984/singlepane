@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import alarms, approvals, assign, delivery, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report, tracker, usage, watch
+from . import alarms, approvals, assign, blocked_hook, delivery, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report, tracker, usage, watch
 from .governor import verdict
 
 
@@ -364,7 +364,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     if not dry_run:
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
-        for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate).items()
+        for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads).items()
                            if swept else ()):
             print(f"{run} {phase}")
     now = datetime.now().astimezone()
@@ -523,7 +523,7 @@ def run_kanban_command(args, machine):
     try:
         if args.action == "sweep":
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
-            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate).items()
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads).items()
                                if swept else ()):
                 print(f"{run} {phase}")
             return 0
