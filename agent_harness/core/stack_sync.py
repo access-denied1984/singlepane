@@ -8,8 +8,10 @@ its reviewers again for nothing.
 `git` is the work on the repository (RealGit; a fake in the tests); the state file remembers which PRs a worker
 has, so a conflict is handed over once.
 """
+import fcntl
 import json
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import kanban_run
@@ -43,8 +45,28 @@ def needs(pr, behind, stacked=False):
     return stacked and pr.get("reviewDecision") != "APPROVED"
 
 
+@contextmanager
+def one_pass(state_path):
+    """Yields whether this process holds the pass: passes share one scratch tree, so a pass that starts while
+    another runs does nothing (the next tick repeats it). The lock is released when the process ends."""
+    state_path = Path(state_path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(state_path.with_name(state_path.name + ".lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
 def run(prs, git, notify, state_path, busy=frozenset()):
-    """One pass over our open PRs; returns `{number: "synced" | "task"}` for what it did."""
+    """One pass over our open PRs; returns `{number: "synced" | "task"}` for what it did, `{}` while another pass runs."""
+    with one_pass(state_path) as held:
+        return run_pass(prs, git, notify, state_path, busy) if held else {}
+
+
+def run_pass(prs, git, notify, state_path, busy):
     state_path = Path(state_path)
     handed = json.loads(state_path.read_text()) if state_path.exists() else {}
     ours = {p["headRefName"] for p in prs}
@@ -81,6 +103,7 @@ class RealGit:
         self.project, self.repo = project, Path(project.repo)
         self.tree = kanban_run.worktree_path(self.repo, "stack-sync")
         self.start_task = start_task
+        self.checked = {}              # PR number -> the commit that passed the check
 
     def is_behind(self, pr):
         run_git(self.repo, "fetch", "-q", "origin", pr["baseRefName"], pr["headRefName"])
@@ -104,7 +127,9 @@ class RealGit:
                 code, tail = kanban_run.shell(command, self.tree)
                 if code:
                     return "check", tail[-1500:]
+        self.checked[pr["number"]] = run_git(self.tree, "rev-parse", "HEAD")
         return "ok", ""
 
     def push(self, pr):
-        run_git(self.tree, "push", "-q", "origin", f"HEAD:refs/heads/{pr['headRefName']}")
+        """Pushes the commit that passed the check, never `HEAD`: the tree is shared and may have moved on."""
+        run_git(self.tree, "push", "-q", "origin", f"{self.checked.pop(pr['number'])}:refs/heads/{pr['headRefName']}")

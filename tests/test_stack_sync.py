@@ -96,6 +96,25 @@ class Run(unittest.TestCase):
         self.assertEqual(self.run_once([pr(1, "a", "release", state="DIRTY")], git), {1: "task"})
         self.assertEqual((git.pushed, git.tasks), ([], [(1, "check")]))
 
+    def test_a_pass_that_starts_while_another_runs_touches_nothing(self):
+        """Two passes share one scratch tree: the second must not merge or push while the first holds it (the
+        first's push would send the commit the second left in the tree to the wrong branch)."""
+        outer, inner = Git(behind={"a"}), Git(behind={"a"})
+        seen = []
+        merge = outer.merge_and_check
+
+        def merge_while_another_pass_starts(p):
+            seen.append(self.run_once([pr(1, "a", "release", state="DIRTY")], inner))
+            return merge(p)
+        outer.merge_and_check = merge_while_another_pass_starts
+        self.run_once([pr(1, "a", "release", state="DIRTY")], outer)
+        self.assertEqual((seen, inner.pushed, outer.pushed), ([{}], [], [1]))
+
+    def test_the_lock_is_free_again_after_a_pass(self):
+        git = Git(behind={"a"})
+        self.run_once([pr(1, "a", "release", state="DIRTY")], git)
+        self.assertEqual(self.run_once([pr(1, "a", "release", state="DIRTY")], Git(behind={"a"})), {1: "synced"})
+
     def test_a_branch_a_run_works_on_is_skipped(self):
         git = Git(behind={"a"})
         self.assertEqual(self.run_once([pr(1, "a", "release", state="DIRTY")], git, busy={"a"}), {})
@@ -149,6 +168,18 @@ class RealGitOnARepo(unittest.TestCase):
         self.git.push(self.pr)
         self.assertFalse(self.git.is_behind(self.pr))
         self.assertEqual(sh(self.origin, "show", "feat:a.txt"), "2")
+
+    def test_the_push_sends_the_checked_commit_even_when_the_tree_moved_on(self):
+        """Another pass may leave its own commit in the shared tree between the check and the push: `HEAD` would
+        then go to this PR's branch (PR #498 reached its base this way)."""
+        self.release_gets("2\n")
+        self.assertEqual(self.git.merge_and_check(self.pr), ("ok", ""))
+        checked = sh(self.git.tree, "rev-parse", "HEAD")
+        (self.git.tree / "c.txt").write_text("another pass\n")
+        sh(self.git.tree, "add", "c.txt")
+        sh(self.git.tree, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "left by another pass")
+        self.git.push(self.pr)
+        self.assertEqual(sh(self.origin, "rev-parse", "feat"), checked)
 
     def test_a_conflict_is_aborted_and_named(self):
         sh(self.repo, "checkout", "-q", "feat")
