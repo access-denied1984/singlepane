@@ -18,6 +18,11 @@ from . import alarms, controls
 DB = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")) / "plugin-data" / "corkboard" / "data.db"
 
 
+REASK_WHEN_DISMISSED = frozenset({"publish_fixes"})
+"""Actions whose dismissed question is asked again instead of read as No: Dismiss only removes the card from view, and a
+No here declined a whole fix run (PR #487). The same dedupe key reopens the pin on the corkboard."""
+
+
 def corkboard_pin(argv):
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
     if done.returncode:
@@ -52,6 +57,8 @@ def gate(controls_path, action, subject, *, title, question, link=None, db=DB, p
         return "go"
     key = f"harness:{action}:{subject}"
     row = pinned(db, key)
+    if row is not None and row[0] == "dismissed" and action in REASK_WHEN_DISMISSED:
+        row = None
     if row is None:
         added = pin(["hermes", "corkboard", "add", title, "--kind", "yes_no", "--question", question,
                      *(["--link", link] if link else []), "--dedupe-key", key])

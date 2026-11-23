@@ -83,6 +83,21 @@ class Gate(unittest.TestCase):
                 self.answer(f"open_pr:{key}", status, answer)
                 self.assertEqual(self.ask(key=key), verdict)
 
+    def test_a_dismissed_question_about_publishing_fixes_is_asked_again_not_taken_as_no(self):
+        """Dismiss on a pin declined the whole fix run (PR #487): removing the card from view is not an answer.
+        Adding the same dedupe key reopens the pin (observed on the live corkboard)."""
+        controls.update(self.controls, approvals={"publish_fixes": "ask"})
+        self.answer("publish_fixes:run@abc", "dismissed", None)
+        self.assertEqual(self.ask(action="publish_fixes", key="run@abc"), "wait")
+        self.assertEqual(len(self.pinned), 1)
+        self.assertEqual(self.pinned[0][self.pinned[0].index("--dedupe-key") + 1], "harness:publish_fixes:run@abc")
+
+    def test_a_dismissed_question_of_another_action_still_stops(self):
+        controls.update(self.controls, approvals={"merge": "ask"})
+        self.answer("merge:7@abc", "dismissed", None)
+        self.assertEqual(self.ask(action="merge", key="7@abc"), "stop")
+        self.assertEqual(self.pinned, [])
+
     def test_no_corkboard_database_means_wait_after_pinning(self):
         controls.update(self.controls, approvals={"merge": "ask"})
         self.db = self.db.with_name("missing.db")
