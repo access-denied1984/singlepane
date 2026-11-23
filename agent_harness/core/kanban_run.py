@@ -440,8 +440,10 @@ def fix_brief(project, pr, s):
         "- `comment_ru` and `did_ru` are read by the owner on a small card with no other context: write them for "
         "someone who has not read the PR. Name the thing in plain words (what part of the code, what it does); never "
         "use a bare term that needs the diff to be understood; no code and no file names (the file is shown "
-        "separately). `did_ru` says what you answered the reviewer and why; for \"owner\" it ends with the concrete "
-        "question, answerable in a word, and your recommendation.",
+        "separately). `did_ru` says what you answered the reviewer and why. Never ask the owner a technical question "
+        "inside a disagreement: decide it from the card, the code and the project rules. Only product meaning, money, "
+        "keys or infrastructure get the verdict \"owner\", with the concrete question and your recommendation; the "
+        "orchestrator settles those.",
         *([f"- Write the question for the owner to {s['question']}: ONE paragraph of plain Russian, at most 6 sentences, "
            "that he can answer without opening the PR. Say what the PR is for, how many remarks the reviewer left and how "
            "many you fixed, then for each remark you disagree with or cannot decide: what the reviewer asked (in your "
@@ -714,6 +716,15 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
+    asking = misplaced_owner_threads(assessment)
+    if asking:
+        return verify_failed(project, state_dir, s, "A thread is marked as a disagreement or a fix but its text asks "
+                             f"for the owner's decision (threads: {', '.join(asking)}). The owner is not asked "
+                             "technical questions. Decide it yourself from the card, the code and the project rules and "
+                             "write the decision as the answer; or, only when it really is product meaning, money, a key "
+                             'or infrastructure, set its "verdict" to "owner" (the orchestrator then settles it). '
+                             "Rewrite the assessment file and the owner question file, commit, and request review again.",
+                             notify)
     s.update(phase="WAITING_DECISION", ready=head)
     save(state_dir, s)
     if any(item.get("verdict") == "owner" for item in assessment):
@@ -883,6 +894,16 @@ def ready_waiters(state_dir, board=None):
             out.append({"run": s["id"], "ref": s["ref"], "waits_on": [w["ref"] for w in waited],
                         "prs": [int(w["pr"].rstrip("/").rsplit("/", 1)[-1]) for w in waited]})
     return out
+
+
+ASKS_OWNER = re.compile(r"владельц|\bthe owner\b|\bowner's\b|\bowner decision\b", re.IGNORECASE)
+
+
+def misplaced_owner_threads(assessment):
+    """Threads whose verdict is not `owner` but whose own text (`why`, `did_ru`) asks for the owner's decision: the
+    writer put a question to the owner into a disagreement, so no orchestrator would ever see it."""
+    return [i["thread"] for i in assessment if i.get("verdict") != "owner"
+            and ASKS_OWNER.search(f"{i.get('why') or ''} {i.get('did_ru') or ''}")]
 
 
 def owner_thread_ids(s):

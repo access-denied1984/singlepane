@@ -758,6 +758,43 @@ class FixPr(KanbanRun):
         kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
                          pr_view=lambda repo, url: {"state": "CLOSED"}, wake=wake)
 
+    def waiting_on_owner_threads_run(self, assessment):
+        s = self.start_fix()
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, *ID, "commit", "-q", "-am", "fix(x): six [NT-7]")
+        (tree / "ok.flag").write_text("")
+        Path(s["assessment"]).write_text(json.dumps(assessment))
+        self.board_set("t_1", "done")
+        self.deliver_fix("nt-pr9")
+        return kanban_run.load(self.state_dir, "nt-pr9")
+
+    def goes_back(self, **field):
+        s = self.waiting_on_owner_threads_run([{"thread": "T1", "verdict": "disagree", "why": "w", "reply": "Kept.",
+                                                **field}])
+        self.assertEqual((s["phase"], self.posted), ("VERIFY_FIX", []))
+        call = self.calls()[-1]
+        body = call[call.index("--body") + 1]
+        self.assertIn("verdict", body)
+        self.assertIn("owner", body)
+
+    def test_a_russian_line_asking_for_the_owner_on_a_plain_disagreement_goes_back_to_the_writer(self):
+        """The writer marked a question for the owner as `disagree`: it reached no orchestrator and landed on the
+        owner as a technical question. The harness sends the run back to the writer instead of publishing."""
+        self.goes_back(did_ru="Нужно решение владельца: оставить метод или убрать.")
+
+    def test_an_english_reason_asking_for_the_owner_on_a_plain_disagreement_goes_back_to_the_writer(self):
+        self.goes_back(why="This needs the owner's decision on the volume.")
+
+    def test_a_thread_marked_owner_is_left_for_the_orchestrator(self):
+        s = self.waiting_on_owner_threads_run([{"thread": "T1", "verdict": "owner", "why": "Which first? The owner."}])
+        self.assertEqual(s["phase"], "WAITING_DECISION")
+
+    def test_a_plain_disagreement_is_published(self):
+        s = self.waiting_on_owner_threads_run([{"thread": "T1", "verdict": "disagree", "why": "Slower here.",
+                                                "reply": "Kept."}])
+        self.assertEqual(s["phase"], "PUBLISHED")
+
     def test_a_fix_run_with_threads_for_the_owner_wakes_the_orchestrator_once(self):
         """A finished fix run raises no board block, so no hook fires: the sweep must wake the orchestrator itself,
         or its owner threads are decided by nobody and the owner is never asked."""
