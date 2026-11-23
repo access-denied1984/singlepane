@@ -48,6 +48,13 @@ exit 0
         self.assertIn("too many mechanisms", (self.tmp / "s" / "brief.md").read_text())
         self.assertTrue(self.wait_for("corkboard add ACME-9: черновик"))
 
+    def test_the_brief_takes_language_and_limits_from_the_project(self):
+        self.run_split("true")
+        brief = (self.tmp / "s" / "brief.md").read_text()
+        self.assertIn("project's card language", brief)
+        self.assertIn("card_max_lines", brief)
+        self.assertNotIn("in English", brief)
+
     def test_no_draft_tells_the_owner_it_failed(self):
         self.run_split("true")
         self.assertTrue(self.wait_for("architect не написал"))
