@@ -54,6 +54,15 @@ def archive(state_dir, run_id, stamp):
             (base / name).rename(target / f"{stamp}-{name}")
 
 
+def restore(state_dir, run_id, stamp):
+    """Undoes `archive` after a fix run that could not start."""
+    base = Path(state_dir) / "kanban"
+    for name in (f"{run_id}.json", f"{run_id}.assessment.json"):
+        old = base / "archive" / f"{stamp}-{name}"
+        if old.exists() and not (base / name).exists():
+            old.rename(base / name)
+
+
 def load(path):
     path = Path(path)
     return json.loads(path.read_text()) if path.exists() else {}

@@ -35,6 +35,13 @@ class PrFixQueue(unittest.TestCase):
         start, _ = self.pending({5: [thread("t1", "alena", "me", "alena")]}, seen, {5: "PUBLISHED"})
         self.assertEqual(start, [5])
 
+    def test_a_thread_fixed_by_a_commit_stays_handled_after_the_run(self):
+        feedback = {5: [thread("t1", "alena"), thread("t2", "alena")]}
+        start, seen = self.pending(feedback)
+        self.assertEqual(start, [5])
+        feedback = {5: [thread("t1", "alena")]}         # t2 got a reply; t1 was fixed by a commit, no reply
+        self.assertEqual(self.pending(feedback, seen, {5: "PUBLISHED"})[0], [])
+
     def test_an_active_run_is_left_alone(self):
         start, _ = self.pending({5: [thread("t1", "alena")]}, seen={"5": {}}, phases={5: "RUNNING"})
         self.assertEqual(start, [])
@@ -49,6 +56,38 @@ class PrFixQueue(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in kanban.iterdir()), ["archive"])
             self.assertEqual(sorted(p.name for p in (kanban / "archive").iterdir()),
                              ["T1-nt-pr5.assessment.json", "T1-nt-pr5.json"])
+
+
+class Restore(unittest.TestCase):
+    def test_restore_puts_an_archived_run_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kanban = Path(tmp) / "kanban"
+            kanban.mkdir()
+            (kanban / "nt-pr5.json").write_text("{}")
+            pr_fix_queue.archive(tmp, "nt-pr5", "T1")
+            pr_fix_queue.restore(tmp, "nt-pr5", "T1")
+            self.assertTrue((kanban / "nt-pr5.json").exists())
+
+
+class OldWorktree(unittest.TestCase):
+    def test_a_clean_old_worktree_is_removed_and_a_dirty_one_is_not(self):
+        import subprocess
+        from agent_harness import kanban_run
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, wt = Path(tmp) / "repo", Path(tmp) / "wt"
+            run = lambda *a, cwd=repo: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+            repo.mkdir()
+            run("init", "-q", "-b", "main")
+            run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+            run("worktree", "add", "-q", "-B", "harness/nt-pr5", str(wt))
+            (wt / "scratch").write_text("work")
+            with self.assertRaises(kanban_run.KanbanError):
+                kanban_run.release_old_worktree(repo, wt)
+            self.assertTrue(wt.exists())
+            (wt / "scratch").unlink()
+            kanban_run.release_old_worktree(repo, wt)
+            self.assertFalse(wt.exists())
+            run("worktree", "add", "-q", "-B", "harness/nt-pr5", str(wt))     # no more exit 128
 
 
 class Policy(unittest.TestCase):

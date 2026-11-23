@@ -406,6 +406,19 @@ def to_ask_again(pr):
                   if state != "APPROVED" and login != author and (state == "CHANGES_REQUESTED" or login in in_threads))
 
 
+def release_old_worktree(repo, worktree):
+    """The worktree of an earlier, finished fix run of the same PR blocks `worktree add` (exit 128). A clean one is
+    removed (its commits are on the PR branch, the run is done); one with uncommitted work is never touched."""
+    worktree = Path(worktree)
+    if not worktree.exists():
+        git(repo, "worktree", "prune")
+        return
+    dirty = git(worktree, "status", "--porcelain").strip()
+    if dirty:
+        raise KanbanError(f"{worktree} has uncommitted work of an earlier run; look at it before a new fix run")
+    git(repo, "worktree", "remove", "--force", str(worktree))
+
+
 def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback, tracker=None):
     """A Kanban run that addresses the review threads of our own open PR, nothing posted until `publish`."""
     run_id = f"{project.key}-pr{number}"
@@ -417,6 +430,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
         raise KanbanError(f"PR #{number} has no unresolved review threads")
     git(repo, "fetch", "-q", "origin", pr["headRefName"])
     worktree = worktree_path(repo, run_id)
+    release_old_worktree(repo, worktree)
     git(repo, "worktree", "add", "-q", "-B", f"harness/{run_id}", str(worktree), f"origin/{pr['headRefName']}")
     if (repo / "AGENTS.md").is_file() and not (worktree / "AGENTS.md").exists():
         (worktree / "AGENTS.md").write_text((repo / "AGENTS.md").read_text())

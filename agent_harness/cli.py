@@ -322,21 +322,33 @@ def start_pr_fixes(machine, budget, notify, mode_file):
             def phase_of(number):
                 path = kanban_run.runs_dir(state_dir) / f"{project.key}-pr{number}.json"
                 return json.loads(path.read_text())["phase"] if path.exists() else None
+            before = pr_fix_queue.load(seen_file)
             todo, seen = pr_fix_queue.pending(prs, lambda n: kanban_run.pr_feedback(project.repo, n), me,
-                                              pr_fix_queue.load(seen_file), phase_of)
+                                              before, phase_of)
             pr_fix_queue.save(seen_file, seen)       # a PR is recorded before its run starts: no double start
             for number in todo[:budget - started]:
-                if phase_of(number) is not None:
-                    pr_fix_queue.archive(state_dir, f"{project.key}-pr{number}",
-                                         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S"))
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+                archived = phase_of(number) is not None
+                if archived:
+                    pr_fix_queue.archive(state_dir, f"{project.key}-pr{number}", stamp)
                 worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
-                s = kanban_run.fix_pr(project, number, state_dir, worker=worker, reviewer=reviewer,
-                                      tracker=tracker_for(project))
+                try:
+                    s = kanban_run.fix_pr(project, number, state_dir, worker=worker, reviewer=reviewer,
+                                          tracker=tracker_for(project))
+                except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError) as error:
+                    if archived:       # put the old run back and forget what was seen: the next pass tries again
+                        pr_fix_queue.restore(state_dir, f"{project.key}-pr{number}", stamp)
+                    seen[str(number)] = {}
+                    pr_fix_queue.save(seen_file, seen)
+                    raise error
                 started += 1
                 notify(f"ℹ️ PR #{number}: новые комментарии, запущена правка ({len(s['threads'])} threads), "
                        f"{worker} пишет, {reviewer} проверяет. Ничего не уйдёт на GitHub без твоего Yes.")
-            for number in todo[budget - started:]:       # no free slot now: forget it so the next pass takes it
-                seen.get(str(number), {}).clear()
+            for number in todo[budget - started:]:       # no free slot now: keep what was known before, so the next
+                if str(number) in before:                # pass sees the new comments again (never wipe the record:
+                    seen[str(number)] = before[str(number)]   # threads fixed by a commit keep the reviewer last)
+                else:
+                    seen.pop(str(number), None)
             pr_fix_queue.save(seen_file, seen)
         except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError, ValueError) as error:
             alarms.report(f"PR fixes of {project.name} not started: {error}")
