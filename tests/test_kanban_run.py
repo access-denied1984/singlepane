@@ -289,6 +289,23 @@ class KanbanRun(unittest.TestCase):
         kanban_run.save(self.state_dir, s)
         self.assertEqual(kanban_run.board_blocks(self.state_dir, listed=lambda: listed, board=lambda i: {}), [])
 
+    def test_a_blocked_card_whose_parents_have_open_prs_is_ready_to_restart(self):
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        waiter = kanban_run.load(self.state_dir, "nt-7")
+        parent = dict(waiter, id="nt-8", ref="NT-8", number=8, tasks=["t_2"], phase="PR_OPEN",
+                      pr="https://github.com/o/r/pull/497")
+        kanban_run.save(self.state_dir, parent)
+        shown = {"t_1": {"task": {"status": "blocked"}, "parents": ["t_2"]}, "t_2": {"task": {"status": "running"}}}
+        self.assertEqual(kanban_run.ready_waiters(self.state_dir, board=lambda i: shown[i]),
+                         [{"run": "nt-7", "ref": "NT-7", "waits_on": ["NT-8"], "prs": [497]}])
+        parent["phase"] = "RUNNING"
+        kanban_run.save(self.state_dir, parent)
+        self.assertEqual(kanban_run.ready_waiters(self.state_dir, board=lambda i: shown[i]), [])
+        shown["t_1"]["parents"] = []      # blocked with a question, not a wait: left to the orchestrator
+        parent["phase"] = "PR_OPEN"
+        kanban_run.save(self.state_dir, parent)
+        self.assertEqual(kanban_run.ready_waiters(self.state_dir, board=lambda i: shown[i]), [])
+
     def test_a_run_that_is_not_blocked_by_the_agent_is_not_in_triage(self):
         kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.board_set("t_1", "running")

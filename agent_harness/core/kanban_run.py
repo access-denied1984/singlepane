@@ -669,6 +669,28 @@ def agent_blocks(state_dir, board=None, crashes_too=False):
     return out
 
 
+def ready_waiters(state_dir, board=None):
+    """Runs whose board task is blocked and is linked to parent tasks (the orchestrator links a card that waits for
+    another), when every parent's run now has an open or merged PR: the wait is over, the card can restart stacked
+    on those PRs (`harness kanban start --on-pr`). Nothing restarts it by itself, so the tick tells the owner."""
+    board = board or board_task
+    runs = [json.loads(path.read_text()) for path in run_files(state_dir)]
+    by_task = {t: r for r in runs for t in r.get("tasks", [])}
+    out = []
+    for s in runs:
+        if s.get("phase") not in ("RUNNING", "VERIFY_FIX") or not s.get("tasks"):
+            continue
+        shown = board(s["tasks"][-1])
+        parents = shown.get("parents") or []
+        if shown["task"]["status"] != "blocked" or not parents:
+            continue
+        waited = [by_task.get(parent) for parent in parents]
+        if all(w and w.get("phase") in ("PR_OPEN", "PUBLISHED", "MERGED") and w.get("pr") for w in waited):
+            out.append({"run": s["id"], "ref": s["ref"], "waits_on": [w["ref"] for w in waited],
+                        "prs": [int(w["pr"].rstrip("/").rsplit("/", 1)[-1]) for w in waited]})
+    return out
+
+
 def owner_threads(state_dir):
     """Fix runs whose assessment has threads the writer left to the owner: the orchestrator decides them (a code
     change goes back to a writer, a question is answered), records the verdict in the assessment and runs

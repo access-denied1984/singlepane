@@ -416,6 +416,17 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         card_ref = lambda number, key=project.key: f"{key}-{number}".upper()
         next_cards.report_cycles(planned.cycles, told, notify, card_ref)
         cycles_file.write_text(json.dumps(told))
+        waiters_file = state_dir / "waiters-told.json"      # a card whose wait is over: said once per set of PRs
+        said = set(json.loads(waiters_file.read_text())) if waiters_file.exists() else set()
+        for waiter in kanban_run.ready_waiters(state_dir):
+            key = f"{waiter['run']}:{','.join(map(str, waiter['prs']))}"
+            if key not in said:
+                said.add(key)
+                notify(f"ℹ️ {waiter['ref']} ждала {', '.join(waiter['waits_on'])}; у неё открыт PR "
+                       f"{', '.join('#' + str(n) for n in waiter['prs'])}. Перезапуск: harness kanban start "
+                       f"{project.name} {waiter['ref'].rsplit('-', 1)[-1]} --on-pr {','.join(map(str, waiter['prs']))} "
+                       f"(сначала убрать старый run)")
+        waiters_file.write_text(json.dumps(sorted(said)))
         before = len(kanban_run.run_files(state_dir))
         next_cards.run(ready, planned.titles.__getitem__, active, limit, start, notify, skipped, card_ref)
         skip_file.write_text(json.dumps(sorted(skipped)))
