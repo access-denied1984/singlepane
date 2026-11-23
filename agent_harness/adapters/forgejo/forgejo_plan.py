@@ -96,11 +96,11 @@ class ForgejoPort:
         return Card(number, True, None, tuple(blockers), self.tags(number))
 
     def epics(self):
-        """The cards that have cards: `[{name, title, total, completed}]`; `name` is what a queue entry names."""
+        """The open cards that have cards: `[{name, title, total, completed}]`; `name` is what a queue entry names."""
         tasks = list(self.tasks().values())
         return [{"name": str(task.number), "title": task.name if task.task_id is None else f"{task.task_id} — {task.name}",
                  "total": len(children), "completed": sum(1 for child in children if not child.open)}
-                for task in tasks if (children := [child for child in tasks if child.parent == task.number])]
+                for task in tasks if task.open and (children := [child for child in tasks if child.parent == task.number])]
 
     def open_cards(self):
         """Every open card, by number: `[{number, title, status}]`."""

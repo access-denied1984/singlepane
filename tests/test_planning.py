@@ -197,6 +197,11 @@ class Picker(ForgejoGraph):
         self.assertEqual([c["number"] for c in cards], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14])
         self.assertEqual(cards[0], {"number": 1, "title": "E-0 — e-0", "status": "idea"})
 
+    def test_a_closed_card_with_subtasks_is_not_offered_as_an_epic(self):
+        closed = self.add("E-closed", "done", state="closed")
+        self.add("C-under-closed", "done", parent=closed, state="closed")
+        self.assertEqual([e["name"] for e in self.port().epics()], ["1"])
+
     def test_a_acmetrack_project_keeps_its_picker_rows(self):
         fake = FakeAcmetrack()
         fake.epics = lambda: [{"name": "E", "total": 3, "completed": 1}]
