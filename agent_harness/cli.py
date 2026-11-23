@@ -534,7 +534,7 @@ def run_kanban_command(args, machine):
                         steps = kanban_run.board_tasks([p for shown in board for p in shown.get("parents") or []])
                         views.append(kanban_run.view(s, board, steps=steps))
                     else:
-                        print(f"{s['id']:<16}{s['phase']:<15}{s.get('pr') or s['tasks'][-1]}  {s['title']}")
+                        print(f"{s['id']:<16}{s['phase']:<15}{s.get('pr') or (s['tasks'] or ['-'])[-1]}  {s['title']}")
             if args.json:
                 print(json.dumps(views, ensure_ascii=False))
             return 0
