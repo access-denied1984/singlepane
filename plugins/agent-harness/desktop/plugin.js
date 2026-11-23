@@ -366,89 +366,126 @@ function QueueTab() {
       jsx('div', { className: 'pt-1 text-xs text-(--ui-text-secondary)', children: !next ? 'Next to start: reading…'
         : !next.ok ? `Next to start: not read (${next.error})`
         : next.queue.length ? `Next to start: ${next.queue.map(c => `${c.ref}${c.on_prs?.length ? ` (on #${c.on_prs.join(', #')})` : ''}`).join(' · ')}`
-        : 'Next to start: nothing is ready, the rest waits for its dependencies.' })
+        : 'Next to start: nothing is ready, the rest waits for its dependencies.' }),
+      jsx(SkipList, { project: project ?? data.projects?.[0], titles })
     ]
   })
 }
 
-const JOBS = [
-  { id: 'review_colleagues', label: "Review colleagues' PRs", hint: 'where I am a reviewer; drafts only' },
-  { id: 'pr_fixes', label: 'Fix and reply to review comments on our PRs' },
-  { id: 'comments_to_me', label: 'Comments to me', hint: 'GitHub and tracker → Corkboard' },
-  { id: 'stack_sync', label: 'Keep PR stacks up to date', hint: 'the base is merged into our PRs; conflicts go to a worker' }
-]
-const APPROVALS = [
-  { id: 'merge', label: 'Merge a PR' },
-  { id: 'post_review', label: "Post a review on a colleague's PR" },
-  { id: 'publish_fixes', label: 'Reply to reviewers and push fixes', hint: 'always asks while Automation → review comments is Ask' },
-  { id: 'open_pr', label: 'Open a PR for a card' },
-  { id: 'tracker_move', label: 'Move a card in the tracker', soon: true }
-]
+// ---- settings, one tab per topic: a setting lives in exactly one place, beside what it affects ----
+function Row({ title, hint, children }) {
+  return jsxs('div', {
+    className: 'flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0',
+    children: [
+      jsxs('span', { className: 'flex flex-1 flex-col', children: [jsx('span', { children: title }), hint && jsx('span', { className: muted, children: hint })] }),
+      children
+    ]
+  })
+}
 
-function AutomationTab() {
+function Section({ title, children }) {
+  return jsxs('div', { className: 'flex flex-col', children: [
+    jsx('div', { className: 'pt-3 pb-1 text-xs font-medium uppercase text-(--ui-text-tertiary)', children: title }), ...children] })
+}
+
+function useSettings() {
   const client = useQueryClient()
   const { data } = useControls()
+  const save = (change, done) => { haptic('tap'); return saveControls(client, change, done) }
+  const job = (id, title, hint) => jsx(Row, { title, hint, children: jsx(Switch, { checked: !!data.jobs[id],
+    onCheckedChange: v => save({ jobs: { [id]: v } }, `${title}: ${v ? 'on' : 'off'}`) }) }, id)
+  const ask = (id, title, hint) => jsx(Row, { title, hint, children: jsx(SegmentedControl,
+    { options: [{ id: 'ask', label: 'Ask me' }, { id: 'auto', label: 'Do it' }], value: data.approvals[id],
+      onChange: v => save({ approvals: { [id]: v } }, `${title}: ${v === 'ask' ? 'ask me' : 'do it'}`) }) }, id)
+  return { data, save, job, ask }
+}
+
+function OurPrsTab() {
+  const { data, save, job, ask } = useSettings()
   if (!data?.ok) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
   const policy = data.policy ?? { priority: ['pr_fixes', 'cards'], on_comment: 'ask' }
-  const fixesFirst = policy.priority[0] === 'pr_fixes'
-  const setPolicy = (change, label) => { haptic('tap'); saveControls(client, { policy: change }, label) }
-  const policyRow = (title, hint, options, value, onChange) => jsxs('div', {
-    key: title,
-    className: 'flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm',
-    children: [
-      jsxs('span', { className: 'flex flex-1 flex-col', children: [jsx('span', { children: title }), jsx('span', { className: muted, children: hint })] }),
-      jsx(SegmentedControl, { options, value, onChange })
-    ]
-  })
-  return jsxs('div', {
-    className: 'flex flex-col',
-    children: [
-      jsx('div', { className: 'pt-1 pb-1 text-xs font-medium uppercase text-(--ui-text-tertiary)', children: 'How the harness handles work' }),
-      policyRow('A new review comment on our PR',
-        'Ask: the agent assesses and fixes locally, then you get what the reviewer wrote, the agent\'s verdict and why, and decide to publish. Fix: published without asking.',
-        [{ id: 'ask', label: 'Ask' }, { id: 'fix', label: 'Fix' }], policy.on_comment,
-        v => setPolicy({ on_comment: v }, `Review comments: ${v}`)),
-      policyRow('What takes the free slots first',
-        'Fixes and cards share one limit (see Mode). Fixes first: review comments on our PRs before new cards.',
-        [{ id: 'fixes', label: 'Fixes first' }, { id: 'cards', label: 'Cards first' }], fixesFirst ? 'fixes' : 'cards',
-        v => setPolicy({ priority: v === 'fixes' ? ['pr_fixes', 'cards'] : ['cards', 'pr_fixes'] }, `Priority: ${v === 'fixes' ? 'fixes first' : 'cards first'}`)),
-      jsx('div', { className: 'pt-3 pb-1 text-xs font-medium uppercase text-(--ui-text-tertiary)', children: 'Jobs' }),
-      ...automationJobs(data, client)
-    ]
-  })
+  return jsxs('div', { className: 'flex flex-col', children: [
+    jsx(Section, { title: 'Review comments on our PRs', children: [
+      job('pr_fixes', 'Handle new review comments by myself', 'a worker checks each comment, fixes or answers it; nothing goes to GitHub before the decision below'),
+      jsx(Row, { title: 'What happens with the result',
+        hint: 'Ask me: you get what the reviewer wrote, the agent\'s verdict and why, and decide. Do it: pushed and answered at once.',
+        children: jsx(SegmentedControl, { options: [{ id: 'ask', label: 'Ask me' }, { id: 'fix', label: 'Do it' }], value: policy.on_comment,
+          onChange: v => save({ policy: { on_comment: v }, approvals: { publish_fixes: v === 'fix' ? 'auto' : 'ask' } },
+            `Review comments: ${v === 'fix' ? 'do it' : 'ask me'}`) }) }, 'on_comment')
+    ] }),
+    jsx(Section, { title: 'Stacks and merge', children: [
+      job('stack_sync', 'Keep PR stacks up to date', 'the base is merged into our PRs; conflicts go to a worker'),
+      ask('merge', 'Merge a PR')
+    ] })
+  ] })
 }
 
-function automationJobs(data, client) {
-  return JOBS.map(j => jsxs('label', {
-      className: cn('flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0', j.soon && 'opacity-60'),
-      children: [
-        jsx(Switch, { checked: !!data.jobs[j.id], disabled: j.soon,
-          onCheckedChange: v => { haptic('tap'); saveControls(client, { jobs: { [j.id]: v } }, `${j.label}: ${v ? 'on' : 'off'}`) } }),
-        jsx('span', { className: 'flex-1', children: j.label }),
-        jsx('span', { className: muted, children: j.soon ? 'coming next' : j.hint ?? '' })
-      ]
-    }, j.id))
-}
-
-function ApprovalsTab() {
-  const client = useQueryClient()
-  const { data } = useControls()
+function ColleaguesTab() {
+  const { data, job, ask } = useSettings()
   if (!data?.ok) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
-  return jsxs('div', {
-    className: 'flex flex-col',
-    children: [
-      jsx('div', { className: 'pb-1 ' + muted, children: 'Ask: a Yes/No question in Corkboard, the action waits for your answer. Auto: done at once, you get one line.' }),
-      ...APPROVALS.map(a => jsxs('div', {
-        className: cn('flex items-center gap-3 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0', a.soon && 'pointer-events-none opacity-60'),
-        children: [
-          jsx('span', { className: 'flex flex-1 flex-col', children: [jsx('span', { key: 'l', children: a.label }), a.hint && jsx('span', { key: 'h', className: muted, children: a.hint })] }),
-          a.soon && jsx('span', { className: muted, children: 'coming next' }),
-          jsx(SegmentedControl, { options: [{ id: 'ask', label: 'Ask' }, { id: 'auto', label: 'Auto' }], value: data.approvals[a.id],
-            onChange: v => { haptic('tap'); saveControls(client, { approvals: { [a.id]: v } }, `${a.label}: ${v}`) } })
-        ]
-      }, a.id))
-    ]
-  })
+  return jsxs('div', { className: 'flex flex-col', children: [
+    jsx(Section, { title: "Colleagues' PRs", children: [
+      job('review_colleagues', "Review colleagues' PRs", 'where I am a reviewer; the agent writes drafts only'),
+      ask('post_review', "Post a review on a colleague's PR")
+    ] }),
+    jsx(Section, { title: 'What colleagues write to me', children: [
+      job('comments_to_me', 'Comments to me', 'GitHub and tracker → Corkboard')
+    ] })
+  ] })
+}
+
+function SafetyTab() {
+  const { data, ask } = useSettings()
+  if (!data?.ok) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
+  return jsxs('div', { className: 'flex flex-col', children: [
+    jsx('div', { className: 'pb-1 ' + muted, children: 'Ask me: a Yes/No question in Corkboard, the action waits. Do it: done at once, you get one line.' }),
+    jsx(Section, { title: 'Without asking', children: [
+      ask('open_pr', 'Open a PR for a finished card'),
+      ask('tracker_move', 'Move a card in the tracker')
+    ] })
+  ] })
+}
+
+// the limit and the mode are the Mode panel; the order of work is beside them
+function CapacityTab() {
+  const { data, save } = useSettings()
+  const policy = data?.policy ?? { priority: ['pr_fixes', 'cards'], on_comment: 'ask' }
+  const fixesFirst = policy.priority[0] === 'pr_fixes'
+  return jsxs('div', { className: 'flex flex-col', children: [
+    jsx(ModeTab, {}),
+    data?.ok && jsx(Section, { title: 'Order of work', children: [
+      jsx(Row, { title: 'What takes a free slot first',
+        hint: 'Fixes of our PRs and new cards share the limit above.',
+        children: jsx(SegmentedControl, { options: [{ id: 'fixes', label: 'Fixes first' }, { id: 'cards', label: 'Cards first' }],
+          value: fixesFirst ? 'fixes' : 'cards',
+          onChange: v => save({ policy: { priority: v === 'fixes' ? ['pr_fixes', 'cards'] : ['cards', 'pr_fixes'] } },
+            `Order: ${v === 'fixes' ? 'fixes first' : 'cards first'}`) }) }, 'priority')
+    ] })
+  ] })
+}
+
+// cards the harness never takes from an epic (another team's area): shown at the foot of the queue
+function SkipList({ project, titles }) {
+  const { data, save } = useSettings()
+  const [text, setText] = useState('')
+  if (!data?.ok) return null
+  const skip = data.skip ?? []
+  const write = list => save({ skip: list }, 'Skip list saved')
+  const add = () => {
+    const number = Number(text.replace(/\D/g, ''))
+    if (!number || skip.some(x => x.project === project && x.number === number)) return
+    setText(''); write([...skip, { project, number }])
+  }
+  return jsx(Section, { title: 'Never taken by the harness (frontend and other teams)', children: [
+    ...skip.map(x => jsx(Row, { title: `#${x.number}  ${titles[x.number] ?? ''}`, children:
+      jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => write(skip.filter(y => y !== x)), children: '✕' }) }, `${x.project}:${x.number}`)),
+    jsxs('div', { className: 'flex items-center gap-2 pt-1', children: [
+      jsx('input', { value: text, placeholder: 'card number', onChange: e => setText(e.currentTarget.value),
+        onKeyDown: e => { if (e.key === 'Enter') add() },
+        className: 'w-32 rounded border border-(--ui-stroke-secondary) bg-transparent px-1 text-sm' }),
+      jsx(Button, { size: 'sm', variant: 'outline', onClick: add, children: 'Add' })
+    ] })
+  ] })
 }
 
 function ModeTab() {
@@ -501,11 +538,11 @@ function ModeTab() {
   })
 }
 
-// one header and four tabs: cards and their progress are on the Kanban board, questions to the owner on Corkboard
+// one header and five tabs: cards and their progress are on the Kanban board, questions to the owner on Corkboard
 function Page() {
   const [tab, setTab] = useState('queue')
-  const tabs = [{ id: 'queue', label: 'Queue' }, { id: 'automation', label: 'Automation' },
-    { id: 'approvals', label: 'Approvals' }, { id: 'mode', label: 'Mode' }]
+  const tabs = [{ id: 'queue', label: 'Queue' }, { id: 'capacity', label: 'Capacity' }, { id: 'prs', label: 'Our PRs' },
+    { id: 'colleagues', label: 'Colleagues' }, { id: 'safety', label: 'Safety' }]
   return jsxs('div', {
     className: 'flex h-full max-w-3xl flex-col gap-3 overflow-auto p-4',
     children: [
@@ -513,9 +550,10 @@ function Page() {
       jsx(Header, {}),
       jsx(Tabs, { tabs, value: tab, onChange: setTab }),
       tab === 'queue' && jsx(QueueTab, {}),
-      tab === 'automation' && jsx(AutomationTab, {}),
-      tab === 'approvals' && jsx(ApprovalsTab, {}),
-      tab === 'mode' && jsx(ModeTab, {}),
+      tab === 'capacity' && jsx(CapacityTab, {}),
+      tab === 'prs' && jsx(OurPrsTab, {}),
+      tab === 'colleagues' && jsx(ColleaguesTab, {}),
+      tab === 'safety' && jsx(SafetyTab, {}),
       jsx('div', { className: 'pt-2 ' + muted, children: 'Cards and their progress: the Kanban board. Questions to you: Corkboard.' })
     ]
   })

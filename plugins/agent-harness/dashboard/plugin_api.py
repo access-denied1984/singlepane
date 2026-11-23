@@ -9,7 +9,7 @@ GET  /queue     the cards that start next, in order
 GET  /mode      the work mode in force (`harness mode show --json`)
 POST /mode      switch it: {kind, max_active, start, end, every_min, today}
 GET  /controls  the owner's controls: queue, jobs, approvals, projects (`harness controls show --json`)
-POST /controls  change some of them: {queue} | {jobs} | {approvals} | {policy}
+POST /controls  change some of them: {queue} | {jobs} | {approvals} | {policy} | {skip}
 POST /switch/{stop|stop-all|start}   the header buttons
 GET  /tracker/{project}/{epics|cards}   the queue picker's lists (cached 5 min; ?fresh=true reads now)
 
