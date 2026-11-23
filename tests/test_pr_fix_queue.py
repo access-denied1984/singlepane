@@ -250,29 +250,90 @@ class Policy(unittest.TestCase):
 
 
 class OwnerQuestion(unittest.TestCase):
-    def test_the_question_is_one_short_paragraph_with_a_line_only_for_what_needs_his_judgement(self):
+    """The question on the corkboard must make sense to someone who has not read the PR: what it is about, what
+    Yes and No do, and for each disputed thread the file, what the reviewer asks and what the agent answers."""
+    RUN = {"pr_number": 492, "title": "wip: prepare history query and scope [ACME-1571]", "ref": "ACME-1571",
+           "said": {"T1": "alena: Use a   map here (apps/api/src/a.ts:3)", "T2": "alena: " + "word " * 100 + " (b.ts:9)"}}
+
+    def text(self, assessment, run=None):
         from agent_harness import kanban_run
-        s = {"title": "feat X", "said": {"T1": "alena: Use a   map here (a.ts:3)", "T2": "alena: " + "word " * 100}}
-        text = kanban_run.publish_question(s, [
-            {"thread": "T1", "verdict": "disagree", "why": "Slower here.", "comment_ru": "map вместо цикла",
-             "did_ru": "map медленнее, не меняю"},
-            {"thread": "T2", "verdict": "fixed", "why": "x " * 300},
-            {"thread": "T3", "verdict": "fixed_differently", "why": "y"}])
+        return kanban_run.publish_question(run or self.RUN, assessment)
+
+    def test_the_title_names_the_pr_and_the_action(self):
+        from agent_harness import kanban_run
+        title = kanban_run.publish_title(self.RUN)
+        self.assertIn("PR #492", title)
+        self.assertIn("prepare history query and scope", title)
+        self.assertNotIn("[ACME-1571]", title)
+        self.assertNotIn("\n", title)
+
+    def test_it_says_what_the_pr_is_what_yes_and_no_do_and_who_asked(self):
+        text = self.text([{"thread": "T1", "verdict": "disagree", "why": "Slower.", "comment_ru": "заменить цикл на map",
+                           "did_ru": "map здесь медленнее, оставил цикл"},
+                          {"thread": "T2", "verdict": "fixed", "why": "x"}])
         self.assertNotIn("\n", text)
-        self.assertIn("Исправлено 2 из 3, спорных 1", text)
-        self.assertIn("▪ НЕ СОГЛАСЕН: просит «map вместо цикла» — map медленнее, не меняю", text)
-        self.assertNotIn("word word", text)        # a plain fix is only counted
-        self.assertLess(len(text), 260)
+        self.assertIn("Ревьюер оставил 2 замечания", text)
+        self.assertIn("исправил 1", text)
+        self.assertIn("Yes", text)
+        self.assertIn("No", text)
+        self.assertIn("ревьюер проверит снова", text)
+
+    def test_each_disputed_thread_names_its_file_what_is_asked_and_the_answer(self):
+        text = self.text([{"thread": "T1", "verdict": "disagree", "why": "Slower.", "comment_ru": "заменить цикл на map",
+                           "did_ru": "map здесь медленнее, оставил цикл"}])
+        self.assertIn("a.ts", text)
+        self.assertIn("заменить цикл на map", text)
+        self.assertIn("map здесь медленнее, оставил цикл", text)
+        self.assertNotIn("НЕ СОГЛАСЕН:", text)           # no label without its meaning
+        self.assertNotIn("просит: «", text)              # the agent's sentence is used as written, not wrapped
+
+    def test_a_thread_for_the_owner_is_marked_as_his_to_decide(self):
+        text = self.text([{"thread": "T1", "verdict": "owner", "why": "Which first?", "comment_ru": "что делать первым",
+                           "did_ru": "предлагаю сначала A"}])
+        self.assertIn("решить тебе", text)
+
+    def test_plain_fixes_are_only_counted_and_nothing_is_cut_mid_word(self):
+        text = self.text([{"thread": "T2", "verdict": "fixed", "why": "x " * 300},
+                          {"thread": "T3", "verdict": "fixed_differently", "why": "y"}])
+        self.assertIn("Спорных замечаний нет", text)
+        self.assertNotIn("word word", text)
 
     def test_an_assessment_without_russian_lines_is_cut_short(self):
-        from agent_harness import kanban_run
-        text = kanban_run.publish_question({"said": {"T": "alena: " + "word " * 100}},
-                                           [{"thread": "T", "verdict": "owner", "why": "reason " * 100}])
-        self.assertLess(len(text), 330)
+        text = self.text([{"thread": "T2", "verdict": "owner", "why": "reason " * 100}])
+        self.assertLess(len(text), 700)
 
-    def test_the_agent_is_told_to_write_the_two_russian_lines(self):
+    def test_the_paragraph_the_agent_wrote_is_the_question_and_only_the_buttons_are_added(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "q.txt"
+            path.write_text("Ревьюер оставил 3 замечания.\nАгент исправил 2, по одному не согласен: оставил цикл.\n")
+            text = self.text([{"thread": "T1", "verdict": "disagree", "why": "w"}], dict(self.RUN, question=str(path)))
+        self.assertNotIn("\n", text)
+        self.assertTrue(text.startswith("Ревьюер оставил 3 замечания. Агент исправил 2"))
+        self.assertTrue(text.endswith("No — ничего не отправлять."))
+        self.assertNotIn("Замечание 1", text)             # nothing is rebuilt from fragments
+
+    def test_an_empty_or_missing_paragraph_falls_back_to_the_assessment(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "q.txt"
+            self.assertIn("Ревьюер оставил 1 замечание", self.text([{"thread": "T1", "verdict": "fixed"}],
+                                                                  dict(self.RUN, question=str(path))))
+            path.write_text("  \n")
+            self.assertIn("Ревьюер оставил 1 замечание", self.text([{"thread": "T1", "verdict": "fixed"}],
+                                                                  dict(self.RUN, question=str(path))))
+
+    def test_the_agent_is_told_to_write_lines_a_stranger_can_follow(self):
         from agent_harness import kanban_run
-        self.assertIn("comment_ru", open(kanban_run.__file__).read())
+        from types import SimpleNamespace
+        brief = kanban_run.fix_brief(
+            SimpleNamespace(verify=None),
+            {"number": 9, "title": "t", "baseRefName": "b", "threads": []},
+            {"worktree": "/w", "branch": "b", "base_sha": "x", "assessment": "/a.json", "worker": "w", "reviewer": "r",
+             "ref": "NT-1", "question": "/q.txt"})
+        self.assertIn("never use a bare term", brief)
+        self.assertIn("Write the question for the owner to /q.txt", brief)
+        self.assertIn("comment_ru", brief)
 
 
 if __name__ == "__main__":

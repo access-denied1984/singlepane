@@ -366,22 +366,46 @@ def _cut(text, size):
     return cut.rstrip(",;:") + "…"
 
 
+def _plural(n, one, few, many):
+    if 11 <= n % 100 <= 14:
+        return many
+    return one if n % 10 == 1 else few if 2 <= n % 10 <= 4 else many
+
+
+def publish_title(s):
+    """One line for the corkboard: which PR and what Yes does."""
+    name = re.sub(r"\s*\[[A-Za-z]+-\d+\]\s*$", "", s.get("title") or "")
+    return f"PR #{s['pr_number']} «{name}»: отправить правки и ответы ревьюеру?"
+
+
 def publish_question(s, assessment):
-    """The owner's question before the fixes go out. The corkboard shows it as one paragraph (line breaks are lost),
-    so it is short: the counts, and one line only for each thread that is not a plain fix (a disagreement, a
-    question for the owner), because only those need his judgement. The agent writes `comment_ru` and `did_ru`; an
-    assessment without them falls back to a short cut of the English text."""
+    """The owner's question before the fixes go out, one paragraph (the corkboard loses line breaks), readable by
+    someone who has not read the PR: how many remarks the reviewer left, how many were fixed, what Yes and No do,
+    and for each disputed thread its file, what the reviewer asks and what the agent answers. The agent writes
+    `comment_ru` and `did_ru`; without them a short cut of the English text stands in. When the agent wrote its own
+    paragraph (`s["question"]`, a file), that paragraph is the question: the harness only adds what Yes and No do."""
+    own = Path(s["question"]).read_text() if s.get("question") and Path(s["question"]).is_file() else ""
+    if " ".join(own.split()):
+        return " ".join(own.split()) + " Yes — отправить правки и ответы в PR, ревьюер проверит снова. No — ничего не отправлять."
     said = s.get("said") or {}
+    total = len(assessment)
     fixed = [i for i in assessment if i.get("verdict") in ("fixed", "fixed_differently")]
     disputed = [i for i in assessment if i.get("verdict") not in ("fixed", "fixed_differently")]
-    head = f"Исправлено {len(fixed)} из {len(assessment)}" + (f", спорных {len(disputed)}" if disputed else ", спорных нет")
-    out = [f"{head}. Yes: отправить правки и ответы и позвать ревьюера снова."]
-    names = {"disagree": "НЕ СОГЛАСЕН", "owner": "РЕШАТЬ ТЕБЕ"}
-    for item in disputed:
-        asks = item.get("comment_ru") or _cut(said.get(item["thread"], item["thread"]).split(": ", 1)[-1], 90)
-        did = item.get("did_ru") or _cut(item.get("why"), 110)
-        out.append(f"▪ {names.get(item.get('verdict'), item.get('verdict'))}: просит «{asks}» — {did}")
-    return "  ".join(out)
+    out = [f"Ревьюер оставил {total} {_plural(total, 'замечание', 'замечания', 'замечаний')} к этому PR. "
+           f"Агент исправил {len(fixed)}."]
+    out.append(f"Остальные {len(disputed)}: агент не согласен с ними или не может решить сам, ответы ниже."
+               if disputed else "Спорных замечаний нет.")
+    out.append("Yes — отправить правки и ответы в PR, ревьюер проверит снова. No — ничего не отправлять.")
+    for n, item in enumerate(disputed, 1):
+        text = said.get(item["thread"], item["thread"])
+        found = re.search(r"\(([^():]+?):[^():]*\)\s*$", text)
+        where = found.group(1).rsplit("/", 1)[-1] if found else "файл не указан"
+        body = re.sub(r"\s*\([^()]*\)\s*$", "", text.split(": ", 1)[-1])
+        asks = item.get("comment_ru") or f"Ревьюер пишет: «{_cut(body, 150)}»."
+        did = item.get("did_ru") or _cut(item.get("why"), 200)
+        out.append(f"Замечание {n} ({where}): {asks} Ответ агента: {did}"
+                   + (" Тут решить тебе." if item.get("verdict") == "owner" else ""))
+    return " ".join(out)
 
 
 def fix_brief(project, pr, s):
@@ -407,14 +431,24 @@ def fix_brief(project, pr, s):
         *([f"- Run the project check before you hand off: `{verify}`"] if verify else []),
         f"- Write the assessment as JSON to {s['assessment']}: a list with one object per thread: "
         '`{"thread": "<id>", "verdict": "fixed" | "fixed_differently" | "disagree" | "owner", '
-        '"why": "<one or two sentences in English>", "comment_ru": "<what the reviewer asks, ONE short plain '
-        'Russian sentence for the owner, no code, no file names>", "did_ru": "<what you did or why you disagree, ONE '
-        'short plain Russian sentence, no code>", "reply": "<the reply to post, English, team format, or '
+        '"why": "<one or two sentences in English>", "comment_ru": "<what the reviewer asks, in plain Russian, '
+        'one or two sentences>", "did_ru": "<what you did or why you disagree, in plain Russian, one or two '
+        'sentences>", "reply": "<the reply to post, English, team format, or '
         'null>"}`. A thread fixed as asked has reply null (the commit answers it); a different fix or a '
         "disagreement gets a short reply; \"owner\" is a question only the owner can decide, with your recommendation "
         "in why.",
-        f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\". The reviewer checks the code and "
-        "that every disagreement is justified.",
+        "- `comment_ru` and `did_ru` are read by the owner on a small card with no other context: write them for "
+        "someone who has not read the PR. Name the thing in plain words (what part of the code, what it does); never "
+        "use a bare term that needs the diff to be understood; no code and no file names (the file is shown "
+        "separately). `did_ru` says what you answered the reviewer and why; for \"owner\" it ends with the concrete "
+        "question, answerable in a word, and your recommendation.",
+        *([f"- Write the question for the owner to {s['question']}: ONE paragraph of plain Russian, at most 6 sentences, "
+           "that he can answer without opening the PR. Say what the PR is for, how many remarks the reviewer left and how "
+           "many you fixed, then for each remark you disagree with or cannot decide: what the reviewer asked (in your "
+           "words, no quote) and what you answered and why. Do not say what Yes or No do: the harness adds that. Leave "
+           "it out when no thread is disputed."] if s.get("question") else []),
+        f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\". The reviewer checks the code, that "
+        "every disagreement is justified, and that the owner's question reads clearly on its own (it rewrites it if not).",
     ]
     return "\n".join(lines)
 
@@ -525,7 +559,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
          "target": pr["baseRefName"], "base": f"origin/{pr['headRefName']}",
          "base_sha": git(repo, "rev-parse", "--short", f"origin/{pr['headRefName']}"), "branch": pr["headRefName"],
          "worktree": str(worktree), "assessment": str(runs_dir(state_dir) / f"{run_id}.assessment.json"),
-         "threads": [t["id"] for t in pr["threads"]], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0,
+         "question": str(runs_dir(state_dir) / f"{run_id}.question.txt"), "threads": [t["id"] for t in pr["threads"]], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0,
          "reviewers": to_ask_again(pr), "said": thread_digest(pr["threads"])}
     save(state_dir, s)
     if project.prepare:
@@ -700,7 +734,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))
     declined = sum(1 for item in assessment if item.get("verdict") == "disagree")
     verdict = gate("publish_fixes", f"{s['id']}@{s.get('ready', '')[:9]}",
-                   title=f"Publish the fixes on PR #{s['pr_number']}?",
+                   title=publish_title(s),
                    question=publish_question(s, assessment),
                    link=s.get("url"))
     if verdict != "go":
