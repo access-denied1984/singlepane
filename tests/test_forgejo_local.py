@@ -184,6 +184,23 @@ class BatchPort(FlowCase):
         single = self.add("S-1", "ready", extra="\n## QA\nПройти сценарий.\n")
         self.assertTrue(self.port().look(single).live)
 
+    def test_a_checkpoint_is_a_separate_scenario_and_an_accepted_proof_releases_the_edge(self):
+        from agent_harness import delivery, planning
+        from agent_harness.forgejo_plan import ForgejoPort
+        epic = self.add("E-0", "idea")
+        proof = self.add("E-1", "in-progress", parent=epic,
+                         extra="\n## QA\nПроверить до удаления.\n\n## QA checkpoint\npre-retirement\n")
+        final = self.add("E-2", "ready", parent=epic)
+        self.server.deps[final] = [proof]
+        flow = self.flow(probe=lambda flow, task, tasks=None: task.number == proof)
+        accepted = lambda number, branch, scenario: (number, branch, scenario) == (
+            proof, flow.batch_branch(flow.task(epic)), "Проверить до удаления.")
+        port = ForgejoPort(flow, checkpoint_passed=accepted)
+        self.assertEqual(self.port().checkpoint(final), "")
+        self.assertEqual(self.port().checkpoint(proof), "Проверить до удаления.")
+        self.assertEqual(planning.plan(port, [{"kind": "card", "number": final}], delivery.Local()).ready, [final])
+        self.assertEqual(ForgejoBatch(flow, checkpoint_passed=accepted).checkpoint_blockers(final), ())
+
     def plan(self, numbers, delivery_, in_batch=()):
         from agent_harness import planning
         from agent_harness.forgejo_plan import ForgejoPort
@@ -209,6 +226,31 @@ class BatchPort(FlowCase):
         _, ids = self.batch("in-progress", "ready", "ready")
         plan = self.plan([ids[2]], delivery.Local(), in_batch=[ids[0]])
         self.assertEqual((plan.ready, plan.waiting[ids[2]].kind), ([], "batch-waiting"))
+
+    def test_checkpoint_dependency_is_not_settled_by_batch_integration_or_closing(self):
+        from agent_harness import delivery, kanban_run, local_delivery
+        for index, status in enumerate(("in-progress", "done"), start=1):
+            with self.subTest(status=status):
+                epic = self.add(f"E-{index}", "idea")
+                proof = self.add(f"P-{index}", status, parent=epic,
+                                 extra="\n## QA\nПроверить замену.\n\n## QA checkpoint\npre-retirement\n")
+                retirement = self.add(f"R-{index}", "ready", parent=epic)
+                self.server.deps[retirement] = [proof]
+                plan = self.plan([retirement], delivery.Local(), in_batch=[proof])
+                self.assertNotIn(retirement, plan.ready)
+                self.assertEqual(plan.waiting[retirement].kind, "qa-checkpoint")
+                port = self.port()
+                self.assertEqual(port.checkpoint_blockers(retirement), (proof,))
+                with self.assertRaisesRegex(kanban_run.KanbanError, f"no verified QA checkpoint for #{proof}"):
+                    local_delivery.take(None, retirement, f"acme-{retirement}", port)
+                self.assertEqual(self.status_of(retirement), ["status/ready"])
+
+    def test_checkpoint_scenario_is_not_repeated_in_final_qa(self):
+        epic = self.add("E-0", "idea")
+        self.add("E-1", "ready", parent=epic,
+                 extra="\n## QA\nПроверить до удаления.\n\n## QA checkpoint\npre-retirement\n")
+        final = self.add("E-2", "ready", parent=epic, extra="\n## QA\nПроверить после удаления.\n")
+        self.assertEqual(self.port().scenario(final), "### E-2\nПроверить после удаления.")
 
     def test_the_last_card_is_ready_once_every_other_member_is_in_the_batch(self):
         from agent_harness import delivery

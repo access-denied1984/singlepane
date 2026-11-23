@@ -17,8 +17,9 @@ DENIED = (401, 403)
 
 
 class ForgejoPort:
-    def __init__(self, flow, watch=()):
+    def __init__(self, flow, watch=(), checkpoint_passed=None):
         self.flow, self.watch = flow, frozenset(watch)
+        self.checkpoint_passed = checkpoint_passed
         self._tasks = None
 
     def access(self):
@@ -79,8 +80,12 @@ class ForgejoPort:
             flow.check_readiness(task.label, task.body)
         except Refused:
             return Card(number, False, "invalid-form")
+        deps = self.deps(number)
         tasks = list(self.tasks().values())
         epic = flow.epic_of(task, tasks)
+        if any(not flow.checkpoint_satisfied(other, epic, self.checkpoint_passed)
+               for dep in deps if (other := self.tasks().get(dep)) is not None):
+            return Card(number, False, "qa-checkpoint")
         try:
             order = flow.batch_order(epic, tasks) if epic is not None else []
         except Refused:         # blockers that make a cycle are the planner's own reason; the batch is not asked then
@@ -89,7 +94,7 @@ class ForgejoPort:
             if any(item.open and not flow.in_batch(item, tasks) for item in order[:-1]):
                 return Card(number, False, "batch-waiting")
         blockers = []
-        for dep in self.deps(number):
+        for dep in deps:
             other = self.tasks().get(dep)
             settled = other is not None and (not other.open or flow.in_batch(other, tasks))
             blockers.append(Blocker(dep, settled))

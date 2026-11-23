@@ -291,6 +291,39 @@ class Result(StepCase):
         self.assertEqual(self.server.verbs()[-1], ("DELETE", "allocations/a-1"))
         self.assertEqual(self.server.alive, set())
 
+    def test_retained_checkpoint_failure_preserves_allocation_for_diagnosis(self):
+        step = self.step(retain=True)
+        self.assertIsNone(step(HEAD, "pre-retirement"))
+        self.board.finish("t_1", verdict="fail", sha=HEAD, evidence=["restore failed"])
+        expected = qa_step.Verdict(HEAD, "pre-retirement", "fail", "restore failed")
+        self.assertEqual(step(HEAD, "pre-retirement"), expected)
+        self.assertEqual(step(HEAD, "pre-retirement"), expected)
+        self.assertIn("a-1", self.server.alive)
+        self.assertFalse(any(method == "DELETE" for method, _ in self.server.verbs()))
+
+    def test_finalization_requires_readback_and_does_not_repeat_an_accepted_delete(self):
+        allocation = {"id": "a-1", "state": "active", "pendingOperationIds": [], "cleanupBlockers": []}
+        calls = []
+
+        def http(method, url, body=None, token=None, headers=None):
+            calls.append(method)
+            if method == "DELETE":
+                allocation.update(state="closing", pendingOperationIds=["remove-1"])
+                return 202, {"allocation": dict(allocation)}
+            self.assertEqual(method, "GET")
+            return 200, {"allocation": dict(allocation)}
+
+        step = self.step(http=http, retain=True)
+        record = {"allocation": "a-1"}
+        with self.assertRaisesRegex(qa_step.AllocationOpen, "has not settled"):
+            step.finalize(record)
+        self.assertNotIn("cleanup_verified", record)
+        allocation.update(state="closed", pendingOperationIds=[])
+        step.finalize(record)
+        step.finalize(record)
+        self.assertTrue(record["cleanup_verified"])
+        self.assertEqual(calls, ["GET", "DELETE", "GET", "GET"])
+
     def test_a_fail_is_returned_too(self):
         step = self.started()
         self.board.finish("t_1", verdict="fail", sha=HEAD, evidence="the door stays shut")

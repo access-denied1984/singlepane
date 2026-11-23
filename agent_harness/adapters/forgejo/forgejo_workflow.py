@@ -464,6 +464,22 @@ class Workflow:
                 return line[len(self.form.execution_prefix):].strip() not in ("", self.form.execution_not_started)
         return False
 
+    @staticmethod
+    def qa_checkpoint(task: Task) -> bool:
+        return has_section(task.body, "## QA checkpoint")
+
+    def checkpoint_scenario(self, task: Task) -> str:
+        if section_lines(task.body, "## QA checkpoint") != ["pre-retirement"]:
+            return ""
+        return "\n".join(self.qa_scenario(task))
+
+    def checkpoint_satisfied(self, blocker, batch, accepted):
+        if not self.qa_checkpoint(blocker):
+            return True
+        scenario = self.checkpoint_scenario(blocker)
+        return bool(accepted and scenario and batch and blocker.parent == batch.number
+                    and accepted(blocker.number, self.batch_branch(batch), scenario))
+
     def qa_scenario(self, task: Task) -> list[str]:
         """The lines of the card's «QA» block: the scenario of the step `qa` and what counts as success. A card with no
         such block, or an empty one, has no step `qa`."""

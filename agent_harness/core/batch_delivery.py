@@ -306,7 +306,7 @@ def add_checker(repo, branch, path):
 
 
 def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests, qa, gate, deliveries,
-            identity=None, utc=False, wait=LOCK_WAIT):
+            identity=None, utc=False, wait=LOCK_WAIT, finalize=None):
     """The check task's delivery of the batch. `run_tests(worktree)` is the final run on the batch head (True on a
     pass). `qa(head, stage)` is the step `qa` (qa_step.py): a `Verdict`, or None while the QA works.
     `gate(head)` is the owner's Yes/No for the merge of this head (`approvals.gate`): `go`, `wait` or `stop`.
@@ -332,6 +332,11 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     if mode == "after":     # merged, the step `qa` follows: the members stay as they are until it has passed
         if qa_of(repo, branch, head, qa, "after", merged) is None:
             return Delivered("LIVE_PENDING", mode, merged)
+    if finalize is not None:
+        try:
+            finalize(head)
+        except qa_step.QaError as error:
+            raise CheckPending(str(error)) from error
     settle_members(port, number, branch, view.members, MERGED, executor, merged)
     return Delivered("MERGED", mode, merged)
 

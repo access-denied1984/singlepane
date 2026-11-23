@@ -83,6 +83,10 @@ class ForgejoBatch(ForgejoHandoff):
     """The batch port (handoff.py) over the same workflow: every write goes through its guards, every read is fresh.
     The owner's Yes to a merge is not here: it is an `approvals.gate` question (controls.json), not a card comment."""
 
+    def __init__(self, flow, *, checkpoint_passed=None):
+        super().__init__(flow)
+        self.checkpoint_passed = checkpoint_passed
+
     def look(self, number):
         """As the single-card port, except that a card of an open batch has no live step of its own: its live check is
         the batch's, the step `qa` of the batch delivery."""
@@ -105,9 +109,25 @@ class ForgejoBatch(ForgejoHandoff):
                             for item in ordered)
             return handoff.BatchView(epic.number, flow.batch_branch(epic), members, bool(flow.qa_scenario(epic)))
 
+    def checkpoint_blockers(self, number):
+        with neutral(f"checkpoint blockers of #{number}"):
+            flow = self.flow
+            task = flow.task(number)
+            batch = flow.epic_of(task)
+            return tuple(sorted(blocker.number for blocker in flow.dependencies(task)
+                                if blocker.parent != task.number
+                                and not flow.checkpoint_satisfied(blocker, batch, self.checkpoint_passed)))
+
+    def checkpoint(self, number):
+        with neutral(f"checkpoint of #{number}"):
+            task = self.flow.task(number)
+            result = self.flow.checkpoint_scenario(task)
+            if self.flow.qa_checkpoint(task) and not result:
+                raise handoff.Refused(f"#{number}: checkpoint requires pre-retirement and a filled QA section")
+            return result
+
     def scenario(self, number):
-        """What the step `qa` is told to do: the «QA» blocks of the epic and of its subtasks in the batch's order, or
-        the card's own block when it is in no batch."""
+        """Final QA uses the epic and member scenarios in batch order, except scenarios assigned to a checkpoint."""
         with neutral(f"scenario of #{number}"):
             flow = self.flow
             tasks = flow.tasks()
@@ -117,7 +137,8 @@ class ForgejoBatch(ForgejoHandoff):
             epic = flow.epic_of(task, tasks)
             cards = [epic, *flow.batch_order(epic, tasks)] if epic is not None else [task]
             return "\n\n".join(f"### {card.label}\n" + "\n".join(flow.qa_scenario(card))
-                                for card in cards if flow.qa_scenario(card))
+                                for card in cards if (epic is None or not flow.qa_checkpoint(card))
+                                and flow.qa_scenario(card))
 
     def settle(self, number, status, executor, hold=False):
         """`hold`: the executor keeps the card (a pause the run resumes from), else a held card is released into it."""

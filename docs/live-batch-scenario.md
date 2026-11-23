@@ -35,6 +35,19 @@ Allocation, and nothing else: a step that needs knowledge the card does not give
 4. Takes the result for exactly that head and stage. A result for another head, a head that moved meanwhile, a lease
    the server lost or a task with no verdict is not a `pass`. The orchestrator decides what a `fail` means.
 
+## Checkpoint before retirement
+
+A batch member whose `## QA checkpoint` section contains `pre-retirement` runs its own `## QA` on a detached
+checkout of the integrated batch head. A card that `blocks` depends on it cannot start, even manually, until
+there is a passing result for the current batch head and scenario backed by the checkpoint's QA task and
+Allocation. Moving the batch or changing the scenario invalidates the result. Ordinary dependencies and cards
+without a checkpoint keep their existing behaviour.
+
+The checkpoint scenario is not repeated in final QA. Test resources for a batch with a checkpoint are retained
+at a verdict, including failure. After final QA and the merge, finalization requests cleanup and reads back the
+Allocation's `closed` state with no pending operations or blockers before settling the batch. Retrying cleanup
+does not repeat the merge. A refused or unknown cleanup result does not settle it.
+
 ## What the QA must not do
 
 Change code, merge, write to the tracker, or use server resources other than the Allocation named in its brief.

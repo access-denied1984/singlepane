@@ -243,9 +243,15 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     branch = f"{project.branch_type}/{project.key}-{number}/{slug(issue['title'])}".lower()
     worktree = worktree_path(repo, run_id)
     if batch and batch["checker"]:     # the check task works on the batch branch itself, under the integration lock
-        from . import batch_delivery
+        from . import batch_delivery, handoff, local_delivery
         branch = batch["branch"]
-        batch_delivery.locked(repo, batch_delivery.LOCK_WAIT, lambda: batch_delivery.add_checker(repo, branch, worktree))
+
+        def open_checked_branch():
+            port = handoff.build(tracker, project)
+            local_delivery.require_checkpoints(port, number, run_id)
+            batch_delivery.add_checker(repo, branch, worktree)
+
+        batch_delivery.locked(repo, batch_delivery.LOCK_WAIT, open_checked_branch)
     else:
         git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
     if made is not None:       # the proof that this call made them, for a cleanup after a later failure; the stamp
@@ -1133,6 +1139,13 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                                 gate=gate)
                 if phase != s["phase"]:
                     changed[s["id"]] = phase
+                continue
+            if project.delivery == "local" and s["phase"] == "IN_BATCH" and s.get("checkpoint_proof"):
+                from . import local_delivery
+                try:
+                    local_delivery.refresh_checkpoint(project, state_dir, s, tracker_for(project), notify, qa)
+                except (KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
+                    notify(f"⛔ {s['ref']} «{s['title']}»: проверка до удаления не подтверждена ({error}).")
                 continue
             if s["phase"] not in ("RUNNING", "VERIFY_FIX", "STATUS_PENDING"):
                 continue

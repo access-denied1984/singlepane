@@ -1,0 +1,45 @@
+import hashlib
+import json
+import subprocess
+
+from . import batch_delivery, kanban_run, qa_step
+
+STAGE = "pre-retirement"
+
+
+def scenario_digest(scenario):
+    return hashlib.sha256(scenario.encode()).hexdigest()
+
+
+def valid_proof(proof, number, branch, head, scenario):
+    return bool(proof and proof.get("member") == number and proof.get("branch") == branch
+                and proof.get("sha") == head and proof.get("stage") == STAGE
+                and proof.get("scenarioDigest") == scenario_digest(scenario) and proof.get("verdict") == "pass"
+                and proof.get("allocationId") and proof.get("evidenceRef"))
+
+
+def reader(project, *, read_board=None):
+    read_board = read_board or kanban_run.board_task
+
+    def accepted(number, branch, scenario):
+        try:
+            state_dir = batch_delivery.common_dir(project.repo) / "harness"
+            run = kanban_run.load(state_dir, f"{project.key}-{number}")
+            proof = run.get("checkpoint_proof")
+            head = batch_delivery.ref_of(project.repo, branch)
+            if not valid_proof(proof, number, branch, head, scenario):
+                return False
+            record = run.get("qa") or {}
+            if (record.get("sha"), record.get("stage"), record.get("allocation"), record.get("task")) != (
+                    head, STAGE, proof["allocationId"], proof["evidenceRef"]):
+                return False
+            shown = read_board(proof["evidenceRef"])
+            runs = [r for r in shown.get("runs", []) if r.get("outcome") == "completed"]
+            metadata = (runs[-1].get("metadata") if runs else None) or {}
+            return (shown["task"].get("id") == proof["evidenceRef"] and shown["task"]["status"] == "done"
+                    and metadata.get("verdict") == "pass" and metadata.get("sha") == head
+                    and bool(qa_step.evidence_text(metadata.get("evidence")).strip()))
+        except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError, KeyError):
+            return False
+
+    return accepted

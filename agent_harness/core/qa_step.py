@@ -82,12 +82,13 @@ class BoardQa:
     the profile (an account) that runs the role `qa` for it; a `QaError` when no pool is open."""
 
     def __init__(self, project, state_dir, run, *, scenario, qa, link=None, kanban=None, board_task=None,
-                 http=http_json, save=None, taken=()):
+                 http=http_json, save=None, taken=(), workspace=None, retain=False):
         from . import kanban_run
         self.project, self.run, self.scenario, self.link = project, run, scenario, link
         self.kanban = kanban or kanban_run.kanban
         self.board_task = board_task or kanban_run.board_task
         self.http, self.taken, self.choose_qa = http, tuple(taken), qa
+        self.workspace, self.retain = workspace or run["worktree"], retain
         self.save = save or (lambda s: kanban_run.save(state_dir, s))
 
     # -- the server
@@ -144,6 +145,30 @@ class BoardQa:
             record["closed"] = True
             self.save(self.run)
 
+    def finalize(self, record):
+        allocation = record.get("allocation")
+        if not allocation or record.get("cleanup_verified"):
+            return
+        path = f"/allocations/{allocation}"
+        status, answer = self.server("GET", path)
+        if status != 200 or not isinstance(answer, dict) or not isinstance(answer.get("allocation"), dict):
+            raise AllocationOpen(f"allocation {allocation}: cleanup readback unavailable ({status})")
+        state = answer["allocation"]
+        if state.get("id") != allocation:
+            raise AllocationOpen(f"allocation {allocation}: cleanup readback names another allocation")
+        if state.get("state") == "active":
+            status, _ = self.server("DELETE", path)
+            if not 200 <= status < 300:
+                raise AllocationOpen(f"allocation {allocation}: cleanup request refused ({status})")
+            status, answer = self.server("GET", path)
+            state = (answer.get("allocation") or {}) if status == 200 and isinstance(answer, dict) else {}
+        if (not isinstance(state, dict) or state.get("id") != allocation or state.get("state") != "closed"
+                or state.get("pendingOperationIds") != [] or state.get("cleanupBlockers") != []):
+            label = state.get("state", "unknown") if isinstance(state, dict) else "unknown"
+            raise AllocationOpen(f"allocation {allocation}: cleanup has not settled ({label})")
+        record["closed"] = record["cleanup_verified"] = True
+        self.save(self.run)
+
     # -- the QA
 
     def qa_profile(self):
@@ -152,12 +177,13 @@ class BoardQa:
 
     def brief(self, head, stage, answer):
         from . import kanban_run
-        where = {"before": "before the merge: the head is only on its branch", "after": "after the merge into the target"}[stage]
+        where = {"before": "before the merge: the head is only on its branch", "after": "after the merge into the target",
+                 "pre-retirement": "on the batch head, before the old paths are removed"}[stage]
         return "\n".join([
             f"You are the QA of {self.run['ref']} «{self.run['title']}»: follow {kanban_run.PLAYBOOK / 'roles' / 'qa.md'}, "
             "its section \"On the Hermes Kanban board\" included. You are neither its author nor its reviewer; "
             "you change no code and merge nothing.",
-            "", f"Check the head `{head}` ({where}). The worktree {self.run['worktree']} is on it; if `git rev-parse HEAD` "
+            "", f"Check the head `{head}` ({where}). The worktree {self.workspace} is on it; if `git rev-parse HEAD` "
                 "there is another SHA, stop and report `fail` with that fact.",
             *([f"Allocation (the only server resources you may use): {json.dumps(answer, ensure_ascii=False)}"] if answer else []),
             *([f"Card: {self.link}"] if self.link else []),
@@ -177,7 +203,7 @@ class BoardQa:
         try:
             created = json.loads(self.kanban(
                 "create", f"{self.run['ref']} check {stage} {head[:9]}", "--body", self.brief(head, stage, answer),
-                "--assignee", profile, "--workspace", f"dir:{self.run['worktree']}", "--completion-contract", "local-only",
+                "--assignee", profile, "--workspace", f"dir:{self.workspace}", "--completion-contract", "local-only",
                 "--max-runtime", "2h", "--idempotency-key", f"harness:{self.run['id']}:qa:{stage}:{head}:{allocation or '-'}",
                 "--json"))
         except Exception as error:
@@ -197,7 +223,8 @@ class BoardQa:
     # -- one pass
 
     def void(self, record, why):
-        self.close(record)
+        if not self.retain:
+            self.close(record)
         self.run.setdefault("qa_history", []).append({**record, "voided": why})
         self.run.pop("qa", None)
         self.save(self.run)
@@ -215,6 +242,16 @@ class BoardQa:
                 self.void(record, f"the QA reported {record['verdict']['sha'][:9]}, not {head[:9]}")
                 self.start(head, stage)             # and is never kept: a new step for this head
                 return None
+            if self.retain and record.get("allocation") and not record.get("closed"):
+                status, _ = self.server("POST", f"/allocations/{record['allocation']}/heartbeat", {})
+                if status in (404, 410):
+                    record["expired"] = True
+                    self.save(self.run)
+                    if record["verdict"]["outcome"] == "pass":
+                        self.void(record, "the retained allocation expired before acceptance")
+                        raise LeaseLost(f"allocation {record['allocation']} expired")
+                elif status >= 400:
+                    raise AllocationOpen(f"the retained allocation heartbeat was refused ({status})")
             return Verdict(**record["verdict"])
         shown = self.board_task(record["task"])
         finished = shown["task"]["status"] == "done"
@@ -241,17 +278,20 @@ class BoardQa:
         runs = [r for r in shown.get("runs", []) if r.get("outcome") == "completed"]
         meta = (runs[-1].get("metadata") if runs else None) or {}
         if meta.get("verdict") not in ("pass", "fail"):
-            self.close(record)
+            if not self.retain:
+                self.close(record)
             self.save(self.run)
             raise QaError(f"the QA's task {record['task']} ended without a verdict (`pass` or `fail`): a missing "
                              "result is never a pass")
         evidence = evidence_text(meta.get("evidence")).strip()      # a pass stands on the QA's evidence only
         if meta["verdict"] == "pass" and not evidence:
-            self.close(record)
+            if not self.retain:
+                self.close(record)
             self.save(self.run)
             raise QaError(f"the QA's task {record['task']} passed the check without any evidence: a pass with "
                              "nothing seen is never a pass")
-        self.close(record)                  # no result is taken before the server has the Allocation closed
+        if not self.retain:
+            self.close(record)
         record["verdict"] = {"sha": str(meta.get("sha") or ""), "stage": stage, "outcome": meta["verdict"],
                              "evidence": evidence or (runs[-1].get("summary") or "").strip() or "no evidence given"}
         self.save(self.run)

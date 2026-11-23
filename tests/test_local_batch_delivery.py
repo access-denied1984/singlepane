@@ -13,6 +13,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent_harness import batch_delivery, qa_step, handoff, local_delivery  # noqa: E402
@@ -160,6 +162,75 @@ class BatchCase(unittest.TestCase):
 
     def status(self, number):
         return self.port.cards[number]["status"]
+
+
+class RetirementCheckpoint(BatchCase):
+    def test_pending_and_failed_do_not_release_the_edge_and_pass_is_bound_to_the_batch_head(self):
+        from agent_harness import checkpoint, kanban_run
+
+        self.both_in_batch()
+        tree = self.repo / ".worktrees" / "two"
+        state_dir = batch_delivery.common_dir(self.repo) / "harness"
+        project = SimpleNamespace(repo=self.repo, key="acme", allocations="https://allocation.test")
+        scenario = "Восстановить данные до удаления."
+        port = SimpleNamespace(checkpoint=lambda number: scenario)
+        run = {"id": "acme-2", "ref": "ACME-2", "title": "Proof", "phase": "RUNNING", "number": 2,
+               "worktree": str(tree), "batch": {"branch": BRANCH, "checker": False}}
+        head = self.ref()
+
+        def ask(project, state_dir, s, tracker, qa, *, workspace, **kwargs):
+            self.assertEqual(git(workspace, "rev-parse", "HEAD"), head)
+
+            def step(sha, stage):
+                s["qa"] = {"sha": sha, "stage": stage, "allocation": "a-1", "task": "t_qa"}
+                return self.check(sha, stage)
+
+            return step
+
+        def run_qa():
+            with patch.object(local_delivery, "step_of", side_effect=ask):
+                return local_delivery.member_checkpoint(project, state_dir, run, None, port, lambda text: None,
+                                                        scenario, None)
+
+        self.assertEqual(run_qa(), "RUNNING")
+        self.check.says(head, checkpoint.STAGE, outcome="fail")
+        self.assertEqual(run_qa(), "RUNNING")
+        self.assertNotIn("checkpoint_proof", run)
+        self.check.says(head, checkpoint.STAGE)
+        self.assertIsNone(run_qa())
+        kanban_run.save(state_dir, run)
+        metadata = {"sha": head, "verdict": "pass", "evidence": ["restored"]}
+        accepted = checkpoint.reader(project, read_board=lambda task: {
+            "task": {"id": task, "status": "done"}, "runs": [{"outcome": "completed", "metadata": metadata}]})
+        self.assertTrue(accepted(2, BRANCH, scenario))
+        self.assertFalse(accepted(2, BRANCH, scenario + " Изменение."))
+        metadata["verdict"] = "fail"
+        self.assertFalse(accepted(2, BRANCH, scenario))
+        metadata["verdict"] = "pass"
+        git(self.repo, "branch", "-f", BRANCH, f"{head}^1")
+        self.assertFalse(accepted(2, BRANCH, scenario))
+
+    def test_cleanup_pending_does_not_settle_cards_or_repeat_the_merge(self):
+        self.both_in_batch()
+        tree = self.checker()
+        head = self.ref()
+        self.gate.answer = "go"
+        self.check.says(head, "after")
+        calls = []
+
+        def finalize(sha):
+            calls.append(sha)
+            if len(calls) == 1:
+                raise qa_step.AllocationOpen("closing")
+
+        with self.assertRaisesRegex(batch_delivery.CheckPending, "closing"):
+            self.deliver(tree, finalize=finalize)
+        merged = self.ref("master")
+        self.assertTrue(self.merges("master"))
+        self.assertEqual(self.port.writes, [])
+        self.assertEqual(self.deliver(tree, finalize=finalize).phase, "MERGED")
+        self.assertEqual(self.ref("master"), merged)
+        self.assertEqual(calls, [head, head])
 
 
 class IntegrateMember(BatchCase):

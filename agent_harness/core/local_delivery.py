@@ -109,6 +109,18 @@ def batch_of(project, number, run_id, port):
     return {"branch": view.branch, "checker": checker}
 
 
+def require_checkpoints(port, number, run_id):
+    checkpoint_blockers = getattr(port, "checkpoint_blockers", None)
+    if checkpoint_blockers is not None:
+        try:
+            waiting = checkpoint_blockers(number)
+        except handoff.HandoffError as error:
+            raise kanban_run.KanbanError(f"{run_id}: checkpoint prerequisites cannot be read: {error}") from error
+        if waiting:
+            refs = ", ".join(f"#{blocker}" for blocker in waiting)
+            raise kanban_run.KanbanError(f"{run_id}: no verified QA checkpoint for {refs}: not taken")
+
+
 def take(project, number, run_id, port):
     """Reads the card and claims it for the run's executor; returns the `Look` and its batch (None for a single
     card). Every refusal is a `KanbanError` raised before anything exists: no worktree, no branch, no board task."""
@@ -123,6 +135,7 @@ def take(project, number, run_id, port):
         raise kanban_run.KanbanError(f"{run_id} is held by {look.holder}: not taken")
     if look.holder is None and not look.takeable:
         raise kanban_run.KanbanError(f"{run_id} is not takeable now (status or form): not taken")
+    require_checkpoints(port, number, run_id)
     batch = batch_of(project, number, run_id, port)
     try:
         port.claim(number, executor)
@@ -349,7 +362,7 @@ def choose_qa(taken, machine=None, read=None, now=None):
         raise qa_step.QaError(str(error)) from error
 
 
-def step_of(project, state_dir, s, tracker, qa):
+def step_of(project, state_dir, s, tracker, qa, *, scenario=None, workspace=None, retain=False):
     """The step `qa` of this run: the caller's factory, else the board's own (qa_step.BoardQa)."""
     if qa is not None:
         return qa(project, state_dir, s)
@@ -358,9 +371,10 @@ def step_of(project, state_dir, s, tracker, qa):
     runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
     taken = {run.get(key) for run in runs if run["id"] == s["id"] or (branch and (run.get("batch") or {}).get("branch") == branch)
              for key in ("worker", "reviewer")}
-    scenario = handoff.build(tracker, project).scenario(number)
-    return qa_step.BoardQa(project, state_dir, s, scenario=scenario,
-                                 qa=choose_qa, link=getattr(tracker, "url", lambda n: None)(number), taken=taken - {None})
+    if scenario is None:
+        scenario = handoff.build(tracker, project).scenario(number)
+    return qa_step.BoardQa(project, state_dir, s, scenario=scenario, workspace=workspace, retain=retain,
+                           qa=choose_qa, link=getattr(tracker, "url", lambda n: None)(number), taken=taken - {None})
 
 
 def merge_question(s, head):
@@ -554,6 +568,92 @@ def final_check(project, state_dir, s, box):
     return run
 
 
+def member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa):
+    from . import batch_delivery, checkpoint
+
+    branch = s["batch"]["branch"]
+    head = batch_delivery.ref_of(project.repo, branch)
+    digest = checkpoint.scenario_digest(scenario)
+    if not project.allocations:
+        return wait(state_dir, s, notify, "pre-retirement QA: проекту не настроена Allocation")
+    workspace = Path(s["worktree"]).with_name(f"{s['id']}-checkpoint-{head}")
+    if not workspace.exists():
+        git(project.repo, "worktree", "add", "--detach", str(workspace), head)
+    if git(workspace, "rev-parse", "HEAD") != head or not batch_delivery.clean(workspace):
+        return wait(state_dir, s, notify, f"pre-retirement QA: рабочее дерево не чистое на {head[:9]}")
+    step = step_of(project, state_dir, s, tracker, qa, scenario=scenario, workspace=workspace, retain=True)
+    if s.get("checkpoint_scenario_digest") != digest:
+        if "qa" in s:
+            s.setdefault("qa_history", []).append(s.pop("qa"))
+        s["checkpoint_scenario_digest"] = digest
+        kanban_run.save(state_dir, s)
+    try:
+        verdict = batch_delivery.qa_of(project.repo, branch, head, step, checkpoint.STAGE)
+    except (batch_delivery.QaFailed, batch_delivery.QaLeaseLost, batch_delivery.QaBroken,
+            batch_delivery.CheckPending, batch_delivery.Stale) as error:
+        return wait(state_dir, s, notify, f"pre-retirement QA: {error}")
+    if verdict is None:
+        return wait(state_dir, s, notify, f"pre-retirement QA: проверка головы {head[:9]} ещё идёт")
+    record = s.get("qa") or {}
+    if not (record.get("allocation") and record.get("task") and port.checkpoint(s["number"]) == scenario):
+        return wait(state_dir, s, notify, "pre-retirement QA: результат без Allocation, задачи QA или действующего сценария")
+    s["checkpoint_proof"] = {"member": s["number"], "branch": branch, "stage": checkpoint.STAGE,
+                             "sha": head, "scenarioDigest": digest, "allocationId": record["allocation"],
+                             "verdict": verdict.outcome, "evidenceRef": record["task"]}
+    return None
+
+
+def refresh_checkpoint(project, state_dir, s, tracker, notify, qa):
+    from . import batch_delivery, checkpoint
+
+    branch = s["batch"]["branch"]
+    if batch_delivery.branch_worktrees(project.repo, branch):
+        return
+    port = handoff.build(tracker, project)
+    scenario = port.checkpoint(s["number"])
+    if not scenario or port.batch(s["number"]) is None:
+        return
+    head = batch_delivery.ref_of(project.repo, branch)
+    if batch_delivery.merged_in(project.repo, s["target"], head):
+        return
+    if not checkpoint.valid_proof(s.get("checkpoint_proof"), s["number"], branch, head, scenario):
+        s.pop("checkpoint_proof", None)
+        s["phase"] = "RUNNING"
+        kanban_run.save(state_dir, s)
+        return
+    if member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa) is not None:
+        s.pop("checkpoint_proof", None)
+        s["phase"] = "RUNNING"
+        kanban_run.save(state_dir, s)
+
+
+def checkpoint_finalization(project, state_dir, s, port, step):
+    from . import qa_step
+
+    def finalize(head):
+        if s.get("cleanup_head") != head:
+            s["cleanup_head"] = head
+            kanban_run.save(state_dir, s)
+        view = port.batch(s["number"])
+        for member in view.members:
+            if member.number == s["number"] or not port.checkpoint(member.number):
+                continue
+            run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
+            client = qa_step.BoardQa(project, state_dir, run, scenario="", qa=choose_qa)
+            for record in [*run.get("qa_history", []), run.get("qa", {})]:
+                client.finalize(record)
+        for record in [*s.get("qa_history", []), s.get("qa", {})]:
+            step.finalize(record)
+
+    def check(head, stage):
+        verdict = (s.get("qa") or {}).get("verdict")
+        if s.get("cleanup_head") == head and verdict and verdict.get("outcome") == "pass":
+            return qa_step.Verdict(**verdict)
+        return step(head, stage)
+
+    return check, finalize
+
+
 def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
     """One pass of a batch run whose board task is done: a member is merged into its batch branch (no check of its own:
     the final run is the check task's), the check task runs the final check on the batch head, then the runbook's table:
@@ -577,13 +677,24 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
         if not batch["checker"]:
             merge = batch_delivery.integrate_member(project.repo, port, s["number"], Path(s["worktree"]),
                                                     branch=batch["branch"], target=s["target"], **given)
+            scenario = getattr(port, "checkpoint", lambda number: "")(s["number"])
+            if scenario:
+                pending = member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa)
+                if pending is not None:
+                    return pending
             result = None
         else:
+            checkpoint_read = getattr(port, "checkpoint", lambda number: "")
+            view = port.batch(s["number"])
+            retained = bool(view and any(checkpoint_read(member.number) for member in view.members[:-1]))
+            step = step_of(project, state_dir, s, tracker, qa, retain=retained)
+            finalize = None
+            if retained:
+                step, finalize = checkpoint_finalization(project, state_dir, s, port, step)
             result = batch_delivery.deliver(project.repo, port, s["number"], branch=batch["branch"],
                                             target=s["target"], worktree=Path(s["worktree"]), executor=executor,
                                             run_tests=final_check(project, state_dir, s, box),
-                                            qa=step_of(project, state_dir, s, tracker, qa), gate=ask,
-                                            deliveries=project.deliveries, **given)
+                                            qa=step, gate=ask, finalize=finalize, deliveries=project.deliveries, **given)
             merge = result.merged
     except batch_delivery.StatusPending as error:
         s.update(phase=PENDING, merged=error.merge, merged_head=head)
