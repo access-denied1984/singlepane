@@ -536,6 +536,31 @@ class KanbanRun(unittest.TestCase):
                 self.assertEqual(self.sweep_with(view, "go"), [])
         self.assertEqual(self.merged, [])
 
+    def review(self, login, state, oid="abc123def456"):
+        return {"author": {"login": login}, "state": state, "commit": {"oid": oid}}
+
+    def test_a_pr_without_a_review_decision_is_offered_when_its_reviews_approve_the_head(self):
+        """A release branch without a review rule gives reviewDecision empty, approval or not (gh pr view, PR 456)."""
+        self.opened_run()
+        view = {"reviewDecision": "", "reviews": [self.review("a", "CHANGES_REQUESTED"), self.review("b", "COMMENTED"),
+                                                   self.review("a", "APPROVED")]}
+        self.assertEqual(self.sweep_with(view, "go"), [("merge", "1@abc123def456")])
+        self.assertEqual(self.merged, [(1, "abc123def456")])
+
+    def test_a_pr_without_a_review_decision_is_not_offered_unless_the_reviews_approve_its_head(self):
+        self.opened_run()
+        for reviews in ([], [self.review("a", "COMMENTED")], [self.review("a", "APPROVED", "oldhead")],
+                        [self.review("a", "APPROVED"), self.review("b", "CHANGES_REQUESTED")],
+                        [self.review("a", "APPROVED"), self.review("a", "CHANGES_REQUESTED")]):
+            with self.subTest(reviews=reviews):
+                self.assertEqual(self.sweep_with({"reviewDecision": "", "reviews": reviews}, "go"), [])
+        self.assertEqual(self.merged, [])
+
+    def test_the_review_decision_of_github_wins_over_the_reviews(self):
+        self.opened_run()
+        view = {"reviewDecision": "CHANGES_REQUESTED", "reviews": [self.review("a", "APPROVED")]}
+        self.assertEqual(self.sweep_with(view, "go"), [])
+
     # ---- sweep
 
     def test_sweep_delivers_finished_runs_only(self):

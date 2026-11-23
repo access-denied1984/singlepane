@@ -986,7 +986,7 @@ def verify_failed(project, state_dir, s, reason, notify):
     return s["phase"]
 
 
-PR_FIELDS = "state,isDraft,reviewDecision,mergeStateStatus,baseRefName,headRefOid,number"
+PR_FIELDS = "state,isDraft,reviewDecision,reviews,mergeStateStatus,baseRefName,headRefOid,number"
 
 
 def gh_pr_view(repo, url):
@@ -1019,12 +1019,27 @@ def follow_release(project, state_dir, s, info, latest, notify, is_ancestor, ret
     return False
 
 
+def approved(info):
+    """Whether the reviews approve this PR's head. GitHub's `reviewDecision` is empty on a base branch without a
+    review rule (the release branch), approved or not; then the latest approving or rejecting review of each
+    reviewer decides: at least one approval of the current head and no rejection (a comment changes nothing)."""
+    if info.get("reviewDecision"):
+        return info["reviewDecision"] == "APPROVED"
+    latest = {}
+    for review in info.get("reviews") or []:
+        if review.get("author") and review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[review["author"]["login"]] = review
+    return (any(r["state"] == "APPROVED" and (r.get("commit") or {}).get("oid") == info.get("headRefOid")
+                for r in latest.values())
+            and not any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()))
+
+
 def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
-    """A PR of ours that GitHub would merge now (approved, checks and protection green, not a draft) and that sits
+    """A PR of ours that GitHub would merge now (approved by `approved`, checks and protection green, not a draft) and that sits
     on the release branch (the bottom of its stack): merged on the owner's Yes, or at once when he set merges to
     auto. The Yes holds for that head only."""
     base = info.get("baseRefName") or ""
-    if info.get("isDraft") or info.get("reviewDecision") != "APPROVED" or info.get("mergeStateStatus") != "CLEAN" \
+    if info.get("isDraft") or not approved(info) or info.get("mergeStateStatus") != "CLEAN" \
             or base != latest:
         return
     sha = info["headRefOid"]
