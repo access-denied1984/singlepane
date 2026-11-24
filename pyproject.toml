@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-harness"
+version = "0.1.0"
+description = "Runs tracker cards with separate agent role sessions under the subscription limits."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+harness = "agent_harness.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agent_harness*"]
+# regular packages only: the PEP 420 finder walks every folder, symlinks included, and a task worktree's docs/agents
+# link loops back into the tree
+namespaces = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.setuptools.package-data]
+agent_harness = ["client/*.json"]

@@ -1,0 +1,171 @@
+"""The Forgejo tracker client, and the factory that registers it under `forgejo`."""
+import re
+import subprocess
+import urllib.parse
+from pathlib import Path
+
+from ...ports.tracker import TrackerError, register
+from . import workflow_data
+from .forgejo_transport import ConfigurationError, Transport, read_token
+
+
+class Forgejo(Transport):
+    def __init__(self, api, token, cafile=None):
+        super().__init__(api, token, ca_file=cafile)
+        self.api = self.base
+
+    @staticmethod
+    def api_from_remote(remote):
+        try:
+            url = urllib.parse.urlsplit(remote)
+            owner, repo = url.path.strip("/").removesuffix(".git").split("/")[-2:]
+        except ValueError:
+            raise TrackerError("Forgejo: cannot derive the tracker API from origin; set api") from None
+        return f"{url.scheme}://{url.netloc}/api/v1/repos/{owner}/{repo}"
+
+    @classmethod
+    def from_remote(cls, remote, token, cafile=None):
+        """The default API for a project without an explicit tracker endpoint."""
+        return cls(cls.api_from_remote(remote), token, cafile)
+
+    def configuration_failure(self, text):
+        return TrackerError(self.redact(text))
+
+    def failure(self, text, status=None):
+        return TrackerError(self.redact(text), status)
+
+    def call(self, method, path, body=None):
+        return self.request(method, path, body)
+
+    def issue(self, number):
+        data = self.call("GET", f"/issues/{number}")
+        return {k: data.get(k) for k in ("number", "title", "body", "state", "updated_at")}
+
+    def container(self, number):
+        raise TrackerError("Forgejo has no group of issues that holds cards; start a single issue")
+
+    members = container
+
+    def reachable(self):
+        """Reads the repository record (GET /repos/<owner>/<repo>): the API answers and the token is accepted."""
+        self.call("GET", "")
+
+    def labelled(self, names):
+        return set()        # the queue takes Forgejo cards by their own labels already
+
+    def notifications(self):
+        return []           # not read from Forgejo: its comments come with the repository's PRs
+
+    def comment(self, number, text):
+        self.call("POST", f"/issues/{number}/comments", {"body": text})
+
+    def close(self, number):
+        self.call("PATCH", f"/issues/{number}", {"state": "closed"})
+
+    def create(self, title, body):
+        return self.call("POST", "/issues", {"title": title, "body": body})["number"]
+
+    def edit(self, number, body):
+        self.call("PATCH", f"/issues/{number}", {"body": body})
+
+    def rename(self, number, title):
+        self.call("PATCH", f"/issues/{number}", {"title": title})
+
+
+class WorkflowForgejo(Forgejo):
+    """Forgejo of a project whose card process is data (a structured `[statuses]` table).
+
+    The process is run by `workflow()`; the ordinary write calls that would go around it (`close`, `create`, `edit`,
+    `rename`) are refused, a comment cannot forge the journal markers, and `set_status(number, status)` (the move of
+    a run's card) goes through the workflow's guards."""
+
+    def __init__(self, api, token, cafile, statuses, repo_path=None):
+        super().__init__(api, token, cafile)
+        try:
+            self.statuses = workflow_data.parse_statuses(statuses)
+        except workflow_data.StatusesError as error:
+            raise TrackerError(str(error)) from None
+        self.repo_path = repo_path
+
+    def workflow(self, modules=None, cache=None, batch_probe=None):
+        from .forgejo_issues import Issues
+        from .forgejo_workflow import Workflow
+        found = re.fullmatch(r"(?P<server>.+)/api/v1/repos/(?P<repo>[^/]+/[^/]+)", self.base)
+        if found is None:
+            raise TrackerError(f"Forgejo: {self.base} is not <server>/api/v1/repos/<owner>/<repo>")
+        template = Path(self.repo_path) / self.statuses.form.template if self.repo_path else None
+        return Workflow(Issues(self, found.group("server"), found.group("repo"), cache=cache), self.statuses,
+                        modules=modules, template=template, batch_probe=batch_probe)
+
+    def around(self, what):
+        raise TrackerError(f"{what} would go around the card process of this project; use workflow() "
+                           "(set_status, claim, release, set_body, create, rename)")
+
+    def close(self, number):
+        self.around(f"close #{number}")
+
+    def create(self, title, body):
+        self.around(f"create {title!r}")
+
+    def edit(self, number, body):
+        self.around(f"edit #{number}")
+
+    def rename(self, number, title):
+        self.around(f"rename #{number}")
+
+    def comment(self, number, text):
+        form = self.statuses.form
+        if text.lstrip().startswith((form.claim_prefix.strip(), form.release_prefix.strip(), form.owner_word_prefix.strip())):
+            self.around(f"a comment that starts like a journal marker on #{number}")
+        super().comment(number, text)
+
+    def set_status(self, number, status):
+        self.workflow().set_status(int(number), status)
+
+    def planning_port(self, project):
+        from ...core.checkpoint import reader
+        from .forgejo_plan import ForgejoPort
+        return ForgejoPort(self.workflow(batch_probe=self.batch_probe(project)), watch=project.skip_labels,
+                           checkpoint_passed=reader(project))
+
+    def handoff_port(self, project):
+        from ...core.checkpoint import reader
+        from .forgejo_local import ForgejoBatch
+        return ForgejoBatch(self.workflow(batch_probe=self.batch_probe(project)), checkpoint_passed=reader(project))
+
+    def batch_probe(self, project):
+        """`probe(flow, task, tasks)`: whether the card's work is in the batch branch of its epic, asked of the project's
+        repository; a project with no local repository has no card in a batch."""
+        from ...core import batch_delivery
+
+        def probe(flow, task, tasks=None):
+            epic = flow.epic_of(task, tasks)
+            if epic is None or task.task_id is None or not project.repo:
+                return False
+            return batch_delivery.in_batch(project.repo, flow.batch_branch(epic), project.target,
+                                           f"{task.task_id} #{task.number}")
+        return probe
+
+
+@register("forgejo")
+def _forgejo(project):
+    if not project.token_file:
+        raise TrackerError(f"project {project.name}: token_file is required")
+    try:
+        token = read_token(Path(project.token_file))
+    except ConfigurationError as error:
+        raise TrackerError(error.message) from None
+    if workflow_data.is_structured(project.statuses):
+        def make(api):
+            return WorkflowForgejo(api, token, project.ca_file, project.statuses, project.repo)
+    else:
+        def make(api):
+            return Forgejo(api, token, project.ca_file)
+    if project.api:
+        return make(project.api)
+    try:
+        remote = subprocess.run(["git", "-C", project.repo, "remote", "get-url", "origin"], check=True,
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raise TrackerError(f"project {project.name}: cannot read origin; set the Forgejo api") from None
+    return make(Forgejo.api_from_remote(remote))

@@ -15,8 +15,9 @@ from typing import cast
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from agent_harness import tracker
-from agent_harness.config import Project
+from agent_harness.adapters.forgejo import client as forgejo_client
+from agent_harness.ports import tracker
+from agent_harness.settings.config import Project
 
 TOKEN = "test-scope-token"
 HOST = "tracker.example.invalid"
@@ -77,7 +78,7 @@ class ForgejoTransport(unittest.TestCase):
         self.api = f"http://127.0.0.1:{self.server.server_port}/api/v1/repos/o/r"
 
     def client(self, api=None):
-        client = tracker.Forgejo(api or self.api, TOKEN)
+        client = forgejo_client.Forgejo(api or self.api, TOKEN)
         if hasattr(client, "disconnect"):
             self.addCleanup(client.disconnect)
         return client
@@ -170,7 +171,7 @@ class ForgejoTransport(unittest.TestCase):
         self.assertEqual(git.call_args.args[0], ["git", "-C", "/git-dir", "remote", "get-url", "origin"])
 
     def test_multipart_body_and_type_are_sent_verbatim(self):
-        from agent_harness.forgejo_transport import multipart
+        from agent_harness.adapters.forgejo.forgejo_transport import multipart
 
         self.server.replies[:] = [ok({"id": 1})]
         data, content_type = multipart("attachment", "report.txt", b"payload\x00\xff")

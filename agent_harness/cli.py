@@ -11,8 +11,12 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import alarms, approvals, assign, blocked_hook, delivery, doctor, colleague_reviews, comments_to_me, config, controls, git_tools, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report, tracker, usage, watch
-from .governor import verdict
+from .core import alarms, approvals, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
+from .accounts import assign, usage
+from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
+from .settings import config
+from .ports import tracker
+from .accounts.governor import verdict
 
 
 read_pool = usage.read_pool

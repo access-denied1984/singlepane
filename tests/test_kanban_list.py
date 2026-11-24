@@ -8,7 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from agent_harness import cli, config, kanban_run
+from agent_harness import cli
+from agent_harness.settings import config
+from agent_harness.core import kanban_run
 
 PROJECT = config.Project(name="p", repo="/p", key="P", delivery="local")
 

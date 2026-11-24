@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import modes  # noqa: E402
+from agent_harness.core import modes  # noqa: E402
 
 TZ = timezone(timedelta(hours=1))
 

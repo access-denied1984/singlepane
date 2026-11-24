@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-TOOL = Path(__file__).resolve().parent.parent / "run-until"
+TOOL = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "run_until.py"
 
 
 def run(*args, timeout=30):

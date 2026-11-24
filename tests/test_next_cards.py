@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import config, delivery, next_cards, planning  # noqa: E402
+from agent_harness.settings import config  # noqa: E402
+from agent_harness.core import delivery, next_cards, planning  # noqa: E402
 
 
 class FakeTracker:

@@ -1,26 +1,66 @@
 """The machine configuration: subscription pools, tiers and limits (`~/.config/agent-harness/machine.toml`)."""
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-from . import workflow_data
-from .governor import Limits
+from ..adapters.forgejo import workflow_data
+from ..accounts.governor import Limits
 
 DEFAULT_PATH = Path.home() / ".config" / "agent-harness" / "machine.toml"
-# Settings that are the same on every machine (pools, tiers, limits) live in the playbook next to the code,
-# so both machines run one harness with one configuration; the machine's own file only adds and overrides.
-SHARED_PATH = Path(__file__).resolve().parent.parent / "shared.toml"
+# The config repository holds what is the same on every machine: pools, tiers and limits in `harness.toml`, the
+# per-project settings in `projects/<name>.toml`, the roles and the rules. The machine's own file only adds and
+# overrides. It is named by `HARNESS_CONFIG` or the machine file's `config_repo`; without a valid one nothing starts.
+ENV_CONFIG = "HARNESS_CONFIG"
+_active = None   # the repository the last `load` resolved: later calls in the same process use the same one
+SHARED_FILE = "harness.toml"
 # Per-project settings that are not machine facts (tracker, target, delivery, areas, labels, review_free, verify,
-# prepare, notes, ...): `projects/<name>.toml` in the playbook. The machine file's [projects.<name>] overrides any
-# key of it and adds the machine facts (repo path, token file, commit identity). A project file without a
-# matching machine entry is a project this machine does not run.
-PROJECTS_DIR = Path(__file__).resolve().parent.parent.parent / "projects"
-CLIENTS = {"claude", "codex"}
+# prepare, notes, ...). The machine file's [projects.<name>] overrides any key of it and adds the machine facts (repo
+# path, token file, commit identity). A project file without a matching machine entry is a project this machine does
+# not run.
+PROJECTS_FOLDER = "projects"
 
 
 class ConfigError(Exception):
     pass
+
+
+def machine_value(path, key):
+    """`key` of the machine file at `path`, None when the file or the key is absent."""
+    try:
+        with Path(path).expanduser().open("rb") as handle:
+            return tomllib.load(handle).get(key)
+    except FileNotFoundError:
+        return None
+
+
+def resolve_repo(named=None, machine_path=DEFAULT_PATH, environ=None):
+    """The config repository: `named`, else `HARNESS_CONFIG`, else `config_repo` of the machine file. A missing or
+    wrong one is a `ConfigError` that says what to set, never an empty configuration."""
+    environ = os.environ if environ is None else environ
+    value = named or environ.get(ENV_CONFIG) or machine_value(machine_path, "config_repo")
+    if not value:
+        raise ConfigError(f"no config repository: set {ENV_CONFIG} or `config_repo` in {machine_path} to the folder "
+                          "that holds harness.toml, projects/, roles/ and the rules")
+    if not isinstance(value, (str, os.PathLike)):
+        raise ConfigError(f"config_repo is a folder path, not {value!r}")
+    repo = Path(value).expanduser()
+    if not repo.is_dir():
+        raise ConfigError(f"the config repository {repo} is not a folder: fix {ENV_CONFIG} or `config_repo` in {machine_path}")
+    lacking = [name for name, there in ((SHARED_FILE, (repo / SHARED_FILE).is_file()),
+                                        (f"{PROJECTS_FOLDER}/", (repo / PROJECTS_FOLDER).is_dir())) if not there]
+    if lacking:
+        raise ConfigError(f"{repo} is not a complete config repository: it lacks {' and '.join(lacking)}")
+    return repo
+
+
+def config_repo(machine_path=DEFAULT_PATH):
+    """The config repository this process works with (the one `load` resolved, else resolved now)."""
+    return _active if _active is not None else resolve_repo(machine_path=machine_path)
+
+
+CLIENTS = {"claude", "codex"}
 
 
 @dataclass(frozen=True)
@@ -146,13 +186,22 @@ def checked_settings(name, spec):
     return dict(spec, deliveries={key: tuple(prefixes) for key, prefixes in table.items()})
 
 
-def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
+_SHARED = object()
+
+
+def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
+    """The machine, with the shared settings of the config repository below it. `shared=None` reads no shared file."""
+    global _active
     path = Path(path).expanduser()
     try:
         with path.open("rb") as handle:
             raw = tomllib.load(handle)
     except FileNotFoundError as error:
-        raise ConfigError(f"no machine config at {path}; start from harness/machine.example.toml") from error
+        raise ConfigError(f"no machine config at {path}; start from docs/machine.example.toml") from error
+    root = resolve_repo(repo, machine_path=path)
+    _active = root
+    if shared is _SHARED:
+        shared = root / SHARED_FILE
     if shared and Path(shared).exists():
         with Path(shared).open("rb") as handle:
             raw = merged(tomllib.load(handle), raw)
@@ -167,7 +216,11 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
     limits = Limits(**{k: int(v) for k, v in raw.get("limits", {}).items()})
     projects = {}
     for name, spec in raw.get("projects", {}).items():
-        shared_spec = project_file(PROJECTS_DIR if projects_dir is None else projects_dir, name)
+        shared_spec = project_file(root / PROJECTS_FOLDER if projects_dir is None else projects_dir, name)
+        if projects_dir is None and not shared_spec and "delivery" not in spec:
+            # the shared file is where a preview policy lives: without it the default would be a push
+            raise ConfigError(f"project {name}: the config repository {root} has no {PROJECTS_FOLDER}/{name}.toml; add "
+                              f"it, or set `delivery` in the machine file's [projects.{name}] to run without one")
         spec = {**shared_spec, **spec}   # lists and values are replaced, the machine's key wins
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")

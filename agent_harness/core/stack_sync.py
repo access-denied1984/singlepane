@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import kanban_run
-from .git_tools import git as run_git
+from ..adapters.github.git_tools import git as run_git
 
 
 def bottom_up(prs):

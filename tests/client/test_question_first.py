@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parent.parent / "question_first.py"
+HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "question_first.py"
 
 
 def run(payload):

@@ -8,7 +8,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import tracker  # noqa: E402
+from agent_harness.adapters.forgejo import client as forgejo_client
+from agent_harness.ports import tracker  # noqa: E402
 
 REQUESTS = []
 
@@ -61,11 +62,11 @@ class Forgejo(unittest.TestCase):
 
     def setUp(self):
         REQUESTS.clear()
-        self.client = tracker.Forgejo.from_remote(f"{self.base}/anon/ec.git", token="t0k")
+        self.client = forgejo_client.Forgejo.from_remote(f"{self.base}/anon/ec.git", token="t0k")
 
     def test_api_url_from_the_git_remote(self):
         for remote in ("https://h:3000/anon/ec.git", "https://h:3000/anon/ec", "https://h:3000/anon/ec/"):
-            self.assertEqual(tracker.Forgejo.from_remote(remote, token="x").api, "https://h:3000/api/v1/repos/anon/ec")
+            self.assertEqual(forgejo_client.Forgejo.from_remote(remote, token="x").api, "https://h:3000/api/v1/repos/anon/ec")
 
     def test_issue(self):
         issue = self.client.issue(7)
@@ -103,7 +104,7 @@ class Registry(unittest.TestCase):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "mytracker.py"
-            module.write_text("from agent_harness import tracker\n\n@tracker.register('mine')\n"
+            module.write_text("from agent_harness.ports import tracker\n\n@tracker.register('mine')\n"
                               "def build(project):\n    return ('mine', project.name)\n")
             self.addCleanup(tracker.FACTORIES.pop, "mine", None)
             tracker.load_plugins([module])

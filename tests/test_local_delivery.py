@@ -24,8 +24,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import qa_step, cli, config, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
-from agent_harness.config import Project  # noqa: E402
+from conftest import CONFIG_REPO
+from agent_harness.core import qa_step, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
+from agent_harness import cli  # noqa: E402
+from agent_harness.settings import config  # noqa: E402
+from agent_harness.settings.config import Project  # noqa: E402
 from test_qa_step import RESOURCES, SCOPE, POLICY, Board as QaBoard, Server as AllocationServer  # noqa: E402
 from test_kanban_run import FAKE_HERMES, ID, git  # noqa: E402
 
@@ -841,14 +844,14 @@ class Surroundings(unittest.TestCase):
         return config.Machine({}, {}, None, projects)
 
     def test_the_doctor_asks_for_the_github_login_only_for_a_pull_request_project(self):
-        from agent_harness import doctor
+        from agent_harness.core import doctor
         projects = self.machine().projects
         names = lambda *keys: [check[0] for check in doctor.checks(config.Machine({}, {}, None, {k: projects[k] for k in keys}))]
         self.assertNotIn("GitHub login", names("loc"))
         self.assertIn("GitHub login", names("pr"))
 
     def test_the_watch_does_not_ask_github_about_a_local_project(self):
-        from agent_harness import watch
+        from agent_harness.adapters.github import watch
         asked = []
         with mock.patch.object(watch, "repo_slug", side_effect=lambda repo: asked.append(repo) or "o/r"):
             watch.urls(self.machine())
@@ -890,7 +893,7 @@ class Configuration(unittest.TestCase):
             self.load('delivery = "local"\ntarget = "release-*"\n')
 
     def test_production_acme_stays_a_preview_in_its_file_and_the_machine_enables_only_the_local_delivery(self):
-        acme = Path(__file__).resolve().parents[2] / "projects" / "acme.toml"
+        acme = CONFIG_REPO / "projects" / "acme.toml"
         text = acme.read_text(encoding="utf-8")
         self.assertEqual(tomllib.loads(text)["delivery"], "preview")
         self.assertEqual(self.load('delivery = "local"\n', text, name="acme").projects["acme"].delivery, "local")
@@ -911,7 +914,7 @@ class Tick(unittest.TestCase):
             return planning.Card(number, True, None, (), frozenset(), f"card {number}")
 
     def tick(self, dry_run):
-        from agent_harness import controls
+        from agent_harness.core import controls
         work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
         controls_file, mode = work / "controls.json", work / "mode.json"
@@ -993,15 +996,15 @@ class ChooseQa(unittest.TestCase):
     """`choose_qa`: the pool for the role `qa` from this machine's pools and their limits."""
 
     def machine(self):
-        from agent_harness.config import Pool
-        from agent_harness.governor import Limits
+        from agent_harness.settings.config import Pool
+        from agent_harness.accounts.governor import Limits
         return SimpleNamespace(
             pools={"a": Pool("a", "claude", "claude", profile="pa"), "b": Pool("b", "codex", "codex", profile="pb")},
             limits=Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10))
 
     def read(self, now, week_a=10, week_b=20, fail=()):
-        from agent_harness import usage
-        from agent_harness.usage import Window
+        from agent_harness.accounts import usage
+        from agent_harness.accounts.usage import Window
 
         def read(pool, at):
             if pool.name in fail:

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-HOOK = Path(__file__).resolve().parent.parent / "output_gate.py"
+HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "output_gate.py"
 LIMITS = json.loads((HOOK.parent / "output_gate.json").read_text(encoding="utf-8"))
 
 

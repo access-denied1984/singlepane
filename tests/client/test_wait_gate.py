@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parent.parent / "command_gate.py"
+HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "command_gate.py"
 ROOT = HOOK.parent
 
 
@@ -21,7 +21,7 @@ class WaitGate(unittest.TestCase):
     def assert_refused(self, command):
         result = run(command)
         self.assertEqual(result.returncode, 2, f"{command!r} passed: {result.stderr}")
-        self.assertIn("run-until", result.stderr, command)
+        self.assertIn("run_until", result.stderr, command)
 
     def assert_passes(self, command):
         result = run(command)

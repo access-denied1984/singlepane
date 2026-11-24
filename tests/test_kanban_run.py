@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import kanban_run  # noqa: E402
-from agent_harness.config import Project  # noqa: E402
+from agent_harness.core import kanban_run  # noqa: E402
+from agent_harness.settings.config import Project  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
 ID = ("-c", "user.name=anon", "-c", "user.email=anon@localhost")

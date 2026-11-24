@@ -1,0 +1,104 @@
+# acme: the process of the Forgejo issues as data. The harness core knows no status, header field or marker by
+# name; `harness/agent_harness/workflow_data.py` checks this table before anything is written and
+# `forgejo_workflow.py` runs it. The machine file's [projects.acme] adds repo, key, token and endpoint; it must not
+# replace `statuses` (a machine key replaces the whole table).
+tracker = "forgejo"
+# The tick only shows this project's plan: nothing is started, swept, delivered or written, on a real pass too.
+# There is no delivery for it yet; neither `push` nor `pr` stands in for the local merge.
+delivery = "preview"
+# Where a push goes: a remote's name, or empty for none. `disroot` does not work for now, so there is none; a local
+# delivery never touches a remote either way. A hook reads it with `harness project-setting acme remote`; the acme
+# repository's own `.githooks/pre-push` still has its URL list and does not call it yet (that file is in the acme repo).
+remote = ""
+# Who the harness commits and merges as; `harness project-setting acme commit_author` gives the same name to a hook.
+commit_author = "anon <anon@localhost>"
+# The step `qa` (a live check) needs, besides the statuses below, keys that nobody can invent: `allocations` (the server's base
+# URL), `allocations_token_file`, `allocation_policy` (the policy's UUID, read by the owner with `GET /allocation-policies`)
+# and `allocation_scope` ({resourceSelectors, actions}, the create request's `requestedScope`), with
+# `allocation_resources` (the request's `initialResources`). They go here, in this file, once their values exist (only the
+# token file's path is a machine fact, and it goes in the machine file's [projects.acme]); the harness refuses a project
+# that names `allocations` without the others. Until then the step `qa` of acme cannot run, and `delivery` stays
+# `preview` here: acting on acme is not enabled by this file. The cutover of acme is the owner's decision after the
+# rehearsal (`harness/tests/live/rehearse_cutover.py`, README "Cutover of a project").
+
+# What a delivery is, for the live check (the runbook's table): a change that touches a path of it, a `*.md` file aside,
+# needs its live check before the merge; a change that touches none is checked after it. The harness core knows none.
+[deliveries]
+addon = ["addon/", "container/firmware/", "unlocker/", "node/lib/addon-exclude.txt"]
+server = ["server/", "web/", "contract/", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".dockerignore",
+          "docker-compose.yml", "stand/runtime/legacy/product-compose.yaml.in", "stand/server-agent/agent.py",
+          "stand/server-agent/agent.json", "stand/server-agent/reconcile.sql", "stand/server-agent/server-release",
+          "stand/server-agent/copy-dump", "stand/observability/"]
+
+# Which status plays which part of the process. Every value names a definition below.
+[statuses.events]
+takeable = "ready"           # a card a worker may take
+working = "in-progress"      # taken by an executor
+idea = "idea"                # no acceptance yet
+owner = "needs-owner"        # waits for the owner's answer
+merged = "done"              # where a local delivery finishes a card
+
+# state: open | closed. section: takeable | waiting | active (board column). A card with subtasks is an epic: it takes
+# idea, in-progress or done from its subtasks, and its own work goes in them (with_children).
+# need: what the board shows as the thing awaited (owner-question | owner-or-first-open-question) or need_text.
+[statuses.definitions.idea]
+color = "#c5cae9"
+meaning = "приёмка не описана, брать нельзя"
+with_children = true
+
+[statuses.definitions.ready]
+color = "#64b5f6"
+meaning = "описана, брать можно"
+section = "takeable"
+prepared = true
+
+[statuses.definitions.in-progress]
+color = "#ffb74d"
+meaning = "взята исполнителем: работа, ревью, живая проверка до вливания"
+section = "active"
+prepared = true
+with_children = true
+
+[statuses.definitions.needs-owner]
+color = "#e57373"
+meaning = "нужен ответ владельца"
+section = "waiting"
+need = "owner-or-first-open-question"
+
+[statuses.definitions.done]
+color = "#81c784"
+meaning = "принята: код влит, qa (если он нужен) пройден; у карточки без кода результат записан"
+state = "closed"
+prepared = true
+with_children = true
+
+[statuses.definitions.cancelled]
+color = "#9e9e9e"
+meaning = "отменена по слову владельца"
+state = "closed"
+with_children = true
+
+# The card form: header lines, sections, markers and label scopes.
+[statuses.form]
+id_pattern = "[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*(?:\\.[0-9]+)*"
+title_separator = " — "
+status_scope = "status/"
+module_scope = "модуль/"
+module_color = "#90a4ae"
+parent_pattern = "Родитель: #(?P<number>[1-9][0-9]*)[ \\t]*"
+parent_template = "Родитель: #{number}"
+executor_prefix = "Исполнитель: "
+executor_pattern = "[A-Za-z0-9][A-Za-z0-9:._-]*"
+no_executor = "—"
+execution_prefix = "Начало выполнения:"
+execution_started = "да"
+execution_not_started = "—"
+claim_prefix = "Занята: "
+release_prefix = "Освобождена: "
+owner_word_prefix = "Слово владельца: "
+open_questions = "## Открытые вопросы"
+owner_question = "## Вопрос владельцу"
+qa_heading = "## QA"
+required_header = []
+required_sections = ["## Цель"]
+template = ".forgejo/issue_template/task.md"

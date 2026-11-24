@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import usage  # noqa: E402
+from agent_harness.accounts import usage  # noqa: E402
 
 NOW = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
 SUB = "You are currently using your subscription to power your Claude Code usage\n\n"

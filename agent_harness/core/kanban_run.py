@@ -22,14 +22,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import alarms, config, pr_rules
+from . import alarms, pr_rules
+from ..settings import config
 from .handoff import HandoffError
-from .git_tools import TargetError, gh_open_pr, git, resolve_target, slug
+from ..adapters.github.git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
 MAX_CRASH_UNBLOCKS = 3
 MAX_BOARD_RETRIES = 3     # a gateway that dies kills every running worker: one retry is not enough
-PLAYBOOK = Path(__file__).resolve().parent.parent.parent
 
 
 class KanbanError(Exception):
@@ -137,8 +137,8 @@ def move(project, tracker, s, event):
 def roles(s):
     """Who does what on this card: a profile is an account, the role comes with the card."""
     return ["## Who does what",
-            f"- {s['worker']}: worker, follow {PLAYBOOK / 'roles' / 'worker.md'}, its section \"On the Hermes Kanban board\" included.",
-            f"- {s['reviewer']}: reviewer, follow {PLAYBOOK / 'roles' / 'reviewer.md'}, its section \"On the Hermes Kanban board\" included.",
+            f"- {s['worker']}: worker, follow {config.config_repo() / 'roles' / 'worker.md'}, its section \"On the Hermes Kanban board\" included.",
+            f"- {s['reviewer']}: reviewer, follow {config.config_repo() / 'roles' / 'reviewer.md'}, its section \"On the Hermes Kanban board\" included.",
             "Your name is the Assignee of your task context: do the role listed for it.",
             ""]
 

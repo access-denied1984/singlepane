@@ -53,4 +53,5 @@ def main():
         subprocess.run(["notify-send", client, f"{client}: задача сделана"], check=False)
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -11,14 +11,18 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from agent_harness import config, tracker, workflow_data
-from agent_harness.forgejo_issues import Refused
-from agent_harness.forgejo_relations import ClaimLost
-from agent_harness.forgejo_workflow import PartialTransition, Workflow
+from conftest import CONFIG_REPO
+from agent_harness.adapters.forgejo import client as forgejo_client
+from agent_harness.settings import config
+from agent_harness.ports import tracker
+from agent_harness.adapters.forgejo import workflow_data
+from agent_harness.adapters.forgejo.forgejo_issues import Refused
+from agent_harness.adapters.forgejo.forgejo_relations import ClaimLost
+from agent_harness.adapters.forgejo.forgejo_workflow import PartialTransition, Workflow
 from test_forgejo_issues import PREFIX
 from test_forgejo_relations import RelationsCase, RelationsServer
 
-ACME = Path(__file__).resolve().parents[2] / "projects" / "acme.toml"
+ACME = CONFIG_REPO / "projects" / "acme.toml"
 RAW = tomllib.loads(ACME.read_text(encoding="utf-8"))["statuses"]
 # the process machinery is tested with a form that requires one header line; acme's own form requires none
 FLOW_RAW = copy.deepcopy(RAW)
@@ -931,7 +935,7 @@ class Bypass(FlowCase):
             with self.subTest(statuses=statuses):
                 number = self.add("T-6", "ready")
                 built = self.tracker(statuses)
-                self.assertNotIsInstance(built, tracker.WorkflowForgejo)
+                self.assertNotIsInstance(built, forgejo_client.WorkflowForgejo)
                 self.assertFalse(hasattr(built, "workflow"))
                 built.comment(number, "Занята: me")
                 built.edit(number, "новое")
