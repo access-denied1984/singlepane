@@ -1,34 +1,35 @@
 #!/usr/bin/env python3
-"""Tests for the `harness hook` and `harness install` CLI subcommands."""
+"""Tests for `harness hook board-done` and ``harness install`` (CLI subcommands).
+
+Covers:
+* board_done returns ``{}`` and starts ``harness kanban sweep`` in the background
+* board_done lock prevents a second sweep while the first is running
+* install links the plugin ROOT (not a subfolder) into ``~/.hermes/plugins/``
+  and every profile; existing real directories are renamed to ``*.pre-split``.
+"""
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 WORKTREE = Path(__file__).resolve().parent.parent
 HARNESS_MODULE = str(WORKTREE / "agent_harness")
 
 
-class HookCommand(unittest.TestCase):
-    """`harness hook <name>` dispatches to `python -m agent_harness.core.<name>`."""
+class BoardDoneHook(unittest.TestCase):
+    """``harness hook board-done`` → ``run_board_done()``: returns {}, starts sweep."""
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="harness-hook-test-"))
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
 
-    def test_known_hook_names(self):
-        """All known hook names are recognized."""
-        from agent_harness.cli import HOOK_MODULES
-        for name in ("blocked", "board-done", "review-cap", "owner-decision",
-                     "command-gate", "output-gate", "question-first",
-                     "rebuild-agents-md", "notify-done", "session-end"):
-            self.assertIn(name, HOOK_MODULES, f"{name!r} not in HOOK_MODULES")
-
     def test_board_done_returns_empty_json(self):
-        """`run_board_done` returns 0 and prints {} to stdout."""
+        """run_board_done returns 0 and prints {} to stdout."""
         from agent_harness.cli import run_board_done
         import io
         from contextlib import redirect_stdout
@@ -36,41 +37,156 @@ class HookCommand(unittest.TestCase):
         with redirect_stdout(buf):
             result = run_board_done()
         self.assertEqual(result, 0)
-        output = buf.getvalue().strip()
-        self.assertEqual(json.loads(output), {})
+        self.assertEqual(json.loads(buf.getvalue().strip()), {})
+
+    def test_board_done_starts_sweep(self):
+        """The sweep child is ``harness kanban sweep``, not an inline script."""
+        from agent_harness.cli import run_board_done
+        with mock.patch("agent_harness.cli.subprocess.Popen") as Popen:
+            run_board_done()
+            Popen.assert_called_once()
+            args = Popen.call_args
+            self.assertEqual(args.args[0], [sys.executable, "-m", "agent_harness.cli", "kanban", "sweep"])
+
+    def test_board_done_locks(self):
+        """A second call while the lock is held starts nothing."""
+        from agent_harness.cli import run_board_done, _sweep_lock_path
+        lock = _sweep_lock_path()
+        lock.parent.mkdir(parents=True, exist_ok=True)
+
+        with mock.patch("agent_harness.cli.subprocess.Popen") as Popen:
+            # First call: lock doesn't exist yet → sweep started.
+            run_board_done()
+            Popen.assert_called_once()
+            Popen.reset_mock()
+
+            # Re-create lock (simulating another sweep still running)
+            lock.touch()
+
+            # Second call: lock exists → no sweep started.
+            run_board_done()
+            Popen.assert_not_called()
+
+            # Clear the lock
+            lock.unlink()
+            Popen.reset_mock()
+
+            # Third call: lock gone → sweep started.
+            run_board_done()
+            Popen.assert_called_once()
+
+    def test_lock_path_is_fixed(self):
+        """The lock is under ~/.local/state/harness/, not a temp dir."""
+        from agent_harness.cli import _sweep_lock_path
+        lock = _sweep_lock_path()
+        self.assertIn(".local", str(lock))
+        self.assertIn("state", str(lock))
+        self.assertIn("harness", str(lock))
+        self.assertEqual(lock.name, "sweep.lock")
 
 
 class InstallCommand(unittest.TestCase):
-    """`harness install` links plugins into ~/.hermes/plugins/ and ~/.hermes/desktop-plugins/."""
+    """``harness install`` links plugins into ``~/.hermes/plugins/`` and every
+    profile's ``plugins/``, renaming existing real dirs to ``*.pre-split``."""
 
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp(prefix="harness-install-test-"))
-        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
-        # Create a fake plugins directory
-        self.plugins_dir = self.dir / "plugins"
+        self.tmp = Path(tempfile.mkdtemp(prefix="harness-install-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        # Fake plugins dir
+        self.plugins_dir = self.tmp / "plugins"
         self.plugins_dir.mkdir()
-        # Create agent-harness plugin
-        ah = self.plugins_dir / "agent-harness"
-        ah.mkdir()
-        (ah / "dashboard").mkdir()
-        (ah / "desktop").mkdir()
-        # Create agent-limits plugin
-        al = self.plugins_dir / "agent-limits"
-        al.mkdir()
-        (al / "dashboard").mkdir()
-        (al / "desktop").mkdir()
+        for name in ("agent-harness", "agent-limits"):
+            p = self.plugins_dir / name
+            p.mkdir()
+            (p / "plugin.yaml").write_text(f"name: {name}\n")
+            (p / "dashboard").mkdir()
+            (p / "desktop").mkdir()
+        # Temp dirs for HERMES_PLUGINS, HERMES_PROFILES
+        self.hermes_plugins = self.tmp / "hermes-plugins"
+        self.hermes_profiles = self.tmp / "hermes-profiles"
 
-    def test_link_plugins(self):
-        """link_plugins creates symlinks for both dashboard and desktop plugins."""
-        from agent_harness.cli import link_plugins, HERMES_PLUGINS, HERMES_DESKTOP_PLUGINS
-        result = link_plugins(str(self.plugins_dir))
+    def _mock_dirs(self):
+        """Patch HERMES_PLUGINS and HERMES_PROFILES into the cli module."""
+        from agent_harness import cli
+        return (
+            mock.patch.object(cli, "HERMES_PLUGINS", self.hermes_plugins),
+            mock.patch.object(cli, "HERMES_PROFILES", self.hermes_profiles),
+        )
+
+    def _with_mock(self, fn):
+        """Apply the two patches and call fn()."""
+        patches = self._mock_dirs()
+        ctx = mock.patch.multiple(
+            "agent_harness.cli",
+            HERMES_PLUGINS=self.hermes_plugins,
+            HERMES_PROFILES=self.hermes_profiles,
+        )
+        with ctx:
+            return fn()
+
+    def test_link_plugins_creates_global_and_profile_links(self):
+        """link_plugins links into global and every profile."""
+        # Create a fake profile
+        (self.hermes_profiles / "profile-a" / "plugins").mkdir(parents=True)
+        (self.hermes_profiles / "profile-b" / "plugins").mkdir(parents=True)
+
+        def do_link():
+            from agent_harness.cli import link_plugins
+            return link_plugins(str(self.plugins_dir))
+
+        result = self._with_mock(do_link)
         self.assertEqual(result, 0)
-        # Verify symlinks exist
-        self.assertTrue((HERMES_PLUGINS / "agent-harness").is_symlink())
-        self.assertTrue((HERMES_PLUGINS / "agent-limits").is_symlink())
-        self.assertTrue((HERMES_DESKTOP_PLUGINS / "agent-harness").is_symlink())
-        self.assertTrue((HERMES_DESKTOP_PLUGINS / "agent-limits").is_symlink())
+        # Global links point to plugin root (has plugin.yaml)
+        for name in ("agent-harness", "agent-limits"):
+            g = self.hermes_plugins / name
+            self.assertTrue(g.is_symlink())
+            self.assertIn(name, str(g.resolve()))
+        # Profile links
+        for prof in ("profile-a", "profile-b"):
+            pt = self.hermes_profiles / prof / "plugins" / name
+            self.assertTrue(pt.is_symlink())
 
+    def test_existing_real_dir_is_renamed(self):
+        """A real directory at the link target is renamed to *.pre-split."""
+        existing = self.hermes_plugins / "agent-harness"
+        existing.mkdir(parents=True)
+        (existing / "old-content.txt").write_text("old")
 
-if __name__ == "__main__":
-    unittest.main()
+        def do_link():
+            from agent_harness.cli import link_plugins
+            link_plugins(str(self.plugins_dir))
+
+        self._with_mock(do_link)
+        # Original moved, new link created
+        renamed = self.hermes_plugins / "agent-harness.pre-split"
+        self.assertTrue(renamed.is_dir())
+        self.assertEqual((renamed / "old-content.txt").read_text(), "old")
+        link_target = self.hermes_plugins / "agent-harness"
+        self.assertTrue(link_target.is_symlink())
+
+    def test_link_target_is_plugin_root_not_dashboard(self):
+        """The link points to the plugin ROOT (has plugin.yaml), not dashboard/."""
+
+        def do_link():
+            from agent_harness.cli import link_plugins
+            link_plugins(str(self.plugins_dir))
+
+        self._with_mock(do_link)
+        target = self.hermes_plugins / "agent-harness"
+        self.assertTrue(target.is_symlink())
+        resolved = target.resolve()
+        # The resolved path should contain plugin.yaml (plugin root), not just dashboard
+        self.assertTrue((resolved / "plugin.yaml").exists())
+
+    def test_no_plugins_skips_links(self):
+        """--no-plugins only installs; link_plugins is not called."""
+        from agent_harness.cli import run_install
+        import argparse
+        args = argparse.Namespace(no_plugins=True, plugins_dir=None)
+        # Mock pip so we don't actually install
+        with mock.patch("agent_harness.cli.subprocess.run") as pip_mock, \
+             mock.patch("agent_harness.cli.link_plugins") as link_mock:
+            pip_mock.return_value = mock.Mock(returncode=0, stderr="")
+            result = run_install(args)
+        self.assertEqual(result, 0)
+        link_mock.assert_not_called()
