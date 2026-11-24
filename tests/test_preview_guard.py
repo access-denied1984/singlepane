@@ -10,7 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from agent_harness import cli, config, controls, kanban_run
+from agent_harness import cli
+from agent_harness.settings import config
+from agent_harness.core import controls, kanban_run
 
 PREVIEW = config.Project(name="seen", repo="/seen", key="SEE", delivery="preview")
 ACTING = config.Project(name="acts", repo="/acts", key="ACT", delivery="pr")

@@ -11,9 +11,14 @@ import tomllib
 from collections import Counter
 from types import SimpleNamespace
 
-from agent_harness import cli, config, controls, delivery, planning, tracker
-from agent_harness.forgejo_plan import ForgejoPort
-from agent_harness.acmetrack_plan import AcmetrackPort
+from agent_harness.adapters.forgejo import client as forgejo_client
+from agent_harness.adapters.acmetrack import client as acmetrack_client
+from agent_harness import cli
+from agent_harness.settings import config
+from agent_harness.core import controls, delivery, planning
+from agent_harness.ports import tracker
+from agent_harness.adapters.forgejo.forgejo_plan import ForgejoPort
+from agent_harness.adapters.acmetrack.plan import AcmetrackPort
 from test_forgejo_workflow import FlowCase
 
 ENTRIES = [{"kind": "epic", "project": "p", "name": "E"}]
@@ -34,7 +39,7 @@ EXPECTED = planning.Plan(
 
 
 class FakeAcmetrack:
-    """The calls of tracker.Acmetrack the adapter uses, over the graph above."""
+    """The calls of acmetrack_client.Acmetrack the adapter uses, over the graph above."""
 
     def __init__(self, deny=None):
         self.deny = deny
@@ -252,10 +257,10 @@ class Assembly(unittest.TestCase):
 
     def test_both_trackers_build_their_own_port(self):
         project = self.project(skip_labels=("x",), statuses={"merged": "done"})
-        statuses = tomllib.loads((Path(__file__).resolve().parents[2] / "projects" / "acme.toml").read_text())["statuses"]
-        flow = tracker.WorkflowForgejo("http://127.0.0.1:1/api/v1/repos/o/r", "t", None, statuses, "/r")
+        statuses = tomllib.loads((config.CONFIG_REPO / "projects" / "acme.toml").read_text())["statuses"]
+        flow = forgejo_client.WorkflowForgejo("http://127.0.0.1:1/api/v1/repos/o/r", "t", None, statuses, "/r")
         self.assertIsInstance(flow.planning_port(project), ForgejoPort)
-        acmetrack = tracker.Acmetrack("key", "p1").planning_port(project)
+        acmetrack = acmetrack_client.Acmetrack("key", "p1").planning_port(project)
         self.assertIsInstance(acmetrack, AcmetrackPort)
         self.assertEqual(acmetrack.settled, {"done"})
         with self.assertRaises(planning.PortError):                # a flat Forgejo project has no card process to plan
@@ -278,7 +283,7 @@ class Assembly(unittest.TestCase):
         directory = Path(tempfile.mkdtemp())
         machine = directory / "machine.toml"
         machine.write_text('[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "/r"\nkey = "ACME"\n')
-        loaded = config.load(path=machine, shared=None, projects_dir=Path(__file__).resolve().parents[2] / "projects")
+        loaded = config.load(path=machine, shared=None, projects_dir=config.CONFIG_REPO / "projects")
         self.assertEqual(loaded.projects["acme"].delivery, "preview")
         self.assertFalse(delivery.acts(loaded.projects["acme"]))
 
@@ -291,10 +296,10 @@ class Assembly(unittest.TestCase):
 
 class Adapters(unittest.TestCase):
     def test_nothing_depends_on_what_it_must_not(self):
-        root = Path(planning.__file__).parent
-        for name, banned in (("forgejo_plan.py", ("acmetrack", "delivery")), ("acmetrack_plan.py", ("forgejo", "delivery")),
-                             ("planning.py", ("forgejo", "acmetrack", "delivery", "gh ", "pull")),
-                             ("delivery.py", ("tracker", "forgejo", "acmetrack", "forgejo_plan", "acmetrack_plan"))):
+        root = Path(planning.__file__).parent.parent
+        for name, banned in (("adapters/forgejo/forgejo_plan.py", ("acmetrack", "delivery")), ("adapters/acmetrack/plan.py", ("forgejo", "delivery")),
+                             ("core/planning.py", ("forgejo", "acmetrack", "delivery", "gh ", "pull")),
+                             ("core/delivery.py", ("tracker", "forgejo", "acmetrack", "forgejo_plan", "acmetrack_plan"))):
             code = [line for line in (root / name).read_text().splitlines()
                     if line.startswith(("import ", "from "))]
             for word in banned:

@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import alarms
+from ...core import alarms
 
 
 class TargetError(Exception):

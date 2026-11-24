@@ -2,8 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from shell_command import UNDER_XARGS, walk_text  # noqa: E402
+from agent_harness.client.shell_command import UNDER_XARGS, walk_text  # noqa: E402
 
 
 def commands(text):

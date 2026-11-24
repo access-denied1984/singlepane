@@ -15,7 +15,9 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-from agent_harness import approvals, blocked_hook, config, doctor, tracker  # noqa: E402
+from agent_harness.core import approvals, blocked_hook, doctor  # noqa: E402
+from agent_harness.settings import config  # noqa: E402
+from agent_harness.ports import tracker  # noqa: E402
 
 LIVE = os.environ.get("HARNESS_LIVE") == "1"
 
@@ -103,7 +105,7 @@ class GitHub(unittest.TestCase):
         self.assertEqual(before[2], after[2])
 
     def test_pr_view_has_the_fields_the_sweep_reads(self):
-        from agent_harness import kanban_run
+        from agent_harness.core import kanban_run
         number = json.loads(sh("gh", "pr", "list", "--state", "all", "--limit", "1", "--json", "number",
                                cwd=self.repo))[0]["number"]
         info = json.loads(sh("gh", "pr", "view", str(number), "--json", kanban_run.PR_FIELDS, cwd=self.repo))

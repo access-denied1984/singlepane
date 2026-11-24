@@ -10,8 +10,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
-PLAYBOOK = Path(__file__).resolve().parent.parent.parent
-SCRIPT = PLAYBOOK / "scripts" / "connect-project.py"
+PLAYBOOK = Path(os.environ["HARNESS_CONFIG_REPO"])
+SCRIPT = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "connect_project.py"
 
 
 def frontmatter(text):

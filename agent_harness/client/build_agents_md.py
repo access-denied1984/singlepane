@@ -13,9 +13,11 @@ sources and rebuild; never edit AGENTS.md itself.
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
 
-PLAYBOOK = Path(__file__).resolve().parent.parent
+PLAYBOOK = Path(os.environ.get("HARNESS_CONFIG_REPO") or sys.exit("HARNESS_CONFIG_REPO is not set: name the config repository")).expanduser()
 AGENT_DIRS = ["docs/agents", ".agents"]
 
 

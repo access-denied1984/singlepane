@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import colleague_reviews  # noqa: E402
+from agent_harness.adapters.github import colleague_reviews  # noqa: E402
 
 REVIEW = {"event": "REQUEST_CHANGES", "body": "Two blockers.",
           "comments": [{"path": "a.ts", "line": 12, "body": "Null here."}]}

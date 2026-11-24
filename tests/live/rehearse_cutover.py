@@ -38,8 +38,8 @@ from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parents[2] / "harness"
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from agent_harness import tracker  # noqa: E402  setup only: the cards, the labels and their readback
-from agent_harness.config import Project  # noqa: E402
+from agent_harness.ports import tracker  # noqa: E402  setup only: the cards, the labels and their readback
+from agent_harness.settings.config import Project  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rehearse_batch_delivery import ID, git, toml_of, ACME  # noqa: E402

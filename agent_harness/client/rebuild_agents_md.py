@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-BUILD = Path(__file__).resolve().parent.parent / "scripts" / "build-agents-md.py"
+BUILD = Path(__file__).resolve().parent / "build_agents_md.py"
 AGENT_DIRS = ["docs/agents", ".agents"]
 
 

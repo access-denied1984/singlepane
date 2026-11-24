@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import handoff, kanban_run
-from .git_tools import git
+from ..adapters.github.git_tools import git
 
 LOCK_WAIT = 600          # seconds a merge waits for `integration.lock`, as the runbook's `flock -w 600`
 POLL = 0.1
@@ -346,7 +346,9 @@ def choose_qa(taken, machine=None, read=None, now=None):
     (assign.pick_qa), a pool that wrote or reviewed nothing of the work first. Pools whose limits cannot be read are
     not chosen; with none open the step cannot be made (`QaError`)."""
     from datetime import datetime, timezone
-    from . import alarms, assign, qa_step, config, usage
+    from . import alarms, qa_step
+    from ..accounts import assign, usage
+    from ..settings import config
     try:
         machine = machine or config.load()
         read, now = read or usage.read_pool, now or datetime.now(timezone.utc)

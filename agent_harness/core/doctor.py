@@ -167,7 +167,7 @@ def github():
 def tracker_reachable(project, attempts=3, sleep=time.sleep):
     """A call that fails is repeated: one dropped connection must not stop every card."""
     def check():
-        from . import tracker
+        from ..ports import tracker
         for attempt in range(attempts):
             try:
                 tracker.build(project).reachable()

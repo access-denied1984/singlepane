@@ -1,21 +1,31 @@
 """The machine configuration: subscription pools, tiers and limits (`~/.config/agent-harness/machine.toml`)."""
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-from . import workflow_data
-from .governor import Limits
+from ..adapters.forgejo import workflow_data
+from ..accounts.governor import Limits
 
 DEFAULT_PATH = Path.home() / ".config" / "agent-harness" / "machine.toml"
-# Settings that are the same on every machine (pools, tiers, limits) live in the playbook next to the code,
-# so both machines run one harness with one configuration; the machine's own file only adds and overrides.
-SHARED_PATH = Path(__file__).resolve().parent.parent / "shared.toml"
+# The config repository (`HARNESS_CONFIG_REPO`) holds what is the same on every machine: pools, tiers and limits in
+# `harness.toml`, the per-project settings in `projects/<name>.toml`, the roles and the rules. The machine's own file
+# only adds and overrides. Without the variable both stay unset and a project has only its machine entry.
+CONFIG_REPO = Path(os.environ["HARNESS_CONFIG_REPO"]).expanduser() if os.environ.get("HARNESS_CONFIG_REPO") else None
+SHARED_PATH = CONFIG_REPO / "harness.toml" if CONFIG_REPO else None
 # Per-project settings that are not machine facts (tracker, target, delivery, areas, labels, review_free, verify,
-# prepare, notes, ...): `projects/<name>.toml` in the playbook. The machine file's [projects.<name>] overrides any
-# key of it and adds the machine facts (repo path, token file, commit identity). A project file without a
-# matching machine entry is a project this machine does not run.
-PROJECTS_DIR = Path(__file__).resolve().parent.parent.parent / "projects"
+# prepare, notes, ...). The machine file's [projects.<name>] overrides any key of it and adds the machine facts (repo
+# path, token file, commit identity). A project file without a matching machine entry is a project this machine does
+# not run.
+PROJECTS_DIR = CONFIG_REPO / "projects" if CONFIG_REPO else None
+
+
+def config_repo():
+    """The config repository, or a `ConfigError` that says what to set."""
+    if CONFIG_REPO is None:
+        raise ConfigError("HARNESS_CONFIG_REPO is not set: name the config repository (roles, rules, projects/)")
+    return CONFIG_REPO
 CLIENTS = {"claude", "codex"}
 
 
@@ -152,7 +162,7 @@ def load(path=DEFAULT_PATH, shared=SHARED_PATH, projects_dir=None):
         with path.open("rb") as handle:
             raw = tomllib.load(handle)
     except FileNotFoundError as error:
-        raise ConfigError(f"no machine config at {path}; start from harness/machine.example.toml") from error
+        raise ConfigError(f"no machine config at {path}; start from docs/machine.example.toml") from error
     if shared and Path(shared).exists():
         with Path(shared).open("rb") as handle:
             raw = merged(tomllib.load(handle), raw)

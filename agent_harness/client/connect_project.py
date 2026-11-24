@@ -31,12 +31,12 @@ import runpy
 import sys
 from pathlib import Path
 
-PLAYBOOK = Path(__file__).resolve().parent.parent
+PLAYBOOK = Path(os.environ.get("HARNESS_CONFIG_REPO") or sys.exit("HARNESS_CONFIG_REPO is not set: name the config repository")).expanduser().resolve()
 ROLES = sorted(p.stem for p in (PLAYBOOK / "roles").glob("*.md"))
 # A role names a tier; Claude agent files need a model. The harness maps tiers per machine, these are for
 # interactive use.
 TIER_MODELS = {"strong": "opus", "standard": "sonnet", "cheap": "haiku"}
-HOOKS_DIR = PLAYBOOK / "hooks"
+HOOKS_DIR = Path(__file__).resolve().parent
 # event, matcher, command after the hooks directory; {client} is "claude" or "codex".
 HOOKS = [
     ("PreToolUse", "Bash", "command_gate.py git-add wait"),
@@ -48,7 +48,7 @@ HOOKS = [
 # Where a committed hook finds the working tree.
 TREE = {"claude": '"$CLAUDE_PROJECT_DIR"', "codex": '"$(git rev-parse --show-toplevel)"'}
 
-find_agents_dir = runpy.run_path(str(PLAYBOOK / "scripts" / "build-agents-md.py"))["find_agents_dir"]
+find_agents_dir = runpy.run_path(str(Path(__file__).resolve().parent / "build_agents_md.py"))["find_agents_dir"]
 
 
 def link(target, path):
@@ -252,7 +252,7 @@ def main():
     connect_roles(root, agents_dir, roles)
     connect_hooks(root, agents_dir, project.get("hooks", "local"))
     if not args.canonical:
-        os.system(f"{sys.executable} -I {PLAYBOOK / 'scripts' / 'build-agents-md.py'} {root}")
+        os.system(f"{sys.executable} -I {Path(__file__).resolve().parent / 'build_agents_md.py'} {root}")
     print(f"skills: {', '.join(skills)}; roles: {', '.join(roles) or 'none'}; hooks and Codex agents written; "
           "approve changed hooks once in an interactive Codex session")
 

@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import doctor  # noqa: E402
+from agent_harness.core import doctor  # noqa: E402
 
 NOW = datetime(2026, 11, 19, 20, 0, tzinfo=timezone.utc)
 
@@ -107,7 +107,7 @@ class Scope(unittest.TestCase):
     def test_the_tracker_check_asks_the_tracker_if_it_is_reachable(self):
         from unittest import mock
         built = SimpleNamespace(reachable=mock.Mock())
-        with mock.patch("agent_harness.tracker.build", lambda project: built):
+        with mock.patch("agent_harness.ports.tracker.build", lambda project: built):
             self.assertEqual(doctor.tracker_reachable(SimpleNamespace(name="a"))(), (True, ""))
         built.reachable.assert_called_once_with()
 
@@ -115,14 +115,14 @@ class Scope(unittest.TestCase):
         from unittest import mock
         pauses = []
         flaky = SimpleNamespace(reachable=mock.Mock(side_effect=[OSError("reset"), OSError("reset"), None]))
-        with mock.patch("agent_harness.tracker.build", lambda project: flaky):
+        with mock.patch("agent_harness.ports.tracker.build", lambda project: flaky):
             check = doctor.tracker_reachable(SimpleNamespace(name="a"), sleep=pauses.append)
             self.assertEqual(check(), (True, ""))
         self.assertEqual(flaky.reachable.call_count, 3)
         self.assertEqual(len(pauses), 2)
 
         down = SimpleNamespace(reachable=mock.Mock(side_effect=OSError("refused")))
-        with mock.patch("agent_harness.tracker.build", lambda project: down):
+        with mock.patch("agent_harness.ports.tracker.build", lambda project: down):
             with self.assertRaisesRegex(OSError, "refused"):
                 doctor.tracker_reachable(SimpleNamespace(name="a"), sleep=pauses.append)()
         self.assertEqual(down.reachable.call_count, 3)
@@ -133,7 +133,8 @@ class TickPass(unittest.TestCase):
 
     def test_a_real_pass_reports_and_a_dry_run_reads_the_last_result(self):
         from unittest import mock
-        from agent_harness import alarms, cli
+        from agent_harness.core import alarms
+        from agent_harness import cli
         sent = []
         last = Path(tempfile.mkdtemp()) / "last.json"
         failing = [("owner channel", True, lambda: (False, "corkboard missing"))]
@@ -149,7 +150,8 @@ class TickPass(unittest.TestCase):
 
     def test_a_problem_is_reported_once_until_it_changes_and_its_end_is_reported(self):
         from unittest import mock
-        from agent_harness import alarms, cli
+        from agent_harness.core import alarms
+        from agent_harness import cli
         sent = []
         last = Path(tempfile.mkdtemp()) / "last.json"
         broken = [("tick timer", False, lambda: (False, "missing"))]

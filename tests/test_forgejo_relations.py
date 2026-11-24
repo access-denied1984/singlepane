@@ -6,9 +6,9 @@ import threading
 import time
 import unittest
 
-from agent_harness import tracker
-from agent_harness.forgejo_issues import Issues, Refused
-from agent_harness.forgejo_relations import (ClaimLost, Claims, ClaimUnconfirmed, Markers, ParentLine,
+from agent_harness.ports import tracker
+from agent_harness.adapters.forgejo.forgejo_issues import Issues, Refused
+from agent_harness.adapters.forgejo.forgejo_relations import (ClaimLost, Claims, ClaimUnconfirmed, Markers, ParentLine,
                                               PartialRelations, Relations, RelationsUnconfirmed)
 from test_forgejo_issues import PREFIX, TOKEN, FakeForgejo, IssuesCase
 
@@ -495,7 +495,7 @@ class RelationsRepair(RelationsCase):
         self.assertEqual(self.edges(), {new: [child]})
 
     def test_the_parent_chain_limit_is_exact_and_refuses_past_it(self):
-        from agent_harness import forgejo_relations
+        from agent_harness.adapters.forgejo import forgejo_relations
         original_depth = forgejo_relations.MAX_DEPTH
         top, mid, leaf, task = (self.card(f"V-{i}") for i in range(1, 5))
         self.server.issues[leaf]["body"] = f"Parent: #{mid}\n"
@@ -509,7 +509,7 @@ class RelationsRepair(RelationsCase):
             self.relations().set_parent(other, leaf)
 
     def test_a_chain_longer_than_the_limit_refuses_instead_of_assuming_no_cycle(self):
-        from agent_harness import forgejo_relations
+        from agent_harness.adapters.forgejo import forgejo_relations
         original_depth = forgejo_relations.MAX_DEPTH
         a, b, c, d = (self.card(f"W-{i}") for i in range(1, 5))
         self.relations().add_blocker(b, a)

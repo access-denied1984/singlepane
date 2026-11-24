@@ -13,7 +13,7 @@ owner's queue picker `epics()` -> `[{name, total, completed}]` and `open_cards()
 """
 from dataclasses import dataclass, field
 
-from . import tracker
+from ..ports import tracker
 
 
 

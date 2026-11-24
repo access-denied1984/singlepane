@@ -11,7 +11,7 @@ import dataclasses
 
 from .forgejo_issues import Refused
 from .forgejo_workflow import NUMBER_RE, header_field
-from .planning import Access, Blocker, Card, Member, PortError
+from ...core.planning import Access, Blocker, Card, Member, PortError
 
 DENIED = (401, 403)
 

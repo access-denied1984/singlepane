@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parent.parent / "command_gate.py"
+HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "command_gate.py"
 
 
 def run(command, *rules):

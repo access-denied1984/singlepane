@@ -14,8 +14,10 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import cli, config, controls, kanban_run, modes, planning  # noqa: E402
-from agent_harness.config import Project  # noqa: E402
+from agent_harness import cli  # noqa: E402
+from agent_harness.settings import config  # noqa: E402
+from agent_harness.core import controls, kanban_run, modes, planning  # noqa: E402
+from agent_harness.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_local_delivery import CARD, LocalCase  # noqa: E402
 

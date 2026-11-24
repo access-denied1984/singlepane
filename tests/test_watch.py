@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import watch  # noqa: E402
+from agent_harness.adapters.github import watch  # noqa: E402
 
 
 class Get:

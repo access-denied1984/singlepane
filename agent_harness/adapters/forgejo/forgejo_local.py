@@ -8,7 +8,7 @@ Errors of the workflow layer leave as the neutral errors of handoff.py: the stra
 import dataclasses
 from contextlib import contextmanager
 
-from . import handoff
+from ...core import handoff
 from .forgejo_issues import Refused
 from .forgejo_relations import ClaimLost, ClaimUnconfirmed, PartialRelations, RelationsUnconfirmed
 from .forgejo_workflow import PartialTransition, header_field

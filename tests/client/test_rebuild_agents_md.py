@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parent.parent / "rebuild_agents_md.py"
+HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "rebuild_agents_md.py"
 
 
 def run(cwd):

@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shell_command import Refused, walk_text  # noqa: E402
 
-RUN_UNTIL = Path(__file__).resolve().parent.parent / "scripts" / "run-until"
+RUN_UNTIL = Path(__file__).resolve().parent / "run_until.py"
 
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 BROAD_PATHS = {".", "./", ":/", ":/.", ":(top)", "*"}

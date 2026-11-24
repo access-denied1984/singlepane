@@ -10,8 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HARNESS = Path(__file__).resolve().parent.parent
-CLI = HARNESS / "harness"
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def executable(path, body):
@@ -67,8 +66,8 @@ weekly_buffer = 10
 """)
 
     def run_cli(self, *args):
-        return subprocess.run([sys.executable, str(CLI), "--config", str(self.config), *args],
-                              capture_output=True, text=True, timeout=60)
+        return subprocess.run([sys.executable, "-m", "agent_harness", "--config", str(self.config), *args],
+                              capture_output=True, text=True, timeout=60, cwd=ROOT)
 
     def test_json_lists_each_pool_with_windows_and_verdict(self):
         result = self.run_cli("status", "--json")

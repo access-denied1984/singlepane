@@ -12,9 +12,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from agent_harness import forgejo_issues, tracker
-from agent_harness.forgejo_issues import Issues, PartialUpload, Refused, UploadFailed
-from agent_harness.forgejo_transport import ForgejoError, Transport
+from agent_harness.adapters.forgejo import client as forgejo_client
+from agent_harness.adapters.forgejo import forgejo_issues
+from agent_harness.ports import tracker
+from agent_harness.adapters.forgejo.forgejo_issues import Issues, PartialUpload, Refused, UploadFailed
+from agent_harness.adapters.forgejo.forgejo_transport import ForgejoError, Transport
 
 TOKEN = "issues-test-token"
 BASE = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone.utc)
@@ -176,7 +178,7 @@ class IssuesCase(unittest.TestCase):
         self.cache = self.dir / "cache.json"
 
     def issues(self, **kwargs):
-        transport = tracker.Forgejo(self.api, TOKEN)
+        transport = forgejo_client.Forgejo(self.api, TOKEN)
         self.addCleanup(transport.disconnect)
         kwargs.setdefault("cache", self.cache)
         kwargs.setdefault("identify", lambda title: title.partition(" — ")[0] or None)
@@ -302,7 +304,7 @@ class Snapshot(IssuesCase):
     def test_cache_of_another_repository_is_not_used(self):
         self.server.add_issue("A-1 — one")
         self.issues().snapshot()
-        other = Issues(tracker.Forgejo(self.api, TOKEN), "http://127.0.0.1", "o/other", cache=self.cache)
+        other = Issues(forgejo_client.Forgejo(self.api, TOKEN), "http://127.0.0.1", "o/other", cache=self.cache)
         self.addCleanup(other.transport.disconnect)
         self.server.log.clear()
         other.snapshot()

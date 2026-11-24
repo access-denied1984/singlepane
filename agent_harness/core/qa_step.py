@@ -27,6 +27,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..settings import config
+
 TTL = 1800            # seconds an Allocation lives without a heartbeat: longer than the pause between two passes
 
 
@@ -192,7 +194,7 @@ class BoardQa:
         report_identity = (f'"stage": "{stage}", "allocationId": '
                            f'{json.dumps((answer.get("allocation") or {}).get("id"))}, ' if self.retain else "")
         return "\n".join([
-            f"You are the QA of {self.run['ref']} «{self.run['title']}»: follow {kanban_run.PLAYBOOK / 'roles' / 'qa.md'}, "
+            f"You are the QA of {self.run['ref']} «{self.run['title']}»: follow {config.config_repo() / 'roles' / 'qa.md'}, "
             "its section \"On the Hermes Kanban board\" included. You are neither its author nor its reviewer; "
             "you change no code and merge nothing.",
             "", f"Check the head `{head}` ({where}). The worktree {self.workspace} is on it; if `git rev-parse HEAD` "

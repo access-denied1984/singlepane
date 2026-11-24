@@ -10,7 +10,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import cli, controls  # noqa: E402
+from agent_harness import cli  # noqa: E402
+from agent_harness.core import controls  # noqa: E402
 
 
 class Set(unittest.TestCase):
