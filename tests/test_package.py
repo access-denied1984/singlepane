@@ -100,15 +100,23 @@ def uv_binary():
     return None
 
 
+def test_the_package_finder_walks_no_namespace_folders():
+    """The PEP 420 finder walks every folder, symlinks included; a task worktree links its agent folder back into the
+    tree, so discovery never finishes. Regular packages only."""
+    find = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]["packages"]["find"]
+    assert find["include"] == ["agent_harness*"] and find["namespaces"] is False
+
+
 @pytest.mark.skipif(uv_binary() is None, reason="needs uv to make the isolated environment")
-def test_an_isolated_install_provides_the_console_script_and_the_package_data(tmp_path):
-    """Installs the package into a fresh environment and runs the installed `harness` from another folder.
-    The tree is copied first: setuptools walks every symlink of a tree, and a task worktree links its agent folder."""
-    uv, source, venv = uv_binary(), tmp_path / "src", tmp_path / "venv"
-    source.mkdir()
-    shutil.copy(ROOT / "pyproject.toml", source)
-    shutil.copytree(PACKAGE, source / "agent_harness", ignore=shutil.ignore_patterns("__pycache__"))
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+def test_an_isolated_install_of_the_real_source_provides_the_console_script_and_the_package_data(tmp_path):
+    """Installs this very tree (no copy: a worktree's linked folders are part of what must not hang the build) into a
+    fresh environment and runs the installed `harness` from another folder with its own HOME."""
+    uv, venv, home = uv_binary(), tmp_path / "venv", tmp_path / "home"
+    machine = home / ".config" / "agent-harness" / "machine.toml"
+    machine.parent.mkdir(parents=True)
+    machine.write_text('[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "/r"\nkey = "ACME"\n')   # valid, names no repository
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "HARNESS_CONFIG")}
+    env["HOME"] = str(home)
     run = lambda *args, **kw: subprocess.run(args, capture_output=True, text=True, env=env, cwd=tmp_path, timeout=240, **kw)
     assert run(uv, "venv", "-q", str(venv)).returncode == 0
     python = str(venv / "bin" / "python")
@@ -116,7 +124,7 @@ def test_an_isolated_install_provides_the_console_script_and_the_package_data(tm
     tool = run(uv, "pip", "install", "-q", "--python", python, "setuptools>=68")
     if tool.returncode:
         pytest.skip(f"no build tool reachable: {tool.stderr.strip()[-200:]}")
-    done = run(uv, "pip", "install", "-q", "--no-build-isolation", "--python", python, str(source))
+    done = run(uv, "pip", "install", "-q", "--no-build-isolation", "--python", python, str(ROOT))
     assert done.returncode == 0, done.stderr
     script = run(str(venv / "bin" / "harness"), "--help")
     assert script.returncode == 0 and "usage: harness" in script.stdout, script.stderr
@@ -125,6 +133,7 @@ def test_an_isolated_install_provides_the_console_script_and_the_package_data(tm
     assert where.returncode == 0, where.stderr
     folder, has_data = where.stdout.split()
     assert str(venv) in folder and has_data == "True"
-    # no repository named: the installed command stops with what to set, not with a traceback
-    bare = run(str(venv / "bin" / "harness"), "--config", str(tmp_path / "m.toml"), "status")
+    # a valid machine file that names no repository: the installed command stops with what to set, not with a traceback
+    bare = run(str(venv / "bin" / "harness"), "status")
     assert bare.returncode != 0 and "Traceback" not in bare.stderr
+    assert f"no config repository: set HARNESS_CONFIG or `config_repo` in {machine}" in bare.stderr, bare.stderr

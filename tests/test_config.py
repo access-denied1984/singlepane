@@ -111,7 +111,7 @@ server = ["server/", "package.json"]
         self.assertEqual(project.remote, "")
 
     def test_a_pool_names_the_profile_that_runs_on_its_account(self):
-        machine = config.load(shared=None, path=self.write('''
+        machine = config.load(shared=None, projects_dir=self.dir / "none", path=self.write('''
 [pools.a]
 client = "claude"
 profile = "acct-a"
@@ -145,7 +145,7 @@ key = "EC"
         self.assertIn("colour (projects/ec.toml)", str(error.exception))
 
     def test_the_example_loads(self):
-        machine = config.load(EXAMPLE, shared=None)
+        machine = config.load(EXAMPLE, shared=None, projects_dir=self.dir / "none")
         self.assertIn("claude-work", machine.pools)
         self.assertTrue(machine.projects)
 
@@ -167,20 +167,20 @@ token_file = "~/.config/forgejo/harness-token"
 
     def test_epics_left_in_a_project_file_are_refused_since_the_queue_lives_in_the_controls(self):
         with self.assertRaisesRegex(config.ConfigError, "epics"):
-            config.load(shared=None, path=self.write(
+            config.load(shared=None, projects_dir=self.dir / "none", path=self.write(
                 '[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\nkey = "X"\nepics = ["Map replay"]\n'))
 
     def test_the_old_card_list_is_gone(self):
         with self.assertRaisesRegex(config.ConfigError, "auto_cards"):
-            config.load(shared=None, path=self.write(
+            config.load(shared=None, projects_dir=self.dir / "none", path=self.write(
                 '[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\nkey = "X"\nauto_cards = [1]\n'))
 
     def test_project_needs_repo_and_key(self):
         with self.assertRaises(config.ConfigError):
-            config.load(shared=None, path=self.write('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\n'))
+            config.load(shared=None, projects_dir=self.dir / "none", path=self.write('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\n'))
 
     def test_acmetrack_project_retains_the_project_id_and_rejects_a_workspace_id(self):
-        machine = config.load(shared=None, path=self.write('''
+        machine = config.load(shared=None, projects_dir=self.dir / "none", path=self.write('''
 [pools.c]
 client = "claude"
 [projects.cc]
@@ -193,21 +193,21 @@ project_id = "p1"
         project = machine.projects["cc"]
         self.assertEqual((project.tracker, project.project_id), ("acmetrack", "p1"))
         with self.assertRaisesRegex(config.ConfigError, "workspace"):
-            config.load(shared=None, path=self.write(
+            config.load(shared=None, projects_dir=self.dir / "none", path=self.write(
                 '[pools.c]\nclient = "claude"\n[projects.cc]\nrepo = "/r"\nkey = "sc"\ntracker = "acmetrack"\n'
                 'workspace = "w1"\nproject_id = "p1"\n'))
         self.assertEqual(project.token_file, str(Path.home() / ".config/acmetrack-tracker/api-key"))
 
     def test_project_overrides_default_to_the_harness_behaviour_and_validate(self):
         base = '[pools.c]\nclient = "claude"\n[projects.p]\nrepo = "/r"\nkey = "P"\n'
-        project = config.load(shared=None, path=self.write(base)).projects["p"]
+        project = config.load(shared=None, projects_dir=self.dir / "none", path=self.write(base)).projects["p"]
         self.assertEqual((project.delivery, project.comments, project.branch_type), ("push", True, "feat"))
-        project = config.load(shared=None, path=self.write(base + 'delivery = "pr"\ncomments = false\n')).projects["p"]
+        project = config.load(shared=None, projects_dir=self.dir / "none", path=self.write(base + 'delivery = "pr"\ncomments = false\n')).projects["p"]
         self.assertEqual((project.delivery, project.comments), ("pr", False))
-        project = config.load(shared=None, path=self.write(base + 'comments = ["design", "decision"]\n')).projects["p"]
+        project = config.load(shared=None, projects_dir=self.dir / "none", path=self.write(base + 'comments = ["design", "decision"]\n')).projects["p"]
         self.assertEqual(project.comments, ["design", "decision"])
         with self.assertRaises(config.ConfigError):
-            config.load(shared=None, path=self.write(base + 'delivery = "ship"\n'))
+            config.load(shared=None, projects_dir=self.dir / "none", path=self.write(base + 'delivery = "ship"\n'))
 
     def test_shared_settings_are_overlaid_by_the_machine_file(self):
         shared = self.dir / "shared.toml"
@@ -222,7 +222,7 @@ standard = ["a:sonnet"]
 five_hour_max = 85
 weekly_max = 95
 ''')
-        machine = config.load(shared=shared, path=self.write('''
+        machine = config.load(shared=shared, projects_dir=self.dir / "none", path=self.write('''
 [pools.b]
 client = "codex"
 binary = "/opt/codex"
@@ -248,7 +248,7 @@ key = "P"
         self.assertEqual(machine.pools["a"].profile, "a")
 
     def test_the_shared_file_of_the_config_repository_loads_alone(self):
-        machine = config.load(EXAMPLE, repo=SHARED_REPO)
+        machine = config.load(EXAMPLE, repo=SHARED_REPO, projects_dir=self.dir / "none")
         self.assertIn("claude-work", machine.pools)
 
 

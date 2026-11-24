@@ -14,6 +14,9 @@ harness = "agent_harness.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["agent_harness*"]
+# regular packages only: the PEP 420 finder walks every folder, symlinks included, and a task worktree's docs/agents
+# link loops back into the tree
+namespaces = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

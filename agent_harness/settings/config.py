@@ -48,8 +48,10 @@ def resolve_repo(named=None, machine_path=DEFAULT_PATH, environ=None):
     repo = Path(value).expanduser()
     if not repo.is_dir():
         raise ConfigError(f"the config repository {repo} is not a folder: fix {ENV_CONFIG} or `config_repo` in {machine_path}")
-    if not ((repo / SHARED_FILE).is_file() or (repo / PROJECTS_FOLDER).is_dir()):
-        raise ConfigError(f"{repo} is not a config repository: it has neither {SHARED_FILE} nor {PROJECTS_FOLDER}/")
+    lacking = [name for name, there in ((SHARED_FILE, (repo / SHARED_FILE).is_file()),
+                                        (f"{PROJECTS_FOLDER}/", (repo / PROJECTS_FOLDER).is_dir())) if not there]
+    if lacking:
+        raise ConfigError(f"{repo} is not a complete config repository: it lacks {' and '.join(lacking)}")
     return repo
 
 
@@ -215,6 +217,10 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
     projects = {}
     for name, spec in raw.get("projects", {}).items():
         shared_spec = project_file(root / PROJECTS_FOLDER if projects_dir is None else projects_dir, name)
+        if projects_dir is None and not shared_spec and "delivery" not in spec:
+            # the shared file is where a preview policy lives: without it the default would be a push
+            raise ConfigError(f"project {name}: the config repository {root} has no {PROJECTS_FOLDER}/{name}.toml; add "
+                              f"it, or set `delivery` in the machine file's [projects.{name}] to run without one")
         spec = {**shared_spec, **spec}   # lists and values are replaced, the machine's key wins
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")
