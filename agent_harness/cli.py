@@ -592,6 +592,139 @@ def run_kanban_command(args, machine):
         return 1
 
 
+# ─── hooks ────────────────────────────────────────────────────────────────────
+# Each hook is a module `agent_harness.core.<name>` that reads JSON from stdin
+# and writes JSON to stdout.  `harness hook board-done` runs a delivery sweep in
+# the background (the sweep may take minutes, the hook must return at once).
+
+HOOK_MODULES = ("blocked", "board-done", "review-cap", "owner-decision", "command-gate",
+                "output-gate", "question-first", "rebuild-agents-md", "notify-done", "session-end")
+
+
+def run_hook(args):
+    """Fire a board hook: runs the matching module as `python -m agent_harness.core.<name>`."""
+    name = args.name
+    if name not in HOOK_MODULES:
+        print(f"harness: unknown hook {name!r}; known: {', '.join(HOOK_MODULES)}", file=sys.stderr)
+        return 2
+    # board-done is special: it must return immediately and sweep in the background
+    if name == "board-done":
+        return run_board_done()
+    # all other hooks: run synchronously, pipe JSON via stdin/stdout
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("HERMES_HOME", "HERMES_KANBAN_TASK", "HERMES_DELEGATED_CHILD_CONTEXT",
+                                "HERMES_KANBAN_DB", "HERMES_DELEGATED_PARENT_CONTEXT"))}
+    if not args.json:
+        input_data = b"{}"
+    else:
+        input_data = sys.stdin.buffer.read() if sys.stdin.buffer else b"{}"
+    done = subprocess.run([sys.executable, "-m", f"agent_harness.core.{name.replace('-', '_')}"],
+                          input=input_data, capture_output=True, text=True, env=env, timeout=120)
+    if done.returncode:
+        print(f"harness: hook {name} failed: {(done.stderr or done.stdout).strip()[-300:]}", file=sys.stderr)
+        return 1
+    print(done.stdout)
+    return 0
+
+
+def run_board_done():
+    """Fire the board-done hook: deliver all runs whose board task is done, in the background."""
+    import tempfile
+    # The sweep may take minutes: write a script and run it in the background.
+    # We pass HARNESS_SWEEP_LOCK/LOG env vars so only one sweep runs at a time.
+    tmp = Path(tempfile.mkdtemp(prefix="harness-sweep-"))
+    lock_path = str(tmp / "sweep.lock")
+    log_path = str(tmp / "sweep.log")
+    sweep_script = (
+        'import subprocess, sys, os, json\n'
+        'from pathlib import Path\n'
+        '\n'
+        'env = {k: v for k, v in os.environ.items()\n'
+        '       if not k.startswith(("HERMES_HOME", "HERMES_KANBAN_TASK",\n'
+        '                            "HERMES_DELEGATED_CHILD_CONTEXT",\n'
+        '                            "HERMES_KANBAN_DB", "HERMES_DELEGATED_PARENT_CONTEXT"))}\n'
+        '# one sweep at a time\n'
+        f'lock = os.environ.get("HARNESS_SWEEP_LOCK") or "{lock_path}"\n'
+        f'log  = os.environ.get("HARNESS_SWEEP_LOG") or "{log_path}"\n'
+        'try:\n'
+        '    fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n'
+        'except FileExistsError:\n'
+        '    sys.exit(0)                       # another sweep is running\n'
+        'try:\n'
+        '    result = subprocess.run([sys.executable, "-m", "agent_harness.cli", "kanban", "sweep"],\n'
+        '                            capture_output=True, text=True, env=env, timeout=600)\n'
+        '    lg = Path(log)\n'
+        '    if not lg.exists():\n'
+        '        lg.write_text("")\n'
+        '    lg.write_text(result.stdout + result.stderr)\n'
+        '    print(json.dumps({}))\n'
+        'finally:\n'
+        '    os.close(fd)\n'
+        '    try:\n'
+        '        os.unlink(lock)\n'
+        '    except OSError:\n'
+        '        pass\n'
+    )
+    subprocess.Popen([sys.executable, "-c", sweep_script],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+    print("{}")
+    return 0
+
+
+PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"   # ../plugins in the harness clone
+HERMES_PLUGINS = Path.home() / ".hermes" / "plugins"
+HERMES_DESKTOP_PLUGINS = Path.home() / ".hermes" / "desktop-plugins"
+
+
+def run_install(args):
+    """Install the harness package (pip install --user -e) and link plugins."""
+    # pip install --user -e . (the harness clone itself)
+    clone_dir = Path(__file__).resolve().parent.parent.parent
+    pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
+                         capture_output=True, text=True, timeout=120)
+    if pip.returncode:
+        print(f"harness: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
+        return 1
+    print("harness: installed")
+    if args.no_plugins:
+        print("harness: skipping plugins (--no-plugins)")
+        return 0
+    # link plugins
+    return link_plugins(args.plugins_dir or str(PLUGINS_DIR))
+
+
+def link_plugins(plugins_dir):
+    """Link each plugin into ~/.hermes/plugins/ (dashboard) and ~/.hermes/desktop-plugins/ (desktop)."""
+    src = Path(plugins_dir)
+    if not src.is_dir():
+        print(f"harness: plugins dir not found: {plugins_dir}", file=sys.stderr)
+        return 1
+    HERMES_PLUGINS.mkdir(parents=True, exist_ok=True)
+    HERMES_DESKTOP_PLUGINS.mkdir(parents=True, exist_ok=True)
+    for plugin_name in sorted(os.listdir(src)):
+        plugin_path = src / plugin_name
+        if not plugin_path.is_dir():
+            continue
+        # dashboard plugin → ~/.hermes/plugins/<name>/
+        dashboard = plugin_path / "dashboard"
+        if dashboard.is_dir():
+            target = HERMES_PLUGINS / plugin_name
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            os.symlink(str(dashboard.resolve()), str(target))
+            print(f"linked: {plugin_name} → {target}")
+        # desktop plugin → ~/.hermes/desktop-plugins/<name>/
+        desktop = plugin_path / "desktop"
+        if desktop.is_dir():
+            target = HERMES_DESKTOP_PLUGINS / plugin_name
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            os.symlink(str(desktop.resolve()), str(target))
+            print(f"linked desktop: {plugin_name} → {target}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="harness", description="Runs tracker cards on the Hermes Kanban board and reports the subscription limits.")
     parser.add_argument("--config", default=str(config.DEFAULT_PATH), help="machine config (TOML)")
@@ -677,6 +810,16 @@ def main(argv=None):
     kb_list = kb_actions.add_parser("list", help="every kanban run of every project")
     kb_list.add_argument("--json", action="store_true", help="the runs as the desktop card shows them")
     kb_list.add_argument("--all", action="store_true", help="with --json: published runs too")
+    hook = commands.add_parser("hook", help="fire a board hook: a hook receives JSON from stdin, writes JSON to stdout")
+    hook.add_argument("name", help="the hook: blocked, review-cap, board-done, owner-decision, command-gate, "
+                        "output-gate, question-first, rebuild-agents-md, notify-done, session-end")
+    hook.add_argument("--json", action="store_true", default=False,
+                      help="read JSON from stdin and pass it (default: an empty JSON object)")
+    install = commands.add_parser("install", help="install the harness package and link plugins into ~/.hermes/plugins/ and every profile")
+    install.add_argument("--no-plugins", action="store_true",
+                         help="only install the harness package, skip plugin linking")
+    install.add_argument("--plugins-dir", default=None,
+                         help="path to the plugins source directory (default: ../plugins in the harness clone)")
     args = parser.parse_args(argv)
 
     try:
@@ -685,10 +828,14 @@ def main(argv=None):
         alarms.sink = notifier(machine)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
+        if args.command == "hook":
+            return run_hook(args)
+        if args.command == "install":
+            return run_install(args)
         if args.command == "review-draft":
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary)
-            subprocess.Popen([str(Path(__file__).resolve().parent.parent / "on-board-done.sh")],   # ask now
+            subprocess.Popen([sys.executable, "-m", "agent_harness.cli", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0
         if args.command == "project-setting":

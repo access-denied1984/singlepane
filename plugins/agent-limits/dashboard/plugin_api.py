@@ -3,9 +3,8 @@
 GET  /status          limit windows of every subscription pool (cached, see limits_core)
 POST /refresh         read the providers now
 
-The harness path: env AGENT_LIMITS_HARNESS, default the `harness` command, found on the gateway's PATH.
+The harness path: the `harness` command on the gateway's PATH.
 """
-import os
 import sys
 from pathlib import Path
 
@@ -14,7 +13,7 @@ import limits_core  # noqa: E402
 
 from fastapi import APIRouter  # noqa: E402
 
-HARNESS = os.environ.get("AGENT_LIMITS_HARNESS") or "harness"
+HARNESS = "harness"
 cache = limits_core.Cache(HARNESS)
 router = APIRouter()
 
