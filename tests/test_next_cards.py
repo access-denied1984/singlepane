@@ -38,14 +38,14 @@ def card(status="to-do", mine=True, blockers=()):
     return (status, mine, list(blockers))
 
 
-PRS = [{"number": 455, "title": "feat(device): queue [sc-1528]", "headRefName": "feat/sc-1528/device-state-queue",
+PRS = [{"number": 455, "title": "feat(device): queue [P-1528]", "headRefName": "feat/p-1528/device-state-queue",
         "baseRefName": "release-19-11"},
-       {"number": 467, "title": "feat(rule): counters", "headRefName": "feat/sc-1534/threshold-counters-redis",
-        "baseRefName": "feat/sc-1528/device-state-queue"},
-       {"number": 483, "title": "fix: keep messages", "headRefName": "feat/acme-1537/apply-state",
-        "baseRefName": "feat/sc-1528/device-state-queue"}]
+       {"number": 467, "title": "feat(rule): counters", "headRefName": "feat/p-1534/threshold-counters-redis",
+        "baseRefName": "feat/p-1528/device-state-queue"},
+       {"number": 483, "title": "fix: keep messages", "headRefName": "feat/p-1537/apply-state",
+        "baseRefName": "feat/p-1528/device-state-queue"}]
 # 1537 stacked on 1534 stacked on 1528: one chain
-CHAIN = [dict(PRS[0]), dict(PRS[1]), dict(PRS[2], baseRefName="feat/sc-1534/threshold-counters-redis")]
+CHAIN = [dict(PRS[0]), dict(PRS[1]), dict(PRS[2], baseRefName="feat/p-1534/threshold-counters-redis")]
 
 
 def planned(cards, allowed, started=(), prs=PRS, settled=(), failed=()):
@@ -74,7 +74,7 @@ class Ready(unittest.TestCase):
         self.assertEqual(ready(cards, [1530], prs=CHAIN), [(1530, [467])])
 
     def test_two_open_prs_on_the_release_hold_the_card_back(self):
-        prs = [PRS[0], {"number": 464, "title": "x", "headRefName": "feat/sc-1532/site", "baseRefName": "release-19-11"}]
+        prs = [PRS[0], {"number": 464, "title": "x", "headRefName": "feat/p-1532/site", "baseRefName": "release-19-11"}]
         cards = {1535: card(blockers=[(1528, False), (1532, False)])}
         self.assertEqual(ready(cards, [1535], prs=prs), [])
 
@@ -160,9 +160,23 @@ class Waiting(unittest.TestCase):
 
 class PrCards(unittest.TestCase):
     def test_a_pr_belongs_to_the_card_named_in_its_branch_or_title(self):
-        self.assertEqual(delivery.pr_cards(PRS), {1528: 455, 1534: 467, 1537: 483})
-        self.assertEqual(delivery.pr_cards([{"number": 9, "title": "refactor [ACME-1511]", "headRefName": "x"}]),
+        self.assertEqual(delivery.pr_cards(PRS, "P"), {1528: 455, 1534: 467, 1537: 483})
+        self.assertEqual(delivery.pr_cards([{"number": 9, "title": "refactor [P-1511]", "headRefName": "x"}], "P"),
                          {1511: 9})
+
+    def test_only_the_key_of_the_project_names_a_card(self):
+        prs = [{"number": 9, "title": "x", "headRefName": "feat/other-7/x"},
+               {"number": 10, "title": "x", "headRefName": "feat/p-8/x"}]
+        self.assertEqual(delivery.pr_cards(prs, "P"), {8: 10})
+        self.assertEqual(delivery.pr_cards(prs, "other"), {7: 9})
+
+    def test_a_key_is_matched_as_text_not_as_a_pattern(self):
+        prs = [{"number": 9, "title": "x", "headRefName": "feat/a.c-7/x"},
+               {"number": 10, "title": "x", "headRefName": "feat/abc-8/x"}]
+        self.assertEqual(delivery.pr_cards(prs, "A.C"), {7: 9})
+
+    def test_a_key_does_not_match_inside_a_longer_word(self):
+        self.assertEqual(delivery.pr_cards([{"number": 9, "title": "x", "headRefName": "feat/xp-7/x"}], "P"), {})
 
 
 class Run(unittest.TestCase):

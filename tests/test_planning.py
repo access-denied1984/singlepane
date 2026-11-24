@@ -289,7 +289,7 @@ class Assembly(unittest.TestCase):
         self.assertFalse(delivery.acts(loaded.projects["acme"]))
 
     def test_a_missing_pr_list_is_no_permission(self):
-        for prs in ([], [{"number": 1, "title": "x", "headRefName": "feat/acme-2/x", "baseRefName": "m"}]):
+        for prs in ([], [{"number": 1, "title": "x", "headRefName": "feat/noo-2/x", "baseRefName": "m"}]):
             ways = delivery.for_project(self.project(delivery="preview"), prs)
             self.assertEqual(ways.admit(3, (2,)), planning.Admission(False))
             self.assertEqual(ways.busy(), frozenset())
@@ -410,18 +410,18 @@ class PullRequestQueue(unittest.TestCase):
         return (json.loads(shown[-1]) if dry_run else started), gh
 
     def test_an_open_pr_of_the_blocker_stacks_the_card_on_it(self):
-        pr = {"number": 455, "title": "feat: two", "headRefName": "feat/acme-2/two", "baseRefName": "release"}
+        pr = {"number": 455, "title": "feat: two", "headRefName": "feat/noo-2/two", "baseRefName": "release"}
         shown, gh = self.run_tick([pr])
         self.assertEqual([(q["ref"], q["on_prs"]) for q in shown["queue"]], [("NOO-3", [455])])
         self.assertEqual(gh.call_args.args[0][:3], ["gh", "pr", "list"])
 
     def test_a_card_with_its_own_open_pr_is_shown_as_busy_not_dropped(self):
-        pr = {"number": 455, "title": "feat: two", "headRefName": "feat/acme-2/two", "baseRefName": "release"}
+        pr = {"number": 455, "title": "feat: two", "headRefName": "feat/noo-2/two", "baseRefName": "release"}
         shown, _ = self.run_tick([pr])
         self.assertEqual({w["ref"]: w["reason"]["kind"] for w in shown["waiting"]}["NOO-2"], "busy")
 
     def test_the_tracker_is_read_once_per_card_by_a_dry_and_by_a_real_tick(self):
-        pr = {"number": 455, "title": "feat: two", "headRefName": "feat/acme-2/two", "baseRefName": "release"}
+        pr = {"number": 455, "title": "feat: two", "headRefName": "feat/noo-2/two", "baseRefName": "release"}
         for dry in (True, False):
             fake = FakeAcmetrack()
             result, _ = self.run_tick([pr], dry_run=dry, fake=fake)
@@ -432,14 +432,14 @@ class PullRequestQueue(unittest.TestCase):
 
     def test_a_stack_of_blockers_in_one_chain_starts_on_its_top_and_an_incomplete_one_waits(self):
         base = {"title": "x", "baseRefName": "release"}
-        chain = [dict(base, number=455, headRefName="feat/acme-2/a"),
-                 dict(base, number=467, headRefName="feat/acme-4/b", baseRefName="feat/acme-2/a")]
+        chain = [dict(base, number=455, headRefName="feat/noo-2/a"),
+                 dict(base, number=467, headRefName="feat/noo-4/b", baseRefName="feat/noo-2/a")]
         fake = FakeAcmetrack()
         fake.cards[3] = ("to-do", True, [2, 4], [])
         fake.cards[4] = ("to-do", True, [], [])
         shown, _ = self.run_tick(chain, fake=fake)
         self.assertEqual([(q["ref"], q["on_prs"]) for q in shown["queue"]], [("NOO-3", [467])])
-        side = [dict(base, number=455, headRefName="feat/acme-2/a"), dict(base, number=467, headRefName="feat/acme-4/b")]
+        side = [dict(base, number=455, headRefName="feat/noo-2/a"), dict(base, number=467, headRefName="feat/noo-4/b")]
         shown, _ = self.run_tick(side, fake=fake)
         self.assertEqual([q["ref"] for q in shown["queue"]], [])
         self.assertEqual({w["ref"]: w["reason"] for w in shown["waiting"]}["NOO-3"], {"kind": "stack", "cards": [2, 4]})
