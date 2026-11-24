@@ -11,7 +11,7 @@ class StartFailed(Exception):
     """A ready card could not be started (for example its blockers' branches do not merge)."""
 
 
-def report_cycles(cycles, told, notify, ref=lambda number: f"ACME-{number}"):
+def report_cycles(cycles, told, notify, ref):
     """Tells the owner once about each epic whose relations form a cycle (its cards cannot start); `told` is the
     caller's memory between ticks, `{epic: [cards]}`, and drops a cycle that is gone."""
     for name in list(told):
@@ -26,7 +26,7 @@ def report_cycles(cycles, told, notify, ref=lambda number: f"ACME-{number}"):
                "Что сделать: скажи architect, какую связь убрать.")
 
 
-def run(ready, title_of, active, limit, start, notify, skipped, ref=lambda number: f"ACME-{number}"):
+def run(ready, title_of, active, limit, start, notify, skipped, ref):
     """Starts the planned cards while there is capacity: `ready` is `[(number, on_prs)]` from the planner (planning.py
     plus the project's delivery). `start(number, on_prs)` makes the run; `ref(number)` names the card to the owner (the project's key); a `StartFailed` is told to the owner once
     and the card goes into `skipped` (the caller keeps that set between calls)."""

@@ -56,7 +56,7 @@ class Pass(unittest.TestCase):
         return comments_to_me.run(gh, ME, list(tracker), self.state, self.pins.append, pr_fixes=pr_fixes, now=now)
 
     def test_the_first_pass_only_sets_the_starting_point(self):
-        gh = GitHub(issues=[issue_comment(1, "colleague", "@me look", on="5")])
+        gh = GitHub(issues=[issue_comment(1, "robin", "@me look", on="5")])
         self.run_pass(gh)
         self.assertEqual(self.pins, [])
         self.run_pass(gh)
@@ -67,14 +67,14 @@ class Pass(unittest.TestCase):
 
     def test_a_mention_a_comment_on_his_pr_and_a_reply_to_him_are_pinned_once(self):
         self.started()
-        gh = GitHub(issues=[issue_comment(1, "colleague", "hi @me, see", on="5"),
+        gh = GitHub(issues=[issue_comment(1, "robin", "hi @me, see", on="5"),
                             issue_comment(2, "rkot1", "why merged?", on="486")],
-                    reviews=[review_comment(3, "colleague", "agreed", on="489", reply_to=30)],
+                    reviews=[review_comment(3, "robin", "agreed", on="489", reply_to=30)],
                     authors={"486": ME}, review_authors={30: ME})
         self.run_pass(gh)
         self.run_pass(gh)
         self.assertEqual([p["key"] for p in self.pins], ["gh:1", "gh:2", "gh:3"])
-        self.assertIn("colleague", self.pins[0]["title"])
+        self.assertIn("robin", self.pins[0]["title"])
         self.assertEqual(self.pins[1]["link"], "https://gh/486#c2")
 
     def test_not_his_own_not_a_bot_and_not_about_others(self):
@@ -82,14 +82,14 @@ class Pass(unittest.TestCase):
         bot = issue_comment(4, "ci", "@me build", on="5")
         bot["user"]["type"] = "Bot"
         gh = GitHub(issues=[issue_comment(1, ME, "@me note", on="486"), bot,
-                            issue_comment(2, "colleague", "@meow and @mel", on="5"),
-                            issue_comment(3, "colleague", "fine", on="7")], authors={"486": ME})
+                            issue_comment(2, "robin", "@meow and @mel", on="5"),
+                            issue_comment(3, "robin", "fine", on="7")], authors={"486": ME})
         self.run_pass(gh)
         self.assertEqual(self.pins, [])
 
     def test_review_comments_on_his_pr_belong_to_pr_fixes_while_it_is_on(self):
         self.started()
-        gh = GitHub(reviews=[review_comment(5, "colleague", "rename this", on="486")], authors={"486": ME})
+        gh = GitHub(reviews=[review_comment(5, "robin", "rename this", on="486")], authors={"486": ME})
         self.run_pass(gh, pr_fixes=True)
         self.assertEqual(self.pins, [])
         self.state.unlink()

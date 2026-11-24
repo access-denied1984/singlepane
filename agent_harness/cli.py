@@ -745,7 +745,7 @@ def main(argv=None):
                 for host in args.also:
                     remote = subprocess.run(
                         ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
-                         f"~/agent-playbook/harness/harness report --days {args.days} --by {args.by} --json"],
+                         f"harness report --days {args.days} --by {args.by} --json"],
                         capture_output=True, text=True, timeout=90)
                     if remote.returncode:
                         raise config.ConfigError(f"{host}: {(remote.stderr or remote.stdout).strip()[-300:]}")
