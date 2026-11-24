@@ -641,23 +641,20 @@ def run_board_done():
 
     lock = _sweep_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT, 0o600)
     try:
-        fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        print("{}")
-        return 0
-    # Lock acquired: acquire the flock (the parent opened the fd but didn't
-    # lock it yet — the first call that creates the file must lock it;
-    # subsequent calls that find it locked will just return {}.)
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    # Start the sweep in a new session; pass the lock fd so the child holds
-    # the flock for the sweep's lifetime.
-    subprocess.Popen(
-        [sys.executable, "-m", "agent_harness", "kanban", "sweep", "--lock-fd", str(fd)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
-    )
-    os.close(fd)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("{}")
+            return 0
+        subprocess.Popen(
+            [sys.executable, "-m", "agent_harness", "kanban", "sweep", "--lock-fd", str(fd)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
+        )
+    finally:
+        os.close(fd)
     print("{}")
     return 0
 

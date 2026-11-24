@@ -63,39 +63,21 @@ class BoardDoneHook(unittest.TestCase):
             self.assertIsInstance(fds, tuple)
             self.assertTrue(len(fds) >= 1, "pass_fds must contain the lock fd")
 
-    def test_board_done_locks(self):
-        """A second call while the lock is held starts nothing."""
-        tmp = Path(tempfile.mkdtemp(prefix="harness-hook-test-"))
-        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        lock_path = tmp / "sweep.lock"
-        with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_path), \
-                mock.patch("agent_harness.cli.subprocess.Popen") as Popen:
-            from agent_harness.cli import run_board_done
-            # First call: lock doesn't exist yet → sweep started.
-            run_board_done()
-            Popen.assert_called_once()
-            Popen.reset_mock()
+    def test_existing_unlocked_file_starts_sweep(self):
+        from agent_harness.cli import run_board_done
 
-            # Re-create lock (simulating another sweep still running).
+        with tempfile.TemporaryDirectory(prefix="harness-hook-test-") as tmp:
+            lock_path = Path(tmp) / "sweep.lock"
             lock_path.touch()
-
-            # Second call: lock exists → no sweep started.
-            run_board_done()
-            Popen.assert_not_called()
-
-            # Clear the lock
-            lock_path.unlink()
-            Popen.reset_mock()
-
-            # Third call: lock gone → sweep started.
-            run_board_done()
-            Popen.assert_called_once()
-            self.assertIn("pass_fds", Popen.call_args.kwargs)
-            self.assertIsInstance(Popen.call_args.kwargs["pass_fds"], tuple)
-            self.assertTrue(len(Popen.call_args.kwargs["pass_fds"]) >= 1)
-
-            # Clean up the Popen's fd copy (mock doesn't close real fds).
-            Popen.call_args.kwargs["pass_fds"] = ()
+            with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_path), \
+                    mock.patch("agent_harness.cli.subprocess.Popen") as popen:
+                self.assertEqual(run_board_done(), 0)
+                popen.assert_called_once()
+                argv = popen.call_args.args[0]
+                fds = popen.call_args.kwargs["pass_fds"]
+                self.assertEqual(argv, [sys.executable, "-m", "agent_harness", "kanban",
+                                        "sweep", "--lock-fd", str(fds[0])])
+                self.assertEqual(len(fds), 1)
 
     def test_lock_path_is_fixed(self):
         """The lock is under ~/.local/state/harness/, not a temp dir."""
@@ -111,27 +93,47 @@ class BoardDoneHook(unittest.TestCase):
 class BoardDoneLockContention(unittest.TestCase):
     """Real behavioural lock contention test."""
 
-    def test_lock_prevents_second_sweep(self):
-        """Two rapid calls: the second finds the lock held and starts nothing."""
-        tmp = Path(tempfile.mkdtemp(prefix="harness-lock-test-"))
-        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        lock_path = tmp / "sweep.lock"
-        with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_path), \
-                mock.patch("agent_harness.cli.subprocess.Popen") as Popen:
-            from agent_harness.cli import run_board_done
-            # First call acquires the lock and starts sweep.
-            run_board_done()
-            Popen.assert_called_once()
-            self.assertIn("pass_fds", Popen.call_args.kwargs)
-            Popen.reset_mock()
+    def test_live_child_holds_lock_until_exit(self):
+        from agent_harness.cli import run_board_done
 
-            # Lock file still exists (simulating sweep child still running).
-            self.assertTrue(lock_path.exists(),
-                            "lock must exist while sweep runs")
+        real_popen = subprocess.Popen
+        with tempfile.TemporaryDirectory(prefix="harness-lock-test-") as tmp:
+            lock_path = Path(tmp) / "sweep.lock"
+            child = None
 
-            # Second call finds the lock and returns immediately.
-            run_board_done()
-            Popen.assert_not_called()
+            def start_child(argv, **kwargs):
+                nonlocal child
+                fd, = kwargs["pass_fds"]
+                self.assertEqual(argv, [sys.executable, "-m", "agent_harness", "kanban",
+                                        "sweep", "--lock-fd", str(fd)])
+                script = ("import fcntl, sys; "
+                          "fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB); "
+                          "print('ready', flush=True); sys.stdin.read()")
+                child = real_popen([sys.executable, "-c", script, str(fd)],
+                                   pass_fds=(fd,), stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, text=True)
+                return child
+
+            try:
+                with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_path), \
+                        mock.patch("agent_harness.cli.subprocess.Popen", side_effect=start_child) as popen:
+                    self.assertEqual(run_board_done(), 0)
+                    self.assertEqual(child.stdout.readline().strip(), "ready")
+                    self.assertEqual(run_board_done(), 0)
+                    self.assertEqual(popen.call_count, 1)
+                    child.stdin.close()
+                    self.assertEqual(child.wait(timeout=10), 0)
+                    child.stdout.close()
+                    popen.reset_mock(side_effect=True)
+                    self.assertEqual(run_board_done(), 0)
+                    popen.assert_called_once()
+            finally:
+                if child and child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=10)
+                if child:
+                    child.stdin.close()
+                    child.stdout.close()
 
     def test_sweep_locks_on_passed_fd(self):
         """``kanban sweep --lock-fd`` acquires the flock; a second call
