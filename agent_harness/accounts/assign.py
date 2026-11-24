@@ -1,6 +1,6 @@
 """Who writes and who reviews a card: any open pool may do either, the card goes to the least busy one.
 
-A pool is one subscription account with one Hermes profile (`profile` in `shared.toml`). The writer is the open
+A pool is one subscription account with one Hermes profile (`profile` in `harness.toml`). The writer is the open
 pool under the least pressure; the reviewer is the least busy open pool of another client family, so the two
 never share a model family, or else of another pool of the same family.
 """

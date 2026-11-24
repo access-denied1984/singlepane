@@ -14,7 +14,6 @@ import re
 
 from .planning import Admission, Free
 
-CARD_IN_PR = re.compile(r"(?:sc|acme)-(\d+)", re.IGNORECASE)
 ACTS = ("push", "pr", "local")
 PULL_REQUESTS = ("push", "pr")      # the deliveries a tick applies the PR stack rules to (and that have `gh`)
 
@@ -30,12 +29,18 @@ def uses_prs(project):
     return project.delivery in PULL_REQUESTS
 
 
-def pr_cards(prs):
-    """card number -> number of its open PR, from the card named in a PR's branch or title."""
+def card_in_pr(key):
+    """The pattern for a card of the project whose issue key is `key` (`<key>-<number>`, in a branch or a title)."""
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(key)}-(\d+)", re.IGNORECASE)
+
+
+def pr_cards(prs, key):
+    """card number -> number of its open PR, from the card `<key>-<number>` named in a PR's branch or title."""
+    card = card_in_pr(key)
     out = {}
     for pr in prs:
         for text in (pr.get("headRefName") or "", pr.get("title") or ""):
-            found = CARD_IN_PR.search(text)
+            found = card.search(text)
             if found:
                 out.setdefault(int(found.group(1)), pr["number"])
                 break
@@ -75,8 +80,8 @@ class Local(Free):
 
 class PullRequests:
     """`prs`: the open pull requests `[{number, title, headRefName, baseRefName}]`, read by the caller."""
-    def __init__(self, prs):
-        self.prs, self.with_pr = list(prs), pr_cards(prs)
+    def __init__(self, prs, key):
+        self.prs, self.with_pr = list(prs), pr_cards(prs, key)
 
     def busy(self):
         """Cards that already have a PR of their own."""
@@ -99,4 +104,4 @@ class PullRequests:
 def for_project(project, prs=()):
     if project.delivery == "local":
         return Local()
-    return PullRequests(prs) if acts(project) else Preview()
+    return PullRequests(prs, project.key) if acts(project) else Preview()

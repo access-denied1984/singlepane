@@ -32,7 +32,7 @@ orchestrator, which records its verdict and runs `harness kanban publish <run>`.
 `harness kanban list [--json]` lists the runs (the agent-harness desktop plugin reads it); `show <run>` prints one.
 
 Roles: `roles/worker.md`, `roles/reviewer.md` and `roles/qa.md`, section "On the Hermes Kanban board"; a profile reads the role
-its card names for it. A pool is a `[pools.<name>]` table in `shared.toml` with `profile = "<Hermes profile>"`; a
+its card names for it. A pool is a `[pools.<name>]` table in `harness.toml` with `profile = "<Hermes profile>"`; a
 pool without a profile takes no cards. The architect is the
 skill `architect` of the default Hermes profile (design in a dialogue, cards written to the tracker after the
 owner's yes); the critic role is `roles/critic.md`.
@@ -250,13 +250,15 @@ still reads.
 
 ## Configuration
 
-One harness, one configuration on every machine. `harness/shared.toml` (in the playbook, so it travels with
-`git pull`) holds what is the same everywhere: pools (accounts), tiers and limits. The machine's own
-`~/.config/agent-harness/machine.toml` holds only what is local: the owner channel and the projects whose
-repositories live on that machine (their names and tokens never go into `shared.toml`). Per-project settings
-that are not machine facts live in `projects/<name>.toml` of the playbook; the machine file's
-`[projects.<name>]` overrides any key of it and adds the repo path, token file and commit identity. The machine
-file is overlaid on the shared one: tables merge key by key. See `machine.example.toml`.
+One harness, one configuration on every machine. The settings come from the config repository: its folder is
+named by `HARNESS_CONFIG` or by `config_repo` in the machine file (the variable wins). Without one the harness
+refuses to start and says what to set. `harness.toml` in the config repository holds what is the same everywhere:
+pools (accounts), tiers and limits. The machine's own `~/.config/agent-harness/machine.toml` holds only what is
+local: the owner channel and the projects whose repositories live on that machine (their names and tokens never go
+into `harness.toml`). Per-project settings that are not machine facts live in `projects/<name>.toml` of the config
+repository; the machine file's `[projects.<name>]` overrides any key of it and adds the repo path, token file and
+commit identity. The layers, lowest first: `harness.toml`, `projects/<name>.toml`, the machine file; tables merge
+key by key. See `machine.example.toml`.
 
 ### Project commands run by the harness
 
