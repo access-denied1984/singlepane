@@ -13,11 +13,22 @@ sources and rebuild; never edit AGENTS.md itself.
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
-PLAYBOOK = Path(os.environ.get("HARNESS_CONFIG_REPO") or sys.exit("HARNESS_CONFIG_REPO is not set: name the config repository")).expanduser()
+if __package__ in (None, ""):   # run by path: the package is the folder two levels up
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from agent_harness.settings import config  # noqa: E402
+
+
+def playbook():
+    """The config repository (rules, roles, skills), or an exit that says what to set."""
+    try:
+        return config.resolve_repo().resolve()
+    except config.ConfigError as error:
+        sys.exit(str(error))
+
+
 AGENT_DIRS = ["docs/agents", ".agents"]
 
 
@@ -39,7 +50,7 @@ def main():
     agents_dir = find_agents_dir(root, args.agents_dir)
     agents = root / agents_dir
     project = json.loads((agents / "project.json").read_text())
-    rules = (PLAYBOOK / "workflow" / "rules.md").read_text().strip()
+    rules = (playbook() / "workflow" / "rules.md").read_text().strip()
     rules = rules.replace("{playbook}", f"{agents_dir}/playbook").replace("{agents}", agents_dir)
     project_rules = (agents / "project-rules.md").read_text().strip()
 

@@ -1,18 +1,17 @@
-"""Tests never read the playbook's real `projects/` folder: it would change what they load."""
-import os
+"""Tests read the config repository from `tests/fixtures/config_repo`, never from a checkout of the machine."""
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-# The tests that read roles, rules or project files take them from the config repository: the checkout the
-# machine already has, unless the environment names another one.
-if not os.environ.get("HARNESS_CONFIG_REPO") and (Path.home() / "agent-playbook").is_dir():
-    os.environ["HARNESS_CONFIG_REPO"] = str(Path.home() / "agent-playbook")
 from agent_harness.settings import config  # noqa: E402
+
+CONFIG_REPO = Path(__file__).resolve().parent / "fixtures" / "config_repo"
+SHARED_REPO = CONFIG_REPO.parent / "config_repo_shared"   # the same, with a harness.toml of pools
 
 
 @pytest.fixture(autouse=True)
-def no_playbook_projects(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "PROJECTS_DIR", tmp_path / "no-projects")
+def fixture_config_repo(monkeypatch):
+    monkeypatch.setenv(config.ENV_CONFIG, str(CONFIG_REPO))
+    monkeypatch.setattr(config, "_active", None)

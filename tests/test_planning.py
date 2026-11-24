@@ -11,6 +11,7 @@ import tomllib
 from collections import Counter
 from types import SimpleNamespace
 
+from conftest import CONFIG_REPO
 from agent_harness.adapters.forgejo import client as forgejo_client
 from agent_harness.adapters.acmetrack import client as acmetrack_client
 from agent_harness import cli
@@ -257,7 +258,7 @@ class Assembly(unittest.TestCase):
 
     def test_both_trackers_build_their_own_port(self):
         project = self.project(skip_labels=("x",), statuses={"merged": "done"})
-        statuses = tomllib.loads((config.CONFIG_REPO / "projects" / "acme.toml").read_text())["statuses"]
+        statuses = tomllib.loads((CONFIG_REPO / "projects" / "acme.toml").read_text())["statuses"]
         flow = forgejo_client.WorkflowForgejo("http://127.0.0.1:1/api/v1/repos/o/r", "t", None, statuses, "/r")
         self.assertIsInstance(flow.planning_port(project), ForgejoPort)
         acmetrack = acmetrack_client.Acmetrack("key", "p1").planning_port(project)
@@ -283,7 +284,7 @@ class Assembly(unittest.TestCase):
         directory = Path(tempfile.mkdtemp())
         machine = directory / "machine.toml"
         machine.write_text('[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "/r"\nkey = "ACME"\n')
-        loaded = config.load(path=machine, shared=None, projects_dir=config.CONFIG_REPO / "projects")
+        loaded = config.load(path=machine, shared=None, projects_dir=CONFIG_REPO / "projects")
         self.assertEqual(loaded.projects["acme"].delivery, "preview")
         self.assertFalse(delivery.acts(loaded.projects["acme"]))
 

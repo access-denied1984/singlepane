@@ -49,8 +49,7 @@ class FixSwitch(unittest.TestCase):
         machine_file = d / "machine.toml"
         machine_file.write_text('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\nkey = "X"\n')
         controls.update(d / "controls.json", jobs={"pr_fixes": False})
-        with mock.patch.object(cli.kanban_run, "fix_pr") as fix_pr, \
-                mock.patch.object(cli.config, "SHARED_PATH", d / "none.toml"):
+        with mock.patch.object(cli.kanban_run, "fix_pr") as fix_pr:
             self.assertEqual(cli.main(["--config", str(machine_file), "kanban", "fix-pr", "x", "7"]), 0)
         fix_pr.assert_not_called()
 

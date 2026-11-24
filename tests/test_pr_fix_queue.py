@@ -2,6 +2,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_harness.core import controls, pr_fix_queue
 
@@ -93,7 +94,13 @@ class OldWorktree(unittest.TestCase):
 
 class MovedBranch(unittest.TestCase):
     def setUp(self):
+        import os
         import subprocess
+        # the merges the code under test makes commit as someone: the machine's own identity must not matter
+        patch = mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                                             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+        patch.start()
+        self.addCleanup(patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.run_git = lambda cwd, *a: subprocess.run(

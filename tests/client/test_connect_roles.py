@@ -10,7 +10,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-PLAYBOOK = Path(os.environ["HARNESS_CONFIG_REPO"])
+from conftest import CONFIG_REPO as PLAYBOOK  # noqa: E402
 SCRIPT = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "connect_project.py"
 
 

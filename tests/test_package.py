@@ -1,5 +1,8 @@
 """The repository is an installable package: metadata, importable modules, the tracker split."""
 import importlib
+import os
+import shutil
+import subprocess
 import pkgutil
 import tomllib
 from pathlib import Path
@@ -86,3 +89,42 @@ def test_the_ignore_file_holds_the_harness_rules_and_no_second_file_is_left():
     assert not (ROOT / "harness.gitignore").exists()
     lines = (ROOT / ".gitignore").read_text().split()
     assert "__pycache__/" in lines and lines.count("__pycache__/") == 1
+
+
+def uv_binary():
+    found = shutil.which("uv")
+    if found:
+        return found
+    for candidate in sorted(Path.home().glob(".hermes/tools/uv-*/uv")):
+        return str(candidate)
+    return None
+
+
+@pytest.mark.skipif(uv_binary() is None, reason="needs uv to make the isolated environment")
+def test_an_isolated_install_provides_the_console_script_and_the_package_data(tmp_path):
+    """Installs the package into a fresh environment and runs the installed `harness` from another folder.
+    The tree is copied first: setuptools walks every symlink of a tree, and a task worktree links its agent folder."""
+    uv, source, venv = uv_binary(), tmp_path / "src", tmp_path / "venv"
+    source.mkdir()
+    shutil.copy(ROOT / "pyproject.toml", source)
+    shutil.copytree(PACKAGE, source / "agent_harness", ignore=shutil.ignore_patterns("__pycache__"))
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    run = lambda *args, **kw: subprocess.run(args, capture_output=True, text=True, env=env, cwd=tmp_path, timeout=240, **kw)
+    assert run(uv, "venv", "-q", str(venv)).returncode == 0
+    python = str(venv / "bin" / "python")
+    # the build tool comes from the uv cache or the index; with neither reachable the install cannot be checked here
+    tool = run(uv, "pip", "install", "-q", "--python", python, "setuptools>=68")
+    if tool.returncode:
+        pytest.skip(f"no build tool reachable: {tool.stderr.strip()[-200:]}")
+    done = run(uv, "pip", "install", "-q", "--no-build-isolation", "--python", python, str(source))
+    assert done.returncode == 0, done.stderr
+    script = run(str(venv / "bin" / "harness"), "--help")
+    assert script.returncode == 0 and "usage: harness" in script.stdout, script.stderr
+    where = run(python, "-I", "-c", "import agent_harness.client as c, pathlib; p = pathlib.Path(c.__file__).parent; "
+                "print(p, (p / 'output_gate.json').is_file())")
+    assert where.returncode == 0, where.stderr
+    folder, has_data = where.stdout.split()
+    assert str(venv) in folder and has_data == "True"
+    # no repository named: the installed command stops with what to set, not with a traceback
+    bare = run(str(venv / "bin" / "harness"), "--config", str(tmp_path / "m.toml"), "status")
+    assert bare.returncode != 0 and "Traceback" not in bare.stderr

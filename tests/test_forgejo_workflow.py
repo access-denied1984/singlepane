@@ -11,6 +11,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from conftest import CONFIG_REPO
 from agent_harness.adapters.forgejo import client as forgejo_client
 from agent_harness.settings import config
 from agent_harness.ports import tracker
@@ -21,7 +22,7 @@ from agent_harness.adapters.forgejo.forgejo_workflow import PartialTransition, W
 from test_forgejo_issues import PREFIX
 from test_forgejo_relations import RelationsCase, RelationsServer
 
-ACME = config.CONFIG_REPO / "projects" / "acme.toml"
+ACME = CONFIG_REPO / "projects" / "acme.toml"
 RAW = tomllib.loads(ACME.read_text(encoding="utf-8"))["statuses"]
 # the process machinery is tested with a form that requires one header line; acme's own form requires none
 FLOW_RAW = copy.deepcopy(RAW)

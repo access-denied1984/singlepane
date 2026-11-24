@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from conftest import CONFIG_REPO, SHARED_REPO
 from agent_harness.settings import config  # noqa: E402
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "docs" / "machine.example.toml"
@@ -100,9 +101,9 @@ server = ["server/", "package.json"]
             self.load_project(extra='owner_logins = ["kirill"]\n')
 
     def test_the_acme_project_file_carries_the_delivery_table_the_remote_and_the_commit_author(self):
-        shared = config.project_file(config.PROJECTS_DIR, "acme")
+        shared = config.project_file(CONFIG_REPO / "projects", "acme")
         self.assertEqual((shared["remote"], shared["commit_author"]), ("", "anon <anon@localhost>"))
-        project = self.load_project(project_toml=(config.PROJECTS_DIR / "acme.toml").read_text())
+        project = self.load_project(project_toml=(CONFIG_REPO / "projects" / "acme.toml").read_text())
         self.assertEqual(project.deliveries["addon"],
                          ("addon/", "container/firmware/", "unlocker/", "node/lib/addon-exclude.txt"))
         self.assertIn("stand/server-agent/agent.py", project.deliveries["server"])
@@ -246,11 +247,9 @@ key = "P"
         self.assertEqual((machine.pools["codex"].client, machine.pools["codex"].profile), ("codex", ""))
         self.assertEqual(machine.pools["a"].profile, "a")
 
-    @unittest.skipUnless(config.SHARED_PATH and config.SHARED_PATH.exists(), "the config repository has no harness.toml yet")
-    def test_the_shared_file_of_the_playbook_loads_alone(self):
-        machine = config.load(EXAMPLE, shared=config.SHARED_PATH)
+    def test_the_shared_file_of_the_config_repository_loads_alone(self):
+        machine = config.load(EXAMPLE, repo=SHARED_REPO)
         self.assertIn("claude-work", machine.pools)
-        self.assertTrue(config.SHARED_PATH.exists())
 
 
 if __name__ == "__main__":

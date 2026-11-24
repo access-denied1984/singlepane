@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from conftest import CONFIG_REPO
 from agent_harness.core import qa_step, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
 from agent_harness import cli  # noqa: E402
 from agent_harness.settings import config  # noqa: E402
@@ -892,7 +893,7 @@ class Configuration(unittest.TestCase):
             self.load('delivery = "local"\ntarget = "release-*"\n')
 
     def test_production_acme_stays_a_preview_in_its_file_and_the_machine_enables_only_the_local_delivery(self):
-        acme = config.CONFIG_REPO / "projects" / "acme.toml"
+        acme = CONFIG_REPO / "projects" / "acme.toml"
         text = acme.read_text(encoding="utf-8")
         self.assertEqual(tomllib.loads(text)["delivery"], "preview")
         self.assertEqual(self.load('delivery = "local"\n', text, name="acme").projects["acme"].delivery, "local")

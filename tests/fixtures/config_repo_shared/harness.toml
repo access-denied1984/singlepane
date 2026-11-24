@@ -1,0 +1,10 @@
+[pools.claude-work]
+client = "claude"
+profile = "claude-work"
+
+[pools.codex]
+client = "codex"
+profile = "codex"
+
+[tiers]
+strong = ["claude-work:opus"]
