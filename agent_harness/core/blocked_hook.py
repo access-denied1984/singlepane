@@ -10,7 +10,7 @@ block the owner made (`Stopped by the owner`) wakes nobody. Stdlib only: it runs
 Hook entry in each worker profile's config.yaml:
   hooks:
     kanban_task_blocked:
-      - command: env PYTHONPATH=/home/user/agent-playbook/harness python3 -m agent_harness.blocked_hook
+      - command: python3 -m agent_harness.core.blocked_hook
 """
 import hashlib
 import hmac

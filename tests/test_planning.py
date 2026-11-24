@@ -381,9 +381,9 @@ class PullRequestQueue(unittest.TestCase):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         controls_file = work / "controls.json"
-        controls.update(controls_file, queue=[{"kind": "epic", "project": "acme", "name": "E"}])
-        project = config.Project(name="acme", repo=str(work), key="NOO", tracker="acmetrack", delivery="pr")
-        machine = config.Machine({}, {}, None, {"acme": project})
+        controls.update(controls_file, queue=[{"kind": "epic", "project": "acmes", "name": "E"}])
+        project = config.Project(name="acmes", repo=str(work), key="NOO", tracker="acmetrack", delivery="pr")
+        machine = config.Machine({}, {}, None, {"acmes": project})
         fake, shown = fake or FakeAcmetrack(), []
         fake.epic = [2, 3, 4]
         (work / "state").mkdir()

@@ -324,7 +324,7 @@ the approval `post_review` (`agent_harness/colleague_reviews.py`). A Yes posts e
 was written for; a No drops it; a moved head drops it unposted until the next review.
 GitHub events without a webhook: `harness watch` (`agent_harness/watch.py`) runs as the user service
 `harness-watch` (`~/.config/systemd/user/harness-watch.service`, `ExecStart=env -u PYTHONPATH
-~/agent-playbook/harness/harness watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
+harness watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
 project repository's events with `If-None-Match`; an unchanged feed answers 304, which does not count against the
 rate limit, and a changed one runs `on-board-done.sh` (one tick under its lock). The interval is GitHub's
 `X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and

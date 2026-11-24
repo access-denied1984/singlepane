@@ -8,9 +8,9 @@ The harness's epics are a separate plugin, `agent-harness`.
 Two halves:
 
 - `dashboard/` — the backend, runs in the Hermes gateway on the machine with the
-  [agent harness](https://git.example.invalid:3000/owner/config-repo/src/branch/master/harness): it calls
+  [agent harness](https://forge.example/owner/harness): it calls
   `harness status --json` (provider usage, no model turn) at most every 5 minutes in the background. Harness path: env `AGENT_LIMITS_HARNESS`, default
-  `~/agent-playbook/harness/harness`.
+  the `harness` command from PATH.
 - `desktop/plugin.js` — the window: chip, page, sidebar entry.
 
 ## Install

@@ -14,7 +14,7 @@ Hook entry in each worker profile's config.yaml:
   hooks:
     pre_tool_call:
       - matcher: "^kanban_request_changes$"
-        command: env PYTHONPATH=/home/user/agent-playbook/harness python3 -m agent_harness.review_cap
+        command: python3 -m agent_harness.core.review_cap
 Stdlib only: it runs in a bare subprocess.
 """
 import json

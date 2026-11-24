@@ -112,20 +112,23 @@ class Ready(unittest.TestCase):
         self.assertEqual(ready(cards, [1530, 1533]), [(1530, [])])
 
 
+REF = lambda number: f"ACME-{number}"
+
+
 class Cycles(unittest.TestCase):
     def test_a_cycle_is_told_once_until_it_changes(self):
         notes, told = [], {}
-        next_cards.report_cycles({"Map": [1, 2]}, told, notes.append)
-        next_cards.report_cycles({"Map": [1, 2]}, told, notes.append)
+        next_cards.report_cycles({"Map": [1, 2]}, told, notes.append, REF)
+        next_cards.report_cycles({"Map": [1, 2]}, told, notes.append, REF)
         self.assertEqual(len(notes), 1)
         self.assertIn("Map", notes[0])
         self.assertIn("ACME-1", notes[0])
-        next_cards.report_cycles({"Map": [1, 2, 3]}, told, notes.append)
+        next_cards.report_cycles({"Map": [1, 2, 3]}, told, notes.append, REF)
         self.assertEqual(len(notes), 2)
 
     def test_a_cycle_that_is_gone_is_forgotten(self):
         told = {"Map": [1, 2]}
-        next_cards.report_cycles({}, told, lambda text: None)
+        next_cards.report_cycles({}, told, lambda text: None, REF)
         self.assertEqual(told, {})
 
 
@@ -190,7 +193,7 @@ class Run(unittest.TestCase):
         skipped = set() if skipped is None else skipped
         plan = planned(cards, allowed, failed=skipped)
         return next_cards.run([(n, plan.prepared.get(n, [])) for n in plan.ready], plan.titles.__getitem__, active,
-                              limit, self.start, self.notes.append, skipped)
+                              limit, self.start, self.notes.append, skipped, REF)
 
     def test_it_starts_ready_cards_up_to_the_free_capacity_and_tells_the_owner(self):
         cards = {1530: card(blockers=[(1528, False)]), 1533: card(), 1535: card()}
@@ -211,7 +214,7 @@ class Run(unittest.TestCase):
         for _ in range(2):
             plan = planned({1530: card()}, [1530], failed=skipped)
             next_cards.run([(n, []) for n in plan.ready], plan.titles.__getitem__, 0, 2, failing, self.notes.append,
-                           skipped)
+                           skipped, REF)
         self.assertEqual(len(self.notes), 1)
         self.assertIn("does not merge", self.notes[0])
         self.assertEqual(skipped, {1530})

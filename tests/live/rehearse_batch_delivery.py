@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from agent_harness.ports import tracker  # noqa: E402  setup only: the cards, the labels, the readback of the card process
 from agent_harness.settings.config import Project  # noqa: E402
 
-ACME = Path(__file__).resolve().parents[3] / "projects" / "acme.toml"
+ACME = Path(__file__).resolve().parents[1] / "fixtures" / "config_repo" / "projects" / "acme.toml"
 ID = ("-c", "user.name=anon", "-c", "user.email=anon@localhost")
 BOARD = r'''
 import json, os, sys
