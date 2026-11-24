@@ -14,7 +14,7 @@ Two halves:
 
 - `dashboard/` - the backend, runs in the Hermes gateway on the machine with the harness: `harness kanban list --json`
   (state files only, no provider call, no model turn), cached for 5 seconds. Harness path: env
-  `AGENT_HARNESS_BIN`, default `~/agent-playbook/harness/harness`. Routes: `GET /epics`, `POST /refresh`.
+  `AGENT_HARNESS_BIN`, default the `harness` command from PATH. Routes: `GET /epics`, `POST /refresh`.
 - `desktop/plugin.js` - the window.
 
 ## Install
