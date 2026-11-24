@@ -1,4 +1,5 @@
-"""The plugins call the `harness` command (from PATH), not a path inside a playbook checkout."""
+"""The plugins call the ``harness`` command (from PATH), not a path inside a playbook checkout."""
+import asyncio
 import types
 import unittest
 from pathlib import Path
@@ -8,13 +9,22 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def load(plugin):
-    """plugin_api.py of a plugin with the gateway's web modules stubbed (not installed here)."""
+    """plugin_api.py of a plugin with the gateway's web modules stubbed (not installed here).
+
+    Provides a working async run_in_threadpool that calls the function directly
+    (no thread pool), so handlers can be called with asyncio.run().
+    """
     class Router:
         def get(self, *a, **k): return lambda f: f
         post = get
+
+    async def run_in_threadpool(fn, *args, **kw):
+        """Direct-call stub: no thread pool, returns the function result."""
+        return fn(*args, **kw)
+
     stubs = {"fastapi": types.SimpleNamespace(APIRouter=Router, Body=lambda *a, **k: None),
              "starlette": types.ModuleType("starlette"),
-             "starlette.concurrency": types.SimpleNamespace(run_in_threadpool=None)}
+             "starlette.concurrency": types.SimpleNamespace(run_in_threadpool=run_in_threadpool)}
     folder = ROOT / "plugins" / plugin / "dashboard"
     spec = __import__("importlib").util.spec_from_file_location(f"{plugin}_api", folder / "plugin_api.py")
     module = __import__("importlib").util.module_from_spec(spec)
@@ -53,43 +63,52 @@ class DefaultCommand(unittest.TestCase):
 
 
 class HandlerCallsTick(unittest.TestCase):
-    """POST /controls and POST /mode call ``_tick_now`` after a successful change."""
+    """POST /controls and POST /mode call ``_tick_now`` after a successful change.
+
+    Behavioural tests: patch ``_tick_now``, call the async handler with
+    ``asyncio.run``, assert it was called.  ``run_in_threadpool`` is provided
+    by the loader stub (calls the function directly).
+    """
 
     def test_set_controls_calls_tick_now(self):
         """POST /controls calls _tick_now on success."""
         api = load("agent-harness")
-        import inspect
-        source = inspect.getsource(api.set_controls)
-        self.assertIn("_tick_now()", source)
-        lines = source.split("\n")
-        tick_idx = None
-        cmd_idx = None
-        for i, line in enumerate(lines):
-            if "_tick_now()" in line:
-                tick_idx = i
-            if "harness_core.command" in line:
-                cmd_idx = i
-        self.assertIsNotNone(tick_idx, "_tick_now() not found in set_controls")
-        self.assertIsNotNone(cmd_idx, "command call not found in set_controls")
-        self.assertGreater(tick_idx, cmd_idx, "_tick_now() must come after the command")
+        with mock.patch.object(api, "_tick_now") as tick_mock, \
+                mock.patch.object(api.harness_core, "command") as cmd_mock, \
+                mock.patch.object(api.harness_core, "query") as query_mock:
+            cmd_mock.return_value = (True, "ok")
+            query_mock.return_value = (True, {"controls": {}})
+            asyncio.run(api.set_controls({"jobs": {"tick": True}}))
+            tick_mock.assert_called_once()
+
+    def test_set_controls_no_tick_on_failure(self):
+        """POST /controls does not call _tick_now when the command fails."""
+        api = load("agent-harness")
+        with mock.patch.object(api, "_tick_now") as tick_mock, \
+                mock.patch.object(api.harness_core, "command") as cmd_mock:
+            cmd_mock.return_value = (False, "error")
+            asyncio.run(api.set_controls({"jobs": {"tick": True}}))
+            tick_mock.assert_not_called()
 
     def test_set_mode_calls_tick_now(self):
         """POST /mode calls _tick_now on success."""
         api = load("agent-harness")
-        import inspect
-        source = inspect.getsource(api.set_mode)
-        self.assertIn("_tick_now()", source)
-        lines = source.split("\n")
-        tick_idx = None
-        cmd_idx = None
-        for i, line in enumerate(lines):
-            if "_tick_now()" in line:
-                tick_idx = i
-            if "harness_core.command" in line:
-                cmd_idx = i
-        self.assertIsNotNone(tick_idx, "_tick_now() not found in set_mode")
-        self.assertIsNotNone(cmd_idx, "command call not found in set_mode")
-        self.assertGreater(tick_idx, cmd_idx, "_tick_now() must come after the command")
+        with mock.patch.object(api, "_tick_now") as tick_mock, \
+                mock.patch.object(api.harness_core, "command") as cmd_mock, \
+                mock.patch.object(api.harness_core, "query") as query_mock:
+            cmd_mock.return_value = (True, "ok")
+            query_mock.return_value = (True, {"mode": {"kind": "nonstop"}})
+            asyncio.run(api.set_mode({"kind": "nonstop"}))
+            tick_mock.assert_called_once()
+
+    def test_set_mode_no_tick_on_failure(self):
+        """POST /mode does not call _tick_now when the command fails."""
+        api = load("agent-harness")
+        with mock.patch.object(api, "_tick_now") as tick_mock, \
+                mock.patch.object(api.harness_core, "command") as cmd_mock:
+            cmd_mock.return_value = (False, "error")
+            asyncio.run(api.set_mode({"kind": "nonstop"}))
+            tick_mock.assert_not_called()
 
 
 if __name__ == "__main__":

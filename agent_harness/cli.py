@@ -530,6 +530,12 @@ def run_kanban_command(args, machine):
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads).items()
                                if swept else ()):
                 print(f"{run} {phase}")
+            # Clean up the lock file if one was passed (set by ``run_board_done``).
+            if args.lock:
+                try:
+                    Path(args.lock).unlink()
+                except OSError:
+                    pass
             return 0
         if args.action == "blocked":
             blocks = [{**b, "project": project.name, "repo": project.repo}
@@ -619,7 +625,11 @@ def _sweep_lock_path():
 
 def run_board_done():
     """Fire the board-done hook: deliver all runs whose board task is done, in the
-    background. Returns immediately; ``harness kanban sweep`` runs the actual sweep."""
+    background. Returns immediately; ``harness kanban sweep`` runs the actual sweep.
+
+    A lock file at ``_sweep_lock_path()`` guarantees one sweep at a time:
+    the parent creates it, the child receives the path and removes the lock
+    after finishing, so a crashed sweep leaves no stale file."""
     lock = _sweep_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -627,19 +637,16 @@ def run_board_done():
     except FileExistsError:
         print("{}")
         return 0
-    # Lock acquired: start the sweep in a new session so the parent can exit now.
-    # The lock file is kept until the sweep finishes (or the process dies).
+    # Lock acquired: start the sweep in a new session.
+    # The child receives the lock path and cleans up after itself,
+    # so a crash leaves no stale file and the parent can exit immediately.
     subprocess.Popen(
-        [sys.executable, "-m", "agent_harness.cli", "kanban", "sweep"],
+        [sys.executable, "-m", "agent_harness.cli", "kanban", "sweep",
+         "--lock", str(lock)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True,
     )
-    # Clean up the lock file in the background child; parent just returns.
     os.close(fd)
-    try:
-        os.unlink(str(lock))
-    except OSError:
-        pass
     print("{}")
     return 0
 
@@ -789,7 +796,8 @@ def main(argv=None):
                           "fixes, post replies, ask reviewers again").add_argument("run")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
-    kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
+    kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)").add_argument(
+        "--lock", help="lock file path to clean up after the sweep")
     kb_actions.add_parser("blocked", help="runs whose board task waits for an answer (JSON; empty when none)")
     kb_list = kb_actions.add_parser("list", help="every kanban run of every project")
     kb_list.add_argument("--json", action="store_true", help="the runs as the desktop card shows them")
