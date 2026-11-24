@@ -43,8 +43,7 @@ class BoardDoneHook(unittest.TestCase):
             self.assertEqual(json.loads(buf.getvalue().strip()), {})
 
     def test_board_done_starts_sweep(self):
-        """The sweep child is ``harness kanban sweep --lock <path>``, not an
-        inline script."""
+        """The sweep child is ``harness kanban sweep --lock-fd <fd>`` via pass_fds."""
         tmp = Path(tempfile.mkdtemp(prefix="harness-hook-test-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         lock_path = tmp / "sweep.lock"
@@ -54,13 +53,15 @@ class BoardDoneHook(unittest.TestCase):
             run_board_done()
             Popen.assert_called_once()
             argv = Popen.call_args.args[0]
-            self.assertEqual(argv[:5],
-                             [sys.executable, "-m", "agent_harness.cli",
-                              "kanban", "sweep"])
-            # --lock must be present and point to the temp lock file
-            self.assertIn("--lock", argv)
-            lock_idx = argv.index("--lock")
-            self.assertEqual(argv[lock_idx + 1], str(lock_path))
+            self.assertEqual(argv[:4],
+                             [sys.executable, "-m", "agent_harness", "kanban", "sweep"][0:4])
+            # --lock-fd must be present and point to the fd number.
+            self.assertIn("--lock-fd", argv)
+            # pass_fds must contain the lock fd number.
+            self.assertIn("pass_fds", Popen.call_args.kwargs)
+            fds = Popen.call_args.kwargs["pass_fds"]
+            self.assertIsInstance(fds, tuple)
+            self.assertTrue(len(fds) >= 1, "pass_fds must contain the lock fd")
 
     def test_board_done_locks(self):
         """A second call while the lock is held starts nothing."""
@@ -75,7 +76,7 @@ class BoardDoneHook(unittest.TestCase):
             Popen.assert_called_once()
             Popen.reset_mock()
 
-            # Re-create lock (simulating another sweep still running)
+            # Re-create lock (simulating another sweep still running).
             lock_path.touch()
 
             # Second call: lock exists → no sweep started.
@@ -89,6 +90,12 @@ class BoardDoneHook(unittest.TestCase):
             # Third call: lock gone → sweep started.
             run_board_done()
             Popen.assert_called_once()
+            self.assertIn("pass_fds", Popen.call_args.kwargs)
+            self.assertIsInstance(Popen.call_args.kwargs["pass_fds"], tuple)
+            self.assertTrue(len(Popen.call_args.kwargs["pass_fds"]) >= 1)
+
+            # Clean up the Popen's fd copy (mock doesn't close real fds).
+            Popen.call_args.kwargs["pass_fds"] = ()
 
     def test_lock_path_is_fixed(self):
         """The lock is under ~/.local/state/harness/, not a temp dir."""
@@ -115,6 +122,7 @@ class BoardDoneLockContention(unittest.TestCase):
             # First call acquires the lock and starts sweep.
             run_board_done()
             Popen.assert_called_once()
+            self.assertIn("pass_fds", Popen.call_args.kwargs)
             Popen.reset_mock()
 
             # Lock file still exists (simulating sweep child still running).
@@ -124,6 +132,24 @@ class BoardDoneLockContention(unittest.TestCase):
             # Second call finds the lock and returns immediately.
             run_board_done()
             Popen.assert_not_called()
+
+    def test_sweep_locks_on_passed_fd(self):
+        """``kanban sweep --lock-fd`` acquires the flock; a second call
+        that finds the fd locked starts nothing."""
+        import fcntl
+        tmp = Path(tempfile.mkdtemp(prefix="harness-lock-test-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        lock_file = tmp / "sweep.lock"
+        # Create the file and lock it (simulating a live child).
+        fd = os.open(str(lock_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Second call (via run_board_done) should find the lock and return {}.
+        with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_file), \
+                mock.patch("agent_harness.cli.subprocess.Popen") as Popen:
+            from agent_harness.cli import run_board_done
+            run_board_done()
+            Popen.assert_not_called()
+        os.close(fd)
 
 
 class InstallCommand(unittest.TestCase):

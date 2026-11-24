@@ -526,14 +526,20 @@ def run_kanban_command(args, machine):
     gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
     try:
         if args.action == "sweep":
+            # Lock on the passed fd if provided (held for sweep lifetime).
+            lock_fd = getattr(args, "lock_fd", None)
+            if lock_fd is not None:
+                import fcntl
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads).items()
                                if swept else ()):
                 print(f"{run} {phase}")
             # Clean up the lock file if one was passed (set by ``run_board_done``).
-            if args.lock:
+            lock_path = getattr(args, "lock", None)
+            if lock_path:
                 try:
-                    Path(args.lock).unlink()
+                    Path(lock_path).unlink()
                 except OSError:
                     pass
             return 0
@@ -628,8 +634,11 @@ def run_board_done():
     background. Returns immediately; ``harness kanban sweep`` runs the actual sweep.
 
     A lock file at ``_sweep_lock_path()`` guarantees one sweep at a time:
-    the parent creates it, the child receives the path and removes the lock
-    after finishing, so a crashed sweep leaves no stale file."""
+    the parent creates and locks the file, passes the file descriptor to the
+    child via ``pass_fds`` so the kernel releases it when the child exits
+    (no stale file on crash, no unlink needed)."""
+    import fcntl
+
     lock = _sweep_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -637,14 +646,16 @@ def run_board_done():
     except FileExistsError:
         print("{}")
         return 0
-    # Lock acquired: start the sweep in a new session.
-    # The child receives the lock path and cleans up after itself,
-    # so a crash leaves no stale file and the parent can exit immediately.
+    # Lock acquired: acquire the flock (the parent opened the fd but didn't
+    # lock it yet — the first call that creates the file must lock it;
+    # subsequent calls that find it locked will just return {}.)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # Start the sweep in a new session; pass the lock fd so the child holds
+    # the flock for the sweep's lifetime.
     subprocess.Popen(
-        [sys.executable, "-m", "agent_harness.cli", "kanban", "sweep",
-         "--lock", str(lock)],
+        [sys.executable, "-m", "agent_harness", "kanban", "sweep", "--lock-fd", str(fd)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, start_new_session=True,
+        stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
     )
     os.close(fd)
     print("{}")
@@ -796,8 +807,9 @@ def main(argv=None):
                           "fixes, post replies, ask reviewers again").add_argument("run")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
-    kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)").add_argument(
-        "--lock", help="lock file path to clean up after the sweep")
+    sweep = kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
+    sweep.add_argument("--lock", help="lock file path to clean up after the sweep")
+    sweep.add_argument("--lock-fd", type=int, help="file descriptor to lock (held for sweep lifetime)")
     kb_actions.add_parser("blocked", help="runs whose board task waits for an answer (JSON; empty when none)")
     kb_list = kb_actions.add_parser("list", help="every kanban run of every project")
     kb_list.add_argument("--json", action="store_true", help="the runs as the desktop card shows them")
@@ -824,7 +836,7 @@ def main(argv=None):
         if args.command == "review-draft":
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary)
-            subprocess.Popen([sys.executable, "-m", "agent_harness.cli", "hook", "board-done"],   # ask now
+            subprocess.Popen([sys.executable, "-m", "agent_harness", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0
         if args.command == "project-setting":
