@@ -240,7 +240,11 @@ def run_switch(command, machine, mode_file, controls_file):
         resume_to = current.get("resume") if in_force["kind"] == "pause" else \
             {k: v for k, v in in_force.items() if k in ("kind", "max_active", "start", "end", "every_min")}
         modes.save(mode_file, dict(paused, **({"resume": resume_to} if resume_to else {})))
-        stopped = stopping.stop_all(owner_kanban, controls_file) if command == "stop-all" else []
+        try:
+            stopped = stopping.stop_all(owner_kanban, controls_file, say=print) if command == "stop-all" else []
+        except stopping.WorkerAlive as error:
+            print(f"harness: {error}", file=sys.stderr)
+            return 1
         print(f"stopped: {' '.join(stopped) or 'no board task was working'}" if command == "stop-all"
               else "no new cards are taken")
         return 0
