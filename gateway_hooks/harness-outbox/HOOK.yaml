@@ -1,0 +1,4 @@
+name: harness-outbox
+description: Retry the harness retro outbox when the gateway starts
+events:
+  - gateway:startup

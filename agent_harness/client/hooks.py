@@ -11,7 +11,7 @@ import sys
 
 from ..core import blocked_hook, owner_decision, review_cap
 from ..retro import events
-from . import command_gate, notify_done, owner_corrections, output_gate, question_first, rebuild_agents_md
+from . import command_gate, notify_done, owner_corrections, output_gate, question_first, rebuild_agents_md, review_rounds
 
 
 def _then_ok(main):
@@ -45,6 +45,15 @@ def network_up(args):
     return _flush()
 
 
+def review_round(args):
+    """Started detached by `board-done`: records the review round of the completed task the payload names."""
+    try:
+        payload = json.loads(sys.stdin.read())
+    except ValueError:
+        payload = {}
+    return review_rounds.record(payload)
+
+
 HOOKS = {
     "blocked": _then_ok(blocked_hook.main),
     "review-cap": _then_ok(review_cap.main),
@@ -56,4 +65,5 @@ HOOKS = {
     "notify-done": lambda args: notify_done.main(args) or 0,
     "session-end": session_end,
     "network-up": network_up,
+    "review-round": review_round,
 }
