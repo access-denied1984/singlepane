@@ -2,18 +2,32 @@
 
 A pool is one subscription account with one Hermes profile (`profile` in `harness.toml`). The writer is the open
 pool under the least pressure; the reviewer is the least busy open pool of another client family, so the two
-never share a model family, or else of another pool of the same family.
+never share a model family, or else of another pool of the same family. When no other pool is open, the setting
+`review.other_account` decides: "prefer" (the default) gives the reviewer the writer's own pool, "require" refuses.
+The limit gate holds for every pool, the writer's included.
 """
 from .governor import pressure, verdict
+
+
+OTHER_ACCOUNT = ("prefer", "require")
+OTHER_ACCOUNT_DEFAULT = "prefer"
 
 
 class AssignError(Exception):
     pass
 
 
-def pick_pair(pools, usage, now, limits, worker=None, reviewer=None):
+def check_other_account(value):
+    """The value of `review.other_account`, or a ValueError naming the allowed ones."""
+    if value not in OTHER_ACCOUNT:
+        raise ValueError(f"review.other_account must be one of {', '.join(map(repr, OTHER_ACCOUNT))}, not {value!r}")
+    return value
+
+
+def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_account=OTHER_ACCOUNT_DEFAULT):
     """(worker profile, reviewer profile). `usage` maps a pool to its (five_hour, week); a pool missing from it
     is unreadable and not chosen. A named profile is kept; the other is chosen around it."""
+    check_other_account(other_account)
     if worker and reviewer:
         return worker, reviewer
     order = [name for name, pool in pools.items() if pool.profile]
@@ -37,6 +51,8 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None):
         others = [name for name in open_pools if name != fixed]
         if fixed:
             others = [name for name in others if pools[name].client != pools[fixed].client] or others
+        if not others and other_account == "prefer" and fixed in open_pools:
+            others = [fixed]        # no other pool is open: the same account does both, its gate already passed
         if not others:
             raise AssignError(f"no open pool for the {role}" + (f" besides {fixed}" if fixed else "")
                               + f" ({closed()})")
