@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
+from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, pr_fix_queue, report
 from .accounts import assign, endpoint, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .client import connect_project, hooks as client_hooks, review_rounds, run_until
@@ -240,7 +240,11 @@ def run_switch(command, machine, mode_file, controls_file):
         resume_to = current.get("resume") if in_force["kind"] == "pause" else \
             {k: v for k, v in in_force.items() if k in ("kind", "max_active", "start", "end", "every_min")}
         modes.save(mode_file, dict(paused, **({"resume": resume_to} if resume_to else {})))
-        stopped = stopping.stop_all(owner_kanban, controls_file) if command == "stop-all" else []
+        try:
+            stopped = stopping.stop_all(owner_kanban, controls_file, say=print) if command == "stop-all" else []
+        except stopping.WorkerAlive as error:
+            print(f"harness: {error}", file=sys.stderr)
+            return 1
         print(f"stopped: {' '.join(stopped) or 'no board task was working'}" if command == "stop-all"
               else "no new cards are taken")
         return 0
@@ -404,6 +408,10 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     publish, merged cards), then, as far as the work mode allows (modes.py), the ready cards of each project's
     `epics` start (see next_cards.py)."""
     if not dry_run:
+        try:                                   # a task blocked by hand keeps no worker (no hook runs for that block)
+            workers.reconcile(owner_kanban, print)
+        except (kanban_run.KanbanError, OSError, ValueError, subprocess.SubprocessError) as error:
+            alarms.report(f"blocked tasks' workers not checked: {error}")
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
         for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads).items()

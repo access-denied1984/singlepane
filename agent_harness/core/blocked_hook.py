@@ -15,10 +15,13 @@ Hook entry in each worker profile's config.yaml:
 import hashlib
 import hmac
 import json
+import os
 import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+
+from . import workers
 
 EVENT = "kanban_task_blocked"
 ROUTE = "kanban-blocked"
@@ -27,6 +30,8 @@ OWNER_MADE = "Stopped by the owner"
 REVIEW_LIMIT = "Review limit:"            # review_cap.LIMIT_REASON: the reviewer's block at the round limit
 DEFAULT_HOME = Path.home() / ".hermes"   # the route and its secret live in the default profile, not the worker's
 STATE = DEFAULT_HOME / "harness-blocked"
+REAP_LOG = DEFAULT_HOME / "logs" / "harness-reap.log"
+HOOK_GRACE = 5.0                          # seconds a worker gets after SIGTERM before SIGKILL
 REPEAT_LIMIT = 2                          # the board's own BLOCK_RECURRENCE_LIMIT
 
 
@@ -77,9 +82,46 @@ def route_secret():
     return routes[ROUTE]["secret"]
 
 
-def board_events(task):
+def board_show(task):
     done = subprocess.run(["hermes", "kanban", "show", task, "--json"], capture_output=True, text=True, timeout=30)
-    return json.loads(done.stdout).get("events", []) if done.returncode == 0 else []
+    return json.loads(done.stdout) if done.returncode == 0 else {}
+
+
+def board_events(task):
+    return board_show(task).get("events", [])
+
+
+def end_workers(task, shown, say=lambda line: print(line, file=sys.stderr)):
+    """A blocked task keeps no worker: ends the worker processes of its latest run with their children, the fast path
+    of `workers.reconcile`. A worker that blocked itself is this hook's own parent: it is not signalled here but left
+    to exit by itself, and a detached `reap` ends it after `HOOK_GRACE` if it does not. Returns the pids not known
+    to be gone."""
+    bound = workers.task_pids(shown)          # the run and the processes that blocked: what the reap may end later
+    run = workers.latest_run(shown)
+    left = workers.end_task(shown, task, say, HOOK_GRACE)
+    if left:
+        spawn_reap(task, run["id"], bound)
+    return left
+
+
+def spawn_reap(task, run_id, bound):
+    """Starts `reap` in its own session, so it outlives the worker whose tree this hook runs in; it is bound to the
+    run and to the verified processes (pid, start token) of the block."""
+    log = REAP_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as out:
+        subprocess.Popen([sys.executable, "-m", "agent_harness.core.blocked_hook", "reap", task, str(run_id),
+                         json.dumps(bound)],
+                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def reap(task, run_id, bound):
+    """`python -m agent_harness.core.blocked_hook reap <task> <run id> <[[pid, token]...]>`: ends what is left of the
+    blocked run's worker, and only of that run."""
+    wait = float(os.environ.get("HARNESS_REAP_GRACE", HOOK_GRACE))
+    left = workers.reap(lambda *args: board_show(args[1]), task, lambda line: print(line, flush=True), wait, HOOK_GRACE,
+                        int(run_id), [tuple(item) for item in json.loads(bound)])
+    return 1 if left else 0
 
 
 def post_wake(body):
@@ -100,7 +142,10 @@ def wake_owner_threads(run):
 def main():
     payload = json.load(sys.stdin)
     task = (payload.get("extra") or {}).get("task_id")
-    action = decide(payload, board_events(task) if task else [], notified(STATE, task) if task else 0)
+    shown = board_show(task) if task and payload.get("hook_event_name") == EVENT else {}
+    action = decide(payload, shown.get("events", []), notified(STATE, task) if task else 0)
+    if shown:
+        end_workers(task, shown)
     if action["do"] == "wake":
         post_wake(action["body"])
         if action["body"]["extra"]["kind"] == "repeat":
@@ -109,4 +154,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["reap"]:
+        sys.exit(reap(*sys.argv[2:5]))
     main()
