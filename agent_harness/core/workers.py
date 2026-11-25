@@ -43,12 +43,17 @@ def is_same(pid, token):
     return token.split(":", 1)[0] == boot_id() and token.rsplit("|", 1)[1] == fields[19]
 
 
+def latest_run(shown):
+    """The task's latest run record from `hermes kanban show --json`, or None."""
+    runs = shown.get("runs") or []
+    return max(runs, key=lambda r: r["id"]) if runs else None
+
+
 def task_pids(shown):
     """[(pid, token)] of the live worker processes of the task's latest run, from `hermes kanban show --json`."""
-    runs = shown.get("runs") or []
-    if not runs:
+    run = latest_run(shown)
+    if run is None:
         return []
-    run = max(runs, key=lambda r: r["id"])
     tokens = {}
     for event in shown.get("events") or []:
         payload = event.get("payload") or {}
@@ -137,11 +142,11 @@ def describe(task_id, reports, grace=GRACE):
                      for r in reports)
 
 
-def end_task(shown, task_id, say, grace=GRACE, spare=None):
+def end_task(shown, task_id, say, grace=GRACE, spare=None, pids=None):
     """Ends the worker processes of the task's latest run (`shown` is `hermes kanban show --json`), prints what
     happened and the check; returns the pids not known to be gone (`survivors`). \"no worker process alive\" is said
-    only when no process of the trees is running."""
-    reports = end(task_pids(shown or {}), grace=grace, spare=spare)
+    only when no process of the trees is running. `pids` [(pid, token)] replaces the latest run's own."""
+    reports = end(task_pids(shown or {}) if pids is None else pids, grace=grace, spare=spare)
     if reports:
         say(describe(task_id, reports, grace))
     alive = survivors(reports)
@@ -164,8 +169,17 @@ def reconcile(kanban, say, grace=GRACE, spare=None):
     return left
 
 
-def reap(kanban, task_id, say, wait, grace=GRACE):
+def reap(kanban, task_id, say, wait, grace=GRACE, run_id=None, pids=()):
     """Left after a hook ran inside the worker's own tree: after `wait` seconds, when the worker has not exited by
-    itself, ends it and its children from outside, and checks. This process only is spared."""
+    itself, ends it and its children from outside, and checks. This process only is spared.
+
+    It is bound to the run that blocked (`run_id`) and to the processes `pids` [(pid, token)] seen then: when the task
+    has a newer run by now (unblocked and started again), nothing is touched, and a pid that no longer has its start
+    token is never signalled."""
     time.sleep(wait)
-    return end_task(kanban("show", task_id), task_id, say, grace, spare={os.getpid()})
+    shown = kanban("show", task_id)
+    latest = latest_run(shown or {})
+    if latest is not None and latest["id"] != run_id:
+        say(f"{task_id}: run {run_id} is over, the newer run {latest['id']} is not touched")
+        return []
+    return end_task(shown, task_id, say, grace, spare={os.getpid()}, pids=[(p, t) for p, t in pids])

@@ -96,25 +96,31 @@ def end_workers(task, shown, say=lambda line: print(line, file=sys.stderr)):
     of `workers.reconcile`. A worker that blocked itself is this hook's own parent: it is not signalled here but left
     to exit by itself, and a detached `reap` ends it after `HOOK_GRACE` if it does not. Returns the pids not known
     to be gone."""
+    bound = workers.task_pids(shown)          # the run and the processes that blocked: what the reap may end later
+    run = workers.latest_run(shown)
     left = workers.end_task(shown, task, say, HOOK_GRACE)
     if left:
-        spawn_reap(task)
+        spawn_reap(task, run["id"], bound)
     return left
 
 
-def spawn_reap(task):
-    """Starts `reap` in its own session, so it outlives the worker whose tree this hook runs in."""
+def spawn_reap(task, run_id, bound):
+    """Starts `reap` in its own session, so it outlives the worker whose tree this hook runs in; it is bound to the
+    run and to the verified processes (pid, start token) of the block."""
     log = REAP_LOG
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a") as out:
-        subprocess.Popen([sys.executable, "-m", "agent_harness.core.blocked_hook", "reap", task],
+        subprocess.Popen([sys.executable, "-m", "agent_harness.core.blocked_hook", "reap", task, str(run_id),
+                         json.dumps(bound)],
                          stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
 
 
-def reap(task):
-    """`python -m agent_harness.core.blocked_hook reap <task>`: ends what is left of the blocked task's worker."""
+def reap(task, run_id, bound):
+    """`python -m agent_harness.core.blocked_hook reap <task> <run id> <[[pid, token]...]>`: ends what is left of the
+    blocked run's worker, and only of that run."""
     wait = float(os.environ.get("HARNESS_REAP_GRACE", HOOK_GRACE))
-    left = workers.reap(lambda *args: board_show(args[1]), task, lambda line: print(line, flush=True), wait, HOOK_GRACE)
+    left = workers.reap(lambda *args: board_show(args[1]), task, lambda line: print(line, flush=True), wait, HOOK_GRACE,
+                        int(run_id), [tuple(item) for item in json.loads(bound)])
     return 1 if left else 0
 
 
@@ -149,5 +155,5 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["reap"]:
-        sys.exit(reap(sys.argv[2]))
+        sys.exit(reap(*sys.argv[2:5]))
     main()

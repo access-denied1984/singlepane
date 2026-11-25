@@ -58,9 +58,9 @@ class RealBoard(unittest.TestCase):
         out = self.run_hermes("create", title, "--assignee", "claude-personal", *extra)
         return next(word for word in out.split() if word.startswith("t_")).strip(".,:")
 
-    def running_with_worker(self, title, mode="ignore"):
+    def running_with_worker(self, title, mode="ignore", task_id=None):
         """A claimed task whose latest run is bound to a real process (the board's `worker_bound` event)."""
-        task_id = self.task(title)
+        task_id = task_id or self.task(title)
         self.run_hermes("claim", task_id)
         proc, grandchild = start_worker(mode)
         self.procs.append((proc, grandchild))
@@ -184,6 +184,18 @@ time.sleep(60)                             # a worker that does not exit after i
 """
 
 
+SELF_BLOCK_PLAIN = """
+import signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+print(child.pid, flush=True)
+sys.stdin.readline()
+subprocess.run(["hermes", "kanban", "block", sys.argv[1], "which contract?"], check=True, capture_output=True)
+print("blocked", flush=True)
+time.sleep(60)
+"""
+
+
 class Reconcile(RealBoard):
     """A plain `hermes kanban block` runs no config shell hook: the harness's own pass ends the worker."""
 
@@ -234,6 +246,64 @@ class Reconcile(RealBoard):
         self.assertFalse(alive(proc.pid))
         self.assertEqual(self.status(task_id), "blocked")
         self.assertIsNotNone(self.board("show", task_id)["runs"][-1]["ended_at"])
+
+    def test_a_worker_that_blocks_itself_with_no_hook_is_ended_by_the_reconcile_and_never_reported_gone_early(self):
+        task_id = self.task("self-blocking, no hook")
+        self.run_hermes("claim", task_id)
+        proc = subprocess.Popen([sys.executable, "-c", SELF_BLOCK_PLAIN, task_id], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True, env=self.env)
+        grandchild = int(proc.stdout.readline())
+        self.procs.append((proc, grandchild))
+        with sqlite3.connect(self.db) as conn:
+            run_id = conn.execute("SELECT MAX(id) FROM task_runs WHERE task_id = ?", (task_id,)).fetchone()[0]
+            conn.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
+                         "VALUES (?, ?, 'worker_bound', ?, 1)",
+                         (task_id, run_id, json.dumps({"pid": proc.pid, "started_at": token(proc.pid)})))
+        proc.stdin.write("go\n")
+        proc.stdin.flush()
+        self.assertEqual(proc.stdout.readline().strip(), "blocked")   # the worker blocked itself through the real CLI
+        self.assertEqual(self.status(task_id), "blocked")
+        self.assertTrue(alive(proc.pid) and alive(grandchild), "nothing has ended it yet: no hook ran")
+        said = []
+        left = workers.reconcile(self.board, said.append, grace=0.5)   # the independent pass, outside the worker
+        proc.wait(timeout=5)
+        self.assertEqual(left, [])
+        self.assertFalse(alive(proc.pid))
+        self.assertFalse(alive(grandchild))
+        self.assertTrue(any(f"{task_id}: process {proc.pid} ignored SIGTERM, killed with SIGKILL" in l for l in said), said)
+        self.assertEqual(said[-1], f"{task_id}: no worker process alive")
+        self.assertIsNotNone(self.board("show", task_id)["runs"][-1]["ended_at"])
+
+
+class ReapBoundToItsRun(RealBoard):
+    def blocked_run(self, mode):
+        task_id, proc, grandchild = self.running_with_worker("blocks", mode=mode)
+        shown = self.board("show", task_id)
+        bound = (workers.latest_run(shown)["id"], workers.task_pids(shown))
+        self.assertEqual([pid for pid, _ in bound[1]], [proc.pid])
+        self.run_hermes("block", task_id, "which contract?")
+        return task_id, proc, grandchild, bound
+
+    def test_a_reap_after_the_task_was_resumed_leaves_the_new_worker_alone(self):
+        task_id, old, old_grandchild, (run_id, pids) = self.blocked_run("plain")
+        self.run_hermes("unblock", task_id)
+        new_id, new, new_grandchild = self.running_with_worker("resumed", task_id=task_id)   # a new run, a new worker
+        self.assertNotEqual(workers.latest_run(self.board("show", task_id))["id"], run_id)
+        said = []
+        left = workers.reap(self.board, task_id, said.append, 0, grace=0.5, run_id=run_id, pids=pids)
+        self.assertEqual(left, [])
+        self.assertTrue(alive(new.pid) and alive(new_grandchild), "the resumed run's worker survives")
+        self.assertTrue(any("newer run" in line and "not touched" in line for line in said), said)
+
+    def test_a_reap_with_no_resume_ends_the_blocked_runs_worker(self):
+        task_id, proc, grandchild, (run_id, pids) = self.blocked_run("ignore")
+        said = []
+        left = workers.reap(self.board, task_id, said.append, 0, grace=0.5, run_id=run_id, pids=pids)
+        proc.wait(timeout=5)
+        self.assertEqual(left, [])
+        self.assertFalse(alive(proc.pid))
+        self.assertFalse(alive(grandchild))
+        self.assertEqual(said[-1], f"{task_id}: no worker process alive")
 
 
 if __name__ == "__main__":
