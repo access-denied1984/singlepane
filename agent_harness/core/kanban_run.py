@@ -844,8 +844,9 @@ ENDED = (*FREED, "done", "archived")
 
 def held_profiles(run_files, board=None):
     """The profile of every task that holds an account now, once per task: the writer and the reviewer of each active
-    run whose board task is not blocked or in triage, and the QA task of a run (in any phase) that has no verdict and
-    has not ended. What caps a pool's `concurrency`; a task the board does not know is taken as running."""
+    run whose last board task is unfinished (not blocked, in triage, done or archived), and the QA task of a run (in
+    any phase) that has no verdict and has not ended. What caps a pool's `concurrency`; a task the board does not
+    know is taken as running."""
     board = board or board_tasks
     runs = [json.loads(Path(path).read_text()) for path in run_files]
     work = [r for r in runs if r.get("phase") in ACTIVE]
@@ -854,7 +855,7 @@ def held_profiles(run_files, board=None):
     status = {shown["task"]["id"]: shown["task"].get("status") for shown in (board(ids) if ids else [])}
     held = []
     for r in work:
-        if not (r.get("tasks") and status.get(r["tasks"][-1]) in FREED):
+        if not (r.get("tasks") and status.get(r["tasks"][-1]) in ENDED):
             held += {r.get("worker"), r.get("reviewer")} - {None}
     held += [r["qa"]["profile"] for r in qa if status.get(r["qa"]["task"]) not in ENDED]
     return held

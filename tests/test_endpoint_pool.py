@@ -287,6 +287,42 @@ class Occupancy(unittest.TestCase):
         self.status["t1"] = "running"
         self.assertEqual(self.held(path), ["c", "local-profile"])
 
+    def test_a_finished_board_task_holds_nothing_though_the_run_is_still_running(self):
+        path = self.write("a", phase="RUNNING", worker="local-profile", reviewer="c", tasks=["t1"])
+        for ended in ("done", "archived"):
+            self.status["t1"] = ended
+            self.assertEqual(self.held(path), [], ended)
+        for live in ("running", "ready", "todo", "review"):
+            self.status["t1"] = live
+            self.assertEqual(self.held(path), ["c", "local-profile"], live)
+
+    def test_qa_may_use_the_endpoint_after_its_run_task_is_done(self):
+        from agent_harness.core import kanban_run, local_delivery
+        repo = self.dir / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        state = kanban_run.runs_dir(cli.state_dir_of(repo))
+        state.mkdir(parents=True)
+        (state / "r.json").write_text(json.dumps({"phase": "RUNNING", "worker": "local-profile",
+                                                  "reviewer": "local-profile", "tasks": ["t1"]}))
+        machine = config.Machine({"local": local("http://x/v1")}, {}, LIMITS, {"p": types.SimpleNamespace(repo=repo)})
+        read = lambda pool, now: endpoint.Reading(True, "ok")
+        self.status["t1"] = "done"
+        with mock.patch.object(kanban_run, "board_tasks", self.board):
+            self.assertEqual(local_delivery.choose_qa({"local-profile"}, machine, read, NOW), "local-profile")
+
+    def test_concurrency_above_one_counts_only_unfinished_tasks(self):
+        pools = {"local": local("http://x/v1", concurrency=2)}
+        usage_of = {"local": endpoint.Reading(True, "ok")}
+        a = self.write("a", phase="RUNNING", worker="local-profile", reviewer="local-profile", tasks=["t1"])
+        b = self.write("b", phase="RUNNING", worker="local-profile", reviewer="local-profile", tasks=["t2"])
+        self.status["t1"] = "done"
+        busy = cli.busy_profiles([a, b], board=self.board)
+        self.assertEqual(assign.pick_qa(pools, usage_of, NOW, LIMITS, taken=[], busy=busy), "local-profile")
+        self.status["t1"] = "running"
+        busy = cli.busy_profiles([a, b], board=self.board)
+        with self.assertRaisesRegex(assign.AssignError, "concurrency of 2"):
+            assign.pick_qa(pools, usage_of, NOW, LIMITS, taken=[], busy=busy)
+
     def test_a_qa_task_holds_the_profile_it_runs_on_until_it_ends(self):
         path = self.write("a", phase="RUNNING", worker="c", reviewer="c", tasks=["t1"],
                         qa={"sha": "h", "stage": "before", "task": "q1", "profile": "local-profile"})
