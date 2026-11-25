@@ -81,14 +81,16 @@ def _is_checkout(directory):
 
 
 def _files(root, exclude, problems):
-    """The files under `root`, links followed once per real target. A harness checkout's `tests` folder is skipped:
-    its fixtures name old paths on purpose."""
+    """The files under `root`, links followed once per real target. In a harness checkout (found by its marker file)
+    the tool's own text is skipped, at the checkout root only: `tests` and `agent_harness` (fixtures and generated
+    headers that name old paths on purpose) and `defaults/old-paths.txt`, the inventory itself."""
     root = Path(root)
     if root.is_file():
         yield root
         return
     seen = set()
     done = set()
+    own = set()
     def failed(error):
         problems.append(f"{error.filename}: not listed ({error.strerror or error})")
     for here, dirs, names in os.walk(root, followlinks=True, onerror=failed):
@@ -97,14 +99,17 @@ def _files(root, exclude, problems):
             dirs[:] = []
             continue
         seen.add(real)
-        skip = SKIP_DIRS | ({"tests"} if _is_checkout(here) else set())
+        checkout = _is_checkout(here)
+        if checkout:
+            own.add(os.path.join(os.path.realpath(here), "defaults", "old-paths.txt"))
+        skip = SKIP_DIRS | ({"tests", "agent_harness"} if checkout else set())
         dirs[:] = sorted(d for d in dirs if d not in skip and not fnmatch.fnmatch(d, "*.pre-split"))
         for name in sorted(names):
             if any(fnmatch.fnmatch(name, pattern) for pattern in SKIP_FILES):
                 continue
             path = Path(here) / name
             target = os.path.realpath(path)
-            if target in done or SKIP_DIRS & set(Path(target).parts):
+            if target in done or target in own or SKIP_DIRS & set(Path(target).parts):
                 continue
             done.add(target)
             relative = path.relative_to(root).as_posix()
