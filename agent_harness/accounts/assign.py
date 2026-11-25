@@ -6,6 +6,9 @@ never share a model family, or else of another pool of the same family. When no 
 `review.other_account` decides: "prefer" (the default) gives the reviewer the writer's own pool, "require" refuses.
 The limit gate holds for every pool, the writer's included.
 """
+from collections import Counter
+
+from . import endpoint
 from .governor import pressure, verdict
 
 
@@ -24,9 +27,33 @@ def check_other_account(value):
     return value
 
 
-def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_account=OTHER_ACCOUNT_DEFAULT):
-    """(worker profile, reviewer profile). `usage` maps a pool to its (five_hour, week); a pool missing from it
-    is unreadable and not chosen. A named profile is kept; the other is chosen around it."""
+def _verdict(reading, now, limits):
+    """(open, reason) of a pool from what it reported: its windows, or whether its endpoint answered."""
+    if isinstance(reading, endpoint.Reading):
+        return reading.up, reading.reason
+    return verdict(*reading, now, limits)
+
+
+def _pressure(reading, now, limits):
+    """A pool without windows has none to spend: it is as free as an idle one."""
+    return 0.0 if isinstance(reading, endpoint.Reading) else pressure(*reading, now, limits)
+
+
+def _free_of(pools, order, busy):
+    """The pools below their `concurrency`; `busy` lists the profile of every task running now."""
+    held = Counter(busy)
+    return [name for name in order if pools[name].concurrency is None or held[pools[name].profile] < pools[name].concurrency]
+
+
+def _may(pool, role):
+    return pool.roles is None or role in pool.roles
+
+
+def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_account=OTHER_ACCOUNT_DEFAULT, busy=()):
+    """(worker profile, reviewer profile). `usage` maps a pool to its (five_hour, week), or to an `endpoint.Reading`;
+    a pool missing from it is unreadable and not chosen. A named profile is kept; the other is chosen around it.
+    `busy` lists the profile of every running task: a pool at its `concurrency` is not chosen; a pool's `roles`
+    keep it from the roles it is not listed for."""
     check_other_account(other_account)
     if worker and reviewer:
         return worker, reviewer
@@ -36,11 +63,14 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_accou
         if named is not None and named not in by_profile:
             raise AssignError(f"no pool runs the profile {named!r}; profiles: {', '.join(by_profile) or 'none'}")
 
-    reasons = {name: verdict(*usage[name], now, limits) for name in order if name in usage}
+    reasons = {name: _verdict(usage[name], now, limits) for name in order if name in usage}
+    free = _free_of(pools, order, busy)
+    reasons.update({name: (False, f"at its concurrency of {pools[name].concurrency}")
+                    for name in order if name in reasons and reasons[name][0] and name not in free})
     open_pools = [name for name in order if reasons.get(name, (False,))[0]]
 
     def least(names):
-        return min(names, key=lambda name: (round(pressure(*usage[name], now, limits), 6), order.index(name)))
+        return min(names, key=lambda name: (round(_pressure(usage[name], now, limits), 6), order.index(name)))
 
     def closed():
         return "; ".join(f"{name}: {reason}" for name, (_, reason) in reasons.items() if name not in open_pools) \
@@ -48,7 +78,7 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_accou
 
     def partner(role, fixed):
         """The least busy open pool for `role` next to the pool `fixed` (or none): another family first."""
-        others = [name for name in open_pools if name != fixed]
+        others = [name for name in open_pools if name != fixed and _may(pools[name], role)]
         if fixed:
             others = [name for name in others if pools[name].client != pools[fixed].client] or others
         if not others and other_account == "prefer" and fixed in open_pools:
@@ -62,20 +92,24 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_accou
         return worker, pools[partner("reviewer", by_profile[worker])].profile
     if reviewer:
         return pools[partner("worker", by_profile[reviewer])].profile, reviewer
-    writer = least(open_pools) if open_pools else partner("worker", None)
+    writers = [name for name in open_pools if _may(pools[name], "worker")]
+    writer = least(writers) if writers else partner("worker", None)
     return pools[writer].profile, pools[partner("reviewer", writer)].profile
 
 
-def pick_qa(pools, usage, now, limits, taken=()):
+def pick_qa(pools, usage, now, limits, taken=(), busy=()):
     """The profile of the QA of the step `qa`: the QA is a role, an account only runs it. The least busy open pool
     among those whose profile wrote or reviewed nothing of the work (`taken`); when every open pool did, the least busy
     of them: the task is a session of its own, neither the author's nor the reviewer's."""
     order = [name for name, pool in pools.items() if pool.profile]
-    reasons = {name: verdict(*usage[name], now, limits) for name in order if name in usage}
-    open_pools = [name for name in order if reasons.get(name, (False,))[0]]
+    reasons = {name: _verdict(usage[name], now, limits) for name in order if name in usage}
+    free = _free_of(pools, order, busy)
+    reasons.update({name: (False, f"at its concurrency of {pools[name].concurrency}")
+                    for name in order if name in reasons and reasons[name][0] and name not in free})
+    open_pools = [name for name in order if reasons.get(name, (False,))[0] and _may(pools[name], "qa")]
     if not open_pools:
         closed = "; ".join(f"{name}: {reason}" for name, (_, reason) in reasons.items()) or "no pool could be read"
         raise AssignError(f"no open pool for the QA ({closed})")
     free = [name for name in open_pools if pools[name].profile not in set(taken)] or open_pools
-    best = min(free, key=lambda name: (round(pressure(*usage[name], now, limits), 6), order.index(name)))
+    best = min(free, key=lambda name: (round(_pressure(usage[name], now, limits), 6), order.index(name)))
     return pools[best].profile

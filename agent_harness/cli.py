@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .core import alarms, approvals, architect_split, board_requeue, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
-from .accounts import assign, usage
+from .accounts import assign, endpoint, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .client import connect_project, hooks as client_hooks, run_until
 from .settings import config
@@ -27,12 +27,16 @@ def pool_status(machine, now):
     rows = []
     for pool in machine.pools.values():
         row = {"pool": pool.name, "client": pool.client, "five_hour": None, "five_hour_resets": None,
-               "week": None, "week_resets": None}
+               "week": None, "week_resets": None, "state": None}
         try:
-            five_hour, week = read_pool(pool, now)
+            reading = read_pool(pool, now)
         except (usage.UsageError, OSError, ValueError) as error:
             rows.append({**row, "open": False, "reason": f"unreadable: {error}"})
             continue
+        if isinstance(reading, endpoint.Reading):      # no windows: the endpoint answers or it does not
+            rows.append({**row, "state": "up" if reading.up else "down", "open": reading.up, "reason": reading.reason})
+            continue
+        five_hour, week = reading
         is_open, reason = verdict(five_hour, week, now, machine.limits)
         rows.append({**row, "five_hour": five_hour.used_pct, "week": week.used_pct,
                      "five_hour_resets": five_hour.resets_at and five_hour.resets_at.isoformat(),
@@ -51,6 +55,9 @@ def print_table(rows):
     print(f"{'pool':<18}{'5h':>5}  {'resets':<12}{'week':>6}  {'resets':<12} state")
     for r in rows:
         state = "open" if r["open"] else f"closed: {r['reason']}"
+        if r.get("state"):      # an endpoint pool: up/down in place of the windows
+            print(f"{r['pool']:<18}{r['state']:>5}  {'-':<12}{'-':>6}  {'-':<12} {state}")
+            continue
         print(f"{r['pool']:<18}{pct(r['five_hour']):>5}  {at(r['five_hour_resets']):<12}{pct(r['week']):>6}  "
               f"{at(r['week_resets']):<12} {state}")
 
@@ -116,7 +123,29 @@ def pick_pair(machine, args):
                 except (usage.UsageError, OSError, ValueError) as error:
                     alarms.report(f"limits of {name} not read, it is not chosen: {error}")
     return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
-                            worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account)
+                            worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account,
+                            busy=busy_profiles(machine_run_files(machine)))
+
+
+def machine_run_files(machine):
+    """The run state files of every project of the machine."""
+    files = []
+    for project in machine.projects.values():
+        try:
+            files += kanban_run.run_files(state_dir_of(project.repo))
+        except (subprocess.CalledProcessError, OSError):     # a project whose repository is gone holds no run
+            continue
+    return files
+
+
+def busy_profiles(run_files):
+    """The profile of every task that runs now: the writer and the reviewer of each active run, once each."""
+    held = []
+    for path in run_files:
+        run = json.loads(Path(path).read_text())
+        if run.get("phase") in ACTIVE:
+            held += {run.get("worker"), run.get("reviewer")} - {None}
+    return held
 
 
 ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX", "STATUS_PENDING")

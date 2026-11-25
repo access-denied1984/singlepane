@@ -10,6 +10,8 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from . import endpoint
+
 MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
 CLAUDE_LINE = re.compile(r"^Current (session|week \(all models\)): (\d+)% used(?: · resets (.+))?$", re.M)
 RESET = re.compile(r"^([A-Z][a-z]{2}) (\d{1,2}), (\d{1,2})(?::(\d{2}))?(am|pm) \(UTC\)$")
@@ -137,7 +139,9 @@ def codex_models(binary="codex", timeout=30):
 
 
 def read_pool(pool, now):
-    """(five_hour, week) of a pool, read from its provider."""
+    """(five_hour, week) of a pool, read from its provider; an endpoint pool has no windows: its `endpoint.Reading`."""
+    if pool.kind == "endpoint":
+        return endpoint.check(pool)
     if pool.client == "claude":
         return claude_usage(pool.env.get("CLAUDE_CONFIG_DIR", "~/.claude"), now, binary=pool.binary)
     return codex_usage(pool.binary)
