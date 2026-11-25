@@ -930,6 +930,7 @@ class Tick(unittest.TestCase):
                 mock.patch.object(cli, "tracker_for", return_value=object()), \
                 mock.patch.object(cli, "pick_pair", return_value=("w", "r")), \
                 mock.patch.object(cli.planning, "build_port", return_value=self.Port()), \
+                mock.patch.object(cli.workers, "reconcile"), \
                 mock.patch.object(cli.kanban_run, "sweep", side_effect=lambda projects, *a, **k: swept.append(projects) or {}), \
                 mock.patch.object(cli.kanban_run, "start", side_effect=lambda *a, **k: started.append(a[1])), \
                 mock.patch.object(cli.modes, "started"), \

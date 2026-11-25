@@ -14,7 +14,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from agent_harness.core import stopping  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from agent_harness import cli  # noqa: E402
+from agent_harness.settings import config  # noqa: E402
+from agent_harness.core import stopping, workers  # noqa: E402
 from test_stop_workers import alive, start_worker, token  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -145,6 +149,91 @@ class BlockedTaskHook(RealBoard):
         self.assertFalse(alive(proc.pid))
         self.assertIn("ignored SIGTERM, killed with SIGKILL", done.stderr)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_harness_tick_runs_the_reconcile(self):
+        task_id, proc, grandchild = self.running_with_worker("blocked by hand", mode="plain")
+        self.run_hermes("block", task_id, "which contract?")
+        machine = config.Machine({}, {}, None, {})
+        with mock.patch.object(cli, "owner_kanban", self.board), \
+                mock.patch.object(cli, "controls_path_of_mode", return_value=self.tmp / "controls.json"), \
+                mock.patch.object(cli.modes, "load", return_value={"kind": "nonstop"}), \
+                mock.patch.object(cli.modes, "allowed", return_value=(0, "")), \
+                mock.patch.object(cli.modes, "last_start", return_value=None), \
+                mock.patch.object(cli.modes, "describe", return_value="mode"), \
+                mock.patch.object(cli, "active_runs", return_value=0), \
+                mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
+                mock.patch("builtins.print"):
+            cli.run_tick(machine, lambda text: None, False, self.tmp / "mode.json")
+        proc.wait(timeout=15)
+        self.assertFalse(alive(proc.pid))
+        self.assertFalse(alive(grandchild))
+
+
+SELF_BLOCK = """
+import json, os, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+print(child.pid, flush=True)
+sys.stdin.readline()                       # the test binds this process to the task, then lets it block itself
+task, reason, payload = sys.argv[1:4]
+subprocess.run(["hermes", "kanban", "block", task, reason], check=True, capture_output=True)
+hook = subprocess.run([sys.executable, "-m", "agent_harness.core.blocked_hook"], input=payload, capture_output=True,
+                      text=True, cwd=sys.argv[4])
+print(json.dumps(hook.stderr), flush=True)
+time.sleep(60)                             # a worker that does not exit after its own block
+"""
+
+
+class Reconcile(RealBoard):
+    """A plain `hermes kanban block` runs no config shell hook: the harness's own pass ends the worker."""
+
+    def test_a_plain_cli_block_leaves_a_worker_that_the_reconcile_ends(self):
+        for mode in ("plain", "ignore"):
+            task_id, proc, grandchild = self.running_with_worker(f"blocked {mode}", mode=mode)
+            kept, kept_proc, kept_grandchild = self.running_with_worker(f"still running {mode}", mode=mode)
+            self.run_hermes("block", task_id, "which contract?")   # no hook is fired: the CLI itself ends here
+            self.assertTrue(alive(proc.pid))
+            said = []
+            workers.reconcile(self.board, said.append, grace=0.5)
+            proc.wait(timeout=5)
+            self.assertFalse(alive(proc.pid))
+            self.assertFalse(alive(grandchild))
+            self.assertIn(f"{task_id}: no worker process alive", said)
+            if mode == "ignore":
+                self.assertTrue(any("ignored SIGTERM, killed with SIGKILL" in line for line in said), said)
+            self.assertIsNotNone(self.board("show", task_id)["runs"][-1]["ended_at"])
+            self.assertTrue(alive(kept_proc.pid) and alive(kept_grandchild), "a running task keeps its worker")
+            again = []
+            workers.reconcile(self.board, again.append, grace=0.5)   # idempotent: nothing left, nothing said
+            self.assertEqual(again, [])
+
+    def test_a_worker_that_blocks_itself_is_ended_by_the_detached_reap_and_is_never_reported_gone_early(self):
+        task_id = self.task("self-blocking")
+        self.run_hermes("claim", task_id)
+        reason = "Stopped by the owner: by itself"
+        payload = json.dumps({"hook_event_name": "kanban_task_blocked", "profile": "claude-personal",
+                              "extra": {"task_id": task_id, "board": None, "assignee": "claude-personal",
+                                        "run_id": 1, "reason": reason}})
+        env = {**self.env, "HOME": str(self.tmp), "HARNESS_REAP_GRACE": "1"}
+        proc = subprocess.Popen([sys.executable, "-c", SELF_BLOCK, task_id, reason, payload, str(ROOT)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        grandchild = int(proc.stdout.readline())
+        self.procs.append((proc, grandchild))
+        with sqlite3.connect(self.db) as conn:
+            run_id = conn.execute("SELECT MAX(id) FROM task_runs WHERE task_id = ?", (task_id,)).fetchone()[0]
+            conn.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
+                         "VALUES (?, ?, 'worker_bound', ?, 1)",
+                         (task_id, run_id, json.dumps({"pid": proc.pid, "started_at": token(proc.pid)})))
+        proc.stdin.write("go\n")
+        proc.stdin.flush()
+        hook_said = json.loads(proc.stdout.readline())            # the hook ran inside the worker's own tree
+        self.assertNotIn("no worker process alive", hook_said)
+        self.assertIn(f"{task_id}: worker process {proc.pid} is the caller", hook_said)
+        self.assertFalse(alive(grandchild), "the worker's other children end at once")
+        proc.wait(timeout=20)                                       # the detached reap finishes the worker
+        self.assertFalse(alive(proc.pid))
+        self.assertEqual(self.status(task_id), "blocked")
+        self.assertIsNotNone(self.board("show", task_id)["runs"][-1]["ended_at"])
 
 
 if __name__ == "__main__":

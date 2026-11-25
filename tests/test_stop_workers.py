@@ -116,7 +116,7 @@ class EndWorkers(Cleanup):
 
     def test_the_caller_and_its_ancestors_are_never_ended(self):
         reports = workers.end([(os.getpid(), token(os.getpid()))], grace=0.1)
-        self.assertEqual(reports, [])
+        self.assertEqual(reports, [{"pid": os.getpid(), "how": "deferred"}])   # reported, never signalled
         self.assertTrue(alive(os.getpid()))
 
     def test_no_pid_means_nothing_to_end(self):
@@ -147,7 +147,7 @@ class StopAllEndsWorkers(Cleanup):
         proc, _ = self.spawn("plain")
         board = Board(shown_for(proc.pid))
         real = workers.end
-        workers.end = lambda pids, grace: [{"pid": proc.pid, "how": "alive"}]
+        workers.end = lambda pids, grace, spare=None: [{"pid": proc.pid, "how": "alive"}]
         self.addCleanup(setattr, workers, "end", real)
         with self.assertRaises(stopping.WorkerAlive) as raised:
             stopping.stop_all(board, self.path, say=lambda line: None)

@@ -72,6 +72,7 @@ class Cutover(LocalCase):
                 mock.patch.object(cli, "pick_pair", return_value=("w", "r")), \
                 mock.patch.object(cli.planning, "build_port", return_value=port), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
+                mock.patch.object(cli.workers, "reconcile"), \
                 mock.patch.object(cli, "start_pr_fixes", return_value=0), \
                 mock.patch.object(cli.subprocess, "run", no_gh), \
                 mock.patch.object(cli.kanban_run, "board_tasks", lambda ids: []), \
@@ -202,6 +203,7 @@ class Cutover(LocalCase):
         swept = []
         with mock.patch.object(cli.kanban_run, "sweep", side_effect=lambda ps, *a, **k: swept.append(
                 [p.name for p in ps]) or {}), \
+                mock.patch.object(cli.workers, "reconcile"), \
                 mock.patch.object(cli, "pin_comments", return_value=[]), \
                 mock.patch.object(cli, "sync_stacks", return_value={}), \
                 mock.patch.object(cli.subprocess, "run", return_value=mock.Mock(stdout="[]")):

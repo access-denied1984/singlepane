@@ -15,6 +15,7 @@ Hook entry in each worker profile's config.yaml:
 import hashlib
 import hmac
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -29,6 +30,7 @@ OWNER_MADE = "Stopped by the owner"
 REVIEW_LIMIT = "Review limit:"            # review_cap.LIMIT_REASON: the reviewer's block at the round limit
 DEFAULT_HOME = Path.home() / ".hermes"   # the route and its secret live in the default profile, not the worker's
 STATE = DEFAULT_HOME / "harness-blocked"
+REAP_LOG = DEFAULT_HOME / "logs" / "harness-reap.log"
 HOOK_GRACE = 5.0                          # seconds a worker gets after SIGTERM before SIGKILL
 REPEAT_LIMIT = 2                          # the board's own BLOCK_RECURRENCE_LIMIT
 
@@ -90,9 +92,30 @@ def board_events(task):
 
 
 def end_workers(task, shown, say=lambda line: print(line, file=sys.stderr)):
-    """A blocked task keeps no worker: ends the worker processes of its latest run with their children (the hook's own
-    caller chain is spared, so a worker that blocks itself exits by itself). Returns the pids still alive."""
-    return workers.end_task(shown, task, say, HOOK_GRACE)
+    """A blocked task keeps no worker: ends the worker processes of its latest run with their children, the fast path
+    of `workers.reconcile`. A worker that blocked itself is this hook's own parent: it is not signalled here but left
+    to exit by itself, and a detached `reap` ends it after `HOOK_GRACE` if it does not. Returns the pids not known
+    to be gone."""
+    left = workers.end_task(shown, task, say, HOOK_GRACE)
+    if left:
+        spawn_reap(task)
+    return left
+
+
+def spawn_reap(task):
+    """Starts `reap` in its own session, so it outlives the worker whose tree this hook runs in."""
+    log = REAP_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as out:
+        subprocess.Popen([sys.executable, "-m", "agent_harness.core.blocked_hook", "reap", task],
+                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def reap(task):
+    """`python -m agent_harness.core.blocked_hook reap <task>`: ends what is left of the blocked task's worker."""
+    wait = float(os.environ.get("HARNESS_REAP_GRACE", HOOK_GRACE))
+    left = workers.reap(lambda *args: board_show(args[1]), task, lambda line: print(line, flush=True), wait, HOOK_GRACE)
+    return 1 if left else 0
 
 
 def post_wake(body):
@@ -125,4 +148,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["reap"]:
+        sys.exit(reap(sys.argv[2]))
     main()

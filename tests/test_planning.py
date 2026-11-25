@@ -334,6 +334,7 @@ class Tick(ForgejoGraph):
                 mock.patch.object(cli.planning, "build_port", **(
                     {"wraps": planning.build_port} if keep_port
                     else {"return_value": port or ForgejoPort(tracker_flow, watch=project.skip_labels)})), \
+                mock.patch.object(cli.workers, "reconcile"), \
                 mock.patch.object(cli.kanban_run, "sweep", forbidden), \
                 mock.patch.object(cli.kanban_run, "start", forbidden), \
                 mock.patch.object(cli, "pin_comments", forbidden), \
@@ -415,6 +416,7 @@ class PullRequestQueue(unittest.TestCase):
                 mock.patch.object(cli, "active_runs", return_value=0), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
                 mock.patch.object(cli, "start_pr_fixes", return_value=0), \
+                mock.patch.object(cli.workers, "reconcile"), \
                 mock.patch.object(cli.kanban_run, "sweep", return_value={}), \
                 mock.patch.object(cli.kanban_run, "start", side_effect=lambda *a, **k: started.append((a[1], k["on_prs"]))), \
                 mock.patch.object(cli, "pick_pair", return_value=("w", "r")), \
