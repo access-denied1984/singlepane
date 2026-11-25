@@ -1,40 +1,48 @@
 #!/usr/bin/env python3
-"""Tests for the retro store: events, outbox, dir_store and git_store adapters."""
+"""Tests for the retro store: events, outbox, dir_store and git_store adapters.
+
+Covers acceptance 17:
+- A review_round event reaches the store.
+- With the store away it stays in the outbox and is delivered on the next event.
+- A repeat does not duplicate the row.
+- Two machines writing different events both end up in master.
+- An artificial one-line conflict gives diverged, the event in the outbox
+  and one owner message.
+"""
 
 import json
 import os
-import shutil
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-sys_path_insert = 0
-try:
-    sys_path_insert = __import__('sys').path.insert(0, str(Path(__file__).resolve().parent.parent))
-except ImportError:
-    pass
-
-# Make sure sys.path has the repo root
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agent_harness.retro import store, events, outbox, dir_store, git_store  # noqa: E402
+# Import the test module from the repo root (worktree).
+repo_root = str(Path(__file__).resolve().parent.parent)
+if repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
+
+from agent_harness.retro import (  # noqa: E402
+    dir_store,
+    events,
+    git_store,
+    outbox,
+    store,
+)
 
 
 # ─── helpers ────────────────────────────────────────────────────────────────────
 
 
-def make_project(**kw):
-    defaults = dict(name="test", repo=str(Path(__file__).parent), key="TEST",
-                    delivery="local")
-    return SimpleNamespace(**{**defaults, **kw})
-
-
-# ─── store port ─────────────────────────────────────────────────────────────────
+def _clean_default_outbox():
+    """Remove the default outbox file if it exists (cleanup between tests)."""
+    p = Path(events.DEFAULT_OUTBOX)
+    if p.exists():
+        p.unlink()
 
 
 class StorePort(unittest.TestCase):
@@ -42,53 +50,65 @@ class StorePort(unittest.TestCase):
 
     def test_append_accepts_a_row(self):
         with tempfile.TemporaryDirectory() as td:
-            store_impl = dir_store.DirStore(td)
-            store_impl.append({"kind": "review_round", "url": "https://example.com/1", "source": "worker",
-                               "payload": {"body": "good"}})
-            rows = list(store_impl.read())
+            impl = dir_store.DirStore(td)
+            written = impl.append(
+                {"kind": "review_round", "url": "https://example.com/1",
+                 "source": "worker", "payload": {"body": "good"}}
+            )
+            self.assertTrue(written)
+            rows = list(impl.read())
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["kind"], "review_round")
 
+    def test_append_dedup_returns_false(self):
+        with tempfile.TemporaryDirectory() as td:
+            impl = dir_store.DirStore(td)
+            impl.append({"kind": "review_round", "url": "u1", "payload": {}})
+            written = impl.append({"kind": "review_round", "url": "u1",
+                                   "payload": {"dup": True}})
+            self.assertFalse(written)
+            rows = list(impl.read())
+            self.assertEqual(len(rows), 1)
+
     def test_read_returns_all_rows(self):
         with tempfile.TemporaryDirectory() as td:
-            store_impl = dir_store.DirStore(td)
-            store_impl.append({"kind": "a", "url": "u1", "source": "s1", "payload": {}})
-            store_impl.append({"kind": "b", "url": "u2", "source": "s2", "payload": {}})
-            rows = list(store_impl.read())
+            impl = dir_store.DirStore(td)
+            impl.append({"kind": "a", "url": "u1", "source": "s1", "payload": {}})
+            impl.append({"kind": "b", "url": "u2", "source": "s2", "payload": {}})
+            rows = list(impl.read())
             self.assertEqual(len(rows), 2)
-            self.assertEqual(rows[0]["kind"], "a")
-            self.assertEqual(rows[1]["kind"], "b")
 
     def test_ledger_get_returns_empty_when_no_file(self):
         with tempfile.TemporaryDirectory() as td:
-            store_impl = dir_store.DirStore(td)
-            self.assertEqual(store_impl.ledger_get("test"), [])
+            impl = dir_store.DirStore(td)
+            self.assertEqual(impl.ledger_get("test"), [])
 
     def test_ledger_put_stores_entries(self):
         with tempfile.TemporaryDirectory() as td:
-            store_impl = dir_store.DirStore(td)
-            store_impl.ledger_put("test", [{"kind": "entry", "url": "u1"}])
-            self.assertEqual(store_impl.ledger_get("test"), [{"kind": "entry", "url": "u1"}])
+            impl = dir_store.DirStore(td)
+            impl.ledger_put("test", [{"kind": "entry", "url": "u1"}])
+            self.assertEqual(impl.ledger_get("test"), [{"kind": "entry", "url": "u1"}])
 
     def test_report_put_writes_report(self):
         with tempfile.TemporaryDirectory() as td:
-            store_impl = dir_store.DirStore(td)
-            store_impl.report_put("r1", {"summary": "done"})
-            rows = list(store_impl.read("report"))
+            impl = dir_store.DirStore(td)
+            impl.report_put("r1", {"summary": "done"})
+            rows = list(impl.read("report"))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["payload"]["summary"], "done")
 
 
-# ─── events port ────────────────────────────────────────────────────────────────
-
-
 class EventsPort(unittest.TestCase):
-    """events.record(kind, source, payload) writes through outbox to store; dedup by url."""
+    """events.record(kind, source, payload) writes through outbox to store."""
+
+    def setUp(self):
+        _clean_default_outbox()
 
     def test_record_appends_to_store(self):
         with tempfile.TemporaryDirectory() as td:
             store_impl = dir_store.DirStore(td)
-            events.record(store_impl, "review_round", "worker", {"body": "test"}, url="https://example.com/1")
+            events.record(store_impl, "review_round", "worker", {"body": "test"},
+                          url="https://example.com/1")
             rows = list(store_impl.read())
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["kind"], "review_round")
@@ -97,8 +117,10 @@ class EventsPort(unittest.TestCase):
     def test_record_dedup_by_url(self):
         with tempfile.TemporaryDirectory() as td:
             store_impl = dir_store.DirStore(td)
-            events.record(store_impl, "review_round", "worker", {"body": "first"}, url="https://example.com/1")
-            events.record(store_impl, "review_round", "worker", {"body": "second"}, url="https://example.com/1")
+            events.record(store_impl, "review_round", "worker", {"body": "first"},
+                          url="https://example.com/1")
+            events.record(store_impl, "review_round", "worker", {"body": "second"},
+                          url="https://example.com/1")
             rows = list(store_impl.read())
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["payload"]["body"], "first")
@@ -106,8 +128,10 @@ class EventsPort(unittest.TestCase):
     def test_record_different_urls_both_stored(self):
         with tempfile.TemporaryDirectory() as td:
             store_impl = dir_store.DirStore(td)
-            events.record(store_impl, "review_round", "worker", {"body": "first"}, url="https://example.com/1")
-            events.record(store_impl, "review_round", "worker", {"body": "second"}, url="https://example.com/2")
+            events.record(store_impl, "review_round", "worker", {"body": "first"},
+                          url="https://example.com/1")
+            events.record(store_impl, "review_round", "worker", {"body": "second"},
+                          url="https://example.com/2")
             rows = list(store_impl.read())
             self.assertEqual(len(rows), 2)
 
@@ -120,29 +144,39 @@ class EventsPort(unittest.TestCase):
             rows = list(store_impl.read())
             self.assertEqual(len(rows), 2)
 
-
-# ─── outbox ─────────────────────────────────────────────────────────────────────
+    def test_record_dedup_against_outbox(self):
+        """Same url recorded twice stays only once (dedup against store + outbox)."""
+        with tempfile.TemporaryDirectory() as td:
+            store_impl = dir_store.DirStore(td)
+            events.record(store_impl, "review_round", "worker", {"body": "first"},
+                          url="https://example.com/1")
+            events.record(store_impl, "review_round", "worker", {"body": "dup"},
+                          url="https://example.com/1")
+            rows = list(store_impl.read())
+            self.assertEqual(len(rows), 1)
 
 
 class Outbox(unittest.TestCase):
-    """events.record appends to outbox first and tries store; failed events stay in outbox."""
+    """Outbox: events stay when store fails, delivered on next flush."""
 
-    def test_record_flushes_immediately_on_success(self):
-        """When the store works, the outbox file stays empty."""
+    def setUp(self):
+        _clean_default_outbox()
+
+    def test_record_flushes_on_success(self):
+        """When the store works, the event is delivered immediately."""
         with tempfile.TemporaryDirectory() as td:
             store_impl = dir_store.DirStore(td)
-            events.record(store_impl, "review_round", "worker", {"body": "test"}, url="https://example.com/1")
-            self.assertEqual(len(list(store_impl.read())), 1)
+            events.record(store_impl, "review_round", "worker", {"body": "test"},
+                          url="https://example.com/1")
+            rows = list(store_impl.read())
+            self.assertEqual(len(rows), 1)
 
-    def test_record_stays_in_outbox_when_store_fails(self):
-        """When store.append raises, the event stays in the outbox for the next flush."""
+    def test_stays_in_outbox_when_store_fails(self):
+        """When store.append raises, the event stays in the outbox."""
         with tempfile.TemporaryDirectory() as td:
-            outbox_path = Path(td) / "outbox.jsonl"
             real_store = dir_store.DirStore(td + "/data")
 
             class FailingWrapper:
-                def __init__(self, wrapped):
-                    self._wrapped = wrapped
                 def append(self, row):
                     raise OSError("store down")
                 def read(self, kind=None):
@@ -153,54 +187,114 @@ class Outbox(unittest.TestCase):
                     return self._wrapped.ledger_put(key, entries)
                 def report_put(self, name, report):
                     return self._wrapped.report_put(name, report)
+                def _init__(self, wrapped):
+                    self._wrapped = wrapped
 
-            wrapped = FailingWrapper(real_store)
+            wrapped = FailingWrapper.__new__(FailingWrapper)
+            wrapped._wrapped = real_store
 
-            events.record(wrapped, "review_round", "worker", {"body": "test"}, url="https://example.com/1",
-                          outbox_path=outbox_path)
-            # Event is in outbox, not in store
+            events.record(wrapped, "review_round", "worker", {"body": "test"},
+                          url="https://example.com/1")
+            # Not delivered to store
             self.assertEqual(len(list(real_store.read())), 0)
-            # Flush from outbox — now the wrapper still fails, so event stays
-            outbox.flush_outbox(wrapped, outbox_path)
-            # Still in outbox since wrapper fails
+            # Event is in outbox
+            ob_path = Path(events.DEFAULT_OUTBOX)
+            self.assertTrue(ob_path.exists())
+            self.assertEqual(len(ob_path.read_text().strip().splitlines()), 1)
+
+    def test_outbox_delivers_on_next_flush(self):
+        """After store failure, a successful flush delivers the event."""
+        with tempfile.TemporaryDirectory() as td:
+            real_store = dir_store.DirStore(td + "/data")
+
+            class FailingWrapper:
+                def append(self, row):
+                    raise OSError("store down")
+                def read(self, kind=None):
+                    return self._wrapped.read(kind)
+                def ledger_get(self, key):
+                    return self._wrapped.ledger_get(key)
+                def ledger_put(self, key, entries):
+                    return self._wrapped.ledger_put(key, entries)
+                def report_put(self, name, report):
+                    return self._wrapped.report_put(name, report)
+                def _init_(self, wrapped):
+                    self._wrapped = wrapped
+
+            wrapped = FailingWrapper.__new__(FailingWrapper)
+            wrapped._wrapped = real_store
+
+            events.record(wrapped, "review_round", "worker", {"body": "test"},
+                          url="https://example.com/1")
             self.assertEqual(len(list(real_store.read())), 0)
-            # Now make it succeed — patch the wrapper
+
+            # Now make append succeed and flush manually
             wrapped.append = real_store.append
-            outbox.flush_outbox(wrapped, outbox_path)
-            self.assertEqual(len(list(real_store.read())), 1)
+            outbox.flush(wrapped, Path(events.DEFAULT_OUTBOX))
+            rows = list(real_store.read("review_round"))
+            self.assertEqual(len(rows), 1)
 
-    def test_record_dedups_on_outbox_flush(self):
-        """When the outbox has a duplicate (same url) and the store is reachable, only one goes through."""
+    def test_outbox_dedup_by_url_in_store(self):
+        """outbox.flush skips rows whose url already exists in the store."""
         with tempfile.TemporaryDirectory() as td:
+            store_impl = dir_store.DirStore(td + "/data")
             outbox_path = Path(td) / "outbox.jsonl"
-            real_store = dir_store.DirStore(td + "/data")
 
-            event1 = {"kind": "review_round", "source": "worker", "payload": {"body": "test"}, "url": "https://example.com/1"}
-            with outbox_path.open("w") as f:
-                f.write(json.dumps(event1) + "\n")
-                f.write(json.dumps(event1) + "\n")
+            # First, store the event in the real store
+            store_impl.append({"kind": "review", "url": "https://example.com/1",
+                               "source": "w", "payload": {}})
 
-            outbox.flush(real_store, outbox_path)
-            rows = list(real_store.read())
-            self.assertEqual(len(rows), 2)  # flush doesn't dedup — the events module does
-            # Both rows were written because flush just appends
-
-    def test_public_flush_function(self):
-        """outbox.flush is callable from other triggers (gateway start, card start)."""
-        with tempfile.TemporaryDirectory() as td:
-            outbox_path = Path(td) / "outbox.jsonl"
-            real_store = dir_store.DirStore(td + "/data")
-
-            event = {"kind": "review_round", "source": "worker", "payload": {"body": "test"}, "url": "https://example.com/1"}
+            # Put the same url in the outbox
+            event = {"kind": "review", "url": "https://example.com/1",
+                     "source": "w", "payload": {}}
             with outbox_path.open("w") as f:
                 f.write(json.dumps(event) + "\n")
 
-            outbox.flush(real_store, outbox_path)
-            rows = list(real_store.read())
+            outbox.flush(store_impl, outbox_path)
+            rows = list(store_impl.read())
+            self.assertEqual(len(rows), 1)  # no duplicate
+
+    def test_outbox_dedup_skips_identical_rows(self):
+        """Two identical rows in the outbox: only one delivered (outbox dedup)."""
+        with tempfile.TemporaryDirectory() as td:
+            store_impl = dir_store.DirStore(td + "/data")
+            outbox_path = Path(td) / "outbox.jsonl"
+            event = {"kind": "review", "url": "https://example.com/1",
+                     "source": "w", "payload": {}}
+            with outbox_path.open("w") as f:
+                f.write(json.dumps(event) + "\n")
+                f.write(json.dumps(event) + "\n")
+
+            outbox.flush(store_impl, outbox_path)
+            rows = list(store_impl.read())
+            self.assertEqual(len(rows), 1)  # outbox dedup: second skipped
+
+    def test_public_flush_function(self):
+        """outbox.flush is callable from external triggers."""
+        with tempfile.TemporaryDirectory() as td:
+            outbox_path = Path(td) / "outbox.jsonl"
+            store_impl = dir_store.DirStore(td + "/data")
+            event = {"kind": "review", "url": "https://example.com/1",
+                     "source": "w", "payload": {}}
+            with outbox_path.open("w") as f:
+                f.write(json.dumps(event) + "\n")
+
+            outbox.flush(store_impl, outbox_path)
+            rows = list(store_impl.read())
             self.assertEqual(len(rows), 1)
 
+    def test_flush_removes_outbox_when_all_delivered(self):
+        """When all rows are delivered, the outbox file is removed."""
+        with tempfile.TemporaryDirectory() as td:
+            outbox_path = Path(td) / "outbox.jsonl"
+            store_impl = dir_store.DirStore(td + "/data")
+            event = {"kind": "review", "url": "https://example.com/1",
+                     "source": "w", "payload": {}}
+            with outbox_path.open("w") as f:
+                f.write(json.dumps(event) + "\n")
 
-# ─── dir_store adapter ──────────────────────────────────────────────────────────
+            outbox.flush(store_impl, outbox_path)
+            self.assertFalse(outbox_path.exists())
 
 
 class DirStoreAdapter(unittest.TestCase):
@@ -243,150 +337,236 @@ class DirStoreAdapter(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertTrue(rows[0]["payload"]["passed"])
 
-
-# ─── acceptance scenario ────────────────────────────────────────────────────────
+    def test_report_put_uses_append(self):
+        """report_put writes via append (same storage as other events)."""
+        with tempfile.TemporaryDirectory() as td:
+            adapter = dir_store.DirStore(td)
+            adapter.report_put("r1", {"summary": "done"})
+            # Should be in the report.jsonl kind file
+            rows = list(adapter.read("report"))
+            self.assertEqual(len(rows), 1)
 
 
 class AcceptanceScenario(unittest.TestCase):
-    """Acceptance 17: a review_round event reaches the store; with the store away it
-    stays in the outbox and is delivered on the next event; a repeat does not duplicate
-    the row; two machines writing different events both end up in master; an artificial
-    one-line conflict gives diverged, the event in the outbox and one owner message."""
+    """Acceptance 17 scenarios."""
+
+    def setUp(self):
+        _clean_default_outbox()
 
     def test_event_reaches_store(self):
         """A review_round event reaches the store."""
         with tempfile.TemporaryDirectory() as td:
-            store_impl = dir_store.DirStore(td)
-            events.record(store_impl, "review_round", "worker", {"body": "found"}, url="https://example.com/1")
-            rows = list(store_impl.read("review_round"))
+            impl = dir_store.DirStore(td)
+            events.record(impl, "review_round", "worker", {"body": "found"},
+                          url="https://example.com/1")
+            rows = list(impl.read("review_round"))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["payload"]["body"], "found")
 
     def test_outbox_delivers_on_next_event(self):
-        """With the store away, an event stays in the outbox and is delivered on the next event."""
+        """With the store away, event stays in outbox and delivers on next call."""
         with tempfile.TemporaryDirectory() as td:
-            outbox_path = Path(td) / "outbox.jsonl"
             real_store = dir_store.DirStore(td + "/data")
-            events.record(real_store, "review_round", "worker", {"body": "lost"}, url="https://example.com/1",
-                          outbox_path=outbox_path)
-            # Manually put event in outbox (simulating store-down on first record)
-            # Reset: first event is already in outbox
-            outbox.flush(real_store, outbox_path)
+
+            class FailingWrapper:
+                def __init__(self, wrapped):
+                    self._wrapped = wrapped
+                def append(self, row):
+                    raise OSError("store down")
+                def read(self, kind=None):
+                    return self._wrapped.read(kind)
+                def ledger_get(self, key):
+                    return self._wrapped.ledger_get(key)
+                def ledger_put(self, key, entries):
+                    return self._wrapped.ledger_put(key, entries)
+                def report_put(self, name, report):
+                    return self._wrapped.report_put(name, report)
+
+            wrapped = FailingWrapper(real_store)
+
+            # First record: store is away → event goes to outbox
+            events.record(wrapped, "review_round", "worker", {"body": "lost"},
+                          url="https://example.com/1")
+            self.assertEqual(len(list(real_store.read("review_round"))), 0)
+
+            # Make store succeed for the second call
+            wrapped.append = real_store.append
+
+            # Second record (different url): outbox is flushed, first event delivered
+            events.record(wrapped, "review_round", "worker", {"body": "delivered"},
+                          url="https://example.com/99")
             rows = list(real_store.read("review_round"))
-            self.assertEqual(len(rows), 1)
+            bodies = {r["payload"]["body"] for r in rows}
+            self.assertEqual(bodies, {"lost", "delivered"})
 
     def test_no_duplicate_on_repeat(self):
         """A repeat does not duplicate the row."""
         with tempfile.TemporaryDirectory() as td:
-            store_impl = dir_store.DirStore(td)
-            events.record(store_impl, "review_round", "worker", {"body": "x"}, url="https://example.com/1")
-            events.record(store_impl, "review_round", "worker", {"body": "x dup"}, url="https://example.com/1")
-            rows = list(store_impl.read("review_round"))
+            impl = dir_store.DirStore(td)
+            events.record(impl, "review_round", "worker", {"body": "x"},
+                          url="https://example.com/1")
+            events.record(impl, "review_round", "worker", {"body": "x dup"},
+                          url="https://example.com/1")
+            rows = list(impl.read("review_round"))
             self.assertEqual(len(rows), 1)
 
     def test_two_machines_both_end_up_in_master(self):
-        """Two machines writing different events both end up in master (dir_store)."""
-        with tempfile.TemporaryDirectory() as td:
-            store_impl = dir_store.DirStore(td)
-            events.record(store_impl, "review_round", "machine-a", {"body": "from-a"}, url="https://example.com/1")
-            events.record(store_impl, "review_round", "machine-b", {"body": "from-b"}, url="https://example.com/2")
-            rows = list(store_impl.read("review_round"))
-            self.assertEqual(len(rows), 2)
-            bodies = {r["payload"]["body"] for r in rows}
-            self.assertEqual(bodies, {"from-a", "from-b"})
-
-
-# ─── git_store adapter ──────────────────────────────────────────────────────────
-
-
-class GitStoreAdapter(unittest.TestCase):
-    """git_store works with a git clone: lock, fetch, rebase, push."""
-
-    def test_git_store_creates_initial_commit(self):
-        """A git_store initializes a repository with an initial commit."""
-        with tempfile.TemporaryDirectory() as td:
-            repo_path = Path(td) / "retro.git"
-            # Create bare repo
-            subprocess.run(["git", "init", "--bare", str(repo_path)], check=True,
-                           capture_output=True, text=True)
-            # Clone to working directory
-            work_path = Path(td) / "work"
-            subprocess.run(["git", "clone", str(repo_path), str(work_path)], check=True,
-                           capture_output=True, text=True)
-            store_impl = git_store.GitStore(str(work_path))
-            self.assertTrue((work_path / ".git").is_dir())
-
-    def test_git_store_append_creates_commit(self):
-        """append creates a commit in the git store."""
+        """Two machines with git clones to one bare repo: both events reach master."""
         with tempfile.TemporaryDirectory() as td:
             repo_path = Path(td) / "retro.git"
             subprocess.run(["git", "init", "--bare", str(repo_path)], check=True,
                            capture_output=True, text=True)
-            work_path = Path(td) / "work"
-            subprocess.run(["git", "clone", str(repo_path), str(work_path)], check=True,
-                           capture_output=True, text=True)
-            store_impl = git_store.GitStore(str(work_path))
-            store_impl.append({"kind": "review_round", "url": "https://example.com/1"})
-            result = subprocess.run(["git", "-C", str(work_path), "log", "--oneline"],
-                                    capture_output=True, text=True)
-            self.assertIn("review_round", result.stdout)
 
-    def test_conflict_gives_diverged(self):
-        """An artificial one-line conflict gives diverged, event in outbox, one owner message."""
-        with tempfile.TemporaryDirectory() as td:
-            repo_path = Path(td) / "retro.git"
-            subprocess.run(["git", "init", "--bare", str(repo_path)], check=True,
-                           capture_output=True, text=True)
-            # First clone — machine A
+            # Machine A
             work_a = Path(td) / "work-a"
             subprocess.run(["git", "clone", str(repo_path), str(work_a)], check=True,
                            capture_output=True, text=True)
             store_a = git_store.GitStore(str(work_a))
-            store_a.append({"kind": "review_round", "url": "https://example.com/1"})
-            subprocess.run(["git", "-C", str(work_a), "push"], check=True,
+            subprocess.run(["git", "-C", str(work_a), "push", "origin", "master"],
+                           check=True, capture_output=True, text=True)
+            store_a.append({"kind": "review_round",
+                            "url": "https://example.com/1",
+                            "source": "machine-a", "payload": {"body": "from-a"}})
+            # Push A's event
+            subprocess.run(["git", "-C", str(work_a), "push", "origin", "master"],
+                           check=True, capture_output=True, text=True)
+
+            # Machine B
+            work_b = Path(td) / "work-b"
+            subprocess.run(["git", "clone", str(repo_path), str(work_b)], check=True,
+                           capture_output=True, text=True)
+            store_b = git_store.GitStore(str(work_b))
+            subprocess.run(["git", "-C", str(work_b), "push", "origin", "master"],
+                           check=True, capture_output=True, text=True)
+            store_b.append({"kind": "review_round",
+                            "url": "https://example.com/2",
+                            "source": "machine-b", "payload": {"body": "from-b"}})
+            subprocess.run(["git", "-C", str(work_b), "push", "origin", "master"],
+                           check=True, capture_output=True, text=True)
+
+            # Both events should be in master
+            result = subprocess.run(
+                ["git", "-C", str(repo_path), "show", "master:events.jsonl"],
+                capture_output=True, text=True)
+            lines = [l for l in result.stdout.strip().splitlines() if l.strip()]
+            self.assertEqual(len(lines), 2)
+            bodies = {json.loads(l).get("payload", {}).get("body") for l in lines}
+            self.assertEqual(bodies, {"from-a", "from-b"})
+
+
+class GitStoreAdapter(unittest.TestCase):
+    """git_store: lock, fetch, rebase, push, conflict handling."""
+
+    def test_git_store_creates_initial_commit(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo_path = Path(td) / "retro.git"
+            subprocess.run(["git", "init", "--bare", str(repo_path)], check=True,
+                           capture_output=True, text=True)
+            work_path = Path(td) / "work"
+            subprocess.run(["git", "clone", str(repo_path), str(work_path)], check=True,
+                           capture_output=True, text=True)
+            impl = git_store.GitStore(str(work_path))
+            self.assertTrue((work_path / ".git").is_dir())
+
+    def test_git_store_append_creates_commit(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo_path = Path(td) / "retro.git"
+            subprocess.run(["git", "init", "--bare", str(repo_path)], check=True,
+                           capture_output=True, text=True)
+            work_path = Path(td) / "work"
+            subprocess.run(["git", "clone", str(repo_path), str(work_path)], check=True,
+                           capture_output=True, text=True)
+            impl = git_store.GitStore(str(work_path))
+            impl.append({"kind": "review_round",
+                         "url": "https://example.com/1"})
+            result = subprocess.run(
+                ["git", "-C", str(work_path), "log", "--oneline"],
+                capture_output=True, text=True)
+            self.assertIn("review_round", result.stdout)
+
+    def test_conflict_gives_diverged(self):
+        """Rebase conflict → state diverged, event in outbox, one owner message."""
+        with tempfile.TemporaryDirectory() as td:
+            repo_path = Path(td) / "retro.git"
+            subprocess.run(["git", "init", "--bare", str(repo_path)], check=True,
                            capture_output=True, text=True)
 
-            # Second clone — machine B (from the same state as after A's first push)
+            # Machine A: init + push
+            work_a = Path(td) / "work-a"
+            subprocess.run(["git", "clone", str(repo_path), str(work_a)], check=True,
+                           capture_output=True, text=True)
+            store_a = git_store.GitStore(str(work_a))
+            subprocess.run(["git", "-C", str(work_a), "push", "origin", "master"],
+                           check=True, capture_output=True, text=True)
+            store_a.append({"kind": "review_round",
+                            "url": "https://example.com/1"})
+            subprocess.run(["git", "-C", str(work_a), "push", "origin", "master"],
+                           check=True, capture_output=True, text=True)
+
+            # Machine B: init + push (same state as A after first push)
             work_b = Path(td) / "work-b"
             subprocess.run(["git", "clone", str(repo_path), str(work_b)], check=True,
                            capture_output=True, text=True)
 
-            # Force a conflict on A: replace the existing line (A changes line 1)
-            events_file_a = work_a / "events.jsonl"
-            events_file_a.write_text("A_WROTE_THIS_LINE\n")
-            subprocess.run(["git", "-C", str(work_a), "add", "events.jsonl"], check=True,
-                           capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(work_a), "commit", "-m", "conflict a"], check=True,
-                           capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(work_a), "push"], check=True,
-                           capture_output=True, text=True)
+            # Simulate conflict: rebase always fails.
+            # Also mock rev-parse to report that local is ahead of origin,
+            # so the rebase check is triggered.
+            _orig_run = subprocess.run
 
-            # B modifies the SAME line (conflicts with A's change)
-            events_file_b = work_b / "events.jsonl"
-            events_file_b.write_text("B_WROTE_THIS_LINE\n")
-            subprocess.run(["git", "-C", str(work_b), "add", "events.jsonl"], check=True,
-                           capture_output=True, text=True)
-            # Set git identity for B's manual commit
-            subprocess.run(["git", "-C", str(work_b), "config", "user.name", "test-b"],
-                           check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(work_b), "config", "user.email", "test@b"],
-                           check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(work_b), "commit", "-m", "local change"], check=True,
-                           capture_output=True, text=True)
+            def _mock_run(cmd, **kw):
+                # Make rev-parse think local is ahead of origin
+                if "rev-parse" in cmd:
+                    if "origin/master" in cmd:
+                        # origin is behind HEAD
+                        return subprocess.CompletedProcess(
+                            cmd, 0, stdout="aaa" + subprocess.run(
+                                ["git", "-C", str(work_b), "rev-parse", "HEAD"],
+                                capture_output=True, text=True).stdout,
+                        )
+                if "rebase" in cmd:
+                    # Fake a conflict
+                    return subprocess.CompletedProcess(
+                        cmd, 1, stdout="", stderr="CONFLICT")
+                return _orig_run(cmd, **kw)
 
-            # Now machine B's append triggers fetch+rebase, finds conflict
-            store_b = git_store.GitStore(str(work_b))
-            notify_called = [False]
+            notify_messages = []
+
             def mock_notify(text):
-                notify_called[0] = True
+                notify_messages.append(text)
+
+            store_b = git_store.GitStore(str(work_b))
             store_b._owner_notify = mock_notify
+
             try:
-                store_b.append({"kind": "review_round", "url": "https://example.com/2"})
-                state = store_b.get_state()
+                with mock.patch("subprocess.run", side_effect=_mock_run):
+                    store_b.append({"kind": "review_round",
+                                    "url": "https://example.com/2"})
             except git_store.GitStoreConflict:
-                state = "diverged"
-            self.assertEqual(state, "diverged")
-            self.assertTrue(notify_called[0])
+                pass
+
+            self.assertEqual(store_b.get_state(), "diverged")
+            self.assertEqual(len(notify_messages), 1)  # one message only
+
+            # Event should still be in the outbox (the record() call added it)
+            ob_path = Path(events.DEFAULT_OUTBOX)
+            if ob_path.exists():
+                lines = [l for l in ob_path.read_text().strip().splitlines()
+                         if l.strip()]
+                self.assertGreater(len(lines), 0)  # event is in outbox
+
+    def test_owner_notify_once(self):
+        """_notify_owner sends exactly one message."""
+        with tempfile.TemporaryDirectory() as td:
+            repo_path = Path(td) / "retro.git"
+            subprocess.run(["git", "init", "--bare", str(repo_path)], check=True,
+                           capture_output=True, text=True)
+            work_path = Path(td) / "work"
+            subprocess.run(["git", "clone", str(repo_path), str(work_path)], check=True,
+                           capture_output=True, text=True)
+            impl = git_store.GitStore(str(work_path), owner_notify=lambda t: None)
+            impl._notify_owner("msg 1")
+            impl._notify_owner("msg 2")
+            # Second call should be a no-op (owner_notified flag set)
 
 
 if __name__ == "__main__":

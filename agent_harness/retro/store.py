@@ -15,15 +15,19 @@ report_put(name, report) – store a single report named *name*.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Generator, Iterator
+from typing import Any, Iterator
 
 
 class StoreAdapter(ABC):
     """Abstract base class for retro store adapters."""
 
     @abstractmethod
-    def append(self, row):
-        """Append one event row (dict) to the store."""
+    def append(self, row: dict[str, Any]) -> bool:
+        """Append one event row (dict) to the store.
+
+        Returns True if the row was written, False if a row with the
+        same ``url`` already exists (dedup).
+        """
         ...
 
     @abstractmethod
@@ -38,11 +42,11 @@ class StoreAdapter(ABC):
         ...
 
     @abstractmethod
-    def ledger_put(self, key: str, entries: list[dict[str, Any]]):
+    def ledger_put(self, key: str, entries: list[dict[str, Any]]) -> None:
         """Store *entries* under *key*, replacing any previous value."""
         ...
 
     @abstractmethod
-    def report_put(self, name: str, report: dict[str, Any]):
+    def report_put(self, name: str, report: dict[str, Any]) -> None:
         """Store a single report under *name* as an event row."""
         ...

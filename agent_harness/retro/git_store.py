@@ -11,8 +11,10 @@ Each ``append`` performs a locked write:
        * If rebase succeeds, push.
        * If rebase conflicts → ``rebase --abort``, set state to
          ``"diverged"``, leave the event in the outbox, and send one
-         owner message.
-    4. On push refusal, retry up to 3 times.
+         owner message (via ``owner_notify`` callable).
+    4. On push refusal, refetch+rebase and retry up to 3 times.
+       After 3 failures reset to origin/master and raise
+       ``GitStoreConflict`` (event stays in outbox).
 
 When the store is first created, an initial ``events.jsonl`` with a
 placeholder commit is made.
@@ -20,7 +22,6 @@ placeholder commit is made.
 
 import fcntl
 import json
-import os
 import subprocess
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from .store import StoreAdapter
 class GitStoreConflict(Exception):
     """Raised when a git rebase conflict prevents delivery."""
 
-    def __init__(self, outbox_path):
+    def __init__(self, outbox_path=None):
         self.outbox_path = outbox_path
         super().__init__("diverged")
 
@@ -42,17 +43,16 @@ class GitStore(StoreAdapter):
 
     def __init__(self, worktree_path, owner_notify=None):
         self._worktree = Path(worktree_path).expanduser()
-        self._owner_notify = owner_notify  # callable(text) for divergence messages
+        self._owner_notify = owner_notify
         self._state = None
+        self._owner_notified = False
         events_file = self._worktree / "events.jsonl"
-        # Ensure git identity is set (needed for commits)
         self._ensure_git_identity()
         if not (self._worktree / ".git").exists() or not events_file.exists():
             self._init_store()
 
     def _ensure_git_identity(self):
         """Set git user identity if not already configured."""
-        # Check if user.name is set
         r = subprocess.run(
             ["git", "-C", str(self._worktree), "config", "user.name"],
             capture_output=True, text=True,
@@ -63,7 +63,8 @@ class GitStore(StoreAdapter):
                 check=True, capture_output=True, text=True,
             )
             subprocess.run(
-                ["git", "-C", str(self._worktree), "config", "user.email", "harness@localhost"],
+                ["git", "-C", str(self._worktree), "config", "user.email",
+                 "harness@localhost"],
                 check=True, capture_output=True, text=True,
             )
 
@@ -75,13 +76,13 @@ class GitStore(StoreAdapter):
             ["git", "-C", str(self._worktree), "init"],
             check=True, capture_output=True, text=True,
         )
-        # Set git identity if not already set
         subprocess.run(
             ["git", "-C", str(self._worktree), "config", "user.name", "harness"],
             check=True, capture_output=True, text=True,
         )
         subprocess.run(
-            ["git", "-C", str(self._worktree), "config", "user.email", "harness@localhost"],
+            ["git", "-C", str(self._worktree), "config", "user.email",
+             "harness@localhost"],
             check=True, capture_output=True, text=True,
         )
         subprocess.run(
@@ -99,8 +100,16 @@ class GitStore(StoreAdapter):
     def append(self, row):
         """Append *row* to ``events.jsonl`` under a lock.
 
-        Raises GitStoreConflict when a rebase conflict is detected.
+        Returns True if written, False if dedup (same url exists).
+        Raises GitStoreConflict on rebase conflict or after push retries.
         """
+        # Dedup by url before committing
+        url = row.get("url")
+        if url is not None:
+            for existing in self.read():
+                if existing.get("url") == url:
+                    return False
+
         lock_path = self._worktree / self.LOCK_PATH
         lock_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -108,6 +117,9 @@ class GitStore(StoreAdapter):
             fcntl.flock(lock_file, fcntl.LOCK_EX)
             try:
                 self._deliver_row(row)
+                return True
+            except GitStoreConflict:
+                raise
             finally:
                 fcntl.flock(lock_file, fcntl.LOCK_UN)
 
@@ -115,54 +127,43 @@ class GitStore(StoreAdapter):
         """Perform fetch → rebase → append → push under the lock."""
         events_file = self._worktree / "events.jsonl"
         origin = self._get_origin()
+        if origin is None:
+            raise GitStoreConflict(events_file)
 
-        # 1. Fetch origin (may be empty on first run)
-        fetch_result = subprocess.run(
-            ["git", "-C", str(self._worktree), "fetch", origin or "origin"],
+        # 1. Fetch origin
+        fetch = subprocess.run(
+            ["git", "-C", str(self._worktree), "fetch", origin],
             capture_output=True, text=True, timeout=30,
         )
+        if fetch.returncode != 0:
+            raise GitStoreConflict(events_file)
 
-        # 2. Rebase on top of origin (skip if origin has no commits)
-        remote_branch = f"{origin}/master" if origin else "origin/master"
-        rebase_skip = False
-        # Check if the remote branch exists
-        ls_remote = subprocess.run(
-            ["git", "-C", str(self._worktree), "ls-remote", origin or "origin", "refs/heads/master"],
-            capture_output=True, text=True, timeout=30,
+        # 2. Rebase on top of origin (skip if already at origin/master)
+        remote_branch = f"{origin}/master"
+        # Check if we need to rebase at all
+        head_res = subprocess.run(
+            ["git", "-C", str(self._worktree), "rev-parse", "HEAD"],
+            capture_output=True, text=True,
         )
-        if not ls_remote.stdout.strip():
-            # No commits on origin/master yet — skip rebase
-            rebase_skip = True
-
-        if not rebase_skip:
-            try:
-                result = subprocess.run(
-                    ["git", "-C", str(self._worktree), "rebase", remote_branch],
-                    capture_output=True, text=True, timeout=30,
-                )
-                if result.returncode != 0:
-                    # Rebase conflict
-                    subprocess.run(
-                        ["git", "-C", str(self._worktree), "rebase", "--abort"],
-                        capture_output=True, text=True,
-                    )
-                    self._state = "diverged"
-                    if self._owner_notify:
-                        self._owner_notify(
-                            f"⛔ retro: git rebase conflict — events may be "
-                            f"incomplete. Event left in outbox for retry."
-                        )
-                    raise GitStoreConflict(events_file)
-            except subprocess.TimeoutExpired:
+        origin_res = subprocess.run(
+            ["git", "-C", str(self._worktree), "rev-parse", remote_branch],
+            capture_output=True, text=True,
+        )
+        # If origin/master doesn't exist (empty bare repo), no rebase needed
+        if (head_res.returncode == 0 and origin_res.returncode == 0
+                and head_res.stdout.strip() != origin_res.stdout.strip()):
+            rebase = subprocess.run(
+                ["git", "-C", str(self._worktree), "rebase", remote_branch],
+                capture_output=True, text=True, timeout=30,
+            )
+            if rebase.returncode != 0:
                 subprocess.run(
                     ["git", "-C", str(self._worktree), "rebase", "--abort"],
                     capture_output=True, text=True,
                 )
                 self._state = "diverged"
-                if self._owner_notify:
-                    self._owner_notify(
-                        "⛔ retro: rebase timed out — events may be incomplete."
-                    )
+                self._notify_owner("⛔ retro: git rebase conflict — events may be "
+                                   "incomplete. Event left in outbox for retry.")
                 raise GitStoreConflict(events_file)
 
         # 3. Append the row
@@ -174,38 +175,62 @@ class GitStore(StoreAdapter):
             ["git", "-C", str(self._worktree), "add", "events.jsonl"],
             capture_output=True, text=True,
         )
-        commit_result = subprocess.run(
+        commit = subprocess.run(
             ["git", "-C", str(self._worktree), "commit",
              "-m", f"retro: {row.get('kind', 'event')}"],
             capture_output=True, text=True,
         )
-        # Ignore "nothing to commit" (exit 1) — rebase may have updated the file
-        if commit_result.returncode not in (0, 1):
+        # Exit 1 = nothing to commit (rebase updated the file); treat as success
+        if commit.returncode not in (0, 1):
             raise GitStoreConflict(events_file)
 
-        # 5. Push (retry up to 3 times)
+        # 5. Push (retry up to 3 times, refetching and rebasing between retries)
         for attempt in range(3):
-            result = subprocess.run(
+            push = subprocess.run(
                 ["git", "-C", str(self._worktree), "push",
-                 origin or "origin", "master"],
+                 origin, "master"],
                 capture_output=True, text=True, timeout=30,
             )
-            if result.returncode == 0:
-                return
-            # Push refused — retry
+            if push.returncode == 0:
+                return  # success
+            # Push refused — refetch and rebase before retry
             if attempt < 2:
-                continue
-            # After all retries failed, abort and raise
-            subprocess.run(
-                ["git", "-C", str(self._worktree), "rebase", "--abort"],
-                capture_output=True, text=True,
-            )
-            self._state = "diverged"
-            if self._owner_notify:
-                self._owner_notify(
-                    "⛔ retro: push refused after 3 retries — event in outbox."
+                refetch = subprocess.run(
+                    ["git", "-C", str(self._worktree), "fetch", origin],
+                    capture_output=True, text=True, timeout=30,
                 )
-            raise GitStoreConflict(events_file)
+                if refetch.returncode != 0:
+                    continue
+                rebase2 = subprocess.run(
+                    ["git", "-C", str(self._worktree), "rebase", remote_branch],
+                    capture_output=True, text=True, timeout=30,
+                )
+                if rebase2.returncode != 0:
+                    subprocess.run(
+                        ["git", "-C", str(self._worktree), "rebase", "--abort"],
+                        capture_output=True, text=True,
+                    )
+                    self._state = "diverged"
+                    self._notify_owner("⛔ retro: git rebase conflict during push retry — "
+                                       "event left in outbox.")
+                    raise GitStoreConflict(events_file)
+
+        # After 3 failed pushes: reset to origin, leave event in outbox
+        self._state = "diverged"
+        self._notify_owner("⛔ retro: push refused after 3 retries — event in outbox.")
+        subprocess.run(
+            ["git", "-C", str(self._worktree), "reset", "--hard",
+             f"{origin}/master"],
+            capture_output=True, text=True,
+        )
+        raise GitStoreConflict(events_file)
+
+    def _notify_owner(self, text):
+        """Send one owner notification via the provided callback."""
+        if not self._owner_notify or self._owner_notified:
+            return
+        self._owner_notify(text)
+        self._owner_notified = True
 
     def _get_origin(self):
         """Return the origin remote name or None."""
@@ -256,7 +281,19 @@ class GitStore(StoreAdapter):
             return []
 
     def ledger_put(self, key, entries):
-        """Write ledger entries, commit, and push."""
+        """Write ledger entries, commit, and push under the lock."""
+        # Must be called under the lock in append's context; for direct use
+        # we re-acquire the lock.
+        lock_path = self._worktree / self.LOCK_PATH
+        with open(str(lock_path), "w") as lock_fh:
+            fcntl.flock(lock_fh, fcntl.LOCK_EX)
+            try:
+                self._ledger_put_unlocked(key, entries)
+            finally:
+                fcntl.flock(lock_fh, fcntl.LOCK_UN)
+
+    def _ledger_put_unlocked(self, key, entries):
+        """Write ledger entries, commit, and push (no lock held)."""
         ledger_dir = self._worktree / "ledger"
         ledger_dir.mkdir(parents=True, exist_ok=True)
         path = ledger_dir / f"{key}.jsonl"
@@ -265,13 +302,21 @@ class GitStore(StoreAdapter):
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
         subprocess.run(
             ["git", "-C", str(self._worktree), "add", str(ledger_dir)],
-            check=True, capture_output=True, text=True,
+            capture_output=True, text=True,
         )
-        subprocess.run(
+        commit = subprocess.run(
             ["git", "-C", str(self._worktree), "commit",
              "-m", f"retro: ledger {key}"],
-            check=True, capture_output=True, text=True,
+            capture_output=True, text=True,
         )
+        if commit.returncode not in (0, 1):
+            return
+        origin = self._get_origin()
+        if origin:
+            subprocess.run(
+                ["git", "-C", str(self._worktree), "push", origin, "master"],
+                capture_output=True, text=True, timeout=30,
+            )
 
     # ── reports ─────────────────────────────────────────────────────────────
 

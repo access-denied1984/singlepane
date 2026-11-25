@@ -2,7 +2,7 @@
 
 Events are stored as ``<kind>.jsonl`` files under a directory.  Each line
 is a JSON object.  Ledger data goes into a ``ledger/<key>.jsonl`` file
-(one line per entry).  Reports go into ``reports/<name>.jsonl``.
+(one line per entry).  Reports are stored as event rows via ``append``.
 
 This adapter is used by tests and by a machine without a remote.
 """
@@ -23,11 +23,28 @@ class DirStore(StoreAdapter):
     # ── append ──────────────────────────────────────────────────────────────
 
     def append(self, row):
-        """Append *row* to the events file for its ``kind``."""
+        """Append *row* to the events file for its ``kind``.
+
+        Returns True if written, False if a row with the same ``url``
+        already exists.
+        """
         kind = row.get("kind", "events")
         path = self._root / f"{kind}.jsonl"
+        url = row.get("url")
+        # Dedup check
+        if url is not None:
+            if path.exists():
+                for line in path.read_text().splitlines():
+                    line = line.strip()
+                    if line:
+                        try:
+                            if json.loads(line).get("url") == url:
+                                return False
+                        except (json.JSONDecodeError, ValueError):
+                            pass
         with path.open("a") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return True
 
     # ── ledger ──────────────────────────────────────────────────────────────
 
@@ -57,12 +74,8 @@ class DirStore(StoreAdapter):
 
     def report_put(self, name, report):
         """Store a single report named *name* as an event row."""
-        report_dir = self._root / "reports"
-        report_dir.mkdir(parents=True, exist_ok=True)
         row = {"kind": "report", "name": name, "payload": report}
-        path = report_dir / f"{name}.jsonl"
-        with path.open("w") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        self.append(row)
 
     # ── helpers ───────────────────────────────────────────────────────────────
 
@@ -79,18 +92,19 @@ class DirStore(StoreAdapter):
 
     def read(self, kind=None):
         """Yield event rows from the events file (or a specific *kind* file).
-        Also reads from the reports directory when *kind* is ``"report"``."""
-        if kind == "report":
-            report_dir = self._root / "reports"
-            if report_dir.exists():
-                for path in sorted(report_dir.glob("*.jsonl")):
-                    yield from self._read_lines(path)
-            return
+        Also yields rows whose kind matches from the reports directory."""
         if kind is None:
-            # read all kind files
+            # read all kind files at root
             for path in sorted(self._root.glob("*.jsonl")):
                 yield from self._read_lines(path)
         else:
+            # First try a <kind>.jsonl file at root (covers report, review_round, etc.)
             path = self._root / f"{kind}.jsonl"
             if path.exists():
                 yield from self._read_lines(path)
+            # Also read from the reports directory for report kind
+            if kind == "report":
+                report_dir = self._root / "reports"
+                if report_dir.exists():
+                    for path in sorted(report_dir.glob("*.jsonl")):
+                        yield from self._read_lines(path)
