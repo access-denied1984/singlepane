@@ -49,9 +49,9 @@ closest category and is raised at the next retro.
 
 ## Recording
 
-- Records are made at the retro, from the data repository's `raw/`: the rounds of agent review saved by the implementer
-  (`core/review.md`, "Output") and the human comments `scripts/collect.py` fetched for the repositories in
-  `ledger/sources.json`. A record carries the comment's `url` or the round's file name in `run`; that is how
-  `scripts/collect.py --status` tells what is still unassessed.
+- Records are made at the retro, from the `retro_store`: the review rounds recorded as `review_round` events
+  (`core/review.md`, "Output") and the human comments `harness retro collect` fetched for the repositories in the
+  `sources` ledger. A record carries the comment's `url` or the round's `url` in `run`; that is how
+  `harness retro status` tells what is still unassessed.
 - Observations a reviewer listed as fine that a rule says are defects are recorded as `suppressed`.
 - Records are appended, never rewritten, except to fill `verdict`, `rule_existed` or `fix` later.

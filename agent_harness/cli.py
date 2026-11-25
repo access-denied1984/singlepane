@@ -15,7 +15,7 @@ from .core import alarms, approvals, architect_split, board_requeue, old_paths, 
 from .accounts import assign, endpoint, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .client import connect_project, hooks as client_hooks, review_rounds, run_until
-from .retro import events
+from .retro import collect, events, workflow
 from .retro.registry import make_store
 from .settings import config
 from .ports import tracker
@@ -936,6 +936,25 @@ def main(argv=None):
                        help="with --old-paths: skip paths (relative to their root) that match")
     path = commands.add_parser("path", help="print the folder of the harness clone that holds the named files")
     path.add_argument("name", help=f"one of: {', '.join(CLONE_PATHS)}")
+    retro = commands.add_parser("retro", help="the retro's review data: collect it, report what waits, read and keep it "
+                                "through the retro store (design §4)")
+    retro_actions = retro.add_subparsers(dest="action", required=True)
+    for name, text in (("collect", "fetch what is new for every source (pull request comments, owner messages)"),
+                       ("status", "what waits for the retro")):
+        one = retro_actions.add_parser(name, help=text)
+        one.add_argument("--project", help="only this project")
+        if name == "collect":
+            one.add_argument("--repo", help="only this GitHub repository (OWNER/NAME)")
+        else:
+            one.add_argument("--json", action="store_true", help="machine-readable")
+    read = retro_actions.add_parser("read", help="the rows of an event kind, one JSON object per line")
+    read.add_argument("kind", help="pr_comment, owner_correction, role_report, review_round, ...")
+    read.add_argument("--project", help="only this project")
+    read.add_argument("--unassessed", action="store_true", help="only rows no finding cites")
+    led = retro_actions.add_parser("ledger", help="a ledger (`sources`, `findings`): get, put (replace) or add from stdin")
+    led.add_argument("ledger_action", choices=("get", "put", "add"))
+    led.add_argument("key")
+    retro_actions.add_parser("report", help="store the report on stdin").add_argument("name")
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
@@ -1037,7 +1056,12 @@ def main(argv=None):
         machine = config.load(args.config)
         if machine.retro:
             from .retro.registry import make_store
-            make_store(machine)
+            try:
+                make_store(machine)
+            except Exception as error:      # a store that is away: retro still collects into the outbox
+                if args.command != "retro":
+                    raise
+                print(f"harness: retro store not reachable: {error}", file=sys.stderr)
         tracker.load_plugins(machine.tracker_plugins)
         alarms.sink = notifier(machine)
         if args.command == "kanban":
@@ -1054,8 +1078,10 @@ def main(argv=None):
             value = getattr(machine.projects[args.project], args.key)
             print(" ".join(value) if isinstance(value, (tuple, list)) else (value if value is not None else ""))
             return 0
+        if args.command == "retro":
+            return collect.run(args, machine) if args.action in ("collect", "status") else workflow.run(args, machine)
         if args.command == "watch":
-            return watch.run(machine)
+            return watch.run(machine, config=args.config)
         if args.command == "doctor":
             result = doctor.run(doctor.checks(machine))
             for problem in result["problems"]:

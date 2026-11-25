@@ -1,7 +1,9 @@
 """GitHub watch (`harness watch`, a user service): instead of a public webhook, conditional requests to the owner's
 notifications and to each project repository's events. GitHub answers 304 to an unchanged ETag without counting
 it against the rate limit; a new ETag means something happened (a comment, a review, a push, a merge), and one
-`harness tick` runs for the pass (`harness hook board-done`, under its lock). The first look only learns the ETags. The
+`harness tick` runs for the pass (`harness hook board-done`, under its lock) and so does an incremental
+`harness retro collect` (it takes the pull requests updated since its last run itself, so nothing here names the
+pull request that changed). The first look only learns the ETags. The
 interval is GitHub's X-Poll-Interval, never under a minute; the 15-minute tick timer stays as the reconcile.
 """
 import subprocess
@@ -69,15 +71,33 @@ def urls(machine):
 
 
 HOOK = [sys.executable, "-m", "agent_harness", "hook", "board-done"]
+COLLECT = [sys.executable, "-m", "agent_harness"]
+COLLECT_ARGS = ["retro", "collect"]
+COLLECT_TIMEOUT = 900
 
 
-def fire():
+def report(name, done):
+    """A step that exited nonzero is told on stderr with the end of what it said; the watch goes on."""
+    if done.returncode:
+        tail = (done.stderr or b"")[-500:]
+        tail = tail.decode(errors="replace") if isinstance(tail, bytes) else tail
+        print(f"harness watch: {name} exited {done.returncode}: {tail.strip()}", file=sys.stderr, flush=True)
+
+
+def fire(config=None):
     print(f"harness watch: GitHub changed, tick at {time.strftime('%H:%M:%S')}", flush=True)
-    subprocess.run(HOOK, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    report("board-done", subprocess.run(HOOK, stdin=subprocess.DEVNULL, capture_output=True, timeout=60))
+    collect = [*COLLECT, *(["--config", str(config)] if config else []), *COLLECT_ARGS]
+    try:
+        # the events it records wait in the outbox when the store is away; a failed collect is repeated on the next change
+        report("retro collect", subprocess.run(collect, stdin=subprocess.DEVNULL, capture_output=True,
+                                               timeout=COLLECT_TIMEOUT))
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"harness watch: retro collect: {error}", file=sys.stderr)
 
 
-def run(machine, sleep=time.sleep):
+def run(machine, sleep=time.sleep, config=None):
     feeds = Feeds(urls(machine))
     get = github_get(gh_token)
     while True:
-        sleep(feeds.check(get, fire))
+        sleep(feeds.check(get, lambda: fire(config)))
