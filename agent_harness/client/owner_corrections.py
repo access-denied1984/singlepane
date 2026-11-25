@@ -31,7 +31,10 @@ def bind_store():
     except config.ConfigError:
         return
     if machine.retro:
-        make_store(machine)
+        try:
+            make_store(machine)
+        except Exception:      # an unavailable store: events.record still enqueues to the outbox
+            return
 
 
 def unbound(action):
@@ -47,7 +50,10 @@ def known_urls():
     store = unbound(resolve_store)
     if store is None:
         return set()
-    return {row.get("url") for row in store.read(KIND)}
+    try:
+        return {row.get("url") for row in store.read(KIND)}
+    except Exception:          # an unreadable store: the outbox and the store dedupe by url on delivery
+        return set()
 
 
 def record(client, rows):

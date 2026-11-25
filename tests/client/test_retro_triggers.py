@@ -65,7 +65,12 @@ class Base(unittest.TestCase):
         return subprocess.run([*HARNESS, "hook", *args], input=json.dumps(payload or {}), capture_output=True,
                               text=True, timeout=60, cwd=ROOT, env={**self.env, **(env or {})})
 
-    def stored(self, kind):
+    def stored(self, kind, wait=False):
+        """The rows of `kind`; with `wait`, after the detached recorder of `board-done` finished."""
+        if wait:
+            deadline = time.time() + 15
+            while time.time() < deadline and not (self.data / f"{kind}.jsonl").exists():
+                time.sleep(0.1)
         path = self.data / f"{kind}.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
@@ -100,9 +105,17 @@ class BoardDone(Base):
         return {"hook_event_name": "kanban_task_completed", "profile": "codex",
                 "extra": {"task_id": task, "assignee": "codex", "run_id": 4}}
 
-    def test_a_finished_review_task_records_one_review_round_row(self):
+    def test_board_done_hands_the_completion_to_a_detached_recorder_and_answers_at_once(self):
         done = self.hook("board-done", payload=self.completed(), env=self.fake_hermes(REVIEWED))
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "{}"), done.stderr)
+        deadline = time.time() + 15
+        while time.time() < deadline and not self.stored("review_round"):
+            time.sleep(0.1)
+        self.assertEqual([r["url"] for r in self.stored("review_round")], ["board:t_1"])
+
+    def test_a_finished_review_task_records_one_review_round_row(self):
+        done = self.hook("review-round", payload=self.completed(), env=self.fake_hermes(REVIEWED))
+        self.assertEqual(done.returncode, 0, done.stderr)
         rows = self.stored("review_round")
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["kind"], rows[0]["source"], rows[0]["url"]), ("review_round", "board", "board:t_1"))
@@ -113,36 +126,86 @@ class BoardDone(Base):
 
     def test_the_same_completion_twice_leaves_one_row(self):
         for _ in range(2):
-            self.hook("board-done", payload=self.completed(), env=self.fake_hermes(REVIEWED))
+            self.hook("review-round", payload=self.completed(), env=self.fake_hermes(REVIEWED))
         self.assertEqual(len(self.stored("review_round")), 1)
         self.assertEqual(self.outbox(), [])
 
     def test_a_task_that_never_went_to_review_records_nothing(self):
-        done = self.hook("board-done", payload=self.completed("t_2"), env=self.fake_hermes(UNREVIEWED))
-        self.assertEqual((done.returncode, done.stdout.strip(), self.stored("review_round")), (0, "{}", []))
+        done = self.hook("review-round", payload=self.completed("t_2"), env=self.fake_hermes(UNREVIEWED))
+        self.assertEqual((done.returncode, self.stored("review_round")), (0, []))
 
     def test_other_events_and_empty_payloads_record_nothing(self):
         env = self.fake_hermes(REVIEWED)
         for payload in ({}, {"hook_event_name": "kanban_task_blocked", "extra": {"task_id": "t_1"}},
                         {"hook_event_name": "kanban_task_completed", "extra": {}}):
             with self.subTest(payload=payload):
-                done = self.hook("board-done", payload=payload, env=env)
-                self.assertEqual((done.returncode, done.stdout.strip()), (0, "{}"), done.stderr)
+                done = self.hook("review-round", payload=payload, env=env)
+                self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.stored("review_round"), [])
 
     def test_an_unreadable_board_does_not_fail_the_hook(self):
-        done = self.hook("board-done", payload=self.completed(), env={"HARNESS_HERMES": "/nonexistent/hermes"})
-        self.assertEqual((done.returncode, done.stdout.strip(), self.stored("review_round")), (0, "{}", []))
+        done = self.hook("review-round", payload=self.completed(), env={"HARNESS_HERMES": "/nonexistent/hermes"})
+        self.assertEqual((done.returncode, self.stored("review_round")), (0, []))
 
     def test_a_row_waits_in_the_outbox_while_the_store_is_away(self):
         self.unbind_store()
-        done = self.hook("board-done", payload=self.completed(), env=self.fake_hermes(REVIEWED))
+        done = self.hook("review-round", payload=self.completed(), env=self.fake_hermes(REVIEWED))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([r["url"] for r in self.outbox()], ["board:t_1"])
         self.bind_store()
         self.assertEqual(self.hook("network-up").returncode, 0)
         self.assertEqual([r["kind"] for r in self.stored("review_round")], ["review_round"])
         self.assertEqual(self.outbox(), [])
+
+
+class UnavailableStore(Base):
+    """A configured store that cannot be opened or read must not lose the event: it waits in the outbox."""
+
+    def break_store(self):
+        blocker = self.base / "blocker"
+        blocker.write_text("a file where the store directory should be")
+        self.machine_file.write_text(f'[retro]\ntype = "dir"\npath = "{blocker}/data"\n')
+
+    def test_a_session_event_waits_in_the_outbox_when_the_store_cannot_be_opened(self):
+        self.break_store()
+        done = self.hook("notify-done", "Claude", payload={"transcript_path": str(self.claude_journal())})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([r["url"] for r in self.outbox()], ["session:claude:u1"])
+
+    def test_a_review_round_waits_in_the_outbox_when_the_store_cannot_be_opened(self):
+        self.break_store()
+        done = BoardDone.fake_hermes(self, REVIEWED)
+        out = self.hook("review-round", payload=BoardDone.completed(self), env=done)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual([r["url"] for r in self.outbox()], ["board:t_1"])
+
+    def test_a_store_that_cannot_be_read_still_takes_the_event_into_the_outbox(self):
+        from agent_harness.client import owner_corrections
+        store = mock.Mock()
+        store.read.side_effect = OSError("mount gone")
+        with mock.patch.object(owner_corrections, "resolve_store", return_value=store):
+            self.assertEqual(owner_corrections.known_urls(), set())
+
+
+class StalledBoard(Base):
+    def test_the_sweep_starts_while_the_board_is_stalled(self):
+        marker = self.base / "swept"
+        script = self.base / "hermes"
+        script.write_text("#!/bin/sh\nsleep 4\necho '{}'\n")
+        script.chmod(0o755)
+        env = {**self.env, "HARNESS_HERMES": str(script), "HARNESS_SWEEP": f"touch {marker}"}
+        payload = {"hook_event_name": "kanban_task_completed", "extra": {"task_id": "t_1"}}
+        proc = subprocess.Popen([*HARNESS, "hook", "board-done"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, cwd=ROOT, env=env)
+        self.addCleanup(proc.kill)
+        proc.stdin.write(json.dumps(payload))
+        proc.stdin.close()
+        deadline = time.time() + 3
+        while time.time() < deadline and not marker.exists():
+            time.sleep(0.1)
+        self.assertTrue(marker.exists(), "the sweep waited for the board")
+        self.addCleanup(lambda: [p.unlink() for p in [marker] if p.exists()])
+        self.assertIsNotNone(proc.wait(timeout=2), "the hook waited for the board")
 
 
 class OutboxTriggers(Base):

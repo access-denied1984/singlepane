@@ -14,7 +14,7 @@ from conftest import CONFIG_REPO
 ROOT = Path(__file__).resolve().parent.parent.parent
 HARNESS = [sys.executable, "-m", "agent_harness"]
 NAMES = ["blocked", "review-cap", "owner-decision", "command-gate", "output-gate", "question-first",
-         "rebuild-agents-md", "notify-done", "session-end", "network-up"]
+         "rebuild-agents-md", "notify-done", "session-end", "network-up", "review-round"]
 BARE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin"}   # no HARNESS_CONFIG, no machine.toml
 
 
