@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
 """Stop hook for Claude Code and Codex: a desktop notification only when the agent marked the task done.
 
-    notify-done.py <client name>
+    harness hook notify-done <client name>
 
 The marker is a line consisting of exactly "✅ DONE" in the last assistant message (the rule is in the
 playbook's personal/rules.md). Turns that end on "waiting for server/CI/answer" have no marker and stay
@@ -43,15 +42,12 @@ def last_text(event):
     return ""
 
 
-def main():
+def main(argv):
     try:
         event = json.load(sys.stdin)
     except ValueError:
         return
     if any(line.strip() == MARKER for line in last_text(event).splitlines()):
-        client = sys.argv[1] if len(sys.argv) > 1 else "Agent"
+        client = argv[0] if argv else "Agent"
         subprocess.run(["notify-send", client, f"{client}: задача сделана"], check=False)
 
-
-if __name__ == "__main__":
-    main()

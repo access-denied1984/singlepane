@@ -151,11 +151,15 @@ class CleanImport(unittest.TestCase):
         self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_the_operation_without_a_repository_says_what_to_set(self):
-        for script in ("build_agents_md.py", "connect_project.py"):
+        runs = {"build_agents_md": lambda root: ["-c", f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
+                                                 f"from agent_harness.client import build_agents_md; build_agents_md.main([{root!r}])"],
+                "harness connect": lambda root: ["-c", f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
+                                                 f"from agent_harness.cli import main; sys.exit(main(['connect', {root!r}]))"]}
+        for script, args in runs.items():
             with self.subTest(script=script), tempfile.TemporaryDirectory() as root:
                 (Path(root) / ".agents").mkdir()
                 (Path(root) / ".agents" / "project.json").write_text('{"title": "t"}')
-                done = self.run_clean(str(ROOT / "agent_harness" / "client" / script), root)
+                done = self.run_clean(*args(root))
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn("no config repository: set HARNESS_CONFIG or `config_repo` in", done.stderr)
                 self.assertIn(str(self.home / ".config" / "agent-harness" / "machine.toml"), done.stderr)

@@ -4,12 +4,13 @@ import sys
 import unittest
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "question_first.py"
+ROOT = Path(__file__).resolve().parent.parent.parent
+HOOK = [sys.executable, "-m", "agent_harness", "hook", "question-first"]
 
 
 def run(payload):
     data = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
-    return subprocess.run([sys.executable, "-I", str(HOOK)], input=data, capture_output=True, text=True, timeout=10)
+    return subprocess.run(HOOK, input=data, capture_output=True, text=True, timeout=10, cwd=ROOT)
 
 
 class QuestionFirst(unittest.TestCase):

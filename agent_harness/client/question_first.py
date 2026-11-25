@@ -33,6 +33,3 @@ def main():
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": REMINDER}}))
 
-
-if __name__ == "__main__":
-    main()

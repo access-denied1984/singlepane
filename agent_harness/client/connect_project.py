@@ -1,23 +1,21 @@
-#!/usr/bin/env python3
 """Connects a project, or a task worktree of it, to the playbook the same way for Claude Code and Codex.
 
-    connect-project.py [--canonical PATH] [project root]      default root: the current directory
+    harness connect [--canonical PATH] [project root]      default root: the current directory
 
 The project keeps its own agent files in its agent directory, `docs/agents` or `.agents` (the one holding
 `project.json`): `project.json`, `project-rules.md`, its guides and skills, and a `playbook` link to this
 repository. From them this script makes, for both clients from one source:
 
-- `AGENTS.md`, built by `build-agents-md.py` (both clients read it);
+- `AGENTS.md`, built by `build_agents_md.py` (both clients read it);
 - skill links in `.claude/skills/` and `.agents/skills/`: the playbook's skills (`project.json`
   `playbook_skills`, default all) and the project's own `<agent directory>/skills`;
 - the roles (`playbook_roles`, default every `roles/*.md`): `.claude/agents/<role>.md` and
   `.codex/agents/<role>.toml` generated from the role's file (its tier gives the Claude model, its base
   effort and write mode the rest); a legacy reviewer lens named from `agents/` is linked as before;
-- the playbook's hooks (HOOKS below); hooks that run other files and the files' other settings are kept.
-  `"hooks": "local"` (default) writes them with absolute paths into `.claude/settings.local.json` and
-  `.codex/hooks.json`; `"hooks": "committed"`, for a project that keeps its agent files in Git, writes
-  them through the `playbook` link, relative to the working tree, into `.claude/settings.json` and
-  `.codex/hooks.json`.
+- the client hooks (HOOKS below), each a `harness hook <name>` line; hooks that run other commands and the
+  files' other settings are kept. `"hooks": "local"` (default) writes them into `.claude/settings.local.json`
+  and `.codex/hooks.json`; `"hooks": "committed"`, for a project that keeps its agent files in Git, into
+  `.claude/settings.json` and `.codex/hooks.json`.
 
 With `--canonical`, the root is a task worktree: `AGENTS.md`, the agent directory, its `playbook` link, the
 clients' settings and the files listed in `project.json` `worktree_links` are first linked to the canonical
@@ -27,13 +25,11 @@ checkout's, each only where the worktree does not already have it from Git.
 import argparse
 import json
 import os
-import runpy
 import sys
 from pathlib import Path
 
-if __package__ in (None, ""):   # run by path: the package is the folder two levels up
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from agent_harness.settings import config  # noqa: E402
+from ..settings import config
+from . import build_agents_md
 
 
 def playbook():
@@ -46,19 +42,18 @@ def playbook():
 # A role names a tier; Claude agent files need a model. The harness maps tiers per machine, these are for
 # interactive use.
 TIER_MODELS = {"strong": "opus", "standard": "sonnet", "cheap": "haiku"}
-HOOKS_DIR = Path(__file__).resolve().parent
-# event, matcher, command after the hooks directory; {client} is "claude" or "codex".
+# event, matcher, `harness hook` name and arguments; {client} is "claude" or "codex".
 HOOKS = [
-    ("PreToolUse", "Bash", "command_gate.py git-add wait"),
-    ("PreToolUse", "Read", "output_gate.py {client}"),
-    ("PostToolUse", "Bash", "output_gate.py {client}"),
-    ("UserPromptSubmit", None, "question_first.py"),
-    ("SessionStart", None, "rebuild_agents_md.py"),
+    ("PreToolUse", "Bash", "command-gate git-add wait"),
+    ("PreToolUse", "Read", "output-gate {client}"),
+    ("PostToolUse", "Bash", "output-gate {client}"),
+    ("UserPromptSubmit", None, "question-first"),
+    ("SessionStart", None, "rebuild-agents-md"),
 ]
-# Where a committed hook finds the working tree.
-TREE = {"claude": '"$CLAUDE_PROJECT_DIR"', "codex": '"$(git rev-parse --show-toplevel)"'}
+HARNESS_HOOK = "harness hook "
+LEGACY_HOOKS = "playbook/hooks/"   # the scripts these lines ran before they became `harness hook`
 
-find_agents_dir = runpy.run_path(str(Path(__file__).resolve().parent / "build_agents_md.py"))["find_agents_dir"]
+find_agents_dir = build_agents_md.find_agents_dir
 
 
 def link(target, path):
@@ -196,13 +191,11 @@ def connect_roles(root, agents_dir, roles):
         target.write_text(toml)
 
 
-def playbook_hooks(client, hooks_dir):
+def playbook_hooks(client):
     config = {}
     for event, matcher, command in HOOKS:
-        script, *args = command.format(client=client).split()
-        runner = "python3 -I " if script.endswith(".py") else ""
-        hook = {"type": "command", "command": " ".join([f"{runner}{hooks_dir}/{script}", *args]), "timeout": 10}
-        if client == "claude" and script == "command_gate.py":
+        hook = {"type": "command", "command": HARNESS_HOOK + command.format(client=client), "timeout": 10}
+        if client == "claude" and command.startswith("command-gate"):
             hook["onFailure"] = "block"  # a broken gate must not let `git add -A` through
         group = {"hooks": [hook]} if matcher is None else {"matcher": matcher, "hooks": [hook]}
         config.setdefault(event, []).append(group)
@@ -211,10 +204,10 @@ def playbook_hooks(client, hooks_dir):
 
 def is_playbook_hook(hook):
     command = " ".join([hook.get("command", ""), *hook.get("args", [])])
-    return str(HOOKS_DIR) in command or "playbook/hooks/" in command
+    return command.startswith(HARNESS_HOOK) or LEGACY_HOOKS in command
 
 
-def merge_hooks(path, client, hooks_dir):
+def merge_hooks(path, client):
     """Replaces the playbook's hook groups in a client's JSON settings, keeping everything else."""
     if path.is_symlink():
         return
@@ -224,28 +217,27 @@ def merge_hooks(path, client, hooks_dir):
         hooks[event] = [g for g in hooks[event] if not any(is_playbook_hook(h) for h in g.get("hooks", []))]
         if not hooks[event]:
             del hooks[event]
-    for event, groups in playbook_hooks(client, hooks_dir).items():
+    for event, groups in playbook_hooks(client).items():
         hooks.setdefault(event, []).extend(groups)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
 
 
-def connect_hooks(root, agents_dir, mode):
-    if mode == "committed":
-        for client, path in (("codex", ".codex/hooks.json"), ("claude", ".claude/settings.json")):
-            merge_hooks(root / path, client, f"{TREE[client]}/{agents_dir}/playbook/hooks")
-    elif mode == "local":
-        merge_hooks(root / ".codex" / "hooks.json", "codex", HOOKS_DIR)
-        merge_hooks(root / ".claude" / "settings.local.json", "claude", HOOKS_DIR)
+def connect_hooks(root, mode):
+    paths = {"committed": {"codex": ".codex/hooks.json", "claude": ".claude/settings.json"},
+             "local": {"codex": ".codex/hooks.json", "claude": ".claude/settings.local.json"}}
+    if mode in paths:
+        for client, path in paths[mode].items():
+            merge_hooks(root / path, client)
     else:
         sys.exit(f"project.json hooks must be local or committed, not {mode!r}")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("root", nargs="?", default=".")
     parser.add_argument("--canonical")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
     if args.canonical:
@@ -260,12 +252,9 @@ def main():
     skills = link_skills(root, agents_dir, project)
     roles = project.get("playbook_roles", sorted(p.stem for p in (playbook() / "roles").glob("*.md")))
     connect_roles(root, agents_dir, roles)
-    connect_hooks(root, agents_dir, project.get("hooks", "local"))
+    connect_hooks(root, project.get("hooks", "local"))
     if not args.canonical:
-        os.system(f"{sys.executable} -I {Path(__file__).resolve().parent / 'build_agents_md.py'} {root}")
+        build_agents_md.main([str(root)])
     print(f"skills: {', '.join(skills)}; roles: {', '.join(roles) or 'none'}; hooks and Codex agents written; "
           "approve changed hooks once in an interactive Codex session")
 
-
-if __name__ == "__main__":
-    main()

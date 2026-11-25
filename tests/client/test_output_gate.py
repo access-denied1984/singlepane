@@ -7,8 +7,9 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "output_gate.py"
-LIMITS = json.loads((HOOK.parent / "output_gate.json").read_text(encoding="utf-8"))
+ROOT = Path(__file__).resolve().parent.parent.parent
+HOOK = [sys.executable, "-m", "agent_harness", "hook", "output-gate"]
+LIMITS = json.loads((ROOT / "agent_harness" / "client" / "output_gate.json").read_text(encoding="utf-8"))
 
 
 class OutputGate(unittest.TestCase):
@@ -19,8 +20,8 @@ class OutputGate(unittest.TestCase):
 
     def run_hook(self, agent: str, payload: dict[str, Any]) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ, CLAUDE_CODE_TMPDIR=str(self.folder / "tmp"))
-        return subprocess.run([sys.executable, str(HOOK), agent], input=json.dumps(payload), capture_output=True,
-                              text=True, timeout=20, env=env)
+        return subprocess.run([*HOOK, agent], input=json.dumps(payload), capture_output=True,
+                              text=True, timeout=20, env=env, cwd=ROOT)
 
     def read(self, name: str, size: int, **extra: Any) -> subprocess.CompletedProcess[str]:
         path = self.folder / name
@@ -72,7 +73,7 @@ class OutputGate(unittest.TestCase):
         self.assertIn("left uncut", done.stderr)
 
     def test_broken_input_is_skipped(self) -> None:
-        done = subprocess.run([sys.executable, str(HOOK), "claude"], input="{", capture_output=True, text=True, timeout=20)
+        done = subprocess.run([*HOOK, "claude"], input="{", capture_output=True, text=True, timeout=20, cwd=ROOT)
         self.assert_silent(done)
 
     def test_short_bash_output_passes(self) -> None:

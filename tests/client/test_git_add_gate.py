@@ -4,13 +4,14 @@ import sys
 import unittest
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "command_gate.py"
+ROOT = Path(__file__).resolve().parent.parent.parent
+HOOK = [sys.executable, "-m", "agent_harness", "hook", "command-gate"]
 
 
 def run(command, *rules):
     payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}}
-    return subprocess.run([sys.executable, str(HOOK), *(rules or ("git-add",))], input=json.dumps(payload),
-                          capture_output=True, text=True, timeout=20, cwd=HOOK.parent)
+    return subprocess.run([*HOOK, *(rules or ("git-add",))], input=json.dumps(payload),
+                          capture_output=True, text=True, timeout=20, cwd=ROOT)
 
 
 class GitAddGate(unittest.TestCase):

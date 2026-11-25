@@ -8,11 +8,12 @@ import time
 import unittest
 from pathlib import Path
 
-TOOL = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "run_until.py"
+ROOT = Path(__file__).resolve().parent.parent.parent
+TOOL = [sys.executable, "-m", "agent_harness", "run-until"]
 
 
 def run(*args, timeout=30):
-    return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, timeout=timeout)
+    return subprocess.run([*TOOL, *args], capture_output=True, text=True, timeout=timeout, cwd=ROOT)
 
 
 def py(code):
@@ -103,7 +104,7 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(done.stdout.splitlines()[-1], "run-until: deadline: exceeded 1 s")
 
     def test_own_sigterm_stops_command_tree(self):
-        wrapper = subprocess.Popen([sys.executable, str(TOOL), "--", *py(SPAWN), self.pids, "up"],
+        wrapper = subprocess.Popen([*TOOL, "--", *py(SPAWN), self.pids, "up"], cwd=ROOT,
                                    stdout=subprocess.PIPE, text=True)
         self.addCleanup(wrapper.kill)
         assert wrapper.stdout is not None
