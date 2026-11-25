@@ -829,6 +829,9 @@ def main(argv=None):
 
     try:
         machine = config.load(args.config)
+        if machine.retro:
+            from .retro.registry import make_store
+            make_store(machine)
         tracker.load_plugins(machine.tracker_plugins)
         alarms.sink = notifier(machine)
         if args.command == "kanban":
