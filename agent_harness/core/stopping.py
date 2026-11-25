@@ -8,38 +8,45 @@ from . import controls, workers
 
 REASON = "Stopped by the owner: stop all; resume with Start"
 LIVE = ("running", "ready", "review", "todo")
+BLOCKABLE = ("running", "ready")   # the board blocks only these; review and todo hold no worker of a live run
 
 
 class WorkerAlive(Exception):
-    """A worker process of a stopped task survived SIGKILL."""
+    """A block was refused or a worker process of a stopped task survived SIGKILL; the rest of the stop was done."""
 
 
 def end_workers(kanban, task_id, say, grace):
-    """Ends the worker processes of the task's latest run (the board is already blocked, so none respawns);
-    prints what happened and the check; returns the pids still alive."""
-    shown = kanban("show", task_id) or {}
-    reports = workers.end(workers.task_pids(shown), grace=grace)
-    if reports:
-        say(workers.describe(task_id, reports, grace))
-    alive = workers.survivors(reports)
-    say(f"{task_id}: worker process STILL ALIVE: {' '.join(map(str, alive))}" if alive
-        else f"{task_id}: no worker process alive")
-    return alive
+    """Ends the worker processes of the task's latest run; returns the pids still alive."""
+    return workers.end_task(kanban("show", task_id), task_id, say, grace)
 
 
 def stop_all(kanban, controls_path, say=lambda line: None, grace=workers.GRACE):
-    """Blocks the live tasks, then ends their worker processes; returns their ids. Raises WorkerAlive after the
-    stop is recorded when a process survived."""
-    stopped = sorted(t["id"] for t in kanban("list") or [] if t.get("status") in LIVE)
-    for task_id in stopped:
-        kanban("block", task_id, REASON)
+    """Blocks the tasks the board lets block, then ends the worker processes of every live task, whatever happened
+    to its block; returns the ids blocked. Raises WorkerAlive after the stop is recorded when a block was refused
+    or a process survived SIGKILL."""
+    statuses = {t["id"]: t.get("status") for t in kanban("list") or []}
+    live = sorted(i for i, status in statuses.items() if status in LIVE)
+    stopped, problems = [], []
+    for task_id in live:
+        if statuses[task_id] not in BLOCKABLE:
+            continue
+        try:
+            kanban("block", task_id, REASON)
+            stopped.append(task_id)
+        except Exception as error:   # the board refused: its worker must still end
+            problems.append(f"{task_id} not blocked: {error}")
     known = controls.load(controls_path)["stopped"]
     controls.update(controls_path, stopped=[*known, *stopped])
-    alive = {task_id: end_workers(kanban, task_id, say, grace) for task_id in stopped}
-    alive = {task_id: pids for task_id, pids in alive.items() if pids}
-    if alive:
-        raise WorkerAlive("worker process still alive after SIGKILL: "
-                          + "; ".join(f"{t} {' '.join(map(str, p))}" for t, p in alive.items()))
+    for task_id in live:
+        try:
+            alive = end_workers(kanban, task_id, say, grace)
+        except Exception as error:
+            problems.append(f"{task_id} workers not checked: {error}")
+            continue
+        if alive:
+            problems.append(f"{task_id} worker process still alive after SIGKILL: {' '.join(map(str, alive))}")
+    if problems:
+        raise WorkerAlive("; ".join(problems))
     return stopped
 
 

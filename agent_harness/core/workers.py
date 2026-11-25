@@ -128,3 +128,15 @@ def describe(task_id, reports, grace=GRACE):
             "killed": f"ignored SIGTERM, killed with SIGKILL after {grace}s",
             "alive": "STILL ALIVE after SIGKILL"}
     return "\n".join(f"{task_id}: process {r['pid']} {said[r['how']]}" for r in reports)
+
+
+def end_task(shown, task_id, say, grace=GRACE):
+    """Ends the worker processes of the task's latest run (`shown` is `hermes kanban show --json`), prints what
+    happened and the check; returns the pids still alive."""
+    reports = end(task_pids(shown or {}), grace=grace)
+    if reports:
+        say(describe(task_id, reports, grace))
+    alive = survivors(reports)
+    say(f"{task_id}: worker process STILL ALIVE: {' '.join(map(str, alive))}" if alive
+        else f"{task_id}: no worker process alive")
+    return alive

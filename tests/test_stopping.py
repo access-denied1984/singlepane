@@ -25,7 +25,9 @@ class Board:
             status, reason = self.tasks[args[1]]
             events = [{"kind": "blocked", "payload": {"reason": reason}}] if reason else []
             return {"task": {"id": args[1], "status": status}, "events": events}
-        if args[0] == "block":
+        if args[0] == "block":   # the real board blocks only running and ready tasks
+            if self.tasks[args[1]][0] not in ("running", "ready"):
+                raise RuntimeError(f"cannot block {args[1]}")
             self.tasks[args[1]] = ("blocked", args[2])
         if args[0] == "unblock":
             self.tasks[args[1]] = ("ready", None)
@@ -36,14 +38,16 @@ class StopAll(unittest.TestCase):
     def setUp(self):
         self.path = Path(tempfile.mkdtemp()) / "controls.json"
 
-    def test_every_working_or_waiting_task_is_blocked_and_remembered(self):
+    def test_every_task_the_board_can_block_is_blocked_and_remembered(self):
         board = Board({"t_run": ("running", None), "t_rdy": ("ready", None), "t_rev": ("review", None),
                        "t_todo": ("todo", None), "t_done": ("done", None), "t_blk": ("blocked", "a question")})
-        self.assertEqual(stopping.stop_all(board, self.path), ["t_rdy", "t_rev", "t_run", "t_todo"])
+        self.assertEqual(stopping.stop_all(board, self.path), ["t_rdy", "t_run"])
+        self.assertEqual(board.tasks["t_rev"][0], "review")
+        self.assertEqual(board.tasks["t_todo"][0], "todo")
         self.assertEqual(board.tasks["t_run"], ("blocked", REASON))
         self.assertEqual(board.tasks["t_done"][0], "done")
         self.assertEqual(board.tasks["t_blk"], ("blocked", "a question"))
-        self.assertEqual(controls.load(self.path)["stopped"], ["t_rdy", "t_rev", "t_run", "t_todo"])
+        self.assertEqual(controls.load(self.path)["stopped"], ["t_rdy", "t_run"])
 
     def test_start_resumes_only_what_stop_all_stopped(self):
         board = Board({"t_run": ("running", None), "t_blk": ("blocked", "a question")})

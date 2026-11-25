@@ -20,6 +20,8 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from . import workers
+
 EVENT = "kanban_task_blocked"
 ROUTE = "kanban-blocked"
 URL = f"http://127.0.0.1:8644/webhooks/{ROUTE}"
@@ -27,6 +29,7 @@ OWNER_MADE = "Stopped by the owner"
 REVIEW_LIMIT = "Review limit:"            # review_cap.LIMIT_REASON: the reviewer's block at the round limit
 DEFAULT_HOME = Path.home() / ".hermes"   # the route and its secret live in the default profile, not the worker's
 STATE = DEFAULT_HOME / "harness-blocked"
+HOOK_GRACE = 5.0                          # seconds a worker gets after SIGTERM before SIGKILL
 REPEAT_LIMIT = 2                          # the board's own BLOCK_RECURRENCE_LIMIT
 
 
@@ -77,9 +80,19 @@ def route_secret():
     return routes[ROUTE]["secret"]
 
 
-def board_events(task):
+def board_show(task):
     done = subprocess.run(["hermes", "kanban", "show", task, "--json"], capture_output=True, text=True, timeout=30)
-    return json.loads(done.stdout).get("events", []) if done.returncode == 0 else []
+    return json.loads(done.stdout) if done.returncode == 0 else {}
+
+
+def board_events(task):
+    return board_show(task).get("events", [])
+
+
+def end_workers(task, shown, say=lambda line: print(line, file=sys.stderr)):
+    """A blocked task keeps no worker: ends the worker processes of its latest run with their children (the hook's own
+    caller chain is spared, so a worker that blocks itself exits by itself). Returns the pids still alive."""
+    return workers.end_task(shown, task, say, HOOK_GRACE)
 
 
 def post_wake(body):
@@ -100,7 +113,10 @@ def wake_owner_threads(run):
 def main():
     payload = json.load(sys.stdin)
     task = (payload.get("extra") or {}).get("task_id")
-    action = decide(payload, board_events(task) if task else [], notified(STATE, task) if task else 0)
+    shown = board_show(task) if task and payload.get("hook_event_name") == EVENT else {}
+    action = decide(payload, shown.get("events", []), notified(STATE, task) if task else 0)
+    if shown:
+        end_workers(task, shown)
     if action["do"] == "wake":
         post_wake(action["body"])
         if action["body"]["extra"]["kind"] == "repeat":
