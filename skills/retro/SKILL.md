@@ -5,15 +5,16 @@ description: Turn collected review findings (human comments and saved agent revi
 
 # Retro
 
-The playbook is the repository two levels above this file (resolve the real path first if this folder is a
-link). Run every command from its root.
+Where things are: the procedure and the categories are in `$(harness path defaults)/retro/` (`procedure.md`,
+`taxonomy.md`); the rules are in the `config_repo` (`core/`, `stacks/`, `projects/`); the data (collected comments,
+the ledger, reports) is in the `retro_store`, reached only through the `harness retro` commands. Run commands from
+any directory.
 
-1. Read `README.md` ("Anchor", "How the rules change"), `retro/README.md`, `ledger/taxonomy.md` and
-   `core/knowledge-kinds.md`.
-2. Follow `retro/README.md` step by step. Its first step runs `scripts/collect.py` (network, `gh`) and
-   `scripts/collect.py --status`.
+1. Read `$(harness path defaults)/retro/taxonomy.md` and the `config_repo`'s `core/knowledge-kinds.md`.
+2. Follow `$(harness path defaults)/retro/procedure.md` step by step. Its first step runs `harness retro collect`
+   (network, `gh`) and `harness retro status`.
 3. Assessment and classification run on Sonnet subagents in batches when there are more than a few dozen
    records; check a sample of their verdicts yourself. Never a stronger model unless the user asks.
-4. Write the report to `retro/<date>.md` in the data repository (README, "Review data") and put the proposals to the user one at a time through the question tool, each
+4. Write the report to the `retro_store` and put the proposals to the user one at a time through the question tool, each
    with the situation it comes from, its basis and a recommendation. Apply only approved changes; commit
-   the playbook and the data repository only on the user's command.
+   the `config_repo` only on the user's command.

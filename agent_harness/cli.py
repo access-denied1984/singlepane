@@ -15,7 +15,7 @@ from .core import alarms, approvals, architect_split, board_requeue, old_paths, 
 from .accounts import assign, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .client import connect_project, hooks as client_hooks, review_rounds, run_until
-from .retro import events
+from .retro import collect, events
 from .retro.registry import make_store
 from .settings import config
 from .ports import tracker
@@ -916,6 +916,12 @@ def main(argv=None):
                        help="with --old-paths: skip paths (relative to their root) that match")
     path = commands.add_parser("path", help="print the folder of the harness clone that holds the named files")
     path.add_argument("name", help=f"one of: {', '.join(CLONE_PATHS)}")
+    retro = commands.add_parser("retro", help="collect the review data of the retro (pull request comments, owner messages) "
+                                "or report what waits for it")
+    retro.add_argument("action", choices=("collect", "status"))
+    retro.add_argument("--repo", help="collect: only this GitHub repository (OWNER/NAME)")
+    retro.add_argument("--project", help="only this project")
+    retro.add_argument("--json", action="store_true", help="status: machine-readable")
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
@@ -1034,6 +1040,8 @@ def main(argv=None):
             value = getattr(machine.projects[args.project], args.key)
             print(" ".join(value) if isinstance(value, (tuple, list)) else (value if value is not None else ""))
             return 0
+        if args.command == "retro":
+            return collect.run(args)
         if args.command == "watch":
             return watch.run(machine)
         if args.command == "doctor":

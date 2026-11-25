@@ -1,12 +1,12 @@
 # Retro
 
-Turns review findings into proposed rule changes. Findings, the ledger and reports live in the data
-repository (README, "Review data"); this folder holds only the procedure. Runs on request (the `retro` skill); the owner approves every change.
+Turns review findings into proposed rule changes. Findings, the ledger and reports live in the `retro_store`
+(read and written through the `harness retro` commands and the store port, never through a path); this folder holds only the procedure. Runs on request (the `retro` skill); the owner approves every change.
 
 ## Steps
 
-1. Run `python3 -I scripts/collect.py` to fetch new human comments, then
-   `python3 -I scripts/collect.py --status` for what is unassessed. Record each unassessed human comment
+1. Run `harness retro collect` to fetch new human comments, then
+   `harness retro status` for what is unassessed. Record each unassessed human comment
    (with its thread replies as context, not as records) and each unassessed agent round in the ledger,
    then take those records plus all records still unresolved.
 2. Assess every record without a verdict on the merits against the anchor (README, "Anchor"): is the
@@ -29,7 +29,7 @@ repository (README, "Review data"); this folder holds only the procedure. Runs o
    one stack → `stacks/<stack>/`; in one project only → that project's own guides.
 7. Where possible, check a proposal by replay: an independent reviewer with the old and with the new
    rules on three to five commits whose human findings are in the ledger; report what each caught.
-8. Write the report to `retro/<date>.md` in the data repository: counts, proposals as diffs, replay results, and what was
+8. Write the report to `retro/<date>.md` in the `retro_store` (`report_put`): counts, proposals as diffs, replay results, and what was
    left and why. Apply only the changes the owner approves.
 
 ## Budget
@@ -39,9 +39,9 @@ why the added length is worth it; a guide that grows past its budget gets a remo
 
 ## Projects reviewed in sessions
 
-A project without pull requests (`sessions` in `sources.json`) has two raw sources instead: the owner's
-messages to agents (`raw/session/<project>.jsonl`, each with the end of the agent message before it) and the
-reports of reviewer roles (`raw/role/<project>.jsonl`). The steps above apply with these changes:
+A project without pull requests (`sessions` in the `sources` ledger) has two raw sources instead: the owner's
+messages to agents (`owner_correction` events, each with the end of the agent message before it) and the
+reports of reviewer roles (`role_report` events). The steps above apply with these changes:
 
 - Triage first: most owner messages are assignments, answers, approvals or automation prompts
   (`entrypoint` `sdk-cli` is usually a pipeline). Only a message that corrects what the agent did or said
