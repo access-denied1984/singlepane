@@ -13,9 +13,8 @@ POST /controls  change some of them: {queue} | {jobs} | {approvals} | {policy} |
 POST /switch/{stop|stop-all|start}   the header buttons
 GET  /tracker/{project}/{epics|cards}   the queue picker's lists (cached 5 min; ?fresh=true reads now)
 
-The harness path: env AGENT_HARNESS_BIN, default the `harness` command, found on the gateway's PATH.
+The harness path: the `harness` command on the gateway's PATH.
 """
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +25,7 @@ import harness_core  # noqa: E402
 from fastapi import APIRouter, Body  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
 
-HARNESS = os.environ.get("AGENT_HARNESS_BIN") or "harness"
+HARNESS = "harness"
 cache = harness_core.Cache(HARNESS)
 publishing = harness_core.Publish(HARNESS)
 router = APIRouter()
@@ -69,8 +68,8 @@ async def queue():
 
 
 def _tick_now():
-    """A change may let cards start or stop now: run the tick at once, in the background, like the board hooks do (`harness tick`)."""
-    subprocess.Popen([HARNESS, "tick"], stdin=subprocess.DEVNULL,
+    """A change may let cards start or stop now: run the hook at once, in the background, like the board hooks do (`harness hook board-done`)."""
+    subprocess.Popen([HARNESS, "hook", "board-done"], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 

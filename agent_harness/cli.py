@@ -526,10 +526,22 @@ def run_kanban_command(args, machine):
     gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
     try:
         if args.action == "sweep":
+            # Lock on the passed fd if provided (held for sweep lifetime).
+            lock_fd = getattr(args, "lock_fd", None)
+            if lock_fd is not None:
+                import fcntl
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads).items()
                                if swept else ()):
                 print(f"{run} {phase}")
+            # Clean up the lock file if one was passed (set by ``run_board_done``).
+            lock_path = getattr(args, "lock", None)
+            if lock_path:
+                try:
+                    Path(lock_path).unlink()
+                except OSError:
+                    pass
             return 0
         if args.action == "blocked":
             blocks = [{**b, "project": project.name, "repo": project.repo}
@@ -590,6 +602,126 @@ def run_kanban_command(args, machine):
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
         return 1
+
+
+# ─── hooks ────────────────────────────────────────────────────────────────────
+# Each hook is a module `agent_harness.core.<name>` that reads JSON from stdin
+# and writes JSON to stdout.  `harness hook board-done` runs a delivery sweep in
+# the background (the sweep may take minutes, the hook must return at once).
+
+HOOK_MODULES = ("board-done",)
+
+
+def run_hook(args):
+    """Fire a board hook. `harness hook board-done` runs a delivery sweep in the
+    background and returns immediately."""
+    name = args.name
+    if name not in HOOK_MODULES:
+        print(f"harness: unknown hook {name!r}; known: {', '.join(HOOK_MODULES)}", file=sys.stderr)
+        return 2
+    if name == "board-done":
+        return run_board_done()
+    return 0
+
+
+def _sweep_lock_path():
+    """Fixed lock file under the harness state dir: ~/.local/state/harness/sweep.lock."""
+    return Path.home() / ".local" / "state" / "harness" / "sweep.lock"
+
+
+def run_board_done():
+    """Fire the board-done hook: deliver all runs whose board task is done, in the
+    background. Returns immediately; ``harness kanban sweep`` runs the actual sweep.
+
+    A lock file at ``_sweep_lock_path()`` guarantees one sweep at a time:
+    the parent creates and locks the file, passes the file descriptor to the
+    child via ``pass_fds`` so the kernel releases it when the child exits
+    (no stale file on crash, no unlink needed)."""
+    import fcntl
+
+    lock = _sweep_lock_path()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("{}")
+            return 0
+        subprocess.Popen(
+            [sys.executable, "-m", "agent_harness", "kanban", "sweep", "--lock-fd", str(fd)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
+        )
+    finally:
+        os.close(fd)
+    print("{}")
+    return 0
+
+
+PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"   # ../plugins in the harness clone
+HERMES_PLUGINS = Path.home() / ".hermes" / "plugins"
+HERMES_PROFILES = Path.home() / ".hermes" / "profiles"
+
+
+def run_install(args):
+    """Install the harness package (pip install --user -e) and link plugins."""
+    # pip install --user -e . (the harness clone itself)
+    clone_dir = Path(__file__).resolve().parent.parent
+    pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
+                         capture_output=True, text=True, timeout=120)
+    if pip.returncode:
+        print(f"harness: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
+        return 1
+    print("harness: installed")
+    if args.no_plugins:
+        print("harness: skipping plugins (--no-plugins)")
+        return 0
+    # link plugins
+    return link_plugins(args.plugins_dir or str(PLUGINS_DIR))
+
+
+def _link_or_rename(target, source):
+    """Create a symlink at ``target`` → ``source``. If target exists as a real
+    directory, rename it to ``<target>.pre-split`` first.  Existing symlinks are
+    replaced in-place."""
+    if target.is_dir() and not target.is_symlink():
+        renamed = target.parent / (target.name + ".pre-split")
+        target.rename(renamed)
+    if target.exists() or target.is_symlink():
+        target.unlink()
+    os.symlink(str(source.resolve()), str(target))
+
+
+def link_plugins(plugins_dir):
+    """Link each plugin into ``~/.hermes/plugins/<name>/`` (plugin root) and every
+    profile's ``~/.hermes/profiles/<name>/plugins/<name>/``.  Existing real
+    directories are renamed to ``*.pre-split``."""
+    src = Path(plugins_dir)
+    if not src.is_dir():
+        print(f"harness: plugins dir not found: {plugins_dir}", file=sys.stderr)
+        return 1
+    HERMES_PLUGINS.mkdir(parents=True, exist_ok=True)
+    for plugin_name in sorted(os.listdir(src)):
+        plugin_path = src / plugin_name
+        if not plugin_path.is_dir():
+            continue
+        # Global link → plugin root (has plugin.yaml)
+        target = HERMES_PLUGINS / plugin_name
+        if plugin_path.is_dir():
+            _link_or_rename(target, plugin_path)
+            print(f"linked: {plugin_name} → {target}")
+        # Profile links
+        if HERMES_PROFILES.is_dir():
+            for profile_dir in sorted(HERMES_PROFILES.iterdir()):
+                if not profile_dir.is_dir():
+                    continue
+                profile_plugins = profile_dir / "plugins"
+                profile_plugins.mkdir(parents=True, exist_ok=True)
+                profile_target = profile_plugins / plugin_name
+                _link_or_rename(profile_target, plugin_path)
+                print(f"linked: {plugin_name} → {profile_target}")
+    return 0
 
 
 def main(argv=None):
@@ -672,11 +804,20 @@ def main(argv=None):
                           "fixes, post replies, ask reviewers again").add_argument("run")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
-    kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
+    sweep = kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
+    sweep.add_argument("--lock", help="lock file path to clean up after the sweep")
+    sweep.add_argument("--lock-fd", type=int, help="file descriptor to lock (held for sweep lifetime)")
     kb_actions.add_parser("blocked", help="runs whose board task waits for an answer (JSON; empty when none)")
     kb_list = kb_actions.add_parser("list", help="every kanban run of every project")
     kb_list.add_argument("--json", action="store_true", help="the runs as the desktop card shows them")
     kb_list.add_argument("--all", action="store_true", help="with --json: published runs too")
+    hook = commands.add_parser("hook", help="fire a board hook")
+    hook.add_argument("name", help="the hook: board-done")
+    install = commands.add_parser("install", help="install the harness package and link plugins into ~/.hermes/plugins/ and every profile")
+    install.add_argument("--no-plugins", action="store_true",
+                         help="only install the harness package, skip plugin linking")
+    install.add_argument("--plugins-dir", default=None,
+                         help="path to the plugins source directory (default: ../plugins in the harness clone)")
     args = parser.parse_args(argv)
 
     try:
@@ -685,10 +826,14 @@ def main(argv=None):
         alarms.sink = notifier(machine)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
+        if args.command == "hook":
+            return run_hook(args)
+        if args.command == "install":
+            return run_install(args)
         if args.command == "review-draft":
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary)
-            subprocess.Popen([str(Path(__file__).resolve().parent.parent / "on-board-done.sh")],   # ask now
+            subprocess.Popen([sys.executable, "-m", "agent_harness", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0
         if args.command == "project-setting":
