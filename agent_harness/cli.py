@@ -14,7 +14,9 @@ from pathlib import Path
 from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
 from .accounts import assign, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
-from .client import connect_project, hooks as client_hooks, run_until
+from .client import connect_project, hooks as client_hooks, review_rounds, run_until
+from .retro import events
+from .retro.registry import make_store
 from .settings import config
 from .ports import tracker
 from .accounts.governor import verdict
@@ -544,6 +546,17 @@ def acting_project(project, pull_requests=False):
     return project
 
 
+def retry_outbox(machine):
+    """Delivers the retro events left in the outbox (a trigger, design §8). With no store bound there is nothing to
+    deliver; a store that fails is reported and the command goes on: the events stay for the next trigger."""
+    try:
+        if machine.retro:
+            make_store(machine)
+        client_hooks.owner_corrections.unbound(events.flush)
+    except Exception as error:
+        print(f"harness: retro outbox not delivered: {error}", file=sys.stderr)
+
+
 def run_kanban_command(args, machine):
     notify = notifier(machine)
     gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
@@ -592,6 +605,7 @@ def run_kanban_command(args, machine):
             return 0
         if args.action == "start":
             project = acting_project(kanban_project(machine, args.project))
+            retry_outbox(machine)
             worker, reviewer = pick_pair(machine, args)
             s = kanban_run.start(project, args.number, state_dir_of(project.repo), tracker_for(project), on=args.on,
                                  worker=worker, reviewer=reviewer,
@@ -680,9 +694,13 @@ def run_board_done():
     import fcntl
 
     try:
-        sys.stdin.read()                       # the hook's payload; the tick finds the work itself
+        text = sys.stdin.read()                # the tick finds the work itself; the payload says what finished
     except (OSError, ValueError):
-        pass
+        text = ""
+    try:
+        review_rounds.record(json.loads(text) if text.strip() else {})
+    except Exception as error:                 # recording is a side effect: the sweep must start anyway
+        print(f"harness: review_round not recorded: {error}", file=sys.stderr)
     lock = _sweep_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT, 0o600)
@@ -752,6 +770,8 @@ def run_old_paths(args):
 PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"   # ../plugins in the harness clone
 HERMES_PLUGINS = Path.home() / ".hermes" / "plugins"
 HERMES_PROFILES = Path.home() / ".hermes" / "profiles"
+HERMES_HOOKS = Path.home() / ".hermes" / "hooks"             # the default profile's gateway hooks
+GATEWAY_HOOKS_DIR = Path(__file__).resolve().parent.parent / "gateway_hooks"
 
 
 def run_install(args):
@@ -768,7 +788,24 @@ def run_install(args):
         print("harness: skipping plugins (--no-plugins)")
         return 0
     # link plugins
-    return link_plugins(args.plugins_dir or str(PLUGINS_DIR))
+    return link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR))
+
+
+def link_gateway_hooks(hooks_dir):
+    """Link each gateway hook of the clone (a folder with HOOK.yaml and handler.py) into ``~/.hermes/hooks/`` and every
+    profile's ``hooks/``: Hermes loads the hooks of the folder it serves at gateway start."""
+    src = Path(hooks_dir)
+    if not src.is_dir():
+        print(f"harness: gateway hooks dir not found: {hooks_dir}", file=sys.stderr)
+        return 1
+    homes = [HERMES_HOOKS, *(p / "hooks" for p in sorted(HERMES_PROFILES.iterdir()) if p.is_dir())] \
+        if HERMES_PROFILES.is_dir() else [HERMES_HOOKS]
+    for hook in sorted(p for p in src.iterdir() if p.is_dir()):
+        for home in homes:
+            home.mkdir(parents=True, exist_ok=True)
+            _link_or_rename(home / hook.name, hook)
+            print(f"linked: {hook.name} → {home / hook.name}")
+    return 0
 
 
 def _link_or_rename(target, source):
