@@ -234,9 +234,13 @@ class RunningProcess(unittest.TestCase):
             sibling.mkdir()
             subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
             process = self.start_daemon(sibling)
-            kanban_run.discard_worktree(repo, wt)
-            self.assertFalse(wt.exists())
-            self.assertIsNone(process.poll())
+            try:
+                kanban_run.discard_worktree(repo, wt)
+                self.assertFalse(wt.exists())
+                self.assertIsNone(process.poll())
+            finally:
+                process.kill()
+                process.wait()
 
 
 class Policy(unittest.TestCase):
