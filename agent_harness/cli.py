@@ -730,13 +730,22 @@ def run_old_paths(args):
     except config.ConfigError:
         playbook = None
     roots = [Path(r).expanduser() for r in args.root] or [Path.home(), Path("/repo"), *([playbook] if playbook else [])]
+    problems = []
+    extra = old_paths.system_texts(problems) if not args.root else {}
     found = old_paths.find([r for r in roots if r.exists()], old_paths.shipped(), playbook=playbook,
-                           exclude=args.exclude, extra=old_paths.system_texts() if not args.root else {})
+                           exclude=args.exclude, extra=extra, problems=problems)
     for item in found:
         where = item.file if item.file == "crontab" else f"{item.file}:{item.line}"
         print(f"{where}: {item.old}\n    {item.text}")
-    print(f"{len(found)} old path(s)" if found else "ok")
-    return 1 if found else 0
+    for problem in problems:
+        print(f"incomplete: {problem}", file=sys.stderr)
+    if found:
+        print(f"{len(found)} old path(s)")
+    elif problems:
+        print(f"no old path found, but {len(problems)} place(s) could not be searched")
+    else:
+        print("ok")
+    return 1 if found or problems else 0
 
 
 PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"   # ../plugins in the harness clone

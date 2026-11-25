@@ -1,6 +1,5 @@
-# paths of the playbook that moved into this repository or were rewritten into subcommands
+# the 134 paths of the playbook (at 97d4158) that moved into this repository (129) or were rewritten into subcommands (5)
 harness/.gitignore
-harness/GITHUB-FLOW.md
 harness/README.md
 harness/agent_harness/__init__.py
 harness/agent_harness/alarms.py
@@ -55,7 +54,6 @@ harness/schemas/architect/rework.json
 harness/schemas/critic.json
 harness/schemas/reviewer.json
 harness/schemas/worker.json
-harness/shared.toml
 harness/tests/conftest.py
 harness/tests/live/rehearse_batch_delivery.py
 harness/tests/live/rehearse_cutover.py
@@ -111,10 +109,10 @@ harness/tests/test_targets.py
 harness/tests/test_tracker.py
 harness/tests/test_usage.py
 harness/tests/test_watch.py
+harness/tests/test_acme_cutover.py
 harness/weekly-report.sh
 hooks/command_gate.py
 hooks/notify-done.py
-hooks/output_gate.json
 hooks/output_gate.py
 hooks/question_first.py
 hooks/rebuild_agents_md.py
@@ -128,7 +126,6 @@ hooks/tests/test_wait_gate.py
 ledger/taxonomy.md
 retro/README.md
 scripts/build-agents-md.py
-scripts/build-personal.py
 scripts/collect.py
 scripts/connect-project.py
 scripts/run-until

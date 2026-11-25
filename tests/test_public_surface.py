@@ -205,12 +205,67 @@ class OldPaths(unittest.TestCase):
         (self.root / "bin").write_bytes(b"\x00agent-playbook/harness/harness")
         self.assertEqual(self.found(), set())
 
-    def test_the_shipped_list_names_what_moved_and_not_what_stayed(self):
+    def test_the_shipped_list_is_exactly_the_129_moved_and_5_rewritten_paths(self):
         paths = old_paths.shipped()
-        self.assertIn("harness/harness", paths)
-        self.assertIn("hooks/shell_command.py", paths)
-        self.assertNotIn("scripts/sync-team-docs.py", paths)
-        self.assertGreater(len(paths), 100)
+        self.assertEqual((len(paths), len(set(paths))), (134, 134))
+        rewritten = {"harness/harness", "harness/architect-split", "harness/board-requeue",
+                     "harness/on-board-done.sh", "harness/weekly-report.sh"}
+        self.assertTrue(rewritten <= set(paths))
+        for moved in ("hooks/shell_command.py", "harness/agent_harness/kanban_run.py", "retro/README.md",
+                      "harness/tests/test_config.py", "skills/retro/SKILL.md", "harness/.gitignore"):
+            self.assertIn(moved, paths)
+        stays = ("scripts/sync-team-docs.py", "scripts/check-rules.py", "scripts/run-role.py",
+                 "scripts/sync-hermes-skills.sh", "scripts/tests/test_check_rules.py",
+                 "harness/shared.toml", "harness/GITHUB-FLOW.md", "hooks/output_gate.json",
+                 "scripts/build-personal.py", ".gitignore", ".githooks/pre-push", "skills/task-work/SKILL.md")
+        for stayed in stays:
+            self.assertNotIn(stayed, paths)
+
+    def test_a_harness_checkout_in_the_home_does_not_report_its_own_fixtures(self):
+        checkout = self.root / "work" / "harness"
+        self.write("work/harness/agent_harness/core/old_paths.py", "")
+        self.write("work/harness/tests/test_x.py", "~/agent-playbook/harness/harness status\n")
+        self.write("work/harness/agent_harness/cli.py", "~/agent-playbook/harness/harness status\n")
+        self.write("other/tests/t.sh", "~/agent-playbook/harness/harness status\n")
+        self.assertEqual(self.found(), {("work/harness/agent_harness/cli.py", "harness/harness"),
+                                        ("other/tests/t.sh", "harness/harness")})
+        self.assertTrue(checkout.exists())
+
+    def test_a_symlinked_file_and_a_symlinked_folder_are_searched(self):
+        outside = tempfile.TemporaryDirectory(prefix="harness-oldpaths-out-")
+        self.addCleanup(outside.cleanup)
+        (Path(outside.name) / "real.sh").write_text("~/agent-playbook/harness/harness tick\n")
+        (Path(outside.name) / "dir").mkdir()
+        (Path(outside.name) / "dir" / "unit.service").write_text("ExecStart=%h/agent-playbook/harness/harness watch\n")
+        (self.root / "link.sh").symlink_to(Path(outside.name) / "real.sh")
+        (self.root / "linkdir").symlink_to(Path(outside.name) / "dir")
+        self.assertEqual(self.found(), {("link.sh", "harness/harness"), ("linkdir/unit.service", "harness/harness")})
+
+    def test_links_in_a_cycle_end_and_a_link_to_nothing_is_no_problem(self):
+        self.write("a/x.txt", "nothing\n")
+        (self.root / "a" / "back").symlink_to(self.root)
+        (self.root / "gone").symlink_to(self.root / "missing")
+        problems = []
+        self.assertEqual(self.find(problems=problems), [])
+        self.assertEqual(problems, [])
+
+    def test_a_file_that_cannot_be_read_is_a_problem_not_a_clean_scan(self):
+        path = self.write("secret.sh", "~/agent-playbook/harness/harness tick\n")
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o600)
+        if os.access(path, os.R_OK):
+            self.skipTest("running as a user that reads anything")
+        problems = []
+        self.assertEqual(self.find(problems=problems), [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("secret.sh", problems[0])
+
+    def test_an_oversized_file_is_a_problem(self):
+        self.write("big.txt", "x")
+        problems = []
+        with mock.patch.object(old_paths, "MAX_BYTES", 0):
+            self.find(problems=problems)
+        self.assertEqual(len(problems), 1)
 
     def test_crontab_and_unit_lines_are_searched(self):
         found = old_paths.find([], ["harness/harness"], playbook=self.playbook,
@@ -218,13 +273,52 @@ class OldPaths(unittest.TestCase):
         self.assertEqual([f.file for f in found], ["crontab"])
 
 
+class SystemTexts(unittest.TestCase):
+    def run_with(self, result=None, error=None):
+        problems = []
+        with mock.patch.object(old_paths.subprocess, "run", return_value=result, side_effect=error):
+            texts = old_paths.system_texts(problems)
+        return texts, problems
+
+    def done(self, code, out="", err=""):
+        return subprocess.CompletedProcess(["crontab", "-l"], code, out, err)
+
+    def test_the_crontab_text_is_returned(self):
+        self.assertEqual(self.run_with(self.done(0, "* * * * * x\n")), ({"crontab": "* * * * * x\n"}, []))
+
+    def test_no_crontab_is_the_documented_empty_case(self):
+        self.assertEqual(self.run_with(self.done(1, "", "no crontab for dev\n")), ({}, []))
+
+    def test_any_other_failure_is_a_problem(self):
+        texts, problems = self.run_with(self.done(1, "", "crontab: permission denied\n"))
+        self.assertEqual(texts, {})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("crontab", problems[0])
+
+    def test_a_missing_crontab_command_is_a_problem_not_a_traceback(self):
+        texts, problems = self.run_with(error=FileNotFoundError(2, "No such file or directory"))
+        self.assertEqual((texts, len(problems)), ({}, 1))
+
+
 class OldPathsCommand(unittest.TestCase):
+    def test_an_incomplete_scan_is_not_ok(self):
+        with tempfile.TemporaryDirectory(prefix="harness-oldpaths-cli-") as directory:
+            path = Path(directory) / "a.sh"
+            path.write_text("true\n")
+            args = ("--config", "/nowhere/machine.toml", "doctor", "--old-paths", "--root", directory)
+            with mock.patch("agent_harness.cli.old_paths.find") as find:
+                find.side_effect = lambda *a, problems, **k: problems.append("x: not readable") or []
+                code, out, err = run_cli(*args)
+        self.assertEqual(code, 1)
+        self.assertNotIn("ok", out.split())
+        self.assertIn("incomplete: x: not readable", err)
+
     def test_clean_tree_exits_0_and_a_finding_exits_1(self):
         with tempfile.TemporaryDirectory(prefix="harness-oldpaths-cli-") as directory:
             root = Path(directory)
             (root / "a.sh").write_text("true\n")
             args = ("--config", "/nowhere/machine.toml", "doctor", "--old-paths", "--root", str(root))
-            with mock.patch("agent_harness.cli.old_paths.system_texts", return_value={}):
+            with mock.patch("agent_harness.cli.old_paths.system_texts", return_value={}):  # --root skips it anyway
                 self.assertEqual(run_cli(*args)[0], 0)
                 (root / "a.sh").write_text("~/agent-playbook/harness/harness tick\n")
                 code, out, _ = run_cli(*args)

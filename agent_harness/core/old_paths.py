@@ -62,40 +62,65 @@ def _lines(name, text, prefixed, relative):
             yield Finding(name, number, "harness", line.strip()[:200])
 
 
-def _read(path):
+def _read(path, problems):
     try:
-        if path.is_symlink() or path.stat().st_size > MAX_BYTES:
+        if path.stat().st_size > MAX_BYTES:
+            problems.append(f"{path}: larger than {MAX_BYTES} bytes, not searched")
             return None
         data = path.read_bytes()
-    except OSError:
+    except FileNotFoundError:
+        return None   # a link to nothing has no live target
+    except OSError as error:
+        problems.append(f"{path}: not readable ({error.strerror or error})")
         return None
     return None if b"\0" in data[:8192] else data.decode("utf-8", "replace")
 
 
-def _files(root, exclude):
+def _is_checkout(directory):
+    return (Path(directory) / "agent_harness" / "core" / "old_paths.py").exists()
+
+
+def _files(root, exclude, problems):
+    """The files under `root`, links followed once per real target. A harness checkout's `tests` folder is skipped:
+    its fixtures name old paths on purpose."""
     root = Path(root)
     if root.is_file():
         yield root
         return
-    for here, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not fnmatch.fnmatch(d, "*.pre-split"))
+    seen = set()
+    done = set()
+    def failed(error):
+        problems.append(f"{error.filename}: not listed ({error.strerror or error})")
+    for here, dirs, names in os.walk(root, followlinks=True, onerror=failed):
+        real = os.path.realpath(here)
+        if real in seen:
+            dirs[:] = []
+            continue
+        seen.add(real)
+        skip = SKIP_DIRS | ({"tests"} if _is_checkout(here) else set())
+        dirs[:] = sorted(d for d in dirs if d not in skip and not fnmatch.fnmatch(d, "*.pre-split"))
         for name in sorted(names):
             if any(fnmatch.fnmatch(name, pattern) for pattern in SKIP_FILES):
                 continue
             path = Path(here) / name
+            target = os.path.realpath(path)
+            if target in done or SKIP_DIRS & set(Path(target).parts):
+                continue
+            done.add(target)
             relative = path.relative_to(root).as_posix()
             if not any(fnmatch.fnmatch(relative, pattern) for pattern in exclude):
                 yield path
 
 
-def find(roots, paths, playbook=None, exclude=(), extra=None):
+def find(roots, paths, playbook=None, exclude=(), extra=None, problems=None):
     """Every line of the live files under `roots` (and of the texts in `extra`, name to text) that names an old path.
-    `exclude` are globs on the path relative to its root."""
+    `exclude` are globs on the path relative to its root. What could not be searched is added to `problems`."""
+    problems = problems if problems is not None else []
     prefixed, relative = _patterns(paths, playbook)
     found = []
     for root in roots:
-        for path in _files(root, exclude):
-            text = _read(path)
+        for path in _files(root, exclude, problems):
+            text = _read(path, problems)
             if text is not None:
                 found.extend(_lines(str(path), text, prefixed, relative))
     for name, text in (extra or {}).items():
@@ -103,7 +128,17 @@ def find(roots, paths, playbook=None, exclude=(), extra=None):
     return found
 
 
-def system_texts():
-    """Texts that are no file of the home: the user's crontab."""
-    done = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-    return {"crontab": done.stdout} if done.returncode == 0 and done.stdout else {}
+def system_texts(problems):
+    """Texts that are no file of the home: the user's crontab. `crontab -l` exits 1 with "no crontab for <user>"
+    when there is none; any other failure is added to `problems`."""
+    try:
+        done = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    except OSError as error:
+        problems.append(f"crontab: not checked ({error.strerror or error})")
+        return {}
+    if done.returncode == 0:
+        return {"crontab": done.stdout} if done.stdout else {}
+    if done.returncode == 1 and "no crontab" in done.stderr.lower():
+        return {}
+    problems.append(f"crontab: not checked (exit {done.returncode}: {done.stderr.strip()[:200]})")
+    return {}
