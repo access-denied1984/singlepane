@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
-from .accounts import assign, usage
+from .accounts import assign, endpoint, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .client import connect_project, hooks as client_hooks, review_rounds, run_until
 from .retro import events
@@ -29,12 +29,16 @@ def pool_status(machine, now):
     rows = []
     for pool in machine.pools.values():
         row = {"pool": pool.name, "client": pool.client, "five_hour": None, "five_hour_resets": None,
-               "week": None, "week_resets": None}
+               "week": None, "week_resets": None, "state": None}
         try:
-            five_hour, week = read_pool(pool, now)
+            reading = read_pool(pool, now)
         except (usage.UsageError, OSError, ValueError) as error:
             rows.append({**row, "open": False, "reason": f"unreadable: {error}"})
             continue
+        if isinstance(reading, endpoint.Reading):      # no windows: the endpoint answers or it does not
+            rows.append({**row, "state": "up" if reading.up else "down", "open": reading.up, "reason": reading.reason})
+            continue
+        five_hour, week = reading
         is_open, reason = verdict(five_hour, week, now, machine.limits)
         rows.append({**row, "five_hour": five_hour.used_pct, "week": week.used_pct,
                      "five_hour_resets": five_hour.resets_at and five_hour.resets_at.isoformat(),
@@ -53,15 +57,14 @@ def print_table(rows):
     print(f"{'pool':<18}{'5h':>5}  {'resets':<12}{'week':>6}  {'resets':<12} state")
     for r in rows:
         state = "open" if r["open"] else f"closed: {r['reason']}"
+        if r.get("state"):      # an endpoint pool: up/down in place of the windows
+            print(f"{r['pool']:<18}{r['state']:>5}  {'-':<12}{'-':>6}  {'-':<12} {state}")
+            continue
         print(f"{r['pool']:<18}{pct(r['five_hour']):>5}  {at(r['five_hour_resets']):<12}{pct(r['week']):>6}  "
               f"{at(r['week_resets']):<12} {state}")
 
 
-def state_dir_of(repo):
-    """`<git common dir>/harness`: operational state stays with the repository, outside its worktrees."""
-    common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            check=True, capture_output=True, text=True).stdout.strip()
-    return Path(common) / "harness"
+state_dir_of = kanban_run.state_dir_of
 
 
 def tracker_for(project):
@@ -118,10 +121,27 @@ def pick_pair(machine, args):
                 except (usage.UsageError, OSError, ValueError) as error:
                     alarms.report(f"limits of {name} not read, it is not chosen: {error}")
     return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
-                            worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account)
+                            worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account,
+                            busy=busy_profiles(machine_run_files(machine)))
 
 
-ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX", "STATUS_PENDING")
+def machine_run_files(machine):
+    """The run state files of every project of the machine."""
+    files = []
+    for project in machine.projects.values():
+        try:
+            files += kanban_run.run_files(state_dir_of(project.repo))
+        except (subprocess.CalledProcessError, OSError):     # a project whose repository is gone holds no run
+            continue
+    return files
+
+
+def busy_profiles(run_files, board=None):
+    """The profile of every task that holds an account now (`kanban_run.held_profiles`)."""
+    return kanban_run.held_profiles(run_files, board)
+
+
+ACTIVE = kanban_run.ACTIVE
 
 
 def mode_path(machine_path):

@@ -1000,7 +1000,7 @@ class ChooseQa(unittest.TestCase):
         from agent_harness.accounts.governor import Limits
         return SimpleNamespace(
             pools={"a": Pool("a", "claude", "claude", profile="pa"), "b": Pool("b", "codex", "codex", profile="pb")},
-            limits=Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10))
+            limits=Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10), projects={})
 
     def read(self, now, week_a=10, week_b=20, fail=()):
         from agent_harness.accounts import usage

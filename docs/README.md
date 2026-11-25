@@ -229,7 +229,7 @@ base = the parent's PR branch and the line `Stacked on <parent PR url>` in its t
 
 ## Limits
 
-`harness status [--json]` reads every pool's windows from the provider and says whether it is open, without
+`harness status [--json]` reads every pool's windows from the provider and says whether it is open (an endpoint pool shows `up` or `down` instead of percents), without
 spending a model turn:
 
 - Claude Code: `CLAUDE_CONFIG_DIR=<account> claude -p "/usage" --output-format json`; parse "Current session:
@@ -241,6 +241,11 @@ A pool is open when its 5-hour use is below `five_hour_max` (85%), its weekly us
 most the elapsed fraction of the week plus `weekly_buffer`. The pool is closed when the plan runs on credits
 (Claude extra usage, Codex credits), which cost money. `harness report [--days N]` turns the journals of past
 runs into tokens per 1% of each window per pool and model.
+
+A pool with `kind = "endpoint"` (a local model, see `machine.example.toml`) has no windows: it is open while
+`GET <check_url>/models` answers 200 within `check_timeout` seconds (default 5), else closed with "endpoint not
+answering". `concurrency` (default 1 for this kind) keeps the planner from giving it a task while that many run,
+the writer and the reviewer of an active run each holding one; `roles` limits it to some of worker, reviewer, qa.
 
 ## State
 

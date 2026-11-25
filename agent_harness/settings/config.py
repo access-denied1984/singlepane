@@ -62,6 +62,9 @@ def config_repo(machine_path=DEFAULT_PATH):
 
 
 CLIENTS = {"claude", "codex"}
+KINDS = {"subscription", "endpoint"}
+ROLES = {"worker", "reviewer", "qa"}
+ENDPOINT_CLIENT = "local"     # the family of an endpoint pool: it differs from every subscription client
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,16 @@ class Pool:
     binary: str
     env: dict = field(default_factory=dict)
     profile: str | None = None   # the Hermes profile that runs on this account; none: the pool takes no cards
+    kind: str = "subscription"   # "endpoint": a model with no limit windows, open while `check_url` answers (endpoint.py)
+    check_url: str | None = None      # endpoint pools: the OpenAI-compatible base URL; `<check_url>/models` is read
+    check_key_file: str | None = None   # endpoint pools: file holding the bearer key
+    check_timeout: float = 5.0        # endpoint pools: seconds the check may take
+    concurrency: int | None = None    # tasks the pool holds at once; none: no cap (an endpoint pool: 1 unless set)
+    roles: tuple | None = None        # the roles the pool may take (ROLES); none: all
+
+    def __post_init__(self):
+        if self.kind == "endpoint" and self.concurrency is None:
+            object.__setattr__(self, "concurrency", 1)
 
 
 @dataclass(frozen=True)
@@ -192,6 +205,27 @@ def checked_settings(name, spec):
 _SHARED = object()
 
 
+def pool_of(name, spec):
+    kind = spec.get("kind", "subscription")
+    if kind not in KINDS:
+        raise ConfigError(f"pool {name}: kind must be one of {sorted(KINDS)}, not {kind!r}")
+    roles = spec.get("roles")
+    if roles is not None and (not isinstance(roles, list) or not set(roles) <= ROLES or not roles):
+        raise ConfigError(f"pool {name}: roles must be a non-empty list of {sorted(ROLES)}, not {roles!r}")
+    extra = dict(roles=tuple(roles) if roles is not None else None, profile=spec.get("profile"), kind=kind,
+                 concurrency=spec.get("concurrency"))
+    if kind == "endpoint":
+        if not spec.get("check_url"):
+            raise ConfigError(f"pool {name}: an endpoint pool needs check_url")
+        return Pool(name, spec.get("client", ENDPOINT_CLIENT), spec.get("binary", "hermes"), dict(spec.get("env", {})),
+                    **extra, check_url=spec["check_url"],
+                    check_key_file=spec.get("check_key_file"), check_timeout=float(spec.get("check_timeout", 5.0)))
+    client = spec.get("client")
+    if client not in CLIENTS:
+        raise ConfigError(f"pool {name}: client must be one of {sorted(CLIENTS)}, not {client!r}")
+    return Pool(name, client, spec.get("binary", client), dict(spec.get("env", {})), **extra)
+
+
 def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
     """The machine, with the shared settings of the config repository below it. `shared=None` reads no shared file."""
     global _active
@@ -210,10 +244,7 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
             raw = merged(tomllib.load(handle), raw)
     pools = {}
     for name, spec in raw.get("pools", {}).items():
-        client = spec.get("client")
-        if client not in CLIENTS:
-            raise ConfigError(f"pool {name}: client must be one of {sorted(CLIENTS)}, not {client!r}")
-        pools[name] = Pool(name, client, spec.get("binary", client), dict(spec.get("env", {})), spec.get("profile"))
+        pools[name] = pool_of(name, spec)
     if not pools:
         raise ConfigError(f"{path}: no [pools]")
     limits = Limits(**{k: int(v) for k, v in raw.get("limits", {}).items()})

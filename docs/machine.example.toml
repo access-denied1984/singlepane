@@ -13,6 +13,16 @@ env = { CLAUDE_CONFIG_DIR = "~/.claude-work" }
 client = "codex"
 # binary = "/path/to/codex"   # default: codex on PATH
 
+# A model with no limit windows (a local one) is an endpoint pool: open while GET <check_url>/models answers 200.
+# [pools.local-qwen]
+# kind = "endpoint"
+# profile = "local-qwen"
+# check_url = "http://127.0.0.1:18434/v1"
+# check_key_file = "~/.config/local-qwen/key"
+# check_timeout = 5                      # seconds, default 5
+# concurrency = 1                        # tasks at once, default 1 for this kind
+# roles = ["reviewer", "worker"]         # worker, reviewer, qa; default all
+
 # Candidates per tier, tried in order: "<pool>:<model>"; Codex names a family, the launcher takes its newest.
 [tiers]
 strong = ["claude-work:opus", "claude-personal:opus", "codex:sol"]
