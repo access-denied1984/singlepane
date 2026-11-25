@@ -63,10 +63,10 @@ class Pick(unittest.TestCase):
         usage = {"claude-personal": idle(five=10), "claude-work": idle(five=20), "codex": idle(wk=99)}
         self.assertEqual(pick(usage), ("p-profile", "w-profile"))
 
-    def test_the_reviewer_is_never_the_writers_pool(self):
+    def test_the_reviewer_is_never_the_writers_pool_when_another_account_is_required(self):
         usage = {"claude-personal": idle(five=10), "claude-work": idle(five=95), "codex": idle(wk=99)}
         with self.assertRaises(assign.AssignError):
-            pick(usage)
+            pick(usage, other_account="require")
 
     def test_no_open_pool_is_an_error_naming_the_reasons(self):
         usage = {"claude-personal": idle(five=90), "claude-work": idle(five=95), "codex": idle(wk=99)}
@@ -98,6 +98,51 @@ class Pick(unittest.TestCase):
         usage = {"claude-personal": idle(), "claude-work": idle(), "codex": idle()}
         with self.assertRaises(assign.AssignError):
             pick(usage, worker="nope")
+
+
+class OtherAccount(unittest.TestCase):
+    """`review.other_account`: another pool for the reviewer is a preference ("prefer") or a rule ("require")."""
+
+    ONLY_WRITER = {"claude-personal": idle(five=10), "claude-work": idle(five=95), "codex": idle(wk=99)}
+    TWO_OPEN = {"claude-personal": idle(five=10), "claude-work": idle(five=20), "codex": idle(wk=99)}
+    WRITER_GATED = {"claude-personal": idle(five=95), "claude-work": idle(five=95), "codex": idle(wk=99)}
+
+    def test_the_default_is_prefer(self):
+        self.assertEqual(assign.OTHER_ACCOUNT_DEFAULT, "prefer")
+        self.assertEqual(pick(self.ONLY_WRITER), ("p-profile", "p-profile"))
+
+    def test_prefer_takes_another_open_pool_when_there_is_one(self):
+        self.assertEqual(pick(self.TWO_OPEN, other_account="prefer"), ("p-profile", "w-profile"))
+
+    def test_prefer_falls_back_to_the_writers_pool_when_it_is_the_only_open_one(self):
+        self.assertEqual(pick(self.ONLY_WRITER, other_account="prefer"), ("p-profile", "p-profile"))
+
+    def test_prefer_falls_back_for_a_named_worker_too(self):
+        self.assertEqual(pick(self.ONLY_WRITER, worker="p-profile"), ("p-profile", "p-profile"))
+
+    def test_prefer_never_picks_a_writers_pool_closed_by_the_gate(self):
+        with self.assertRaises(assign.AssignError):
+            pick(self.WRITER_GATED, other_account="prefer", worker="p-profile")
+        with self.assertRaises(assign.AssignError):
+            pick(self.WRITER_GATED, other_account="prefer", reviewer="p-profile")
+
+    def test_prefer_with_no_open_pool_is_still_an_error(self):
+        with self.assertRaises(assign.AssignError):
+            pick(self.WRITER_GATED, other_account="prefer")
+
+    def test_require_takes_another_open_pool_when_there_is_one(self):
+        self.assertEqual(pick(self.TWO_OPEN, other_account="require"), ("p-profile", "w-profile"))
+
+    def test_require_refuses_when_only_the_writers_pool_is_open(self):
+        with self.assertRaises(assign.AssignError) as raised:
+            pick(self.ONLY_WRITER, other_account="require")
+        self.assertIn("no open pool for the reviewer besides claude-personal", str(raised.exception))
+
+    def test_another_value_is_rejected(self):
+        with self.assertRaises(ValueError) as raised:
+            pick(self.TWO_OPEN, other_account="sometimes")
+        self.assertIn("review.other_account", str(raised.exception))
+        self.assertIn("sometimes", str(raised.exception))
 
 
 class PickQa(unittest.TestCase):

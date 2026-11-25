@@ -260,6 +260,11 @@ repository; the machine file's `[projects.<name>]` overrides any key of it and a
 commit identity. The layers, lowest first: `harness.toml`, `projects/<name>.toml`, the machine file; tables merge
 key by key. See `machine.example.toml`.
 
+`[review] other_account` in `harness.toml` chooses what happens when no pool but the writer's is open:
+`"prefer"` (the default) puts the reviewer on the writer's own pool, `"require"` starts nothing until another pool
+opens. The limit gate holds for every pool either way; `harness tick --dry-run` prints "reviewer on the writer's
+account: no other pool open" for the fallback. Any other value is a configuration error.
+
 ### Project commands run by the harness
 
 Per project:

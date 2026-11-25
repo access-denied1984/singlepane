@@ -362,6 +362,21 @@ class Tick(ForgejoGraph):
             calls, _ = self.run_tick(dry_run=True, as_json=False, port=None, keep_port=True)
         self.assertIn("acme: nothing planned (project acme: its tracker has no planning port)", calls)
 
+    def test_a_dry_tick_names_the_reviewer_on_the_writers_account(self):
+        with mock.patch.object(cli, "pick_pair", return_value=("p", "p")):
+            calls, _ = self.run_tick(dry_run=True, as_json=False)
+        self.assertIn("acme: reviewer on the writer's account: no other pool open", calls)
+
+    def test_a_dry_tick_with_two_pools_says_nothing_of_the_reviewer(self):
+        with mock.patch.object(cli, "pick_pair", return_value=("p", "w")):
+            calls, _ = self.run_tick(dry_run=True, as_json=False)
+        self.assertFalse([c for c in calls if "reviewer on the writer's account" in str(c)])
+
+    def test_a_dry_tick_says_when_no_pair_can_be_chosen(self):
+        with mock.patch.object(cli, "pick_pair", side_effect=cli.assign.AssignError("no open pool for the worker (x)")):
+            calls, _ = self.run_tick(dry_run=True, as_json=False)
+        self.assertIn("acme: no pair of pools for a start: no open pool for the worker (x)", calls)
+
     def test_a_real_tick_of_a_preview_project_only_shows_the_plan(self):
         before = list(self.server.log)
         calls, work = self.run_tick(dry_run=False)

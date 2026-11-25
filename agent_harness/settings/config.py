@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from ..adapters.forgejo import workflow_data
+from ..accounts import assign
 from ..accounts.governor import Limits
 
 DEFAULT_PATH = Path.home() / ".config" / "agent-harness" / "machine.toml"
@@ -122,6 +123,7 @@ class Machine:
     owner_channel: str | None = None   # `hermes send -t` target
     tracker_plugins: tuple = ()        # modules that register more trackers (`trackers = [...]`)
     retro: dict = field(default_factory=dict)
+    review_other_account: str = assign.OTHER_ACCOUNT_DEFAULT   # `[review] other_account`: "prefer" | "require"
 
 
 def status_event(statuses, event):
@@ -215,6 +217,10 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
     if not pools:
         raise ConfigError(f"{path}: no [pools]")
     limits = Limits(**{k: int(v) for k, v in raw.get("limits", {}).items()})
+    try:
+        other_account = assign.check_other_account(raw.get("review", {}).get("other_account", assign.OTHER_ACCOUNT_DEFAULT))
+    except ValueError as error:
+        raise ConfigError(str(error)) from None
     projects = {}
     for name, spec in raw.get("projects", {}).items():
         shared_spec = project_file(root / PROJECTS_FOLDER if projects_dir is None else projects_dir, name)
@@ -258,4 +264,4 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
             raise ConfigError(f"project {name}: unknown key(s) {', '.join(f'{k} ({v})' for k, v in layer.items())}")
         projects[name] = Project(name=name, **spec)
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"),
-                   tuple(raw.get("trackers", ())), dict(raw.get("retro", {})))
+                   tuple(raw.get("trackers", ())), dict(raw.get("retro", {})), other_account)

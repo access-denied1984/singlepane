@@ -251,6 +251,22 @@ key = "P"
         machine = config.load(EXAMPLE, repo=SHARED_REPO, projects_dir=self.dir / "none")
         self.assertIn("claude-work", machine.pools)
 
+    def test_review_other_account_defaults_to_prefer_and_is_validated(self):
+        base = '[pools.a]\nclient = "claude"\n'
+        load = lambda text: config.load(shared=None, projects_dir=self.dir / "none", path=self.write(base + text))
+        self.assertEqual(load("").review_other_account, "prefer")
+        self.assertEqual(load('[review]\nother_account = "require"\n').review_other_account, "require")
+        with self.assertRaises(config.ConfigError) as raised:
+            load('[review]\nother_account = "never"\n')
+        self.assertIn("review.other_account", str(raised.exception))
+        self.assertIn("never", str(raised.exception))
+
+    def test_review_other_account_comes_from_the_shared_file(self):
+        shared = self.dir / "shared.toml"
+        shared.write_text('[pools.a]\nclient = "claude"\n[review]\nother_account = "require"\n')
+        machine = config.load(shared=shared, projects_dir=self.dir / "none", path=self.write(""))
+        self.assertEqual(machine.review_other_account, "require")
+
 
 if __name__ == "__main__":
     unittest.main()

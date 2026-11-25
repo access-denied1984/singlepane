@@ -115,7 +115,7 @@ def pick_pair(machine, args):
                 except (usage.UsageError, OSError, ValueError) as error:
                     alarms.report(f"limits of {name} not read, it is not chosen: {error}")
     return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
-                            worker=args.worker, reviewer=args.reviewer)
+                            worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account)
 
 
 ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX", "STATUS_PENDING")
@@ -458,6 +458,13 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                 print(f"{project.key}-{number}: waits, {wait.kind}" + (f" {list(wait.cards)}" if wait.cards else ""))
             for number, stack in ready:
                 print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
+            if ready:
+                try:
+                    chosen = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+                    if chosen[0] == chosen[1]:
+                        print(f"{project.name}: reviewer on the writer's account: no other pool open")
+                except assign.AssignError as error:
+                    print(f"{project.name}: no pair of pools for a start: {error}")
             print(f"{project.name}: {active} active; may start now: {budget if acts else 0}"
                   + (f" ({why})" if acts and why else "" if acts else " (preview only)"))
             continue

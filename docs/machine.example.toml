@@ -24,6 +24,11 @@ five_hour_max = 85
 weekly_max = 95
 weekly_buffer = 10
 
+[review]
+# "prefer": the reviewer is another open pool, else the writer's own (still inside the limits);
+# "require": a card does not start while no other pool is open.
+other_account = "prefer"
+
 [owner]
 channel = "telegram:<chat id>"   # hermes send -t <channel>
 
