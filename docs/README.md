@@ -20,7 +20,7 @@ pressure (`governor.pressure`), the reviewer the least busy open pool of another
 Codex reviews, and the other way round), else another pool of the same family. `--worker` and `--reviewer` name
 profiles and override the choice. The card's body has a "Who does what" list with the role file of each profile.
 The writer hands off with `kanban_request_review` to the reviewer's profile, which answers with
-`kanban_request_changes` or completes the task. When the task is done, the shell hook `kanban_task_completed` (`harness/on-board-done.sh`, in every worker
+`kanban_request_changes` or completes the task. When the task is done, the shell hook `kanban_task_completed` (`harness hook board-done`, in every worker
 profile) starts `harness kanban sweep` in the background, which runs `verify` on the head; a failure goes back to the worker as a child task (at most twice, then the owner), a pass
 pushes and opens the PR with the project's labels and reviewers. A blocked task (`kanban_block`) is reported to
 the owner once. State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
@@ -55,7 +55,7 @@ Rules that answer observed failures:
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
 owner set them in the desktop tab (`controls.json` beside the machine config, `agent_harness/controls.py`;
 `harness controls show|set`). Every trigger calls it and nothing else: the hook `kanban_task_completed`
-(`on-board-done.sh`), the owner, a timer. Queue order first; inside an epic each card after the cards that block it (`blocks` relations, ties by number); a cycle leaves its cards out
+(`harness hook board-done`), the owner, a timer. Queue order first; inside an epic each card after the cards that block it (`blocks` relations, ties by number); a cycle leaves its cards out
 and is told to the owner once (`tick-cycles.json`). A card is ready
 when it is to-do, assigned to the owner of the API key, has no run and no open PR, and every card that blocks it is
 closed or has an open PR: it then starts stacked on those PRs (`--on-pr`). Nothing waits for a review or a merge.
@@ -326,7 +326,7 @@ GitHub events without a webhook: `harness watch` (`agent_harness/watch.py`) runs
 `harness-watch` (`~/.config/systemd/user/harness-watch.service`, `ExecStart=env -u PYTHONPATH
 harness watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
 project repository's events with `If-None-Match`; an unchanged feed answers 304, which does not count against the
-rate limit, and a changed one runs `on-board-done.sh` (one tick under its lock). The interval is GitHub's
+rate limit, and a changed one runs `harness hook board-done` (one tick under its lock). The interval is GitHub's
 `X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and
 spent the limit. Stop it with `systemctl --user disable --now harness-watch`.
 `harness stop` pauses new cards; `harness stop-all` also blocks every live board task with

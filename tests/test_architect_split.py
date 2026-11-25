@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""architect-split: a too-big card goes to the architect detached from the caller (a webhook session ends at
-once), and the owner gets a corkboard note when the draft exists, or a failure note when it does not."""
+"""`harness architect-split`: a too-big card goes to the architect detached from the caller (a webhook session ends
+at once), and the owner gets a corkboard note when the draft exists, or a failure note when it does not."""
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "architect-split"
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class ArchitectSplit(unittest.TestCase):
@@ -24,12 +25,13 @@ echo "$*" >> {self.calls}
 exit 0
 """)
         hermes.chmod(0o755)
-        self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "HARNESS_SPLIT_DIR": str(self.tmp / "s")}
+        self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "HARNESS_SPLIT_DIR": str(self.tmp / "s"),
+                    "PYTHONPATH": str(ROOT)}
 
-    def run_split(self, architect):
+    def run_split(self, architect, args=("t_1a", "ACME-9", "too many mechanisms"), env=None):
         started = time.monotonic()
-        done = subprocess.run(["bash", str(SCRIPT), "t_1a", "ACME-9", "too many mechanisms"], capture_output=True,
-                              text=True, env={**self.env, "HARNESS_ARCHITECT": architect}, timeout=20)
+        done = subprocess.run([sys.executable, "-m", "agent_harness", "architect-split", *args], capture_output=True,
+                              text=True, env={**self.env, "HARNESS_ARCHITECT": architect, **(env or {})}, timeout=20)
         return done, time.monotonic() - started
 
     def wait_for(self, text):
@@ -44,20 +46,56 @@ exit 0
         done, took = self.run_split(f"sh -c 'sleep 1; echo cards > {draft}' --")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertLess(took, 1.0)
+        self.assertIn("architect started for ACME-9", done.stdout)
         self.assertIn("Scope: a, b, c", (self.tmp / "s" / "card.md").read_text())
         self.assertIn("too many mechanisms", (self.tmp / "s" / "brief.md").read_text())
         self.assertTrue(self.wait_for("corkboard add ACME-9: черновик"))
+        self.assertIn("--dedupe-key harness:split:ACME-9", self.calls.read_text())
 
     def test_the_brief_takes_language_and_limits_from_the_project(self):
         self.run_split("true")
         brief = (self.tmp / "s" / "brief.md").read_text()
         self.assertIn("project's card language", brief)
         self.assertIn("card_max_lines", brief)
+        self.assertIn("harness project-setting", brief)
         self.assertNotIn("in English", brief)
+        self.assertNotIn("agent-playbook", brief)
 
     def test_no_draft_tells_the_owner_it_failed(self):
         self.run_split("true")
         self.assertTrue(self.wait_for("architect не написал"))
+
+    def test_the_architect_gets_the_brief_path_as_its_argument(self):
+        seen = self.tmp / "arg"
+        self.run_split(f"sh -c 'echo \"$1\" > {seen}' --")
+        for _ in range(50):
+            if seen.exists() and seen.read_text():
+                break
+            time.sleep(0.1)
+        self.assertEqual(seen.read_text().strip(), str(self.tmp / "s" / "brief.md"))
+
+    def test_without_an_override_the_architect_is_hermes_chat_on_sonnet(self):
+        env = {k: v for k, v in self.env.items() if k != "HARNESS_ARCHITECT"}
+        subprocess.run([sys.executable, "-m", "agent_harness", "architect-split", "t_1a", "ACME-9", "why"],
+                       capture_output=True, text=True, env=env, timeout=20)
+        self.assertTrue(self.wait_for("chat -m sonnet -s architect -q Split ACME-9"))
+
+    def test_the_architect_runs_as_the_machine_not_as_the_worker(self):
+        seen = self.tmp / "env"
+        self.run_split(f"sh -c 'env > {seen}' --", env={"HERMES_HOME": "/w/profiles/x", "HERMES_KANBAN_TASK": "t_9"})
+        for _ in range(50):
+            if seen.exists() and seen.read_text():
+                break
+            time.sleep(0.1)
+        names = {line.split("=", 1)[0] for line in seen.read_text().splitlines()}
+        self.assertEqual({n for n in names if n.startswith("HERMES_")}, set())
+
+    def test_a_bad_task_id_or_wrong_argument_count_is_refused(self):
+        done, _ = self.run_split("true", args=("nope", "ACME-9", "why"))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("not a task id", done.stderr)
+        done, _ = self.run_split("true", args=("t_1a", "ACME-9"))
+        self.assertEqual(done.returncode, 2)
 
 
 if __name__ == "__main__":

@@ -1,71 +1,127 @@
 #!/usr/bin/env python3
-"""The shell hook a finished board task fires: start the delivery sweep in the background and return at once."""
+"""`harness hook board-done`, the hook a finished board task fires: start the tick in the background and return at
+once. The tick command is replaced by HARNESS_SWEEP in these tests."""
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "on-board-done.sh"
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class OnBoardDone(unittest.TestCase):
-    def run_hook(self, tmp, sweep):
-        env = {**os.environ, "HARNESS_SWEEP": sweep, "HARNESS_SWEEP_LOG": str(tmp / "sweep.log"),
-               "HARNESS_SWEEP_LOCK": str(tmp / "sweep.lock")}
+    def run_hook(self, tmp, sweep, extra_env=None, home=None):
+        env = {**os.environ, "HOME": str(home or tmp), "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": sweep,
+               "HARNESS_SWEEP_LOG": str(tmp / "sweep.log"), "HARNESS_SWEEP_LOCK": str(tmp / "sweep.lock"),
+               **(extra_env or {})}
         payload = json.dumps({"hook_event_name": "kanban_task_completed", "extra": {"task_id": "t_1"}})
         started = time.monotonic()
-        done = subprocess.run(["bash", str(SCRIPT)], input=payload, capture_output=True, text=True, env=env,
-                              timeout=20)
+        done = subprocess.run([sys.executable, "-m", "agent_harness", "hook", "board-done"], input=payload,
+                              capture_output=True, text=True, env=env, timeout=20)
         return done, time.monotonic() - started
+
+    def wait_for(self, path, count=None, text="end"):
+        for _ in range(80):
+            if path.exists() and (path.read_text().count(text) >= count if count else True):
+                return True
+            time.sleep(0.1)
+        return False
 
     def test_it_starts_the_sweep_and_answers_the_hook_without_waiting_for_it(self):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             marker = tmp / "ran"
             done, took = self.run_hook(tmp, f"sleep 2; touch {marker}")
-            self.assertEqual(done.returncode, 0)
+            self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(json.loads(done.stdout), {})
             self.assertLess(took, 1.5)                    # the sweep (verify can take minutes) is not awaited
-            for _ in range(50):
-                if marker.exists():
-                    break
-                time.sleep(0.1)
-            self.assertTrue(marker.exists())
+            self.assertTrue(self.wait_for(marker.parent / "ran"))
+
+    def test_the_default_job_is_the_tick(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            argv = tmp / "argv"
+            from agent_harness import cli
+            from unittest import mock
+            with mock.patch.object(cli, "_sweep_lock_path", return_value=tmp / "l"), \
+                    mock.patch.object(cli.subprocess, "Popen") as popen, \
+                    mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("HARNESS_SWEEP", None)
+                cli.run_board_done()
+            self.assertEqual(popen.call_args.args[0][:5], [sys.executable, "-m", "agent_harness", "tick", "--lock-fd"])
 
     def test_the_tick_runs_as_the_machine_not_as_the_worker_that_fired_the_hook(self):
         # a worker's hook carries its profile and the board fence; the tick must act like the timer's
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             seen = tmp / "env"
-            os.environ.update(HERMES_HOME="/w/profiles/codex", HERMES_KANBAN_TASK="t_9",
-                              HERMES_DELEGATED_CHILD_CONTEXT="1", HERMES_KANBAN_DB="/w/kanban.db")
-            try:
-                self.run_hook(tmp, f"env > {seen}")
-            finally:
-                for name in ("HERMES_HOME", "HERMES_KANBAN_TASK", "HERMES_DELEGATED_CHILD_CONTEXT", "HERMES_KANBAN_DB"):
-                    os.environ.pop(name, None)
-            for _ in range(50):
-                if seen.exists() and seen.read_text():
-                    break
-                time.sleep(0.1)
+            self.run_hook(tmp, f"env > {seen}", extra_env={
+                "HERMES_HOME": "/w/profiles/codex", "HERMES_KANBAN_TASK": "t_9",
+                "HERMES_DELEGATED_CHILD_CONTEXT": "1", "HERMES_KANBAN_DB": "/w/kanban.db"})
+            self.assertTrue(self.wait_for(seen))
+            time.sleep(0.3)
             names = {line.split("=", 1)[0] for line in seen.read_text().splitlines()}
             self.assertEqual({n for n in names if n.startswith("HERMES_")}, set())
 
-    def test_two_sweeps_never_run_at_once(self):
+    def test_the_output_goes_to_the_log_after_a_dated_header(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            self.run_hook(tmp, "echo swept")
+            self.assertTrue(self.wait_for(tmp / "sweep.log", 1, "swept"))
+            lines = (tmp / "sweep.log").read_text().splitlines()
+            self.assertTrue(lines[0].startswith("--- 20"), lines)
+            self.assertEqual(lines[1], "swept")
+
+    def test_the_default_log_is_in_the_hermes_logs_folder(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            env = {k: v for k, v in os.environ.items() if k != "HARNESS_SWEEP_LOG"}
+            done = subprocess.run([sys.executable, "-m", "agent_harness", "hook", "board-done"], input="{}",
+                                  capture_output=True, text=True, timeout=20,
+                                  env={**env, "HOME": raw, "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": "echo hi",
+                                       "HARNESS_SWEEP_LOCK": str(tmp / "l")})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(self.wait_for(tmp / ".hermes" / "logs" / "harness-sweep.log", 1, "hi"))
+
+    def test_the_projects_node_comes_ahead_on_the_path(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            for version in ("v18.0.0", "v20.1.0", "v9.9.9"):
+                (tmp / ".nvm" / "versions" / "node" / version / "bin").mkdir(parents=True)
+            seen = tmp / "path"
+            self.run_hook(tmp, f"echo $PATH > {seen}")
+            self.assertTrue(self.wait_for(seen))
+            self.assertTrue(seen.read_text().startswith(str(tmp / ".nvm/versions/node/v20.1.0/bin") + ":"),
+                            seen.read_text())
+
+    def test_a_second_hook_while_one_sweep_runs_starts_nothing_and_a_later_one_does(self):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             log = tmp / "order"
             sweep = f"echo start >> {log}; sleep 1; echo end >> {log}"
             self.run_hook(tmp, sweep)
+            self.assertTrue(self.wait_for(log, 1, "start"))
+            done, _ = self.run_hook(tmp, sweep)
+            self.assertEqual(json.loads(done.stdout), {})
+            self.assertTrue(self.wait_for(log, 1, "end"))
+            time.sleep(0.3)
+            self.assertEqual(log.read_text().split(), ["start", "end"])
             self.run_hook(tmp, sweep)
-            for _ in range(60):
-                if log.exists() and log.read_text().count("end") == 2:
-                    break
-                time.sleep(0.1)
+            self.assertTrue(self.wait_for(log, 2, "end"))
             self.assertEqual(log.read_text().split(), ["start", "end", "start", "end"])
+
+    def test_it_reads_the_hook_payload_to_the_end(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            env = {**os.environ, "HOME": raw, "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": "true",
+                   "HARNESS_SWEEP_LOG": str(tmp / "l"), "HARNESS_SWEEP_LOCK": str(tmp / "k")}
+            done = subprocess.run([sys.executable, "-m", "agent_harness", "hook", "board-done"], input="x" * 2_000_000,
+                                  capture_output=True, text=True, env=env, timeout=20)
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, "{}"), done.stderr[-300:])
 
 
 if __name__ == "__main__":
