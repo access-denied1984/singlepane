@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import alarms, approvals, architect_split, board_requeue, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
+from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
 from .accounts import assign, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .settings import config
@@ -305,6 +305,21 @@ def run_tracker_command(machine, name, action, as_json):
     rows = port.epics() if action == "epics" else port.open_cards()
     print(json.dumps(rows, ensure_ascii=False) if as_json
           else "\n".join(r.get("name") or f"{r['number']} {r['title']}" for r in rows))
+    return 0
+
+
+def run_set_status(machine, name, number, status):
+    """Moves a card of the project to a status through the project's tracker (what skills call instead of
+    importing the tracker client)."""
+    if name not in machine.projects:
+        raise config.ConfigError(f"no project {name}; projects: {', '.join(machine.projects)}")
+    client = tracker_for(machine.projects[name])
+    if not getattr(client, "set_status", None):
+        raise config.ConfigError(f"project {name}: its tracker has no set-status")
+    try:
+        client.set_status(number, status)
+    except tracker.TrackerError as error:
+        raise config.ConfigError(f"{name} #{number} to {status}: {error}") from error
     return 0
 
 
@@ -694,6 +709,36 @@ def run_board_done():
     return 0
 
 
+CLONE_DIR = Path(__file__).resolve().parent.parent
+CLONE_PATHS = ("skills", "defaults", "plugins", "schemas", "docs")   # what `harness path <name>` prints
+
+
+def run_path(name):
+    """The folder of the harness clone that holds `name` (skills, defaults, ...), so nothing outside hard-codes where
+    the clone lives."""
+    if name not in CLONE_PATHS:
+        print(f"harness: no path {name!r}; known: {', '.join(CLONE_PATHS)}", file=sys.stderr)
+        return 2
+    print(CLONE_DIR / name)
+    return 0
+
+
+def run_old_paths(args):
+    """`harness doctor --old-paths`: the live files that still name a place the harness files left."""
+    try:
+        playbook = config.resolve_repo(machine_path=args.config)
+    except config.ConfigError:
+        playbook = None
+    roots = [Path(r).expanduser() for r in args.root] or [Path.home(), Path("/repo"), *([playbook] if playbook else [])]
+    found = old_paths.find([r for r in roots if r.exists()], old_paths.shipped(), playbook=playbook,
+                           exclude=args.exclude, extra=old_paths.system_texts() if not args.root else {})
+    for item in found:
+        where = item.file if item.file == "crontab" else f"{item.file}:{item.line}"
+        print(f"{where}: {item.old}\n    {item.text}")
+    print(f"{len(found)} old path(s)" if found else "ok")
+    return 1 if found else 0
+
+
 PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"   # ../plugins in the harness clone
 HERMES_PLUGINS = Path.home() / ".hermes" / "plugins"
 HERMES_PROFILES = Path.home() / ".hermes" / "profiles"
@@ -790,7 +835,15 @@ def main(argv=None):
     setting = commands.add_parser("project-setting", help="one push rule of a project (what its pre-push hook reads)")
     setting.add_argument("project")
     setting.add_argument("key", choices=("remote", "commit_author", "card_max_lines", "card_forbidden"))
-    commands.add_parser("doctor", help="check every integration against the live system (doctor.py)")
+    check = commands.add_parser("doctor", help="check every integration against the live system (doctor.py)")
+    check.add_argument("--old-paths", action="store_true",
+                       help="instead: list the live files that still name a place the harness files left")
+    check.add_argument("--root", action="append", default=[], metavar="DIR",
+                       help="with --old-paths: search here instead of the home folder, /repo and the config repository")
+    check.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                       help="with --old-paths: skip paths (relative to their root) that match")
+    path = commands.add_parser("path", help="print the folder of the harness clone that holds the named files")
+    path.add_argument("name", help=f"one of: {', '.join(CLONE_PATHS)}")
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
@@ -819,6 +872,10 @@ def main(argv=None):
         one = trk_actions.add_parser(name, help=text)
         one.add_argument("project")
         one.add_argument("--json", action="store_true")
+    move = trk_actions.add_parser("set-status", help="move a card to a status through the project's tracker")
+    move.add_argument("project")
+    move.add_argument("number", type=int)
+    move.add_argument("status")
     kb = commands.add_parser("kanban", help="one tracker card on the Hermes Kanban board: worker, reviewer, then PR")
     kb_actions = kb.add_subparsers(dest="action", required=True)
     kb_start = kb_actions.add_parser("start", help="worktree on the PR branch, prepare, the board task")
@@ -873,6 +930,12 @@ def main(argv=None):
         return 0
     if args.command == "hook":
         return run_hook(args)
+    if args.command == "path":
+        return run_path(args.name)
+    if args.command == "install":
+        return run_install(args)
+    if args.command == "doctor" and args.old_paths:
+        return run_old_paths(args)
 
     try:
         machine = config.load(args.config)
@@ -883,8 +946,6 @@ def main(argv=None):
         alarms.sink = notifier(machine)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
-        if args.command == "install":
-            return run_install(args)
         if args.command == "review-draft":
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary)
@@ -930,6 +991,8 @@ def main(argv=None):
             return 0
         if args.command in ("stop", "stop-all", "start"):
             return run_switch(args.command, machine, mode_path(args.config), controls_path(args.config))
+        if args.command == "tracker" and args.action == "set-status":
+            return run_set_status(machine, args.project, args.number, args.status)
         if args.command == "tracker":
             return run_tracker_command(machine, args.project, args.action, args.json)
         if args.command == "notify":
