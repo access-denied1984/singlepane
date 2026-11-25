@@ -743,8 +743,8 @@ def main(argv=None):
         if name not in HOOK_MODULES:
             print(f"harness: unknown hook {name!r}; known: {', '.join(HOOK_MODULES)}", file=sys.stderr)
             return 2
-        if name in client_hooks.HOOKS and name not in client_hooks.NEEDS_MACHINE:
-            return client_hooks.HOOKS[name](argv[2:])   # a guard needs no machine config
+        if name in client_hooks.HOOKS:
+            return client_hooks.HOOKS[name](argv[2:])   # a hook needs no machine config
     parser = argparse.ArgumentParser(prog="harness", description="Runs tracker cards on the Hermes Kanban board and reports the subscription limits.")
     parser.add_argument("--config", default=str(config.DEFAULT_PATH), help="machine config (TOML)")
     commands = parser.add_subparsers(dest="command", required=True)

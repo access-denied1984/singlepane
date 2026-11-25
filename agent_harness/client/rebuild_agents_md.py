@@ -35,4 +35,3 @@ def main(argv=()):
                 build_agents_md.main([str(root)])
     except (Exception, SystemExit):
         pass
-

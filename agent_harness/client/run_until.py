@@ -279,4 +279,3 @@ def main(argv=None):
         if log:
             log.close()
     return code
-

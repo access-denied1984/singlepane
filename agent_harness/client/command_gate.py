@@ -144,4 +144,3 @@ def main(rules):
         print(refusal, file=sys.stderr)
         return 2
     return 0
-

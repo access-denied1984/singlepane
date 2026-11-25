@@ -15,6 +15,7 @@ message starts a role run ("Ты исполняешь роль 'x'", "You run th
 import hashlib
 import json
 import re
+import sqlite3
 from pathlib import Path
 
 PREVIOUS = 1500
@@ -148,6 +149,45 @@ def codex_session(path, cwd_prefix):
         at, said = report
         yield {"kind": "role", "url": f"role:codex:{session}", "client": "codex", "session": session,
                "at": at, "role": role, "body": said[:BODY * 2]}
+
+
+# Hermes sessions the owner writes in; webhook, oneshot, cron and subagent sessions carry prompts of other programs.
+HERMES_OWNER_SOURCES = ("cli", "tui", "desktop", "telegram")
+
+
+def hermes_session(database, session):
+    """Owner messages of one Hermes session, read from the profile's `state.db` (nothing when it is not there)."""
+    path = Path(database).expanduser()
+    if not path.is_file():
+        return
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return
+    try:
+        found = db.execute("SELECT source, cwd FROM sessions WHERE id = ?", (session,)).fetchone()
+        if not found or found[0] not in HERMES_OWNER_SOURCES:
+            return
+        previous = ""
+        for number, role, content, at, summary in db.execute(
+                "SELECT id, role, content, timestamp, _compressed_summary FROM messages "
+                "WHERE session_id = ? AND active = 1 ORDER BY id", (session,)):
+            if summary:
+                continue
+            if role == "assistant":
+                if (content or "").strip():
+                    previous = content
+            elif role == "user":
+                text = owner_text(content or "")
+                if text:
+                    yield {"kind": "owner", "url": f"session:hermes:{session}:{number}", "client": "hermes",
+                           "session": session, "at": at, "cwd": found[1], "previous": previous[-PREVIOUS:],
+                           "body": text[:BODY]}
+                previous = ""
+    except sqlite3.Error:
+        return
+    finally:
+        db.close()
 
 
 def session_rows(source, since=None):

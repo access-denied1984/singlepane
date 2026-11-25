@@ -2,14 +2,16 @@
 
 Each reads the hook's JSON on stdin and writes its answer to stdout, as the scripts they replace did. `args` are
 the words after the name (`command-gate git-add wait`, `output-gate claude`, `notify-done Claude`).
-`board-done` is in the command line itself: it needs the machine config; so do `session-end` and `network-up`,
-which retry the retro outbox through the store the machine binds.
+`board-done` is in the command line itself: it needs the machine config. `notify-done`, `session-end` and
+`network-up` use the retro store the machine binds when there is one; with none, events wait in the outbox. No hook
+needs the machine config to run, so a guard works in a session that has none.
 """
+import json
 import sys
 
 from ..core import blocked_hook, owner_decision, review_cap
 from ..retro import events
-from . import command_gate, notify_done, output_gate, question_first, rebuild_agents_md
+from . import command_gate, notify_done, owner_corrections, output_gate, question_first, rebuild_agents_md
 
 
 def _then_ok(main):
@@ -21,17 +23,20 @@ def _then_ok(main):
 
 def _flush():
     """Delivers the queued retro events; with no store bound there is nothing to deliver."""
-    try:
-        events.flush()
-    except RuntimeError as error:
-        if "no store bound" not in str(error):
-            raise
+    owner_corrections.bind_store()
+    owner_corrections.unbound(events.flush)
     return 0
 
 
 def session_end(args):
-    """Hermes `on_session_end`: the session's JSON is read, the outbox is retried."""
-    sys.stdin.read()
+    """Hermes `on_session_end`: the session's owner messages become events, the outbox is retried."""
+    try:
+        event = json.loads(sys.stdin.read())
+    except ValueError:
+        event = {}
+    owner_corrections.bind_store()
+    if isinstance(event, dict):
+        owner_corrections.from_hermes(event)
     return _flush()
 
 
@@ -52,6 +57,3 @@ HOOKS = {
     "session-end": session_end,
     "network-up": network_up,
 }
-# These need the machine config (the retro store); every other hook runs without it, so a guard works in a
-# session that has none.
-NEEDS_MACHINE = {"session-end", "network-up"}

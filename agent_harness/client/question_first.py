@@ -32,4 +32,3 @@ def main():
     if isinstance(prompt, str) and asks(prompt):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": REMINDER}}))
-

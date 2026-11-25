@@ -78,13 +78,15 @@ class ClientHooksNeedNoMachineConfig(unittest.TestCase):
 class NetworkUpAndSessionEnd(unittest.TestCase):
     def test_network_up_retries_the_outbox(self):
         from agent_harness.client import hooks
-        with mock.patch("agent_harness.retro.events.flush") as flush:
+        with mock.patch("agent_harness.retro.events.flush") as flush, \
+                mock.patch("agent_harness.client.owner_corrections.bind_store"):
             self.assertEqual(hooks.HOOKS["network-up"]([]), 0)
         flush.assert_called_once_with()
 
     def test_session_end_retries_the_outbox_and_reads_stdin(self):
         from agent_harness.client import hooks
-        with mock.patch("agent_harness.retro.events.flush") as flush, mock.patch("sys.stdin") as stdin:
+        with mock.patch("agent_harness.retro.events.flush") as flush, mock.patch("sys.stdin") as stdin, \
+                mock.patch("agent_harness.client.owner_corrections.bind_store"):
             stdin.read.return_value = json.dumps({"session_id": "s"})
             self.assertEqual(hooks.HOOKS["session-end"]([]), 0)
         flush.assert_called_once_with()
@@ -98,19 +100,30 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         bindir = base / "bin"
         bindir.mkdir()
         shim = bindir / "harness"
-        shim.write_text(f'#!/bin/sh\ncd "{ROOT}" && exec "{sys.executable}" -m agent_harness "$@"\n')
+        # the console script `harness = agent_harness.cli:main`, run from the caller's own directory
+        shim.write_text(f'#!/bin/sh\nPYTHONPATH="{ROOT}" exec "{sys.executable}" -c '
+                        "'import sys; from agent_harness.cli import main; sys.exit(main())' \"$@\"\n")
         shim.chmod(0o755)
         self.env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(base), "HARNESS_CONFIG": str(CONFIG_REPO)}
         self.base = base
+        self.config_repo = CONFIG_REPO
 
-    def project(self, name, hooks="local"):
+    def own_config_repo(self):
+        """A copy of the fixture config repository the test may add skills to."""
+        copy = self.base / "config-repo"
+        shutil.copytree(CONFIG_REPO, copy)
+        self.config_repo = copy
+        self.env = {**self.env, "HARNESS_CONFIG": str(copy)}
+        return copy
+
+    def project(self, name, hooks="local", skills=()):
         root = self.base / name
         root.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         (root / ".agents").mkdir()
-        (root / ".agents" / "project.json").write_text(json.dumps({"title": "t", "hooks": hooks, "playbook_skills": []}))
+        (root / ".agents" / "project.json").write_text(json.dumps({"title": "t", "hooks": hooks, "playbook_skills": list(skills)}))
         (root / ".agents" / "project-rules.md").write_text("## Project\n")
-        (root / ".agents" / "playbook").symlink_to(CONFIG_REPO)
+        (root / ".agents" / "playbook").symlink_to(self.config_repo)
         return root
 
     def connect(self, root, *extra):
@@ -173,21 +186,125 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
             self.assertEqual(done.returncode, 2, (client, done.stderr))
             self.assertEqual(self.guard(root, bash("git add a.py"), client, path).returncode, 0)
 
-    def test_acceptance_14_canonical_worktree_gets_links_and_working_guards(self):
-        root = self.project("p")
-        self.connect(root)
+    def worktree(self, root):
         (root / "AGENTS.md").write_text("x\n")
         subprocess.run(["git", "add", "AGENTS.md"], cwd=root, check=True)
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"], cwd=root, check=True)
         tree = self.base / "tree"
         subprocess.run(["git", "worktree", "add", "-q", str(tree)], cwd=root, check=True)
         self.assertFalse((tree / ".claude").exists())
+        return tree
+
+    def test_acceptance_14_canonical_worktree_gets_links_and_working_guards(self):
+        root = self.project("p")
+        self.connect(root)
+        tree = self.worktree(root)
         done = harness("connect", "--canonical", str(root), str(tree), env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue((tree / ".claude" / "settings.local.json").is_symlink())
-        self.assertTrue((tree / ".agents").is_symlink() or (tree / ".agents" / "playbook").is_symlink())
-        self.assertEqual(self.guard(tree, bash("git add -A")).returncode, 2)
-        self.assertEqual(self.guard(tree, bash("git add f.py")).returncode, 0)
+        for link in (".claude/settings.local.json", ".codex/hooks.json", ".agents"):
+            self.assertTrue((tree / link).is_symlink(), link)
+        self.assertEqual((tree / ".claude" / "settings.local.json").resolve(),
+                         (root / ".claude" / "settings.local.json").resolve())
+        self.assertEqual((tree / ".codex" / "hooks.json").resolve(), (root / ".codex" / "hooks.json").resolve())
+        self.assertTrue((tree / ".agents" / "playbook").resolve() == self.config_repo.resolve())
+        for client, path in ((".claude", "settings.local.json"), (".codex", "hooks.json")):
+            self.assertEqual(self.guard(tree, bash("git add -A"), client, path).returncode, 2, client)
+            self.assertEqual(self.guard(tree, bash("git add f.py"), client, path).returncode, 0, client)
+
+    def test_the_guards_run_from_the_projects_own_directory(self):
+        root = self.project("p")
+        self.connect(root)
+        done = self.guard(root, bash("pwd"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(str(ROOT), " ".join(self.commands(root)))
+
+    # skills: the config repository's and the harness's own
+    def linked(self, root, client=".claude/skills"):
+        folder = root / client
+        return {p.name: p.resolve() for p in folder.iterdir() if p.is_symlink()} if folder.is_dir() else {}
+
+    def test_harness_skills_are_linked_beside_the_config_repositorys(self):
+        root = self.project("p", skills=["sample", "retro"])
+        self.connect(root)
+        for client in (".claude/skills", ".agents/skills"):
+            self.assertEqual(self.linked(root, client), {"sample": (CONFIG_REPO / "skills" / "sample").resolve(),
+                                                          "retro": (ROOT / "skills" / "retro").resolve()}, client)
+
+    def test_without_a_skill_list_every_skill_of_both_sources_is_linked(self):
+        root = self.project("p")
+        (root / ".agents" / "project.json").write_text(json.dumps({"title": "t", "hooks": "local"}))
+        self.connect(root)
+        self.assertEqual(set(self.linked(root)), {"sample", "retro"})
+
+    def test_reconnecting_keeps_the_skill_links_and_makes_no_loop(self):
+        root = self.project("p", skills=["sample", "retro"])
+        self.connect(root)
+        first = self.linked(root, ".agents/skills")
+        self.connect(root)
+        self.assertEqual(self.linked(root, ".agents/skills"), first)
+        self.assertEqual(self.linked(root), first)
+
+    def test_only_the_named_harness_skills_are_linked(self):
+        root = self.project("p", skills=["sample"])
+        self.connect(root)
+        self.assertEqual(set(self.linked(root)), {"sample"})
+
+    def test_a_config_repository_skill_wins_over_the_harness_skill_of_the_same_name(self):
+        repo = self.own_config_repo()
+        (repo / "skills" / "retro").mkdir()
+        (repo / "skills" / "retro" / "SKILL.md").write_text("---\nname: retro\n---\nours\n")
+        root = self.project("p", skills=["retro"])
+        self.connect(root)
+        self.assertEqual(self.linked(root), {"retro": (repo / "skills" / "retro").resolve()})
+
+    def test_a_projects_own_skill_wins_over_both_sources(self):
+        root = self.project("p", skills=["retro"])
+        (root / ".agents" / "skills" / "retro").mkdir(parents=True)
+        (root / ".agents" / "skills" / "retro" / "SKILL.md").write_text("---\nname: retro\n---\nmine\n")
+        self.connect(root)
+        self.assertEqual(self.linked(root), {"retro": (root / ".agents" / "skills" / "retro").resolve()})
+
+    def test_canonical_worktree_gets_skills_of_both_sources(self):
+        root = self.project("p", skills=["sample", "retro"])
+        self.connect(root)
+        tree = self.worktree(root)
+        done = harness("connect", "--canonical", str(root), str(tree), env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for client in (".claude/skills", ".agents/skills"):
+            self.assertEqual(self.linked(tree, client), {"sample": (CONFIG_REPO / "skills" / "sample").resolve(),
+                                                          "retro": (ROOT / "skills" / "retro").resolve()}, client)
+
+    # reconnecting keeps every hook connect did not write
+    def test_a_foreign_hook_that_is_also_a_harness_hook_survives_a_reconnect(self):
+        root = self.project("p")
+        path = root / ".claude" / "settings.local.json"
+        path.parent.mkdir()
+        foreign = {"type": "command", "command": "harness hook notify-done Claude"}
+        path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [foreign]}]}}))
+        self.connect(root)
+        self.connect(root)
+        self.assertEqual(json.loads(path.read_text())["hooks"]["Stop"], [{"hooks": [foreign]}])
+
+    def test_a_managed_hook_is_replaced_alone_in_a_group_with_a_foreign_one(self):
+        root = self.project("p")
+        path = root / ".claude" / "settings.local.json"
+        path.parent.mkdir()
+        mine = {"type": "command", "command": "mine.sh", "timeout": 3}
+        old = {"type": "command", "command": "harness hook question-first", "timeout": 10}
+        legacy = {"type": "command", "command": "python3 -I /x/playbook/hooks/rebuild_agents_md.py"}
+        path.write_text(json.dumps({"hooks": {
+            "UserPromptSubmit": [{"matcher": "x", "hooks": [old, mine]}],
+            "SessionStart": [{"hooks": [legacy, mine]}]}}))
+        self.connect(root)
+        self.connect(root)
+        hooks = json.loads(path.read_text())["hooks"]
+        self.assertIn({"matcher": "x", "hooks": [mine]}, hooks["UserPromptSubmit"])
+        self.assertIn({"hooks": [mine]}, hooks["SessionStart"])
+        commands = self.commands(root)
+        self.assertEqual(commands.count("harness hook question-first"), 1)
+        self.assertEqual(commands.count("harness hook rebuild-agents-md"), 1)
+        self.assertFalse([c for c in commands if "playbook/hooks" in c])
+        self.assertEqual(commands.count("mine.sh"), 2)
 
 
 class RunUntilCommand(unittest.TestCase):

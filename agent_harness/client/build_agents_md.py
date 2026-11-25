@@ -62,4 +62,3 @@ def main(argv=None):
     changed = not out.exists() or out.read_text() != text
     out.write_text(text)
     print(f"{out}: {'updated' if changed else 'unchanged'}, {len(text.splitlines())} lines")
-

@@ -129,4 +129,3 @@ def main(argv: list[str]) -> int:
         if output is not None:
             print(json.dumps(output, ensure_ascii=False))
     return 0
-

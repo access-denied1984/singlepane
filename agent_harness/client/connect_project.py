@@ -7,8 +7,10 @@ The project keeps its own agent files in its agent directory, `docs/agents` or `
 repository. From them this script makes, for both clients from one source:
 
 - `AGENTS.md`, built by `build_agents_md.py` (both clients read it);
-- skill links in `.claude/skills/` and `.agents/skills/`: the playbook's skills (`project.json`
-  `playbook_skills`, default all) and the project's own `<agent directory>/skills`;
+- skill links in `.claude/skills/` and `.agents/skills/`: the skills of the harness (its `skills/` folder) and of
+  the config repository (`project.json` `playbook_skills` names which, default all) and the project's own
+  `<agent directory>/skills`; on a name in two places the project wins over the config repository, which wins over
+  the harness;
 - the roles (`playbook_roles`, default every `roles/*.md`): `.claude/agents/<role>.md` and
   `.codex/agents/<role>.toml` generated from the role's file (its tier gives the Claude model, its base
   effort and write mode the rest); a legacy reviewer lens named from `agents/` is linked as before;
@@ -30,6 +32,9 @@ from pathlib import Path
 
 from ..settings import config
 from . import build_agents_md
+
+
+HARNESS_SKILLS = Path(__file__).resolve().parents[2] / "skills"
 
 
 def playbook():
@@ -80,7 +85,8 @@ def behind_link(root, name):
 
 
 def link_canonical(root, canonical, agents_dir, project):
-    names = ["AGENTS.md", agents_dir, f"{agents_dir}/playbook", ".claude/settings.local.json", ".codex/config.toml"]
+    names = ["AGENTS.md", agents_dir, f"{agents_dir}/playbook", ".claude/settings.local.json", ".codex/config.toml",
+             ".codex/hooks.json"]
     for name in names + project.get("worktree_links", []):
         path = root / name
         if not (canonical / name).exists() or behind_link(root, name):
@@ -92,11 +98,18 @@ def link_canonical(root, canonical, agents_dir, project):
 
 def link_skills(root, agents_dir, project):
     wanted = project.get("playbook_skills")
-    skills = {p.name: p for p in sorted((playbook() / "skills").iterdir())
-              if (p / "SKILL.md").is_file() and (wanted is None or p.name in wanted)}
+    skills = {}
+    for folder in (HARNESS_SKILLS, playbook() / "skills"):   # the later source wins on a shared name
+        if folder.is_dir():
+            skills.update({p.name: p for p in sorted(folder.iterdir())
+                           if (p / "SKILL.md").is_file() and (wanted is None or p.name in wanted)})
     own = root / agents_dir / "skills"
     if own.is_dir():
-        skills.update({p.name: p for p in sorted(own.iterdir()) if (p / "SKILL.md").is_file()})
+        # With the agent directory `.agents` this folder is also a client's skills folder, which holds the links an
+        # earlier connect made: they are not the project's own skills, and linking one to itself would make a loop.
+        sources = {HARNESS_SKILLS.resolve(), (playbook() / "skills").resolve()}
+        skills.update({p.name: p for p in sorted(own.iterdir())
+                       if (p / "SKILL.md").is_file() and p.resolve().parent not in sources})
     for client in (".claude/skills", ".agents/skills"):
         folder = root / client
         folder.mkdir(parents=True, exist_ok=True)
@@ -202,19 +215,29 @@ def playbook_hooks(client):
     return config
 
 
+# Every line a connect writes, for either client: only these (and the scripts they replaced) are connect's to replace.
+GENERATED = {HARNESS_HOOK + command.format(client=client) for _, _, command in HOOKS for client in ("claude", "codex")}
+
+
 def is_playbook_hook(hook):
     command = " ".join([hook.get("command", ""), *hook.get("args", [])])
-    return command.startswith(HARNESS_HOOK) or LEGACY_HOOKS in command
+    return command in GENERATED or LEGACY_HOOKS in command
 
 
 def merge_hooks(path, client):
-    """Replaces the playbook's hook groups in a client's JSON settings, keeping everything else."""
+    """Replaces the hooks connect wrote in a client's JSON settings, one by one: the other hooks of a group, the
+    group's own settings and every other hook stay."""
     if path.is_symlink():
         return
     config = json.loads(path.read_text()) if path.exists() else {}
     hooks = config.setdefault("hooks", {})
     for event in list(hooks):
-        hooks[event] = [g for g in hooks[event] if not any(is_playbook_hook(h) for h in g.get("hooks", []))]
+        kept = []
+        for group in hooks[event]:
+            others = [h for h in group.get("hooks", []) if not is_playbook_hook(h)]
+            if others or not group.get("hooks"):
+                kept.append({**group, "hooks": others} if "hooks" in group else group)
+        hooks[event] = kept
         if not hooks[event]:
             del hooks[event]
     for event, groups in playbook_hooks(client).items():
@@ -257,4 +280,3 @@ def main(argv=None):
         build_agents_md.main([str(root)])
     print(f"skills: {', '.join(skills)}; roles: {', '.join(roles) or 'none'}; hooks and Codex agents written; "
           "approve changed hooks once in an interactive Codex session")
-

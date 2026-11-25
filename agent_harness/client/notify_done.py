@@ -5,10 +5,14 @@
 The marker is a line consisting of exactly "✅ DONE" in the last assistant message (the rule is in the
 playbook's personal/rules.md). Turns that end on "waiting for server/CI/answer" have no marker and stay
 silent. Both clients pass `last_assistant_message`; the transcript is a fallback in Claude Code's format.
+Every turn also records the owner's messages of the session journal (`transcript_path`) as `owner_correction`
+events: see `owner_corrections`.
 """
 import json
 import subprocess
 import sys
+
+from . import owner_corrections
 
 MARKER = "✅ DONE"
 
@@ -47,7 +51,8 @@ def main(argv):
         event = json.load(sys.stdin)
     except ValueError:
         return
+    client = argv[0] if argv else "Agent"
     if any(line.strip() == MARKER for line in last_text(event).splitlines()):
-        client = argv[0] if argv else "Agent"
         subprocess.run(["notify-send", client, f"{client}: задача сделана"], check=False)
-
+    owner_corrections.bind_store()
+    owner_corrections.from_transcript(client.lower(), event)
