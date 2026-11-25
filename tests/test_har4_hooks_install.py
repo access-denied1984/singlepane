@@ -2,7 +2,7 @@
 """Tests for ``harness hook board-done`` and ``harness install`` (CLI subcommands).
 
 Covers:
-* board_done returns ``{}`` and starts ``harness kanban sweep`` in the background
+* board_done returns ``{}`` and starts ``harness tick`` in the background
 * board_done lock prevents a second sweep while the first is running
 * install links the plugin ROOT (not a subfolder) into ``~/.hermes/plugins/``
   and every profile; existing real directories are renamed to ``*.pre-split``;
@@ -26,6 +26,14 @@ HARNESS_MODULE = str(WORKTREE / "agent_harness")
 class BoardDoneHook(unittest.TestCase):
     """``harness hook board-done`` → ``run_board_done()``: returns {}, starts sweep."""
 
+    def setUp(self):
+        log = Path(tempfile.mkdtemp(prefix="harness-hook-log-"))
+        self.addCleanup(shutil.rmtree, log, ignore_errors=True)
+        patch = mock.patch.dict(os.environ, {"HARNESS_SWEEP_LOG": str(log / "sweep.log")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("HARNESS_SWEEP", None)
+
     def test_board_done_returns_empty_json(self):
         """run_board_done returns 0 and prints {} to stdout."""
         tmp = Path(tempfile.mkdtemp(prefix="harness-hook-test-"))
@@ -43,7 +51,7 @@ class BoardDoneHook(unittest.TestCase):
             self.assertEqual(json.loads(buf.getvalue().strip()), {})
 
     def test_board_done_starts_sweep(self):
-        """The sweep child is ``harness kanban sweep --lock-fd <fd>`` via pass_fds."""
+        """The sweep child is ``harness tick --lock-fd <fd>`` via pass_fds."""
         tmp = Path(tempfile.mkdtemp(prefix="harness-hook-test-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         lock_path = tmp / "sweep.lock"
@@ -54,7 +62,7 @@ class BoardDoneHook(unittest.TestCase):
             Popen.assert_called_once()
             argv = Popen.call_args.args[0]
             self.assertEqual(argv[:4],
-                             [sys.executable, "-m", "agent_harness", "kanban", "sweep"][0:4])
+                             [sys.executable, "-m", "agent_harness", "tick"][0:4])
             # --lock-fd must be present and point to the fd number.
             self.assertIn("--lock-fd", argv)
             # pass_fds must contain the lock fd number.
@@ -75,8 +83,8 @@ class BoardDoneHook(unittest.TestCase):
                 popen.assert_called_once()
                 argv = popen.call_args.args[0]
                 fds = popen.call_args.kwargs["pass_fds"]
-                self.assertEqual(argv, [sys.executable, "-m", "agent_harness", "kanban",
-                                        "sweep", "--lock-fd", str(fds[0])])
+                self.assertEqual(argv, [sys.executable, "-m", "agent_harness", "tick",
+                                        "--lock-fd", str(fds[0])])
                 self.assertEqual(len(fds), 1)
 
     def test_lock_path_is_fixed(self):
@@ -93,6 +101,14 @@ class BoardDoneHook(unittest.TestCase):
 class BoardDoneLockContention(unittest.TestCase):
     """Real behavioural lock contention test."""
 
+    def setUp(self):
+        log = Path(tempfile.mkdtemp(prefix="harness-hook-log-"))
+        self.addCleanup(shutil.rmtree, log, ignore_errors=True)
+        patch = mock.patch.dict(os.environ, {"HARNESS_SWEEP_LOG": str(log / "sweep.log")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("HARNESS_SWEEP", None)
+
     def test_live_child_holds_lock_until_exit(self):
         from agent_harness.cli import run_board_done
 
@@ -104,8 +120,8 @@ class BoardDoneLockContention(unittest.TestCase):
             def start_child(argv, **kwargs):
                 nonlocal child
                 fd, = kwargs["pass_fds"]
-                self.assertEqual(argv, [sys.executable, "-m", "agent_harness", "kanban",
-                                        "sweep", "--lock-fd", str(fd)])
+                self.assertEqual(argv, [sys.executable, "-m", "agent_harness", "tick",
+                                        "--lock-fd", str(fd)])
                 script = ("import fcntl, sys; "
                           "fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB); "
                           "print('ready', flush=True); sys.stdin.read()")
@@ -136,7 +152,7 @@ class BoardDoneLockContention(unittest.TestCase):
                     child.stdout.close()
 
     def test_sweep_locks_on_passed_fd(self):
-        """``kanban sweep --lock-fd`` acquires the flock; a second call
+        """``tick --lock-fd`` acquires the flock; a second call
         that finds the fd locked starts nothing."""
         import fcntl
         tmp = Path(tempfile.mkdtemp(prefix="harness-lock-test-"))

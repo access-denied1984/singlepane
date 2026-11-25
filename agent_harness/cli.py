@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import alarms, approvals, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
+from .core import alarms, approvals, architect_split, board_requeue, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
 from .accounts import assign, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .client import connect_project, hooks as client_hooks, run_until
@@ -633,20 +633,41 @@ def run_hook(args):
 
 
 def _sweep_lock_path():
-    """Fixed lock file under the harness state dir: ~/.local/state/harness/sweep.lock."""
-    return Path.home() / ".local" / "state" / "harness" / "sweep.lock"
+    """The lock file one tick at a time holds: `HARNESS_SWEEP_LOCK`, else ~/.local/state/harness/sweep.lock."""
+    named = os.environ.get("HARNESS_SWEEP_LOCK")
+    return Path(named) if named else Path.home() / ".local" / "state" / "harness" / "sweep.lock"
+
+
+def _sweep_log_path():
+    named = os.environ.get("HARNESS_SWEEP_LOG")
+    return Path(named) if named else Path.home() / ".hermes" / "logs" / "harness-sweep.log"
+
+
+def _node_first(env):
+    """The project's Node and pnpm come from nvm, ahead of the ones Hermes ships."""
+    versions = Path.home() / ".nvm" / "versions" / "node"
+    found = sorted((d / "bin" for d in versions.glob("*") if (d / "bin").is_dir()),
+                   key=lambda d: [int(n) if n.isdigit() else 0 for n in re.split(r"\D+", d.parent.name)])
+    return {**env, "PATH": f"{found[-1]}{os.pathsep}{env.get('PATH', '')}"} if found else env
 
 
 def run_board_done():
-    """Fire the board-done hook: deliver all runs whose board task is done, in the
-    background. Returns immediately; ``harness kanban sweep`` runs the actual sweep.
+    """Fire the board-done hook: a board task finished, so act at once instead of waiting for a timer. Starts
+    `harness tick` in the background (verify can take minutes, a hook gets at most 300 s) and answers `{}` right away.
+    The tick is idempotent and finds the work itself: a new card's verify, push and PR, a fix run's push, replies and
+    re-review request, then the epic cards that became ready. `HARNESS_SWEEP` replaces the tick command (tests).
 
-    A lock file at ``_sweep_lock_path()`` guarantees one sweep at a time:
-    the parent creates and locks the file, passes the file descriptor to the
-    child via ``pass_fds`` so the kernel releases it when the child exits
-    (no stale file on crash, no unlink needed)."""
+    The tick acts as the machine, like the timer's: the firing worker's profile (its HERMES_HOME has no corkboard)
+    and board fence (a worker's environment may not create board tasks) are dropped. A lock file at
+    ``_sweep_lock_path()`` guarantees one tick at a time: the parent locks it and passes the descriptor to the child,
+    so the kernel releases it when the child exits (no stale file on crash, no unlink needed). A hook that finds it
+    locked starts nothing: the running tick sees the finished task."""
     import fcntl
 
+    try:
+        sys.stdin.read()                       # the hook's payload; the tick finds the work itself
+    except (OSError, ValueError):
+        pass
     lock = _sweep_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT, 0o600)
@@ -656,11 +677,18 @@ def run_board_done():
         except BlockingIOError:
             print("{}")
             return 0
-        subprocess.Popen(
-            [sys.executable, "-m", "agent_harness", "kanban", "sweep", "--lock-fd", str(fd)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
-        )
+        env = _node_first({k: v for k, v in os.environ.items() if not k.startswith("HERMES_")})
+        job = os.environ.get("HARNESS_SWEEP")
+        argv = (["bash", "-c", f'echo "--- $(date -Is)"; {job}'] if job
+                else [sys.executable, "-m", "agent_harness", "tick", "--lock-fd", str(fd)])
+        log = _sweep_log_path()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a") as out:
+            if not job:
+                out.write(f"--- {datetime.now().astimezone().isoformat(timespec='seconds')}\n")
+                out.flush()
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                             start_new_session=True, pass_fds=(fd,), env=env)
     finally:
         os.close(fd)
     print("{}")
@@ -738,7 +766,7 @@ def main(argv=None):
         return run_until.main(argv[1:])   # its own options, a command after `--`
     if argv[:1] == ["connect"]:
         return connect_project.main(argv[1:])
-    if argv[:1] == ["hook"] and len(argv) > 1:
+    if argv[:1] == ["hook"] and len(argv) > 1 and not argv[1].startswith("-"):
         name = argv[1]
         if name not in HOOK_MODULES:
             print(f"harness: unknown hook {name!r}; known: {', '.join(HOOK_MODULES)}", file=sys.stderr)
@@ -762,6 +790,7 @@ def main(argv=None):
                                "ready cards of the projects' epics as the work mode allows (every trigger calls this)")
     tick.add_argument("--dry-run", action="store_true", help="print what would start; deliver and start nothing")
     tick.add_argument("--json", action="store_true", help="with --dry-run: the queue as JSON, for the desktop tab")
+    tick.add_argument("--lock-fd", type=int, help="file descriptor of a lock the caller took (held while the tick runs)")
     draft = commands.add_parser("review-draft", help="register a drafted review of a colleague's PR; it is posted "
                                 "after the owner's Yes (approval post_review)")
     draft.add_argument("--repo", required=True)
@@ -773,7 +802,7 @@ def main(argv=None):
     draft.add_argument("--summary", required=True, help="verdict and blocker count, for the owner's question")
     setting = commands.add_parser("project-setting", help="one push rule of a project (what its pre-push hook reads)")
     setting.add_argument("project")
-    setting.add_argument("key", choices=("remote", "commit_author"))
+    setting.add_argument("key", choices=("remote", "commit_author", "card_max_lines", "card_forbidden"))
     commands.add_parser("doctor", help="check every integration against the live system (doctor.py)")
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
@@ -831,6 +860,13 @@ def main(argv=None):
     kb_list = kb_actions.add_parser("list", help="every kanban run of every project")
     kb_list.add_argument("--json", action="store_true", help="the runs as the desktop card shows them")
     kb_list.add_argument("--all", action="store_true", help="with --json: published runs too")
+    split = commands.add_parser("architect-split", help="hand a too-big card to the architect, detached; the owner "
+                                "hears when the draft is written")
+    split.add_argument("args", nargs="*", metavar="task-id card-ref why")
+    requeue = commands.add_parser("board-requeue", help="put a board task the unblock-loop breaker parked in "
+                                  "triage back in the work pool")
+    requeue.add_argument("args", nargs="*", metavar="task-id")
+    commands.add_parser("weekly-report", help="write the week's spend report to ~/.hermes/harness-reports/")
     hook = commands.add_parser("hook", help="fire a client or board hook (JSON on stdin)")
     hook.add_argument("name", help="the hook: board-done, " + ", ".join(client_hooks.HOOKS))
     hook.add_argument("hook_args", nargs="*", help="the hook's own arguments")
@@ -844,6 +880,17 @@ def main(argv=None):
                          help="path to the plugins source directory (default: ../plugins in the harness clone)")
     args = parser.parse_args(argv)
 
+    # These need no machine configuration of their own (weekly-report hands its config on to `report`).
+    if args.command == "architect-split":
+        return architect_split.run(args.args)
+    if args.command == "board-requeue":
+        return board_requeue.run(args.args)
+    if args.command == "weekly-report":
+        print(weekly_report.run(Path.home(), ["--config", args.config]))
+        return 0
+    if args.command == "hook":
+        return run_hook(args)
+
     try:
         machine = config.load(args.config)
         if machine.retro:
@@ -853,8 +900,6 @@ def main(argv=None):
         alarms.sink = notifier(machine)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
-        if args.command == "hook":
-            return run_hook(args)
         if args.command == "install":
             return run_install(args)
         if args.command == "review-draft":
@@ -866,7 +911,8 @@ def main(argv=None):
         if args.command == "project-setting":
             if args.project not in machine.projects:
                 raise config.ConfigError(f"no project {args.project}; projects: {', '.join(machine.projects)}")
-            print(getattr(machine.projects[args.project], args.key) or "")
+            value = getattr(machine.projects[args.project], args.key)
+            print(" ".join(value) if isinstance(value, (tuple, list)) else (value if value is not None else ""))
             return 0
         if args.command == "watch":
             return watch.run(machine)
@@ -877,6 +923,9 @@ def main(argv=None):
             print("ok" if not result["problems"] else ("new cards stop" if result["stop"] else "warnings only"))
             return 1 if result["stop"] else 0
         if args.command == "tick":
+            if args.lock_fd is not None:
+                import fcntl
+                fcntl.flock(args.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config),
                                 as_json=args.json and args.dry_run)
