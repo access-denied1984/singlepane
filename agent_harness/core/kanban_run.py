@@ -70,6 +70,13 @@ def move_out_of_git(state_dir, s):
     save(state_dir, s)
 
 
+def state_dir_of(repo):
+    """`<git common dir>/harness`: operational state stays with the repository, outside its worktrees."""
+    common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            check=True, capture_output=True, text=True).stdout.strip()
+    return Path(common) / "harness"
+
+
 def runs_dir(state_dir):
     return Path(state_dir) / "kanban"
 
@@ -828,6 +835,29 @@ def view(s, board, steps=()):
 
 def board_task(task_id):
     return json.loads(kanban("show", task_id, "--json"))
+
+
+ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX", "STATUS_PENDING")
+FREED = ("blocked", "triage")           # a board task in these waits for an answer: no worker holds it
+ENDED = (*FREED, "done", "archived")
+
+
+def held_profiles(run_files, board=None):
+    """The profile of every task that holds an account now, once per task: the writer and the reviewer of each active
+    run whose board task is not blocked or in triage, and the QA task of a run (in any phase) that has no verdict and
+    has not ended. What caps a pool's `concurrency`; a task the board does not know is taken as running."""
+    board = board or board_tasks
+    runs = [json.loads(Path(path).read_text()) for path in run_files]
+    work = [r for r in runs if r.get("phase") in ACTIVE]
+    qa = [r for r in runs if (r.get("qa") or {}).get("task") and r["qa"].get("profile") and not r["qa"].get("verdict")]
+    ids = [r["tasks"][-1] for r in work if r.get("tasks")] + [r["qa"]["task"] for r in qa]
+    status = {shown["task"]["id"]: shown["task"].get("status") for shown in (board(ids) if ids else [])}
+    held = []
+    for r in work:
+        if not (r.get("tasks") and status.get(r["tasks"][-1]) in FREED):
+            held += {r.get("worker"), r.get("reviewer")} - {None}
+    held += [r["qa"]["profile"] for r in qa if status.get(r["qa"]["task"]) not in ENDED]
+    return held
 
 
 def board_tasks(task_ids):

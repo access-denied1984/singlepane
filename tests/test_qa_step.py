@@ -195,6 +195,7 @@ class Start(StepCase):
         for wanted in (HEAD, "Открыть дверь", "Дверь открыта", "c-world", "a-1", "kanban_complete"):
             self.assertIn(wanted, body)
         self.assertEqual(self.state["qa"]["allocation"], "a-1")
+        self.assertEqual(self.state["qa"]["profile"], "qa-profile")     # what holds an endpoint pool's cap
 
     def test_the_create_request_carries_the_idempotency_key_and_the_resources_the_server_is_to_hand_out(self):
         step = self.step()

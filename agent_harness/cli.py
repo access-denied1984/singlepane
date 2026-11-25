@@ -62,11 +62,7 @@ def print_table(rows):
               f"{at(r['week_resets']):<12} {state}")
 
 
-def state_dir_of(repo):
-    """`<git common dir>/harness`: operational state stays with the repository, outside its worktrees."""
-    common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                            check=True, capture_output=True, text=True).stdout.strip()
-    return Path(common) / "harness"
+state_dir_of = kanban_run.state_dir_of
 
 
 def tracker_for(project):
@@ -138,17 +134,12 @@ def machine_run_files(machine):
     return files
 
 
-def busy_profiles(run_files):
-    """The profile of every task that runs now: the writer and the reviewer of each active run, once each."""
-    held = []
-    for path in run_files:
-        run = json.loads(Path(path).read_text())
-        if run.get("phase") in ACTIVE:
-            held += {run.get("worker"), run.get("reviewer")} - {None}
-    return held
+def busy_profiles(run_files, board=None):
+    """The profile of every task that holds an account now (`kanban_run.held_profiles`)."""
+    return kanban_run.held_profiles(run_files, board)
 
 
-ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX", "STATUS_PENDING")
+ACTIVE = kanban_run.ACTIVE
 
 
 def mode_path(machine_path):

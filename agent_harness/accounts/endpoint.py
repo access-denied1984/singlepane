@@ -18,6 +18,16 @@ class Reading:
     reason: str
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is the answer of the URL asked, not of the API behind it: it stays an HTTPError with its code."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def check(pool):
     request = urllib.request.Request(pool.check_url.rstrip("/") + "/models")
     if pool.check_key_file:
@@ -27,7 +37,7 @@ def check(pool):
             return Reading(False, f"key file not read: {error}")
         request.add_header("Authorization", f"Bearer {key}")
     try:
-        with urllib.request.urlopen(request, timeout=pool.check_timeout) as answer:
+        with _OPENER.open(request, timeout=pool.check_timeout) as answer:
             status = answer.status
     except urllib.error.HTTPError as error:
         status = error.code

@@ -214,7 +214,7 @@ class BoardQa:
         profile = self.qa_profile()
         answer = self.allocate(head, stage) if self.project.allocations else {}
         allocation = (answer.get("allocation") or {}).get("id")
-        record = {"sha": head, "stage": stage, **({"allocation": allocation} if allocation else {})}
+        record = {"sha": head, "stage": stage, "profile": profile, **({"allocation": allocation} if allocation else {})}
         try:
             created = json.loads(self.kanban(
                 "create", f"{self.run['ref']} check {stage} {head[:9]}", "--body", self.brief(head, stage, answer),

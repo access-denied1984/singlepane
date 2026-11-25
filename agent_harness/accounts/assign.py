@@ -55,10 +55,13 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_accou
     `busy` lists the profile of every running task: a pool at its `concurrency` is not chosen; a pool's `roles`
     keep it from the roles it is not listed for."""
     check_other_account(other_account)
-    if worker and reviewer:
-        return worker, reviewer
     order = [name for name, pool in pools.items() if pool.profile]
     by_profile = {pools[name].profile: name for name in order}
+    for role, named in (("worker", worker), ("reviewer", reviewer)):
+        if named in by_profile and not _may(pools[by_profile[named]], role):
+            raise AssignError(f"{named} may not work as the {role} (roles: {', '.join(pools[by_profile[named]].roles)})")
+    if worker and reviewer:
+        return worker, reviewer
     for named in (worker, reviewer):
         if named is not None and named not in by_profile:
             raise AssignError(f"no pool runs the profile {named!r}; profiles: {', '.join(by_profile) or 'none'}")
@@ -81,7 +84,7 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_accou
         others = [name for name in open_pools if name != fixed and _may(pools[name], role)]
         if fixed:
             others = [name for name in others if pools[name].client != pools[fixed].client] or others
-        if not others and other_account == "prefer" and fixed in open_pools:
+        if not others and other_account == "prefer" and fixed in open_pools and _may(pools[fixed], role):
             others = [fixed]        # no other pool is open: the same account does both, its gate already passed
         if not others:
             raise AssignError(f"no open pool for the {role}" + (f" besides {fixed}" if fixed else "")
