@@ -12,20 +12,23 @@ Covers acceptance 17:
 Additional:
 - Store registry binding and resolution.
 - Owner notification persistence and exception handling.
-- Push retry success after refetch/rebase.
+- Push retry success after refetch/rebase (real two-machine).
 - 3 refused pushes -> reset and event in outbox.
 - Unreachable remote -> event stays in outbox.
-- Ledger push through locked delivery path.
 - Conflict-in-retry then redeliver -> exactly one remote row.
+- Ledger push through locked delivery path.
 - Corrupt outbox lines are skipped, not blocking.
 - Shared contract test class for both adapters.
 """
 
 import json
+import fcntl
+import threading
 import os
 import subprocess
 import tempfile
 import unittest
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -44,7 +47,13 @@ from agent_harness.retro import (  # noqa: E402
     git_store,
     outbox,
     store,
+    registry,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolated_outbox(tmp_path, monkeypatch):
+    monkeypatch.setattr(events, "DEFAULT_OUTBOX", tmp_path / "outbox.jsonl")
 
 
 # ─── helpers ────────────────────────────────────────────────────────────────────
@@ -192,7 +201,6 @@ class RegistryTests(unittest.TestCase):
     """Store registry: bind and resolve stores for tests."""
 
     def setUp(self):
-        from agent_harness.retro import registry
         registry._store_registry.clear()
 
     def test_bind_and_resolve(self):
@@ -213,6 +221,37 @@ class RegistryTests(unittest.TestCase):
             resolved = resolve_store("my_store")
             self.assertIs(resolved, impl)
 
+    def test_machine_file_retro_configuration_binds_directory(self):
+        from agent_harness.settings import config
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            machine_file = root / "machine.toml"
+            machine_file.write_text('[pools.c]\nclient = "claude"\n[retro]\ntype = "dir"\npath = "' + str(root / "data") + '"\n')
+            machine = config.load(path=machine_file, shared=None, projects_dir=root / "projects")
+            impl = registry.make_store(machine)
+            events.record("review_round", "worker", {"body": "configured"})
+            self.assertEqual(list(impl.read())[0]["payload"]["body"], "configured")
+
+    def test_make_store_uses_config_and_existing_notifier(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_bare_repo(td)
+            work = _clone_repo(td, repo)
+            _push_initial(work)
+            machine = SimpleNamespace(retro={"type": "git", "path": str(work)}, owner_channel=None)
+            notify = mock.Mock()
+            with mock.patch("agent_harness.cli.notifier", return_value=notify) as factory:
+                impl = registry.make_store(machine)
+            self.assertIs(resolve_store(), impl)
+            factory.assert_called_once_with(machine)
+            impl._notify_owner("message")
+            notify.assert_called_once_with("message")
+
+    def test_make_store_uses_directory_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            machine = SimpleNamespace(retro={"type": "dir", "path": td}, owner_channel=None)
+            impl = registry.make_store(machine)
+            self.assertIsInstance(impl, dir_store.DirStore)
+            self.assertIs(resolve_store(), impl)
 
 # ─── Events Port Tests ─────────────────────────────────────────────────────────
 
@@ -282,6 +321,20 @@ class EventsPort(unittest.TestCase):
         with self.assertRaises(TypeError):
             events.record("test", "s", {}, store="not_a_store")
 
+    def test_record_outbox_before_store(self):
+        """Store is resolved AFTER outbox write — an unbound store doesn't lose the event."""
+        registry._store_registry.clear()  # ensure no retro store bound
+        # record() should write to outbox before raising RuntimeError from registry
+        with self.assertRaises(RuntimeError):
+            events.record("review_round", "worker", {"body": "test"})
+        # But the outbox row is there
+        ob_path = Path(events.DEFAULT_OUTBOX)
+        self.assertTrue(ob_path.exists())
+        lines = [l for l in ob_path.read_text().strip().splitlines() if l.strip()]
+        self.assertEqual(len(lines), 1)
+        data = json.loads(lines[0])
+        self.assertEqual(data["kind"], "review_round")
+
 
 # ─── Outbox Tests ──────────────────────────────────────────────────────────────
 
@@ -291,6 +344,22 @@ class OutboxTests(unittest.TestCase):
 
     def setUp(self):
         _clean_default_outbox()
+
+    def test_record_waits_for_flush_lock(self):
+        path = events.DEFAULT_OUTBOX
+        lock = path.with_suffix(path.suffix + ".lock")
+        done = threading.Event()
+        with lock.open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            worker = threading.Thread(target=lambda: (events._append_outbox(path, {"kind": "x"}), done.set()))
+            worker.start()
+            try:
+                self.assertFalse(done.wait(0.2))
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+                worker.join(timeout=5)
+        self.assertTrue(done.is_set())
+        self.assertEqual(json.loads(path.read_text())["kind"], "x")
 
     def test_record_flushes_on_success(self):
         with tempfile.TemporaryDirectory() as td:
@@ -390,6 +459,18 @@ class OutboxTests(unittest.TestCase):
             rows = list(real_store.read("review_round"))
             self.assertEqual(len(rows), 1)
 
+    def test_stale_store_read_cannot_drop_undelivered_event(self):
+        with tempfile.TemporaryDirectory() as td:
+            class StaleStore:
+                def read(self):
+                    return iter([{"url": "u"}])
+                def append(self, row):
+                    raise OSError("offline")
+            path = Path(td) / "outbox.jsonl"
+            path.write_text(json.dumps({"kind": "test", "url": "u"}) + "\n")
+            outbox.flush(StaleStore(), path)
+            self.assertEqual(json.loads(path.read_text())["url"], "u")
+
     def test_outbox_dedup_by_url_in_store(self):
         with tempfile.TemporaryDirectory() as td:
             store_impl = dir_store.DirStore(td + "/data")
@@ -455,6 +536,31 @@ class OutboxTests(unittest.TestCase):
             bad_path = outbox_path.with_suffix(outbox_path.suffix + ".bad")
             self.assertTrue(bad_path.exists())
 
+    def test_outbox_multiple_corrupt_lines(self):
+        """Multiple corrupt lines are all moved to .bad (append mode, not overwrite)."""
+        with tempfile.TemporaryDirectory() as td:
+            store_impl = dir_store.DirStore(td + "/data")
+            outbox_path = Path(td) / "outbox.jsonl"
+            bad_path = outbox_path.with_suffix(outbox_path.suffix + ".bad")
+
+            with outbox_path.open("w") as f:
+                f.write("corrupt 1\n")
+                f.write("corrupt 2\n")
+
+            # First flush -> bad file has 2 lines
+            outbox.flush(store_impl, outbox_path)
+            self.assertTrue(bad_path.exists())
+            bad_lines = [l for l in bad_path.read_text().strip().splitlines() if l.strip()]
+            self.assertEqual(len(bad_lines), 2)
+
+            # Add another corrupt line and flush again
+            with outbox_path.open("w") as f:
+                f.write("corrupt 3\n")
+
+            outbox.flush(store_impl, outbox_path)
+            bad_lines = [l for l in bad_path.read_text().strip().splitlines() if l.strip()]
+            self.assertEqual(len(bad_lines), 3)  # accumulated, not overwritten
+
 
 # ─── Shared Contract Tests ─────────────────────────────────────────────────────
 
@@ -465,27 +571,55 @@ class _AdapterContractTest:
     def _make_store(self, td):
         raise NotImplementedError
 
+    def test_read_kind_filter(self):
+        with tempfile.TemporaryDirectory() as td:
+            impl = self._make_store(td)
+            impl.append({"kind": "review_round", "url": "u1"})
+            impl.append({"kind": "ledger", "url": "u2"})
+            impl.report_put("r1", {"data": "x"})
+            review_rows = list(impl.read("review_round"))
+            ledger_rows = list(impl.read("ledger"))
+            report_rows = list(impl.read("report"))
+            self.assertEqual(len(review_rows), 1)
+            self.assertEqual(len(ledger_rows), 1)
+            self.assertEqual(len(report_rows), 1)
+
+    def test_ledger_put_get(self):
+        with tempfile.TemporaryDirectory() as td:
+            impl = self._make_store(td)
+            impl.ledger_put("k1", [{"url": "a"}, {"url": "b"}])
+            entries = impl.ledger_get("k1")
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(entries[0]["url"], "a")
+            self.assertEqual(entries[1]["url"], "b")
+
+    def test_report_put_stored_as_kind_report(self):
+        with tempfile.TemporaryDirectory() as td:
+            impl = self._make_store(td)
+            impl.report_put("summary", {"ok": True})
+            rows = list(impl.read("report"))
+            self.assertEqual(len(rows), 1)
+            self.assertTrue(rows[0]["payload"]["ok"])
+
+    def test_dedup_url_across_kinds(self):
+        with tempfile.TemporaryDirectory() as td:
+            impl = self._make_store(td)
+            self.assertTrue(impl.append({"kind": "first", "url": "same"}))
+            self.assertFalse(impl.append({"kind": "second", "url": "same"}))
+            self.assertEqual(len(list(impl.read())), 1)
+
+    def test_append_dedup_by_url(self):
+        with tempfile.TemporaryDirectory() as td:
+            impl = self._make_store(td)
+            self.assertTrue(impl.append({"kind": "test", "url": "u1", "payload": {}}))
+            self.assertFalse(impl.append({"kind": "test", "url": "u1", "payload": {}}))
+
 
 class DirStoreContractTests(_AdapterContractTest, unittest.TestCase):
     """Contract tests for DirStore."""
 
     def _make_store(self, td):
         return dir_store.DirStore(td)
-
-    def test_append_returns_true_on_success(self):
-        with tempfile.TemporaryDirectory() as td:
-            impl = self._make_store(td)
-            result = impl.append(
-                {"kind": "test", "source": "a", "payload": {"x": 1}}
-            )
-            self.assertTrue(result)
-
-    def test_append_returns_false_on_dedup(self):
-        with tempfile.TemporaryDirectory() as td:
-            impl = self._make_store(td)
-            impl.append({"kind": "test", "url": "u1", "payload": {}})
-            result = impl.append({"kind": "test", "url": "u1", "payload": {}})
-            self.assertFalse(result)
 
 
 class GitStoreContractTests(_AdapterContractTest, unittest.TestCase):
@@ -496,21 +630,6 @@ class GitStoreContractTests(_AdapterContractTest, unittest.TestCase):
         work_path = _clone_repo(td, repo_path)
         _push_initial(work_path)
         return git_store.GitStore(str(work_path))
-
-    def test_append_returns_true_on_success(self):
-        with tempfile.TemporaryDirectory() as td:
-            impl = self._make_store(td)
-            result = impl.append(
-                {"kind": "test", "source": "a", "payload": {"x": 1}}
-            )
-            self.assertTrue(result)
-
-    def test_append_returns_false_on_dedup(self):
-        with tempfile.TemporaryDirectory() as td:
-            impl = self._make_store(td)
-            impl.append({"kind": "test", "url": "u1", "payload": {}})
-            result = impl.append({"kind": "test", "url": "u1", "payload": {}})
-            self.assertFalse(result)
 
 
 # ─── DirStore Adapter Tests ────────────────────────────────────────────────────
@@ -687,59 +806,78 @@ class GitStoreAdapter(unittest.TestCase):
             self.assertIn("review_round", result.stdout)
 
     def test_conflict_gives_diverged(self):
-        """Rebase conflict -> state diverged, event in outbox, one owner message."""
+        """A real one-line conflict → state diverged, event in outbox, one owner message."""
         with tempfile.TemporaryDirectory() as td:
             repo_path = _make_bare_repo(td)
             work_a = _clone_repo(td, repo_path, "work-a")
             _push_initial(work_a)
-            store_a = git_store.GitStore(str(work_a))
-            store_a.append(
-                {"kind": "review_round", "url": "https://example.com/1"}
+
+            work_b = _clone_repo(td, repo_path, "work-b")
+            for work, value in ((work_b, "B"), (work_a, "A")):
+                (work / "events.jsonl").write_text(json.dumps({"kind": value}) + "\n")
+                subprocess.run(["git", "-C", str(work), "add", "events.jsonl"], check=True)
+                subprocess.run(["git", "-C", str(work), "commit", "-m", value],
+                               check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work_a), "push", "origin", "master"],
+                           check=True, capture_output=True)
+            messages = []
+            store_b = git_store.GitStore(str(work_b), owner_notify=messages.append)
+
+            events.record(
+                "review_round", "worker", {"body": "conflict"},
+                url="https://example.com/2", store=store_b,
             )
 
-            _orig_run = subprocess.run
-
-            def _mock_run(cmd, **kw):
-                if "rev-parse" in cmd:
-                    if "origin/master" in cmd:
-                        return subprocess.CompletedProcess(
-                            cmd, 0,
-                            stdout="aaa"
-                            + subprocess.run(
-                                ["git", "-C", str(work_a), "rev-parse", "HEAD"],
-                                capture_output=True, text=True,
-                            ).stdout,
-                        )
-                if "rebase" in cmd and "rebase --abort" not in " ".join(cmd):
-                    return subprocess.CompletedProcess(
-                        cmd, 1, stdout="", stderr="CONFLICT",
-                    )
-                return _orig_run(cmd, **kw)
-
-            notify_messages = []
-            def mock_notify(text):
-                notify_messages.append(text)
-
-            store_b = git_store.GitStore(str(work_a))
-            store_b._owner_notify = mock_notify
-
-            with mock.patch("subprocess.run", side_effect=_mock_run):
-                try:
-                    store_b.append(
-                        {"kind": "review_round", "url": "https://example.com/2"}
-                    )
-                except git_store.GitStoreConflict:
-                    pass
-
             self.assertEqual(store_b.get_state(), "diverged")
-            self.assertEqual(len(notify_messages), 1)
+            self.assertEqual(len(messages), 1)
+            self.assertIn("rebase conflict", messages[0])
 
+            # Event should still be in outbox (the conflict raised)
             ob_path = Path(events.DEFAULT_OUTBOX)
-            if ob_path.exists():
-                lines = [
-                    l for l in ob_path.read_text().strip().splitlines() if l.strip()
-                ]
-                self.assertGreater(len(lines), 0)
+            self.assertTrue(ob_path.exists())
+            lines = [l for l in ob_path.read_text().strip().splitlines() if l.strip()]
+            self.assertGreater(len(lines), 0)
+
+            # The remote should only have A's event, not the conflict event
+            result = subprocess.run(
+                ["git", "-C", str(repo_path), "show", "master:events.jsonl"],
+                capture_output=True, text=True,
+            )
+            if result.returncode == 0:
+                lines_remote = [l for l in result.stdout.strip().splitlines() if l.strip()]
+                urls = {json.loads(l).get("url") for l in lines_remote}
+                self.assertNotIn("https://example.com/2", urls)
+
+    def test_dirty_clone_is_not_destroyed(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_bare_repo(td)
+            work = _clone_repo(td, repo)
+            _push_initial(work)
+            impl = git_store.GitStore(work)
+            (work / "events.jsonl").write_text('{"kind":"dirty"}\n')
+            with self.assertRaises(git_store.GitStoreConflict):
+                impl.append({"kind": "test"})
+            self.assertEqual((work / "events.jsonl").read_text(), '{"kind":"dirty"}\n')
+
+    def test_rebase_timeout_rolls_back_event_commit(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_bare_repo(td)
+            work = _clone_repo(td, repo)
+            _push_initial(work)
+            impl = git_store.GitStore(work)
+            original_run = subprocess.run
+            def run(cmd, **kwargs):
+                if "push" in cmd:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="rejected")
+                if "rebase" in cmd and "--abort" not in cmd:
+                    raise subprocess.TimeoutExpired(cmd, 30)
+                return original_run(cmd, **kwargs)
+            with mock.patch("subprocess.run", side_effect=run):
+                with self.assertRaises(git_store.GitStoreConflict):
+                    impl.append({"kind": "review_round"})
+            head = original_run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout
+            remote = original_run(["git", "-C", str(work), "rev-parse", "origin/master"], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(head, remote)
 
     def test_owner_notify_once(self):
         with tempfile.TemporaryDirectory() as td:
@@ -769,6 +907,7 @@ class GitStoreAdapter(unittest.TestCase):
             )
             store2._notify_owner("second")
             self.assertEqual(len(messages), 1)
+            self.assertEqual(store2.get_state(), "diverged")
 
     def test_owner_notify_exception_does_not_hide_conflict(self):
         """If the notify callback raises, GitStoreConflict is still raised."""
@@ -797,57 +936,37 @@ class GitStoreAdapter(unittest.TestCase):
                     )
 
     def test_push_retry_succeeds_after_another_machine(self):
-        """Push refused because another machine pushed: refetch+rebase, retry succeeds."""
         with tempfile.TemporaryDirectory() as td:
-            repo_path = _make_bare_repo(td)
-            work_a = _clone_repo(td, repo_path, "work-a")
-            _push_initial(work_a)
-            store_a = git_store.GitStore(str(work_a))
-
-            store_a.append(
-                {
-                    "kind": "review_round",
-                    "url": "https://example.com/1",
-                    "source": "a",
-                    "payload": {"body": "a1"},
-                }
-            )
-
-            work_b = _clone_repo(td, repo_path, "work-b")
-            # GitStore sees events.jsonl from clone (has A's event), doesn't re-init
-            store_b = git_store.GitStore(str(work_b))
-
-            push_count = [0]
-            _orig_run = subprocess.run
-
-            def _mock_run(cmd, **kw):
-                if "push" in cmd and "origin" in cmd:
-                    push_count[0] += 1
-                    if push_count[0] == 1:
-                        return subprocess.CompletedProcess(
-                            cmd, 1, stderr="refused", stdout="",
-                        )
-                return _orig_run(cmd, **kw)
-
-            with mock.patch("subprocess.run", side_effect=_mock_run):
-                store_b.append(
-                    {
-                        "kind": "review_round",
-                        "url": "https://example.com/2",
-                        "source": "b",
-                        "payload": {"body": "b1"},
-                    }
-                )
-
-            result = subprocess.run(
-                ["git", "-C", str(repo_path), "show", "master:events.jsonl"],
-                capture_output=True, text=True,
-            )
-            lines = [l for l in result.stdout.strip().splitlines() if l.strip()]
-            self.assertEqual(len(lines), 2)
+            repo = _make_bare_repo(td)
+            a = _clone_repo(td, repo, "a")
+            _push_initial(a)
+            b = _clone_repo(td, repo, "b")
+            impl = git_store.GitStore(b)
+            original = subprocess.run
+            pushed = []
+            def race(cmd, **kwargs):
+                if "push" in cmd and str(b) in cmd and not pushed:
+                    (a / "other.txt").write_text("other machine\n")
+                    original(["git", "-C", str(a), "add", "other.txt"], check=True, capture_output=True)
+                    original(["git", "-C", str(a), "commit", "-m", "other"], check=True, capture_output=True)
+                    original(["git", "-C", str(a), "push", "origin", "master"], check=True, capture_output=True)
+                    pushed.append(True)
+                result = original(cmd, **kwargs)
+                if "push" in cmd and str(b) in cmd:
+                    pushed.append(result.returncode)
+                return result
+            with mock.patch("subprocess.run", side_effect=race):
+                impl.append({"kind": "review_round", "url": "b"})
+            self.assertEqual(pushed, [True, 1, 0])
+            result = original(["git", "-C", str(repo), "show", "master:events.jsonl"],
+                              check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(result.stdout)["url"], "b")
+            other = original(["git", "-C", str(repo), "show", "master:other.txt"],
+                             check=True, capture_output=True, text=True)
+            self.assertEqual(other.stdout, "other machine\n")
 
     def test_three_refused_pushes(self):
-        """Three refused pushes -> event in outbox, store state not diverged (outbox handles failure)."""
+        """Three refused pushes -> event in outbox, no event pushed to remote."""
         with tempfile.TemporaryDirectory() as td:
             repo_path = _make_bare_repo(td)
             work_path = _clone_repo(td, repo_path)
@@ -925,86 +1044,80 @@ class GitStoreAdapter(unittest.TestCase):
             self.assertTrue(ob_path.exists())
 
     def test_conflict_in_retry_then_redeliver(self):
-        """Rebase conflict in retry loop -> reset, event in outbox.
-        On redelivery, exactly one row in remote."""
         with tempfile.TemporaryDirectory() as td:
-            repo_path = _make_bare_repo(td)
-            work_a = _clone_repo(td, repo_path, "work-a")
-            _push_initial(work_a)
-            store_a = git_store.GitStore(str(work_a))
-            store_a.append(
-                {"kind": "review_round", "url": "https://example.com/1"}
-            )
-
-            work_b = _clone_repo(td, repo_path, "work-b")
-            events_file = Path(work_b) / "events.jsonl"
-            events_file.write_text("")
-            subprocess.run(
-                ["git", "-C", str(work_b), "add", "events.jsonl"],
-                check=True, capture_output=True, text=True,
-            )
-            subprocess.run(
-                ["git", "-C", str(work_b), "commit", "-m", "b init"],
-                check=True, capture_output=True, text=True,
-            )
-
-            push_count = [0]
-            rebase_count = [0]
-            _orig_run = subprocess.run
-
-            def _mock_run(cmd, **kw):
-                if "rev-parse" in cmd:
-                    if "origin/master" in cmd:
-                        return subprocess.CompletedProcess(
-                            cmd, 0,
-                            stdout="aaa"
-                            + subprocess.run(
-                                ["git", "-C", str(work_b), "rev-parse", "HEAD"],
-                                capture_output=True, text=True,
-                            ).stdout,
-                        )
-                if "rebase" in cmd and "rebase --abort" not in " ".join(cmd):
-                    rebase_count[0] += 1
-                    if rebase_count[0] >= 2:
-                        return subprocess.CompletedProcess(
-                            cmd, 1, stdout="", stderr="CONFLICT",
-                        )
-                if "push" in cmd and "origin" in cmd:
-                    push_count[0] += 1
-                    if push_count[0] == 1:
-                        return subprocess.CompletedProcess(
-                            cmd, 1, stderr="refused", stdout="",
-                        )
-                return _orig_run(cmd, **kw)
-
-            store_b = git_store.GitStore(str(work_b))
-
-            with mock.patch("subprocess.run", side_effect=_mock_run):
-                try:
-                    events.record(
-                        "review_round", "worker", {"body": "conflict"},
-                        url="https://example.com/2", store=store_b,
-                    )
-                except git_store.GitStoreConflict:
-                    pass
-
+            repo = _make_bare_repo(td)
+            a = _clone_repo(td, repo, "a")
+            _push_initial(a)
+            b = _clone_repo(td, repo, "b")
+            messages = []
+            store_a = git_store.GitStore(a)
+            store_b = git_store.GitStore(b, owner_notify=messages.append)
+            original = subprocess.run
+            pushed = []
+            def race(cmd, **kwargs):
+                if "push" in cmd and str(b) in cmd and not pushed:
+                    pushed.append(True)
+                    store_a.append({"kind": "review_round", "url": "a"})
+                return original(cmd, **kwargs)
+            with mock.patch("subprocess.run", side_effect=race):
+                events.record("review_round", "worker", {"body": "b"}, url="b", store=store_b)
             self.assertEqual(store_b.get_state(), "diverged")
+            self.assertEqual(len(messages), 1)
+            self.assertEqual(json.loads(events.DEFAULT_OUTBOX.read_text())["url"], "b")
+            events.record("review_round", "worker", {"body": "again"}, url="b", store=store_b)
+            remote = original(["git", "-C", str(repo), "show", "master:events.jsonl"],
+                              capture_output=True, text=True, check=True)
+            self.assertEqual([json.loads(line)["url"] for line in remote.stdout.splitlines()], ["a", "b"])
+            self.assertFalse(events.DEFAULT_OUTBOX.exists())
+            self.assertEqual(len(messages), 1)
 
-            with mock.patch("subprocess.run", side_effect=_orig_run):
-                events.record(
-                    "review_round", "worker", {"body": "redeliver"},
-                    url="https://example.com/2", store=store_b,
-                )
+    def test_ledger_retry_after_real_concurrent_push(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_bare_repo(td)
+            a = _clone_repo(td, repo, "a")
+            _push_initial(a)
+            b = _clone_repo(td, repo, "b")
+            impl = git_store.GitStore(b)
+            original = subprocess.run
+            pushes = []
+            def race(cmd, **kwargs):
+                if "push" in cmd and str(b) in cmd and not pushes:
+                    (a / "other.txt").write_text("a\n")
+                    original(["git", "-C", str(a), "add", "other.txt"], check=True, capture_output=True)
+                    original(["git", "-C", str(a), "commit", "-m", "a"], check=True, capture_output=True)
+                    original(["git", "-C", str(a), "push", "origin", "master"], check=True, capture_output=True)
+                result = original(cmd, **kwargs)
+                if "push" in cmd and str(b) in cmd:
+                    pushes.append(result.returncode)
+                return result
+            with mock.patch("subprocess.run", side_effect=race):
+                impl.ledger_put("key", [{"value": 1}])
+            self.assertEqual(pushes, [1, 0])
+            result = original(["git", "-C", str(repo), "show", "master:ledger/key.jsonl"],
+                              capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(result.stdout), {"value": 1})
 
-            result = subprocess.run(
-                ["git", "-C", str(repo_path), "show", "master:events.jsonl"],
-                capture_output=True, text=True,
-            )
-            lines = [l for l in result.stdout.strip().splitlines() if l.strip()]
-            urls = {json.loads(l).get("url") for l in lines}
-            self.assertIn("https://example.com/2", urls)
-            count_2 = sum(1 for l in lines if json.loads(l).get("url") == "https://example.com/2")
-            self.assertEqual(count_2, 1)
+    def test_failed_new_ledger_does_not_poison_retry(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_bare_repo(td)
+            work = _clone_repo(td, repo)
+            _push_initial(work)
+            impl = git_store.GitStore(work)
+            original = subprocess.run
+            def refuse(cmd, **kwargs):
+                if "push" in cmd:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="refused")
+                return original(cmd, **kwargs)
+            with mock.patch("subprocess.run", side_effect=refuse):
+                with self.assertRaises(git_store.GitStoreConflict):
+                    impl.ledger_put("first", [{"v": 1}])
+            impl.ledger_put("second", [{"v": 2}])
+            first = original(["git", "-C", str(repo), "cat-file", "-e", "master:ledger/first.jsonl"],
+                             capture_output=True)
+            self.assertNotEqual(first.returncode, 0)
+            second = original(["git", "-C", str(repo), "show", "master:ledger/second.jsonl"],
+                              capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(second.stdout), {"v": 2})
 
     def test_ledger_put_pushes(self):
         """ledger_put goes through locked delivery path and pushes to remote."""
@@ -1023,6 +1136,30 @@ class GitStoreAdapter(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             data = json.loads(result.stdout.strip())
             self.assertEqual(data["key"], "value")
+
+    def test_ledger_put_raises_on_conflict(self):
+        """ledger_put raises GitStoreConflict when push fails after retries."""
+        with tempfile.TemporaryDirectory() as td:
+            repo_path = _make_bare_repo(td)
+            work_path = _clone_repo(td, repo_path)
+            _push_initial(work_path)
+            store = git_store.GitStore(str(work_path))
+
+            push_count = [0]
+            _orig_run = subprocess.run
+
+            def _mock_run(cmd, **kw):
+                if "push" in cmd and "origin" in cmd:
+                    push_count[0] += 1
+                    if push_count[0] <= 3:
+                        return subprocess.CompletedProcess(
+                            cmd, 1, stderr="refused", stdout="",
+                        )
+                return _orig_run(cmd, **kw)
+
+            with mock.patch("subprocess.run", side_effect=_mock_run):
+                with self.assertRaises(git_store.GitStoreConflict):
+                    store.ledger_put("fail", [{"key": "value"}])
 
 
 if __name__ == "__main__":

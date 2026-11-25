@@ -10,7 +10,7 @@ Public API
 ----------
 flush(store, path) – read all pending rows from *path* and deliver
     each one to ``store.append()``; drop successfully delivered rows.
-    Deduplicates by ``url`` against the store before delivery.
+    The store performs URL deduplication during delivery.
 """
 
 import fcntl
@@ -24,22 +24,20 @@ def flush(store, path):
     """Try to deliver every pending row from *path* to the store.
 
     Rows that the store accepts are removed from the outbox; rows that
-    are rejected or are duplicates (same ``url`` already in the store)
-    are left for the next flush.
+    that are rejected are left for the next flush; duplicates are removed.
 
     Uses a file lock and atomic write (temp file + rename) for safety.
     Corrupt lines are moved to a ``.bad`` file and do not block delivery.
     The outbox file is removed when empty.
     """
     path = Path(path).expanduser()
-    if not path.exists():
-        return
-
+    path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(path.suffix + ".lock")
     with open(str(lock_path), "w") as lock_fh:
         fcntl.flock(lock_fh, fcntl.LOCK_EX)
         try:
-            _flush_locked(store, path)
+            if path.exists():
+                _flush_locked(store, path)
         finally:
             fcntl.flock(lock_fh, fcntl.LOCK_UN)
 
@@ -59,9 +57,10 @@ def _flush_locked(store, path):
             except (json.JSONDecodeError, ValueError):
                 bad_rows.append(line)
 
-    # Move bad rows to .bad file so they don't block future flushes
+    # Move bad rows to .bad file (append mode so multiple corrupt lines
+    # are preserved, not overwritten)
     if bad_rows:
-        with bad_path.open("w") as bh:
+        with bad_path.open("a") as bh:
             for row in bad_rows:
                 bh.write(row + "\n")
 
@@ -69,31 +68,17 @@ def _flush_locked(store, path):
         path.unlink(missing_ok=True)
         return
 
-    # Read url set from the store once (O(n) instead of O(n*m))
-    store_urls = set()
-    try:
-        for row in store.read():
-            u = row.get("url")
-            if u is not None:
-                store_urls.add(u)
-    except Exception:
-        pass
-
     remaining = []
     seen_urls = set()
     for row in pending:
         url = row.get("url")
-        # Dedup by url against store
-        if url is not None and url in store_urls:
-            continue
         # Dedup by url against other pending rows (same outbox dedup)
         if url is not None and url in seen_urls:
             continue
         seen_urls.add(url if url else object())
         try:
-            delivered = store.append(row)
-            if delivered:
-                continue
+            store.append(row)
+            continue
         except Exception:
             pass
         remaining.append(row)

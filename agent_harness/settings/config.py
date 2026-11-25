@@ -121,6 +121,7 @@ class Machine:
     projects: dict = field(default_factory=dict)
     owner_channel: str | None = None   # `hermes send -t` target
     tracker_plugins: tuple = ()        # modules that register more trackers (`trackers = [...]`)
+    retro: dict = field(default_factory=dict)
 
 
 def status_event(statuses, event):
@@ -257,4 +258,4 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
             raise ConfigError(f"project {name}: unknown key(s) {', '.join(f'{k} ({v})' for k, v in layer.items())}")
         projects[name] = Project(name=name, **spec)
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"),
-                   tuple(raw.get("trackers", ())))
+                   tuple(raw.get("trackers", ())), dict(raw.get("retro", {})))

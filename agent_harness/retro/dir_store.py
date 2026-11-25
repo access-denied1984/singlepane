@@ -31,17 +31,8 @@ class DirStore(StoreAdapter):
         kind = row.get("kind", "events")
         path = self._root / f"{kind}.jsonl"
         url = row.get("url")
-        # Dedup check
-        if url is not None:
-            if path.exists():
-                for line in path.read_text().splitlines():
-                    line = line.strip()
-                    if line:
-                        try:
-                            if json.loads(line).get("url") == url:
-                                return False
-                        except (json.JSONDecodeError, ValueError):
-                            pass
+        if url is not None and any(existing.get("url") == url for existing in self.read()):
+            return False
         with path.open("a") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         return True
