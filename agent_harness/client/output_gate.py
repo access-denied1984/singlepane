@@ -109,7 +109,7 @@ AGENTS: dict[str, Callable[[Any, int], dict[str, Any] | None]] = {
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[1] not in AGENTS:
+    if len(argv) != 1 or argv[0] not in AGENTS:
         print(f"output_gate: the agent is one of {', '.join(AGENTS)}", file=sys.stderr)
         return 1
     try:
@@ -125,11 +125,7 @@ def main(argv: list[str]) -> int:
             print(refusal, file=sys.stderr)
             return 2
     elif event == "PostToolUse" and tool == "Bash":
-        output = AGENTS[argv[1]](payload.get("tool_response"), found["bash_chars"])
+        output = AGENTS[argv[0]](payload.get("tool_response"), found["bash_chars"])
         if output is not None:
             print(json.dumps(output, ensure_ascii=False))
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))

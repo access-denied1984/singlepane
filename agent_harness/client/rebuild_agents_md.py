@@ -6,15 +6,17 @@ checkout's file; that one is rebuilt where it lives, so a link is left alone. Th
 session: any problem leaves the file as it was. Clients read AGENTS.md before this hook runs, so a
 rebuilt file applies from the next session.
 
-    rebuild_agents_md.py   (reads the hook's JSON on stdin; Claude Code and Codex use the same fields)
+    harness hook rebuild-agents-md   (reads the hook's JSON on stdin; Claude Code and Codex use the same fields)
 """
 
+import contextlib
+import io
 import json
-import subprocess
 import sys
 from pathlib import Path
 
-BUILD = Path(__file__).resolve().parent / "build_agents_md.py"
+from . import build_agents_md
+
 AGENT_DIRS = ["docs/agents", ".agents"]
 
 
@@ -25,14 +27,11 @@ def project_root(start):
     return None
 
 
-def main():
+def main(argv=()):
     try:
         root = project_root(Path(json.load(sys.stdin)["cwd"]).resolve())
         if root is not None and not (root / "AGENTS.md").is_symlink():
-            subprocess.run([sys.executable, "-I", str(BUILD), str(root)], capture_output=True, timeout=20)
-    except Exception:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                build_agents_md.main([str(root)])
+    except (Exception, SystemExit):
         pass
-
-
-if __name__ == "__main__":
-    main()

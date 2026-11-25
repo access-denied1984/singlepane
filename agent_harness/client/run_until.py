@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
 """Runs a long action until its first decisive outcome, so the agent waits once: in one call or in the background.
 
-  run-until [--fail RE]... [--ok RE]... [--silence S] [--deadline S] [--log FILE] -- command ...
+  harness run-until [--fail RE]... [--ok RE]... [--silence S] [--deadline S] [--log FILE] -- command ...
 
 The command runs in its own process group; its stdout and stderr go as one stream to the screen and to --log.
 Outcomes:
@@ -230,7 +229,7 @@ def verdict_line(watcher, reason, log_path):
             watcher.log.write(lead + ("run-until: %s\n" % reason).encode())
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(prog="run-until", description="a long action until its first decisive outcome",
                                      allow_abbrev=False)
     parser.add_argument("--fail", action="append", default=[], metavar="RE")
@@ -239,7 +238,7 @@ def main():
     parser.add_argument("--deadline", type=float, metavar="S")
     parser.add_argument("--log")
     parser.add_argument("command", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("no command after --")
@@ -280,7 +279,3 @@ def main():
         if log:
             log.close()
     return code
-
-
-if __name__ == "__main__":
-    sys.exit(main())

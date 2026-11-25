@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 
 from conftest import CONFIG_REPO as PLAYBOOK  # noqa: E402
-SCRIPT = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "connect_project.py"
+ROOT = Path(__file__).resolve().parent.parent.parent
+CONNECT = [sys.executable, "-m", "agent_harness", "connect"]
 
 
 def frontmatter(text):
@@ -32,7 +33,7 @@ class ConnectRoles(unittest.TestCase):
         (agents / "project.json").write_text(json.dumps(project))
         (agents / "project-rules.md").write_text("## Project\n")
         (agents / "playbook").symlink_to(PLAYBOOK)
-        result = subprocess.run([sys.executable, str(SCRIPT), str(root)], capture_output=True, text=True,
+        result = subprocess.run([*CONNECT, str(root)], capture_output=True, text=True, cwd=ROOT,
                                 env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
         self.assertEqual(result.returncode, 0, result.stderr)
         return root
@@ -77,7 +78,7 @@ class ConnectRoles(unittest.TestCase):
         target = root / ".claude" / "agents" / "reviewer.md"
         target.unlink()
         target.symlink_to(PLAYBOOK / "roles" / "reviewer.md")
-        subprocess.run([sys.executable, str(SCRIPT), str(root)], capture_output=True, check=True)
+        subprocess.run([*CONNECT, str(root)], capture_output=True, check=True, cwd=ROOT)
         self.assertFalse(target.is_symlink())
 
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from .core import alarms, approvals, architect_split, board_requeue, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, modes, next_cards, planning, pr_fix_queue, report
 from .accounts import assign, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
+from .client import connect_project, hooks as client_hooks, run_until
 from .settings import config
 from .ports import tracker
 from .accounts.governor import verdict
@@ -616,7 +617,7 @@ def run_kanban_command(args, machine):
 # and writes JSON to stdout.  `harness hook board-done` runs a delivery sweep in
 # the background (the sweep may take minutes, the hook must return at once).
 
-HOOK_MODULES = ("board-done",)
+HOOK_MODULES = ("board-done", *client_hooks.HOOKS)
 
 
 def run_hook(args):
@@ -628,7 +629,7 @@ def run_hook(args):
         return 2
     if name == "board-done":
         return run_board_done()
-    return 0
+    return client_hooks.HOOKS[name](args.hook_args)
 
 
 def _sweep_lock_path():
@@ -760,6 +761,18 @@ def link_plugins(plugins_dir):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["run-until"]:
+        return run_until.main(argv[1:])   # its own options, a command after `--`
+    if argv[:1] == ["connect"]:
+        return connect_project.main(argv[1:])
+    if argv[:1] == ["hook"] and len(argv) > 1 and not argv[1].startswith("-"):
+        name = argv[1]
+        if name not in HOOK_MODULES:
+            print(f"harness: unknown hook {name!r}; known: {', '.join(HOOK_MODULES)}", file=sys.stderr)
+            return 2
+        if name in client_hooks.HOOKS:
+            return client_hooks.HOOKS[name](argv[2:])   # a hook needs no machine config
     parser = argparse.ArgumentParser(prog="harness", description="Runs tracker cards on the Hermes Kanban board and reports the subscription limits.")
     parser.add_argument("--config", default=str(config.DEFAULT_PATH), help="machine config (TOML)")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -854,8 +867,12 @@ def main(argv=None):
                                   "triage back in the work pool")
     requeue.add_argument("args", nargs="*", metavar="task-id")
     commands.add_parser("weekly-report", help="write the week's spend report to ~/.hermes/harness-reports/")
-    hook = commands.add_parser("hook", help="fire a board hook")
-    hook.add_argument("name", help="the hook: board-done")
+    hook = commands.add_parser("hook", help="fire a client or board hook (JSON on stdin)")
+    hook.add_argument("name", help="the hook: board-done, " + ", ".join(client_hooks.HOOKS))
+    hook.add_argument("hook_args", nargs="*", help="the hook's own arguments")
+    commands.add_parser("connect", help="connect a project or task worktree to the config repository: "
+                        "skills, roles, client hooks, AGENTS.md (--canonical PATH for a worktree)", add_help=False)
+    commands.add_parser("run-until", help="run a long action until its first decisive outcome", add_help=False)
     install = commands.add_parser("install", help="install the harness package and link plugins into ~/.hermes/plugins/ and every profile")
     install.add_argument("--no-plugins", action="store_true",
                          help="only install the harness package, skip plugin linking")

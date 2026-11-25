@@ -5,14 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "command_gate.py"
-ROOT = HOOK.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
+HOOK = [sys.executable, "-m", "agent_harness", "hook", "command-gate"]
 
 
 def run(command):
     payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
                "session_id": "s-wait-gate"}
-    return subprocess.run([sys.executable, str(HOOK), "wait"], input=json.dumps(payload), capture_output=True, text=True, timeout=20,
+    return subprocess.run([*HOOK, "wait"], input=json.dumps(payload), capture_output=True, text=True, timeout=20,
                           cwd=ROOT, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
 
 
@@ -21,7 +21,7 @@ class WaitGate(unittest.TestCase):
     def assert_refused(self, command):
         result = run(command)
         self.assertEqual(result.returncode, 2, f"{command!r} passed: {result.stderr}")
-        self.assertIn("run_until", result.stderr, command)
+        self.assertIn("harness run-until", result.stderr, command)
 
     def assert_passes(self, command):
         result = run(command)
@@ -113,7 +113,7 @@ class WaitGate(unittest.TestCase):
                        "session_id": "s-wait-gate", "transcript_path": str(main)}
             if agent is not None:
                 payload["agent_id"] = agent
-            return subprocess.run([sys.executable, str(HOOK), "wait"], input=json.dumps(payload), capture_output=True, text=True,
+            return subprocess.run([*HOOK, "wait"], input=json.dumps(payload), capture_output=True, text=True,
                                   timeout=20, cwd=ROOT, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
 
     def test_third_same_command_with_unchanged_output_is_refused(self):
@@ -145,7 +145,7 @@ class WaitGate(unittest.TestCase):
         self.assertTrue(result.stderr.strip())
 
     def test_payload_without_command_passes(self):
-        result = subprocess.run([sys.executable, str(HOOK), "wait"], input="{}", capture_output=True, text=True, timeout=20, cwd=ROOT)
+        result = subprocess.run([*HOOK, "wait"], input="{}", capture_output=True, text=True, timeout=20, cwd=ROOT)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 

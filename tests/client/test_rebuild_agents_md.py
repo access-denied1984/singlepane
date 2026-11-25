@@ -5,12 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parent.parent.parent / "agent_harness" / "client" / "rebuild_agents_md.py"
+ROOT = Path(__file__).resolve().parent.parent.parent
+HOOK = [sys.executable, "-m", "agent_harness", "hook", "rebuild-agents-md"]
 
 
 def run(cwd):
     payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(cwd)})
-    return subprocess.run([sys.executable, "-I", str(HOOK)], input=payload, capture_output=True, text=True, timeout=30)
+    return subprocess.run(HOOK, input=payload, capture_output=True, text=True, timeout=30, cwd=ROOT)
 
 
 def project(root):
@@ -49,7 +50,7 @@ class RebuildAgentsMd(unittest.TestCase):
             self.assertFalse((Path(tmp) / "AGENTS.md").exists())
 
     def test_broken_input_never_fails_the_session(self):
-        result = subprocess.run([sys.executable, "-I", str(HOOK)], input="not json", capture_output=True, text=True, timeout=30)
+        result = subprocess.run(HOOK, input="not json", capture_output=True, text=True, timeout=30, cwd=ROOT)
         self.assertEqual(result.returncode, 0)
 
 

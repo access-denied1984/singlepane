@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Builds a project's AGENTS.md from the playbook's working rules and the project's own section.
 
     build-agents-md.py [--agents-dir DIR] [project root]     default root: the current directory
@@ -16,9 +15,7 @@ import json
 import sys
 from pathlib import Path
 
-if __package__ in (None, ""):   # run by path: the package is the folder two levels up
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from agent_harness.settings import config  # noqa: E402
+from ..settings import config
 
 
 def playbook():
@@ -41,11 +38,11 @@ def find_agents_dir(root, given=None):
     raise SystemExit(f"no project.json in {' or '.join(AGENT_DIRS)} under {root}")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("root", nargs="?", default=".")
     parser.add_argument("--agents-dir")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     agents_dir = find_agents_dir(root, args.agents_dir)
     agents = root / agents_dir
@@ -65,7 +62,3 @@ def main():
     changed = not out.exists() or out.read_text() != text
     out.write_text(text)
     print(f"{out}: {'updated' if changed else 'unchanged'}, {len(text.splitlines())} lines")
-
-
-if __name__ == "__main__":
-    main()
