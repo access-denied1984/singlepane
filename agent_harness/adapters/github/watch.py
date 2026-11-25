@@ -1,7 +1,7 @@
 """GitHub watch (`harness watch`, a user service): instead of a public webhook, conditional requests to the owner's
 notifications and to each project repository's events. GitHub answers 304 to an unchanged ETag without counting
 it against the rate limit; a new ETag means something happened (a comment, a review, a push, a merge), and one
-`harness tick` runs for the pass (on-board-done.sh, under its lock). The first look only learns the ETags. The
+`harness tick` runs for the pass (`harness hook board-done`, under its lock). The first look only learns the ETags. The
 interval is GitHub's X-Poll-Interval, never under a minute; the 15-minute tick timer stays as the reconcile.
 """
 import subprocess
@@ -9,7 +9,6 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 MIN_INTERVAL = 60
 API = "https://api.github.com"
@@ -69,13 +68,16 @@ def urls(machine):
     return [f"{API}/notifications"] + [f"{API}/repos/{slug}/events?per_page=1" for slug in slugs]
 
 
+HOOK = [sys.executable, "-m", "agent_harness", "hook", "board-done"]
+
+
+def fire():
+    print(f"harness watch: GitHub changed, tick at {time.strftime('%H:%M:%S')}", flush=True)
+    subprocess.run(HOOK, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+
 def run(machine, sleep=time.sleep):
     feeds = Feeds(urls(machine))
-    hook = Path(__file__).resolve().parent.parent / "on-board-done.sh"
-
-    def fire():
-        print(f"harness watch: GitHub changed, tick at {time.strftime('%H:%M:%S')}", flush=True)
-        subprocess.run([str(hook)], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     get = github_get(gh_token)
     while True:
         sleep(feeds.check(get, fire))
