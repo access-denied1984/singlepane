@@ -30,6 +30,8 @@ with open(os.environ["FAKE_GH_LOG"], "a") as log:
 args = sys.argv[1:]
 if args[:2] == ["pr", "list"]:
     print(json.dumps(state["prs"]))
+elif args[:2] == ["repo", "view"]:
+    print(state.get("slug", "o/n"))
 elif args[0] == "api" and "search/issues" in args:
     print(json.dumps({"n": state["total"]}))
 elif args[0] == "api":
@@ -165,7 +167,7 @@ class CollectRows(Fixture):
 class Incremental(Fixture):
     def search(self):
         call = self.calls("pr", "list")[-1]
-        return call[call.index("--search") + 1]
+        return call[call.index("--search") + 1] if "--search" in call else ""
 
     def test_the_first_run_fetches_every_pull_request_then_the_next_those_updated_since(self):
         self.one_pr(comments=[comment("https://gh/c1")])
@@ -268,22 +270,26 @@ class Status(Fixture):
         collect.collect_all(self.store)
         self.store.ledger_put("findings", [{"id": "f1", "url": "https://gh/c1"}])
         self.set_github(prs=[], comments={}, reviews={}, total=4)
-        [item] = collect.status(self.store)
+        [item, _] = collect.status(self.store)
         self.assertEqual((item["repo"], item["project"], item["pending_comments"], item["prs_updated_since"]),
                          ("o/n", "proj", 1, 4))        # c1 assessed, c3 is a reply
         self.assertTrue(item["collected_at"])
 
-    def test_agent_runs_not_cited_by_a_finding_are_pending(self):
-        self.store.append({"kind": "review_round", "source": "board", "url": "board:t1",
-                           "payload": {"task": "t1", "project": "proj"}})
-        self.store.append({"kind": "review_round", "source": "board", "url": "board:t2",
-                           "payload": {"task": "t2", "project": "proj"}})
-        self.store.ledger_put("findings", [{"id": "f1", "run": "board:t1"}])
-        [item] = collect.status(self.store)
-        self.assertEqual(item["pending_agent_runs"], ["board:t2"])
+    def test_review_rounds_the_real_producer_wrote_are_pending_until_a_finding_names_them(self):
+        from agent_harness.client import review_rounds
+        shown = {"task": {"title": "t"}, "events": [{"kind": "review_requested"}],
+                 "runs": [{"profile": "w", "outcome": "review_requested"}, {"profile": "r", "outcome": "completed"}]}
+        for task in ("t1", "t2", "t3"):
+            review_rounds.record({"hook_event_name": "kanban_task_completed", "extra": {"task_id": task}},
+                                 board=lambda _task: shown)
+        self.store.ledger_put("findings", [{"id": "f1", "run": "board:t1"}, {"id": "f2", "run": "t2"}])
+        for project in (None, "proj", "other"):      # a round has no project: `--project` does not hide it
+            with self.subTest(project=project):
+                *_, agents = collect.status(self.store, project)
+                self.assertEqual(agents, {"agent_runs": ["board:t3"]})
 
     def test_with_no_collection_yet_the_search_is_skipped(self):
-        [item] = collect.status(self.store)
+        [item, _] = collect.status(self.store)
         self.assertIsNone(item["collected_at"])
         self.assertIsNone(item["prs_updated_since"])
         self.assertEqual(self.calls("api"), [])
@@ -292,7 +298,7 @@ class Status(Fixture):
         self.one_pr()
         collect.collect_all(self.store)
         with mock.patch.object(collect, "gh_json", side_effect=subprocess.CalledProcessError(1, ["gh"])):
-            [item] = collect.status(self.store)
+            [item, _] = collect.status(self.store)
         self.assertIsNone(item["prs_updated_since"])
 
     def test_a_sessions_source_counts_unassessed_owner_messages_and_role_reports(self):
@@ -304,7 +310,7 @@ class Status(Fixture):
         self.store.append({"kind": "role_report", "source": "codex", "url": "u3",
                            "payload": {"project": "proj", "url": "u3"}})
         self.store.ledger_put("findings", [{"id": "f", "url": "u1"}])
-        [item] = collect.status(self.store)
+        [item, _] = collect.status(self.store)
         self.assertEqual((item["pending_owner_messages"], item["pending_role_reports"]), (1, 1))
 
 
@@ -316,7 +322,8 @@ class CliFixture(Fixture):
         registry._store_registry.clear()
         self.machine = self.tmp / ".config" / "agent-harness" / "machine.toml"      # where HOME=tmp finds it
         self.machine.parent.mkdir(parents=True)
-        self.machine.write_text('[pools.c]\nclient = "claude"\n[retro]\ntype = "dir"\npath = "%s"\n' % (self.tmp / "data"))
+        self.machine.write_text('[pools.c]\nclient = "claude"\n[retro]\ntype = "dir"\npath = "%s"\n'
+                                '[projects.proj]\nrepo = "%s"\nkey = "P"\ndelivery = "push"\n' % (self.tmp / "data", self.tmp))
 
     def run_cli(self, *args):
         out, err = subprocess.run([sys.executable, "-m", "agent_harness", "--config", str(self.machine), "retro", *args],
@@ -336,15 +343,16 @@ class Command(CliFixture):
     def test_status_json_is_the_list_of_items(self):
         done = self.run_cli("status", "--json")
         self.assertEqual(done.returncode, 0, done.stderr)
-        [item] = json.loads(done.stdout)
-        self.assertEqual(item["project"], "proj")
+        [item, agents] = json.loads(done.stdout)
+        self.assertEqual((item["project"], agents), ("proj", {"agent_runs": []}))
 
     def test_status_text_names_the_pending_counts(self):
         done = self.run_cli("status")
-        self.assertRegex(done.stdout, r"proj: 0 comments and 0 agent review runs not assessed; unknown pull requests updated since never")
+        self.assertRegex(done.stdout, r"proj: 0 comments not assessed; unknown pull requests updated since never\n0 agent review runs not assessed")
 
     def test_without_sources_it_says_so_and_exits_with_the_no_data_code(self):
         (self.tmp / "data" / "ledger" / "sources.jsonl").unlink()
+        self.machine.write_text(self.machine.read_text().split("[projects")[0])
         done = self.run_cli("collect")
         self.assertEqual(done.returncode, collect.NO_DATA)
         self.assertIn("no sources", done.stderr)
@@ -370,54 +378,124 @@ class Command(CliFixture):
 class Acceptance20(CliFixture):
     """`harness watch` with a fake GitHub: a reply with a new ETag, then one new comment -> the row is in the store."""
 
-    def watch_pass(self):
+    def watch_pass(self, hook=None):
         feeds = watch.Feeds(["n"])
         answers = iter([(200, "a", "60"), (200, "b", "60")])
         get = lambda url, etag: next(answers)     # noqa: E731
         env = {"HOME": str(self.tmp), "PYTHONPATH": str(ROOT)}
-        with mock.patch.dict(os.environ, env), mock.patch.object(watch, "HOOK", [sys.executable, "-c", "pass"]), \
-                mock.patch.object(watch, "COLLECT", [sys.executable, "-m", "agent_harness", "--config", str(self.machine),
-                                                    "retro", "collect"]):
-            feeds.check(get, watch.fire)      # first look: learns the ETag
+        with mock.patch.dict(os.environ, env), mock.patch.object(watch, "HOOK", [sys.executable, "-c", "pass"]):
+            feeds.check(get, lambda: watch.fire(self.machine))      # first look: learns the ETag
             self.assertEqual(self.rows(), [])
             self.one_pr(comments=[comment("https://gh/c1")])
-            feeds.check(get, watch.fire)      # a new ETag: collect runs
+            feeds.check(get, lambda: watch.fire(self.machine))      # a new ETag: the unpatched collect runs
 
     def test_a_new_etag_runs_collect_and_the_comment_row_appears_in_the_store(self):
         self.watch_pass()
         self.assertEqual([r["url"] for r in self.rows()], ["https://gh/c1"])
 
+    def network_up(self):
+        env = {**os.environ, "HOME": str(self.tmp), "PYTHONPATH": str(ROOT)}
+        return subprocess.run([sys.executable, "-m", "agent_harness", "--config", str(self.machine), "hook", "network-up"],
+                              capture_output=True, text=True, cwd=ROOT, env=env)
+
     def test_with_the_store_away_the_row_waits_in_the_outbox_and_arrives_on_the_next_trigger(self):
         data = self.tmp / "data"
-        data.chmod(0o555)                              # readable (the sources) but not writable: the store is away
-        self.addCleanup(data.chmod, 0o755)
-        self.watch_pass_expecting_outbox()
-        data.chmod(0o755)
-        self.assertEqual(self.rows(), [])
-        env = {**os.environ, "HOME": str(self.tmp), "PYTHONPATH": str(ROOT)}
-        done = subprocess.run([sys.executable, "-m", "agent_harness", "--config", str(self.machine), "hook", "network-up"],
-                              capture_output=True, text=True, cwd=ROOT, env=env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([r["url"] for r in self.rows()], ["https://gh/c1"])
-
-    def watch_pass_expecting_outbox(self):
+        data.rename(self.tmp / "data.away")
+        data.write_text("not a directory")             # the store cannot be opened or created: it is away, sources and all
         self.watch_pass()
         outbox = self.tmp / ".local" / "state" / "harness" / "outbox.jsonl"
         self.assertIn("https://gh/c1", outbox.read_text())
+        data.unlink()
+        (self.tmp / "data.away").rename(data)           # the store is back
+        self.assertEqual(self.rows(), [])
+        done = self.network_up()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([r["url"] for r in self.rows()], ["https://gh/c1"])
+        self.assertFalse(outbox.exists())
 
 
-class Fire(unittest.TestCase):
-    def test_fire_runs_the_hook_and_the_collect(self):
-        with mock.patch.object(watch.subprocess, "run") as run:
-            watch.fire()
+class WatchFire(unittest.TestCase):
+    def done(self, code=0, err=b""):
+        return mock.Mock(returncode=code, stderr=err)
+
+    def test_fire_runs_the_hook_and_the_collect_with_the_selected_configuration(self):
+        with mock.patch.object(watch.subprocess, "run", return_value=self.done()) as run:
+            watch.fire("/etc/m.toml")
         commands = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(commands, [watch.HOOK, [sys.executable, "-m", "agent_harness", "retro", "collect"]])
+        self.assertEqual(commands, [watch.HOOK, [sys.executable, "-m", "agent_harness", "--config", "/etc/m.toml",
+                                                 "retro", "collect"]])
 
-    def test_a_collect_that_fails_or_hangs_does_not_stop_the_watch(self):
+    def test_without_a_configuration_collect_takes_the_default(self):
+        with mock.patch.object(watch.subprocess, "run", return_value=self.done()) as run:
+            watch.fire()
+        self.assertEqual(run.call_args_list[1].args[0], [sys.executable, "-m", "agent_harness", "retro", "collect"])
+
+    def test_run_hands_its_configuration_to_the_collect(self):
+        machine = mock.Mock(projects={})
+        with mock.patch.object(watch, "gh_token"), mock.patch.object(watch.subprocess, "run", return_value=self.done()) as run, \
+                mock.patch.object(watch.Feeds, "check", side_effect=lambda get, fire: fire() or 60):
+            with self.assertRaises(StopIteration):
+                watch.run(machine, sleep=mock.Mock(side_effect=[None, StopIteration]),
+                          config="/etc/m.toml")
+        self.assertIn("/etc/m.toml", run.call_args_list[-1].args[0])
+
+    def test_a_failing_collect_is_reported_with_its_error_and_the_watch_goes_on(self):
+        with mock.patch.object(watch.subprocess, "run", side_effect=[self.done(), self.done(1, b"harness: gh failed: boom")]), \
+                mock.patch("sys.stderr", new_callable=__import__("io").StringIO) as err:
+            watch.fire()
+        self.assertIn("retro collect exited 1", err.getvalue())
+        self.assertIn("gh failed: boom", err.getvalue())
+
+    def test_a_collect_that_hangs_or_cannot_start_does_not_stop_the_watch(self):
         for error in (subprocess.TimeoutExpired(["x"], 1), OSError("no python")):
             with self.subTest(error=type(error).__name__):
-                with mock.patch.object(watch.subprocess, "run", side_effect=[mock.DEFAULT, error]):
+                with mock.patch.object(watch.subprocess, "run", side_effect=[self.done(), error]):
                     watch.fire()
+
+
+class Workflow(CliFixture):
+    """What the procedure does with the data, only through `harness retro`."""
+
+    def retro(self, *args, stdin=""):
+        env = {**os.environ, "HOME": str(self.tmp), "PYTHONPATH": str(ROOT)}
+        return subprocess.run([sys.executable, "-m", "agent_harness", "--config", str(self.machine), "retro", *args],
+                              input=stdin, capture_output=True, text=True, cwd=ROOT, env=env)
+
+    def test_sources_are_set_up_on_a_fresh_store_and_read_back(self):
+        (self.tmp / "data" / "ledger" / "sources.jsonl").unlink()
+        entries = [{"sessions": "p", "stack": "python"}]
+        self.assertEqual(self.retro("ledger", "put", "sources", stdin=json.dumps(entries)).returncode, 0)
+        done = self.retro("ledger", "get", "sources")
+        self.assertEqual(json.loads(done.stdout), entries)
+
+    def test_ledger_add_appends_and_put_replaces(self):
+        self.retro("ledger", "put", "findings", stdin='[{"id": "f1", "url": "u1"}]')
+        self.retro("ledger", "add", "findings", stdin='[{"id": "f2", "url": "u2"}]')
+        self.assertEqual([f["id"] for f in json.loads(self.retro("ledger", "get", "findings").stdout)], ["f1", "f2"])
+        self.retro("ledger", "put", "findings", stdin='[{"id": "f3"}]')
+        self.assertEqual([f["id"] for f in json.loads(self.retro("ledger", "get", "findings").stdout)], ["f3"])
+
+    def test_a_ledger_input_that_is_not_a_list_of_objects_is_refused_and_changes_nothing(self):
+        self.retro("ledger", "put", "findings", stdin='[{"id": "f1"}]')
+        done = self.retro("ledger", "put", "findings", stdin='{"id": "f9"}')
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual([f["id"] for f in self.store.ledger_get("findings")], ["f1"])
+
+    def test_read_gives_bodies_and_unassessed_leaves_out_cited_rows_and_replies(self):
+        self.one_pr(comments=[comment("https://gh/c1", body="one"), comment("https://gh/c2", body="two"),
+                              comment("https://gh/c3", body="three", reply=1)])
+        self.assertEqual(self.retro("collect").returncode, 0)
+        self.store.ledger_put("findings", [{"id": "f", "url": "https://gh/c1"}])
+        rows = [json.loads(line) for line in self.retro("read", "pr_comment", "--unassessed").stdout.splitlines()]
+        self.assertEqual([(r["url"], r["payload"]["body"]) for r in rows], [("https://gh/c2", "two")])
+        every = self.retro("read", "pr_comment", "--project", "proj").stdout.splitlines()
+        self.assertEqual(len(every), 3)
+
+    def test_report_stores_the_text_through_the_port(self):
+        done = self.retro("report", "retro/2026-11-25.md", stdin="# Retro\nall good\n")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        [row] = self.store.read("report")
+        self.assertEqual((row["name"], row["payload"]), ("retro/2026-11-25.md", {"markdown": "# Retro\nall good\n"}))
 
 
 class NoBypass(unittest.TestCase):

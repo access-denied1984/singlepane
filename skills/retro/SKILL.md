@@ -7,7 +7,7 @@ description: Turn collected review findings (human comments and saved agent revi
 
 Where things are: the procedure and the categories are in `$(harness path defaults)/retro/` (`procedure.md`,
 `taxonomy.md`); the rules are in the `config_repo` (`core/`, `stacks/`, `projects/`); the data (collected comments,
-the ledger, reports) is in the `retro_store`, reached only through the `harness retro` commands. Run commands from
+the ledger, reports) is in the `retro_store`, reached only through the `harness retro` commands (`collect`, `status`, `read`, `ledger`, `report`). Run commands from
 any directory.
 
 1. Read `$(harness path defaults)/retro/taxonomy.md` and the `config_repo`'s `core/knowledge-kinds.md`.

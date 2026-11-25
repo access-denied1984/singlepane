@@ -3,7 +3,8 @@
     harness retro collect [--repo OWNER/NAME] [--project P]   fetch what is new for every source
     harness retro status [--project P] [--json]               what waits for the retro; one GitHub search per repository
 
-The sources are the `sources` ledger of the `retro_store`: one entry per GitHub repository
+The sources are the machine's projects that have a GitHub repository (so a collect needs nothing from the store and
+survives it being away) plus the `sources` ledger of the `retro_store`: one entry per GitHub repository
 (`{repo, project, stack}`, pull request comments) and one per project without pull requests
 (`{sessions, stack, claude_projects, claude_prefix, codex_sessions, codex_cwd}`, where the owner reviews in agent
 sessions: their messages and the reports of reviewer roles, read from session journals on this machine by
@@ -55,10 +56,29 @@ def is_bot(user):
     return user.get("type") == "Bot" or user.get("login", "").endswith("[bot]")
 
 
+def record(kind, source, payload, url):
+    """`events.record`; a store that is not bound is not a failure: the outbox holds the row for the next trigger."""
+    try:
+        events.record(kind, source, payload, url=url)
+    except RuntimeError as error:
+        if "no store bound" not in str(error):
+            raise
+
+
+def ledger(store, key):
+    """The ledger `key`; an unreadable store has none."""
+    if store is None:
+        return []
+    try:
+        return store.ledger_get(key)
+    except Exception:
+        return []
+
+
 def read_rows(store, kind):
     """The rows of `kind` the store holds; an unreadable store knows none (the outbox and the store dedupe by url)."""
     try:
-        return list(store.read(kind))
+        return list(store.read(kind)) if store is not None else []
     except Exception:
         return []
 
@@ -74,8 +94,8 @@ def last_collected(store, key):
 
 
 def mark_collected(key, project, started):
-    events.record(MARKER, key, {"source": key, "project": project, "collected_at": started},
-                  url=f"collect:{key}:{started[:10]}")
+    record(MARKER, key, {"source": key, "project": project, "collected_at": started},
+           f"collect:{key}:{started[:10]}")
 
 
 def fetch_pr(repo, pr):
@@ -101,8 +121,8 @@ def collect_repo(store, source, out=print):
     repo, project = source["repo"], source["project"]
     started = now()
     since = last_collected(store, repo)
-    search = f"updated:>={since[:10]}" if since else ""
-    prs = gh_json("pr", "list", "--repo", repo, "--state", "all", "--limit", "2000", "--search", search,
+    search = ["--search", f"updated:>={since[:10]}"] if since else []
+    prs = gh_json("pr", "list", "--repo", repo, "--state", "all", "--limit", "2000", *search,
                   "--json", "number,author")
     prs = [pr for pr in prs if not pr["author"].get("is_bot")]
 
@@ -111,8 +131,7 @@ def collect_repo(store, source, out=print):
         rows = [row for batch in pool.map(lambda pr: fetch_pr(repo, pr), prs) for row in batch]
     new = sorted((row for row in rows if row["url"] not in known), key=lambda row: (row["created_at"] or "", row["pr"]))
     for row in new:
-        events.record(PR_COMMENT, f"github:{repo}", {**row, "project": project, "stack": source.get("stack")},
-                      url=row["url"])
+        record(PR_COMMENT, f"github:{repo}", {**row, "project": project, "stack": source.get("stack")}, row["url"])
     mark_collected(repo, project, started)
     out(f"{repo}: {len(prs)} pull requests updated, {len(new)} new comments")
 
@@ -131,20 +150,42 @@ def collect_sessions(store, source, out=print):
             continue
         known.add(row["url"])
         kind = row.pop("kind")
-        events.record(kinds[kind], row.get("client") or "session",
-                      {**row, "project": project, "stack": source.get("stack")}, url=row["url"])
+        record(kinds[kind], row.get("client") or "session",
+               {**row, "project": project, "stack": source.get("stack")}, row["url"])
         counts[kind] += 1
     mark_collected(key, project, started)
     out(f"{project}: {counts['owner']} new owner messages, {counts['role']} new role reports")
 
 
-def sources_of(store):
-    return store.ledger_get("sources")
+def machine_sources(machine):
+    """One repository source per project with a GitHub repository; a project whose slug `gh` cannot tell is skipped."""
+    from ..adapters.github.watch import repo_slug
+    found = []
+    for project in (machine.projects.values() if machine else ()):
+        if project.delivery == "local":
+            continue
+        try:
+            found.append({"repo": repo_slug(project.repo), "project": project.name})
+        except (subprocess.CalledProcessError, OSError):
+            continue
+    return found
 
 
-def collect_all(store, repo=None, project=None, out=print):
+def sources_of(store, machine=None):
+    """The machine's projects, then the ledger's entries (which add the sessions sources and the stack of a project)."""
+    sources = machine_sources(machine)
+    for entry in ledger(store, "sources"):
+        same = next((s for s in sources if "repo" in entry and s["repo"] == entry["repo"]), None)
+        if same is None:
+            sources.append(entry)
+        else:
+            same.update(entry)
+    return sources
+
+
+def collect_all(store, repo=None, project=None, out=print, machine=None):
     """Collects every source the filters leave. A source that fails stops the run; the rows recorded so far stay."""
-    for source in sources_of(store):
+    for source in sources_of(store, machine):
         if "repo" in source:
             if repo and source["repo"] != repo or project and source["project"] != project:
                 continue
@@ -156,7 +197,7 @@ def collect_all(store, repo=None, project=None, out=print):
 
 
 def assessed(store):
-    findings = store.ledger_get("findings")
+    findings = ledger(store, "findings")
     return {f["url"] for f in findings if f.get("url")}, {f["run"] for f in findings if f.get("run")}
 
 
@@ -168,10 +209,10 @@ def prs_updated_since(repo, since):
         return None
 
 
-def status(store, project=None):
+def status(store, project=None, machine=None):
     urls, runs = assessed(store)
     result = []
-    for source in sources_of(store):
+    for source in sources_of(store, machine):
         if "repo" in source:
             repo, name = source["repo"], source["project"]
             if project and name != project:
@@ -179,10 +220,7 @@ def status(store, project=None):
             since = last_collected(store, repo)
             pending = sum(1 for row in read_rows(store, PR_COMMENT)
                           if row["payload"]["repo"] == repo and not row["payload"]["reply"] and row["url"] not in urls)
-            agent = sorted(row["url"] for row in read_rows(store, AGENT_RUN)
-                           if row["payload"].get("project") == name and row["url"] not in urls | runs)
             result.append({"repo": repo, "project": name, "collected_at": since, "pending_comments": pending,
-                           "pending_agent_runs": agent,
                            "prs_updated_since": prs_updated_since(repo, since) if since else None})
         elif "sessions" in source:
             name = source["sessions"]
@@ -192,7 +230,16 @@ def status(store, project=None):
             roles = [r for r in read_rows(store, ROLE) if r["payload"].get("project") == name and r["url"] not in urls]
             result.append({"sessions": name, "project": name, "collected_at": last_collected(store, f"sessions:{name}"),
                            "pending_owner_messages": len(owner), "pending_role_reports": len(roles)})
-    return result
+    return result + [{"agent_runs": pending_agent_runs(store, urls, runs)}]
+
+
+def pending_agent_runs(store, urls, runs):
+    """The review rounds no finding names. A round carries its board task, not a project (client/review_rounds.py), so
+    the count is the machine's, whatever `--project` says; a finding names a round by its `run`: the row url
+    (`board:<task>`) or the task."""
+    named = urls | runs
+    return sorted(row["url"] for row in read_rows(store, AGENT_RUN)
+                  if row["url"] not in named and row["payload"].get("task") not in named)
 
 
 def print_status(items, as_json=False, out=print):
@@ -200,32 +247,39 @@ def print_status(items, as_json=False, out=print):
         out(json.dumps(items))
         return
     for item in items:
+        if "agent_runs" in item:
+            out(f"{len(item['agent_runs'])} agent review runs not assessed (all projects)")
+            continue
         if "sessions" in item:
             out(f"{item['project']}: {item['pending_owner_messages']} owner messages and "
                 f"{item['pending_role_reports']} role reports not assessed; sessions collected "
                 f"{item['collected_at'] or 'never'}")
             continue
         updated = "unknown" if item["prs_updated_since"] is None else item["prs_updated_since"]
-        out(f"{item['project']}: {item['pending_comments']} comments and {len(item['pending_agent_runs'])} "
-            f"agent review runs not assessed; {updated} pull requests updated since "
+        out(f"{item['project']}: {item['pending_comments']} comments not assessed; {updated} pull requests updated since "
             f"{item['collected_at'] or 'never'}")
 
 
-def run(args):
-    """`harness retro <action>` with the machine's retro store bound; returns the exit code."""
-    try:
-        store = resolve_store()
-    except RuntimeError:
+def run(args, machine=None):
+    """`harness retro collect|status`; returns the exit code. With the store away (configured but not reachable) a
+    collect still runs from the machine's projects and leaves its rows in the outbox."""
+    if not (machine and machine.retro):
         print("harness: no retro store: set `retro` (type and path) in the machine file", file=sys.stderr)
         return NO_DATA
     try:
-        if not sources_of(store):
-            print("harness: no sources in the retro store (the `sources` ledger): nothing to collect", file=sys.stderr)
+        store = resolve_store()
+    except RuntimeError:
+        store = None
+        print("harness: the retro store is not reachable: new rows wait in the outbox", file=sys.stderr)
+    try:
+        if not sources_of(store, machine):
+            print("harness: no sources (no project with a GitHub repository, no `sources` ledger): nothing to collect",
+                  file=sys.stderr)
             return NO_DATA
         if args.action == "status":
-            print_status(status(store, args.project), args.json)
+            print_status(status(store, args.project, machine), args.json)
         else:
-            collect_all(store, args.repo, args.project)
+            collect_all(store, args.repo, args.project, machine=machine)
     except subprocess.CalledProcessError as error:
         print(f"harness: gh failed: {' '.join(error.cmd)}\n{error.stderr}", file=sys.stderr)
         return 1
