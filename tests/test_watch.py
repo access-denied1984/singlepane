@@ -4,6 +4,7 @@
 an error waits for the next pass; the interval follows X-Poll-Interval, never under 60 s."""
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -62,6 +63,13 @@ class Pass(unittest.TestCase):
             with self.subTest(poll=poll):
                 feeds = watch.Feeds(["n"])
                 self.assertEqual(feeds.check(Get({"n": [(200, "a", poll)]}), lambda: None), expected)
+
+
+class Fire(unittest.TestCase):
+    def test_fire_runs_the_board_done_hook(self):
+        with mock.patch.object(watch.subprocess, "run") as run:
+            watch.fire()
+        self.assertEqual(run.call_args.args[0], [sys.executable, "-m", "agent_harness", "hook", "board-done"])
 
 
 if __name__ == "__main__":
