@@ -28,6 +28,7 @@ def flush(store, path):
     are left for the next flush.
 
     Uses a file lock and atomic write (temp file + rename) for safety.
+    Corrupt lines are moved to a ``.bad`` file and do not block delivery.
     The outbox file is removed when empty.
     """
     path = Path(path).expanduser()
@@ -45,23 +46,50 @@ def flush(store, path):
 
 def _flush_locked(store, path):
     """Flush contents, called while holding the lock on path.with_suffix('.lock')."""
+    bad_path = path.with_suffix(path.suffix + ".bad")
     pending = []
+    bad_rows = []
     with path.open("r") as fh:
         for line in fh:
             line = line.strip()
-            if line:
+            if not line:
+                continue
+            try:
                 pending.append(json.loads(line))
+            except (json.JSONDecodeError, ValueError):
+                bad_rows.append(line)
+
+    # Move bad rows to .bad file so they don't block future flushes
+    if bad_rows:
+        with bad_path.open("w") as bh:
+            for row in bad_rows:
+                bh.write(row + "\n")
 
     if not pending:
         path.unlink(missing_ok=True)
         return
 
+    # Read url set from the store once (O(n) instead of O(n*m))
+    store_urls = set()
+    try:
+        for row in store.read():
+            u = row.get("url")
+            if u is not None:
+                store_urls.add(u)
+    except Exception:
+        pass
+
     remaining = []
+    seen_urls = set()
     for row in pending:
         url = row.get("url")
-        # Dedup by url: check if already in the store
-        if url is not None and _url_exists(store, url):
+        # Dedup by url against store
+        if url is not None and url in store_urls:
             continue
+        # Dedup by url against other pending rows (same outbox dedup)
+        if url is not None and url in seen_urls:
+            continue
+        seen_urls.add(url if url else object())
         try:
             delivered = store.append(row)
             if delivered:
@@ -74,14 +102,6 @@ def _flush_locked(store, path):
         _atomic_write(path, remaining)
     else:
         path.unlink(missing_ok=True)
-
-
-def _url_exists(store, url):
-    """Return True if a row with the given url already exists in the store."""
-    for row in store.read():
-        if row.get("url") == url:
-            return True
-    return False
 
 
 def _atomic_write(path, rows):

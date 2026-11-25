@@ -88,23 +88,15 @@ class DirStore(StoreAdapter):
                 if line:
                     yield json.loads(line)
 
-    # ── overridden read to include reports directory ──────────────────────────
+    # ── read ────────────────────────────────────────────────────────────────
 
     def read(self, kind=None):
-        """Yield event rows from the events file (or a specific *kind* file).
-        Also yields rows whose kind matches from the reports directory."""
+        """Yield event rows from the events file for *kind* (or all kinds)."""
         if kind is None:
             # read all kind files at root
             for path in sorted(self._root.glob("*.jsonl")):
                 yield from self._read_lines(path)
         else:
-            # First try a <kind>.jsonl file at root (covers report, review_round, etc.)
+            # Read the <kind>.jsonl file at root (covers report, review_round, etc.)
             path = self._root / f"{kind}.jsonl"
-            if path.exists():
-                yield from self._read_lines(path)
-            # Also read from the reports directory for report kind
-            if kind == "report":
-                report_dir = self._root / "reports"
-                if report_dir.exists():
-                    for path in sorted(report_dir.glob("*.jsonl")):
-                        yield from self._read_lines(path)
+            yield from self._read_lines(path)
