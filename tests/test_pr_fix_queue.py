@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_harness.core import controls, pr_fix_queue
+from agent_harness.core import controls, kanban_run, pr_fix_queue
 
 
 def thread(tid, *authors):
@@ -43,6 +43,18 @@ class PrFixQueue(unittest.TestCase):
         self.assertEqual(start, [5])
         feedback = {5: [thread("t1", "alena")]}         # t2 got a reply; t1 was fixed by a commit, no reply
         self.assertEqual(self.pending(feedback, seen, {5: "PUBLISHED"})[0], [])
+
+    def test_an_edited_comment_starts_a_new_run(self):
+        feedback = {5: [thread("t1", "alena")]}
+        _, seen = self.pending(feedback, phases={5: "PUBLISHED"})
+        edited = thread("t1", "alena")
+        edited["comments"]["nodes"][0]["lastEditedAt"] = "2026-11-24T17:54:01Z"
+        start, seen = self.pending({5: [edited]}, seen, {5: "PUBLISHED"})
+        self.assertEqual(start, [5])
+        self.assertEqual(self.pending({5: [edited]}, seen, {5: "PUBLISHED"})[0], [])   # the same edit: once
+
+    def test_a_thread_nobody_edited_keeps_its_recorded_value(self):
+        self.assertEqual(pr_fix_queue.attention({"threads": [thread("t1", "alena")]}, "me"), {"t1": "1"})
 
     def test_an_active_run_is_left_alone(self):
         start, _ = self.pending({5: [thread("t1", "alena")]}, seen={"5": {}}, phases={5: "RUNNING"})
@@ -350,3 +362,30 @@ class OwnerQuestion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Conversation(unittest.TestCase):
+    """Comments on the PR itself (not on a code line) that came after its head commit are threads to answer."""
+    HEAD = "2026-11-24T17:00:00Z"
+
+    def comment(self, cid, login, created, edited=None):
+        return {"databaseId": cid, "author": {"login": login}, "body": f"comment {cid}", "createdAt": created,
+                "lastEditedAt": edited}
+
+    def threads(self, *comments):
+        return kanban_run.conversation_threads(list(comments), self.HEAD, "me")
+
+    def test_a_comment_after_the_head_commit_is_a_thread(self):
+        [t] = self.threads(self.comment(77, "alena", "2026-11-24T17:20:40Z"))
+        self.assertEqual(t["id"], "conversation:77")
+        self.assertEqual(t["path"], "(PR conversation)")
+        self.assertEqual(t["comments"]["nodes"][0]["body"], "comment 77")
+        self.assertFalse(t["isOutdated"])
+
+    def test_an_old_comment_edited_after_the_head_commit_is_a_thread(self):
+        self.assertEqual(len(self.threads(self.comment(5, "alena", "2026-11-20T10:00:00Z", "2026-11-25T11:57:48Z"))), 1)
+
+    def test_old_ours_and_bot_comments_are_not(self):
+        self.assertEqual(self.threads(self.comment(1, "alena", "2026-11-20T10:00:00Z"),
+                                      self.comment(2, "me", "2026-11-24T18:00:00Z"),
+                                      self.comment(3, "github-actions[bot]", "2026-11-24T18:00:00Z")), [])

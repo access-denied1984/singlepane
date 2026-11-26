@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent_harness.core import board_requeue, test_gate  # noqa: E402
 
-VERIFY = "/home/user/projects/harness/.venv/bin/python -m pytest -q tests"
+VERIFY = "/srv/app/.venv/bin/python -m pytest -q tests"
 NX = "corepack pnpm nx affected -t lint typecheck test"
 
 
