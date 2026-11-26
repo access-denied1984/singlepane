@@ -560,6 +560,75 @@ class Guards(LocalCase):
         self.assertNotIn("waiting", self.run_state())
 
 
+class WorktreeStatus(LocalCase):
+    def setUp(self):
+        super().setUp()
+        exclude = self.repo / ".git" / "info" / "exclude"
+        exclude.write_text(exclude.read_text().replace("/.worktrees\n", ""))
+        tracked = self.repo / ".worktrees" / "tracked"
+        tracked.parent.mkdir()
+        tracked.write_text("tracked")
+        git(self.repo, "add", ".worktrees/tracked")
+        git(self.repo, *ID, "commit", "-q", "-m", "track a file in the folder")
+        self.tree = self.repo / ".worktrees" / "task with space"
+        git(self.repo, "worktree", "add", "-q", "-b", "task/space", str(self.tree), "master")
+        (self.tree / 'extra "line\nbreak').write_text("untracked")
+        (self.tree / "x.py").write_text("x = 2\nline = 1\n")
+        git(self.tree, "add", "x.py")
+        git(self.tree, *ID, "commit", "-q", "-m", "task")
+        self.head = git(self.tree, "rev-parse", "HEAD")
+
+    def merge(self):
+        return local_delivery.merge_locked(self.project, {"target": "master"}, self.head, "title", "ref")
+
+    def conflict(self):
+        (self.repo / "x.py").write_text("x = 3\nline = 1\n")
+        git(self.repo, "add", "x.py")
+        git(self.repo, *ID, "commit", "-q", "-m", "other")
+
+    def test_registered_worktree_does_not_block_merge(self):
+        self.assertEqual(self.merge()[0], "merged")
+
+    def test_registered_worktree_does_not_mask_clean_abort(self):
+        self.conflict()
+        self.assertEqual(self.merge()[0], "conflict")
+
+    def test_other_changes_block_before_merge(self):
+        for name in ("outside", ".worktrees/stray", ".worktrees/task with space-sibling/file", "x.py", ".worktrees/tracked"):
+            with self.subTest(path=name):
+                path = self.repo / name
+                original = path.read_text() if path.exists() else None
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("changed")
+                self.assertEqual(self.merge()[0], "wait")
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_text(original)
+
+    def test_other_changes_after_abort_are_reported(self):
+        self.conflict()
+        real = subprocess.run
+        for name in ("outside", ".worktrees/stray", "x.py", ".worktrees/tracked"):
+            with self.subTest(path=name):
+                path = self.repo / name
+                original = path.read_text() if path.exists() else None
+
+                def dirty_after_abort(argv, *args, **kwargs):
+                    result = real(argv, *args, **kwargs)
+                    if argv[0] == "git" and argv[-2:] == ["merge", "--abort"]:
+                        path.write_text("changed")
+                    return result
+
+                with mock.patch.object(subprocess, "run", side_effect=dirty_after_abort):
+                    with self.assertRaisesRegex(kanban_run.KanbanError, "not as it was"):
+                        self.merge()
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_text(original)
+
+
 class Conflict(LocalCase):
     def move_master(self):
         (self.repo / "x.py").write_text("x = 3\nline = 1\n")
