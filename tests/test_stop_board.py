@@ -22,7 +22,7 @@ from agent_harness.core import stopping, workers  # noqa: E402
 from test_stop_workers import alive, start_worker, token  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRUB = ("HERMES_DELEGATED_CHILD_CONTEXT", "HERMES_SUPERVISED_CHILD", "HERMES_SAFE_MODE", "HERMES_KANBAN_BOARD",
+SCRUB = ("HERMES_DELEGATED_CHILD_CONTEXT", "HERMES_SUPERVISED_CHILD", "HERMES_KANBAN_BOARD",
          "HERMES_KANBAN_WORKSPACE", "HERMES_KANBAN_TASK", "HERMES_PROFILE", "HERMES_GATEWAY_SESSION")
 
 
@@ -32,7 +32,8 @@ class RealBoard(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.db = self.tmp / "kanban.db"
         self.env = {**{k: v for k, v in os.environ.items() if k not in SCRUB},
-                    "HERMES_KANBAN_DB": str(self.db), "PYTHONPATH": str(ROOT)}
+                    "HERMES_KANBAN_DB": str(self.db), "PYTHONPATH": str(ROOT),
+                    "HERMES_SAFE_MODE": "1"}   # no plugin of the real Hermes home (corkboard) sees the test board
         self.board("init")
         self.procs = []
         self.addCleanup(self.reap)
@@ -308,3 +309,16 @@ class ReapBoundToItsRun(RealBoard):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoPinOnTheOwnersCorkboard(RealBoard):
+    def test_a_block_on_the_test_board_leaves_no_pin_on_the_corkboard(self):
+        task_id = self.task("blocks")
+        self.run_hermes("claim", task_id)
+        self.run_hermes("block", task_id, "which contract?")
+        db = Path.home() / ".hermes" / "plugin-data" / "corkboard" / "data.db"
+        if not db.is_file():
+            self.skipTest("no corkboard on this machine")
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            pins = conn.execute("SELECT id, title FROM pins WHERE source = ?", (f"kanban:default/{task_id}",)).fetchall()
+        self.assertEqual(pins, [], "a test board block reached the owner's corkboard")
