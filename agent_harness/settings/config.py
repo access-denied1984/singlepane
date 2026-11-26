@@ -125,6 +125,7 @@ class Project:
     api: str | None = None          # the tracker API base URL, when it is not the default
     ca_file: str | None = None
     notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks
+    items: dict = field(default_factory=lambda: item_settings({}))
     statuses: dict = field(default_factory=dict)   # tracker column slug per event: started, pr_open, fix, published, merged
 
 
@@ -169,6 +170,23 @@ def project_file(projects_dir, name):
         return {}
     with path.open("rb") as handle:
         return tomllib.load(handle)
+
+
+def item_settings(value):
+    defaults = {'refusal_accepted_by': 'reviewer', 'resolved_closes': True, 'max_item_returns': 3,
+                'max_action_retries': 3, 'announce': 'notify', 'include_bots': False}
+    if not isinstance(value, dict):
+        raise ConfigError('items must be a table')
+    for key, val in value.items():
+        if key not in defaults:
+            raise ConfigError(f'items: unknown key {key}')
+        valid = ((key == 'refusal_accepted_by' and val in ('reviewer', 'owner')) or
+                 (key == 'announce' and val in ('notify', 'none')) or
+                 (key in ('resolved_closes', 'include_bots') and type(val) is bool) or
+                 (key in ('max_item_returns', 'max_action_retries') and type(val) is int and val > 0))
+        if not valid:
+            raise ConfigError(f'items: invalid {key}: {val!r}')
+    return {**defaults, **value}
 
 
 def checked_settings(name, spec):
@@ -236,13 +254,18 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
             raw = tomllib.load(handle)
     except FileNotFoundError as error:
         raise ConfigError(f"no machine config at {path}; start from docs/machine.example.toml") from error
+    item_settings(raw.get('items', {}))
+    if isinstance(raw.get('owner', {}), dict):
+        item_settings(raw.get('owner', {}).get('items', {}))
     root = resolve_repo(repo, machine_path=path)
     _active = root
     if shared is _SHARED:
         shared = root / SHARED_FILE
     if shared and Path(shared).exists():
         with Path(shared).open("rb") as handle:
-            raw = merged(tomllib.load(handle), raw)
+            shared_raw = tomllib.load(handle)
+        item_settings(shared_raw.get('items', {}))
+        raw = merged(shared_raw, raw)
     pools = {}
     for name, spec in raw.get("pools", {}).items():
         pools[name] = pool_of(name, spec)
@@ -260,7 +283,11 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
             # the shared file is where a preview policy lives: without it the default would be a push
             raise ConfigError(f"project {name}: the config repository {root} has no {PROJECTS_FOLDER}/{name}.toml; add "
                               f"it, or set `delivery` in the machine file's [projects.{name}] to run without one")
-        spec = {**shared_spec, **spec}   # lists and values are replaced, the machine's key wins
+        item_settings(shared_spec.get('items', {}))
+        item_settings(spec.get('items', {}))
+        item_spec = merged(merged(raw.get('items', {}), raw.get('owner', {}).get('items', {})),
+                           merged(shared_spec.get('items', {}), spec.get('items', {})))
+        spec = {**shared_spec, **spec, 'items': item_settings(item_spec)}
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")
         if spec.get("delivery", "push") not in ("push", "pr", "preview", "local"):

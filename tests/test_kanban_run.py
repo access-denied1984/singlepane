@@ -610,8 +610,10 @@ class FixPr(KanbanRun):
                 "threads": [thread]}
 
     def start_fix(self):
-        return kanban_run.fix_pr(self.project, 9, self.state_dir, worker="worker", reviewer="reviewer",
-                                 feedback=self.feedback, tracker=self.tracker)
+        s = kanban_run.fix_pr(self.project, 9, self.state_dir, worker="worker", reviewer="reviewer",
+                              feedback=self.feedback, tracker=self.tracker)
+        self.fix_id = s['id']
+        return s
 
     def test_a_sync_run_whose_board_task_was_never_created_is_started_again(self):
         pr = {"number": 9, "title": "feat: x five [NT-7]", "headRefName": "feat/nt-7/x", "baseRefName": "master"}
@@ -669,6 +671,194 @@ class FixPr(KanbanRun):
         self.assertEqual(create[create.index("--max-retries") + 1], str(kanban_run.MAX_BOARD_RETRIES))
         self.assertEqual(kanban_run.MAX_BOARD_RETRIES, 3)
 
+    def test_fix_starts_for_conversation_item_without_legacy_threads(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='https://pr/9#77',
+                                    thread=None, author='me', text='Please fix', created_at='2026-11-13')])
+        def feedback(repo, number):
+            return {**self.feedback(repo, number), 'threads': []}
+        s = kanban_run.fix_pr(self.project, 9, self.state_dir, worker='worker', reviewer='reviewer', feedback=feedback)
+        body = self.calls()[0][self.calls()[0].index('--body') + 1]
+        self.assertIn('comment:77', body)
+        self.assertIn('Please fix', body)
+        self.assertIn('"item"', body)
+        self.assertTrue(self.calls()[0][self.calls()[0].index('--idempotency-key') + 1].endswith(':fix'))
+        self.assertNotEqual(s['id'], 'nt-pr9')
+
+    def test_item_assessment_publishes_and_closes_conversation_item(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='https://pr/9#77',
+                                    thread=None, author='me', text='Please fix', created_at='2026-11-13')])
+        s = self.start_fix()
+        tree = Path(s['worktree'])
+        (tree / 'x.py').write_text('x = 6\n')
+        git(tree, *ID, 'commit', '-q', '-am', 'fix: six')
+        (tree / 'ok.flag').write_text('')
+        Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'fixed_differently',
+                                                     'why': 'fixed', 'reply': 'done', 'evidence': None, 'actions': []}]))
+        self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer',
+                                                       'metadata': {'items': [{'id': 'comment:77', 'confirmed': True}]}}])
+        self.assertEqual(self.deliver_fix(s['id']), 'PUBLISHED')
+        item = store.read('pr:9')['items'][0]
+        self.assertEqual(item['status'], 'done')
+        self.assertTrue(item['evidence'])
+        self.assertTrue(any('https://pr/9#77' in value for value in self.posted[0]))
+
+    def test_fix_task_creation_recovers_after_interrupted_start(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
+                                    thread=None, author='me', text='fix', created_at='2026-11-13')])
+        real = kanban_run.kanban
+        def fail(*args):
+            raise kanban_run.KanbanError('interrupted')
+        kanban_run.kanban = fail
+        try:
+            with self.assertRaises(kanban_run.KanbanError):
+                self.start_fix()
+        finally:
+            kanban_run.kanban = real
+        [path] = kanban_run.run_files(self.state_dir)
+        s = json.loads(path.read_text())
+        self.assertEqual(s['tasks'], [])
+        kanban_run.recover_fix(self.project, self.state_dir, s)
+        recovered = kanban_run.load(self.state_dir, s['id'])
+        self.assertEqual(recovered['phase'], 'RUNNING')
+        self.assertEqual(len(recovered['tasks']), 1)
+        call = self.calls()[-1]
+        self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix")
+
+    def test_fix_assessment_requires_owner_decisions_of_its_run(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
+                                    thread=None, author='me', text='fix', created_at='2026-11-13')])
+        s = self.start_fix()
+        subject = f"run:{s['id']}"
+        store.collect(subject, [dict(id='decision:t_1:5', subject=subject, source='decision', ref='board:t_1',
+                                     thread=None, author='owner', text='Owner decision: keep it', created_at='now')])
+        (Path(s['worktree']) / 'ok.flag').write_text('')
+        Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'fixed', 'why': 'done'}]))
+        self.board_set(s['tasks'][0], 'done')
+        self.assertEqual(self.deliver_fix(s['id']), 'VERIFY_FIX')
+        self.assertEqual(self.posted, [])
+
+    def test_changed_item_during_publish_approval_is_not_pushed(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        record = dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
+                      thread=None, author='me', text='fix', created_at='2026-11-13')
+        store.collect('pr:9', [record])
+        s = self.start_fix()
+        tree = Path(s['worktree'])
+        (tree / 'x.py').write_text('x = 6\n')
+        git(tree, *ID, 'commit', '-q', '-am', 'fix: six')
+        (tree / 'ok.flag').write_text('')
+        Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'fixed', 'why': 'done'}]))
+        self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer',
+                                                       'metadata': {'items': [{'id': 'comment:77', 'confirmed': True}]}}])
+        self.assertEqual(kanban_run.deliver(self.project, self.state_dir, s['id'], self.tracker, self.sent.append,
+                                           post=self.post, gate=lambda *a, **kw: 'wait'), 'WAITING_DECISION')
+        store.collect('pr:9', [{**record, 'text': 'changed'}])
+        with self.assertRaises(kanban_run.KanbanError):
+            kanban_run.publish(self.project, self.state_dir, s['id'], self.sent.append, post=self.post)
+        self.assertEqual(git(self.dir / 'origin.git', 'show', 'feat/nt-7/x:x.py'), 'x = 5')
+
+    def test_item_close_missing_reviewer_confirmation_returns_to_worker(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
+                                    thread=None, author='me', text='fix', created_at='now')])
+        s = self.start_fix()
+        (Path(s['worktree']) / 'ok.flag').write_text('')
+        Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'fixed', 'why': 'done'}]))
+        self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer', 'metadata': {}}])
+        self.assertEqual(self.deliver_fix(s['id']), 'VERIFY_FIX')
+        self.assertEqual(store.read('pr:9')['items'][0]['status'], 'open')
+        self.assertEqual(self.posted, [])
+
+    def test_manual_fix_without_collected_items_also_gets_unique_id(self):
+        s = self.start_fix()
+        self.assertNotEqual(s['id'], 'nt-pr9')
+        call = self.calls()[0]
+        self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix")
+
+    def test_owner_verdict_in_item_assessment_can_be_listed(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
+                                    thread=None, author='me', text='fix', created_at='now')])
+        s = self.start_fix()
+        (Path(s['worktree']) / 'ok.flag').write_text('')
+        Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'owner', 'why': 'which?'}]))
+        self.board_set(s['tasks'][0], 'done')
+        self.assertEqual(self.deliver_fix(s['id']), 'WAITING_DECISION')
+        waiting = store.read('pr:9')['items'][0]['waiting']
+        self.assertEqual([(q['kind'], q['question']) for q in waiting], [('owner_question', 'which?')])
+        self.assertEqual(kanban_run.owner_threads(self.state_dir)[0]['threads'][0]['thread'], 'comment:77')
+
+    def test_owner_item_decision_publishes_and_closes(self):
+        from agent_harness.core.items import Store
+        for verdict in ('fixed', 'disagree'):
+            with self.subTest(verdict=verdict):
+                store = Store(self.state_dir)
+                ident = 'comment:' + verdict
+                store.collect('pr:9', [dict(id=ident, subject='pr:9', source='conversation', ref='url',
+                                            thread=None, author='me', text='fix', created_at='now')], complete=True)
+                for old in store.read('pr:9')['items']:
+                    if old['id'] != ident and old['status'] == 'open':
+                        store.mark('pr:9', old['id'], 'done', 'previous')
+                s = self.start_fix()
+                (Path(s['worktree']) / 'ok.flag').write_text('')
+                assessment = [{'item': ident, 'verdict': 'owner', 'why': 'which?'}]
+                Path(s['assessment']).write_text(json.dumps(assessment))
+                self.board_set(s['tasks'][0], 'done')
+                self.assertEqual(self.deliver_fix(s['id']), 'WAITING_DECISION')
+                assessment[0].update(verdict=verdict, why='Decision made')
+                Path(s['assessment']).write_text(json.dumps(assessment))
+                self.assertEqual(kanban_run.publish(self.project, self.state_dir, s['id'], self.sent.append,
+                                                    post=self.post), 'PUBLISHED')
+                item = next(i for i in store.read('pr:9')['items'] if i['id'] == ident)
+                self.assertEqual(item['status'], 'done' if verdict == 'fixed' else 'not_doing')
+
+    def test_owner_decision_cannot_change_reviewed_entries_or_publish_invalid_verdict(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id=f'comment:{n}', subject='pr:9', source='conversation', ref='url',
+                                    thread=None, author='me', text='fix', created_at='now') for n in (1, 2)])
+        s = self.start_fix()
+        (Path(s['worktree']) / 'ok.flag').write_text('')
+        assessment = [{'item': 'comment:1', 'verdict': 'owner', 'why': 'which?'},
+                      {'item': 'comment:2', 'verdict': 'fixed', 'why': 'done'}]
+        path = Path(s['assessment'])
+        path.write_text(json.dumps(assessment))
+        self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer',
+                         'metadata': {'items': [{'id': 'comment:2', 'confirmed': True}]}}])
+        self.assertEqual(self.deliver_fix(s['id']), 'WAITING_DECISION')
+        for candidate in ([{'item': 'comment:1', 'verdict': 'disagree', 'why': ''}, assessment[1]],
+                          [{'item': 'comment:1', 'verdict': 'invalid', 'why': 'reason'}, assessment[1]],
+                          [{'item': 'comment:1', 'verdict': 'fixed', 'why': 'done'},
+                           {**assessment[1], 'why': 'changed'}],
+                          [{'item': 'comment:1', 'verdict': 'fixed', 'why': 'done'}]):
+            path.write_text(json.dumps(candidate))
+            with self.assertRaises(kanban_run.KanbanError):
+                kanban_run.publish(self.project, self.state_dir, s['id'], self.sent.append, post=self.post)
+        self.assertEqual([i['status'] for i in store.read('pr:9')['items']], ['open', 'open'])
+        self.assertEqual(self.posted, [])
+
+    def test_non_object_item_assessment_returns_to_worker(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id='comment:1', subject='pr:9', source='conversation', ref='url',
+                                    thread=None, author='me', text='fix', created_at='now')])
+        s = self.start_fix()
+        (Path(s['worktree']) / 'ok.flag').write_text('')
+        Path(s['assessment']).write_text(json.dumps([None]))
+        self.board_set(s['tasks'][0], 'done')
+        self.assertEqual(self.deliver_fix(s['id']), 'VERIFY_FIX')
+
     def test_a_pr_fix_names_the_roles_too(self):
         kanban_run.fix_pr(self.project, 9, self.state_dir, worker="claude-personal", reviewer="codex",
                           feedback=self.feedback)
@@ -700,7 +890,7 @@ class FixPr(KanbanRun):
                                                        "why": "Six, from the constant.",
                                                        "reply": "suggestion (non-blocking): used the constant."}]))
         self.board_set("t_1", "done")
-        phase = self.deliver_fix("nt-pr9")
+        phase = self.deliver_fix(self.fix_id)
         self.assertEqual(phase, "PUBLISHED")
         [line] = self.sent
         self.assertTrue(line.startswith("ℹ️ PR #9"))
@@ -710,6 +900,7 @@ class FixPr(KanbanRun):
         self.assertEqual(self.tracker.moves, [(7, "fix"), (7, "pr-review")])   # the fixes are out for review again
         self.assertEqual(git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"), "x = 6")
         self.assertIn("t=T1", self.posted[0])
+        self.assertTrue(any('<!-- harness -->' in value for value in self.posted[0]))
         self.assertEqual(self.posted[1][3], "repos/o/r/pulls/9/requested_reviewers")
         self.assertEqual(len(self.posted), 2)
 
@@ -722,9 +913,9 @@ class FixPr(KanbanRun):
         Path(s["assessment"]).write_text(json.dumps([{"thread": "conversation:77", "verdict": "fixed",
                                                        "why": "Removed.", "reply": "Removed the subject filter."}]))
         self.board_set("t_1", "done")
-        self.assertEqual(self.deliver_fix("nt-pr9"), "PUBLISHED")
+        self.assertEqual(self.deliver_fix(self.fix_id), "PUBLISHED")
         self.assertEqual(self.posted[0][:3], ("api", "repos/o/r/issues/9/comments", "-f"))
-        self.assertIn("body=Removed the subject filter.", self.posted[0])
+        self.assertTrue(any(value == 'body=Removed the subject filter.\n\n<!-- harness -->' for value in self.posted[0]))
 
     def test_owner_threads_of_a_fix_waiting_for_ok_are_listed_for_the_orchestrator(self):
         s = self.start_fix()
@@ -736,17 +927,17 @@ class FixPr(KanbanRun):
             {"thread": "T1", "verdict": "owner", "why": "Which first?", "reply": None},
             {"thread": "T2", "verdict": "fixed", "why": "done", "reply": None}]))
         self.board_set("t_1", "done")
-        self.assertEqual(self.deliver_fix("nt-pr9"), "WAITING_DECISION")
+        self.assertEqual(self.deliver_fix(self.fix_id), "WAITING_DECISION")
         self.assertEqual(self.posted, [])                     # nothing goes out while a thread is undecided
         [item] = kanban_run.owner_threads(self.state_dir)
-        self.assertEqual((item["run"], item["pr"], item["threads"]), ("nt-pr9", 9, [{"thread": "T1", "why": "Which first?"}]))
-        self.assertTrue(item["assessment"].endswith("nt-pr9.assessment.json"))
+        self.assertEqual((item["run"], item["pr"], item["threads"]), (self.fix_id, 9, [{"thread": "T1", "why": "Which first?"}]))
+        self.assertTrue(item["assessment"].endswith(f"{self.fix_id}.assessment.json"))
         self.assertNotIn("❓", " ".join(self.sent))       # the owner is not asked: the orchestrator decides
         self.assertEqual(self.sent, [])
         Path(s["assessment"]).write_text(json.dumps([
             {"thread": "T1", "verdict": "disagree", "why": "Reset is the card's contract.", "reply": "Kept."},
             {"thread": "T2", "verdict": "fixed", "why": "done", "reply": None}]))
-        self.assertEqual(kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post),
+        self.assertEqual(kanban_run.publish(self.project, self.state_dir, self.fix_id, self.sent.append, post=self.post),
                          "PUBLISHED")
         self.assertEqual(len(self.sent), 1)
         self.assertTrue(self.sent[0].startswith("ℹ️ PR #9"))
@@ -761,7 +952,7 @@ class FixPr(KanbanRun):
         Path(s["assessment"]).write_text(json.dumps(
             [{"thread": f"T{n}", "verdict": v, "why": "w", "reply": None} for n, v in enumerate(verdicts, 1)]))
         self.board_set("t_1", "done")
-        self.deliver_fix("nt-pr9")
+        self.deliver_fix(self.fix_id)
 
     def sweep_waking(self, woken, fail=False):
         def wake(run):
@@ -779,8 +970,8 @@ class FixPr(KanbanRun):
         (tree / "ok.flag").write_text("")
         Path(s["assessment"]).write_text(json.dumps(assessment))
         self.board_set("t_1", "done")
-        self.deliver_fix("nt-pr9")
-        return kanban_run.load(self.state_dir, "nt-pr9")
+        self.deliver_fix(self.fix_id)
+        return kanban_run.load(self.state_dir, self.fix_id)
 
     def goes_back(self, **field):
         s = self.waiting_on_owner_threads_run([{"thread": "T1", "verdict": "disagree", "why": "w", "reply": "Kept.",
@@ -815,7 +1006,7 @@ class FixPr(KanbanRun):
         woken = []
         self.sweep_waking(woken)
         self.sweep_waking(woken)
-        self.assertEqual(woken, ["nt-pr9"])
+        self.assertEqual(woken, [self.fix_id])
 
     def test_a_fix_run_without_threads_for_the_owner_wakes_nobody(self):
         self.waiting_on_owner_threads(["fixed", "disagree"])
@@ -828,7 +1019,7 @@ class FixPr(KanbanRun):
         self.sweep_waking([], fail=True)
         woken = []
         self.sweep_waking(woken)
-        self.assertEqual(woken, ["nt-pr9"])
+        self.assertEqual(woken, [self.fix_id])
 
     def test_publishing_fixes_set_to_ask_waits_and_the_sweep_publishes_after_yes(self):
         s = self.start_fix()
@@ -840,7 +1031,7 @@ class FixPr(KanbanRun):
         self.board_set("t_1", "done")
         answer = {"now": "wait"}
         gate = lambda action, subject, **kw: answer["now"] if action == "publish_fixes" else "go"
-        phase = kanban_run.deliver(self.project, self.state_dir, "nt-pr9", self.tracker, self.sent.append,
+        phase = kanban_run.deliver(self.project, self.state_dir, self.fix_id, self.tracker, self.sent.append,
                                    post=self.post, gate=gate)
         self.assertEqual(phase, "WAITING_DECISION")
         self.assertEqual(self.posted, [])
@@ -849,16 +1040,16 @@ class FixPr(KanbanRun):
         sweep()
         self.assertEqual(self.posted, [])
         answer["now"] = "go"
-        self.assertEqual(sweep(), {"nt-pr9": "PUBLISHED"})
+        self.assertEqual(sweep(), {self.fix_id: "PUBLISHED"})
         self.assertIn("t=T1", self.posted[0])
 
     def test_a_thread_for_the_owner_blocks_publish(self):
         s = self.start_fix()
         Path(s["assessment"]).write_text(json.dumps([{"thread": "T1", "verdict": "owner", "why": "?", "reply": None}]))
         self.board_set("t_1", "done")
-        self.deliver_fix("nt-pr9")
+        self.deliver_fix(self.fix_id)
         with self.assertRaisesRegex(kanban_run.KanbanError, "undecided"):
-            kanban_run.publish(self.project, self.state_dir, "nt-pr9", self.sent.append, post=self.post)
+            kanban_run.publish(self.project, self.state_dir, self.fix_id, self.sent.append, post=self.post)
 
     def test_sweep_skips_the_assessment_file_beside_the_run(self):
         s = self.start_fix()
@@ -920,7 +1111,7 @@ class FixPr(KanbanRun):
     def test_a_missing_assessment_goes_back_to_the_worker(self):
         self.start_fix()
         self.board_set("t_1", "done")
-        self.assertEqual(self.deliver("nt-pr9"), "VERIFY_FIX")
+        self.assertEqual(self.deliver(self.fix_id), "VERIFY_FIX")
 
 
 if __name__ == "__main__":
