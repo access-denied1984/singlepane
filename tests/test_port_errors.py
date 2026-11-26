@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import jsonschema
 import pytest
 
 from agent_harness.adapters.forgejo.forgejo_issues import Refused, UploadFailed, PartialUpload, _rebuild
@@ -73,7 +74,6 @@ def test_forgejo_base_round_trip(kind):
 def test_list_params_round_trip_as_schema_valid_error(kind, params):
     from agent_harness.adapters.forgejo.port_errors import from_exception, to_exception
 
-    jsonschema = pytest.importorskip("jsonschema")
     cause = _rebuild(kind, TrackerError, "message", 409, (), "case", params)
     error = SettlePending("pending") if kind is RelationsUnconfirmed else cause
     if error is not cause:
@@ -92,7 +92,6 @@ def test_list_params_round_trip_as_schema_valid_error(kind, params):
 def test_error_schema_rejects_non_flat_or_non_string_integer_params(value):
     from agent_harness.adapters.forgejo.port_errors import from_exception
 
-    jsonschema = pytest.importorskip("jsonschema")
     error = _rebuild(Refused, TrackerError, "message", 409, (), "case", {"value": value})
     record = from_exception(error).as_dict()
     schema = json.loads((Path(__file__).parents[1] / "agent_harness/ports/schemas/errors.json").read_text())
