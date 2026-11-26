@@ -60,14 +60,17 @@ class Store:
             if os.path.exists(name):
                 os.unlink(name)
 
-    def collect(self, subject, records, *, include_bots=False):
+    def collect(self, subject, records, *, include_bots=False, resolved=None, me=None,
+                resolved_closes=True, complete=False):
         with self.locked(subject):
             try:
                 data = self.read(subject)
             except KeyError:
                 data = {"subject": subject, "items": []}
             existing = {item["id"]: item for item in data["items"]}
+            present = set()
             for record in records:
+                present.add(record["id"])
                 text = record["text"]
                 if MARKER in text or (not include_bots and record["author"].endswith("[bot]")):
                     continue
@@ -87,6 +90,22 @@ class Store:
                         old = item["status"]
                         item.update(status="open", by=None, evidence=None, reason=None, closed_at=None, confirmed=None)
                         item["history"].append(dict(at=now(), **{"from": old, "to": "open", "by": None, "note": "edited"}))
+            for item in data["items"]:
+                if complete and item["id"] not in present:
+                    if not item.get("deleted", False):
+                        item["history"].append(dict(at=now(), **{"from": item["status"], "to": item["status"],
+                                                                   "by": None, "note": "deleted"}))
+                        item["deleted"] = True
+                else:
+                    item.pop("deleted", None)
+                login = (resolved or {}).get(item.get("thread"))
+                if (resolved_closes and me and login and login.lower() != me.lower()
+                        and item["status"] == "open"):
+                    detail = f"resolved by {login}"
+                    item.update(status="done", by=f"github:{login}", evidence=detail, reason=None,
+                                closed_at=now(), confirmed=None)
+                    item["history"].append(dict(at=now(), **{"from": "open", "to": "done",
+                                                               "by": f"github:{login}", "note": detail}))
             self.write(subject, data)
 
     def mark(self, subject, ident, status, detail, by="owner"):

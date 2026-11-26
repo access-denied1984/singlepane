@@ -1,0 +1,35 @@
+"""Item transitions for resolved and deleted comments."""
+from agent_harness.core import items
+
+
+def record(ident="comment:1", text="Please fix"):
+    return dict(id=ident, subject="pr:7", source="thread_comment", ref="https://example.test/1",
+                thread="thread", author="reviewer", text=text, created_at="2026-01-01T00:00:00Z")
+
+
+def test_resolution_by_other_closes_all_open_thread_items(tmp_path):
+    store = items.Store(tmp_path)
+    store.collect("pr:7", [record(), record("comment:2")], resolved={"thread": "reviewer"}, me="owner")
+    result = store.read("pr:7")["items"]
+    assert [(i["status"], i["by"], i["evidence"]) for i in result] == [
+        ("done", "github:reviewer", "resolved by reviewer"),
+        ("done", "github:reviewer", "resolved by reviewer"),
+    ]
+
+
+def test_own_resolution_and_disabled_resolution_leave_open(tmp_path):
+    store = items.Store(tmp_path)
+    store.collect("pr:7", [record()], resolved={"thread": "owner"}, me="owner")
+    store.collect("pr:7", [record()], resolved={"thread": "reviewer"}, me="owner", resolved_closes=False)
+    assert store.read("pr:7")["items"][0]["status"] == "open"
+
+
+def test_deleted_comment_is_retained_with_single_history_note(tmp_path):
+    store = items.Store(tmp_path)
+    store.collect("pr:7", [record()])
+    store.mark("pr:7", "comment:1", "done", "abc")
+    store.collect("pr:7", [], complete=True)
+    store.collect("pr:7", [], complete=True)
+    item = store.read("pr:7")["items"][0]
+    assert item["status"] == "done"
+    assert [h["note"] for h in item["history"]].count("deleted") == 1
