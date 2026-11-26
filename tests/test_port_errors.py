@@ -1,11 +1,11 @@
 import json
 from pathlib import Path
 
-import jsonschema
 import pytest
 
 from agent_harness.adapters.forgejo.forgejo_issues import Refused, UploadFailed, PartialUpload, _rebuild
 from agent_harness.adapters.forgejo.forgejo_relations import ClaimLost, RelationsUnconfirmed
+from agent_harness.adapters.forgejo.forgejo_transport import ForgejoError
 from agent_harness.core.handoff import SettlePending
 from agent_harness.ports.tracker import TrackerError
 
@@ -44,12 +44,13 @@ def test_chained_error_round_trip():
 
 
 @pytest.mark.parametrize("kind_name", ["PartialTransition", "ClaimUnconfirmed", "PartialRelations", "RelationsUnconfirmed"])
-def test_pending_cause_round_trip(kind_name):
+@pytest.mark.parametrize("base", [TrackerError, ForgejoError])
+def test_pending_cause_round_trip(kind_name, base):
     from agent_harness.adapters.forgejo import forgejo_relations, forgejo_workflow
     from agent_harness.adapters.forgejo.port_errors import from_exception, to_exception
     kind = getattr(forgejo_workflow if kind_name == "PartialTransition" else forgejo_relations, kind_name)
     error = SettlePending("pending")
-    error.__cause__ = _rebuild(kind, TrackerError, "cause", 502, [("step", "done")], "case", {"n": 2})
+    error.__cause__ = _rebuild(kind, base, "cause", 502, [("step", "done")], "case", {"n": 2})
     restored = to_exception(from_exception(error))
     assert type(restored.__cause__) is type(error.__cause__)
     assert vars(restored.__cause__) == vars(error.__cause__)
@@ -58,7 +59,6 @@ def test_pending_cause_round_trip(kind_name):
 
 @pytest.mark.parametrize("kind", [Refused, UploadFailed, PartialUpload, ClaimLost])
 def test_forgejo_base_round_trip(kind):
-    from agent_harness.adapters.forgejo.forgejo_transport import ForgejoError
     from agent_harness.adapters.forgejo.port_errors import from_exception, to_exception
     error = _rebuild(kind, ForgejoError, "message", 404, [("a", "b")], "case", {"x": 1})
     restored = to_exception(from_exception(error))
@@ -73,6 +73,7 @@ def test_forgejo_base_round_trip(kind):
 def test_list_params_round_trip_as_schema_valid_error(kind, params):
     from agent_harness.adapters.forgejo.port_errors import from_exception, to_exception
 
+    jsonschema = pytest.importorskip("jsonschema")
     cause = _rebuild(kind, TrackerError, "message", 409, (), "case", params)
     error = SettlePending("pending") if kind is RelationsUnconfirmed else cause
     if error is not cause:
@@ -91,6 +92,7 @@ def test_list_params_round_trip_as_schema_valid_error(kind, params):
 def test_error_schema_rejects_non_flat_or_non_string_integer_params(value):
     from agent_harness.adapters.forgejo.port_errors import from_exception
 
+    jsonschema = pytest.importorskip("jsonschema")
     error = _rebuild(Refused, TrackerError, "message", 409, (), "case", {"value": value})
     record = from_exception(error).as_dict()
     schema = json.loads((Path(__file__).parents[1] / "agent_harness/ports/schemas/errors.json").read_text())
