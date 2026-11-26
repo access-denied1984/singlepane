@@ -1,6 +1,7 @@
 """Who writes and who reviews a card: any open pool may do either, the card goes to the least busy one.
 
-A pool is one subscription account with one Hermes profile (`profile` in `harness.toml`). The writer is the open
+A pool is one subscription account with one Hermes profile (`profile` in `harness.toml`). A `by_name_only` pool
+is chosen only by its explicit profile name. The writer is the open
 pool under the least pressure; the reviewer is the least busy open pool of another client family, so the two
 never share a model family, or else of another pool of the same family. When no other pool is open, the setting
 `review.other_account` decides: "prefer" (the default) gives the reviewer the writer's own pool, "require" refuses.
@@ -55,8 +56,8 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_accou
     `busy` lists the profile of every running task: a pool at its `concurrency` is not chosen; a pool's `roles`
     keep it from the roles it is not listed for."""
     check_other_account(other_account)
-    order = [name for name, pool in pools.items() if pool.profile]
-    by_profile = {pools[name].profile: name for name in order}
+    order = [name for name, pool in pools.items() if pool.profile and not pool.by_name_only]
+    by_profile = {pool.profile: name for name, pool in pools.items() if pool.profile}
     for role, named in (("worker", worker), ("reviewer", reviewer)):
         if named in by_profile and not _may(pools[by_profile[named]], role):
             raise AssignError(f"{named} may not work as the {role} (roles: {', '.join(pools[by_profile[named]].roles)})")
@@ -104,7 +105,7 @@ def pick_qa(pools, usage, now, limits, taken=(), busy=()):
     """The profile of the QA of the step `qa`: the QA is a role, an account only runs it. The least busy open pool
     among those whose profile wrote or reviewed nothing of the work (`taken`); when every open pool did, the least busy
     of them: the task is a session of its own, neither the author's nor the reviewer's."""
-    order = [name for name, pool in pools.items() if pool.profile]
+    order = [name for name, pool in pools.items() if pool.profile and not pool.by_name_only]
     reasons = {name: _verdict(usage[name], now, limits) for name in order if name in usage}
     free = _free_of(pools, order, busy)
     reasons.update({name: (False, f"at its concurrency of {pools[name].concurrency}")

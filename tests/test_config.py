@@ -120,6 +120,26 @@ client = "codex"
 '''))
         self.assertEqual((machine.pools["a"].profile, machine.pools["b"].profile), ("acct-a", None))
 
+    def test_by_name_only_from_machine_with_default_false(self):
+        machine = config.load(shared=None, path=self.write('''
+[pools.a]
+kind = "endpoint"
+check_url = "http://127.0.0.1:1/v1"
+profile = "acct-a"
+by_name_only = true
+[pools.b]
+client = "codex"
+profile = "acct-b"
+'''))
+        self.assertEqual((machine.pools["a"].by_name_only, machine.pools["b"].by_name_only), (True, False))
+
+    def test_by_name_only_from_config_repo_and_machine_override(self):
+        shared = self.dir / "shared.toml"
+        shared.write_text('[pools.a]\nclient = "claude"\nby_name_only = true\n'
+                          '[pools.b]\nclient = "codex"\nby_name_only = true\n')
+        machine = config.load(shared=shared, path=self.write('[pools.b]\nby_name_only = false\n'))
+        self.assertEqual((machine.pools["a"].by_name_only, machine.pools["b"].by_name_only), (True, False))
+
     def test_a_project_file_for_a_project_this_machine_does_not_run_is_ignored(self):
         projects = self.dir / "projects"
         projects.mkdir()
