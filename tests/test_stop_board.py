@@ -10,7 +10,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -239,9 +238,8 @@ class BlockedTaskHook(RealBoard):
     def test_a_worker_ignoring_sigterm_is_killed_by_the_hook(self):
         task_id, proc, grandchild = self.running_with_worker("stubborn", mode="ignore")
         self.run_hermes("block", task_id, "Stopped by the owner: by hand")
-        started = time.monotonic()
         done = self.fire(task_id, "Stopped by the owner: by hand")
-        self.assertLess(time.monotonic() - started, 3, "the hook uses the supplied short grace")
+        self.assertIn("ignored SIGTERM, killed with SIGKILL after 0.05s", done.stderr)
         proc.wait(timeout=15)
         self.assertFalse(alive(proc.pid))
         self.assertIn("ignored SIGTERM, killed with SIGKILL", done.stderr)
