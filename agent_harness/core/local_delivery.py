@@ -309,6 +309,28 @@ def merged_in(repo, target, head):
     return None
 
 
+def main_tree_dirty(repo):
+    """Ignore only untracked files inside registered worktrees under the worktree folder."""
+    root = Path(os.path.realpath(repo))
+    folder = root / ".worktrees"
+    listing = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain", "-z"],
+                             check=True, capture_output=True).stdout
+    trees = [Path(os.path.realpath(os.fsdecode(item[9:]))) for item in listing.split(b"\0")
+             if item.startswith(b"worktree ")]
+    trees = [tree for tree in trees if tree != folder and tree.is_relative_to(folder)]
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                            check=True, capture_output=True).stdout
+    for entry in status.split(b"\0"):
+        if not entry:
+            continue
+        if not entry.startswith(b"?? "):
+            return True
+        path = root / os.fsdecode(entry[3:])
+        if not any(path.is_relative_to(tree) and (path != tree or entry.endswith(b"/")) for tree in trees):
+            return True
+    return False
+
+
 def merge_locked(project, s, head, title, reference):
     """Under the lock: `("merged", sha)`, `("wait", why)`, `("conflict", files)`, `("refused", text)` or `("stale",
     paths)`: a check before the merge was made for a head the target has since gone away from in a delivery path."""
@@ -321,7 +343,7 @@ def merge_locked(project, s, head, title, reference):
         moved = batch_delivery.untested_paths(repo, target, head, project.deliveries)
         if moved:
             return "stale", moved
-    if git(repo, "status", "--porcelain"):
+    if main_tree_dirty(repo):
         return "wait", "в основном дереве есть незакоммиченное (оно должно быть чистым)"
     branch = git(repo, "branch", "--show-current")
     if branch != target:
@@ -335,7 +357,7 @@ def merge_locked(project, s, head, title, reference):
     files = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=U"], capture_output=True,
                            text=True).stdout.split()
     subprocess.run(["git", "-C", str(repo), "merge", "--abort"], capture_output=True)
-    if git(repo, "status", "--porcelain") or git(repo, "rev-parse", target) != before:
+    if main_tree_dirty(repo) or git(repo, "rev-parse", target) != before:
         raise kanban_run.KanbanError(f"{project.name}: a refused merge left {repo} not as it was; look at it before "
                                      f"anything else: {(merge.stderr or merge.stdout).strip()[-300:]}")
     return ("conflict", files) if files else ("refused", (merge.stderr or merge.stdout).strip()[-300:])
