@@ -298,7 +298,9 @@ function QueueTab() {
   if (!data.ok) return jsx('div', { className: muted, children: data.error })
   const items = list ?? []
   const queued = new Set(items.map(entryKey))
-  const titles = Object.fromEntries((cards?.items ?? []).map(c => [c.number, c.title]))
+  // a card's title by its own project: the tick reads every queued card; the picker of the first project is the fallback
+  const titles = Object.fromEntries([...(cards?.items ?? []).map(c => [`${data?.projects?.[0]}#${c.number}`, c.title]),
+    ...(next?.titles ?? []).map(c => [`${c.project}#${c.number}`, c.title])])
   const epicTitles = Object.fromEntries((epics?.items ?? []).map(x => [x.name, x.title]))
   const save = async next_ => { setList(next_); await saveControls(client, { queue: next_ }) }
   const move = (from, to) => {
@@ -357,7 +359,7 @@ function QueueTab() {
                 jsx('span', { className: 'truncate', children: epicTitles[e.name] ?? '' })] })
             : jsxs('span', { className: 'flex flex-1 gap-2 truncate', children: [
                 jsx('span', { className: 'font-medium tabular-nums', children: `#${e.number}` }),
-                jsx('span', { className: 'truncate', children: titles[e.number] ?? '' })] }),
+                jsx('span', { className: 'truncate', children: titles[`${e.project}#${e.number}`] ?? '' })] }),
           jsx(Button, { size: 'xs', variant: 'ghost', disabled: i === 0, onClick: () => move(i, i - 1), children: '↑' }),
           jsx(Button, { size: 'xs', variant: 'ghost', disabled: i === items.length - 1, onClick: () => move(i, i + 1), children: '↓' }),
           jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => save(items.filter((_, j) => j !== i)), children: '✕' })

@@ -393,11 +393,11 @@ class PullRequestQueue(unittest.TestCase):
     """The queue of a project that delivers by pull requests keeps its meaning: an open PR of a blocker is enough,
     the card is stacked on it. The decision is the delivery's (delivery.py), asked by the planner."""
 
-    def run_tick(self, prs, dry_run=True, fake=None):
+    def run_tick(self, prs, dry_run=True, fake=None, queue=None):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
-        controls_file = work / "controls.json"
-        controls.update(controls_file, queue=[{"kind": "epic", "project": "acmes", "name": "E"}])
+        controls_file = self.controls_file = work / "controls.json"
+        controls.update(controls_file, queue=queue or [{"kind": "epic", "project": "acmes", "name": "E"}])
         project = config.Project(name="acmes", repo=str(work), key="NOO", tracker="acmetrack", delivery="pr")
         machine = config.Machine({}, {}, None, {"acmes": project})
         fake, shown = fake or FakeAcmetrack(), []
@@ -465,6 +465,22 @@ class PullRequestQueue(unittest.TestCase):
         shown, _ = self.run_tick([])
         self.assertEqual([q["ref"] for q in shown["queue"]], ["NOO-2"])
         self.assertEqual({w["ref"]: w["reason"] for w in shown["waiting"]}["NOO-3"], {"kind": "blocked", "cards": [2]})
+
+    QUEUE = [{"kind": "card", "project": "acmes", "number": 13}, {"kind": "card", "project": "acmes", "number": 3},
+             {"kind": "epic", "project": "acmes", "name": "E"}]
+
+    def test_a_real_tick_drops_a_card_closed_in_the_tracker_from_the_queue(self):
+        self.run_tick([], dry_run=False, queue=self.QUEUE)
+        self.assertEqual(controls.load(self.controls_file)["queue"], self.QUEUE[1:])
+
+    def test_a_dry_tick_leaves_the_queue_as_it_is(self):
+        self.run_tick([], dry_run=True, queue=self.QUEUE)
+        self.assertEqual(controls.load(self.controls_file)["queue"], self.QUEUE)
+
+    def test_a_dry_tick_gives_the_title_of_every_queued_card(self):
+        shown, _ = self.run_tick([], dry_run=True, queue=self.QUEUE)
+        self.assertIn({"project": "acmes", "number": 3, "title": "Card 3"}, shown["titles"])
+        self.assertIn({"project": "acmes", "number": 13, "title": "Card 13"}, shown["titles"])
 
 
 if __name__ == "__main__":

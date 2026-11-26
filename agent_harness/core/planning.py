@@ -91,7 +91,8 @@ class Plan:
     cycles: dict                    # epic name -> numbers caught in a cycle
     denied: str | None = None       # an `Access.reason`: nothing was read
     prepared: dict = field(default_factory=dict)    # ready card number -> what the delivery prepared for its start
-    titles: dict = field(default_factory=dict)      # ready card number -> its title
+    titles: dict = field(default_factory=dict)      # card number -> its title, for every card read
+    finished: list = field(default_factory=list)    # card entries of the queue whose card is closed in the tracker
 
 
 def build_port(project):
@@ -147,7 +148,7 @@ def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), fai
     waiting = {n: Wait("cycle") for cycle in cycles.values() for n in cycle}
     waiting.update({n: Wait("skipped") for n in members if n in skip or members[n].tags & skip_tags})
     tried = [n for n in tried if n not in waiting]
-    ready, prepared, titles = [], {}, {}
+    ready, prepared = [], {}
     for number in tried:
         if number in busy or number in failed:
             waiting[number] = Wait("busy" if number in busy else "failed")
@@ -162,7 +163,6 @@ def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), fai
         outside = [n for n in held if n not in entry_of[number]]
         if admission.ok:
             ready.append(number)
-            titles[number] = card.title
             if admission.prepared is not None:
                 prepared[number] = admission.prepared
         elif admission.reason:
@@ -171,4 +171,8 @@ def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), fai
             waiting[number] = Wait("external-blocker", tuple(outside))
         else:
             waiting[number] = Wait("blocked", held)
-    return Plan(tried, ready, dict(sorted(waiting.items())), cycles, prepared=prepared, titles=titles)
+    titles = {number: card.title for number, card in cards.items() if card.title}
+    finished = [entry["number"] for entry in entries if entry["kind"] == "card" and not read(entry["number"]).takeable
+                and read(entry["number"]).why == "closed"]
+    return Plan(tried, ready, dict(sorted(waiting.items())), cycles, prepared=prepared, titles=titles,
+                finished=finished)
