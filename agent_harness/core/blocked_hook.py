@@ -31,7 +31,7 @@ REVIEW_LIMIT = "Review limit:"            # review_cap.LIMIT_REASON: the reviewe
 DEFAULT_HOME = Path.home() / ".hermes"   # the route and its secret live in the default profile, not the worker's
 STATE = DEFAULT_HOME / "harness-blocked"
 REAP_LOG = DEFAULT_HOME / "logs" / "harness-reap.log"
-HOOK_GRACE = 5.0                          # seconds a worker gets after SIGTERM before SIGKILL
+HOOK_GRACE = float(os.environ.get("HARNESS_HOOK_GRACE", "5.0"))
 REPEAT_LIMIT = 2                          # the board's own BLOCK_RECURRENCE_LIMIT
 
 
