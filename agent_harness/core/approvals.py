@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from . import alarms, controls
+from .language import say
 
 DB = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")) / "plugin-data" / "corkboard" / "data.db"
 
@@ -64,8 +65,8 @@ def gate(controls_path, action, subject, *, title, question, link=None, db=DB, p
                      *(["--link", link] if link else []), "--dedupe-key", key])
         found = re.match(r"pinned (\S+)", added or "")
         if notify and found:
-            notify("\n".join([title, question, *([link] if link else []),
-                              f"Ответ: /corkboard answer {found.group(1)} yes  или  no"]))
+            notify(say("approval_message", head="\n".join([title, question, *([link] if link else [])]),
+                       pin=found.group(1)))
         return "wait"
     status, answer = row
     if status == "done":

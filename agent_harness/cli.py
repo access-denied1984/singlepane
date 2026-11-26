@@ -12,7 +12,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
-from .core import item_collection, test_gate
+from .core import item_collection, language, test_gate
+from .core.language import say
 from .accounts import assign, endpoint, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .client import connect_project, hooks as client_hooks, review_rounds, run_until
@@ -94,9 +95,17 @@ def owner_argv(channel, text):
     return argv + ["--dedupe-key", "harness:" + hashlib.sha1(text.encode()).hexdigest()[:16]]
 
 
+def owner_in(notify, project):
+    """`notify` that writes owner messages in the project's owner language."""
+    return language.localized(notify, language.settings_of(project)["owner"])
+
+
 def notifier(machine):
     """Sends an owner message through the machine's owner channel (owner_argv)."""
+    owner = language.settings_of(machine)["owner"]
+
     def notify(text):
+        text = language.render(text, owner)
         argv = owner_argv(machine.owner_channel, text) if machine.owner_channel else None
         if not argv:
             print(f"[owner] {text}", file=sys.stderr)
@@ -221,10 +230,11 @@ def run_mode_command(args, machine, mode_file):
     active = active_runs(machine)
     last = modes.last_start(mode)
     count, why = modes.allowed(mode, now, active, last)
-    line = modes.describe(mode, now, active, last)
+    owner = language.settings_of(machine)["owner"]
+    line = modes.describe(mode, now, active, last, owner)
     if getattr(args, "json", False):
         print(json.dumps({"mode": {k: v for k, v in mode.items() if k != "last_start"},
-                          "effective": modes.effective(mode, now), "active": active, "may_start": count, "why": why,
+                          "effective": modes.effective(mode, now), "active": active, "may_start": count, "why": language.render(why, owner),
                           "last_start": mode.get("last_start"), "line": line}, ensure_ascii=False))
     else:
         print(line)
@@ -291,8 +301,9 @@ def sync_stacks(machine, project, notify):
     def start_task(pr, why, detail):
         worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
         kanban_run.sync_pr(project, pr, state_dir, worker=worker, reviewer=reviewer, why=why, detail=detail)
-        notify(f"ℹ️ PR #{pr['number']} «{pr['title']}»: {pr['baseRefName']} не вливается сам "
-               f"({'конфликт' if why == 'conflict' else 'проверка падает'}), отдал worker.")
+        notify(say("sync_started", number=pr["number"], title=pr["title"], base=pr["baseRefName"],
+                   why=say("sync_conflict" if why == "conflict" else "sync_check_fails")))
+    notify = owner_in(notify, project)
     return stack_sync.run(prs, stack_sync.RealGit(project, start_task), notify, state_dir / "stack-sync.json", busy=busy)
 
 
@@ -317,7 +328,7 @@ def doctor_pass(machine, dry_run):
             alarms.report(f"{problem['name']}: {problem['detail']}")
     for name in sorted(set(before) - {p["name"] for p in result["problems"]}):
         if alarms.sink is not None:
-            alarms.sink(f"✅ harness: исправлено: {name}")
+            alarms.sink(language.render(say("doctor_fixed", name=name), language.settings_of(machine)["owner"]))
     DOCTOR_LAST.write_text(json.dumps(result, ensure_ascii=False))
     return result
 
@@ -358,6 +369,7 @@ def notify_items(machine, notify):
         if project.items['announce'] != 'notify':
             continue
         store = Store(state_dir_of(project.repo))
+        speak = owner_in(notify, project)
         if store.directory in seen:
             continue
         seen.add(store.directory)
@@ -369,7 +381,7 @@ def notify_items(machine, notify):
                 for item in data['items']:
                     for question in item['waiting']:
                         if question.get('answer') is None and not question.get('announced_at'):
-                            notify(f"ждёт тебя: {subject} {item['id']}: {question['question']} — ответ: harness item answer …")
+                            speak(say("item_waiting", subject=subject, item=item["id"], question=question["question"]))
                             question['announced_at'] = now()
                             changed = True
                 if changed:
@@ -461,7 +473,7 @@ def start_pr_fixes(machine, budget, notify, mode_file):
             s = kanban_run.fix_pr(project, number, state_dir, worker=worker, reviewer=reviewer,
                                   tracker=tracker_for(project))
             modes.started(mode_file, datetime.now().astimezone())
-            notify(f"ℹ️ PR #{number}: новые комментарии, запущена правка; {worker} пишет, {reviewer} проверяет.")
+            owner_in(notify, project)(say("fix_started", number=number, worker=worker, reviewer=reviewer))
 
         try:
             started += item_collection.collect_and_start(
@@ -494,7 +506,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     budget, why = modes.allowed(mode, now, holding, modes.last_start(mode))
     health = doctor_pass(machine, dry_run)
     if health["stop"]:
-        budget, why = 0, "проверка нашла поломку: " + "; ".join(p["name"] for p in health["problems"] if p["blocking"])
+        budget, why = 0, say("health_stop", names="; ".join(p["name"] for p in health["problems"] if p["blocking"]))
     jobs = controls.load(controls_path_of_mode(mode_file))["jobs"]
     if not dry_run and jobs["review_colleagues"]:
         try:
@@ -529,7 +541,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         budget -= start_pr_fixes(machine, budget, notify, mode_file)
     queue, waiting = [], []   # with --json: the cards that would start next, in order, and why the others wait
     if not as_json:
-        print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode))}")
+        print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode), language.settings_of(machine)['owner'])}")
     queue_of = controls.load(controls_path_of_mode(mode_file))["queue"]
     for project in machine.projects.values():
         entries = controls.project_queue(queue_of, project.name)
@@ -585,7 +597,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                 except assign.AssignError as error:
                     print(f"{project.name}: no pair of pools for a start: {error}")
             print(f"{project.name}: {active} active; may start now: {budget if acts else 0}"
-                  + (f" ({why})" if acts and why else "" if acts else " (preview only)"))
+                  + (f" ({language.render(why, language.settings_of(machine)['owner'])})" if acts and why else "" if acts else " (preview only)"))
             continue
         tracker_ = tracker_for(project)
 
@@ -602,7 +614,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         cycles_file = state_dir / "tick-cycles.json"
         told = json.loads(cycles_file.read_text()) if cycles_file.exists() else {}
         card_ref = lambda number, key=project.key: f"{key}-{number}".upper()
-        next_cards.report_cycles(planned.cycles, told, notify, card_ref)
+        speak = owner_in(notify, project)
+        next_cards.report_cycles(planned.cycles, told, speak, card_ref)
         cycles_file.write_text(json.dumps(told))
         waiters_file = state_dir / "waiters-told.json"      # a card whose wait is over: said once per set of PRs
         said = set(json.loads(waiters_file.read_text())) if waiters_file.exists() else set()
@@ -610,13 +623,12 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             key = f"{waiter['run']}:{','.join(map(str, waiter['prs']))}"
             if key not in said:
                 said.add(key)
-                notify(f"ℹ️ {waiter['ref']} ждала {', '.join(waiter['waits_on'])}; у неё открыт PR "
-                       f"{', '.join('#' + str(n) for n in waiter['prs'])}. Перезапуск: harness kanban start "
-                       f"{project.name} {waiter['ref'].rsplit('-', 1)[-1]} --on-pr {','.join(map(str, waiter['prs']))} "
-                       f"(сначала убрать старый run)")
+                speak(say("waiter_ready", ref=waiter["ref"], waits=", ".join(waiter["waits_on"]),
+                          prs=", ".join("#" + str(n) for n in waiter["prs"]), project=project.name,
+                          number=waiter["ref"].rsplit("-", 1)[-1], pr_list=",".join(map(str, waiter["prs"]))))
         waiters_file.write_text(json.dumps(sorted(said)))
         before = len(kanban_run.run_files(state_dir))
-        next_cards.run(ready, planned.titles.__getitem__, active, limit, start, notify, skipped, card_ref)
+        next_cards.run(ready, planned.titles.__getitem__, active, limit, start, speak, skipped, card_ref)
         skip_file.write_text(json.dumps(sorted(skipped)))
         budget = max(0, budget - (len(kanban_run.run_files(state_dir)) - before))
     if fixes_on and not fixes_first:
@@ -735,7 +747,7 @@ def run_kanban_command(args, machine):
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
-        print(kanban_run.deliver(project, state_dir, args.run, tracker_for(project), notify, gate=gate))
+        print(kanban_run.deliver(project, state_dir, args.run, tracker_for(project), owner_in(notify, project), gate=gate))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)

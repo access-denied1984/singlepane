@@ -30,6 +30,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import handoff, kanban_run
+from .language import say
 from ..adapters.github.git_tools import git
 
 LOCK_WAIT = 600          # seconds a merge waits for `integration.lock`, as the runbook's `flock -w 600`
@@ -207,7 +208,7 @@ def stop(state_dir, s, notify, why, text):
     """The run leaves the sweep for the owner: nothing was merged or written, nothing is turned into READY or DONE."""
     s.update(phase="WAITING_OWNER", error=why)
     kanban_run.save(state_dir, s)
-    notify(f"⛔ {s['ref']} «{s['title']}»: {text} Что сделать: скажи Hermes в чате «разберись с {s['id']}».")
+    notify(say("ld_stop", ref=s["ref"], title=s["title"], text=text, id=s["id"]))
     return s["phase"]
 
 
@@ -217,7 +218,7 @@ def wait(state_dir, s, notify, why):
     if s.get("waiting") != why:
         s["waiting"] = why
         kanban_run.save(state_dir, s)
-        notify(f"⏸ {s['ref']} «{s['title']}»: вливание ждёт: {why}. Пройдёт само, когда это уйдёт.")
+        notify(say("ld_wait", ref=s["ref"], title=s["title"], why=why))
     return s["phase"]
 
 
@@ -254,8 +255,8 @@ def changed_under_the_run(state_dir, s, notify, look):
     """The card is no longer the run's to merge (it was released or retaken): the phase to stop with, else None."""
     executor = s.get("executor") or executor_of(s["id"])
     if not look.open or look.holder != executor:
-        return stop(state_dir, s, notify, f"held by {look.holder}", f"карточку держит {look.holder or 'никто'}, а не "
-                    f"{executor}; не вливаю.")
+        return stop(state_dir, s, notify, f"held by {look.holder}",
+                    say("ld_held", holder=look.holder or say("ld_nobody"), executor=executor))
     return None
 
 
@@ -344,10 +345,10 @@ def merge_locked(project, s, head, title, reference):
         if moved:
             return "stale", moved
     if main_tree_dirty(repo):
-        return "wait", "в основном дереве есть незакоммиченное (оно должно быть чистым)"
+        return "wait", say("ld_dirty")
     branch = git(repo, "branch", "--show-current")
     if branch != target:
-        return "wait", f"основное дерево на {branch or 'отсоединённой голове'}, а не на {target}"
+        return "wait", say("ld_wrong_branch", branch=branch or say("ld_detached"), target=target)
     before = git(repo, "rev-parse", target)
     env = {**os.environ, **({"TZ": "UTC"} if project.utc else {})}
     merge = subprocess.run(["git", "-C", str(repo), *identity_args(project), "merge", "--no-ff", "-m",
@@ -425,23 +426,22 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
         verdict = batch_delivery.qa_of(project.repo, branch, head, step, stage, merged)
     except batch_delivery.QaFailed as error:
         if error.merged:
-            return None, stop(state_dir, s, notify, "live check failed", f"живая проверка после вливания не прошла: "
-                              f"{error.evidence}. Карточка влита и осталась у исполнителя; решает оркестратор.")
+            return None, stop(state_dir, s, notify, "live check failed",
+                    say("ld_live_failed", evidence=error.evidence))
         return None, kanban_run.verify_failed(project, state_dir, s, f"The live check of the head {head[:9]} failed. "
                                               f"Evidence:\n\n{error.evidence}\n\nFix it, " + kanban_run.RERUN + ".",
                                               notify)
     except batch_delivery.QaLeaseLost as error:
-        return None, wait(state_dir, s, notify, f"аренда стенда для проверки истекла, результат не принят: {error}")
+        return None, wait(state_dir, s, notify, say("ld_lease_expired", error=error))
     except batch_delivery.CheckPending as error:
-        return None, wait(state_dir, s, notify, f"стенд не подтвердил шаг check: {error}; "
-                          "повторю проверку сам")
+        return None, wait(state_dir, s, notify, say("ld_step_unconfirmed", error=error))
     except batch_delivery.Stale:
         return None, s["phase"]            # the head moved or the answer is for another one: the next pass asks again
     except batch_delivery.QaBroken as error:
-        return None, stop(state_dir, s, notify, str(error), f"шаг check не работает: {error}.")
+        return None, stop(state_dir, s, notify, str(error), say("ld_step_broken", error=error))
     if verdict is None:
-        return None, wait(state_dir, s, notify, f"проверка {stage == 'before' and 'до' or 'после'} вливания идёт: "
-                          f"тестировщик проходит сценарий на голове {head[:9]}")
+        return None, wait(state_dir, s, notify, say("ld_check_running", stage=say("ld_before" if stage == "before" else "ld_after"),
+                                              head=head[:9]))
     s.pop("waiting", None)
     return verdict, None
 
@@ -449,7 +449,7 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
 def declined(state_dir, s, notify, head):
     s.update(phase="DECLINED")
     kanban_run.save(state_dir, s)
-    notify(f"⏹ {s['ref']} «{s['title']}»: не влито, ты ответил «нет» на голове {head[:9]}. Ветка {s['branch']} осталась.")
+    notify(say("ld_declined", ref=s["ref"], title=s["title"], head=head[:9], branch=s["branch"]))
     return s["phase"]
 
 
@@ -473,8 +473,7 @@ def live_gate(project, state_dir, s, port, notify, head, gate, qa, tracker):
     if answer == "stop":
         return declined(state_dir, s, notify, head)
     if answer != "go":
-        return wait(state_dir, s, notify, f"слово владельца на вливание {s['branch']} в {s['target']} (голова "
-                    f"{head[:9]}): ответь Yes или No на вопросе в corkboard")
+        return wait(state_dir, s, notify, say("ld_owner_word", branch=s["branch"], target=s["target"], head=head[:9]))
     return None
 
 
@@ -496,7 +495,7 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
         with exclusive(Path(common) / "integration.lock", LOCK_WAIT):
             outcome, detail = merge_locked(project, s, head, look.title, look.reference)
     except LockBusy:
-        return wait(state_dir, s, notify, "integration.lock занят другим вливанием")
+        return wait(state_dir, s, notify, say("ld_lock_busy"))
     if outcome == "wait":
         return wait(state_dir, s, notify, detail)
     s.pop("waiting", None)            # the next wait is a new one, told again (saved by whatever follows)
@@ -513,8 +512,7 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
             f"the line `Task: {look.reference}`, run the project check again; the step `qa` runs on the new head.",
             notify)
     if outcome == "refused":
-        return stop(state_dir, s, notify, detail, f"git отказал во вливании в {s['target']} (hook или состояние репозитория): "
-                    f"{detail}")
+        return stop(state_dir, s, notify, detail, say("ld_git_refused", target=s["target"], detail=detail))
     s.pop("waiting", None)
     s.update(phase=PENDING, merged=detail, merged_head=head)
     if look.live or s.get("live_mode"):
@@ -539,15 +537,15 @@ def settle_live(project, state_dir, s, tracker, notify, qa):
         if s.get("status_error") != str(error):
             s["status_error"] = str(error)
             kanban_run.save(state_dir, s)
-            notify(f"⛔ {s['ref']} «{s['title']}»: влито в {s['target']} ({s['merged'][:9]}), а статус карточки не записан: "
-                   f"{error}. Повторю сам; второго вливания не будет.")
+            notify(say("ld_status_not_written", ref=s["ref"], title=s["title"], target=s["target"],
+                       merged=s["merged"][:9], error=error))
         return s["phase"]
     s.pop("status_error", None)
     s.pop("waiting", None)
     s["phase"] = "MERGED"
     kanban_run.save(state_dir, s)
-    notify(f"✅ {s['ref']} «{s['title']}»: влито в локальный {s['target']} ({s['merged'][:9]}), живая проверка пройдена на "
-           f"голове {s['merged_head'][:9]}, статус merged записан. Remote не тронут.")
+    notify(say("ld_merged_live", ref=s["ref"], title=s["title"], target=s["target"], merged=s["merged"][:9],
+               head=s["merged_head"][:9]))
     return s["phase"]
 
 
@@ -563,14 +561,13 @@ def settle(project, state_dir, s, tracker, notify, qa=None):
         if s.get("status_error") != str(error):
             s["status_error"] = str(error)
             kanban_run.save(state_dir, s)
-            notify(f"⛔ {s['ref']} «{s['title']}»: влито в {s['target']} ({s['merged'][:9]}), а статус карточки не записан: "
-                   f"{error}. Повторю сам; второго вливания не будет.")
+            notify(say("ld_status_not_written", ref=s["ref"], title=s["title"], target=s["target"],
+                       merged=s["merged"][:9], error=error))
         return s["phase"]
     s.pop("status_error", None)
     s["phase"] = "MERGED"
     kanban_run.save(state_dir, s)
-    notify(f"✅ {s['ref']} «{s['title']}»: влито в локальный {s['target']} ({s['merged'][:9]}), статус записан. "
-           "Remote не тронут; master отправляешь ты.")
+    notify(say("ld_merged", ref=s["ref"], title=s["title"], target=s["target"], merged=s["merged"][:9]))
     return s["phase"]
 
 
@@ -608,12 +605,12 @@ def member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa
     head = batch_delivery.ref_of(project.repo, branch)
     digest = checkpoint.scenario_digest(scenario)
     if not project.allocations:
-        return wait(state_dir, s, notify, "pre-retirement QA: проекту не настроена Allocation")
+        return wait(state_dir, s, notify, say("ld_no_allocation"))
     workspace = Path(s["worktree"]).with_name(f"{s['id']}-checkpoint-{head}")
     if not workspace.exists():
         git(project.repo, "worktree", "add", "--detach", str(workspace), head)
     if git(workspace, "rev-parse", "HEAD") != head or not batch_delivery.clean(workspace):
-        return wait(state_dir, s, notify, f"pre-retirement QA: рабочее дерево не чистое на {head[:9]}")
+        return wait(state_dir, s, notify, say("ld_dirty_tree", head=head[:9]))
     step = step_of(project, state_dir, s, tracker, qa, scenario=scenario, workspace=workspace, retain=True)
     if s.get("checkpoint_scenario_digest") != digest:
         if "qa" in s:
@@ -626,10 +623,10 @@ def member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa
             batch_delivery.CheckPending, batch_delivery.Stale) as error:
         return wait(state_dir, s, notify, f"pre-retirement QA: {error}")
     if verdict is None:
-        return wait(state_dir, s, notify, f"pre-retirement QA: проверка головы {head[:9]} ещё идёт")
+        return wait(state_dir, s, notify, say("ld_qa_running", head=head[:9]))
     record = s.get("qa") or {}
     if not (record.get("allocation") and record.get("task") and port.checkpoint(s["number"]) == scenario):
-        return wait(state_dir, s, notify, "pre-retirement QA: результат без Allocation, задачи QA или действующего сценария")
+        return wait(state_dir, s, notify, say("ld_qa_no_result"))
     s["checkpoint_proof"] = {"member": s["number"], "branch": branch, "stage": checkpoint.STAGE,
                              "sha": head, "scenarioDigest": digest, "allocationId": record["allocation"],
                              "verdict": verdict.outcome, "evidenceRef": record["task"]}
@@ -751,7 +748,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
         if s.get("status_error") != str(error):
             s["status_error"] = str(error)
             kanban_run.save(state_dir, s)
-            notify(f"⛔ {s['ref']} «{s['title']}»: {error}. Повторю сам; второго вливания не будет.")
+            notify(say("ld_merge_failed", ref=s["ref"], title=s["title"], error=error))
         return s["phase"]
     except (batch_delivery.Waiting, batch_delivery.NotReady) as error:
         return wait(state_dir, s, notify, str(error))
@@ -762,23 +759,21 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
         if error.merged:
             s.update(phase=PENDING, merged=error.merged, merged_head=head)
             kanban_run.save(state_dir, s)
-            return stop(state_dir, s, notify, "live check failed", f"живая проверка после вливания не прошла: "
-                        f"{error.evidence}. Карточки влиты и остались у исполнителя; решает оркестратор.")
+            return stop(state_dir, s, notify, "live check failed",
+                        say("ld_live_failed_batch", evidence=error.evidence))
         return kanban_run.verify_failed(project, state_dir, s, f"The live check of the batch head {head[:9]} failed. "
                                         f"Evidence:\n\n{error.evidence}\n\nFix it in {s['worktree']}, run the project "
                                         "check again.", notify)
     except batch_delivery.QaLeaseLost as error:
-        return wait(state_dir, s, notify, f"аренда стенда для проверки истекла, результат не принят: {error}")
+        return wait(state_dir, s, notify, say("ld_lease_expired", error=error))
     except qa_step.CleanupBlocked as error:
         if s.get("cleanup_blocked") != str(error):
             s.update(phase=PENDING, cleanup_blocked=str(error))
             kanban_run.save(state_dir, s)
-            notify(f"⛔ {s['ref']} «{s['title']}»: уборка QA не подтверждена: {error}. "
-                   "Нужна сверка Allocation на сервере; повторного вливания не будет.")
+            notify(say("ld_cleanup_unconfirmed", ref=s["ref"], title=s["title"], error=error))
         return s["phase"]
     except batch_delivery.CheckPending as error:
-        return wait(state_dir, s, notify, f"стенд не подтвердил закрытие Allocation шага check: {error}; "
-                    "повторю DELETE сам")
+        return wait(state_dir, s, notify, say("ld_delete_unconfirmed", error=error))
     except batch_delivery.Declined:
         return declined(state_dir, s, notify, head)
     except batch_delivery.Conflict as error:
@@ -796,28 +791,24 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
                                         f"{batch['branch']}`, give the merge commit the line `Task: {s['trailer']}`, "
                                         "resolve conflicts if any, run the check again.", notify)
     except batch_delivery.BatchError as error:
-        return stop(state_dir, s, notify, str(error), f"партия не принимает карточку: {error}.")
+        return stop(state_dir, s, notify, str(error), say("ld_batch_refuses", error=error))
     s.pop("status_error", None)
     if result is not None and result.phase == "PAUSED":
-        return wait(state_dir, s, notify, f"слово владельца на вливание партии {batch['branch']} в {s['target']} "
-                    f"(голова {head[:9]}): ответь Yes или No на вопросе в corkboard")
+        return wait(state_dir, s, notify, say("ld_owner_word_batch", branch=batch["branch"], target=s["target"], head=head[:9]))
     if result is not None and result.phase == "CHECKING":
-        return wait(state_dir, s, notify, f"проверка перед вливанием идёт: тестировщик проходит сценарий на голове "
-                    f"{head[:9]} партии {batch['branch']}")
+        return wait(state_dir, s, notify, say("ld_batch_check", head=head[:9], branch=batch["branch"]))
     s.pop("waiting", None)
     if result is None:
         s.update(phase="IN_BATCH", merged=merge, merged_head=head)
         kanban_run.save(state_dir, s)
-        notify(f"✅ {s['ref']} «{s['title']}»: влито в партию {batch['branch']} ({merge[:9]}); карточка у прогона, пока партия не влита.")
+        notify(say("ld_in_batch", ref=s["ref"], title=s["title"], branch=batch["branch"], merge=merge[:9]))
         return s["phase"]
     if result.phase == "LIVE_PENDING":      # merged; the check after the merge runs: the batch line stays until it passed
         s.update(phase=PENDING, merged=merge, merged_head=head)
         kanban_run.save(state_dir, s)
-        return wait(state_dir, s, notify, f"партия влита в {s['target']} ({merge[:9]}); "
-                    f"проверка после вливания идёт на голове {head[:9]}")
+        return wait(state_dir, s, notify, say("ld_batch_merged_waits", target=s["target"], merge=merge[:9], head=head[:9]))
     s.update(phase="MERGED", merged=merge, merged_head=head, live_mode=result.mode)
     kanban_run.save(state_dir, s)
-    notify(f"✅ {s['ref']} «{s['title']}»: партия {batch['branch']} влита в локальный {s['target']} ({merge[:9]}). "
-           + ("Живая проверка пройдена на голове партии, карточки merged. " if result.mode in ("before", "after") else "")
-           + "Remote не тронут; master отправляешь ты.")
+    notify(say("ld_batch_done", ref=s["ref"], title=s["title"], branch=batch["branch"], target=s["target"],
+               merge=merge[:9], live=say("ld_batch_live") if result.mode in ("before", "after") else ""))
     return s["phase"]

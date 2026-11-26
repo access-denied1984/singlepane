@@ -7,6 +7,8 @@ pull-request delivery admits a card whose open blockers have open PRs that form 
 only starts what was planned. Nothing waits for a review. At most `limit` runs are active at a time.
 """
 
+from .language import say
+
 class StartFailed(Exception):
     """A ready card could not be started (for example its blockers' branches do not merge)."""
 
@@ -22,8 +24,7 @@ def report_cycles(cycles, told, notify, ref):
             continue
         told[name] = cards
         listed = ", ".join(ref(n) for n in cards)
-        notify(f"⚠️ Эпик «{name}»: связи «блокирует» образуют цикл, эти карточки не стартуют: {listed}.\n"
-               "Что сделать: скажи architect, какую связь убрать.")
+        notify(say("cycle", epic=name, cards=listed))
 
 
 def run(ready, title_of, active, limit, start, notify, skipped, ref):
@@ -39,9 +40,8 @@ def run(ready, title_of, active, limit, start, notify, skipped, ref):
             start(number, stack)
         except StartFailed as error:
             skipped.add(number)
-            notify(f"⚠️ {ref(number)} «{title}» не запустилась сама: {error}\n"
-                   f"Что сделать: скажи Hermes, как её запустить (например, только на части PR).")
+            notify(say("start_failed", ref=ref(number), title=title, error=error))
             continue
         free -= 1
-        on = f", стопкой на PR {', '.join('#' + str(n) for n in stack)}" if stack else ""
-        notify(f"▶️ {ref(number)} «{title}» запущена{on}.")
+        on = say("started_on", prs=", ".join("#" + str(n) for n in stack)) if stack else ""
+        notify(say("started", ref=ref(number), title=title, on=on))

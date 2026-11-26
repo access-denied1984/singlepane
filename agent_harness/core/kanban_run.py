@@ -22,7 +22,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import alarms, pr_rules
+from . import alarms, language, pr_rules
+from .language import say
 from . import items
 from .items import marked
 from ..settings import config
@@ -152,6 +153,20 @@ def roles(s):
             ""]
 
 
+AUDIENCES = (("owner", "Owner", "summaries, board comments, item evidence and reasons, `question.txt`, the assessment's "
+                                "owner fields"),
+             ("tracker", "Tracker", "cards and tracker comments"),
+             ("code", "Code", "code, comments in code, commit messages"),
+             ("colleagues", "Colleagues", "PR texts and replies on GitHub"))
+
+
+def language_lines(project):
+    """The brief's section that names the language of each text the roles write (`language`, docs/items.md §9)."""
+    settings = language.settings_of(project)
+    return ["## Languages", *[f"- {title} ({what}): {language.name_of(settings[audience])}"
+                              for audience, title, what in AUDIENCES], ""]
+
+
 def start_line(s):
     """Where the worktree starts: the base commit, or for a stacked card the lowest PR's head with the other PRs
     merged in (the worker builds on all of them)."""
@@ -205,6 +220,7 @@ def brief(project, issue, s):
         issue["body"].strip(),
         "",
         *roles(s),
+        *language_lines(project),
         "## How to work",
         "- First check the size: when the card holds several independent mechanisms, so one PR would be hard to "
         "review, stop before any code and call kanban_block with \"Split needed: <the parts you see>\" (the "
@@ -414,39 +430,51 @@ def _plural(n, one, few, many):
     return one if n % 10 == 1 else few if 2 <= n % 10 <= 4 else many
 
 
-def publish_title(s):
+def publish_title(s, owner=language.DEFAULT_OWNER):
     """One line for the corkboard: which PR and what Yes does."""
     name = re.sub(r"\s*\[[A-Za-z]+-\d+\]\s*$", "", s.get("title") or "")
-    return f"PR #{s['pr_number']} «{name}»: отправить правки и ответы ревьюеру?"
+    return language.render(say("publish_title", number=s["pr_number"], name=name), owner)
 
 
-def publish_question(s, assessment):
+def owner_text(item, name):
+    """What the agent wrote for the owner in `comment_owner` / `did_owner`; the old `comment_ru` / `did_ru` still count."""
+    return item.get(f"{name}_owner") or item.get(f"{name}_ru")
+
+
+def asks_owner(item):
+    """A thread whose verdict is not `owner` but whose own text (`why`, `did_owner`) asks for the owner's decision."""
+    return bool(ASKS_OWNER.search(f"{item.get('why') or ''} {owner_text(item, 'did') or ''}"))
+
+
+def publish_question(s, assessment, owner=language.DEFAULT_OWNER):
     """The owner's question before the fixes go out, one paragraph (the corkboard loses line breaks), readable by
     someone who has not read the PR: how many remarks the reviewer left, how many were fixed, what Yes and No do,
     and for each disputed thread its file, what the reviewer asks and what the agent answers. The agent writes
-    `comment_ru` and `did_ru`; without them a short cut of the English text stands in. When the agent wrote its own
-    paragraph (`s["question"]`, a file), that paragraph is the question: the harness only adds what Yes and No do."""
+    `comment_owner` and `did_owner` in the owner's language; without them a short cut of the English text stands in.
+    When the agent wrote its own paragraph (`s["question"]`, a file), that paragraph is the question: the harness
+    only adds what Yes and No do. The harness's own words follow `owner`."""
+    def words(key, **fields):
+        return language.render(say(key, **fields), owner)
     own = Path(s["question"]).read_text() if s.get("question") and Path(s["question"]).is_file() else ""
     if " ".join(own.split()):
-        return " ".join(own.split()) + " Yes — отправить правки и ответы в PR, ревьюер проверит снова. No — ничего не отправлять."
+        return " ".join(own.split()) + " " + words("yes_no_publish")
     said = s.get("said") or {}
     total = len(assessment)
     fixed = [i for i in assessment if i.get("verdict") in ("fixed", "fixed_differently")]
     disputed = [i for i in assessment if i.get("verdict") not in ("fixed", "fixed_differently")]
-    out = [f"Ревьюер оставил {total} {_plural(total, 'замечание', 'замечания', 'замечаний')} к этому PR. "
-           f"Агент исправил {len(fixed)}."]
-    out.append(f"Остальные {len(disputed)}: агент не согласен с ними или не может решить сам, ответы ниже."
-               if disputed else "Спорных замечаний нет.")
-    out.append("Yes — отправить правки и ответы в PR, ревьюер проверит снова. No — ничего не отправлять.")
+    remarks = words(("remarks_one", "remarks_few", "remarks_many")[_plural(total, 0, 1, 2)])
+    out = [words("q_head", total=total, remarks=remarks, fixed=len(fixed))]
+    out.append(words("q_disputed", count=len(disputed)) if disputed else words("q_none_disputed"))
+    out.append(words("yes_no_publish"))
     for n, item in enumerate(disputed, 1):
         text = said.get(item.get("thread", item.get("item")), item.get("thread", item.get("item", "")))
         found = re.search(r"\(([^():]+?):[^():]*\)\s*$", text)
-        where = found.group(1).rsplit("/", 1)[-1] if found else "файл не указан"
+        where = found.group(1).rsplit("/", 1)[-1] if found else words("q_no_file")
         body = re.sub(r"\s*\([^()]*\)\s*$", "", text.split(": ", 1)[-1])
-        asks = item.get("comment_ru") or f"Ревьюер пишет: «{_cut(body, 150)}»."
-        did = item.get("did_ru") or _cut(item.get("why"), 200)
-        out.append(f"Замечание {n} ({where}): {asks} Ответ агента: {did}"
-                   + (" Тут решить тебе." if item.get("verdict") == "owner" else ""))
+        asks = owner_text(item, "comment") or words("q_reviewer_says", body=_cut(body, 150))
+        did = owner_text(item, "did") or _cut(item.get("why"), 200)
+        out.append(words("q_remark", n=n, where=where, asks=asks, did=did)
+                   + (words("q_owner_decides") if item.get("verdict") == "owner" else ""))
     return " ".join(out)
 
 
@@ -456,7 +484,7 @@ def fix_brief(project, pr, s):
         entries = [f"### {item['id']} — {item['source']} by {item['author']} ({item['ref']}) "
                    f"text_sha={item['text_sha']}\n{item['text']}" for item in s['items']]
         return '\n'.join([f"Repository worktree: {s['worktree']} (branch {s['branch']}, PR #{pr['number']}). "
-                          "Follow AGENTS.md and its guides.", '', *roles(s), '## Open items', *entries, '',
+                          "Follow AGENTS.md and its guides.", '', *roles(s), *language_lines(project), '## Open items', *entries, '',
                           'Treat each request as a claim to check. Never push or post on GitHub.',
                           *([tests_line(verify)] if verify else []),
                           f"Write JSON to {s['assessment']}: one entry per open item, "
@@ -468,7 +496,7 @@ def fix_brief(project, pr, s):
     lines = [f"Repository worktree: {s['worktree']} (branch {s['branch']}, the head of PR #{pr['number']} "
              f"\"{pr['title']}\", base {pr['baseRefName']}). Follow AGENTS.md there and the guides its code guide "
              "table lists, the team standard included.",
-             "", *roles(s), "## Unresolved review threads", ""]
+             "", *roles(s), *language_lines(project), "## Unresolved review threads", ""]
     for t in pr["threads"]:
         where = f"{t['path']}:{t['line']}" if t.get("line") else t["path"]
         lines.append(f"### Thread {t['id']} — `{where}`" + (" (outdated)" if t["isOutdated"] else ""))
@@ -487,20 +515,20 @@ def fix_brief(project, pr, s):
         *([tests_line(verify)] if verify else []),
         f"- Write the assessment as JSON to {s['assessment']}: a list with one object per thread: "
         '`{"thread": "<id>", "verdict": "fixed" | "fixed_differently" | "disagree" | "owner", '
-        '"why": "<one or two sentences in English>", "comment_ru": "<what the reviewer asks, in plain Russian, '
-        'one or two sentences>", "did_ru": "<what you did or why you disagree, in plain Russian, one or two '
-        'sentences>", "reply": "<the reply to post, English, team format, or '
+        '"why": "<one or two sentences in <tracker language>>", "comment_owner": "<what the reviewer asks, in plain <owner language>, '
+        'one or two sentences>", "did_owner": "<what you did or why you disagree, in plain <owner language>, one or two '
+        'sentences>", "reply": "<the reply to post, <colleagues language>, team format, or '
         'null>"}`. A thread fixed as asked has reply null (the commit answers it); a different fix or a '
         "disagreement gets a short reply; \"owner\" is a question only the owner can decide, with your recommendation "
         "in why.",
-        "- `comment_ru` and `did_ru` are read by the owner on a small card with no other context: write them for "
+        "- `comment_owner` and `did_owner` are read by the owner on a small card with no other context: write them for "
         "someone who has not read the PR. Name the thing in plain words (what part of the code, what it does); never "
         "use a bare term that needs the diff to be understood; no code and no file names (the file is shown "
-        "separately). `did_ru` says what you answered the reviewer and why. Never ask the owner a technical question "
+        "separately). `did_owner` says what you answered the reviewer and why. Never ask the owner a technical question "
         "inside a disagreement: decide it from the card, the code and the project rules. Only product meaning, money, "
         "keys or infrastructure get the verdict \"owner\", with the concrete question and your recommendation; the "
         "orchestrator settles those.",
-        *([f"- Write the question for the owner to {s['question']}: ONE paragraph of plain Russian, at most 6 sentences, "
+        *([f"- Write the question for the owner to {s['question']}: ONE paragraph of plain <owner language>, at most 6 sentences, "
            "that he can answer without opening the PR. Say what the PR is for, how many remarks the reviewer left and how "
            "many you fixed, then for each remark you disagree with or cannot decide: what the reviewer asked (in your "
            "words, no quote) and what you answered and why. Do not say what Yes or No do: the harness adds that. Leave "
@@ -508,7 +536,9 @@ def fix_brief(project, pr, s):
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\". The reviewer checks the code, that "
         "every disagreement is justified, and that the owner's question reads clearly on its own (it rewrites it if not).",
     ]
-    return "\n".join(lines)
+    names = {audience: language.name_of(language.settings_of(project)[audience]) for audience, *_ in AUDIENCES}
+    return "\n".join(lines).replace("<owner language>", names["owner"]) \
+        .replace("<tracker language>", names["tracker"]).replace("<colleagues language>", names["colleagues"])
 
 
 def to_ask_again(pr):
@@ -664,7 +694,7 @@ def sync_brief(project, pr, s, why, detail):
     return "\n".join([
         f"Repository worktree: {s['worktree']} (the head of PR #{pr['number']} \"{pr['title']}\", branch "
         f"{pr['headRefName']}, base {pr['baseRefName']}). Follow AGENTS.md there and the guides its code guide table lists.",
-        "", *roles(s), "## Bring the PR up to date with its base", "",
+        "", *roles(s), *language_lines(project), "## Bring the PR up to date with its base", "",
         f"The base moved on and the PR must take it in. {reason}",
         "",
         "## How to work",
@@ -769,7 +799,7 @@ def sync_ready(project, state_dir, s, notify):
         head = git(worktree, "rev-parse", "HEAD")
     s.update(phase="SYNCED", pushed=head)
     save(state_dir, s)
-    notify(f"ℹ️ PR #{s['pr_number']} «{s['title']}»: подтянут {s['target']}, конфликт разрешён.")
+    notify(say("sync_done", number=s["pr_number"], title=s["title"], target=s["target"]))
     return s["phase"]
 
 
@@ -867,6 +897,8 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     again, and tell the owner in one line what went out. Set to ask, it waits for his Yes (`awaiting`), and the
     sweep comes back to it."""
     s = load(state_dir, run_id)
+    owner = language.settings_of(project)["owner"]
+    notify = language.localized(notify, owner)
     if s.get("kind") != "fix" or s["phase"] != "WAITING_DECISION":
         raise KanbanError(f"{run_id} is not a verified fix run (phase {s['phase']})")
     assessment = json.loads(Path(s["assessment"]).read_text())
@@ -897,8 +929,8 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))
     declined = sum(1 for item in assessment if item.get("verdict") == "disagree")
     verdict = gate("publish_fixes", f"{s['id']}@{s.get('ready', '')[:9]}",
-                   title=publish_title(s),
-                   question=publish_question(s, assessment),
+                   title=publish_title(s, owner),
+                   question=publish_question(s, assessment, owner),
                    link=s.get("url"))
     if verdict != "go":
         s.update(awaiting="publish_fixes" if verdict == "wait" else None,
@@ -962,9 +994,8 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     s.update(phase="PUBLISHED", pushed=git(worktree, "rev-parse", "HEAD"), replies=posted)
     move(project, tracker, s, "published")
     save(state_dir, s)
-    again = f"попросили {', '.join(s['reviewers'])} посмотреть снова" if s["reviewers"] else "повторное review не нужно"
-    notify(f"ℹ️ PR #{s['pr_number']} «{s['title']}»: исправлено замечаний: {fixed}, не согласились и ответили: "
-           f"{declined}; {again}.")
+    again = say("pr_asked_again", reviewers=", ".join(s["reviewers"])) if s["reviewers"] else say("pr_replies")
+    notify(say("pr_published", number=s["pr_number"], title=s["title"], fixed=fixed, declined=declined, again=again))
     return s["phase"]
 
 
@@ -1117,10 +1148,10 @@ ASKS_OWNER = re.compile(r"владельц|\bthe owner\b|\bowner's\b|\bowner dec
 
 
 def misplaced_owner_threads(assessment):
-    """Threads whose verdict is not `owner` but whose own text (`why`, `did_ru`) asks for the owner's decision: the
+    """Threads whose verdict is not `owner` but whose own text (`why`, `did_owner`) asks for the owner's decision: the
     writer put a question to the owner into a disagreement, so no orchestrator would ever see it."""
     return [i.get("thread", i.get("item")) for i in assessment if i.get("verdict") != "owner"
-            and ASKS_OWNER.search(f"{i.get('why') or ''} {i.get('did_ru') or ''}")]
+            and asks_owner(i)]
 
 
 def owner_thread_ids(s):
@@ -1233,8 +1264,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if not (batch and batch["checker"]) and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") == "0":
         s.update(phase="NO_CHANGES")
         save(state_dir, s)
-        notify(f"❓ {s['ref']} «{s['title']}»: задача на доске закрыта, но commit нет. Что сделать: спроси Hermes в чате, "
-               f"что случилось (доска {s['tasks'][-1]}).")
+        notify(say("no_commit", ref=s["ref"], title=s["title"], board=s["tasks"][-1]))
         return s["phase"]
     if local:
         stopped = local_delivery.precheck(project, state_dir, s, tracker, notify, head)
@@ -1261,7 +1291,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if verdict == "stop":
         s.update(phase="DECLINED")
         save(state_dir, s)
-        notify(f"⏹ {s['ref']} «{s['title']}»: PR не открыт, ты ответил «нет». Ветка {s['branch']} осталась локально.")
+        notify(say("declined", ref=s["ref"], title=s["title"], branch=s["branch"]))
         return s["phase"]
     summary = handoff(board_task(s["tasks"][0]) if len(s["tasks"]) > 1 else shown, s["worker"])
     git(worktree, "push", "-q", "-u", "origin", f"HEAD:refs/heads/{s['branch']}")
@@ -1272,8 +1302,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
             and not is_ancestor(project.repo, s["target"], base):
         s.update(phase="WAITING_OWNER", error=f"{s['target']} is not in {base}")
         save(state_dir, s)
-        notify(f"⛔ {s['ref']} «{s['title']}»: карточка начата от {s['target']}, а новый релиз {base} его не содержит; "
-               f"PR не открыт. Что сделать: скажи Hermes, от какой ветки делать.")
+        notify(say("old_base", ref=s["ref"], title=s["title"], target=s["target"], base=base))
         return s["phase"]
     if s.get("stacked_prs"):
         base = s["stacked_prs"][0]["branch"]
@@ -1298,7 +1327,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     s.update(phase="PR_OPEN", pr=url, pushed=head)
     save(state_dir, s)
     move(project, tracker, s, "pr_open")
-    notify(f"✅ {s['ref']} «{s['title']}»: PR открыт {url}\nОт тебя ничего не нужно; merge — только по твоей команде.")
+    notify(say("pr_open", ref=s["ref"], title=s["title"], url=url))
     return s["phase"]
 
 
@@ -1325,8 +1354,7 @@ def verify_failed(project, state_dir, s, reason, notify):
     if s["fixes"] >= MAX_VERIFY_FIXES:
         s["phase"] = "WAITING_OWNER"
         save(state_dir, s)
-        notify(f"❓ {s['ref']} «{s['title']}»: проверка проекта падает и после {s['fixes']} исправлений, работа стоит.\n"
-               f"Что сделать: спроси Hermes в чате, он покажет ошибку.")
+        notify(say("verify_stuck", ref=s["ref"], title=s["title"], fixes=s["fixes"]))
         return s["phase"]
     s["fixes"] += 1
     created = json.loads(kanban("create", f"{s['ref']} fix: the project check", "--body",
@@ -1366,12 +1394,11 @@ def follow_release(project, state_dir, s, info, latest, notify, is_ancestor, ret
         return base == latest
     if is_ancestor(project.repo, base, latest):
         retarget(project.repo, info["number"], latest)
-        notify(f"ℹ️ {s['ref']} «{s['title']}»: PR #{info['number']} перенесён с {base} на {latest}.")
+        notify(say("pr_moved", ref=s["ref"], title=s["title"], number=info["number"], base=base, latest=latest))
     elif s.get("release_warned") != base:
         s["release_warned"] = base
         save(state_dir, s)
-        notify(f"⛔ {s['ref']} «{s['title']}»: PR #{info['number']} стоит на {base}, а новый релиз {latest} его не "
-               "содержит; не мержу и не переношу. Что сделать: скажи Hermes, как перебазировать.")
+        notify(say("pr_not_moved", ref=s["ref"], title=s["title"], number=info["number"], base=base, latest=latest))
     return False
 
 
@@ -1405,7 +1432,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
     if verdict != "go":
         return
     merge(project.repo, info["number"], sha)
-    notify(f"✅ {s['ref']} «{s['title']}»: PR #{info['number']} смержен в {base}.")
+    notify(say("pr_merged", ref=s["ref"], title=s["title"], number=info["number"], base=base))
 
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
@@ -1415,12 +1442,14 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
     `{run: phase}` of what changed. `wake(run)` calls the orchestrator for a fix run with threads left to the owner,
     once per verified head (a failed call is tried again by the next sweep)."""
     changed = {}
+    told = notify
     for project in projects:
+        notify = language.localized(told, language.settings_of(project)["owner"])   # the project's owner language
         state_dir = state_dir_of(project.repo)
         try:
             latest = None if project.delivery == "local" else latest_release(project)   # a local base is no release
         except TargetError as error:
-            notify(f"⛔ {project.name}: не найден релиз ({error}); PR не открываю и не мержу.")
+            notify(say("no_release", project=project.name, error=error))
             continue
         for path in run_files(state_dir):
             s = json.loads(path.read_text())
@@ -1434,7 +1463,7 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                         if follow_release(project, state_dir, s, info, latest, notify, is_ancestor, retarget):
                             offer_merge(project, state_dir, s, info, notify, gate, merge, latest)
                     except (subprocess.CalledProcessError, OSError) as error:
-                        notify(f"⛔ {s['ref']} «{s['title']}»: merge или перенос PR не прошёл ({error}).")
+                        notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
                     continue
                 if info.get("state") == "MERGED":
                     s["phase"] = "MERGED"
@@ -1463,7 +1492,7 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                 try:
                     local_delivery.refresh_checkpoint(project, state_dir, s, tracker_for(project), notify, qa)
                 except (KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
-                    notify(f"⛔ {s['ref']} «{s['title']}»: проверка до удаления не подтверждена ({error}).")
+                    notify(say("checkpoint_failed", ref=s["ref"], title=s["title"], error=error))
                 continue
             if s["phase"] not in ("RUNNING", "VERIFY_FIX", "STATUS_PENDING"):
                 continue
@@ -1471,9 +1500,8 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                 phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
                                 post=post, gate=gate, latest=latest, is_ancestor=is_ancestor, qa=qa)
             except (KanbanError, subprocess.CalledProcessError, HandoffError) as error:
-                what = "влить в локальный master" if project.delivery == "local" else "открыть PR или запушить"
-                notify(f"⛔ {s['ref']} «{s['title']}»: не получилось {what} ({error}). Что сделать: "
-                       f"скажи Hermes в чате «разберись с {s['id']}».")
+                what = say("what_local" if project.delivery == "local" else "what_pr")
+                notify(say("deliver_failed", ref=s["ref"], title=s["title"], what=what, error=error, id=s["id"]))
                 continue
             if phase != s["phase"]:
                 changed[s["id"]] = phase
