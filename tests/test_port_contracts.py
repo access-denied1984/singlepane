@@ -26,5 +26,8 @@ def test_schema_and_protocol_cover_operations(port, operations):
     cls = getattr(importlib.import_module(f"agent_harness.ports.{port}"), "".join(part.title() for part in port.split("_")))
     for name, operation in schema["operations"].items():
         method = getattr(cls, name)
-        assert set(inspect.signature(method).parameters) - {"self"} == set(operation["input"]["properties"])
+        inputs = operation["input"]
+        if "$ref" in inputs:
+            inputs = schema["$defs"][inputs["$ref"].removeprefix("#/$defs/")]
+        assert set(inspect.signature(method).parameters) - {"self"} == set(inputs["properties"])
         assert "output" in operation

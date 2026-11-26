@@ -1,6 +1,7 @@
 {
   "port": "notify",
   "version": "1.0",
+  "error": {"$ref": "errors.json#/$defs/Error"},
   "$defs": {
     "PinItem": {
       "type": "object",

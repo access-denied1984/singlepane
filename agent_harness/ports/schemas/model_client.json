@@ -1,5 +1,5 @@
 {
-  "port": "model_client", "version": "1.0",
+  "port": "model_client", "version": "1.0", "error": {"$ref": "errors.json#/$defs/Error"},
   "operations": {
     "usage": {"input": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}, "output": {"type": "array", "items": {"type": "object", "properties": {"window": {"type": "string"}, "used_pct": {"type": "integer"}, "resets_at": {"type": ["string", "null"], "format": "date-time"}}, "required": ["window", "used_pct", "resets_at"], "additionalProperties": false}}},
     "subagent_file": {"input": {"type": "object", "properties": {"role": {"type": "string"}, "model": {"type": "string"}, "effort": {"enum": ["low", "medium", "high", "xhigh"]}, "text": {"type": "string"}}, "required": ["role", "model", "effort", "text"], "additionalProperties": false}, "output": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"], "additionalProperties": false}},

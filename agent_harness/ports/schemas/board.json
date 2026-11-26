@@ -1,5 +1,5 @@
 {
-  "port": "board", "version": "1.0",
+  "port": "board", "version": "1.0", "error": {"$ref": "errors.json#/$defs/Error"},
   "$defs": {
     "Task": {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}, "assignee": {"type": ["string", "null"]}, "status": {"type": "string"}, "idempotency_key": {"type": ["string", "null"]}, "parents": {"type": "array", "items": {"type": "string"}}, "run_settings": {"type": "object"}, "result": {"type": ["string", "null"]}}, "required": ["id", "title", "body", "assignee", "status", "idempotency_key", "parents", "run_settings", "result"], "additionalProperties": false}
   },

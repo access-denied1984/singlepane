@@ -23,4 +23,4 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.setuptools.package-data]
-agent_harness = ["client/*.json"]
+agent_harness = ["client/*.json", "ports/schemas/*.json"]
