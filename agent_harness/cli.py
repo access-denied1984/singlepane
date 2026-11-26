@@ -267,7 +267,7 @@ def pin_comments(project, pr_fixes):
                               pr_fixes=pr_fixes, now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
 
-SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "WAITING_DECISION")
+SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION")
 REVIEW_DRAFTS = Path.home() / ".hermes" / "state" / "pr-review" / "pending.json"   # colleague_reviews.py
 
 

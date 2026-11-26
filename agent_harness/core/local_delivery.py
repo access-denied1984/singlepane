@@ -29,7 +29,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import handoff, kanban_run
+from . import handoff, item_gate, kanban_run
 from ..adapters.github.git_tools import git
 
 LOCK_WAIT = 600          # seconds a merge waits for `integration.lock`, as the runbook's `flock -w 600`
@@ -484,7 +484,7 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
     look = port.look(s["number"])
     gate = gate or kanban_run.no_gate
     if not merged_in(project.repo, s["target"], head):      # the check ran long: the card may have moved meanwhile
-        stopped = changed_under_the_run(state_dir, s, notify, look)
+        stopped = changed_under_the_run(state_dir, s, notify, look) or item_gate.enforce(project, state_dir, s, notify)
         if stopped:
             return stopped
         if look.live or s.get("live_mode"):
@@ -702,6 +702,10 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     that clears by itself keeps the run `RUNNING` with `waiting`; a stop after the merge is `STATUS_PENDING` and the next
     pass finishes it from Git without a second merge (a merged batch whose check after the merge runs stays there)."""
     from . import batch_delivery, qa_step
+    if s["phase"] != PENDING:
+        stopped = item_gate.enforce(project, state_dir, s, notify)
+        if stopped:
+            return stopped
     port = handoff.build(tracker, project)
     batch, executor = s["batch"], s.get("executor") or executor_of(s["id"])
     gate = gate or kanban_run.no_gate

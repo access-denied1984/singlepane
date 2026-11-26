@@ -125,3 +125,27 @@ def test_board_decisions_for_live_runs_only(tmp_path):
     assert item_collection.subjects({'id': 'live', 'pr_number': 7}) == ['run:live', 'pr:7']
     with pytest.raises(KeyError):
         store.read('run:finished')
+
+
+def test_recollect_reads_the_run_and_marks_an_unreadable_pr(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    db = tmp_path / 'board.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE task_comments (id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)')
+        conn.execute("INSERT INTO task_comments VALUES (1, 'task-1', 'owner', 'Owner decision: go', 10)")
+    store = item_collection.Store(tmp_path / 'state')
+    project = SimpleNamespace(repo=tmp_path, items={'include_bots': False, 'resolved_closes': True})
+    run = {'id': 'r', 'phase': 'RUNNING', 'tasks': ['task-1'], 'pr_number': 7}
+    answers = {'user': 'me\n', 'repo': 'o/r\n'}
+
+    def gh(*args, cwd=None):
+        return answers['user' if args[0] == 'api' else 'repo']
+
+    def broken(document, **variables):
+        raise item_collection.ReadError('down')
+    with patch.dict('os.environ', {'HERMES_KANBAN_DB': str(db)}), patch('agent_harness.core.kanban_run.gh', gh), \
+            patch('agent_harness.core.alarms.report'):
+        item_collection.recollect(project, store, run, query=broken)
+    assert [i['id'] for i in store.read('run:r')['items']] == ['decision:task-1:1']
+    assert store.read('pr:7')['unreadable'] is True

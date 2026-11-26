@@ -742,7 +742,7 @@ class FixPr(KanbanRun):
         (Path(s['worktree']) / 'ok.flag').write_text('')
         Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'fixed', 'why': 'done'}]))
         self.board_set(s['tasks'][0], 'done')
-        self.assertEqual(self.deliver_fix(s['id']), 'VERIFY_FIX')
+        self.assertEqual(self.deliver_fix(s['id']), 'ITEMS_OPEN')
         self.assertEqual(self.posted, [])
 
     def test_changed_item_during_publish_approval_is_not_pushed(self):
@@ -762,8 +762,8 @@ class FixPr(KanbanRun):
         self.assertEqual(kanban_run.deliver(self.project, self.state_dir, s['id'], self.tracker, self.sent.append,
                                            post=self.post, gate=lambda *a, **kw: 'wait'), 'WAITING_DECISION')
         store.collect('pr:9', [{**record, 'text': 'changed'}])
-        with self.assertRaises(kanban_run.KanbanError):
-            kanban_run.publish(self.project, self.state_dir, s['id'], self.sent.append, post=self.post)
+        self.assertEqual(kanban_run.publish(self.project, self.state_dir, s['id'], self.sent.append, post=self.post),
+                         'ITEMS_OPEN')
         self.assertEqual(git(self.dir / 'origin.git', 'show', 'feat/nt-7/x:x.py'), 'x = 5')
 
     def test_item_close_missing_reviewer_confirmation_returns_to_worker(self):
@@ -775,7 +775,7 @@ class FixPr(KanbanRun):
         (Path(s['worktree']) / 'ok.flag').write_text('')
         Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'fixed', 'why': 'done'}]))
         self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer', 'metadata': {}}])
-        self.assertEqual(self.deliver_fix(s['id']), 'VERIFY_FIX')
+        self.assertEqual(self.deliver_fix(s['id']), 'ITEMS_OPEN')
         self.assertEqual(store.read('pr:9')['items'][0]['status'], 'open')
         self.assertEqual(self.posted, [])
 
@@ -857,7 +857,7 @@ class FixPr(KanbanRun):
         (Path(s['worktree']) / 'ok.flag').write_text('')
         Path(s['assessment']).write_text(json.dumps([None]))
         self.board_set(s['tasks'][0], 'done')
-        self.assertEqual(self.deliver_fix(s['id']), 'VERIFY_FIX')
+        self.assertEqual(self.deliver_fix(s['id']), 'ITEMS_OPEN')
 
     def test_a_pr_fix_names_the_roles_too(self):
         kanban_run.fix_pr(self.project, 9, self.state_dir, worker="claude-personal", reviewer="codex",

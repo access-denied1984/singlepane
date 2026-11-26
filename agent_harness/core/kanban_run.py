@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import alarms, pr_rules
+from . import alarms, item_collection, item_gate, pr_rules
 from . import items
 from .items import marked
 from ..settings import config
@@ -36,6 +36,12 @@ MAX_BOARD_RETRIES = 3     # a gateway that dies kills every running worker: one 
 
 class KanbanError(Exception):
     pass
+
+
+def recollect(project, state_dir, s):
+    """Re-reads the subjects of a run (the board's owner decisions, the PR) before a gate (docs/items.md §3); a
+    failed read leaves a subject `unreadable`, and the gate refuses for it."""
+    item_collection.recollect(project, items.Store(state_dir), s)
 
 
 def no_gate(action, subject, **question):
@@ -223,6 +229,7 @@ def brief(project, issue, s):
            '"replacementUnchanged": true}}}`.'] if s.get("retirement_base") else []),
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; put what changed and the "
         "commands you ran with their results in the handoff.",
+        *item_gate.shape_lines(s),
     ]
     return "\n".join(lines)
 
@@ -464,7 +471,8 @@ def fix_brief(project, pr, s):
                           '"why": "reason", "reply": null, "evidence": null, "actions": []}.',
                           f"When done, call kanban_request_review with reviewer {s['reviewer']}. "
                           'The reviewer checks each item against the current text and returns '
-                          'metadata={"items": [{"id": "<item id>", "confirmed": true, "why": "evidence"}]}.'])
+                          'metadata={"items": [{"id": "<item id>", "confirmed": true, "why": "evidence"}]}.',
+                          *item_gate.shape_lines(s)])
     lines = [f"Repository worktree: {s['worktree']} (branch {s['branch']}, the head of PR #{pr['number']} "
              f"\"{pr['title']}\", base {pr['baseRefName']}). Follow AGENTS.md there and the guides its code guide "
              "table lists, the team standard included.",
@@ -676,6 +684,7 @@ def sync_brief(project, pr, s, why, detail):
         "never post on GitHub, never write to the tracker: the harness pushes once the check passes.",
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; the reviewer checks that the "
         "merge kept both sides and that nothing outside the conflict changed. Say in the handoff what you resolved.",
+        *item_gate.shape_lines(s),
     ])
 
 
@@ -773,6 +782,12 @@ def sync_ready(project, state_dir, s, notify):
     return s["phase"]
 
 
+def _open_found(store, s):
+    """What the worker is sent back with: the open items of the run's subjects (a fix run lists them all again)."""
+    return {"open": item_gate.items_of(store, item_collection.subjects(s)), "unconfirmed": [], "waiting": [],
+            "unreadable": []}
+
+
 def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_gate, shown=None):
     """Board task done for a fix run: verify, then publish at once; a thread left undecided waits for the
     orchestrator (`kanban blocked`), which records its verdict and runs `publish`."""
@@ -786,44 +801,50 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
         return verify_failed(project, state_dir, s, f"The assessment file {s['assessment']} is missing or not JSON "
                              f"({error}). Write it as the task says, then request review again.", notify)
     if 'items' in s:
-        from .items import Store
-        store = Store(state_dir)
+        store = items.Store(state_dir)
+        recollect(project, state_dir, s)
+        problems = []
         try:
             current = store.read(f"pr:{s['pr_number']}")
-            if current.get('unreadable'):
-                raise ValueError('PR items are unreadable')
-            indexed = {i['id']: i for i in current['items'] if i['status'] == 'open'}
+            run_items = {'items': []}
             try:
                 run_items = store.read(f"run:{s['id']}")
             except KeyError:
-                run_items = {'items': []}
-            if run_items.get('unreadable'):
-                raise ValueError('run items are unreadable')
-            indexed.update({i['id']: i for i in run_items['items'] if i['status'] == 'open'})
-            expected = set(indexed)
-            if (not isinstance(assessment, list) or any(not isinstance(i, dict) for i in assessment)
-                    or {i.get('item') for i in assessment} != expected or len(assessment) != len(expected)):
-                raise ValueError(f"assessment must contain each open item exactly once: {sorted(expected)}")
+                pass
+            if current.get('unreadable') or run_items.get('unreadable'):
+                found = {**_open_found(store, s), "open": [], "unreadable": item_gate.blockers(
+                    store, item_collection.subjects(s))["unreadable"]}
+                return item_gate.refuse(project, state_dir, s, notify, found, shown=shown)
+            indexed = {i['id']: i for i in current['items'] + run_items['items'] if i['status'] == 'open'}
+            if not isinstance(assessment, list) or any(not isinstance(i, dict) for i in assessment):
+                problems.append('the assessment must be a list of objects')
+                assessment = []
+            seen = [i.get('item') for i in assessment]
+            problems += [f"{ident}: open item without an entry in the assessment" for ident in sorted(set(indexed) - set(seen))]
+            problems += [f"entry for an unknown or closed item: {ident}" for ident in sorted(set(seen) - set(indexed), key=str)]
+            problems += [f"{ident}: two entries" for ident in sorted({i for i in seen if seen.count(i) > 1}, key=str)]
             for entry in assessment:
-                current_item = indexed[entry['item']]
-                prior = next((i for i in s['items'] if i['id'] == entry['item']), current_item)
-                if current_item['status'] != 'open' or current_item['text_sha'] != prior['text_sha']:
-                    raise ValueError(f"item changed: {entry['item']}")
+                ident = entry.get('item')
+                if ident not in indexed:
+                    continue
+                prior = next((i for i in s['items'] if i['id'] == ident), indexed[ident])
+                if indexed[ident]['text_sha'] != prior['text_sha']:
+                    problems.append(f"{ident}: the text changed since the brief; read it again")
                 if entry.get('verdict') not in ('fixed', 'fixed_differently', 'disagree', 'owner'):
-                    raise ValueError(f"invalid verdict: {entry['item']}")
-                if entry['verdict'] == 'disagree' and not (entry.get('why') or '').strip():
-                    raise ValueError(f"missing reason: {entry['item']}")
-            s['items'] = list(indexed.values())
+                    problems.append(f"{ident}: invalid verdict {entry.get('verdict')!r}")
+                elif entry['verdict'] == 'disagree' and not (entry.get('why') or '').strip():
+                    problems.append(f"{ident}: disagree without a reason")
+            if not problems:
+                s['items'] = list(indexed.values())
         except (KeyError, TypeError, ValueError) as error:
-            return verify_failed(project, state_dir, s, f'Invalid item assessment: {error}', notify)
-        reviews = [r for r in (shown or {}).get('runs', []) if r.get('outcome') == 'completed' and r.get('profile') == s['reviewer']]
-        metadata = reviews[-1].get('metadata') if reviews else {}
-        entries = metadata.get('items', []) if isinstance(metadata, dict) else []
-        entries = entries if isinstance(entries, list) else []
-        confirmations = {e.get('id'): e.get('confirmed') is True for e in entries if isinstance(e, dict)}
+            problems.append(f'invalid item assessment: {error}')
+        if problems:
+            return item_gate.refuse(project, state_dir, s, notify, _open_found(store, s), problems, shown)
+        confirmations = {e['id']: e.get('confirmed') is True for e in item_gate.last_by_id(item_gate.entries_of(shown)[1]).values()}
         missing = [e['item'] for e in assessment if e['verdict'] != 'owner' and not confirmations.get(e['item'])]
         if missing:
-            return verify_failed(project, state_dir, s, f"Reviewer did not confirm items: {', '.join(missing)}", notify)
+            return item_gate.refuse(project, state_dir, s, notify, _open_found(store, s),
+                                    [f"{ident}: the reviewer did not confirm it" for ident in missing], shown)
     head = git(worktree, "rev-parse", "HEAD")
     if project.verify and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") != "0":
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
@@ -843,6 +864,8 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
     s.update(phase="WAITING_DECISION", ready=head)
     if 'items' in s:
         s['verified_assessment'] = assessment
+        if project.items['refusal_accepted_by'] == 'owner':
+            item_gate.ask_refusals(items.Store(state_dir), s, [e['item'] for e in assessment if e['verdict'] == 'disagree'])
     save(state_dir, s)
     if any(item.get("verdict") == "owner" for item in assessment):
         if 'items' in s:
@@ -894,6 +917,18 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
             raise KanbanError(f"{run_id}: invalid assessment after review ({error})") from error
     if any(item.get("verdict") == "owner" for item in assessment):
         raise KanbanError(f"{run_id}: a thread is undecided; record its verdict in {s['assessment']} first")
+    def items_stop():
+        """The gate of §5: nothing goes out past an item the run has not closed."""
+        if 'items' not in s:
+            return None
+        recollect(project, state_dir, s)
+        refused = [e['item'] for e in assessment if e.get('verdict') == 'disagree'] \
+            if project.items['refusal_accepted_by'] == 'owner' else []
+        return item_gate.refuse(project, state_dir, s, notify, item_gate.fix_blockers(items.Store(state_dir), s, refused))
+
+    stopped = items_stop()
+    if stopped:
+        return stopped
     fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))
     declined = sum(1 for item in assessment if item.get("verdict") == "disagree")
     verdict = gate("publish_fixes", f"{s['id']}@{s.get('ready', '')[:9]}",
@@ -905,13 +940,9 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
                  **({"phase": "DECLINED"} if verdict == "stop" else {}))
         save(state_dir, s)
         return s["phase"]
-    if 'items' in s:
-        store = items.Store(state_dir)
-        for snapshot in s['items']:
-            data = store.read(snapshot['subject'])
-            current = next((i for i in data['items'] if i['id'] == snapshot['id']), None)
-            if data.get('unreadable') or not current or current['status'] != 'open' or current['text_sha'] != snapshot['text_sha']:
-                raise KanbanError(f"{run_id}: item {snapshot['id']} changed or is unreadable")
+    stopped = items_stop()
+    if stopped:
+        return stopped
     s.pop("awaiting", None)
     worktree = Path(s["worktree"])
     git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
@@ -968,7 +999,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     return s["phase"]
 
 
-PHASES = {"STATUS_PENDING": "RUN", "RUNNING": "RUN", "VERIFY_FIX": "RUN", "PREPARE": "RUN", "WAITING_DECISION": "RUN",
+PHASES = {"STATUS_PENDING": "RUN", "RUNNING": "RUN", "VERIFY_FIX": "RUN", "ITEMS_OPEN": "RUN", "PREPARE": "RUN", "WAITING_DECISION": "RUN",
           "WAITING_OWNER": "WAITING_OWNER", "NO_CHANGES": "WAITING_OWNER", "PREPARE_FAILED": "STOPPED",
           "PR_OPEN": "DONE", "PUBLISHED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED", "IN_BATCH": "DONE"}
 OUTCOMES = {"review_requested": "handed to review", "changes_requested": "changes requested", "completed": "approved",
@@ -1007,7 +1038,7 @@ def view(s, board, steps=()):
         out["step"] = f"{live.get('profile')} on board task {live_task}"
         out["step_since"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(live["started_at"])))
         out["current"] = str(len(runs))
-    elif phase == "RUN" and s["phase"] in ("RUNNING", "VERIFY_FIX") and task.get("status") == "done":
+    elif phase == "RUN" and s["phase"] in ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN") and task.get("status") == "done":
         out["step"] = "project check and delivery"
     done = [r for r in runs if r.get("summary")]
     if done:
@@ -1023,7 +1054,7 @@ def board_task(task_id):
     return json.loads(kanban("show", task_id, "--json"))
 
 
-ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX", "STATUS_PENDING")
+ACTIVE = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING")
 FREED = ("blocked", "triage")           # a board task in these waits for an answer: no worker holds it
 ENDED = (*FREED, "done", "archived")
 
@@ -1076,7 +1107,7 @@ def agent_blocks(state_dir, board=None, crashes_too=False):
     out = []
     for path in run_files(state_dir):
         s = json.loads(path.read_text())
-        if s.get("phase") not in ("RUNNING", "VERIFY_FIX") or not s.get("tasks"):
+        if s.get("phase") not in ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN") or not s.get("tasks"):
             continue
         shown = board(s["tasks"][-1])
         if shown["task"]["status"] != "blocked":
@@ -1100,7 +1131,7 @@ def ready_waiters(state_dir, board=None):
     by_task = {t: r for r in runs for t in r.get("tasks", [])}
     out = []
     for s in runs:
-        if s.get("phase") not in ("RUNNING", "VERIFY_FIX") or not s.get("tasks"):
+        if s.get("phase") not in ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN") or not s.get("tasks"):
             continue
         shown = board(s["tasks"][-1])
         parents = shown.get("parents") or []
@@ -1184,7 +1215,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     s = load(state_dir, run_id)
     from . import local_delivery
     local = project.delivery == "local"
-    if s["phase"] not in ("RUNNING", "VERIFY_FIX") + (("STATUS_PENDING",) if local else ()):
+    if s["phase"] not in ("RUNNING", "VERIFY_FIX", item_gate.ITEMS_OPEN) + (("STATUS_PENDING",) if local else ()):
         return s["phase"]
     batch = s.get("batch") if local else None
     if local and s["phase"] == "STATUS_PENDING":       # merged already: only the status is left (local_delivery.py)
@@ -1210,6 +1241,9 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
         return fix_ready(project, state_dir, s, notify, tracker=tracker, post=post, gate=gate, shown=shown)
+    stopped = item_gate.enforce(project, state_dir, s, notify, shown=shown)
+    if stopped:
+        return stopped
     if s.get("kind") == "sync":
         return sync_ready(project, state_dir, s, notify)
     worktree = Path(s["worktree"])
@@ -1398,6 +1432,8 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
     if info.get("isDraft") or not approved(info) or info.get("mergeStateStatus") != "CLEAN" \
             or base != latest:
         return
+    if not item_gate.clear(item_gate.merge_blockers(project, state_dir, s)):
+        return          # an item of the PR or of its run is open, unconfirmed, waiting or unreadable: nothing is merged
     sha = info["headRefOid"]
     verdict = gate("merge", f"{info['number']}@{sha}", title=f"Merge PR #{info['number']}?",
                    question=f"{s['ref']} «{s['title']}»: approved, checks green, base {base}. Yes merges it "
@@ -1442,6 +1478,16 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                     move(project, tracker_for(project), s, "merged")
                     changed[s["id"]] = "MERGED"
                 continue
+            if s["phase"] == "WAITING_OWNER" and s.get("items_waiting"):
+                waiting = s["phase"]
+                try:
+                    phase = item_gate.resume(project, state_dir, s, notify)
+                except (KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+                    alarms.report(f"{s['id']}: items not resumed: {error}")
+                    continue
+                if phase and phase != waiting:
+                    changed[s["id"]] = phase
+                continue
             if wake and s["phase"] == "WAITING_DECISION" and s.get("kind") == "fix" and s.get("ready") \
                     and s.get("woken") != s["ready"] and owner_thread_ids(s):
                 try:
@@ -1465,7 +1511,7 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                 except (KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
                     notify(f"⛔ {s['ref']} «{s['title']}»: проверка до удаления не подтверждена ({error}).")
                 continue
-            if s["phase"] not in ("RUNNING", "VERIFY_FIX", "STATUS_PENDING"):
+            if s["phase"] not in ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING"):
                 continue
             try:
                 phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
