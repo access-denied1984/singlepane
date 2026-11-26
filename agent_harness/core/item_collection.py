@@ -1,4 +1,5 @@
 """Read all pages of pull request items before updating their durable subject."""
+import fcntl
 import json
 import sqlite3
 from contextlib import closing
@@ -31,6 +32,32 @@ def gh_query(repo, document, **variables):
         if value is not None:
             args.extend(['-F' if isinstance(value, int) else '-f', f'{name}={value}'])
     return graphql_data(gh(*args, cwd=repo))
+
+
+def collect_and_start(store, collect, start, budget):
+    from .kanban_run import run_files
+    state_dir = store.directory.parent
+    store.directory.mkdir(parents=True, exist_ok=True)
+    with (store.directory / '.collect.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        old = state_dir / 'pr-fixes-seen.json'
+        if old.exists():
+            old.replace(state_dir / 'pr-fixes-seen.json.retired')
+        numbers = collect()
+        runs = [json.loads(path.read_text()) for path in run_files(state_dir)]
+        live = {r.get('pr_number') for r in runs if r.get('kind') == 'fix' and r.get('phase') not in FINISHED}
+        count = 0
+        for number in numbers:
+            if count >= budget:
+                break
+            data = store.read(f'pr:{number}')
+            if number not in live and not data.get('unreadable') and any(
+                    i['status'] == 'open' and i['source'] in ('thread_comment', 'conversation', 'review')
+                    for i in data['items']):
+                start(number)
+                live.add(number)
+                count += 1
+        return count
 
 
 def subjects(run):
