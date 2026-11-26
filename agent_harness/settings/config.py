@@ -127,6 +127,7 @@ class Project:
     ca_file: str | None = None
     notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks
     items: dict = field(default_factory=lambda: item_settings({}))
+    actions: dict = field(default_factory=lambda: action_settings({}))
     language: dict = field(default_factory=lambda: language_settings({}))   # the language of each audience's texts
     statuses: dict = field(default_factory=dict)   # tracker column slug per event: started, pr_open, fix, published, merged
 
@@ -173,6 +174,18 @@ def project_file(projects_dir, name):
         return {}
     with path.open("rb") as handle:
         return tomllib.load(handle)
+
+
+def action_settings(value):
+    defaults = {'tracker_task': 'ask', 'tracker_comment': 'ask', 'pr_reply': 'auto'}
+    if not isinstance(value, dict):
+        raise ConfigError('actions must be a table')
+    for name, mode in value.items():
+        if name not in defaults:
+            raise ConfigError(f'actions: unknown key {name}')
+        if mode not in ('auto', 'ask', 'off'):
+            raise ConfigError(f'actions: invalid {name}: {mode!r}')
+    return {**defaults, **value}
 
 
 def item_settings(value):
@@ -307,10 +320,14 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
                               f"it, or set `delivery` in the machine file's [projects.{name}] to run without one")
         item_settings(shared_spec.get('items', {}))
         item_settings(spec.get('items', {}))
+        action_settings(shared_spec.get('actions', {}))
+        action_settings(spec.get('actions', {}))
+        action_spec = merged(shared_spec.get('actions', {}), spec.get('actions', {}))
         item_spec = merged(merged(raw.get('items', {}), raw.get('owner', {}).get('items', {})),
                            merged(shared_spec.get('items', {}), spec.get('items', {})))
         language_spec = merged(merged(raw.get('language', {}), shared_spec.get('language', {})), spec.get('language', {}))
-        spec = {**shared_spec, **spec, 'items': item_settings(item_spec), 'language': language_settings(language_spec)}
+        spec = {**shared_spec, **spec, 'items': item_settings(item_spec), 'actions': action_settings(action_spec),
+                'language': language_settings(language_spec)}
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")
         if spec.get("delivery", "push") not in ("push", "pr", "preview", "local"):
