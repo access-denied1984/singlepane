@@ -135,6 +135,28 @@ class Store:
             item["history"].append(dict(at=now(), **{"from": old, "to": status, "by": by, "note": detail}))
             self.write(subject, data)
 
+    def answer(self, subject, ident, qid, text):
+        if not text or not text.strip():
+            raise ValueError('answer is required')
+        with self.locked(subject):
+            data = self.read(subject)
+            item = next((i for i in data['items'] if i['id'] == ident), None)
+            if item is None:
+                raise KeyError(f'unknown item: {ident}')
+            pending = [q for q in item['waiting'] if q.get('answer') is None or
+                       (q['kind'] in ('refusal', 'action') and q['answer']['text'].strip().lower() not in ('yes', 'no'))]
+            if qid is None and len(pending) != 1:
+                raise ValueError('question id required unless exactly one question is open')
+            question = next((q for q in pending if qid is None or q['qid'] == qid), None)
+            if question is None:
+                raise KeyError(f'unknown open question: {qid}')
+            question['answer'] = {'text': text, 'at': now()}
+            if question['kind'] == 'refusal' and text.strip().lower() == 'no':
+                old = item['status']
+                item.update(status='open', by=None, evidence=None, reason=None, closed_at=None, confirmed=None)
+                item['history'].append(dict(at=now(), **{'from': old, 'to': 'open', 'by': 'owner', 'note': 'refusal rejected'}))
+            self.write(subject, data)
+
     def review(self, subject, confirmations):
         with self.locked(subject):
             data = self.read(subject)

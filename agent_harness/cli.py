@@ -350,6 +350,41 @@ def run_set_status(machine, name, number, status):
     return 0
 
 
+def run_item_command(args, machine):
+    from .core.items import Store
+    try:
+        stores = {str(state_dir_of(project.repo)): Store(state_dir_of(project.repo))
+                  for project in machine.projects.values()}
+        subjects = [(store, path.stem) for store in stores.values()
+                    for path in store.directory.glob('*.json')]
+        if args.subject:
+            subjects = [(store, subject) for store, subject in subjects if subject == args.subject]
+            if not subjects:
+                raise KeyError(f'unknown subject: {args.subject}')
+            if len(subjects) > 1 and args.action != 'list':
+                raise ValueError(f'ambiguous subject: {args.subject}')
+        if args.action == 'list':
+            rows = [item for store, subject in subjects for item in store.read(subject)['items']]
+            if args.open:
+                rows = [item for item in rows if item['status'] == 'open']
+            if args.waiting:
+                rows = [item for item in rows if any(q.get('answer') is None or
+                        (q['kind'] in ('action', 'refusal') and
+                         q['answer']['text'].strip().lower() not in ('yes', 'no')) for q in item['waiting'])]
+            print(json.dumps(rows, ensure_ascii=False) if args.json else
+                  '\n'.join(f"{i['subject']} {i['id']} {i['status']} {i['text']}" for i in rows))
+        elif args.action == 'mark':
+            if args.by != 'owner' and (not args.by.startswith('session:') or not args.by[8:]):
+                raise ValueError('--by must be session:<name>')
+            subjects[0][0].mark(args.subject, args.id, args.status.replace('-', '_'), args.detail, args.by)
+        else:
+            subjects[0][0].answer(args.subject, args.id, args.qid, args.text)
+        return 0
+    except (KeyError, ValueError, OSError) as error:
+        print(str(error), file=sys.stderr)
+        return 2
+
+
 def start_pr_fixes(machine, budget, notify, mode_file):
     """Fix runs for our PRs that have unanswered review comments (pr_fix_queue.py), as many as free slots allow;
     returns how many it started. The same slots as the cards (the work mode's limit)."""
@@ -985,6 +1020,24 @@ def main(argv=None):
     commands.add_parser("stop", help="take no new cards (the work mode becomes pause); started cards finish")
     commands.add_parser("stop-all", help="take no new cards and stop every board task that works or waits to work")
     commands.add_parser("start", help="take new cards again and resume what stop-all stopped")
+    item = commands.add_parser('item', help='list and settle open items')
+    item_actions = item.add_subparsers(dest='action', required=True)
+    item_list = item_actions.add_parser('list')
+    item_list.add_argument('subject', nargs='?')
+    item_list.add_argument('--open', action='store_true')
+    item_list.add_argument('--waiting', action='store_true')
+    item_list.add_argument('--json', action='store_true')
+    item_mark = item_actions.add_parser('mark')
+    item_mark.add_argument('subject')
+    item_mark.add_argument('id')
+    item_mark.add_argument('status', choices=('done', 'not-doing'))
+    item_mark.add_argument('detail')
+    item_mark.add_argument('--by', default='owner')
+    item_answer = item_actions.add_parser('answer')
+    item_answer.add_argument('subject')
+    item_answer.add_argument('id')
+    item_answer.add_argument('qid', nargs='?')
+    item_answer.add_argument('text')
     trk = commands.add_parser("tracker", help="the tracker's epics and open cards, for the queue picker")
     trk_actions = trk.add_subparsers(dest="action", required=True)
     for name, text in (("epics", "the project's epics"), ("cards", "the project's open cards")):
@@ -1072,6 +1125,8 @@ def main(argv=None):
                 print(f"harness: retro store not reachable: {error}", file=sys.stderr)
         tracker.load_plugins(machine.tracker_plugins)
         alarms.sink = notifier(machine)
+        if args.command == 'item':
+            return run_item_command(args, machine)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
         if args.command == "review-draft":

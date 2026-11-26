@@ -33,3 +33,19 @@ def test_deleted_comment_is_retained_with_single_history_note(tmp_path):
     item = store.read("pr:7")["items"][0]
     assert item["status"] == "done"
     assert [h["note"] for h in item["history"]].count("deleted") == 1
+
+
+def test_answer_requires_qid_for_multiple_questions(tmp_path):
+    store = items.Store(tmp_path)
+    store.collect('pr:7', [record()])
+    with store.locked('pr:7'):
+        data = store.read('pr:7')
+        data['items'][0]['waiting'] = [
+            {'qid': '1', 'kind': 'owner_question', 'answer': None},
+            {'qid': '2', 'kind': 'owner_question', 'answer': None}]
+        store.write('pr:7', data)
+    import pytest
+    with pytest.raises(ValueError):
+        store.answer('pr:7', 'comment:1', None, 'answer')
+    store.answer('pr:7', 'comment:1', '1', 'answer')
+    assert store.read('pr:7')['items'][0]['waiting'][0]['answer']['text'] == 'answer'
