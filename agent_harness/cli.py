@@ -539,7 +539,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
         start_pr_fixes(machine, 0, notify, mode_file)
     if fixes_on and fixes_first:
         budget -= start_pr_fixes(machine, budget, notify, mode_file)
-    queue, waiting = [], []   # with --json: the cards that would start next, in order, and why the others wait
+    queue, waiting, titles = [], [], []   # with --json: the cards that would start next, in order, why the others
+    #                                       wait, and the title of every card read (the tab shows them by the entries)
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode), language.settings_of(machine)['owner'])}")
     queue_of = controls.load(controls_path_of_mode(mode_file))["queue"]
@@ -575,6 +576,14 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             print(f"{project.name}: cards cannot be read ({planned.denied}), nothing planned")
             continue
         ready = [(number, planned.prepared.get(number, [])) for number in planned.ready]
+        titles += [{"project": project.name, "number": number, "title": title}
+                   for number, title in planned.titles.items()]
+        if planned.finished and not dry_run:     # a card closed in the tracker has nothing left to start: it leaves
+            done = set(planned.finished)
+            current = controls.load(controls_path_of_mode(mode_file))
+            controls.update(controls_path_of_mode(mode_file), queue=[
+                e for e in current["queue"]
+                if not (e["kind"] == "card" and e["project"] == project.name and e["number"] in done)])
         if dry_run or not acts:
             if as_json:
                 queue += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
@@ -634,7 +643,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     if fixes_on and not fixes_first:
         budget -= start_pr_fixes(machine, budget, notify, mode_file)
     if as_json:
-        print(json.dumps({"queue": queue, "waiting": waiting, "may_start": budget, "problems": health["problems"]},
+        print(json.dumps({"queue": queue, "waiting": waiting, "titles": titles, "may_start": budget, "problems": health["problems"]},
                          ensure_ascii=False))
     return 0
 
