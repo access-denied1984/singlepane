@@ -1,0 +1,7 @@
+{
+  "port": "session_hooks", "version": "1.0",
+  "operations": {
+    "role_session_started": {"input": {"type": "object", "properties": {"role": {"type": "string"}, "project": {"type": "string"}, "task_id": {"type": "string"}, "board": {"type": "string"}}, "required": ["role", "project", "task_id", "board"], "additionalProperties": false}, "output": {"type": "null"}},
+    "role_session_ended": {"input": {"type": "object", "properties": {"role": {"type": "string"}, "project": {"type": "string"}, "task_id": {"type": "string"}, "board": {"type": "string"}, "outcome": {"enum": ["completed", "blocked", "crashed", "stale"]}}, "required": ["role", "project", "task_id", "board", "outcome"], "additionalProperties": false}, "output": {"type": "null"}}
+  }
+}

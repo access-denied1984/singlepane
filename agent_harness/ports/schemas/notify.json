@@ -1,0 +1,18 @@
+{
+  "port": "notify",
+  "version": "1.0",
+  "$defs": {
+    "PinItem": {
+      "type": "object",
+      "properties": {"key": {"type": "string"}, "title": {"type": "string"}, "link": {"type": ["string", "null"]}},
+      "required": ["key", "title", "link"],
+      "additionalProperties": false
+    }
+  },
+  "operations": {
+    "send": {"input": {"type": "object", "properties": {"text": {"type": "string"}, "link": {"type": "string"}}, "required": ["text"], "additionalProperties": false}, "output": {"type": "null"}},
+    "pin": {"input": {"type": "object", "properties": {"item": {"$ref": "#/$defs/PinItem"}}, "required": ["item"], "additionalProperties": false}, "output": {"type": "object", "properties": {"created": {"type": "boolean"}}, "required": ["created"], "additionalProperties": false}},
+    "list_pins": {"input": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}, "output": {"type": "array", "items": {"$ref": "#/$defs/PinItem"}}},
+    "ask": {"input": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}}, "required": ["question", "options"], "additionalProperties": false}, "output": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": false}}
+  }
+}
