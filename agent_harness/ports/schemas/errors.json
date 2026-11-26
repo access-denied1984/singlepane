@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Error": {
+      "type": "object",
+      "properties": {
+        "code": {"enum": ["refused", "not_found", "conflict", "unauthorized", "unavailable", "unsupported", "invalid", "failed"]},
+        "message": {"type": "string"}, "kind": {"type": "string"},
+        "write": {"enum": ["none", "partial", "unknown"]},
+        "details": {"type": "object", "properties": {
+          "status": {"type": ["integer", "null"]},
+          "attached": {"type": "array", "items": {"$ref": "#/$defs/Item"}},
+          "done": {"type": "array", "items": {"$ref": "#/$defs/Item"}},
+          "case": {"type": ["string", "null"]},
+          "params": {"type": "object", "additionalProperties": {"anyOf": [{"type": ["string", "integer", "boolean", "null"]}, {"type": "array", "items": {"type": ["string", "integer"]}}]}},
+          "holder": {"type": "string"},
+          "family": {"enum": ["tracker", "forgejo"], "description": "Transport base of a dynamically rebuilt exception."},
+          "cause": {"$ref": "#/$defs/Error"}
+        }, "additionalProperties": false}
+      },
+      "required": ["code", "message", "kind", "write", "details"], "additionalProperties": false
+    },
+    "Item": {"type": "object", "properties": {"name": {"type": "string"}, "detail": {"type": "string"}}, "required": ["name", "detail"], "additionalProperties": false}
+  }
+}
