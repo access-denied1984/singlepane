@@ -1,7 +1,9 @@
 """Read all pages of pull request items before updating their durable subject."""
 import fcntl
+import functools
 import json
 import sqlite3
+import subprocess
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -93,6 +95,37 @@ def collect_runs(store, runs, db):
         except (sqlite3.Error, OSError, ValueError) as error:
             store.set_unreadable(subject)
             raise ReadError(f"{subject}: {error}") from error
+
+
+def recollect(project, store, run, query=None):
+    """Reads the subjects of one run again before a gate (§3): its board task's owner decisions and, with a pull
+    request, the PR. A failed read marks the subject `unreadable` and the gate refuses for it."""
+    from . import alarms
+    from .kanban_run import KanbanError, gh
+    from .test_gate import board_db
+    try:
+        collect_runs(store, [run], board_db())
+    except ReadError as error:
+        alarms.report(str(error))
+    number = next((int(s[3:]) for s in subjects(run) if s.startswith('pr:')), None)
+    if number is None:
+        return
+    subject = f'pr:{number}'
+    try:
+        before = store.read(subject).get('unreadable', False)
+    except KeyError:
+        before = False
+    try:
+        me = gh('api', 'user', '--jq', '.login', cwd=project.repo).strip()
+        slug = gh('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner', cwd=project.repo).strip()
+        owner, name = slug.split('/')
+        query = query or functools.partial(gh_query, project.repo)
+        collect_pr(store, number, pr_fetch(query, owner, name, number), me, include_bots=project.items['include_bots'],
+                   resolved_closes=project.items['resolved_closes'])
+    except (ReadError, KanbanError, subprocess.SubprocessError, OSError, ValueError) as error:
+        store.set_unreadable(subject)
+        if not before:
+            alarms.report(f'{subject} unreadable: {error}')
 
 
 def pages(fetch, kind, thread_id=None):

@@ -246,6 +246,23 @@ class Merge(LocalCase):
         self.assertEqual(self.deliver(), "RUNNING")
         self.assertEqual(self.merges(), [])
 
+    def test_a_comment_that_arrives_before_the_local_merge_stops_it(self):
+        from agent_harness.core.items import Store
+        self.finish_work()
+        reads = []
+
+        def arrives(project, state_dir, s):          # the first read is the gate of the tick, the second the merge's own
+            reads.append(1)
+            if len(reads) == 2:
+                Store(state_dir).collect("run:acme-7", [dict(id="decision:t_9:1", subject="run:acme-7", source="decision",
+                                                             ref="board:t_9", thread=None, author="owner",
+                                                             text="Owner decision: wait", created_at="now")])
+        before = git(self.repo, "rev-parse", "master")
+        with mock.patch.object(kanban_run, "recollect", side_effect=arrives):
+            self.assertEqual(self.deliver(), "ITEMS_OPEN")
+        self.assertEqual((git(self.repo, "rev-parse", "master"), self.port.finished, self.run_state()["fixes"]),
+                         (before, [], 0))
+
 
 class Empty(LocalCase):
     def test_a_run_with_no_commit_of_its_own_is_never_taken_for_merged(self):
