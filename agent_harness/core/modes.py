@@ -14,6 +14,8 @@ import re
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
+from .language import DEFAULT_OWNER, render, say
+
 KINDS = ("nonstop", "window", "pause")
 DEFAULT = {"kind": "nonstop", "max_active": 2}
 MAX_ACTIVE = 4
@@ -61,30 +63,33 @@ def allowed(mode, now, active, last_start):
     mode = effective(mode, now)
     free = max(0, mode["max_active"] - active)
     if mode["kind"] == "pause":
-        return 0, "пауза: новые карточки не берутся"
+        return 0, say("mode_pause")
     if mode["kind"] == "nonstop":
-        return free, "" if free else f"в работе {active} из {mode['max_active']}"
+        return free, "" if free else say("mode_busy", active=active, max=mode["max_active"])
     start, end = _clock(mode["start"]), _clock(mode["end"])
     if not start <= now.time() < end:
-        return 0, f"вне окна {mode['start']}–{mode['end']}"
+        return 0, say("mode_outside", start=mode["start"], end=mode["end"])
     if last_start is not None:
         next_at = last_start + timedelta(minutes=mode["every_min"])
         if now < next_at:
-            return 0, f"следующий старт не раньше {next_at.astimezone(now.tzinfo):%H:%M}"
-    return min(1, free), "" if free else f"в работе {active} из {mode['max_active']}"
+            return 0, say("mode_next", at=f"{next_at.astimezone(now.tzinfo):%H:%M}")
+    return min(1, free), "" if free else say("mode_busy", active=active, max=mode["max_active"])
 
 
-def describe(mode, now, active, last_start):
-    """One Russian line: the mode, until when, what runs, when the next card may start."""
+def describe(mode, now, active, last_start, language=DEFAULT_OWNER):
+    """One line in the owner's language: the mode, until when, what runs, when the next card may start."""
     in_force = effective(mode, now)
     kind = in_force["kind"]
-    text = {"nonstop": "без остановок", "pause": "пауза: новые карточки не берутся"}.get(kind) or (
-        f"окно {in_force['start']}–{in_force['end']}, раз в {in_force['every_min']} мин")
+    text = {"nonstop": say("mode_nonstop"), "pause": say("mode_pause")}.get(kind) or say(
+        "mode_window", start=in_force["start"], end=in_force["end"], every=in_force["every_min"])
+    line = render(text, language)
     if mode.get("until") and now < datetime.fromisoformat(mode["until"]):
-        text += " (до полуночи)"
-    text += f"; в работе {active} из {in_force['max_active']}"
+        line += render(say("mode_until"), language)
+    line += render(say("mode_running", active=active, max=in_force["max_active"]), language)
     count, why = allowed(mode, now, active, last_start)
-    return text + (f"; {why}" if why and not count and not why.startswith(("в работе", "пауза")) else "")
+    if why and not count and why.key not in ("mode_busy", "mode_pause"):
+        line += render(say("mode_why", why=why), language)
+    return line
 
 
 def load(path):

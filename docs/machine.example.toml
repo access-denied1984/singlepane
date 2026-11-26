@@ -42,6 +42,15 @@ other_account = "prefer"
 [owner]
 channel = "telegram:<chat id>"   # hermes send -t <channel>
 
+# The language of each audience's texts (docs/items.md §9); a project's own [language] (its file in the config
+# repository, or [projects.<name>.language] here) wins. The values shown are the defaults. `owner` needs a text
+# catalog in agent_harness/core/language.py (ru, en); the other three only name a language in the briefs.
+[language]
+owner = "ru"          # messages to the owner, summaries, board comments, item evidence, question.txt
+tracker = "en"        # cards and tracker comments
+code = "en"           # code, comments in code, commits
+colleagues = "en"     # PR texts and replies
+
 # One table per project whose cards this machine runs (`harness kanban start <project> <number>`).
 [projects.study-app]
 repo = "~/work/study-app"

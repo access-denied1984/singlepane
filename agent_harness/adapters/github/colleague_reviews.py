@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 from ...core.items import marked
+from ...core.language import say
 
 EVENTS = ("APPROVE", "REQUEST_CHANGES", "COMMENT")
 
@@ -58,7 +59,7 @@ def run(state, gate, head_of, post, notify):
             review = json.loads(Path(item["review_file"]).read_text())
             payload(sha, review)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            notify(f"⛔ Ревью PR #{pr} ({item['author']}): черновик не читается ({error}); не отправлено.")
+            notify(say("review_unreadable", pr=pr, author=item["author"], error=error))
             continue
         verdict = gate("post_review", f"{pr}@{sha}", title=f"Post the review of PR #{pr} ({item['author']})?",
                        question=f"«{item['title']}»: {item['summary']}. Draft: {item['review_file']}. "
@@ -70,9 +71,9 @@ def run(state, gate, head_of, post, notify):
             try:
                 post(item["repo"], pr, sha, review)
             except PostError as error:
-                notify(f"⛔ Ревью PR #{pr} ({item['author']}) GitHub не принял ({error}); черновик: {item['review_file']}.")
+                notify(say("review_refused", pr=pr, author=item["author"], error=error, file=item["review_file"]))
                 continue
-            notify(f"✅ Ревью PR #{pr} ({item['author']}) отправлено.")
+            notify(say("review_sent", pr=pr, author=item["author"]))
     save(state, keep)
 
 
