@@ -57,7 +57,23 @@ class Forgejo(Transport):
         return []           # not read from Forgejo: its comments come with the repository's PRs
 
     def comment(self, number, text):
-        self.call("POST", f"/issues/{number}/comments", {"body": text})
+        return self.call("POST", f"/issues/{number}/comments", {"body": text})
+
+    def find_action(self, kind, key):
+        marker = f"<!-- harness:{key} -->"
+        if kind == "tracker_task":
+            records = self.pages("/issues", {"state": "all", "type": "issues"})
+            for record in records:
+                if not record.get("pull_request") and marker in (record.get("body") or ""):
+                    return {"result": str(record["number"])}
+        elif kind == "tracker_comment":
+            records = self.pages("/issues/comments")
+            for record in records:
+                if marker in (record.get("body") or ""):
+                    return {"result": record["html_url"]}
+        else:
+            raise TrackerError(f"unknown action {kind!r}")
+        return None
 
     def close(self, number):
         self.call("PATCH", f"/issues/{number}", {"state": "closed"})
@@ -117,7 +133,7 @@ class WorkflowForgejo(Forgejo):
         form = self.statuses.form
         if text.lstrip().startswith((form.claim_prefix.strip(), form.release_prefix.strip(), form.owner_word_prefix.strip())):
             self.around(f"a comment that starts like a journal marker on #{number}")
-        super().comment(number, text)
+        return super().comment(number, text)
 
     def set_status(self, number, status):
         self.workflow().set_status(int(number), status)
