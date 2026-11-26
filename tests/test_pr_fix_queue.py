@@ -160,10 +160,12 @@ class FixCountsForTheInterval(unittest.TestCase):
         project = mock.Mock(delivery="pr", key="nt", repo="/r", name="p")
         machine = mock.Mock(projects={"p": project})
         with tempfile.TemporaryDirectory() as tmp:
-            run = {"id": "nt-pr5", "threads": ["t"], "tasks": ["t_1"]}
-            with mock.patch.object(cli.kanban_run, "gh", side_effect=["me", '[{"number": 5}]']), \
-                    mock.patch.object(cli.kanban_run, "pr_feedback", return_value={"threads": [thread("t1", "alena")]}), \
-                    mock.patch.object(cli.kanban_run, "fix_pr", return_value=run), \
+            def collect(project, store):
+                store.collect('pr:5', [dict(id='comment:1', subject='pr:5', source='conversation', ref='url',
+                                            thread=None, author='reviewer', text='fix', created_at='now')])
+                return [5]
+            with mock.patch.object(cli, "collect_project_items", side_effect=collect), \
+                    mock.patch.object(cli.kanban_run, "fix_pr", return_value={"items": ["comment:1"]}), \
                     mock.patch.object(cli, "state_dir_of", return_value=Path(tmp)), \
                     mock.patch.object(cli, "pick_pair", return_value=("w", "r")), \
                     mock.patch.object(cli, "tracker_for"), \
