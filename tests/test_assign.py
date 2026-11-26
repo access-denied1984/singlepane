@@ -120,6 +120,9 @@ class OtherAccount(unittest.TestCase):
     def test_prefer_falls_back_for_a_named_worker_too(self):
         self.assertEqual(pick(self.ONLY_WRITER, worker="p-profile"), ("p-profile", "p-profile"))
 
+    def test_prefer_falls_back_for_a_named_reviewer_too(self):
+        self.assertEqual(pick(self.ONLY_WRITER, reviewer="p-profile"), ("p-profile", "p-profile"))
+
     def test_prefer_never_picks_a_writers_pool_closed_by_the_gate(self):
         with self.assertRaises(assign.AssignError):
             pick(self.WRITER_GATED, other_account="prefer", worker="p-profile")
@@ -143,6 +146,38 @@ class OtherAccount(unittest.TestCase):
             pick(self.TWO_OPEN, other_account="sometimes")
         self.assertIn("review.other_account", str(raised.exception))
         self.assertIn("sometimes", str(raised.exception))
+
+
+class ByNameOnly(unittest.TestCase):
+    def setUp(self):
+        self.pools = {**POOLS, "local": Pool("local", "local", "hermes", profile="l-profile", by_name_only=True)}
+        self.usage = {"claude-personal": idle(five=40), "claude-work": idle(five=50),
+                      "codex": idle(five=60), "local": idle()}
+
+    def test_skipped_for_both_automatic_roles(self):
+        self.assertEqual(assign.pick_pair(self.pools, self.usage, NOW, LIMITS), ("p-profile", "c-profile"))
+
+    def test_skipped_as_reviewer_of_named_worker(self):
+        self.assertEqual(assign.pick_pair(self.pools, self.usage, NOW, LIMITS, worker="w-profile"),
+                         ("w-profile", "c-profile"))
+
+    def test_named_worker_is_kept(self):
+        self.assertEqual(assign.pick_pair(self.pools, self.usage, NOW, LIMITS, worker="l-profile"),
+                         ("l-profile", "p-profile"))
+
+    def test_named_reviewer_is_kept(self):
+        self.assertEqual(assign.pick_pair(self.pools, self.usage, NOW, LIMITS, reviewer="l-profile"),
+                         ("p-profile", "l-profile"))
+
+    def test_skipped_for_qa_even_when_other_pool_was_taken(self):
+        self.assertEqual(assign.pick_qa(self.pools, {"local": idle(), "codex": idle(wk=50)}, NOW, LIMITS,
+                                        taken={"c-profile"}), "c-profile")
+
+    def test_no_automatic_candidate_when_only_named_pool_is_open(self):
+        with self.assertRaises(assign.AssignError):
+            assign.pick_pair(self.pools, {"local": idle()}, NOW, LIMITS)
+        with self.assertRaises(assign.AssignError):
+            assign.pick_qa(self.pools, {"local": idle()}, NOW, LIMITS)
 
 
 class PickQa(unittest.TestCase):

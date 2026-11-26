@@ -80,6 +80,7 @@ class Pool:
     check_timeout: float = 5.0        # endpoint pools: seconds the check may take
     concurrency: int | None = None    # tasks the pool holds at once; none: no cap (an endpoint pool: 1 unless set)
     roles: tuple | None = None        # the roles the pool may take (ROLES); none: all
+    by_name_only: bool = False       # this pool is selected only by an explicit profile name
 
     def __post_init__(self):
         if self.kind == "endpoint" and self.concurrency is None:
@@ -213,7 +214,7 @@ def pool_of(name, spec):
     if roles is not None and (not isinstance(roles, list) or not set(roles) <= ROLES or not roles):
         raise ConfigError(f"pool {name}: roles must be a non-empty list of {sorted(ROLES)}, not {roles!r}")
     extra = dict(roles=tuple(roles) if roles is not None else None, profile=spec.get("profile"), kind=kind,
-                 concurrency=spec.get("concurrency"))
+                 concurrency=spec.get("concurrency"), by_name_only=bool(spec.get("by_name_only", False)))
     if kind == "endpoint":
         if not spec.get("check_url"):
             raise ConfigError(f"pool {name}: an endpoint pool needs check_url")
