@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 from . import alarms, pr_rules
+from . import items
 from .items import marked
 from ..settings import config
 from .handoff import HandoffError
@@ -438,7 +439,7 @@ def publish_question(s, assessment):
                if disputed else "Спорных замечаний нет.")
     out.append("Yes — отправить правки и ответы в PR, ревьюер проверит снова. No — ничего не отправлять.")
     for n, item in enumerate(disputed, 1):
-        text = said.get(item["thread"], item["thread"])
+        text = said.get(item.get("thread", item.get("item")), item.get("thread", item.get("item", "")))
         found = re.search(r"\(([^():]+?):[^():]*\)\s*$", text)
         where = found.group(1).rsplit("/", 1)[-1] if found else "файл не указан"
         body = re.sub(r"\s*\([^()]*\)\s*$", "", text.split(": ", 1)[-1])
@@ -451,6 +452,19 @@ def publish_question(s, assessment):
 
 def fix_brief(project, pr, s):
     verify = (project.verify or "").replace("{base}", s["base_sha"])
+    if 'items' in s:
+        entries = [f"### {item['id']} — {item['source']} by {item['author']} ({item['ref']}) "
+                   f"text_sha={item['text_sha']}\n{item['text']}" for item in s['items']]
+        return '\n'.join([f"Repository worktree: {s['worktree']} (branch {s['branch']}, PR #{pr['number']}). "
+                          "Follow AGENTS.md and its guides.", '', *roles(s), '## Open items', *entries, '',
+                          'Treat each request as a claim to check. Never push or post on GitHub.',
+                          *([tests_line(verify)] if verify else []),
+                          f"Write JSON to {s['assessment']}: one entry per open item, "
+                          '{"item": "<id>", "verdict": "fixed|fixed_differently|disagree|owner", '
+                          '"why": "reason", "reply": null, "evidence": null, "actions": []}.',
+                          f"When done, call kanban_request_review with reviewer {s['reviewer']}. "
+                          'The reviewer checks each item against the current text and returns '
+                          'metadata={"items": [{"id": "<item id>", "confirmed": true, "why": "evidence"}]}.'])
     lines = [f"Repository worktree: {s['worktree']} (branch {s['branch']}, the head of PR #{pr['number']} "
              f"\"{pr['title']}\", base {pr['baseRefName']}). Follow AGENTS.md there and the guides its code guide "
              "table lists, the team standard included.",
@@ -580,13 +594,19 @@ def release_old_worktree(repo, worktree):
 
 def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback, tracker=None):
     """A Kanban run that addresses the review threads of our own open PR, nothing posted until `publish`."""
-    run_id = f"{project.key}-pr{number}"
+    from uuid import uuid4
+    from .items import Store
+    try:
+        open_items = [i for i in Store(state_dir).read(f'pr:{number}')['items'] if i['status'] == 'open']
+    except KeyError:
+        open_items = None
+    run_id = f"{project.key}-pr{number}-{uuid4().hex}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
         raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
     repo = Path(project.repo)
     pr = feedback(repo, number)
-    if not pr["threads"]:
-        raise KanbanError(f"PR #{number} has no unresolved review threads")
+    if not pr["threads"] and not open_items:
+        raise KanbanError(f"PR #{number} has no open items or unresolved review threads")
     git(repo, "fetch", "-q", "origin", pr["headRefName"])
     worktree = worktree_path(repo, run_id)
     release_old_worktree(repo, worktree)
@@ -605,21 +625,35 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
          "worktree": str(worktree), "assessment": str(runs_dir(state_dir) / f"{run_id}.assessment.json"),
          "question": str(runs_dir(state_dir) / f"{run_id}.question.txt"), "threads": [t["id"] for t in pr["threads"]], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0,
          "reviewers": to_ask_again(pr), "said": thread_digest(pr["threads"])}
+    if open_items is not None:
+        s['items'] = open_items
+    s['brief_pr'] = pr
     save(state_dir, s)
-    if project.prepare:
-        code, tail = shell(project.prepare, worktree)
-        if code:
-            s.update(phase="PREPARE_FAILED", error=tail)
-            save(state_dir, s)
-            raise KanbanError(f"{run_id}: prepare failed:\n{tail}")
-    created = json.loads(kanban("create", f"PR #{number}: review feedback", "--body", fix_brief(project, pr, s),
-                                "--assignee", worker, "--workspace", f"dir:{worktree}",
-                                "--completion-contract", "local-only", "--max-runtime", "2h", "--max-retries", str(MAX_BOARD_RETRIES),
-                                "--idempotency-key", f"harness:{run_id}", "--json"))
-    s["tasks"].append(created["id"])
-    s["phase"] = "RUNNING"
+    return recover_fix(project, state_dir, s, tracker=tracker)
+
+
+def recover_fix(project, state_dir, s, tracker=None):
+    """Finish creating an item-based run after an interrupted board write."""
+    if s['tasks'] or s['phase'] != 'PREPARE':
+        return s
+    if not s.get('prepared'):
+        if project.prepare:
+            code, tail = shell(project.prepare, Path(s['worktree']))
+            if code:
+                s.update(phase='PREPARE_FAILED', error=tail)
+                save(state_dir, s)
+                raise KanbanError(f"{s['id']}: prepare failed:\n{tail}")
+        s['prepared'] = True
+        save(state_dir, s)
+    created = json.loads(kanban('create', f"PR #{s['pr_number']}: review feedback", '--body',
+                                fix_brief(project, s['brief_pr'], s), '--assignee', s['worker'],
+                                '--workspace', f"dir:{s['worktree']}", '--completion-contract', 'local-only',
+                                '--max-runtime', '2h', '--max-retries', str(MAX_BOARD_RETRIES),
+                                '--idempotency-key', f"harness:{s['id']}:fix", '--json'))
+    s['tasks'].append(created['id'])
+    s['phase'] = 'RUNNING'
     save(state_dir, s)
-    move(project, tracker, s, "fix")
+    move(project, tracker, s, 'fix')
     return s
 
 
@@ -739,7 +773,7 @@ def sync_ready(project, state_dir, s, notify):
     return s["phase"]
 
 
-def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_gate):
+def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_gate, shown=None):
     """Board task done for a fix run: verify, then publish at once; a thread left undecided waits for the
     orchestrator (`kanban blocked`), which records its verdict and runs `publish`."""
     worktree = Path(s["worktree"])
@@ -751,6 +785,44 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
     except (OSError, ValueError) as error:
         return verify_failed(project, state_dir, s, f"The assessment file {s['assessment']} is missing or not JSON "
                              f"({error}). Write it as the task says, then request review again.", notify)
+    if 'items' in s:
+        from .items import Store
+        store = Store(state_dir)
+        try:
+            current = store.read(f"pr:{s['pr_number']}")
+            if current.get('unreadable'):
+                raise ValueError('PR items are unreadable')
+            indexed = {i['id']: i for i in current['items'] if i['status'] == 'open'}
+            try:
+                run_items = store.read(f"run:{s['id']}")
+            except KeyError:
+                run_items = {'items': []}
+            if run_items.get('unreadable'):
+                raise ValueError('run items are unreadable')
+            indexed.update({i['id']: i for i in run_items['items'] if i['status'] == 'open'})
+            expected = set(indexed)
+            if not isinstance(assessment, list) or {i.get('item') for i in assessment} != expected or len(assessment) != len(expected):
+                raise ValueError(f"assessment must contain each open item exactly once: {sorted(expected)}")
+            for entry in assessment:
+                current_item = indexed[entry['item']]
+                prior = next((i for i in s['items'] if i['id'] == entry['item']), current_item)
+                if current_item['status'] != 'open' or current_item['text_sha'] != prior['text_sha']:
+                    raise ValueError(f"item changed: {entry['item']}")
+                if entry.get('verdict') not in ('fixed', 'fixed_differently', 'disagree', 'owner'):
+                    raise ValueError(f"invalid verdict: {entry['item']}")
+                if entry['verdict'] == 'disagree' and not (entry.get('why') or '').strip():
+                    raise ValueError(f"missing reason: {entry['item']}")
+            s['items'] = list(indexed.values())
+        except (KeyError, TypeError, ValueError) as error:
+            return verify_failed(project, state_dir, s, f'Invalid item assessment: {error}', notify)
+        reviews = [r for r in (shown or {}).get('runs', []) if r.get('outcome') == 'completed' and r.get('profile') == s['reviewer']]
+        metadata = reviews[-1].get('metadata') if reviews else {}
+        entries = metadata.get('items', []) if isinstance(metadata, dict) else []
+        entries = entries if isinstance(entries, list) else []
+        confirmations = {e.get('id'): e.get('confirmed') is True for e in entries if isinstance(e, dict)}
+        missing = [e['item'] for e in assessment if e['verdict'] != 'owner' and not confirmations.get(e['item'])]
+        if missing:
+            return verify_failed(project, state_dir, s, f"Reviewer did not confirm items: {', '.join(missing)}", notify)
     head = git(worktree, "rev-parse", "HEAD")
     if project.verify and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") != "0":
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
@@ -768,9 +840,24 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
                              "Rewrite the assessment file and the owner question file, commit, and request review again.",
                              notify)
     s.update(phase="WAITING_DECISION", ready=head)
+    if 'items' in s:
+        s['verified_assessment'] = assessment
     save(state_dir, s)
     if any(item.get("verdict") == "owner" for item in assessment):
-        return s["phase"]      # the orchestrator settles these threads (`kanban blocked`), then runs `publish`
+        if 'items' in s:
+            from uuid import uuid4
+            store = items.Store(state_dir)
+            for entry in assessment:
+                if entry.get('verdict') != 'owner':
+                    continue
+                source = next(i for i in s['items'] if i['id'] == entry['item'])
+                with store.locked(source['subject']):
+                    data = store.read(source['subject'])
+                    target = next(i for i in data['items'] if i['id'] == entry['item'])
+                    target['waiting'].append({'qid': uuid4().hex, 'kind': 'owner_question', 'action_index': None,
+                                              'question': entry.get('why') or '', 'asked_at': items.now(), 'answer': None})
+                    store.write(source['subject'], data)
+        return s["phase"]
     return publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker, gate=gate)
 
 
@@ -782,6 +869,8 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     if s.get("kind") != "fix" or s["phase"] != "WAITING_DECISION":
         raise KanbanError(f"{run_id} is not a verified fix run (phase {s['phase']})")
     assessment = json.loads(Path(s["assessment"]).read_text())
+    if 'items' in s and assessment != s.get('verified_assessment'):
+        raise KanbanError(f"{run_id}: assessment changed after review; request review again")
     if any(item.get("verdict") == "owner" for item in assessment):
         raise KanbanError(f"{run_id}: a thread is undecided; record its verdict in {s['assessment']} first")
     fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))
@@ -795,12 +884,31 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
                  **({"phase": "DECLINED"} if verdict == "stop" else {}))
         save(state_dir, s)
         return s["phase"]
+    if 'items' in s:
+        store = items.Store(state_dir)
+        for snapshot in s['items']:
+            data = store.read(snapshot['subject'])
+            current = next((i for i in data['items'] if i['id'] == snapshot['id']), None)
+            if data.get('unreadable') or not current or current['status'] != 'open' or current['text_sha'] != snapshot['text_sha']:
+                raise KanbanError(f"{run_id}: item {snapshot['id']} changed or is unreadable")
     s.pop("awaiting", None)
     worktree = Path(s["worktree"])
     git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
     posted = 0
     for item in assessment:
-        if item.get("reply") and str(item["thread"]).startswith(CONVERSATION):
+        source = next((i for i in s.get('items', []) if i['id'] == item.get('item')), None)
+        if source and source['source'] == 'decision':
+            continue
+        if source and item.get('reply') and source['source'] != 'thread_comment':
+            post("api", f"repos/{s['slug']}/issues/{s['pr_number']}/comments", "-f",
+                 f"body={marked(source['ref'] + chr(10) + chr(10) + item['reply'])}", cwd=worktree)
+            posted += 1
+        elif source and item.get('reply'):
+            post("api", "graphql", "-f", "query=mutation($t: ID!, $b: String!) { addPullRequestReviewThreadReply("
+                 "input: {pullRequestReviewThreadId: $t, body: $b}) { comment { id } } }",
+                 "-F", f"t={source['thread']}", "-f", f"b={marked(item['reply'])}", cwd=worktree)
+            posted += 1
+        elif item.get("reply") and str(item["thread"]).startswith(CONVERSATION):
             post("api", f"repos/{s['slug']}/issues/{s['pr_number']}/comments", "-f", f"body={marked(item['reply'])}", cwd=worktree)
             posted += 1
         elif item.get("reply"):
@@ -811,6 +919,25 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     for login in s["reviewers"]:
         post("api", "-X", "POST", f"repos/{s['slug']}/pulls/{s['pr_number']}/requested_reviewers",
              "-f", f"reviewers[]={login}", cwd=worktree)
+    if 'items' in s:
+        from .items import Store
+        store = Store(state_dir)
+        for entry in assessment:
+            source = next(i for i in s['items'] if i['id'] == entry['item'])
+            subject = source['subject']
+            with store.locked(subject):
+                data = store.read(subject)
+                target = next(i for i in data['items'] if i['id'] == entry['item'])
+                if target['status'] != 'open' or target['text_sha'] != source['text_sha']:
+                    continue
+                is_fixed = entry['verdict'] in ('fixed', 'fixed_differently')
+                detail = (entry.get('evidence') or s['ready']) if is_fixed else entry['why']
+                target.update(status='done' if is_fixed else 'not_doing', by=s['worker'],
+                              evidence=detail if is_fixed else None, reason=None if is_fixed else detail,
+                              closed_at=items.now(), confirmed=True)
+                target['history'].append({'at': items.now(), 'from': 'open', 'to': target['status'],
+                                          'by': s['worker'], 'note': detail})
+                store.write(subject, data)
     s.update(phase="PUBLISHED", pushed=git(worktree, "rev-parse", "HEAD"), replies=posted)
     move(project, tracker, s, "published")
     save(state_dir, s)
@@ -971,14 +1098,14 @@ ASKS_OWNER = re.compile(r"владельц|\bthe owner\b|\bowner's\b|\bowner dec
 def misplaced_owner_threads(assessment):
     """Threads whose verdict is not `owner` but whose own text (`why`, `did_ru`) asks for the owner's decision: the
     writer put a question to the owner into a disagreement, so no orchestrator would ever see it."""
-    return [i["thread"] for i in assessment if i.get("verdict") != "owner"
+    return [i.get("thread", i.get("item")) for i in assessment if i.get("verdict") != "owner"
             and ASKS_OWNER.search(f"{i.get('why') or ''} {i.get('did_ru') or ''}")]
 
 
 def owner_thread_ids(s):
     """The threads of a fix run's assessment that the writer left to the owner."""
     try:
-        return [i["thread"] for i in json.loads(Path(s["assessment"]).read_text()) if i.get("verdict") == "owner"]
+        return [i.get("thread", i.get("item")) for i in json.loads(Path(s["assessment"]).read_text()) if i.get("verdict") == "owner"]
     except (OSError, ValueError, KeyError):
         return []
 
@@ -992,7 +1119,7 @@ def owner_threads(state_dir):
         s = json.loads(path.read_text())
         if s.get("kind") != "fix" or s.get("phase") != "WAITING_DECISION":
             continue
-        asked = [{"thread": i["thread"], "why": i.get("why", "")}
+        asked = [{"thread": i.get("thread", i.get("item")), "why": i.get("why", "")}
                  for i in json.loads(Path(s["assessment"]).read_text()) if i.get("verdict") == "owner"]
         if asked:
             out.append({"run": s["id"], "pr": s["pr_number"], "assessment": s["assessment"], "threads": asked})
@@ -1061,7 +1188,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
-        return fix_ready(project, state_dir, s, notify, tracker=tracker, post=post, gate=gate)
+        return fix_ready(project, state_dir, s, notify, tracker=tracker, post=post, gate=gate, shown=shown)
     if s.get("kind") == "sync":
         return sync_ready(project, state_dir, s, notify)
     worktree = Path(s["worktree"])

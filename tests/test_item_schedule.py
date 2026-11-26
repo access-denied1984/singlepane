@@ -6,6 +6,21 @@ from concurrent.futures import ThreadPoolExecutor
 from agent_harness.core import item_collection, items
 
 
+def test_incomplete_fix_task_recovers_when_collection_fails(tmp_path):
+    import pytest
+    store = items.Store(tmp_path)
+    path = tmp_path / 'kanban' / 'fix.json'
+    path.parent.mkdir()
+    path.write_text(json.dumps({'id': 'fix', 'kind': 'fix', 'pr_number': 7, 'phase': 'PREPARE',
+                                'tasks': [], 'brief_pr': {}}))
+    recovered = []
+    def collect():
+        raise item_collection.ReadError('network down')
+    with pytest.raises(item_collection.ReadError):
+        item_collection.collect_and_start(store, collect, lambda _: None, 0, recover=lambda run: recovered.append(run['id']))
+    assert recovered == ['fix']
+
+
 def test_two_ticks_start_one_fix_and_retire_seen(tmp_path):
     store = items.Store(tmp_path)
     (tmp_path / 'pr-fixes-seen.json').write_text('{}')

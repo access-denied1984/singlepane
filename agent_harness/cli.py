@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, pr_fix_queue, report
+from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
 from .core import item_collection, test_gate
 from .accounts import assign, endpoint, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
@@ -351,6 +351,31 @@ def run_set_status(machine, name, number, status):
     return 0
 
 
+def notify_items(machine, notify):
+    from .core.items import Store, now
+    seen = set()
+    for project in machine.projects.values():
+        if project.items['announce'] != 'notify':
+            continue
+        store = Store(state_dir_of(project.repo))
+        if store.directory in seen:
+            continue
+        seen.add(store.directory)
+        for path in store.directory.glob('*.json'):
+            subject = path.stem
+            with store.locked(subject):
+                data = store.read(subject)
+                changed = False
+                for item in data['items']:
+                    for question in item['waiting']:
+                        if question.get('answer') is None and not question.get('announced_at'):
+                            notify(f"ждёт тебя: {subject} {item['id']}: {question['question']} — ответ: harness item answer …")
+                            question['announced_at'] = now()
+                            changed = True
+                if changed:
+                    store.write(subject, data)
+
+
 def run_item_command(args, machine):
     from .core.items import Store
     try:
@@ -389,11 +414,22 @@ def run_item_command(args, machine):
 def collect_project_items(project, store):
     runs = [json.loads(path.read_text()) for path in kanban_run.run_files(store.directory.parent)]
     item_collection.collect_runs(store, runs, test_gate.board_db())
-    me = kanban_run.gh('api', 'user', '--jq', '.login', cwd=project.repo).strip()
-    slug = kanban_run.gh('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner', cwd=project.repo).strip()
-    owner, name = slug.split('/')
-    query = functools.partial(item_collection.gh_query, project.repo)
-    numbers = item_collection.open_prs(query, slug, me)
+    if getattr(project, 'delivery', 'pr') != 'pr':
+        return []
+    try:
+        me = kanban_run.gh('api', 'user', '--jq', '.login', cwd=project.repo).strip()
+        slug = kanban_run.gh('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner', cwd=project.repo).strip()
+        owner, name = slug.split('/')
+        query = functools.partial(item_collection.gh_query, project.repo)
+        numbers = item_collection.open_prs(query, slug, me)
+    except (subprocess.SubprocessError, item_collection.ReadError, OSError, ValueError) as error:
+        for path in store.directory.glob('pr:*.json'):
+            subject = path.stem
+            before = store.read(subject).get('unreadable', False)
+            store.set_unreadable(subject)
+            if not before:
+                alarms.report(f'{subject} unreadable: {error}')
+        raise item_collection.ReadError(f'PR search failed: {error}') from error
     for number in numbers:
         subject = f'pr:{number}'
         try:
@@ -411,53 +447,28 @@ def collect_project_items(project, store):
 
 
 def start_pr_fixes(machine, budget, notify, mode_file):
-    """Fix runs for our PRs that have unanswered review comments (pr_fix_queue.py), as many as free slots allow;
-    returns how many it started. The same slots as the cards (the work mode's limit)."""
+    """Collect and schedule open PR items under the per-project collection lock."""
+    from .core.items import Store
     started = 0
-    for project in pr_projects(machine):
-        if budget - started <= 0:
-            break
+    projects = pr_projects(machine)
+    projects += [p for p in getattr(machine, 'projects', {}).values() if delivery.acts(p) and not delivery.uses_prs(p)]
+    for project in projects:
         state_dir = state_dir_of(project.repo)
-        seen_file = state_dir / "pr-fixes-seen.json"
-        try:
-            me = kanban_run.gh("api", "user", "--jq", ".login", cwd=project.repo).strip()
-            prs = [p["number"] for p in json.loads(kanban_run.gh(
-                "pr", "list", "--author", me, "--state", "open", "--limit", "100", "--json", "number",
-                cwd=project.repo))]
+        store = Store(state_dir)
 
-            def phase_of(number):
-                path = kanban_run.runs_dir(state_dir) / f"{project.key}-pr{number}.json"
-                return json.loads(path.read_text())["phase"] if path.exists() else None
-            before = pr_fix_queue.load(seen_file)
-            todo, seen = pr_fix_queue.pending(prs, lambda n: kanban_run.pr_feedback(project.repo, n), me,
-                                              before, phase_of)
-            pr_fix_queue.save(seen_file, seen)       # a PR is recorded before its run starts: no double start
-            for number in todo[:budget - started]:
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-                archived = phase_of(number) is not None
-                if archived:
-                    pr_fix_queue.archive(state_dir, f"{project.key}-pr{number}", stamp)
-                worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
-                try:
-                    s = kanban_run.fix_pr(project, number, state_dir, worker=worker, reviewer=reviewer,
-                                          tracker=tracker_for(project))
-                except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError) as error:
-                    if archived:       # put the old run back and forget what was seen: the next pass tries again
-                        pr_fix_queue.restore(state_dir, f"{project.key}-pr{number}", stamp)
-                    seen[str(number)] = {}
-                    pr_fix_queue.save(seen_file, seen)
-                    raise error
-                started += 1
-                modes.started(mode_file, datetime.now().astimezone())     # a fix counts for «раз в N минут» too
-                notify(f"ℹ️ PR #{number}: новые комментарии, запущена правка ({len(s['threads'])} threads), "
-                       f"{worker} пишет, {reviewer} проверяет. Ничего не уйдёт на GitHub без твоего Yes.")
-            for number in todo[budget - started:]:       # no free slot now: keep what was known before, so the next
-                if str(number) in before:                # pass sees the new comments again (never wipe the record:
-                    seen[str(number)] = before[str(number)]   # threads fixed by a commit keep the reviewer last)
-                else:
-                    seen.pop(str(number), None)
-            pr_fix_queue.save(seen_file, seen)
-        except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError, ValueError) as error:
+        def start(number):
+            worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+            s = kanban_run.fix_pr(project, number, state_dir, worker=worker, reviewer=reviewer,
+                                  tracker=tracker_for(project))
+            modes.started(mode_file, datetime.now().astimezone())
+            notify(f"ℹ️ PR #{number}: новые комментарии, запущена правка; {worker} пишет, {reviewer} проверяет.")
+
+        try:
+            started += item_collection.collect_and_start(
+                store, lambda: collect_project_items(project, store), start, max(0, budget - started),
+                recover=lambda s: kanban_run.recover_fix(project, state_dir, s, tracker=tracker_for(project)))
+        except (subprocess.SubprocessError, kanban_run.KanbanError, item_collection.ReadError,
+                OSError, ValueError) as error:
             alarms.report(f"PR fixes of {project.name} not started: {error}")
     return started
 
@@ -512,6 +523,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     policy = controls.load(controls_path_of_mode(mode_file))["policy"]
     fixes_first = policy["priority"].index("pr_fixes") < policy["priority"].index("cards")
     fixes_on = not dry_run and jobs["pr_fixes"] and budget > 0
+    if not dry_run and not fixes_on:
+        start_pr_fixes(machine, 0, notify, mode_file)
     if fixes_on and fixes_first:
         budget -= start_pr_fixes(machine, budget, notify, mode_file)
     queue, waiting = [], []   # with --json: the cards that would start next, in order, and why the others wait
@@ -1026,7 +1039,7 @@ def main(argv=None):
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
-    note.add_argument("text")
+    note.add_argument("text", nargs="?")
     mode = commands.add_parser("mode", help="the work mode: when tick may start new cards")
     mode_actions = mode.add_subparsers(dest="action", required=True)
     mode_actions.add_parser("show", help="the mode in force and what runs").add_argument("--json", action="store_true")
@@ -1206,7 +1219,10 @@ def main(argv=None):
         if args.command == "tracker":
             return run_tracker_command(machine, args.project, args.action, args.json)
         if args.command == "notify":
-            notifier(machine)(args.text)
+            if args.text is None:
+                notify_items(machine, notifier(machine))
+            else:
+                notifier(machine)(args.text)
             return 0
         if args.command == "report":
             names = args.projects or list(machine.projects)

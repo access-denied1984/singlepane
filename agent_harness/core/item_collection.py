@@ -34,7 +34,7 @@ def gh_query(repo, document, **variables):
     return graphql_data(gh(*args, cwd=repo))
 
 
-def collect_and_start(store, collect, start, budget):
+def collect_and_start(store, collect, start, budget, recover=None):
     from .kanban_run import run_files
     state_dir = store.directory.parent
     store.directory.mkdir(parents=True, exist_ok=True)
@@ -43,8 +43,12 @@ def collect_and_start(store, collect, start, budget):
         old = state_dir / 'pr-fixes-seen.json'
         if old.exists():
             old.replace(state_dir / 'pr-fixes-seen.json.retired')
-        numbers = collect()
         runs = [json.loads(path.read_text()) for path in run_files(state_dir)]
+        if recover is not None:
+            for run in runs:
+                if run.get('kind') == 'fix' and run.get('phase') == 'PREPARE' and not run.get('tasks') and 'brief_pr' in run:
+                    recover(run)
+        numbers = collect()
         live = {r.get('pr_number') for r in runs if r.get('kind') == 'fix' and r.get('phase') not in FINISHED}
         count = 0
         for number in numbers:
@@ -61,7 +65,13 @@ def collect_and_start(store, collect, start, budget):
 
 
 def subjects(run):
-    return [f"run:{run['id']}"] + ([f"pr:{run['pr_number']}"] if run.get('pr_number') else [])
+    number = run.get('pr_number')
+    if not number and run.get('pr'):
+        from urllib.parse import urlparse
+        path = urlparse(run['pr']).path.rstrip('/').split('/')
+        if len(path) >= 2 and path[-2] in ('pull', 'pulls') and path[-1].isdigit():
+            number = int(path[-1])
+    return [f"run:{run['id']}"] + ([f"pr:{number}"] if number else [])
 
 
 def collect_runs(store, runs, db):
@@ -117,7 +127,13 @@ def open_prs(query, slug, me):
             return query(SEARCH, search=f'is:pr is:open author:{me} repo:{slug}', cursor=cursor)['search']
         except (KeyError, TypeError) as error:
             raise ReadError('partial PR search') from error
-    return [node['number'] for node in pages(fetch, 'search')]
+    try:
+        numbers = [node['number'] for node in pages(fetch, 'search')]
+        if any(type(number) is not int or number <= 0 for number in numbers):
+            raise ValueError('invalid PR number')
+        return numbers
+    except (KeyError, TypeError, ValueError) as error:
+        raise ReadError('partial PR search') from error
 
 
 FIELDS = 'databaseId url author { login } body createdAt'
@@ -151,7 +167,7 @@ def collect_pr(store, number, fetch, me, *, include_bots=False, resolved_closes=
     resolved = {}
 
     def add(node, source, thread=None):
-        author = node.get("author") or {}
+        author = node['author'] or {}
         records.append(dict(id=f"{'review' if source == 'review' else 'comment'}:{node['databaseId']}",
                             subject=subject, source=source, ref=node['url'], thread=thread,
                             author=author.get('login') or '', text=node['body'], created_at=node['createdAt']))

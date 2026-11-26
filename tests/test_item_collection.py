@@ -35,6 +35,31 @@ def test_paginated_comments_and_conversation_are_separate_and_edits_reopen(tmp_p
     assert next(i for i in store.read("pr:7")["items"] if i["id"] == "comment:1")["status"] == "open"
 
 
+def test_over_100_threads_are_collected(tmp_path):
+    store = item_collection.Store(tmp_path)
+    def fetch(kind, cursor, thread_id=None):
+        if kind == 'threads':
+            if cursor is None:
+                return connection([{'id': f't{i}', 'isResolved': False} for i in range(100)], True, 'next')
+            return connection([{'id': 't100', 'isResolved': False}])
+        if kind == 'thread_comments':
+            return connection([comment(int(thread_id[1:]), 'request')])
+        return connection([])
+    item_collection.collect_pr(store, 7, fetch, 'owner')
+    assert len(store.read('pr:7')['items']) == 101
+
+
+def test_missing_comment_author_field_is_partial_read(tmp_path):
+    store = item_collection.Store(tmp_path)
+    partial = comment(1, 'request')
+    del partial['author']
+    def fetch(kind, cursor, thread_id=None):
+        return connection([partial] if kind == 'comments' else [])
+    with pytest.raises(item_collection.ReadError):
+        item_collection.collect_pr(store, 7, fetch, 'owner')
+    assert store.read('pr:7')['unreadable'] is True
+
+
 def test_missing_cursor_marks_unreadable_without_deleting_prior_items(tmp_path):
     store = item_collection.Store(tmp_path)
     item_collection.collect_pr(store, 7, lambda kind, cursor, thread_id=None: connection([]), "owner")
@@ -72,6 +97,16 @@ def test_search_paginates_and_rejects_partial_graphql_response():
     assert calls[1]['cursor'] == 'next'
     with pytest.raises(item_collection.ReadError):
         item_collection.open_prs(lambda *a, **kw: {}, 'org/repo', 'me')
+
+
+def test_partial_search_node_is_read_error():
+    with pytest.raises(item_collection.ReadError):
+        item_collection.open_prs(lambda *a, **kw: {'search': connection([{}])}, 'org/repo', 'me')
+
+
+def test_subjects_for_card_run_derive_pr_number_from_saved_url():
+    assert item_collection.subjects({'id': 'card-run', 'pr': 'https://github.com/org/repo/pull/507'}) == [
+        'run:card-run', 'pr:507']
 
 
 def test_board_decisions_for_live_runs_only(tmp_path):

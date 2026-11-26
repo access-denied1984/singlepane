@@ -15,6 +15,17 @@ def test_item_settings_defaults_and_validation():
             config.item_settings(invalid)
 
 
+def test_invalid_item_settings_in_each_layer_raise_config_error(tmp_path):
+    root = tmp_path / 'config'
+    (root / 'projects').mkdir(parents=True)
+    (root / 'harness.toml').write_text('[items]\ninclude_bots = "invalid"\n')
+    (root / 'projects' / 'sample.toml').write_text('[items]\ninclude_bots = true\n')
+    machine = tmp_path / 'machine.toml'
+    machine.write_text(f'config_repo = "{root}"\n[pools.c]\nclient = "claude"\n[projects.sample]\nrepo = "/repo"\nkey = "S"\n')
+    with pytest.raises(config.ConfigError):
+        config.load(machine, repo=root)
+
+
 def test_project_settings_layer_by_key(tmp_path, monkeypatch):
     root = tmp_path / 'config'
     (root / 'projects').mkdir(parents=True)
