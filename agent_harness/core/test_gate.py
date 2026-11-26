@@ -18,8 +18,10 @@ Hook entry in each worker profile's config.yaml (and the same pair in its shell-
 """
 import json
 import os
-import subprocess
+import sqlite3
 import sys
+from contextlib import closing
+from pathlib import Path
 
 from ..client.shell_command import Refused, walk_text
 
@@ -110,14 +112,28 @@ def role_of(shown):
     return "worker"
 
 
-def board(task):
-    done = subprocess.run(["hermes", "kanban", "show", task, "--json"], capture_output=True, text=True, timeout=30)
-    if done.returncode:
+def board_db():
+    """The board the harness's tasks live on: a pinned `HERMES_KANBAN_DB`, else the default board of the Hermes
+    root (every profile shares it; a profile's own HERMES_HOME is not the root)."""
+    return Path(os.environ.get("HERMES_KANBAN_DB") or Path.home() / ".hermes" / "kanban.db")
+
+
+def board(task, db=None):
+    """The task's idempotency key and its `claimed` events, read-only from the board database: `hermes kanban show
+    --json` does not print the key. None when the task or the database is not there."""
+    path = Path(db) if db else board_db()
+    if not path.is_file():
         return None
     try:
-        return json.loads(done.stdout)
-    except ValueError:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)) as conn:
+            row = conn.execute("SELECT idempotency_key FROM tasks WHERE id = ?", (task,)).fetchone()
+            if row is None:
+                return None
+            events = [{"kind": kind, "payload": json.loads(payload) if payload else {}} for kind, payload in conn.execute(
+                "SELECT kind, payload FROM task_events WHERE task_id = ? AND kind = 'claimed' ORDER BY id", (task,))]
+    except (sqlite3.Error, ValueError):
         return None
+    return {"task": {"id": task, "idempotency_key": row[0]}, "events": events}
 
 
 def machine_verifies():
