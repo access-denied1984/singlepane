@@ -81,7 +81,7 @@ class Payload(unittest.TestCase):
         body = colleague_reviews.payload("abc", REVIEW)
         self.assertEqual(body["commit_id"], "abc")
         self.assertEqual(body["event"], "REQUEST_CHANGES")
-        self.assertEqual(body["comments"], [{"path": "a.ts", "line": 12, "side": "RIGHT", "body": "Null here."}])
+        self.assertEqual(body["comments"], [{"path": "a.ts", "line": 12, "side": "RIGHT", "body": "Null here.\n\n<!-- harness -->"}])
 
     def test_only_known_verdicts_are_posted(self):
         with self.assertRaises(ValueError):

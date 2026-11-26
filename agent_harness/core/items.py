@@ -12,6 +12,10 @@ from pathlib import Path
 MARKER = "<!-- harness -->"
 
 
+def marked(text):
+    return text if MARKER in text else f'{text}\n\n{MARKER}'
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 

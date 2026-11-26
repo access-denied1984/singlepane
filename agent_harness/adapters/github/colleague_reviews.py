@@ -13,6 +13,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from ...core.items import marked
+
 EVENTS = ("APPROVE", "REQUEST_CHANGES", "COMMENT")
 
 
@@ -41,8 +43,8 @@ def add(state, *, repo, pr, sha, review_file, author, title, summary):
 def payload(sha, review):
     if review.get("event") not in EVENTS:
         raise ValueError(f"unknown review event {review.get('event')!r}")
-    return {"commit_id": sha, "event": review["event"], "body": review.get("body") or "",
-            "comments": [{"path": c["path"], "line": int(c["line"]), "side": "RIGHT", "body": c["body"]}
+    return {"commit_id": sha, "event": review["event"], "body": marked(review.get("body") or ""),
+            "comments": [{"path": c["path"], "line": int(c["line"]), "side": "RIGHT", "body": marked(c["body"])}
                          for c in review.get("comments") or []]}
 
 

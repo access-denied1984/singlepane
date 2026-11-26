@@ -710,6 +710,7 @@ class FixPr(KanbanRun):
         self.assertEqual(self.tracker.moves, [(7, "fix"), (7, "pr-review")])   # the fixes are out for review again
         self.assertEqual(git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"), "x = 6")
         self.assertIn("t=T1", self.posted[0])
+        self.assertTrue(any('<!-- harness -->' in value for value in self.posted[0]))
         self.assertEqual(self.posted[1][3], "repos/o/r/pulls/9/requested_reviewers")
         self.assertEqual(len(self.posted), 2)
 
@@ -724,7 +725,7 @@ class FixPr(KanbanRun):
         self.board_set("t_1", "done")
         self.assertEqual(self.deliver_fix("nt-pr9"), "PUBLISHED")
         self.assertEqual(self.posted[0][:3], ("api", "repos/o/r/issues/9/comments", "-f"))
-        self.assertIn("body=Removed the subject filter.", self.posted[0])
+        self.assertTrue(any(value == 'body=Removed the subject filter.\n\n<!-- harness -->' for value in self.posted[0]))
 
     def test_owner_threads_of_a_fix_waiting_for_ok_are_listed_for_the_orchestrator(self):
         s = self.start_fix()

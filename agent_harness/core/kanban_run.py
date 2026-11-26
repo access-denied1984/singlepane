@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 from . import alarms, pr_rules
+from .items import marked
 from ..settings import config
 from .handoff import HandoffError
 from ..adapters.github.git_tools import TargetError, gh_open_pr, git, resolve_target, slug
@@ -800,12 +801,12 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     posted = 0
     for item in assessment:
         if item.get("reply") and str(item["thread"]).startswith(CONVERSATION):
-            post("api", f"repos/{s['slug']}/issues/{s['pr_number']}/comments", "-f", f"body={item['reply']}", cwd=worktree)
+            post("api", f"repos/{s['slug']}/issues/{s['pr_number']}/comments", "-f", f"body={marked(item['reply'])}", cwd=worktree)
             posted += 1
         elif item.get("reply"):
             post("api", "graphql", "-f", "query=mutation($t: ID!, $b: String!) { addPullRequestReviewThreadReply("
                  "input: {pullRequestReviewThreadId: $t, body: $b}) { comment { id } } }",
-                 "-F", f"t={item['thread']}", "-f", f"b={item['reply']}", cwd=worktree)
+                 "-F", f"t={item['thread']}", "-f", f"b={marked(item['reply'])}", cwd=worktree)
             posted += 1
     for login in s["reviewers"]:
         post("api", "-X", "POST", f"repos/{s['slug']}/pulls/{s['pr_number']}/requested_reviewers",
