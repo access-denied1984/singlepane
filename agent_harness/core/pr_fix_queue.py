@@ -1,6 +1,7 @@
 """Which of our open PRs have review comments nobody has answered yet, so that `tick` can start a fix run for them.
 
-A thread needs attention when it is unresolved and its last comment is not ours. A fix run does not always reply
+A thread needs attention when it is unresolved and its last comment is not ours; a comment edited since is new
+again (its id stays, its text does not). A fix run does not always reply
 (a thread fixed as asked has no reply, the commit answers it), so what a run has seen is kept per PR in a state file:
 `{pr: {thread id: id of its last comment}}`. A PR that already has a run but no entry yet is only recorded (it was
 handled before this queue existed). A finished run (PUBLISHED, DECLINED, MERGED) is archived to make room for the new
@@ -19,7 +20,9 @@ def attention(feedback, me):
         comments = thread["comments"]["nodes"]
         last = comments[-1] if comments else None
         if last and (last.get("author") or {}).get("login", "").lower() != me.lower():
-            out[thread["id"]] = str(last.get("databaseId") or last.get("id") or last["createdAt"])
+            value = str(last.get("databaseId") or last.get("id") or last["createdAt"])
+            edited = max((c.get("lastEditedAt") or "" for c in comments), default="")
+            out[thread["id"]] = f"{value}@{edited}" if edited else value   # an edit is new; unedited keeps the old form
     return out
 
 

@@ -342,8 +342,28 @@ THREADS_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     number title url headRefName baseRefName author { login }
     reviews(last: 50) { nodes { author { login } state body submittedAt } }
+    commits(last: 1) { nodes { commit { committedDate } } }
+    comments(last: 50) { nodes { databaseId author { login } body createdAt lastEditedAt } }
     reviewThreads(first: 100) { nodes { id isResolved isOutdated path line
-      comments(first: 20) { nodes { databaseId author { login } body createdAt } } } } } } }"""
+      comments(first: 20) { nodes { databaseId author { login } body createdAt lastEditedAt } } } } } } }"""
+
+
+CONVERSATION = "conversation:"
+
+
+def conversation_threads(comments, head_date, me):
+    """Comments on the PR itself (not on a code line) by somebody else, written or edited after the PR's head
+    commit: each is a thread to answer, `conversation:<id>`; its reply goes to the PR conversation."""
+    out = []
+    for c in comments:
+        login = (c.get("author") or {}).get("login", "")
+        if not login or login.lower() == me.lower() or login.endswith("[bot]"):
+            continue
+        if max(c.get("createdAt") or "", c.get("lastEditedAt") or "") <= (head_date or ""):
+            continue
+        out.append({"id": f"{CONVERSATION}{c['databaseId']}", "isResolved": False, "isOutdated": False,
+                    "path": "(PR conversation)", "line": None, "comments": {"nodes": [c]}})
+    return out
 
 
 def gh(*args, cwd=None):
@@ -360,6 +380,9 @@ def pr_feedback(repo, number):
     data = json.loads(gh("api", "graphql", "-f", f"query={THREADS_QUERY}", "-F", f"owner={owner}", "-F",
                          f"name={name}", "-F", f"number={number}", cwd=repo))["data"]["repository"]["pullRequest"]
     threads = [t for t in data["reviewThreads"]["nodes"] if not t["isResolved"]]
+    head = ((data.get("commits") or {}).get("nodes") or [{}])[-1].get("commit", {}).get("committedDate")
+    me = gh("api", "user", "--jq", ".login", cwd=repo).strip()
+    threads += conversation_threads((data.get("comments") or {}).get("nodes") or [], head, me)
     return {"slug": slug, **data, "threads": threads}
 
 
@@ -432,7 +455,8 @@ def fix_brief(project, pr, s):
              "table lists, the team standard included.",
              "", *roles(s), "## Unresolved review threads", ""]
     for t in pr["threads"]:
-        lines.append(f"### Thread {t['id']} — `{t['path']}:{t['line']}`" + (" (outdated)" if t["isOutdated"] else ""))
+        where = f"{t['path']}:{t['line']}" if t.get("line") else t["path"]
+        lines.append(f"### Thread {t['id']} — `{where}`" + (" (outdated)" if t["isOutdated"] else ""))
         for c in t["comments"]["nodes"]:
             lines.append(f"**{c['author']['login']}** ({c['createdAt'][:10]}): {c['body'].strip()}")
         lines.append("")
@@ -775,7 +799,10 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
     posted = 0
     for item in assessment:
-        if item.get("reply"):
+        if item.get("reply") and str(item["thread"]).startswith(CONVERSATION):
+            post("api", f"repos/{s['slug']}/issues/{s['pr_number']}/comments", "-f", f"body={item['reply']}", cwd=worktree)
+            posted += 1
+        elif item.get("reply"):
             post("api", "graphql", "-f", "query=mutation($t: ID!, $b: String!) { addPullRequestReviewThreadReply("
                  "input: {pullRequestReviewThreadId: $t, body: $b}) { comment { id } } }",
                  "-F", f"t={item['thread']}", "-f", f"b={item['reply']}", cwd=worktree)

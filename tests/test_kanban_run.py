@@ -713,6 +713,19 @@ class FixPr(KanbanRun):
         self.assertEqual(self.posted[1][3], "repos/o/r/pulls/9/requested_reviewers")
         self.assertEqual(len(self.posted), 2)
 
+    def test_a_reply_to_a_pr_conversation_comment_goes_to_the_pr_conversation(self):
+        s = self.start_fix()
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, *ID, "commit", "-q", "-am", "fix(x): six [NT-7]")
+        (tree / "ok.flag").write_text("")
+        Path(s["assessment"]).write_text(json.dumps([{"thread": "conversation:77", "verdict": "fixed",
+                                                       "why": "Removed.", "reply": "Removed the subject filter."}]))
+        self.board_set("t_1", "done")
+        self.assertEqual(self.deliver_fix("nt-pr9"), "PUBLISHED")
+        self.assertEqual(self.posted[0][:3], ("api", "repos/o/r/issues/9/comments", "-f"))
+        self.assertIn("body=Removed the subject filter.", self.posted[0])
+
     def test_owner_threads_of_a_fix_waiting_for_ok_are_listed_for_the_orchestrator(self):
         s = self.start_fix()
         tree = Path(s["worktree"])
