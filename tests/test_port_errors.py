@@ -1,7 +1,11 @@
+import json
+from pathlib import Path
+
+import jsonschema
 import pytest
 
 from agent_harness.adapters.forgejo.forgejo_issues import Refused, UploadFailed, PartialUpload, _rebuild
-from agent_harness.adapters.forgejo.forgejo_relations import ClaimLost
+from agent_harness.adapters.forgejo.forgejo_relations import ClaimLost, RelationsUnconfirmed
 from agent_harness.core.handoff import SettlePending
 from agent_harness.ports.tracker import TrackerError
 
@@ -60,6 +64,38 @@ def test_forgejo_base_round_trip(kind):
     restored = to_exception(from_exception(error))
     assert type(restored) is type(error)
     assert vars(restored) == vars(error)
+
+
+@pytest.mark.parametrize("kind,params", [
+    (Refused, {"numbers": [1, 2]}),
+    (RelationsUnconfirmed, {"problems": ["missing parent", "stale edge"]}),
+])
+def test_list_params_round_trip_as_schema_valid_error(kind, params):
+    from agent_harness.adapters.forgejo.port_errors import from_exception, to_exception
+
+    cause = _rebuild(kind, TrackerError, "message", 409, (), "case", params)
+    error = SettlePending("pending") if kind is RelationsUnconfirmed else cause
+    if error is not cause:
+        error.__cause__ = cause
+    record = from_exception(error).as_dict()
+    schema = json.loads((Path(__file__).parents[1] / "agent_harness/ports/schemas/errors.json").read_text())
+    jsonschema.Draft202012Validator({**schema, "$ref": "#/$defs/Error"}).validate(record)
+    restored = to_exception(record)
+    restored_cause = restored.__cause__ if error is not cause else restored
+    assert type(restored_cause) is type(cause)
+    assert vars(restored_cause) == vars(cause)
+    assert restored_cause.args == cause.args
+
+
+@pytest.mark.parametrize("value", [[True], [None], [[1]], [{"x": 1}], {"x": 1}])
+def test_error_schema_rejects_non_flat_or_non_string_integer_params(value):
+    from agent_harness.adapters.forgejo.port_errors import from_exception
+
+    error = _rebuild(Refused, TrackerError, "message", 409, (), "case", {"value": value})
+    record = from_exception(error).as_dict()
+    schema = json.loads((Path(__file__).parents[1] / "agent_harness/ports/schemas/errors.json").read_text())
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.Draft202012Validator({**schema, "$ref": "#/$defs/Error"}).validate(record)
 
 
 def test_unknown_kind_is_rejected():

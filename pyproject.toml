@@ -9,6 +9,9 @@ description = "Runs tracker cards with separate agent role sessions under the su
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+test = ["pytest", "jsonschema>=4"]
+
 [project.scripts]
 harness = "agent_harness.cli:main"
 

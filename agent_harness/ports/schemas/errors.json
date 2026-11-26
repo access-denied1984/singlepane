@@ -12,7 +12,7 @@
           "attached": {"type": "array", "items": {"$ref": "#/$defs/Item"}},
           "done": {"type": "array", "items": {"$ref": "#/$defs/Item"}},
           "case": {"type": ["string", "null"]},
-          "params": {"type": "object", "additionalProperties": {"type": ["string", "integer", "boolean", "null"]}},
+          "params": {"type": "object", "additionalProperties": {"anyOf": [{"type": ["string", "integer", "boolean", "null"]}, {"type": "array", "items": {"type": ["string", "integer"]}}]}},
           "holder": {"type": "string"},
           "family": {"enum": ["tracker", "forgejo"], "description": "Transport base of a dynamically rebuilt exception."},
           "cause": {"$ref": "#/$defs/Error"}
