@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, pr_fix_queue, report
+from .core import item_collection, test_gate
 from .accounts import assign, endpoint, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .client import connect_project, hooks as client_hooks, review_rounds, run_until
@@ -383,6 +384,30 @@ def run_item_command(args, machine):
     except (KeyError, ValueError, OSError) as error:
         print(str(error), file=sys.stderr)
         return 2
+
+
+def collect_project_items(project, store):
+    runs = [json.loads(path.read_text()) for path in kanban_run.run_files(store.directory.parent)]
+    item_collection.collect_runs(store, runs, test_gate.board_db())
+    me = kanban_run.gh('api', 'user', '--jq', '.login', cwd=project.repo).strip()
+    slug = kanban_run.gh('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner', cwd=project.repo).strip()
+    owner, name = slug.split('/')
+    query = functools.partial(item_collection.gh_query, project.repo)
+    numbers = item_collection.open_prs(query, slug, me)
+    for number in numbers:
+        subject = f'pr:{number}'
+        try:
+            before = store.read(subject).get('unreadable', False)
+        except KeyError:
+            before = False
+        try:
+            item_collection.collect_pr(store, number, item_collection.pr_fetch(query, owner, name, number), me,
+                                       include_bots=project.items['include_bots'],
+                                       resolved_closes=project.items['resolved_closes'])
+        except item_collection.ReadError as error:
+            if not before:
+                alarms.report(f'{subject} unreadable: {error}')
+    return numbers
 
 
 def start_pr_fixes(machine, budget, notify, mode_file):
