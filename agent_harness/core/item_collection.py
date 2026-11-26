@@ -1,0 +1,147 @@
+"""Read all pages of pull request items before updating their durable subject."""
+import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .items import Store
+
+FINISHED = frozenset(('MERGED', 'PUBLISHED', 'DECLINED', 'SYNCED', 'NO_CHANGES', 'PREPARE_FAILED'))
+
+
+class ReadError(Exception):
+    pass
+
+
+def graphql_data(text):
+    try:
+        result = json.loads(text)
+        if result.get('errors') or not isinstance(result.get('data'), dict):
+            raise ReadError('GitHub returned an error or partial response')
+        return result['data']
+    except (ValueError, AttributeError) as error:
+        raise ReadError('invalid GitHub response') from error
+
+
+def gh_query(repo, document, **variables):
+    from .kanban_run import gh
+    args = ['api', 'graphql', '-f', f'query={document}']
+    for name, value in variables.items():
+        if value is not None:
+            args.extend(['-F' if isinstance(value, int) else '-f', f'{name}={value}'])
+    return graphql_data(gh(*args, cwd=repo))
+
+
+def subjects(run):
+    return [f"run:{run['id']}"] + ([f"pr:{run['pr_number']}"] if run.get('pr_number') else [])
+
+
+def collect_runs(store, runs, db):
+    for run in runs:
+        if run['phase'] in FINISHED:
+            continue
+        subject = f"run:{run['id']}"
+        try:
+            records = []
+            with closing(sqlite3.connect(Path(db).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as conn:
+                for task in run.get('tasks', []):
+                    for ident, author, body, created in conn.execute(
+                            "SELECT id, author, body, created_at FROM task_comments WHERE task_id = ? AND body LIKE 'Owner decision:%' ORDER BY id", (task,)):
+                        if body.startswith('Owner decision:'):
+                            records.append(dict(id=f"decision:{task}:{ident}", subject=subject, source='decision',
+                                                ref=f"board:{task}", thread=None, author=author, text=body,
+                                                created_at=datetime.fromtimestamp(created, timezone.utc).isoformat()))
+            store.collect(subject, records, complete=True, unreadable=False)
+        except (sqlite3.Error, OSError, ValueError) as error:
+            store.set_unreadable(subject)
+            raise ReadError(f"{subject}: {error}") from error
+
+
+def pages(fetch, kind, thread_id=None):
+    cursor = None
+    seen = set()
+    while True:
+        page = fetch(kind, cursor, thread_id)
+        if not isinstance(page, dict) or not isinstance(page.get("nodes"), list):
+            raise ReadError(f"partial {kind} page")
+        info = page.get("pageInfo")
+        if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool):
+            raise ReadError(f"partial {kind} pageInfo")
+        yield from page["nodes"]
+        if not info["hasNextPage"]:
+            return
+        cursor = info.get("endCursor")
+        if not cursor or cursor in seen:
+            raise ReadError(f"missing or repeated {kind} cursor")
+        seen.add(cursor)
+
+
+SEARCH = '''query($search: String!, $cursor: String) {
+  search(query: $search, type: ISSUE, first: 100, after: $cursor) {
+    nodes { ... on PullRequest { number } } pageInfo { hasNextPage endCursor }
+  }
+}'''
+
+
+def open_prs(query, slug, me):
+    def fetch(kind, cursor, thread_id):
+        try:
+            return query(SEARCH, search=f'is:pr is:open author:{me} repo:{slug}', cursor=cursor)['search']
+        except (KeyError, TypeError) as error:
+            raise ReadError('partial PR search') from error
+    return [node['number'] for node in pages(fetch, 'search')]
+
+
+FIELDS = 'databaseId url author { login } body createdAt'
+PAGE_INFO = 'pageInfo { hasNextPage endCursor }'
+
+
+def pr_fetch(query, owner, name, number):
+    def fetch(kind, cursor, thread_id=None):
+        try:
+            if kind == 'thread_comments':
+                document = f'''query($id: ID!, $cursor: String) {{ node(id: $id) {{
+                  ... on PullRequestReviewThread {{ comments(first: 100, after: $cursor) {{ nodes {{ {FIELDS} }} {PAGE_INFO} }} }}
+                }} }}'''
+                return query(document, id=thread_id, cursor=cursor)['node']['comments']
+            field = {'threads': 'reviewThreads', 'comments': 'comments', 'reviews': 'reviews'}[kind]
+            nodes = 'id isResolved resolvedBy { login }' if kind == 'threads' else FIELDS
+            document = f'''query($owner: String!, $name: String!, $number: Int!, $cursor: String) {{
+              repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{
+                {field}(first: 100, after: $cursor) {{ nodes {{ {nodes} }} {PAGE_INFO} }}
+              }} }}
+            }}'''
+            return query(document, owner=owner, name=name, number=number, cursor=cursor)['repository']['pullRequest'][field]
+        except (KeyError, TypeError) as error:
+            raise ReadError(f'partial {kind} response') from error
+    return fetch
+
+
+def collect_pr(store, number, fetch, me, *, include_bots=False, resolved_closes=True):
+    subject = f"pr:{number}"
+    records = []
+    resolved = {}
+
+    def add(node, source, thread=None):
+        author = node.get("author") or {}
+        records.append(dict(id=f"{'review' if source == 'review' else 'comment'}:{node['databaseId']}",
+                            subject=subject, source=source, ref=node['url'], thread=thread,
+                            author=author.get('login') or '', text=node['body'], created_at=node['createdAt']))
+    try:
+        for thread in pages(fetch, 'threads'):
+            thread_id = thread['id']
+            if thread['isResolved']:
+                resolved[thread_id] = (thread.get('resolvedBy') or {}).get('login')
+            for node in pages(fetch, 'thread_comments', thread_id):
+                add(node, 'thread_comment', thread_id)
+        for kind, source in (('comments', 'conversation'), ('reviews', 'review')):
+            for node in pages(fetch, kind):
+                add(node, source)
+        store.collect(subject, records, include_bots=include_bots, resolved=resolved, me=me,
+                      resolved_closes=resolved_closes, complete=True, unreadable=False)
+    except Exception as error:
+        store.set_unreadable(subject)
+        if isinstance(error, ReadError):
+            raise
+        raise ReadError(f"{subject}: {error}") from error

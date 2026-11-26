@@ -61,7 +61,7 @@ class Store:
                 os.unlink(name)
 
     def collect(self, subject, records, *, include_bots=False, resolved=None, me=None,
-                resolved_closes=True, complete=False):
+                resolved_closes=True, complete=False, unreadable=None):
         with self.locked(subject):
             try:
                 data = self.read(subject)
@@ -106,6 +106,17 @@ class Store:
                                 closed_at=now(), confirmed=None)
                     item["history"].append(dict(at=now(), **{"from": "open", "to": "done",
                                                                "by": f"github:{login}", "note": detail}))
+            if unreadable is not None:
+                data["unreadable"] = unreadable
+            self.write(subject, data)
+
+    def set_unreadable(self, subject):
+        with self.locked(subject):
+            try:
+                data = self.read(subject)
+            except KeyError:
+                data = {"subject": subject, "items": []}
+            data["unreadable"] = True
             self.write(subject, data)
 
     def mark(self, subject, ident, status, detail, by="owner"):
