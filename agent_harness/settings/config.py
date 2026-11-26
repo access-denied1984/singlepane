@@ -8,6 +8,7 @@ from pathlib import Path
 from ..adapters.forgejo import workflow_data
 from ..accounts import assign
 from ..accounts.governor import Limits
+from ..core import language as texts
 
 DEFAULT_PATH = Path.home() / ".config" / "agent-harness" / "machine.toml"
 # The config repository holds what is the same on every machine: pools, tiers and limits in `harness.toml`, the
@@ -126,6 +127,7 @@ class Project:
     ca_file: str | None = None
     notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks
     items: dict = field(default_factory=lambda: item_settings({}))
+    language: dict = field(default_factory=lambda: language_settings({}))   # the language of each audience's texts
     statuses: dict = field(default_factory=dict)   # tracker column slug per event: started, pr_open, fix, published, merged
 
 
@@ -139,6 +141,7 @@ class Machine:
     tracker_plugins: tuple = ()        # modules that register more trackers (`trackers = [...]`)
     retro: dict = field(default_factory=dict)
     review_other_account: str = assign.OTHER_ACCOUNT_DEFAULT   # `[review] other_account`: "prefer" | "require"
+    language: dict = field(default_factory=lambda: language_settings({}))   # `[language]` of the machine and harness.toml
 
 
 def status_event(statuses, event):
@@ -187,6 +190,23 @@ def item_settings(value):
         if not valid:
             raise ConfigError(f'items: invalid {key}: {val!r}')
     return {**defaults, **value}
+
+
+def language_settings(value):
+    """`[language]`: the language of each audience's texts (docs/items.md §9), defaults filled in."""
+    if not isinstance(value, dict):
+        raise ConfigError("language must be a table")
+    for key, val in value.items():
+        if key not in texts.DEFAULTS:
+            raise ConfigError(f"language: unknown key {key}; the audiences are {', '.join(texts.DEFAULTS)}")
+        if not isinstance(val, str) or not val.strip():
+            raise ConfigError(f"language: {key} is a language code such as \"en\", not {val!r}")
+    merged_settings = {**texts.DEFAULTS, **{key: val.strip() for key, val in value.items()}}
+    try:
+        texts.check(merged_settings["owner"])
+    except ValueError as error:
+        raise ConfigError(f"language: owner: {error}") from None
+    return merged_settings
 
 
 def checked_settings(name, spec):
@@ -255,6 +275,7 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
     except FileNotFoundError as error:
         raise ConfigError(f"no machine config at {path}; start from docs/machine.example.toml") from error
     item_settings(raw.get('items', {}))
+    language_settings(raw.get('language', {}))
     if isinstance(raw.get('owner', {}), dict):
         item_settings(raw.get('owner', {}).get('items', {}))
     root = resolve_repo(repo, machine_path=path)
@@ -265,6 +286,7 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
         with Path(shared).open("rb") as handle:
             shared_raw = tomllib.load(handle)
         item_settings(shared_raw.get('items', {}))
+        language_settings(shared_raw.get('language', {}))
         raw = merged(shared_raw, raw)
     pools = {}
     for name, spec in raw.get("pools", {}).items():
@@ -287,7 +309,8 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
         item_settings(spec.get('items', {}))
         item_spec = merged(merged(raw.get('items', {}), raw.get('owner', {}).get('items', {})),
                            merged(shared_spec.get('items', {}), spec.get('items', {})))
-        spec = {**shared_spec, **spec, 'items': item_settings(item_spec)}
+        language_spec = merged(merged(raw.get('language', {}), shared_spec.get('language', {})), spec.get('language', {}))
+        spec = {**shared_spec, **spec, 'items': item_settings(item_spec), 'language': language_settings(language_spec)}
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")
         if spec.get("delivery", "push") not in ("push", "pr", "preview", "local"):
@@ -323,4 +346,5 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
             raise ConfigError(f"project {name}: unknown key(s) {', '.join(f'{k} ({v})' for k, v in layer.items())}")
         projects[name] = Project(name=name, **spec)
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"),
-                   tuple(raw.get("trackers", ())), dict(raw.get("retro", {})), other_account)
+                   tuple(raw.get("trackers", ())), dict(raw.get("retro", {})), other_account,
+                   language_settings(raw.get("language", {})))

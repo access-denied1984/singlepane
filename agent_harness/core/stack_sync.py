@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import kanban_run
+from .language import say
 from ..adapters.github.git_tools import git as run_git
 
 
@@ -85,7 +86,7 @@ def run_pass(prs, git, notify, state_path, busy):
         if result == "ok":
             git.push(pr)
             done[pr["number"]] = "synced"
-            notify(f"ℹ️ PR #{pr['number']} «{pr['title']}»: подтянут {pr['baseRefName']}.")
+            notify(say("stack_sync", number=pr["number"], title=pr["title"], base=pr["baseRefName"]))
             continue
         git.start_task(pr, result, detail)
         handed[key] = result

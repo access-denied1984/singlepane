@@ -359,7 +359,7 @@ class OwnerQuestion(unittest.TestCase):
              "ref": "NT-1", "question": "/q.txt"})
         self.assertIn("never use a bare term", brief)
         self.assertIn("Write the question for the owner to /q.txt", brief)
-        self.assertIn("comment_ru", brief)
+        self.assertIn("comment_owner", brief)
 
 
 if __name__ == "__main__":
