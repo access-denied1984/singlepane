@@ -278,8 +278,8 @@ def precheck(project, state_dir, s, tracker, notify, head):
                                         + "\n- ".join(problems) + f"\n\nEvery commit above {s['target']} carries the line "
                                         f"`Task: {look.reference}` and passes the repository's commit-msg hook (no "
                                         "attribution lines, no closing words before #N). Reword the messages (a "
-                                        "`git rebase` with `reword`, or `git commit --amend` for the last one), then run "
-                                        "the check again.",
+                                        "`git rebase` with `reword`, or `git commit --amend` for the last one); no test run is "
+                                        "needed for a reword.",
                                         notify)
     s["trailer"] = look.reference
     return None
@@ -406,7 +406,7 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
             return None, stop(state_dir, s, notify, "live check failed", f"живая проверка после вливания не прошла: "
                               f"{error.evidence}. Карточка влита и осталась у исполнителя; решает оркестратор.")
         return None, kanban_run.verify_failed(project, state_dir, s, f"The live check of the head {head[:9]} failed. "
-                                              f"Evidence:\n\n{error.evidence}\n\nFix it, run the project check again.",
+                                              f"Evidence:\n\n{error.evidence}\n\nFix it, " + kanban_run.RERUN + ".",
                                               notify)
     except batch_delivery.QaLeaseLost as error:
         return None, wait(state_dir, s, notify, f"аренда стенда для проверки истекла, результат не принят: {error}")

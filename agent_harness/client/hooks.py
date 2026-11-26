@@ -9,7 +9,7 @@ needs the machine config to run, so a guard works in a session that has none.
 import json
 import sys
 
-from ..core import blocked_hook, owner_decision, review_cap
+from ..core import blocked_hook, owner_decision, review_cap, test_gate
 from ..retro import events
 from . import command_gate, notify_done, owner_corrections, output_gate, question_first, rebuild_agents_md, review_rounds
 
@@ -57,6 +57,7 @@ def review_round(args):
 HOOKS = {
     "blocked": _then_ok(blocked_hook.main),
     "review-cap": _then_ok(review_cap.main),
+    "test-gate": _then_ok(test_gate.main),
     "owner-decision": _then_ok(owner_decision.main),
     "command-gate": command_gate.main,
     "output-gate": output_gate.main,

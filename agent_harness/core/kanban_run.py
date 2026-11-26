@@ -117,7 +117,7 @@ def merge_steps(s):
              "(read both diffs; the later one may rely on code the other removes), then `git commit`."]
     for pr in rest:
         lines.append(f"Then `git merge origin/{pr['branch']}` (PR #{pr['number']}) and resolve its conflicts the same way.")
-    lines += ["Run the project check after the last merge, then do the card below. Say in the handoff what you resolved and how.", ""]
+    lines += ["Run the tests of the files the merges touched, then do the card below. Say in the handoff what you resolved and how.", ""]
     return lines
 
 
@@ -183,6 +183,16 @@ def local_commit_lines(s):
             "and writes the status."]
 
 
+def tests_line(verify):
+    """Who runs which tests: the worker the tests of its files, the reviewer none, the harness the project check
+    once before the merge (`test_gate.py` refuses the rest)."""
+    return (f"- Tests: run only the tests of the files you changed; the reviewer runs no tests. The harness runs "
+            f"the project check `{verify}` before the merge and sends a failure back; a whole-suite run here is refused.")
+
+
+RERUN = "run the tests that failed again (the harness runs the project check after the review)"
+
+
 def brief(project, issue, s):
     verify = (project.verify or "").replace("{base}", s["base_sha"])
     lines = [
@@ -199,7 +209,7 @@ def brief(project, issue, s):
         "architect splits cards, not you).",
         "- TDD as AGENTS.md says: list the cases, write the failing tests first, run them red, then the code.",
         *([f"- Project notes: {project.notes.strip()}"] if project.notes else []),
-        *([f"- Before you hand off, run the project check: `{verify}`"] if verify else []),
+        *([tests_line(verify)] if verify else []),
         *(local_commit_lines(s) if s.get("trailer") else [
             f"- Commit on {s['branch']} with explicit paths; the message is a Conventional Commit ending with "
             f"`[{s['ref']}]`. Never push, never open a PR, never write to the tracker: the harness does that."]),
@@ -435,7 +445,7 @@ def fix_brief(project, pr, s):
         "- Fix the agreed threads with TDD where behaviour changes; commit on the branch with explicit paths, "
         f"Conventional Commits ending with `[{s['ref']}]`. Never push, never post on GitHub, never write to the "
         "tracker.",
-        *([f"- Run the project check before you hand off: `{verify}`"] if verify else []),
+        *([tests_line(verify)] if verify else []),
         f"- Write the assessment as JSON to {s['assessment']}: a list with one object per thread: "
         '`{"thread": "<id>", "verdict": "fixed" | "fixed_differently" | "disagree" | "owner", '
         '"why": "<one or two sentences in English>", "comment_ru": "<what the reviewer asks, in plain Russian, '
@@ -602,7 +612,7 @@ def sync_brief(project, pr, s, why, detail):
         f"- Run `git merge origin/{pr['baseRefName']}` (an ordinary merge; never rebase, never rewrite commits: reviews "
         "are attached to them). Resolve each conflict so both sides keep their intent: read both changes, the base "
         "may rely on code the PR removes and the other way round.",
-        *([f"- Run the project check and make it pass: `{verify}`"] if verify else []),
+        *([tests_line(verify)] if verify else []),
         f"- Commit the merge (and any fix it needed, a Conventional Commit ending with `[{s['ref']}]`). Never push, "
         "never post on GitHub, never write to the tracker: the harness pushes once the check passes.",
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; the reviewer checks that the "
@@ -1144,7 +1154,7 @@ def verify_failed(project, state_dir, s, reason, notify):
         return s["phase"]
     s["fixes"] += 1
     created = json.loads(kanban("create", f"{s['ref']} fix: the project check", "--body",
-                                f"{reason}\n\nFix it in {s['worktree']} on {s['branch']}, commit, run the check again, "
+                                f"{reason}\n\nFix it in {s['worktree']} on {s['branch']}, commit, {RERUN}, "
                                 f"then call kanban_request_review with reviewer \"{s['reviewer']}\". Never push.",
                                 "--assignee", s["worker"], "--workspace", f"dir:{s['worktree']}",
                                 "--parent", s["tasks"][-1], "--completion-contract", "local-only",
