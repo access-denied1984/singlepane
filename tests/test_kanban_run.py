@@ -799,6 +799,66 @@ class FixPr(KanbanRun):
         self.assertEqual([(q['kind'], q['question']) for q in waiting], [('owner_question', 'which?')])
         self.assertEqual(kanban_run.owner_threads(self.state_dir)[0]['threads'][0]['thread'], 'comment:77')
 
+    def test_owner_item_decision_publishes_and_closes(self):
+        from agent_harness.core.items import Store
+        for verdict in ('fixed', 'disagree'):
+            with self.subTest(verdict=verdict):
+                store = Store(self.state_dir)
+                ident = 'comment:' + verdict
+                store.collect('pr:9', [dict(id=ident, subject='pr:9', source='conversation', ref='url',
+                                            thread=None, author='me', text='fix', created_at='now')], complete=True)
+                for old in store.read('pr:9')['items']:
+                    if old['id'] != ident and old['status'] == 'open':
+                        store.mark('pr:9', old['id'], 'done', 'previous')
+                s = self.start_fix()
+                (Path(s['worktree']) / 'ok.flag').write_text('')
+                assessment = [{'item': ident, 'verdict': 'owner', 'why': 'which?'}]
+                Path(s['assessment']).write_text(json.dumps(assessment))
+                self.board_set(s['tasks'][0], 'done')
+                self.assertEqual(self.deliver_fix(s['id']), 'WAITING_DECISION')
+                assessment[0].update(verdict=verdict, why='Decision made')
+                Path(s['assessment']).write_text(json.dumps(assessment))
+                self.assertEqual(kanban_run.publish(self.project, self.state_dir, s['id'], self.sent.append,
+                                                    post=self.post), 'PUBLISHED')
+                item = next(i for i in store.read('pr:9')['items'] if i['id'] == ident)
+                self.assertEqual(item['status'], 'done' if verdict == 'fixed' else 'not_doing')
+
+    def test_owner_decision_cannot_change_reviewed_entries_or_publish_invalid_verdict(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id=f'comment:{n}', subject='pr:9', source='conversation', ref='url',
+                                    thread=None, author='me', text='fix', created_at='now') for n in (1, 2)])
+        s = self.start_fix()
+        (Path(s['worktree']) / 'ok.flag').write_text('')
+        assessment = [{'item': 'comment:1', 'verdict': 'owner', 'why': 'which?'},
+                      {'item': 'comment:2', 'verdict': 'fixed', 'why': 'done'}]
+        path = Path(s['assessment'])
+        path.write_text(json.dumps(assessment))
+        self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer',
+                         'metadata': {'items': [{'id': 'comment:2', 'confirmed': True}]}}])
+        self.assertEqual(self.deliver_fix(s['id']), 'WAITING_DECISION')
+        for candidate in ([{'item': 'comment:1', 'verdict': 'disagree', 'why': ''}, assessment[1]],
+                          [{'item': 'comment:1', 'verdict': 'invalid', 'why': 'reason'}, assessment[1]],
+                          [{'item': 'comment:1', 'verdict': 'fixed', 'why': 'done'},
+                           {**assessment[1], 'why': 'changed'}],
+                          [{'item': 'comment:1', 'verdict': 'fixed', 'why': 'done'}]):
+            path.write_text(json.dumps(candidate))
+            with self.assertRaises(kanban_run.KanbanError):
+                kanban_run.publish(self.project, self.state_dir, s['id'], self.sent.append, post=self.post)
+        self.assertEqual([i['status'] for i in store.read('pr:9')['items']], ['open', 'open'])
+        self.assertEqual(self.posted, [])
+
+    def test_non_object_item_assessment_returns_to_worker(self):
+        from agent_harness.core.items import Store
+        store = Store(self.state_dir)
+        store.collect('pr:9', [dict(id='comment:1', subject='pr:9', source='conversation', ref='url',
+                                    thread=None, author='me', text='fix', created_at='now')])
+        s = self.start_fix()
+        (Path(s['worktree']) / 'ok.flag').write_text('')
+        Path(s['assessment']).write_text(json.dumps([None]))
+        self.board_set(s['tasks'][0], 'done')
+        self.assertEqual(self.deliver_fix(s['id']), 'VERIFY_FIX')
+
     def test_a_pr_fix_names_the_roles_too(self):
         kanban_run.fix_pr(self.project, 9, self.state_dir, worker="claude-personal", reviewer="codex",
                           feedback=self.feedback)

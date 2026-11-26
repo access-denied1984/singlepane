@@ -801,7 +801,8 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
                 raise ValueError('run items are unreadable')
             indexed.update({i['id']: i for i in run_items['items'] if i['status'] == 'open'})
             expected = set(indexed)
-            if not isinstance(assessment, list) or {i.get('item') for i in assessment} != expected or len(assessment) != len(expected):
+            if (not isinstance(assessment, list) or any(not isinstance(i, dict) for i in assessment)
+                    or {i.get('item') for i in assessment} != expected or len(assessment) != len(expected)):
                 raise ValueError(f"assessment must contain each open item exactly once: {sorted(expected)}")
             for entry in assessment:
                 current_item = indexed[entry['item']]
@@ -869,8 +870,28 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     if s.get("kind") != "fix" or s["phase"] != "WAITING_DECISION":
         raise KanbanError(f"{run_id} is not a verified fix run (phase {s['phase']})")
     assessment = json.loads(Path(s["assessment"]).read_text())
-    if 'items' in s and assessment != s.get('verified_assessment'):
-        raise KanbanError(f"{run_id}: assessment changed after review; request review again")
+    if 'items' in s:
+        reviewed = s.get('verified_assessment')
+        if (not isinstance(assessment, list) or not isinstance(reviewed, list)
+                or any(not isinstance(entry, dict) for entry in assessment + reviewed)):
+            raise KanbanError(f"{run_id}: invalid item assessment")
+        try:
+            current = {entry['item']: entry for entry in assessment}
+            original = {entry['item']: entry for entry in reviewed}
+            if (len(current) != len(assessment) or len(original) != len(reviewed)
+                    or current.keys() != original.keys()):
+                raise ValueError('item set changed')
+            for ident, before in original.items():
+                after = current[ident]
+                if before.get('verdict') != 'owner':
+                    if after != before:
+                        raise ValueError(f'reviewed item changed: {ident}')
+                elif after != before:
+                    if (after.get('verdict') not in ('fixed', 'fixed_differently', 'disagree')
+                            or not isinstance(after.get('why'), str) or not after['why'].strip()):
+                        raise ValueError(f'invalid owner decision: {ident}')
+        except (KeyError, TypeError, ValueError) as error:
+            raise KanbanError(f"{run_id}: invalid assessment after review ({error})") from error
     if any(item.get("verdict") == "owner" for item in assessment):
         raise KanbanError(f"{run_id}: a thread is undecided; record its verdict in {s['assessment']} first")
     fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))

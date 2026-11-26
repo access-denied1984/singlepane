@@ -165,7 +165,7 @@ class Store:
         with self.locked(subject):
             data = self.read(subject)
             for item in data["items"]:
-                if item["status"] == "open" or not profile(item["by"]):
+                if item["status"] == "open" or item.get("confirmed") is True or not profile(item["by"]):
                     continue
                 confirmed = confirmations.get(item["id"]) is True
                 item["confirmed"] = confirmed

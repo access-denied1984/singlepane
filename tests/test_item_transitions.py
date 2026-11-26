@@ -35,6 +35,17 @@ def test_deleted_comment_is_retained_with_single_history_note(tmp_path):
     assert [h["note"] for h in item["history"]].count("deleted") == 1
 
 
+def test_confirmation_from_previous_round_stays_closed(tmp_path):
+    store = items.Store(tmp_path)
+    store.collect('pr:7', [record(), record('comment:2')])
+    store.mark('pr:7', 'comment:1', 'done', 'proof', by='worker')
+    store.review('pr:7', {'comment:1': True})
+    store.mark('pr:7', 'comment:2', 'done', 'proof', by='worker')
+    store.review('pr:7', {'comment:2': True})
+    assert [(i['status'], i['confirmed']) for i in store.read('pr:7')['items']] == [
+        ('done', True), ('done', True)]
+
+
 def test_answer_requires_qid_for_multiple_questions(tmp_path):
     store = items.Store(tmp_path)
     store.collect('pr:7', [record()])
