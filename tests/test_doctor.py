@@ -62,6 +62,32 @@ class Cached(unittest.TestCase):
         self.assertEqual(len(calls), 3)
 
 
+class ProbePools(unittest.TestCase):
+    def test_closed_unreadable_and_local_pools_are_never_sent_chat(self):
+        from unittest.mock import patch
+        from agent_harness.accounts.governor import Limits
+        from agent_harness.accounts.usage import UsageError
+        def pool(profile, explicit=False, kind="subscription"):
+            return SimpleNamespace(profile=profile, by_name_only=explicit, kind=kind)
+        machine = SimpleNamespace(pools={"closed": pool("claude-work"), "broken": pool("claude-personal"),
+                                         "local": pool("local-inkling", True, "endpoint"),
+                                         "auto-local": pool("local-qwen", False, "endpoint"),
+                                         "open": pool("codex")}, limits=Limits())
+        def windows(p, now):
+            self.assertNotIn(p.kind, ("endpoint",))
+            if p.profile == "claude-personal":
+                raise UsageError("unreadable")
+            return (SimpleNamespace(used_pct=10, resets_at=None),
+                    SimpleNamespace(used_pct=100 if p.profile == "claude-work" else 20, resets_at=None))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(doctor, "HOME", Path(tmp)), \
+                patch.object(doctor, "read_pool", windows, create=True), patch.object(doctor, "sh", return_value=(0, "ok")) as sh:
+            self.assertEqual(doctor.pool_model(machine, NOW), (True, ""))
+            sh.assert_called_once_with("hermes", "-p", "codex", "chat", "-q", "Reply with the single word: ok", timeout=180)
+            del machine.pools["open"]
+            self.assertEqual(doctor.pool_model(machine, NOW), (False, "no eligible cloud pool for the model check"))
+            self.assertEqual(sh.call_count, 1)
+
+
 class Silence(unittest.TestCase):
     def task(self, blocked_min_ago, comment_min_ago=None, reason="Need a decision"):
         events = [{"kind": "blocked", "created_at": (NOW - timedelta(minutes=blocked_min_ago)).timestamp(),
