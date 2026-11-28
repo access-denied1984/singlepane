@@ -933,7 +933,7 @@ def link_gateway_hooks(hooks_dir):
     if not src.is_dir():
         print(f"harness: gateway hooks dir not found: {hooks_dir}", file=sys.stderr)
         return 1
-    homes = [HERMES_HOOKS, *(p / "hooks" for p in sorted(HERMES_PROFILES.iterdir()) if p.is_dir())] \
+    homes = [HERMES_HOOKS, *(p / "hooks" for p in sorted(HERMES_PROFILES.iterdir()) if p.is_dir() and not p.name.startswith("."))] \
         if HERMES_PROFILES.is_dir() else [HERMES_HOOKS]
     for hook in sorted(p for p in src.iterdir() if p.is_dir()):
         for home in homes:
@@ -977,6 +977,8 @@ def link_plugins(plugins_dir):
         if HERMES_PROFILES.is_dir():
             for profile_dir in sorted(HERMES_PROFILES.iterdir()):
                 if not profile_dir.is_dir():
+                    continue
+                if profile_dir.name.startswith("."):
                     continue
                 profile_plugins = profile_dir / "plugins"
                 profile_plugins.mkdir(parents=True, exist_ok=True)
