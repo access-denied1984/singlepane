@@ -56,7 +56,7 @@ def text_of(entry, key):
     return value.strip() if isinstance(value, str) else ""
 
 
-def close(store, subjects, entries, by):
+def close(store, subjects, entries, by, requested=()):
     """Applies the worker's `ItemClose` entries (§4) to the items of `subjects`; returns the problems that send the
     run back to the worker: an open item without an entry, an unknown id, `done` without evidence, `not_doing`
     without a reason. The valid entries close their items anyway."""
@@ -68,6 +68,17 @@ def close(store, subjects, entries, by):
         if ident not in where:
             continue
         status = entry.get("status")
+        if status == "action":
+            requests = entry.get("actions")
+            requests = requests if isinstance(requests, list) else []
+            if not requests and ident not in requested:
+                problems.append(f"{ident}: action without actions")
+                continue
+            item = next(i for i in data[where[ident]]["items"] if i["id"] == ident)
+            if item["status"] == "open" and requests:
+                from . import action_run
+                action_run.register(store, where[ident], ident, requests)
+            continue
         if status == "done":
             detail = text_of(entry, "evidence")
             if not detail:
@@ -79,7 +90,7 @@ def close(store, subjects, entries, by):
                 problems.append(f"{ident}: not_doing without a reason")
                 continue
         else:
-            problems.append(f"{ident}: status must be done or not_doing (got {status!r})")
+            problems.append(f"{ident}: status must be done, not_doing or action (got {status!r})")
             continue
         item = next(i for i in data[where[ident]]["items"] if i["id"] == ident)
         if item["status"] == "open":
@@ -333,6 +344,33 @@ def entries_of(shown):
     return worker, reviewer
 
 
+def requests_of(shown):
+    """The `{item, name, params}` requests of the worker's handoffs (`metadata.actions`), every round."""
+    found = []
+    for run in (shown or {}).get("runs", []):
+        metadata = run.get("metadata")
+        listed = metadata.get("actions") if isinstance(metadata, dict) and run.get("outcome") == "review_requested" else None
+        found += [r for r in listed if isinstance(r, dict)] if isinstance(listed, list) else []
+    return found
+
+
+def register_requests(store, subjects, requests):
+    """Records the handoff-level action requests on their items; returns the problems (an unknown item)."""
+    from . import action_run
+    where = {item["id"]: subject for subject, record in read_all(store, subjects).items() for item in record["items"]}
+    grouped, problems = {}, []
+    for request in requests:
+        if request.get("item") not in where:
+            problems.append(f"action request for an unknown item: {request.get('item')}")
+        else:
+            grouped.setdefault(request["item"], []).append(request)
+    for ident, listed in grouped.items():
+        item = next(i for i in store.read(where[ident])["items"] if i["id"] == ident)
+        if item["status"] == "open":
+            action_run.register(store, where[ident], ident, listed)
+    return problems
+
+
 def enforce(project, state_dir, s, notify, shown=None):
     """The gate of a card or sync run, before anything is merged or pushed: re-collects the run's subjects, applies
     what the worker and the reviewer said in the done board task `shown`, and refuses past an open item. Returns the
@@ -344,8 +382,13 @@ def enforce(project, state_dir, s, notify, shown=None):
     problems = []
     if shown is not None:
         worker, reviewer = entries_of(shown)
-        problems = close(store, subjects, worker, s["worker"])
+        requests = requests_of(shown)
+        problems = close(store, subjects, worker, s["worker"], {r.get("item") for r in requests})
+        problems += register_requests(store, subjects, requests)
         confirm(store, subjects, reviewer, refusals=project.items["refusal_accepted_by"])
+        from . import action_run
+        action_run.review(store, subjects, {ident: entry.get("confirmed") is True for ident, entry in last_by_id(reviewer).items()})
+        action_run.step(project, store, subjects)
     return refuse(project, state_dir, s, notify, blockers(store, subjects), problems, shown)
 
 
@@ -361,8 +404,10 @@ def resume(project, state_dir, s, notify):
     task with the answers (as `ITEMS_OPEN`) and the run goes on; with nothing left open it goes back to its delivery.
     Returns the new phase or None when the run still waits."""
     from . import kanban_run
+    from . import action_run
     store = Store(state_dir)
     kanban_run.recollect(project, state_dir, s)
+    action_run.step(project, store, item_collection.subjects(s))
     if s.get("kind") == "fix":
         disagree = [e["item"] for e in s.get("verified_assessment", []) if e.get("verdict") == "disagree"
                     and project.items["refusal_accepted_by"] == "owner"]

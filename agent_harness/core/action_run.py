@@ -29,10 +29,10 @@ def note(item, text):
     item["history"].append(dict(at=now(), **{"from": item["status"], "to": item["status"], "by": "action", "note": text}))
 
 
-def register(store, subject, ident, requests):
+def register(store, subject, ident, requests, confirmed=False):
     """Records the valid `{name, params}` requests as pending actions of the item, a repeated one once. An unknown
-    action or params that fail the schema give the item a new `owner_question` with the request. Returns the
-    problems found."""
+    action or params that fail the schema give the item a new `owner_question` with the request. An action is
+    performed only once the reviewer confirmed the request (`review`). Returns the problems found."""
     problems = []
 
     def change(item):
@@ -49,9 +49,32 @@ def register(store, subject, ident, requests):
             if any(a["name"] == request["name"] and a["params"] == request["params"] for a in item["actions"]):
                 continue
             item["actions"].append(dict(name=request["name"], params=request["params"], state="pending", result=None,
-                                        errors=0, key=actions.key_of(item, request["name"], len(item["actions"]))))
+                                        errors=0, confirmed=confirmed,
+                                        key=actions.key_of(item, request["name"], len(item["actions"]))))
     edit(store, subject, ident, change)
     return problems
+
+
+def review(store, subjects, confirmations):
+    """The reviewer's verdict on the requests (`{item id: confirmed}`): the unconfirmed actions of an item are
+    confirmed with a `true` entry and withdrawn otherwise (a missing entry counts as `false`)."""
+    for subject in subjects:
+        try:
+            data = store.read(subject)
+        except KeyError:
+            continue
+        for found in data["items"]:
+            if found["status"] != "open" or not any(not a["confirmed"] for a in found.get("actions", [])):
+                continue
+
+            def change(item, yes=confirmations.get(found["id"]) is True):
+                for action in item["actions"]:
+                    if not action["confirmed"]:
+                        action["confirmed"] = yes
+                if not yes:
+                    note(item, "action request not confirmed by the reviewer")
+                    item["actions"] = [a for a in item["actions"] if a["confirmed"]]
+            edit(store, subject, found["id"], change)
 
 
 def skip(item, action, why):
@@ -129,7 +152,8 @@ def close(store, subject, ident):
     """Closes the item once every action has an outcome (§8): all performed → done; otherwise not_doing, listing
     what was performed with its results and what was not."""
     item = next(i for i in store.read(subject)["items"] if i["id"] == ident)
-    if item["status"] != "open" or not item["actions"] or any(a["state"] not in DONE for a in item["actions"]):
+    if (item["status"] != "open" or not item["actions"]
+            or any(a["state"] not in DONE or not a["confirmed"] for a in item["actions"])):
         return
     done = [a for a in item["actions"] if a["state"] == "performed"]
     off = [a for a in item["actions"] if a["state"] == "skipped"]
@@ -154,7 +178,7 @@ def step(project, store, subjects):
                 continue
             ident = found["id"]
             for index in range(len(found["actions"])):
-                if found["actions"][index]["state"] in DONE:
+                if found["actions"][index]["state"] in DONE or not found["actions"][index]["confirmed"]:
                     continue
                 how = edit(store, subject, ident, lambda item, i=index: prepare(project, i, item))
                 if how:

@@ -60,7 +60,7 @@ def item_of(store):
 
 
 def request(store, *requests):
-    return action_run.register(store, SUBJECT, ITEM, list(requests))
+    return action_run.register(store, SUBJECT, ITEM, list(requests), confirmed=True)
 
 
 def test_a_valid_request_is_recorded_with_its_key_and_the_item_stays_open(world):
@@ -239,3 +239,16 @@ def test_an_item_without_actions_is_left_alone(world):
     store, entry = world
     action_run.step(project(), store, [SUBJECT])
     assert item_of(store)['status'] == 'open' and entry.performed == []
+
+
+def test_unconfirmed_requests_wait_for_the_reviewer_and_are_withdrawn_without_a_true_entry(world):
+    store, entry = world
+    action_run.register(store, SUBJECT, ITEM, [TASK])
+    action_run.step(project(), store, [SUBJECT])
+    assert entry.performed == [] and item_of(store)['status'] == 'open'
+    action_run.review(store, [SUBJECT], {})
+    assert item_of(store)['actions'] == []
+    action_run.register(store, SUBJECT, ITEM, [TASK])
+    action_run.review(store, [SUBJECT], {ITEM: True})
+    action_run.step(project(), store, [SUBJECT])
+    assert len(entry.performed) == 1 and item_of(store)['status'] == 'done'
