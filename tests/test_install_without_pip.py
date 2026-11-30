@@ -148,6 +148,20 @@ class DoctorChecks(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("ModuleNotFoundError", detail)
 
+    def test_pythonpath_does_not_reach_the_import(self):
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "/some/clone"}), \
+                mock.patch("agent_harness.core.doctor.sh", return_value=(0, "")) as sh:
+            doctor.harness_import()
+        self.assertNotIn("PYTHONPATH", sh.call_args.kwargs["env"])
+
+    def test_import_ignores_pythonpath_in_a_real_subprocess(self):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        found = subprocess.run([sys.executable, "-c", "import agent_harness.api"], cwd=tempfile.gettempdir(),
+                               env=env, capture_output=True).returncode == 0
+        with mock.patch.dict(os.environ, {"PYTHONPATH": str(CLONE)}):
+            ok, _ = doctor.harness_import()
+        self.assertEqual(ok, found)
+
 
 if __name__ == "__main__":
     unittest.main()

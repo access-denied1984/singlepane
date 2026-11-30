@@ -259,7 +259,8 @@ def harness_command():
 def harness_import():
     """`import agent_harness.api` works from a directory that is not the clone (the Desktop plugins import it)."""
     with tempfile.TemporaryDirectory(prefix="harness-doctor-") as outside:
-        code, out = sh(sys.executable, "-c", "import agent_harness.api", cwd=outside)
+        env = {k: v for k, v in clean_env().items() if k != "PYTHONPATH"}  # the wrapper exports it; plugins have none
+        code, out = sh(sys.executable, "-c", "import agent_harness.api", cwd=outside, env=env)
     return code == 0, "" if code == 0 else f"import agent_harness.api fails outside the clone: {out[-200:]}"
 
 
