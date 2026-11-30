@@ -30,6 +30,7 @@ class ActionGates(unittest.TestCase):
     setUp, started, decision, item, handed, sweep = (base.Gates.setUp, base.Gates.started, base.Gates.decision,
                                                      base.Gates.item, base.Gates.handed, base.Gates.sweep)
     last_create, body = base.Gates.last_create, base.Gates.body
+    fix_with, assess = base.Gates.fix_with, base.Gates.assess
 
     def mode(self, mode):
         self.project = dataclasses.replace(self.project, actions={**self.project.actions, 'tracker_task': mode})
@@ -115,6 +116,49 @@ class ActionGates(unittest.TestCase):
         self.handed(s['tasks'][-1], [{'id': DECISION, 'status': 'action'}], [{'id': DECISION, 'confirmed': True}])
         self.assertEqual(self.deliver(), 'ITEMS_OPEN')
         self.assertIn('action without actions', self.body())
+
+    # ---- a fix run: the assessment verdict `action`
+
+    def acting(self, **more):
+        s = self.fix_with('comment:1')
+        self.assess(s, {'item': 'comment:1', 'verdict': 'action', 'why': 'needs the architect', 'reply': None,
+                        'actions': [TASK], **more})
+        return s
+
+    def test_a_fix_verdict_action_is_performed_before_the_publish_and_closes_the_item(self):
+        self.mode('auto')
+        s = self.acting()
+        self.assertEqual(self.deliver_fix(s['id']), 'PUBLISHED')
+        item = self.item('pr:9', 'comment:1')
+        self.assertEqual((item['status'], item['by']), ('done', 'action:tracker_task'))
+        self.assertIn('41', item['evidence'])
+        self.assertEqual(len(self.remote.created), 1)
+
+    def test_a_fix_verdict_action_in_ask_mode_holds_the_publish_until_yes(self):
+        self.mode('ask')
+        s = self.acting()
+        self.assertEqual(self.deliver_fix(s['id']), 'WAITING_OWNER')
+        self.assertEqual(self.remote.created, [])
+        Store(self.state_dir).answer('pr:9', 'comment:1', None, 'yes')
+        self.sweep()
+        self.assertEqual(self.sweep(), {s['id']: 'PUBLISHED'})
+        self.assertEqual(len(self.remote.created), 1)
+        self.assertEqual(self.item('pr:9', 'comment:1')['status'], 'done')
+
+    def test_a_fix_verdict_action_without_actions_goes_back(self):
+        self.mode('auto')
+        s = self.fix_with('comment:1')
+        self.assess(s, {'item': 'comment:1', 'verdict': 'action', 'why': 'w', 'reply': None, 'actions': []})
+        self.assertEqual(self.deliver_fix(s['id']), 'ITEMS_OPEN')
+        self.assertIn('action without actions', self.body())
+
+    def test_pr_reply_off_posts_no_reply_and_the_item_still_closes_by_its_verdict(self):
+        self.project = dataclasses.replace(self.project, actions={**self.project.actions, 'pr_reply': 'off'})
+        s = self.fix_with('comment:1')
+        self.assess(s, {'item': 'comment:1', 'verdict': 'fixed_differently', 'why': 'w', 'reply': 'Done.'})
+        self.assertEqual(self.deliver_fix(s['id']), 'PUBLISHED')
+        self.assertEqual([c for c in self.posted if 'issues/9/comments' in c[1]], [])
+        self.assertEqual(self.item('pr:9', 'comment:1')['status'], 'done')
 
 
 if __name__ == '__main__':

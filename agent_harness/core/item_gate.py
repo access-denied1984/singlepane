@@ -177,7 +177,7 @@ def ask_refusals(store, s, disagree):
                 store.write(source["subject"], data)
 
 
-def fix_blockers(store, s, disagree=()):
+def fix_blockers(store, s, disagree=(), acting=()):
     """What stops the publish of a fix run: its own items are closed by the publish itself, so an item the run
     holds is a blocker only when its text changed since the reviewer saw it, or when it is a refusal (`disagree`)
     the owner has not accepted; every other item is a blocker as for any run."""
@@ -192,6 +192,8 @@ def fix_blockers(store, s, disagree=()):
             question = latest_refusal(item) if item["id"] in disagree else None
             if item["text_sha"] != before["text_sha"]:
                 found["open"].append(item)
+            elif item["id"] in acting:
+                found["waiting" if unsettled(item) else "open"].append(item)    # its actions are not all performed yet
             elif item["id"] in disagree:
                 if question is None or (settled(question) and question["answer"]["text"].strip().lower() == "no"):
                     found["open"].append(item)
@@ -215,11 +217,16 @@ def shape_lines(s):
                 "is reopened.")
     if s.get("kind") == "fix":
         return ["- Every open item of this run gets one entry of the assessment with `evidence` (the commit, file:line "
-                "or URL that proves it), a `why` for a disagreement.", reviewer]
+                "or URL that proves it), a `why` for a disagreement. An item that asks for something other than a code "
+                "change gets the verdict `action` with `actions`: `[{\"name\": \"tracker_task|tracker_comment|pr_reply\", "
+                "\"params\": {...}}]`; the harness performs them after the review.", reviewer]
     return ["- Items: an item of this run (an `Owner decision:` comment on its board task) is closed in your handoff: "
             "`kanban_request_review(..., metadata={\"items\": [{\"id\": \"<item id>\", \"status\": \"done\", "
             "\"evidence\": \"<commit, file:line, URL>\"}, {\"id\": \"<item id>\", \"status\": \"not_doing\", "
-            "\"reason\": \"<why>\"}]})`, one entry for every open item listed on your task.", reviewer]
+            "\"reason\": \"<why>\"}]})`, one entry for every open item listed on your task. An item that asks for "
+            "something other than a code change: `{\"id\": \"<item id>\", \"status\": \"action\", \"actions\": "
+            "[{\"name\": \"tracker_task|tracker_comment|pr_reply\", \"params\": {...}}]}`; the harness performs the "
+            "actions after the review.", reviewer]
 
 
 def item_lines(items):
@@ -252,7 +259,7 @@ def open_task(project, state_dir, s, found, problems, note=""):
         body += [note, ""]
     if s.get("kind") == "fix":
         body += [f"Write the assessment to {s['assessment']}: one entry per open item above ("
-                 "`{\"item\": \"<id>\", \"verdict\": \"fixed|fixed_differently|disagree|owner\", \"why\": \"...\", "
+                 "`{\"item\": \"<id>\", \"verdict\": \"fixed|fixed_differently|disagree|owner|action\", \"why\": \"...\", "
                  "\"reply\": null, \"evidence\": null, \"actions\": []}`), commit what changed, "
                  f"then call kanban_request_review with reviewer \"{s['reviewer']}\". Never push.", ""]
     else:
@@ -375,7 +382,7 @@ def enforce(project, state_dir, s, notify, shown=None):
     """The gate of a card or sync run, before anything is merged or pushed: re-collects the run's subjects, applies
     what the worker and the reviewer said in the done board task `shown`, and refuses past an open item. Returns the
     phase to stop with, or None to go on."""
-    from . import kanban_run
+    from . import action_run, kanban_run
     store = Store(state_dir)
     subjects = item_collection.subjects(s)
     kanban_run.recollect(project, state_dir, s)
@@ -386,7 +393,6 @@ def enforce(project, state_dir, s, notify, shown=None):
         problems = close(store, subjects, worker, s["worker"], {r.get("item") for r in requests})
         problems += register_requests(store, subjects, requests)
         confirm(store, subjects, reviewer, refusals=project.items["refusal_accepted_by"])
-        from . import action_run
         action_run.review(store, subjects, {ident: entry.get("confirmed") is True for ident, entry in last_by_id(reviewer).items()})
         action_run.step(project, store, subjects)
     return refuse(project, state_dir, s, notify, blockers(store, subjects), problems, shown)
@@ -403,15 +409,15 @@ def resume(project, state_dir, s, notify):
     """A run in `WAITING_OWNER` for its items: once every waiting item is answered, the next pass makes the worker
     task with the answers (as `ITEMS_OPEN`) and the run goes on; with nothing left open it goes back to its delivery.
     Returns the new phase or None when the run still waits."""
-    from . import kanban_run
-    from . import action_run
+    from . import action_run, kanban_run
     store = Store(state_dir)
     kanban_run.recollect(project, state_dir, s)
     action_run.step(project, store, item_collection.subjects(s))
     if s.get("kind") == "fix":
         disagree = [e["item"] for e in s.get("verified_assessment", []) if e.get("verdict") == "disagree"
                     and project.items["refusal_accepted_by"] == "owner"]
-        found = fix_blockers(store, s, disagree)
+        acting = [e["item"] for e in s.get("verified_assessment", []) if e.get("verdict") == "action"]
+        found = fix_blockers(store, s, disagree, acting)
     else:
         found = blockers(store, item_collection.subjects(s))
     if found["waiting"] or found["unreadable"]:
