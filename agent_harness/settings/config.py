@@ -8,7 +8,7 @@ from pathlib import Path
 from ..adapters.forgejo import workflow_data
 from ..accounts import assign
 from ..accounts.governor import Limits
-from ..core import language as texts
+from ..core import actions, language as texts
 
 DEFAULT_PATH = Path.home() / ".config" / "agent-harness" / "machine.toml"
 # The config repository holds what is the same on every machine: pools, tiers and limits in `harness.toml`, the
@@ -177,7 +177,7 @@ def project_file(projects_dir, name):
 
 
 def action_settings(value):
-    defaults = {'tracker_task': 'ask', 'tracker_comment': 'ask', 'pr_reply': 'auto'}
+    defaults = {name: entry['default_mode'] for name, entry in actions.ACTIONS.items()}
     if not isinstance(value, dict):
         raise ConfigError('actions must be a table')
     for name, mode in value.items():

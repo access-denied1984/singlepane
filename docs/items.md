@@ -153,7 +153,7 @@ card C changes nothing for a project that does not set it.
 
 ## 8. Actions outside the code
 - Registry `agent_harness/core/actions.py`: `ACTIONS = {name: {params: JSON Schema, default_mode: str,
-  find(project, key) -> {result: str} | None, perform(project, params, key) -> {result: str}}}`; a new action is a
+  find(project, key, params) -> {result: str} | None, perform(project, params, key) -> {result: str}}}`; a new action is a
   new entry, no change elsewhere. `key = <item id>:<text_sha first 12>:<name>:<index in the item's actions>`, so a
   new version of a reopened item gets new keys. Every built-in writes both markers, `<!-- harness -->` (§1, so it is never
   collected as an item) and `<!-- harness:<key> -->`, into what it creates (the card body, the tracker comment, the
