@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
+from .core import alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
 from .core import item_collection, language, test_gate
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -910,15 +910,20 @@ GATEWAY_HOOKS_DIR = Path(__file__).resolve().parent.parent / "gateway_hooks"
 
 
 def run_install(args):
-    """Install the harness package (pip install --user -e) and link plugins."""
-    # pip install --user -e . (the harness clone itself)
+    """Install the harness package (pip install --user -e, or a wrapper and a .pth file when python has no pip) and
+    link plugins."""
     clone_dir = Path(__file__).resolve().parent.parent
-    pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
-                         capture_output=True, text=True, timeout=120)
-    if pip.returncode:
-        print(f"harness: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
-        return 1
-    print("harness: installed")
+    if pathinstall.have_pip(sys.executable):
+        pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
+                             capture_output=True, text=True, timeout=120)
+        if pip.returncode:
+            print(f"harness: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
+            return 1
+        print("harness: installed with pip")
+    else:
+        changed = pathinstall.install_without_pip(clone_dir, sys.executable, pathinstall.user_bin(), pathinstall.user_site())
+        print("harness: installed without pip (wrapper and .pth file)" if changed
+              else "harness: already installed without pip, unchanged")
     if args.no_plugins:
         print("harness: skipping plugins (--no-plugins)")
         return 0

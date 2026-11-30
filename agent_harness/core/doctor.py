@@ -7,7 +7,10 @@ them. The model check calls the model, so it is cached for an hour while it pass
 """
 import json
 import os
+import shutil
 import subprocess
+import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -93,8 +96,8 @@ def clean_env():
     return {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
 
 
-def sh(*argv, timeout=60, env=None):
-    done = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, env=env or clean_env())
+def sh(*argv, timeout=60, env=None, cwd=None):
+    done = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, env=env or clean_env(), cwd=cwd)
     return done.returncode, (done.stdout + done.stderr).strip()
 
 
@@ -244,9 +247,28 @@ def orchestrator_answers():
     return not silent, "nobody answered these blocked tasks for 15 minutes: " + "; ".join(silent)
 
 
+def harness_command():
+    """`harness` found on PATH runs: the timer and the hooks call it by that name."""
+    path = shutil.which("harness")
+    if not path:
+        return False, "harness is not on PATH: run `harness install`"
+    code, out = sh(path, "--help")
+    return code == 0, "" if code == 0 else f"{path} does not run: {out[-200:]}"
+
+
+def harness_import():
+    """`import agent_harness.api` works from a directory that is not the clone (the Desktop plugins import it)."""
+    with tempfile.TemporaryDirectory(prefix="harness-doctor-") as outside:
+        env = {k: v for k, v in clean_env().items() if k != "PYTHONPATH"}  # the wrapper exports it; plugins have none
+        code, out = sh(sys.executable, "-c", "import agent_harness.api", cwd=outside, env=env)
+    return code == 0, "" if code == 0 else f"import agent_harness.api fails outside the clone: {out[-200:]}"
+
+
 def checks(machine):
     profiles = sorted({pool.profile for pool in machine.pools.values() if pool.profile})
-    out = [("owner channel", True, owner_channel(machine.owner_channel)),
+    out = [("harness command", True, harness_command),
+           ("harness import", True, harness_import),
+           ("owner channel", True, owner_channel(machine.owner_channel)),
            ("model pool", True, lambda: pool_model(machine, datetime.now(timezone.utc))),
            ("webhook route", True, webhook_route),
            ("worker hooks", True, worker_hooks(profiles)),
