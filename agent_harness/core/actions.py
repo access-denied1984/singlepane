@@ -117,6 +117,15 @@ def perform_reply(project, params, key):
     return {'result': url}
 
 
+def reply_context(project, item):
+    """What a reply needs from the item it answers: the PR, the source, the thread, the link and the repository."""
+    if not item['subject'].startswith('pr:'):
+        raise TrackerError(f"{item['id']}: a reply needs a pull request, the item is of {item['subject']}")
+    slug = gh('repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner', cwd=project.repo).strip()
+    return {'pr': int(item['subject'][3:]), 'source': item['source'], 'thread': item['thread'], 'ref': item['ref'],
+            'slug': slug}
+
+
 def find_reply(project, key, params):
     owner, name = params['slug'].split('/')
     fetch = item_collection.pr_fetch(pr_query(project), owner, name, params['pr'])
@@ -137,5 +146,5 @@ ACTIONS = {
     'tracker_comment': {'params': schema('card', 'text'), 'default_mode': 'ask', 'find': find_comment,
                         'perform': perform_comment},
     'pr_reply': {'params': schema('item', 'text'), 'default_mode': 'auto', 'find': find_reply,
-                 'perform': perform_reply},
+                 'perform': perform_reply, 'context': reply_context},
 }

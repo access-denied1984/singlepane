@@ -169,3 +169,12 @@ def test_pr_reply_find_raises_on_a_partial_read(monkeypatch):
     monkeypatch.setattr(actions, 'pr_query', lambda project: fake_query([], [], fail=True))
     with pytest.raises(Exception):
         actions.ACTIONS['pr_reply']['find'](PROJECT, 'k', reply_params())
+
+
+def test_pr_reply_context_comes_from_the_item(monkeypatch):
+    monkeypatch.setattr(actions, 'gh', lambda *args, cwd=None: 'o/r\n')
+    item = {'id': 'comment:7', 'subject': 'pr:12', 'source': 'thread_comment', 'thread': 'T1', 'ref': 'u'}
+    assert actions.ACTIONS['pr_reply']['context'](PROJECT, item) == {
+        'pr': 12, 'source': 'thread_comment', 'thread': 'T1', 'ref': 'u', 'slug': 'o/r'}
+    with pytest.raises(TrackerError):
+        actions.ACTIONS['pr_reply']['context'](PROJECT, dict(item, subject='run:nt-1'))
