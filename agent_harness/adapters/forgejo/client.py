@@ -59,7 +59,7 @@ class Forgejo(Transport):
     def comment(self, number, text):
         return self.call("POST", f"/issues/{number}/comments", {"body": text})
 
-    def find_action(self, kind, key):
+    def find_action(self, kind, key, card=None):
         marker = f"<!-- harness:{key} -->"
         if kind == "tracker_task":
             records = self.pages("/issues", {"state": "all", "type": "issues"})
