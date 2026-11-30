@@ -1,0 +1,153 @@
+"""`harness install` on a python without pip: a wrapper in ~/.local/bin and a .pth file in the user site."""
+import argparse
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from agent_harness import cli  # noqa: E402
+from agent_harness.core import doctor, pathinstall  # noqa: E402
+
+CLONE = Path(__file__).resolve().parent.parent
+
+
+class NoPipInstall(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="harness-nopip-"))
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.base = self.home / ".local"
+        self.bin = self.base / "bin"
+        self.site = self.base / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+
+    def install(self):
+        return pathinstall.install_without_pip(CLONE, sys.executable, self.bin, self.site)
+
+    def test_writes_wrapper_and_pth(self):
+        self.install()
+        wrapper = self.bin / "harness"
+        self.assertTrue(os.access(wrapper, os.X_OK))
+        self.assertIn(str(CLONE), wrapper.read_text())
+        self.assertIn("-P -m agent_harness", wrapper.read_text())
+        self.assertEqual((self.site / pathinstall.PTH_NAME).read_text().strip(), str(CLONE))
+
+    def test_the_wrapper_runs_the_harness(self):
+        self.install()
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"]}
+        done = subprocess.run([str(self.bin / "harness"), "--config", str(self.home / "none.toml"), "status"],
+                              capture_output=True, text=True, cwd=self.home, env=env)
+        self.assertNotIn("No module named", done.stderr)
+        self.assertIn("none.toml", done.stdout + done.stderr)   # the harness's own answer about the config
+
+    def test_the_pth_makes_the_package_importable_outside_the_clone(self):
+        self.install()
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "PYTHONUSERBASE": str(self.base)}
+        done = subprocess.run([sys.executable, "-c", "import agent_harness.api"], capture_output=True, text=True,
+                              cwd=self.home, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_second_run_changes_nothing(self):
+        first = self.install()
+        stamps = {p: p.stat().st_mtime_ns for p in (self.bin / "harness", self.site / pathinstall.PTH_NAME)}
+        second = self.install()
+        self.assertEqual(stamps, {p: p.stat().st_mtime_ns for p in stamps})
+        self.assertEqual(len(first), 2)
+        self.assertEqual(second, [])
+
+    def test_a_changed_file_is_rewritten(self):
+        self.install()
+        (self.bin / "harness").write_text("old")
+        self.assertEqual(len(self.install()), 1)
+        self.assertIn(str(CLONE), (self.bin / "harness").read_text())
+
+    def test_a_path_with_a_space_is_quoted(self):
+        clone = self.home / "my clone"
+        pathinstall.install_without_pip(clone, sys.executable, self.bin, self.site)
+        self.assertIn("'" + str(clone) + "'", (self.bin / "harness").read_text())
+
+
+class RunInstall(unittest.TestCase):
+    def args(self):
+        return argparse.Namespace(no_plugins=True, plugins_dir=None)
+
+    def test_without_pip_it_takes_the_wrapper_way_and_says_so(self):
+        out = io.StringIO()
+        with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=False), \
+                mock.patch("agent_harness.cli.pathinstall.install_without_pip", return_value=["a", "b"]) as plain, \
+                mock.patch("agent_harness.cli.subprocess.run") as run, redirect_stdout(out):
+            self.assertEqual(cli.run_install(self.args()), 0)
+        plain.assert_called_once()
+        run.assert_not_called()
+        self.assertIn("without pip", out.getvalue())
+
+    def test_a_second_run_says_nothing_changed(self):
+        out = io.StringIO()
+        with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=False), \
+                mock.patch("agent_harness.cli.pathinstall.install_without_pip", return_value=[]), redirect_stdout(out):
+            self.assertEqual(cli.run_install(self.args()), 0)
+        self.assertIn("unchanged", out.getvalue())
+
+    def test_with_pip_it_runs_pip_and_says_so(self):
+        out = io.StringIO()
+        with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=True), \
+                mock.patch("agent_harness.cli.pathinstall.install_without_pip") as plain, \
+                mock.patch("agent_harness.cli.subprocess.run", return_value=mock.Mock(returncode=0, stderr="")) as run, \
+                redirect_stdout(out):
+            self.assertEqual(cli.run_install(self.args()), 0)
+        plain.assert_not_called()
+        self.assertIn("pip", run.call_args.args[0])
+        self.assertIn("with pip", out.getvalue())
+
+    def test_have_pip_asks_the_python(self):
+        with mock.patch("agent_harness.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=1)):
+            self.assertFalse(pathinstall.have_pip("python3"))
+        with mock.patch("agent_harness.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=0)):
+            self.assertTrue(pathinstall.have_pip("python3"))
+
+
+class DoctorChecks(unittest.TestCase):
+    def test_both_checks_are_in_the_doctor_list(self):
+        names = [name for name, _, _ in doctor.checks(mock.Mock(pools={}, projects={}, owner_channel=None))]
+        self.assertIn("harness command", names)
+        self.assertIn("harness import", names)
+
+    def test_harness_missing_from_path_fails(self):
+        with mock.patch("agent_harness.core.doctor.shutil.which", return_value=None):
+            ok, detail = doctor.harness_command()
+        self.assertFalse(ok)
+        self.assertIn("PATH", detail)
+
+    def test_harness_command_that_runs_passes(self):
+        with mock.patch("agent_harness.core.doctor.shutil.which", return_value="/x/harness"), \
+                mock.patch("agent_harness.core.doctor.sh", return_value=(0, "usage")) as sh:
+            self.assertEqual(doctor.harness_command(), (True, ""))
+        self.assertEqual(sh.call_args.args[0], "/x/harness")
+
+    def test_harness_command_that_fails_reports_its_output(self):
+        with mock.patch("agent_harness.core.doctor.shutil.which", return_value="/x/harness"), \
+                mock.patch("agent_harness.core.doctor.sh", return_value=(1, "No module named agent_harness")):
+            ok, detail = doctor.harness_command()
+        self.assertFalse(ok)
+        self.assertIn("No module named", detail)
+
+    def test_import_is_tried_outside_the_clone(self):
+        with mock.patch("agent_harness.core.doctor.sh", return_value=(0, "")) as sh:
+            self.assertEqual(doctor.harness_import(), (True, ""))
+        self.assertNotEqual(Path(sh.call_args.kwargs["cwd"]).resolve(), CLONE)
+        self.assertIn("import agent_harness.api", sh.call_args.args)
+
+    def test_import_failure_is_reported(self):
+        with mock.patch("agent_harness.core.doctor.sh", return_value=(1, "ModuleNotFoundError")):
+            ok, detail = doctor.harness_import()
+        self.assertFalse(ok)
+        self.assertIn("ModuleNotFoundError", detail)
+
+
+if __name__ == "__main__":
+    unittest.main()

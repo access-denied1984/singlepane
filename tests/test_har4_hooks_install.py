@@ -313,7 +313,8 @@ class InstallCommand(unittest.TestCase):
         ``agent_harness/``."""
         from agent_harness.cli import run_install
         args = argparse.Namespace(no_plugins=False, plugins_dir=None)
-        with mock.patch("agent_harness.cli.subprocess.run") as pip_mock, \
+        with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=True), \
+                mock.patch("agent_harness.cli.subprocess.run") as pip_mock, \
                 mock.patch("agent_harness.cli.link_plugins") as link_mock:
             pip_mock.return_value = mock.Mock(returncode=0, stderr="")
             run_install(args)
