@@ -60,6 +60,7 @@ class Path_(unittest.TestCase):
 class InstallWithoutMachine(unittest.TestCase):
     def test_no_plugins_runs_before_any_config_repository_exists(self):
         with mock.patch.dict(os.environ), \
+                mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=True), \
                 mock.patch("agent_harness.cli.subprocess.run") as pip, \
                 mock.patch("agent_harness.cli.link_plugins") as link:
             os.environ.pop("HARNESS_CONFIG", None)
@@ -70,14 +71,16 @@ class InstallWithoutMachine(unittest.TestCase):
         link.assert_not_called()
 
     def test_a_failed_pip_is_reported_and_exits_1(self):
-        with mock.patch("agent_harness.cli.subprocess.run") as pip:
+        with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=True), \
+                mock.patch("agent_harness.cli.subprocess.run") as pip:
             pip.return_value = SimpleNamespace(returncode=1, stderr="boom")
             code, _, err = run_cli("--config", "/nowhere/machine.toml", "install", "--no-plugins")
         self.assertEqual(code, 1)
         self.assertIn("boom", err)
 
     def test_plugins_are_linked_unless_skipped(self):
-        with mock.patch("agent_harness.cli.subprocess.run") as pip, \
+        with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=True), \
+                mock.patch("agent_harness.cli.subprocess.run") as pip, \
                 mock.patch("agent_harness.cli.link_plugins", return_value=0) as link:
             pip.return_value = SimpleNamespace(returncode=0, stderr="")
             code, _, _ = run_cli("--config", "/nowhere/machine.toml", "install")

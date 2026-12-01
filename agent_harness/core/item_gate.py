@@ -8,7 +8,7 @@ refuses while an item is open, closed without confirmation, waiting for the owne
 import json
 from uuid import uuid4
 
-from . import alarms, item_collection
+from . import alarms, item_collection, language
 from .items import Store, now, profile
 
 ITEMS_OPEN = "ITEMS_OPEN"
@@ -309,8 +309,7 @@ def to_owner(state_dir, s, notify, found, why):
     s.pop("awaiting", None)
     kanban_run.save(state_dir, s)
     names = ", ".join(sorted({i["id"] for i in found["waiting"]}))
-    notify(f"❓ {s['ref']} «{s['title']}»: пункты ждут твоего ответа ({names}); работа стоит. "
-           "Что сделать: harness item list --waiting, ответ: harness item answer …")
+    notify(language.say("item_gate_question", ref=s["ref"], title=s["title"], names=names))
     return s["phase"]
 
 

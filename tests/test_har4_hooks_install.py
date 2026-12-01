@@ -225,6 +225,44 @@ class InstallCommand(unittest.TestCase):
             pt = self.hermes_profiles / prof / "plugins" / name
             self.assertTrue(pt.is_symlink())
 
+    def test_link_plugins_skips_deleted_profile(self):
+        from agent_harness.cli import link_plugins
+
+        ordinary = self.hermes_profiles / "profile-a" / "plugins"
+        deleted = self.hermes_profiles / ".deleted" / "plugins"
+        ordinary.mkdir(parents=True)
+        deleted.mkdir(parents=True)
+        normal_b = self.hermes_profiles / "profile-b" / "plugins"
+        normal_b.mkdir(parents=True)
+        marker = deleted.parent / "sentinel"
+        marker.write_text("untouched")
+        self.assertEqual(self._with_mock(lambda: link_plugins(str(self.plugins_dir))), 0)
+        for name in ("agent-harness", "agent-limits"):
+            self.assertTrue((ordinary / name).is_symlink())
+            self.assertTrue((normal_b / name).is_symlink())
+            self.assertEqual(marker.read_text(), "untouched")
+            self.assertFalse((deleted / name).is_symlink(), f"unexpected archived profile link: {name}")
+
+    def test_link_gateway_hooks_skips_deleted_profile(self):
+        from agent_harness.cli import link_gateway_hooks
+
+        profiles = self.hermes_profiles
+        (profiles / '.deleted').mkdir()
+        (profiles / 'normal').mkdir()
+        (profiles / 'other-normal').mkdir()
+        marker = profiles / '.deleted' / 'sentinel'
+        marker.write_text('untouched')
+        source = self.tmp / 'hooks-src'
+        (source / 'sample-hook').mkdir(parents=True)
+        global_hooks = self.tmp / 'global-hooks'
+        with mock.patch.multiple('agent_harness.cli', HERMES_PROFILES=profiles, HERMES_HOOKS=global_hooks):
+            self.assertEqual(link_gateway_hooks(str(source)), 0)
+        self.assertTrue((global_hooks / 'sample-hook').is_symlink())
+        self.assertTrue((profiles / 'normal' / 'hooks' / 'sample-hook').is_symlink())
+        self.assertTrue((profiles / 'other-normal' / 'hooks' / 'sample-hook').is_symlink())
+        self.assertEqual(marker.read_text(), 'untouched')
+        self.assertFalse((profiles / '.deleted' / 'hooks' / 'sample-hook').is_symlink(), 'unexpected archived gateway hook')
+
     def test_existing_real_dir_is_renamed(self):
         """A real directory at the link target is renamed to *.pre-split."""
         existing = self.hermes_plugins / "agent-harness"
@@ -275,7 +313,8 @@ class InstallCommand(unittest.TestCase):
         ``agent_harness/``."""
         from agent_harness.cli import run_install
         args = argparse.Namespace(no_plugins=False, plugins_dir=None)
-        with mock.patch("agent_harness.cli.subprocess.run") as pip_mock, \
+        with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=True), \
+                mock.patch("agent_harness.cli.subprocess.run") as pip_mock, \
                 mock.patch("agent_harness.cli.link_plugins") as link_mock:
             pip_mock.return_value = mock.Mock(returncode=0, stderr="")
             run_install(args)

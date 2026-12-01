@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .core import alarms, approvals, architect_split, board_requeue, old_paths, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
+from .core import alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
 from .core import item_collection, language, test_gate
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -105,7 +105,8 @@ def notifier(machine):
     owner = language.settings_of(machine)["owner"]
 
     def notify(text):
-        text = language.render(text, owner)
+        if not getattr(text, "localized", False):
+            text = language.render(text, owner)
         argv = owner_argv(machine.owner_channel, text) if machine.owner_channel else None
         if not argv:
             print(f"[owner] {text}", file=sys.stderr)
@@ -169,7 +170,7 @@ def controls_path(machine_path):
 CRON_JOBS = {"review_colleagues": "pr-review-colleagues"}   # a job that is a Hermes cron job, by its name
 
 
-def set_controls(path, change):
+def set_controls(path, change, projects=None):
     """Applies the desktop tab's JSON change (`{"queue": [...]}`, `{"jobs": {...}}`, `{"approvals": {...}}`) to the
     controls; a job that is a cron job is resumed or paused with it. A bad change raises ControlsError, writes
     nothing and touches no job."""
@@ -177,11 +178,14 @@ def set_controls(path, change):
         change = json.loads(change)
     except ValueError as error:
         raise controls.ControlsError(f"not JSON: {error}") from error
-    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals", "policy", "skip"}:
-        raise controls.ControlsError("a change has queue, jobs, approvals, policy or skip")
+    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals", "policy", "skip", "project", "reset"}:
+        raise controls.ControlsError("a change has queue, jobs, approvals, policy, skip, project or reset")
+    project = change.get("project")
+    if project is not None and (not isinstance(project, str) or projects is None or project not in projects):
+        raise controls.ControlsError(f"unknown project: {project!r}")
     out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"),
-                          policy=change.get("policy"), skip=change.get("skip"))
-    for name, value in (change.get("jobs") or {}).items():
+                          policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"))
+    for name, value in ((change.get("jobs") or {}) if project is None else {}).items():
         if name in CRON_JOBS:
             done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
                                   capture_output=True, text=True, timeout=60)
@@ -910,15 +914,20 @@ GATEWAY_HOOKS_DIR = Path(__file__).resolve().parent.parent / "gateway_hooks"
 
 
 def run_install(args):
-    """Install the harness package (pip install --user -e) and link plugins."""
-    # pip install --user -e . (the harness clone itself)
+    """Install the harness package (pip install --user -e, or a wrapper and a .pth file when python has no pip) and
+    link plugins."""
     clone_dir = Path(__file__).resolve().parent.parent
-    pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
-                         capture_output=True, text=True, timeout=120)
-    if pip.returncode:
-        print(f"harness: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
-        return 1
-    print("harness: installed")
+    if pathinstall.have_pip(sys.executable):
+        pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
+                             capture_output=True, text=True, timeout=120)
+        if pip.returncode:
+            print(f"harness: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
+            return 1
+        print("harness: installed with pip")
+    else:
+        changed = pathinstall.install_without_pip(clone_dir, sys.executable, pathinstall.user_bin(), pathinstall.user_site())
+        print("harness: installed without pip (wrapper and .pth file)" if changed
+              else "harness: already installed without pip, unchanged")
     if args.no_plugins:
         print("harness: skipping plugins (--no-plugins)")
         return 0
@@ -933,7 +942,7 @@ def link_gateway_hooks(hooks_dir):
     if not src.is_dir():
         print(f"harness: gateway hooks dir not found: {hooks_dir}", file=sys.stderr)
         return 1
-    homes = [HERMES_HOOKS, *(p / "hooks" for p in sorted(HERMES_PROFILES.iterdir()) if p.is_dir())] \
+    homes = [HERMES_HOOKS, *(p / "hooks" for p in sorted(HERMES_PROFILES.iterdir()) if p.is_dir() and not p.name.startswith("."))] \
         if HERMES_PROFILES.is_dir() else [HERMES_HOOKS]
     for hook in sorted(p for p in src.iterdir() if p.is_dir()):
         for home in homes:
@@ -977,6 +986,8 @@ def link_plugins(plugins_dir):
         if HERMES_PROFILES.is_dir():
             for profile_dir in sorted(HERMES_PROFILES.iterdir()):
                 if not profile_dir.is_dir():
+                    continue
+                if profile_dir.name.startswith("."):
                     continue
                 profile_plugins = profile_dir / "plugins"
                 profile_plugins.mkdir(parents=True, exist_ok=True)
@@ -1225,11 +1236,13 @@ def main(argv=None):
         if args.command == "controls":
             path = controls_path(args.config)
             try:
-                current = set_controls(path, args.change) if args.action == "set" else controls.load(path)
+                current = set_controls(path, args.change, machine.projects) if args.action == "set" else controls.load(path)
             except controls.ControlsError as error:
                 print(f"harness: {error}", file=sys.stderr)
                 return 2
-            current = dict(current, projects=list(machine.projects))   # the queue picker's project choice
+            current = dict(current, projects=list(machine.projects), per_project=controls.overrides(path),
+                           effective={name: {key: value for key, value in controls.load(path, name).items()
+                                             if key in ("jobs", "approvals", "policy")} for name in machine.projects})
             print(json.dumps(current, ensure_ascii=False) if getattr(args, "json", False) or args.action == "set"
                   else json.dumps(current, ensure_ascii=False, indent=2))
             return 0

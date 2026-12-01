@@ -7,10 +7,17 @@ them. The model check calls the model, so it is cached for an hour while it pass
 """
 import json
 import os
+import shutil
 import subprocess
+import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from ..accounts.endpoint import Reading
+from ..accounts.governor import pressure, verdict
+from ..accounts.usage import UsageError, read_pool
 
 OWNER_MADE = ("Stopped by the owner", "Paused by the owner")
 SILENCE = timedelta(minutes=15)
@@ -89,8 +96,8 @@ def clean_env():
     return {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
 
 
-def sh(*argv, timeout=60, env=None):
-    done = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, env=env or clean_env())
+def sh(*argv, timeout=60, env=None, cwd=None):
+    done = subprocess.run(list(argv), capture_output=True, text=True, timeout=timeout, env=env or clean_env(), cwd=cwd)
     return done.returncode, (done.stdout + done.stderr).strip()
 
 
@@ -115,10 +122,36 @@ def owner_channel(channel):
     return check
 
 
-def default_model():
-    code, out = sh("hermes", "chat", "-q", "Reply with the single word: ok", timeout=180)
-    ok = code == 0 and "ok" in out.lower()
-    return ok, "" if ok else f"the default model did not answer (the orchestrator uses it): {out[-200:]}"
+def probe_profile(profile):
+    try:
+        code, out = sh("hermes", "-p", profile, "chat", "-q", "Reply with the single word: ok", timeout=180)
+    except subprocess.TimeoutExpired:
+        return False, f"model check timed out on profile {profile}"
+    ok = code == 0 and any(line.strip().lower() == "ok" for line in out.splitlines())
+    return ok, "" if ok else f"model check got no reply from profile {profile}"
+
+
+def pool_model(machine, now):
+    """Check account limits before consulting the probe cache or starting a model session."""
+    candidates = []
+    for pool in machine.pools.values():
+        if not pool.profile or pool.by_name_only or pool.kind == "endpoint":
+            continue
+        try:
+            windows = read_pool(pool, now)
+        except (UsageError, OSError, ValueError, subprocess.TimeoutExpired):
+            continue
+        if isinstance(windows, Reading):
+            continue
+        five_hour, week = windows
+        if verdict(five_hour, week, now, machine.limits)[0]:
+            candidates.append((pressure(five_hour, week, now, machine.limits), pool.profile))
+    if not candidates:
+        return False, "no eligible cloud pool for the model check"
+    _, profile = min(candidates)
+    check = cached(HOME / "harness-doctor.json", f"model_pool:{profile}", lambda: probe_profile(profile),
+                   timedelta(hours=1), timedelta(minutes=10))
+    return check(now)
 
 
 def webhook_route():
@@ -214,11 +247,29 @@ def orchestrator_answers():
     return not silent, "nobody answered these blocked tasks for 15 minutes: " + "; ".join(silent)
 
 
+def harness_command():
+    """`harness` found on PATH runs: the timer and the hooks call it by that name."""
+    path = shutil.which("harness")
+    if not path:
+        return False, "harness is not on PATH: run `harness install`"
+    code, out = sh(path, "--help")
+    return code == 0, "" if code == 0 else f"{path} does not run: {out[-200:]}"
+
+
+def harness_import():
+    """`import agent_harness.api` works from a directory that is not the clone (the Desktop plugins import it)."""
+    with tempfile.TemporaryDirectory(prefix="harness-doctor-") as outside:
+        env = {k: v for k, v in clean_env().items() if k != "PYTHONPATH"}  # the wrapper exports it; plugins have none
+        code, out = sh(sys.executable, "-c", "import agent_harness.api", cwd=outside, env=env)
+    return code == 0, "" if code == 0 else f"import agent_harness.api fails outside the clone: {out[-200:]}"
+
+
 def checks(machine):
     profiles = sorted({pool.profile for pool in machine.pools.values() if pool.profile})
-    model = cached(HOME / "harness-doctor.json", "model", default_model, timedelta(hours=1), timedelta(minutes=10))
-    out = [("owner channel", True, owner_channel(machine.owner_channel)),
-           ("default model", True, lambda: model(datetime.now(timezone.utc))),
+    out = [("harness command", True, harness_command),
+           ("harness import", True, harness_import),
+           ("owner channel", True, owner_channel(machine.owner_channel)),
+           ("model pool", True, lambda: pool_model(machine, datetime.now(timezone.utc))),
            ("webhook route", True, webhook_route),
            ("worker hooks", True, worker_hooks(profiles)),
            ("project rules", True, project_rules(list(machine.projects.values()))),
