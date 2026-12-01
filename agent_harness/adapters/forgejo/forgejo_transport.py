@@ -290,11 +290,17 @@ class Transport:
     def pages(self, path: str, query: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         previous: list[Any] | None = None
+        expected_total = None
         for page in range(1, MAX_PAGES + 1):
             chunk, headers = self.exchange("GET", path, query={**(query or {}), "limit": PAGE_SIZE, "page": page})
             if not isinstance(chunk, list):
                 raise self.failure(f"GET {path}: ожидался список")
+            total = headers.get("X-Total-Count", "")
+            if re.fullmatch(r"[0-9]+", total):
+                expected_total = int(total)
             if not chunk:
+                if expected_total is not None and len(items) < expected_total:
+                    raise self.failure(f"GET {path}: неполный список ({len(items)} из {expected_total})")
                 return items
             keys = [item.get("id", item.get("number")) if isinstance(item, dict) else item for item in chunk]
             if keys == previous:

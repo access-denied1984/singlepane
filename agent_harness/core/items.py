@@ -90,6 +90,8 @@ class Store:
                 else:
                     changed = item["text_sha"] != sha
                     item.update(record, text_sha=sha)
+                    if changed:
+                        item["actions"] = []        # a request and its consent belong to the text they were made for
                     if changed and item["status"] != "open":
                         old = item["status"]
                         item.update(status="open", by=None, evidence=None, reason=None, closed_at=None, confirmed=None)

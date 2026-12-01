@@ -12,6 +12,7 @@ from . import alarms, item_collection, language
 from .items import Store, now, profile
 
 ITEMS_OPEN = "ITEMS_OPEN"
+ACTION_DONE = ("performed", "skipped")
 
 
 # -- what an entry says -------------------------------------------------------------------------------------
@@ -25,6 +26,13 @@ def settled(question):
     if question.get("kind") in ("refusal", "action"):
         return answer["text"].strip().lower() in ("yes", "no")
     return True
+
+
+def in_progress(item, attached=None):
+    """An item with a confirmed action that has no outcome yet: the harness performs or retries it on its next pass,
+    nobody needs to be asked or sent back. `attached` limits it to the actions attached (or not) to a verdict."""
+    return any(a.get("confirmed") and a["state"] not in ACTION_DONE and (attached is None or bool(a.get("attached")) == attached)
+               for a in item.get("actions", []))
 
 
 def unsettled(item, kinds=None):
@@ -56,7 +64,7 @@ def text_of(entry, key):
     return value.strip() if isinstance(value, str) else ""
 
 
-def close(store, subjects, entries, by):
+def close(store, subjects, entries, by, requested=()):
     """Applies the worker's `ItemClose` entries (§4) to the items of `subjects`; returns the problems that send the
     run back to the worker: an open item without an entry, an unknown id, `done` without evidence, `not_doing`
     without a reason. The valid entries close their items anyway."""
@@ -68,6 +76,17 @@ def close(store, subjects, entries, by):
         if ident not in where:
             continue
         status = entry.get("status")
+        if status == "action":
+            requests = entry.get("actions")
+            requests = requests if isinstance(requests, list) else []
+            if not requests and ident not in requested:
+                problems.append(f"{ident}: action without actions")
+                continue
+            item = next(i for i in data[where[ident]]["items"] if i["id"] == ident)
+            if item["status"] == "open" and requests:
+                from . import action_run
+                action_run.register(store, where[ident], ident, requests)
+            continue
         if status == "done":
             detail = text_of(entry, "evidence")
             if not detail:
@@ -79,7 +98,7 @@ def close(store, subjects, entries, by):
                 problems.append(f"{ident}: not_doing without a reason")
                 continue
         else:
-            problems.append(f"{ident}: status must be done or not_doing (got {status!r})")
+            problems.append(f"{ident}: status must be done, not_doing or action (got {status!r})")
             continue
         item = next(i for i in data[where[ident]]["items"] if i["id"] == ident)
         if item["status"] == "open":
@@ -91,10 +110,11 @@ def close(store, subjects, entries, by):
     return problems
 
 
-def ask(item, kind, question):
-    """A new question is always a new entry with a new `qid` and no answer."""
-    item["waiting"].append({"qid": uuid4().hex, "kind": kind, "action_index": None, "question": question,
-                            "asked_at": now(), "answer": None})
+def ask(item, kind, question, action_index=None, action_key=None):
+    """A new question is always a new entry with a new `qid` and no answer; an `action` question carries the index
+    and the key of the action it asks about, so an answer never counts for another action."""
+    item["waiting"].append({"qid": uuid4().hex, "kind": kind, "action_index": action_index, "action_key": action_key,
+                            "question": question, "asked_at": now(), "answer": None})
 
 
 def confirm(store, subjects, entries, refusals="reviewer"):
@@ -125,10 +145,11 @@ def confirm(store, subjects, entries, refusals="reviewer"):
 
 
 def blockers(store, subjects, ignore=()):
-    """`{open, unconfirmed, waiting, unreadable}` of the subjects: an open item, an item a profile closed that the
+    """`{open, unconfirmed, waiting, unreadable, acting}` of the subjects: an open item (`acting`: one whose actions the
+    harness still performs),  an item a profile closed that the
     reviewer has not confirmed, an item with a question the owner has not settled, a subject that could not be
     read. `ignore` lists item ids the caller handles itself."""
-    found = {"open": [], "unconfirmed": [], "waiting": [], "unreadable": []}
+    found = {"open": [], "unconfirmed": [], "waiting": [], "unreadable": [], "acting": []}
     for subject, data in read_all(store, subjects).items():
         if data.get("unreadable"):
             found["unreadable"].append(subject)
@@ -136,7 +157,7 @@ def blockers(store, subjects, ignore=()):
             if item["id"] in ignore:
                 continue
             if item["status"] == "open":
-                found["open"].append(item)
+                found["acting" if in_progress(item) else "open"].append(item)
             elif profile(item["by"]) and item.get("confirmed") is not True:
                 found["unconfirmed"].append(item)
             if unsettled(item, None if item["status"] == "open" else ("refusal",)):
@@ -166,10 +187,11 @@ def ask_refusals(store, s, disagree):
                 store.write(source["subject"], data)
 
 
-def fix_blockers(store, s, disagree=()):
+def fix_blockers(store, s, disagree=(), acting=(), replying=(), unperformed=True):
     """What stops the publish of a fix run: its own items are closed by the publish itself, so an item the run
     holds is a blocker only when its text changed since the reviewer saw it, or when it is a refusal (`disagree`)
-    the owner has not accepted; every other item is a blocker as for any run."""
+    the owner has not accepted, or one whose reply (`replying`) waits for the owner's yes or, with `unperformed`, is not performed yet;
+    every other item is a blocker as for any run."""
     snapshot = {i["id"]: i for i in s.get("items", [])}
     subjects = item_collection.subjects(s)
     found = blockers(store, subjects, ignore=snapshot)
@@ -181,12 +203,22 @@ def fix_blockers(store, s, disagree=()):
             question = latest_refusal(item) if item["id"] in disagree else None
             if item["text_sha"] != before["text_sha"]:
                 found["open"].append(item)
+            elif item["id"] in replying and (unsettled(item) or (unperformed and in_progress(item, attached=True))):
+                found["waiting" if unsettled(item) else "acting"].append(item)  # the reply is not published before it
+            elif item["id"] in acting:
+                found["waiting" if unsettled(item) else "acting" if in_progress(item) else "open"].append(item)
             elif item["id"] in disagree:
                 if question is None or (settled(question) and question["answer"]["text"].strip().lower() == "no"):
                     found["open"].append(item)
                 elif not settled(question):
                     found["waiting"].append(item)
     return found
+
+
+def replying_items(assessment):
+    """The ids of the assessment's items whose reply is a `pr_reply` action (the project asks before replying)."""
+    return [e["item"] for e in assessment if isinstance(e.get("reply"), str) and e["reply"]
+            and e.get("verdict") in ("fixed", "fixed_differently", "disagree")]
 
 
 def items_of(store, subjects):
@@ -204,11 +236,16 @@ def shape_lines(s):
                 "is reopened.")
     if s.get("kind") == "fix":
         return ["- Every open item of this run gets one entry of the assessment with `evidence` (the commit, file:line "
-                "or URL that proves it), a `why` for a disagreement.", reviewer]
+                "or URL that proves it), a `why` for a disagreement. An item that asks for something other than a code "
+                "change gets the verdict `action` with `actions`: `[{\"name\": \"tracker_task|tracker_comment|pr_reply\", "
+                "\"params\": {...}}]`; the harness performs them after the review.", reviewer]
     return ["- Items: an item of this run (an `Owner decision:` comment on its board task) is closed in your handoff: "
             "`kanban_request_review(..., metadata={\"items\": [{\"id\": \"<item id>\", \"status\": \"done\", "
             "\"evidence\": \"<commit, file:line, URL>\"}, {\"id\": \"<item id>\", \"status\": \"not_doing\", "
-            "\"reason\": \"<why>\"}]})`, one entry for every open item listed on your task.", reviewer]
+            "\"reason\": \"<why>\"}]})`, one entry for every open item listed on your task. An item that asks for "
+            "something other than a code change: `{\"id\": \"<item id>\", \"status\": \"action\", \"actions\": "
+            "[{\"name\": \"tracker_task|tracker_comment|pr_reply\", \"params\": {...}}]}`; the harness performs the "
+            "actions after the review.", reviewer]
 
 
 def item_lines(items):
@@ -241,7 +278,7 @@ def open_task(project, state_dir, s, found, problems, note=""):
         body += [note, ""]
     if s.get("kind") == "fix":
         body += [f"Write the assessment to {s['assessment']}: one entry per open item above ("
-                 "`{\"item\": \"<id>\", \"verdict\": \"fixed|fixed_differently|disagree|owner\", \"why\": \"...\", "
+                 "`{\"item\": \"<id>\", \"verdict\": \"fixed|fixed_differently|disagree|owner|action\", \"why\": \"...\", "
                  "\"reply\": null, \"evidence\": null, \"actions\": []}`), commit what changed, "
                  f"then call kanban_request_review with reviewer \"{s['reviewer']}\". Never push.", ""]
     else:
@@ -296,6 +333,11 @@ def refuse(project, state_dir, s, notify, found, problems=(), shown=None):
             kanban_run.save(state_dir, s)
             alarms.report(f"{s['id']}: items of {', '.join(found['unreadable'])} unreadable, the run stays")
         return s["phase"]
+    if found.get("acting") and not (found["open"] or found["unconfirmed"] or problems):
+        s.update(phase="WAITING_OWNER", items_waiting=True, error="actions are retried on the next pass")
+        s.pop("awaiting", None)     # no worker task and no return counted: the next tick performs or retries them
+        kanban_run.save(state_dir, s)
+        return s["phase"]
     store = Store(state_dir)
     ids = sorted({i["id"] for i in found["open"] + found["unconfirmed"]}) + sorted(problems)
     before = s.get("item_returns") or {}
@@ -332,19 +374,50 @@ def entries_of(shown):
     return worker, reviewer
 
 
+def requests_of(shown):
+    """The `{item, name, params}` requests of the worker's handoffs (`metadata.actions`), every round."""
+    found = []
+    for run in (shown or {}).get("runs", []):
+        metadata = run.get("metadata")
+        listed = metadata.get("actions") if isinstance(metadata, dict) and run.get("outcome") == "review_requested" else None
+        found += [r for r in listed if isinstance(r, dict)] if isinstance(listed, list) else []
+    return found
+
+
+def register_requests(store, subjects, requests):
+    """Records the handoff-level action requests on their items; returns the problems (an unknown item)."""
+    from . import action_run
+    where = {item["id"]: subject for subject, record in read_all(store, subjects).items() for item in record["items"]}
+    grouped, problems = {}, []
+    for request in requests:
+        if request.get("item") not in where:
+            problems.append(f"action request for an unknown item: {request.get('item')}")
+        else:
+            grouped.setdefault(request["item"], []).append(request)
+    for ident, listed in grouped.items():
+        item = next(i for i in store.read(where[ident])["items"] if i["id"] == ident)
+        if item["status"] == "open":
+            action_run.register(store, where[ident], ident, listed)
+    return problems
+
+
 def enforce(project, state_dir, s, notify, shown=None):
     """The gate of a card or sync run, before anything is merged or pushed: re-collects the run's subjects, applies
     what the worker and the reviewer said in the done board task `shown`, and refuses past an open item. Returns the
     phase to stop with, or None to go on."""
-    from . import kanban_run
+    from . import action_run, kanban_run
     store = Store(state_dir)
     subjects = item_collection.subjects(s)
     kanban_run.recollect(project, state_dir, s)
     problems = []
     if shown is not None:
         worker, reviewer = entries_of(shown)
-        problems = close(store, subjects, worker, s["worker"])
+        requests = requests_of(shown)
+        problems = close(store, subjects, worker, s["worker"], {r.get("item") for r in requests})
+        problems += register_requests(store, subjects, requests)
         confirm(store, subjects, reviewer, refusals=project.items["refusal_accepted_by"])
+        action_run.review(store, subjects, {ident: entry.get("confirmed") is True for ident, entry in last_by_id(reviewer).items()})
+        action_run.step(project, store, subjects)
     return refuse(project, state_dir, s, notify, blockers(store, subjects), problems, shown)
 
 
@@ -359,17 +432,21 @@ def resume(project, state_dir, s, notify):
     """A run in `WAITING_OWNER` for its items: once every waiting item is answered, the next pass makes the worker
     task with the answers (as `ITEMS_OPEN`) and the run goes on; with nothing left open it goes back to its delivery.
     Returns the new phase or None when the run still waits."""
-    from . import kanban_run
+    from . import action_run, kanban_run
     store = Store(state_dir)
     kanban_run.recollect(project, state_dir, s)
+    action_run.step(project, store, item_collection.subjects(s), hold_attached=s.get("kind") == "fix")
     if s.get("kind") == "fix":
         disagree = [e["item"] for e in s.get("verified_assessment", []) if e.get("verdict") == "disagree"
                     and project.items["refusal_accepted_by"] == "owner"]
-        found = fix_blockers(store, s, disagree)
+        acting = [e["item"] for e in s.get("verified_assessment", []) if e.get("verdict") == "action"]
+        found = fix_blockers(store, s, disagree, acting, replying_items(s.get("verified_assessment", [])), unperformed=False)
     else:
         found = blockers(store, item_collection.subjects(s))
     if found["waiting"] or found["unreadable"]:
         return None
+    if found.get("acting") and not (found["open"] or found["unconfirmed"]):
+        return None         # the pass above performed or retried what it could; the next tick goes on
     if found["open"] or found["unconfirmed"]:
         open_task(project, state_dir, s, found, [], "The owner answered the questions above.")
     elif s.get("kind") == "fix":

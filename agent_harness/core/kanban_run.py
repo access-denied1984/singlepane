@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import alarms, item_collection, item_gate, language, pr_rules
+from . import action_run, alarms, item_collection, item_gate, language, pr_rules
 from .language import say
 from . import items
 from .items import marked
@@ -860,8 +860,10 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
                 prior = next((i for i in s['items'] if i['id'] == ident), indexed[ident])
                 if indexed[ident]['text_sha'] != prior['text_sha']:
                     problems.append(f"{ident}: the text changed since the brief; read it again")
-                if entry.get('verdict') not in ('fixed', 'fixed_differently', 'disagree', 'owner'):
+                if entry.get('verdict') not in ('fixed', 'fixed_differently', 'disagree', 'owner', 'action'):
                     problems.append(f"{ident}: invalid verdict {entry.get('verdict')!r}")
+                elif entry['verdict'] == 'action' and not (isinstance(entry.get('actions'), list) and entry['actions']):
+                    problems.append(f"{ident}: action without actions")
                 elif entry['verdict'] == 'disagree' and not (entry.get('why') or '').strip():
                     problems.append(f"{ident}: disagree without a reason")
             if not problems:
@@ -875,6 +877,16 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
         if missing:
             return item_gate.refuse(project, state_dir, s, notify, _open_found(store, s),
                                     [f"{ident}: the reviewer did not confirm it" for ident in missing], shown)
+        for entry in assessment:
+            if entry['verdict'] == 'action':
+                source = next(i for i in s['items'] if i['id'] == entry['item'])
+                action_run.register(store, source['subject'], entry['item'], entry['actions'], confirmed=True)
+            elif (project.actions['pr_reply'] == 'ask' and entry.get('reply') and entry['verdict'] != 'owner'):
+                source = next(i for i in s['items'] if i['id'] == entry['item'])
+                if source['source'] != 'decision':     # the project asks before replying: the reply is an action
+                    action_run.register(store, source['subject'], entry['item'],
+                                        [{'name': 'pr_reply', 'params': {'item': entry['item'], 'text': entry['reply']}}],
+                                        confirmed=True, attached=True)
     head = git(worktree, "rev-parse", "HEAD")
     if project.verify and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") != "0":
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
@@ -949,16 +961,22 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
             raise KanbanError(f"{run_id}: invalid assessment after review ({error})") from error
     if any(item.get("verdict") == "owner" for item in assessment):
         raise KanbanError(f"{run_id}: a thread is undecided; record its verdict in {s['assessment']} first")
-    def items_stop():
-        """The gate of §5: nothing goes out past an item the run has not closed."""
+    def items_stop(allowed=True):
+        """The gate of §5: nothing goes out past an item the run has not closed. A reply the project asks about is
+        published only once the publish is allowed (`allowed`) and the owner said yes."""
         if 'items' not in s:
             return None
         recollect(project, state_dir, s)
         refused = [e['item'] for e in assessment if e.get('verdict') == 'disagree'] \
             if project.items['refusal_accepted_by'] == 'owner' else []
-        return item_gate.refuse(project, state_dir, s, notify, item_gate.fix_blockers(items.Store(state_dir), s, refused))
+        acting = [e['item'] for e in assessment if e.get('verdict') == 'action']
+        action_run.step(project, items.Store(state_dir), item_collection.subjects(s), hold_attached=not allowed)
+        replying = item_gate.replying_items(assessment) if project.actions['pr_reply'] == 'ask' else []
+        return item_gate.refuse(project, state_dir, s, notify,
+                                item_gate.fix_blockers(items.Store(state_dir), s, refused, acting, replying,
+                                                       unperformed=allowed))
 
-    stopped = items_stop()
+    stopped = items_stop(allowed=False)
     if stopped:
         return stopped
     fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))
@@ -983,6 +1001,8 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
         source = next((i for i in s.get('items', []) if i['id'] == item.get('item')), None)
         if source and source['source'] == 'decision':
             continue
+        if project.actions['pr_reply'] != 'auto':
+            continue        # off: no replies (docs/items.md §7); ask: the reply is an action performed after the owner's yes
         if source and item.get('reply') and source['source'] != 'thread_comment':
             post("api", f"repos/{s['slug']}/issues/{s['pr_number']}/comments", "-f",
                  f"body={marked(source['ref'] + chr(10) + chr(10) + item['reply'])}", cwd=worktree)
@@ -1012,7 +1032,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
             with store.locked(subject):
                 data = store.read(subject)
                 target = next(i for i in data['items'] if i['id'] == entry['item'])
-                if target['status'] != 'open' or target['text_sha'] != source['text_sha']:
+                if entry['verdict'] == 'action' or target['status'] != 'open' or target['text_sha'] != source['text_sha']:
                     continue
                 is_fixed = entry['verdict'] in ('fixed', 'fixed_differently')
                 detail = (entry.get('evidence') or s['ready']) if is_fixed else entry['why']
