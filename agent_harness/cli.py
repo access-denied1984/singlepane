@@ -917,6 +917,9 @@ def run_install(args):
     """Install the harness package (pip install --user -e, or a wrapper and a .pth file when python has no pip) and
     link plugins."""
     clone_dir = Path(__file__).resolve().parent.parent
+    if clone_dir.parent.name == ".worktrees" and (clone_dir / ".git").is_file() and not getattr(args, "from_worktree", False):
+        print(f"harness: install from the main clone {clone_dir.parent.parent}, or pass --from-worktree", file=sys.stderr)
+        return 1
     if pathinstall.have_pip(sys.executable):
         pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
                              capture_output=True, text=True, timeout=120)
@@ -925,7 +928,8 @@ def run_install(args):
             return 1
         print("harness: installed with pip")
     else:
-        changed = pathinstall.install_without_pip(clone_dir, sys.executable, pathinstall.user_bin(), pathinstall.user_site())
+        target, stale = pathinstall.site_dirs()
+        changed = pathinstall.install_without_pip(clone_dir, sys.executable, pathinstall.user_bin(), target, stale)
         print("harness: installed without pip (wrapper and .pth file)" if changed
               else "harness: already installed without pip, unchanged")
     if args.no_plugins:
@@ -1162,6 +1166,8 @@ def main(argv=None):
     install = commands.add_parser("install", help="install the harness package and link plugins into ~/.hermes/plugins/ and every profile")
     install.add_argument("--no-plugins", action="store_true",
                          help="only install the harness package, skip plugin linking")
+    install.add_argument("--from-worktree", action="store_true",
+                         help="allow installation from a worktree instead of the main clone")
     install.add_argument("--plugins-dir", default=None,
                          help="path to the plugins source directory (default: ../plugins in the harness clone)")
     args = parser.parse_args(argv)

@@ -65,7 +65,7 @@ class InstallWithoutMachine(unittest.TestCase):
                 mock.patch("agent_harness.cli.link_plugins") as link:
             os.environ.pop("HARNESS_CONFIG", None)
             pip.return_value = SimpleNamespace(returncode=0, stderr="")
-            code, out, err = run_cli("--config", "/nowhere/machine.toml", "install", "--no-plugins")
+            code, out, err = run_cli("--config", "/nowhere/machine.toml", "install", "--no-plugins", "--from-worktree")
         self.assertEqual(code, 0, err)
         pip.assert_called_once()
         link.assert_not_called()
@@ -74,7 +74,7 @@ class InstallWithoutMachine(unittest.TestCase):
         with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=True), \
                 mock.patch("agent_harness.cli.subprocess.run") as pip:
             pip.return_value = SimpleNamespace(returncode=1, stderr="boom")
-            code, _, err = run_cli("--config", "/nowhere/machine.toml", "install", "--no-plugins")
+            code, _, err = run_cli("--config", "/nowhere/machine.toml", "install", "--no-plugins", "--from-worktree")
         self.assertEqual(code, 1)
         self.assertIn("boom", err)
 
@@ -83,7 +83,7 @@ class InstallWithoutMachine(unittest.TestCase):
                 mock.patch("agent_harness.cli.subprocess.run") as pip, \
                 mock.patch("agent_harness.cli.link_plugins", return_value=0) as link:
             pip.return_value = SimpleNamespace(returncode=0, stderr="")
-            code, _, _ = run_cli("--config", "/nowhere/machine.toml", "install")
+            code, _, _ = run_cli("--config", "/nowhere/machine.toml", "install", "--from-worktree")
         self.assertEqual(code, 0)
         link.assert_called_once()
 
