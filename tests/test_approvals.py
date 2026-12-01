@@ -34,6 +34,19 @@ class Gate(unittest.TestCase):
         conn.commit()
         conn.close()
 
+    def test_keyed_question_reopens_unanswered_and_preserves_answers(self):
+        key = "harness:blocked:t_1"
+        approvals.ask(key, "Title", "Question", "file:///draft", db=self.db, pin=self.pin)
+        self.assertEqual(self.pinned[-1][-2:], ["--dedupe-key", key])
+        self.answer("blocked:t_1", "done", None)
+        approvals.ask(key, "Title", "Question", None, db=self.db, pin=self.pin)
+        self.assertEqual(len(self.pinned), 2)
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("UPDATE pins SET answer='yes' WHERE dedupe_key=?", (key,))
+        self.assertEqual(approvals.answer(key, db=self.db), "yes")
+        approvals.ask(key, "Title", "Question", None, db=self.db, pin=self.pin)
+        self.assertEqual(len(self.pinned), 2)
+
     def test_auto_goes_at_once_and_pins_nothing(self):
         self.assertEqual(self.ask(), "go")
         self.assertEqual(self.pinned, [])

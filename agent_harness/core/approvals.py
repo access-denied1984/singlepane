@@ -49,6 +49,20 @@ def pinned(db, key):
     return row
 
 
+def answer(key, *, db=DB):
+    row = pinned(db, key)
+    if row and row[0] == "done" and (row[1] or "").strip():
+        return row[1]
+    return None
+
+
+def ask(key, title, question, link=None, *, db=DB, pin=corkboard_pin):
+    if answer(key, db=db) is not None:
+        return
+    return pin(["hermes", "corkboard", "add", title, "--kind", "yes_no", "--question", question,
+                *(["--link", link] if link else []), "--dedupe-key", key])
+
+
 def gate(controls_path, action, subject, *, title, question, link=None, db=DB, pin=corkboard_pin, notify=None):
     """`go`, `wait` or `stop` for one action on one subject (a run and its commit, a PR and its head)."""
     loaded = controls.load(controls_path)
