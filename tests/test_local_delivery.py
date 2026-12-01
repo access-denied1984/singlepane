@@ -182,7 +182,7 @@ class LocalCase(unittest.TestCase):
         return kanban_run.deliver(self.project, self.state_dir, run_id, self.tracker, self.sent.append,
                                   open_pr=self.no_pr, gate=self.gate, qa=self.check_for)
 
-    def gate(self, action, subject, *, title, question, link=None):
+    def gate(self, project, action, subject, *, title, question, link=None):
         self.asked.append((action, subject))
         return self.answer
 

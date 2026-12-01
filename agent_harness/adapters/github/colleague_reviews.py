@@ -49,7 +49,7 @@ def payload(sha, review):
                          for c in review.get("comments") or []]}
 
 
-def run(state, gate, head_of, post, notify):
+def run(state, gate, head_of, post, notify, *, projects):
     keep = []
     for item in load(state):
         pr, sha = item["pr"], item["sha"]
@@ -61,7 +61,8 @@ def run(state, gate, head_of, post, notify):
         except (OSError, ValueError, KeyError, TypeError) as error:
             notify(say("review_unreadable", pr=pr, author=item["author"], error=error))
             continue
-        verdict = gate("post_review", f"{pr}@{sha}", title=f"Post the review of PR #{pr} ({item['author']})?",
+        project = next((name for name, p in projects.items() if Path(p.repo).resolve() == Path(item['repo']).resolve()), None)
+        verdict = gate(project, "post_review", f"{pr}@{sha}", title=f"Post the review of PR #{pr} ({item['author']})?",
                        question=f"«{item['title']}»: {item['summary']}. Draft: {item['review_file']}. "
                                 "Yes posts it as written.",
                        link=f"https://github.com/{repo_slug(item['repo'])}/pull/{pr}" if item["repo"] else None)

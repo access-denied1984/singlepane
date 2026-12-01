@@ -519,7 +519,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     if not dry_run and jobs["review_colleagues"]:
         try:
             colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify),
-                                  colleague_reviews.gh_head, colleague_reviews.gh_post, notify)
+                                  colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects=machine.projects)
         except (subprocess.CalledProcessError, OSError) as error:
             alarms.report(f"colleague reviews not handled: {error}")
     if not dry_run and jobs["comments_to_me"]:

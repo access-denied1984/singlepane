@@ -80,9 +80,9 @@ def ask(key, title, question, link=None, *, db=DB, pin=corkboard_pin, since=None
                 *(["--link", link] if link else []), "--dedupe-key", key])
 
 
-def gate(controls_path, action, subject, *, title, question, link=None, db=DB, pin=corkboard_pin, notify=None):
+def gate(controls_path, project, action, subject, *, title, question, link=None, db=DB, pin=corkboard_pin, notify=None):
     """`go`, `wait` or `stop` for one action on one subject (a run and its commit, a PR and its head)."""
-    loaded = controls.load(controls_path)
+    loaded = controls.load(controls_path, project)
     asks = loaded["approvals"].get(action) == "ask" \
         or (action == "publish_fixes" and loaded["policy"]["on_comment"] == "ask")   # policy: the owner decides
     if not asks:

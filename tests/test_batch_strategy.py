@@ -93,7 +93,7 @@ class BatchCase(LocalCase):
     def ref(self, name=BRANCH):
         return git(self.repo, "rev-parse", f"refs/heads/{name}")
 
-    def gate(self, action, subject, *, title, question, link=None):
+    def gate(self, project, action, subject, *, title, question, link=None):
         """`approvals.gate`: what the owner answered to this question (`go`, `wait` or `stop`)."""
         self.asked.append((action, subject))
         return self.answer

@@ -468,7 +468,7 @@ def live_gate(project, state_dir, s, port, notify, head, gate, qa, tracker):
         verdict, phase = check_result(project, state_dir, s, notify, head, "before",
                                       step_of(project, state_dir, s, tracker, qa), s["branch"])
         return phase if verdict is None else None
-    answer = gate("merge", f"{s['id']}@{head[:12]}", link=getattr(tracker, "url", lambda n: None)(s["number"]),
+    answer = gate(project.name, "merge", f"{s['id']}@{head[:12]}", link=getattr(tracker, "url", lambda n: None)(s["number"]),
                   **merge_question(s, head))
     if answer == "stop":
         return declined(state_dir, s, notify, head)
@@ -710,7 +710,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     box = {}
 
     def ask(at):
-        return gate("merge", f"{s['id']}@{at[:12]}", link=getattr(tracker, "url", lambda n: None)(s["number"]),
+        return gate(project.name, "merge", f"{s['id']}@{at[:12]}", link=getattr(tracker, "url", lambda n: None)(s["number"]),
                     title=f"Merge the batch {batch['branch']} into {s['target']}?",
                     question=f"«{s['title']}»: the final check passed at {at[:9]}. Yes merges the batch into the local "
                              f"{s['target']}; its live check follows the merge.")

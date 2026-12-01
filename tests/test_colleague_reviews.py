@@ -27,12 +27,24 @@ class Pending(unittest.TestCase):
                               author="rkot1", title="fix: rule writes", summary="request changes, 2 blockers")
 
     def run_pass(self, verdict, head="abc"):
-        def gate(action, subject, **kw):
+        def gate(project, action, subject, **kw):
             self.asked.append((action, subject, kw["title"]))
             return verdict
         return colleague_reviews.run(self.state, gate, lambda repo, pr: head,
                                      lambda repo, pr, sha, review: self.posted.append((pr, sha, review)),
-                                     self.sent.append)
+                                     self.sent.append, projects={})
+
+    def test_unknown_repo_uses_default_controls(self):
+        from agent_harness.core import approvals, controls
+        self.add()
+        path = self.state.with_name('controls.json')
+        controls.update(path, project='other', approvals={'post_review': 'auto'})
+        colleague_reviews.run(self.state, lambda project, *args, **kw: approvals.gate(
+            path, project, *args, db=self.state.with_name('missing.db'), pin=lambda _: None, **kw),
+            lambda repo, pr: 'abc', lambda *args: self.posted.append(args), self.sent.append,
+            projects={})
+        self.assertEqual(self.posted, [])
+        self.assertEqual(len(colleague_reviews.load(self.state)), 1)
 
     def test_it_waits_for_the_answer_then_posts_the_draft_at_its_head(self):
         self.add()
@@ -70,8 +82,8 @@ class Refused(Pending):
         self.add()
         def refuse(repo, pr, sha, review):
             raise colleague_reviews.PostError("HTTP 422: line not in the diff")
-        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append)
-        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append)
+        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append, projects={})
+        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append, projects={})
         self.assertEqual(len(self.sent), 1)
         self.assertIn("422", self.sent[0])
 

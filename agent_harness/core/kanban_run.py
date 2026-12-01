@@ -45,7 +45,7 @@ def recollect(project, state_dir, s):
     item_collection.recollect(project, items.Store(state_dir), s)
 
 
-def no_gate(action, subject, **question):
+def no_gate(project, action, subject, **question):
     """Approvals for callers that have none (approvals.gate is the owner's): every action goes."""
     return "go"
 
@@ -1006,7 +1006,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
         return stopped
     fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))
     declined = sum(1 for item in assessment if item.get("verdict") == "disagree")
-    verdict = gate("publish_fixes", f"{s['id']}@{s.get('ready', '')[:9]}",
+    verdict = gate(project.name, "publish_fixes", f"{s['id']}@{s.get('ready', '')[:9]}",
                    title=publish_title(s, owner),
                    question=publish_question(s, assessment, owner),
                    link=s.get("url"))
@@ -1402,7 +1402,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     problem = pr_text_problem(text, language.settings_of(project)["colleagues"])
     if problem:
         return verify_failed(project, state_dir, s, problem, notify)
-    verdict = gate("open_pr", f"{s['id']}@{head[:9]}", title=f"Open the PR of {s['ref']}?",
+    verdict = gate(project.name, "open_pr", f"{s['id']}@{head[:9]}", title=f"Open the PR of {s['ref']}?",
                    question=f"«{s['title']}»: review and the project check passed at {head[:9]}. Yes pushes the branch "
                             "and opens the PR with its reviewers.",
                    link=getattr(tracker, "url", lambda number: None)(s["number"]))
@@ -1549,7 +1549,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
     if not item_gate.clear(item_gate.merge_blockers(project, state_dir, s)):
         return          # an item of the PR or of its run is open, unconfirmed, waiting or unreadable: nothing is merged
     sha = info["headRefOid"]
-    verdict = gate("merge", f"{info['number']}@{sha}", title=f"Merge PR #{info['number']}?",
+    verdict = gate(project.name, "merge", f"{info['number']}@{sha}", title=f"Merge PR #{info['number']}?",
                    question=f"{s['ref']} «{s['title']}»: approved, checks green, base {base}. Yes merges it "
                             "(a merge commit, this head only).", link=s["pr"])
     if verdict != "go":
