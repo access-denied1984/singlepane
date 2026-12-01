@@ -9,6 +9,26 @@ from agent_harness.settings import config
 from agent_harness.core import controls
 
 
+def test_tick_reads_background_jobs_for_each_project(tmp_path):
+    projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
+                                     tracker='acmetrack', delivery='pr') for name in ('a', 'b')}
+    machine = config.Machine({}, {}, None, projects)
+    path = tmp_path / 'controls.json'
+    controls.update(path, jobs={'comments_to_me': True, 'stack_sync': True, 'pr_fixes': True})
+    controls.update(path, project='a', jobs={'stack_sync': False, 'pr_fixes': False})
+    controls.update(path, project='b', jobs={'comments_to_me': False})
+    with patch.object(cli.workers, 'reconcile'), patch.object(cli.kanban_run, 'sweep', return_value={}), \
+         patch.object(cli, 'active_runs', return_value=0), patch.object(cli, 'doctor_pass', return_value={'stop': False, 'problems': []}), \
+         patch.object(cli.modes, 'allowed', return_value=(0, '')), \
+         patch.object(cli.modes, 'effective', return_value={'kind': 'nonstop', 'max_active': 2}), \
+         patch.object(cli, 'start_pr_fixes', return_value=0), \
+         patch.object(cli, 'pin_comments', return_value=[]) as pin, \
+         patch.object(cli, 'sync_stacks', return_value={}) as sync:
+        cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json')
+    assert [(call.args[0].name, call.args[1]) for call in pin.call_args_list] == [('a', False)]
+    assert [call.args[1].name for call in sync.call_args_list] == ['b']
+
+
 @pytest.mark.parametrize('mixed,initial,budget,expected', [
     ('mixed', 0, 3, [('fix', 'a'), ('card', 'b'), ('fix', 'b')]),
     ('mixed', 1, 3, [('card', 'b'), ('fix', 'b')]),

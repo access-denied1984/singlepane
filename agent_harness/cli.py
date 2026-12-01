@@ -523,19 +523,21 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                                   colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects=machine.projects)
         except (subprocess.CalledProcessError, OSError) as error:
             alarms.report(f"colleague reviews not handled: {error}")
-    if not dry_run and jobs["comments_to_me"]:
+    if not dry_run:
         for project in machine.projects.values():
-            if not delivery.uses_prs(project):      # it reads GitHub: a preview or a local project has none
+            project_jobs = controls.load(controls_path_of_mode(mode_file), project.name)["jobs"]
+            if not project_jobs["comments_to_me"] or not delivery.uses_prs(project):
                 continue
             try:
-                pinned = pin_comments(project, jobs["pr_fixes"])
+                pinned = pin_comments(project, project_jobs["pr_fixes"])
                 if pinned:
                     print(f"{project.name}: {len(pinned)} comment(s) to the owner pinned")
             except (subprocess.CalledProcessError, OSError, ValueError, tracker.TrackerError) as error:
                 alarms.report(f"comments to the owner in {project.name} not read: {error}")
-    if not dry_run and modes.effective(mode, now)["kind"] != "pause" \
-            and controls.load(controls_path_of_mode(mode_file))["jobs"]["stack_sync"]:
+    if not dry_run and modes.effective(mode, now)["kind"] != "pause":
         for project in pr_projects(machine):
+            if not controls.load(controls_path_of_mode(mode_file), project.name)["jobs"]["stack_sync"]:
+                continue
             try:
                 for number, what in sync_stacks(machine, project, notify).items():
                     print(f"PR #{number} {what}")
