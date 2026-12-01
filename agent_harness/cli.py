@@ -464,12 +464,14 @@ def collect_project_items(project, store):
     return numbers
 
 
-def start_pr_fixes(machine, budget, notify, mode_file):
+def start_pr_fixes(machine, budget, notify, mode_file, project=None):
     """Collect and schedule open PR items under the per-project collection lock."""
     from .core.items import Store
     started = 0
     projects = pr_projects(machine)
     projects += [p for p in getattr(machine, 'projects', {}).values() if delivery.acts(p) and not delivery.uses_prs(p)]
+    if project is not None:
+        projects = [p for p in projects if p.name == project]
     for project in projects:
         state_dir = state_dir_of(project.repo)
         store = Store(state_dir)
