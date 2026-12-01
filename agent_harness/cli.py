@@ -540,6 +540,10 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                     print(f"PR #{number} {what}")
             except (subprocess.CalledProcessError, kanban_run.KanbanError, OSError) as error:
                 alarms.report(f"stack sync of {project.name} stopped: {error}")
+    project_limits = {name: controls.load(controls_path_of_mode(mode_file), name)['max_active'] for name in machine.projects}
+    project_active = {name: active_runs(machine, name) for name in machine.projects}
+    capacity = {name: budget if limit is None else max(0, min(budget, limit - project_active[name]))
+                for name, limit in project_limits.items()}
     policy = controls.load(controls_path_of_mode(mode_file))["policy"]
     fixes_first = policy["priority"].index("pr_fixes") < policy["priority"].index("cards")
     fixes_on = not dry_run and jobs["pr_fixes"] and budget > 0
@@ -594,8 +598,14 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
                 if not (e["kind"] == "card" and e["project"] == project.name and e["number"] in done)])
         if dry_run or not acts:
             if as_json:
-                queue += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
-                           "title": planned.titles[number], "on_prs": stack} for number, stack in ready]
+                at_limit = (dry_run and project_limits[project.name] is not None and
+                            project_active[project.name] >= project_limits[project.name])
+                if at_limit:
+                    waiting += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
+                                 "reason": {"kind": "project-limit", "cards": []}} for number, _ in ready]
+                else:
+                    queue += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
+                               "title": planned.titles[number], "on_prs": stack} for number, stack in ready]
                 waiting += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
                              "reason": {"kind": wait.kind, "cards": list(wait.cards)}}
                             for number, wait in planned.waiting.items()]
@@ -651,7 +661,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     if fixes_on and not fixes_first:
         budget -= start_pr_fixes(machine, budget, notify, mode_file)
     if as_json:
-        print(json.dumps({"queue": queue, "waiting": waiting, "titles": titles, "may_start": budget, "problems": health["problems"]},
+        print(json.dumps({"queue": queue, "waiting": waiting, "titles": titles, "may_start": budget,
+                          "may_start_by_project": capacity, "problems": health["problems"]},
                          ensure_ascii=False))
     return 0
 
