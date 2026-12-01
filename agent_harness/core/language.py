@@ -33,8 +33,19 @@ def _format(language, key, fields):
 def render(value, language):
     """`value` in `language` when it is a `Text`; any other value is returned as it is."""
     if isinstance(value, Text):
-        return _format(language, value.key, value.fields)
+        result = Text(_format(language, value.key, value.fields))
+        result.__dict__.update(value.__dict__)
+        return result
     return value
+
+
+def audience(text, project):
+    if not isinstance(text, Text):
+        return "owner"
+    overrides = getattr(project, "messages", {}) if project is not None else {}
+    if text.key == "ask_hermes":
+        return "owner"
+    return overrides.get(text.key, AUDIENCE[text.key])
 
 
 NAMES = {"ru": "Russian", "en": "English"}
@@ -65,6 +76,9 @@ def check(language):
 
 
 RU = {
+    "item_gate_question": "❓ {ref} «{title}»: пункты ждут твоего ответа ({names}); работа стоит. "
+                          "Что сделать: harness item list --waiting, ответ: harness item answer …",
+    "ask_hermes": "{text}{error}\nЧто сделать: скажи Hermes в чате «разберись с {id}».",
     "cycle": "⚠️ Эпик «{epic}»: связи «блокирует» образуют цикл, эти карточки не стартуют: {cards}.\n"
              "Что сделать: скажи architect, какую связь убрать.",
     "start_failed": "⚠️ {ref} «{title}» не запустилась сама: {error}\n"
@@ -181,6 +195,9 @@ RU = {
 }
 
 EN = {
+    "item_gate_question": "❓ {ref} “{title}”: items await your answer ({names}); work is stopped. "
+                          "What to do: harness item list --waiting, answer: harness item answer …",
+    "ask_hermes": "{text}{error}\nWhat to do: tell Hermes in the chat “sort out {id}”.",
     "cycle": "⚠️ Epic “{epic}”: the “blocks” relations form a cycle, these cards will not start: {cards}.\n"
              "What to do: tell the architect which relation to remove.",
     "start_failed": "⚠️ {ref} “{title}” did not start by itself: {error}\n"
@@ -298,3 +315,32 @@ EN = {
 }
 
 CATALOG = {"ru": RU, "en": EN}
+
+AUDIENCE = {
+    "cycle": "owner", "start_failed": "owner", "started": "info", "started_on": "info",
+    "stack_sync": "info", "sync_started": "info", "sync_conflict": "info", "sync_check_fails": "info",
+    "sync_done": "info", "doctor_fixed": "info", "item_waiting": "owner", "fix_started": "info",
+    "health_stop": "orchestrator", "waiter_ready": "owner", "approval_message": "owner",
+    "split_ready": "owner", "split_failed": "owner", "review_unreadable": "owner", "review_refused": "owner",
+    "review_sent": "info", "task_done": "info", "publish_title": "owner", "yes_no_publish": "owner",
+    "q_head": "owner", "remarks_one": "owner", "remarks_few": "owner", "remarks_many": "owner",
+    "q_disputed": "owner", "q_none_disputed": "owner", "q_no_file": "owner", "q_reviewer_says": "owner",
+    "q_remark": "owner", "q_owner_decides": "owner", "pr_replies": "info", "pr_asked_again": "info",
+    "pr_published": "info", "no_commit": "owner", "declined": "info", "old_base": "owner", "pr_open": "info",
+    "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info",
+    "no_release": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
+    "what_local": "info", "what_pr": "info", "ld_stop": "orchestrator", "ld_wait": "info",
+    "ld_held": "orchestrator", "ld_nobody": "info", "ld_dirty": "orchestrator", "ld_wrong_branch": "orchestrator",
+    "ld_detached": "info", "ld_live_failed": "orchestrator", "ld_lease_expired": "orchestrator",
+    "ld_step_unconfirmed": "info", "ld_step_broken": "orchestrator", "ld_check_running": "info",
+    "ld_before": "info", "ld_after": "info", "ld_declined": "info", "ld_owner_word": "owner",
+    "ld_lock_busy": "info", "ld_git_refused": "orchestrator", "ld_status_not_written": "info",
+    "ld_merged_live": "info", "ld_merged": "info", "ld_no_allocation": "orchestrator",
+    "ld_dirty_tree": "orchestrator", "ld_qa_running": "info", "ld_qa_no_result": "orchestrator",
+    "ld_merge_failed": "info", "ld_live_failed_batch": "orchestrator", "ld_cleanup_unconfirmed": "orchestrator",
+    "ld_delete_unconfirmed": "info", "ld_batch_refuses": "orchestrator", "ld_owner_word_batch": "owner",
+    "ld_batch_check": "info", "ld_in_batch": "info", "ld_batch_merged_waits": "info", "ld_batch_done": "info",
+    "ld_batch_live": "info", "mode_pause": "info", "mode_busy": "info", "mode_outside": "info",
+    "mode_next": "info", "mode_nonstop": "info", "mode_window": "info", "mode_until": "info",
+    "mode_running": "info", "mode_why": "info", "item_gate_question": "owner", "ask_hermes": "owner",
+}
