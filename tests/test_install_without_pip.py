@@ -48,7 +48,7 @@ class NoPipInstall(unittest.TestCase):
     def test_the_pth_makes_the_package_importable_outside_the_clone(self):
         self.install()
         env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "PYTHONUSERBASE": str(self.base)}
-        done = subprocess.run([sys.executable, "-c", "import agent_harness.api"], capture_output=True, text=True,
+        done = subprocess.run([sys._base_executable, "-c", "import agent_harness.api"], capture_output=True, text=True,
                               cwd=self.home, env=env)
         self.assertEqual(done.returncode, 0, done.stderr)
 
@@ -74,7 +74,7 @@ class NoPipInstall(unittest.TestCase):
 
 class RunInstall(unittest.TestCase):
     def args(self):
-        return argparse.Namespace(no_plugins=True, plugins_dir=None)
+        return argparse.Namespace(no_plugins=True, plugins_dir=None, from_worktree=True)
 
     def test_without_pip_it_takes_the_wrapper_way_and_says_so(self):
         out = io.StringIO()
@@ -109,6 +109,76 @@ class RunInstall(unittest.TestCase):
             self.assertFalse(pathinstall.have_pip("python3"))
         with mock.patch("agent_harness.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=0)):
             self.assertTrue(pathinstall.have_pip("python3"))
+
+    def test_enabled_user_site_is_chosen_and_old_purelib_entry_removed(self):
+        with tempfile.TemporaryDirectory(prefix="harness-sites-") as temp:
+            root = Path(temp)
+            user, purelib = root / "user", root / "purelib"
+            purelib.mkdir()
+            (purelib / pathinstall.PTH_NAME).write_text("stale\n")
+            args = self.args()
+            args.from_worktree = True
+            with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=False), \
+                    mock.patch("agent_harness.core.pathinstall.site.ENABLE_USER_SITE", True), \
+                    mock.patch("agent_harness.core.pathinstall.site.getusersitepackages", return_value=str(user)), \
+                    mock.patch("sysconfig.get_paths", return_value={"purelib": str(purelib)}), \
+                    mock.patch("agent_harness.cli.pathinstall.user_bin", return_value=root / "bin"), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.run_install(args), 0)
+            self.assertEqual((user / pathinstall.PTH_NAME).read_text().strip(), str(CLONE))
+            self.assertFalse((purelib / pathinstall.PTH_NAME).exists())
+
+
+class InstallIntegration(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="harness-install-")
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        self.env = {"HOME": str(self.home), "PATH": os.environ["PATH"],
+                    "PYTHONUSERBASE": str(self.home / "userbase"), "PYTHONPATH": str(CLONE)}
+
+    def run_python(self, python, *args, env=None):
+        return subprocess.run([str(python), *args], cwd=self.home, env=env or self.env,
+                              capture_output=True, text=True)
+
+    def test_venv_install_imports_and_removes_stale_user_pth(self):
+        venv = self.home / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        python = venv / "bin" / "python"
+        info = self.run_python(python, "-c", "import site,sysconfig; print(site.getusersitepackages()); print(sysconfig.get_paths()['purelib'])")
+        self.assertEqual(info.returncode, 0, info.stderr)
+        user_site, purelib = map(Path, info.stdout.splitlines())
+        user_site.mkdir(parents=True)
+        (user_site / pathinstall.PTH_NAME).write_text("stale\n")
+        install = self.run_python(python, "-m", "agent_harness", "install", "--no-plugins", "--from-worktree")
+        self.assertEqual(install.returncode, 0, install.stderr)
+        pth = purelib / pathinstall.PTH_NAME
+        self.assertEqual(pth.read_text().strip(), str(CLONE))
+        self.assertFalse((user_site / pathinstall.PTH_NAME).exists())
+        clean_env = {k: v for k, v in self.env.items() if k != "PYTHONPATH"}
+        imported = self.run_python(python, "-c", "import agent_harness.api", env=clean_env)
+        self.assertEqual(imported.returncode, 0, imported.stderr)
+        stamp = pth.stat().st_mtime_ns
+        again = self.run_python(python, "-m", "agent_harness", "install", "--no-plugins", "--from-worktree")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("unchanged", again.stdout)
+        self.assertEqual(pth.stat().st_mtime_ns, stamp)
+
+    def test_install_from_worktree_is_refused_before_any_writes(self):
+        repo = self.home / "clone"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-q", "--allow-empty", "-m", "initial"], check=True)
+        worktree = repo / ".worktrees" / "task"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(worktree)], check=True)
+        shutil.copytree(CLONE / "agent_harness", worktree / "agent_harness")
+        env = dict(self.env, PYTHONPATH=str(worktree))
+        result = self.run_python(sys.executable, "-m", "agent_harness", "install", "--no-plugins", env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(repo), result.stderr)
+        self.assertIn("--from-worktree", result.stderr)
+        self.assertFalse((self.home / ".local").exists())
 
 
 class DoctorChecks(unittest.TestCase):

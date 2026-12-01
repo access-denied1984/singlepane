@@ -1,4 +1,4 @@
-"""Installing the harness on a python without pip: a wrapper in ``~/.local/bin`` and a ``.pth`` file in the user site.
+"""Installing the harness without pip: a wrapper and a .pth file in an active site-packages directory.
 
 The wrapper puts the clone on ``PYTHONPATH`` and runs ``python -P -m agent_harness``; the ``.pth`` file makes
 ``import agent_harness`` work from any directory. Both are rewritten only when their text differs.
@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import site
 import sys
+import sysconfig
 from pathlib import Path
 
 PTH_NAME = "agent-harness.pth"
@@ -41,8 +42,20 @@ def _write(path, text, mode):
     return True
 
 
-def install_without_pip(clone, python, bin_dir, site_dir):
+def install_without_pip(clone, python, bin_dir, site_dir, stale_site_dir=None):
     """Writes the wrapper and the .pth file; returns the paths that changed (none on a repeated run)."""
     files = [(Path(bin_dir) / "harness", wrapper_text(clone, python), 0o755),
              (Path(site_dir) / PTH_NAME, f"{clone}\n", 0o644)]
-    return [path for path, text, mode in files if _write(path, text, mode)]
+    changed = [path for path, text, mode in files if _write(path, text, mode)]
+    if stale_site_dir is not None:
+        stale = Path(stale_site_dir) / PTH_NAME
+        if stale != files[1][0] and (stale.exists() or stale.is_symlink()):
+            stale.unlink()
+            changed.append(stale)
+    return changed
+
+
+def site_dirs():
+    user = user_site()
+    purelib = Path(sysconfig.get_paths()["purelib"])
+    return (user, purelib) if site.ENABLE_USER_SITE else (purelib, user)

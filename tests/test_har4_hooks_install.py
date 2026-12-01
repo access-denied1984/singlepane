@@ -299,7 +299,7 @@ class InstallCommand(unittest.TestCase):
     def test_no_plugins_skips_links(self):
         """--no-plugins only installs; link_plugins is not called."""
         from agent_harness.cli import run_install
-        args = argparse.Namespace(no_plugins=True, plugins_dir=None)
+        args = argparse.Namespace(no_plugins=True, plugins_dir=None, from_worktree=True)
         # Mock pip so we don't actually install
         with mock.patch("agent_harness.cli.subprocess.run") as pip_mock, \
                 mock.patch("agent_harness.cli.link_plugins") as link_mock:
@@ -312,7 +312,7 @@ class InstallCommand(unittest.TestCase):
         """pip install --user -e targets the clone dir that holds
         ``agent_harness/``."""
         from agent_harness.cli import run_install
-        args = argparse.Namespace(no_plugins=False, plugins_dir=None)
+        args = argparse.Namespace(no_plugins=False, plugins_dir=None, from_worktree=True)
         with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=True), \
                 mock.patch("agent_harness.cli.subprocess.run") as pip_mock, \
                 mock.patch("agent_harness.cli.link_plugins") as link_mock:
