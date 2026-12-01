@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import approvals
+
 TASK_ID = re.compile(r"t_[0-9a-f]")
 BRIEF = """Split {ref} into stacked cards: {why}
 Read-only: do not write to the tracker, GitHub or the board, do not change code.
@@ -54,13 +56,13 @@ def start(task, ref, why, environ=None):
     root = str(Path(__file__).resolve().parents[2])
     child_env = {**env, "PYTHONPATH": os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))}
     with open(folder / "architect.out", "w") as out:
-        subprocess.Popen([sys.executable, "-m", "agent_harness.core.architect_split", str(folder), ref],
+        subprocess.Popen([sys.executable, "-m", "agent_harness.core.architect_split", str(folder), ref, task],
                          stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
                          env=child_env)
     return folder
 
 
-def finish(folder, ref, environ=None):
+def finish(folder, ref, task, environ=None):
     """The detached part: run the architect, then tell the owner whether the draft exists."""
     folder = Path(folder)
     environ = os.environ if environ is None else environ
@@ -72,12 +74,12 @@ def finish(folder, ref, environ=None):
         subprocess.run(["hermes", "chat", "-m", "sonnet", "-s", "architect", "-q", brief.read_text()], env=environ)
     split = folder / "split.md"
     if split.is_file() and split.stat().st_size:
-        note = [f"{ref}: черновик разбиения готов — скажи «ок», чтобы записать в трекер",
-                "--link", f"file://{split}", "--dedupe-key", f"harness:split:{ref}"]
+        approvals.ask(f"harness:split:{task}", f"{ref}: черновик разбиения готов",
+                      "Записать разбиение в трекер и продолжить задачу?", f"file://{split}")
     else:
         note = [f"{ref}: architect не написал разбиение, см. {folder}/architect.out",
                 "--dedupe-key", f"harness:split-failed:{ref}"]
-    subprocess.run(["hermes", "corkboard", "add", *note], env=environ)
+        subprocess.run(["hermes", "corkboard", "add", *note], env=environ)
 
 
 def run(args):
@@ -94,4 +96,4 @@ def run(args):
 
 
 if __name__ == "__main__":
-    finish(sys.argv[1], sys.argv[2])
+    finish(sys.argv[1], sys.argv[2], sys.argv[3])

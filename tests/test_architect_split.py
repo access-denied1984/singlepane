@@ -50,7 +50,9 @@ exit 0
         self.assertIn("Scope: a, b, c", (self.tmp / "s" / "card.md").read_text())
         self.assertIn("too many mechanisms", (self.tmp / "s" / "brief.md").read_text())
         self.assertTrue(self.wait_for("corkboard add ACME-9: черновик"))
-        self.assertIn("--dedupe-key harness:split:ACME-9", self.calls.read_text())
+        self.assertIn("--dedupe-key harness:split:t_1a", self.calls.read_text())
+        self.assertIn("--kind yes_no", self.calls.read_text())
+        self.assertIn(f"file://{draft}", self.calls.read_text())
 
     def test_the_brief_takes_language_and_limits_from_the_project(self):
         self.run_split("true")
