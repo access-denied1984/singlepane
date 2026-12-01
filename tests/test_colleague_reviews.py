@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent_harness.adapters.github import colleague_reviews  # noqa: E402
+from agent_harness.core import controls  # noqa: E402
 
 REVIEW = {"event": "REQUEST_CHANGES", "body": "Two blockers.",
           "comments": [{"path": "a.ts", "line": 12, "body": "Null here."}]}
@@ -19,6 +20,8 @@ class Pending(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         self.state = d / "pending.json"
         self.review = d / "489-abc.json"
+        self.controls = d / 'controls.json'
+        controls.update(self.controls, jobs={'review_colleagues': True})
         self.review.write_text(json.dumps(REVIEW))
         self.posted, self.sent, self.asked = [], [], []
 
@@ -32,7 +35,7 @@ class Pending(unittest.TestCase):
             return verdict
         return colleague_reviews.run(self.state, gate, lambda repo, pr: head,
                                      lambda repo, pr, sha, review: self.posted.append((pr, sha, review)),
-                                     self.sent.append, projects={})
+                                     self.sent.append, projects={}, controls_path=self.controls)
 
     def test_unknown_repo_uses_default_controls(self):
         from agent_harness.core import approvals, controls
@@ -42,9 +45,23 @@ class Pending(unittest.TestCase):
         colleague_reviews.run(self.state, lambda project, *args, **kw: approvals.gate(
             path, project, *args, db=self.state.with_name('missing.db'), pin=lambda _: None, **kw),
             lambda repo, pr: 'abc', lambda *args: self.posted.append(args), self.sent.append,
-            projects={})
+            projects={}, controls_path=path)
         self.assertEqual(self.posted, [])
         self.assertEqual(len(colleague_reviews.load(self.state)), 1)
+
+    def test_disabled_project_draft_is_dropped_while_enabled_project_is_reviewed(self):
+        from agent_harness.core import controls
+        from types import SimpleNamespace
+        self.add()
+        path = self.state.with_name('controls.json')
+        controls.update(path, jobs={'review_colleagues': True})
+        controls.update(path, project='a', jobs={'review_colleagues': False})
+        projects = {'a': SimpleNamespace(repo='/repo')}
+        colleague_reviews.run(self.state, lambda *a, **k: 'go', lambda *a: 'abc',
+                              lambda *a: self.posted.append(a), self.sent.append,
+                              projects=projects, controls_path=path)
+        self.assertEqual(self.posted, [])
+        self.assertEqual(colleague_reviews.load(self.state), [])
 
     def test_it_waits_for_the_answer_then_posts_the_draft_at_its_head(self):
         self.add()
@@ -82,8 +99,8 @@ class Refused(Pending):
         self.add()
         def refuse(repo, pr, sha, review):
             raise colleague_reviews.PostError("HTTP 422: line not in the diff")
-        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append, projects={})
-        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append, projects={})
+        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append, projects={}, controls_path=self.controls)
+        colleague_reviews.run(self.state, lambda *a, **k: "go", lambda repo, pr: "abc", refuse, self.sent.append, projects={}, controls_path=self.controls)
         self.assertEqual(len(self.sent), 1)
         self.assertIn("422", self.sent[0])
 

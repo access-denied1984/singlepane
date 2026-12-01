@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ...core.items import marked
 from ...core.language import say
+from ...core import controls
 
 EVENTS = ("APPROVE", "REQUEST_CHANGES", "COMMENT")
 
@@ -49,9 +50,12 @@ def payload(sha, review):
                          for c in review.get("comments") or []]}
 
 
-def run(state, gate, head_of, post, notify, *, projects):
+def run(state, gate, head_of, post, notify, *, projects, controls_path):
     keep = []
     for item in load(state):
+        project = next((name for name, p in projects.items() if Path(p.repo).resolve() == Path(item['repo']).resolve()), None)
+        if not controls.load(controls_path, project)['jobs']['review_colleagues']:
+            continue
         pr, sha = item["pr"], item["sha"]
         if head_of(item["repo"], pr) != sha:
             continue
@@ -61,7 +65,6 @@ def run(state, gate, head_of, post, notify, *, projects):
         except (OSError, ValueError, KeyError, TypeError) as error:
             notify(say("review_unreadable", pr=pr, author=item["author"], error=error))
             continue
-        project = next((name for name, p in projects.items() if Path(p.repo).resolve() == Path(item['repo']).resolve()), None)
         verdict = gate(project, "post_review", f"{pr}@{sha}", title=f"Post the review of PR #{pr} ({item['author']})?",
                        question=f"«{item['title']}»: {item['summary']}. Draft: {item['review_file']}. "
                                 "Yes posts it as written.",

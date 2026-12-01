@@ -30,6 +30,18 @@ class Set(unittest.TestCase):
         cli.set_controls(self.path, json.dumps({"jobs": {"review_colleagues": False}}))
         self.assertEqual(self.calls[-1], ["hermes", "cron", "pause", "pr-review-colleagues"])
 
+    def test_cron_stays_on_until_all_projects_are_off_and_reset_is_applied(self):
+        projects = {'a': object(), 'b': object()}
+        def change(value):
+            cli.set_controls(self.path, json.dumps(value), projects)
+            return self.calls[-1][2]
+        self.assertEqual(change({'project': 'a', 'jobs': {'review_colleagues': True}}), 'resume')
+        self.assertEqual(change({'project': 'b', 'jobs': {'review_colleagues': True}}), 'resume')
+        self.assertEqual(change({'project': 'a', 'jobs': {'review_colleagues': False}}), 'resume')
+        self.assertEqual(change({'project': 'b', 'reset': ['jobs.review_colleagues']}), 'pause')
+        self.assertEqual(change({'jobs': {'review_colleagues': True}}), 'resume')
+        self.assertEqual(change({'project': 'b', 'jobs': {'review_colleagues': False}}), 'pause')
+
     def test_other_changes_touch_no_cron_job(self):
         cli.set_controls(self.path, json.dumps({"approvals": {"merge": "auto"}, "queue": []}))
         self.assertEqual(self.calls, [])

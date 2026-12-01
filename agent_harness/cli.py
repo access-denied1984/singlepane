@@ -186,8 +186,10 @@ def set_controls(path, change, projects=None):
     out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"),
                           policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"),
                           max_active=change.get("max_active"))
-    for name, value in ((change.get("jobs") or {}) if project is None else {}).items():
+    changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
+    for name in changed_jobs:
         if name in CRON_JOBS:
+            value = any(controls.load(path, name_)["jobs"][name] for name_ in projects) if projects else controls.load(path)["jobs"][name]
             done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
                                   capture_output=True, text=True, timeout=60)
             if done.returncode:
@@ -516,11 +518,12 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     health = doctor_pass(machine, dry_run)
     if health["stop"]:
         budget, why = 0, say("health_stop", names="; ".join(p["name"] for p in health["problems"] if p["blocking"]))
-    jobs = controls.load(controls_path_of_mode(mode_file))["jobs"]
-    if not dry_run and jobs["review_colleagues"]:
+    controls_file = controls_path_of_mode(mode_file)
+    if not dry_run and any(controls.load(controls_file, name)["jobs"]["review_colleagues"] for name in machine.projects):
         try:
             colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify),
-                                  colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects=machine.projects)
+                                  colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects=machine.projects,
+                                  controls_path=controls_file)
         except (subprocess.CalledProcessError, OSError) as error:
             alarms.report(f"colleague reviews not handled: {error}")
     if not dry_run:

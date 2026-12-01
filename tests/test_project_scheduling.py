@@ -9,6 +9,20 @@ from agent_harness.settings import config
 from agent_harness.core import controls
 
 
+def test_tick_runs_colleague_reviews_when_any_project_enables_it(tmp_path):
+    projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
+                                     tracker='acmetrack', delivery='local') for name in ('a', 'b')}
+    machine = config.Machine({}, {}, None, projects)
+    controls.update(tmp_path / 'controls.json', project='a', jobs={'review_colleagues': True})
+    with patch.object(cli.workers, 'reconcile'), patch.object(cli.kanban_run, 'sweep', return_value={}), \
+         patch.object(cli, 'active_runs', return_value=0), patch.object(cli, 'doctor_pass', return_value={'stop': False, 'problems': []}), \
+         patch.object(cli.modes, 'allowed', return_value=(0, '')), \
+         patch.object(cli, 'start_pr_fixes', return_value=0), \
+         patch.object(cli.colleague_reviews, 'run') as run:
+        cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json')
+    run.assert_called_once()
+
+
 def test_tick_reads_background_jobs_for_each_project(tmp_path):
     projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
                                      tracker='acmetrack', delivery='pr') for name in ('a', 'b')}
