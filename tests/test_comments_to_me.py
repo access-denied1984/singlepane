@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -134,6 +135,26 @@ class Pass(unittest.TestCase):
         self.state.write_text(json.dumps(dict(state, seen=["acme:n1"])))
         self.run_pass(GitHub(), tracker=[self.event("n1")])
         self.assertEqual(self.pins, [])
+
+    def test_an_event_whose_corkboard_entry_exists_under_the_former_full_key_is_not_pinned_twice(self):
+        # The state write was interrupted: `seen` is empty, but the corkboard already holds the entry.
+        self.started()
+        board = {"harness:comment:acmetrack:n1"}
+        calls = []
+
+        def corkboard(argv, **kwargs):
+            calls.append(argv)
+            board.add(argv[argv.index("--dedupe-key") + 1])
+
+        def pin(note):
+            with mock.patch.object(comments_to_me.subprocess, "run", corkboard):
+                comments_to_me.corkboard_pin(note)
+
+        before = len(board)
+        comments_to_me.run(GitHub(), ME, [self.event("n1")], self.state, pin, pr_fixes=True,
+                           now="2026-11-19T12:00:00Z", tracker="acmetrack")
+        self.assertEqual([c[c.index("--dedupe-key") + 1] for c in calls], ["harness:comment:acmetrack:n1"])
+        self.assertEqual(len(board), before)
 
     def test_two_trackers_with_the_same_event_id_are_both_pinned_once(self):
         self.started()
