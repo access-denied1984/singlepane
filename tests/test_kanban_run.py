@@ -100,7 +100,12 @@ class KanbanRun(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    def board_set(self, task_id, status, runs=(), events=()):
+    def board_set(self, task_id, status, runs=None, events=()):
+        if runs is None:
+            runs = []
+        if not runs or all(run.get('profile') == 'reviewer' for run in runs):
+            runs = [{'profile': 'worker', 'outcome': 'review_requested', 'summary': 'Done',
+                     'metadata': {'pr_text': '## What changed\n- X is cached now.\n\n## Checks\n- Tests passed.'}}, *runs]
         tasks = json.loads(self.board.read_text())
         tasks[task_id].update(task={"id": task_id, "status": status}, runs=list(runs), events=list(events))
         self.board.write_text(json.dumps(tasks))
@@ -173,17 +178,78 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.deliver(), "RUNNING")
         self.assertEqual(self.opened, [])
 
+    def test_pr_text_is_separate_from_owner_summary(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done", runs=[{"profile": "worker", "outcome": "review_requested",
+                                             "summary": "Изменения готовы", "metadata": {"pr_text": "## What changed\n- Cache X.\n\n## Checks\n- Tests passed."}}])
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertIn("Cache X.", self.opened[0]["body"])
+        self.assertNotIn("Изменения", self.opened[0]["body"])
+
+    def test_script_validation_known_unknown_and_mixed(self):
+        for code, text in [('en', 'Changed cache. Исправлено.'), ('ru', 'Исправлено и проверено. Tests passed.'),
+                           ('ja', '修正しました'), ('zz', 'Исправлено')]:
+            with self.subTest(code=code):
+                self.assertIsNone(kanban_run.pr_text_problem(text, code))
+        for code, text in [('en', 'Проверка исправлена'), ('ru', 'Changed the cache'),
+                           ('el', 'Исправлено'), ('ja', 'Исправлено')]:
+            with self.subTest(code=code):
+                self.assertIsNotNone(kanban_run.pr_text_problem(text, code))
+
+    def test_unknown_language_keeps_english_service_labels(self):
+        self.assertIn('passed (exit 0)', kanban_run.pr_body('X-1', '', 'Text', 'pytest', None, 'zz'))
+
+    def test_missing_pr_text_does_not_open_pr(self):
+        self.assert_pr_text_refused(None)
+
+    def test_cyrillic_pr_text_does_not_open_english_pr(self):
+        self.assert_pr_text_refused("## What changed\n- Исправлено\n\n## Checks\n- Проверено")
+
+    def assert_pr_text_refused(self, text):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done", runs=[{"profile": "worker", "outcome": "review_requested",
+                                             "summary": "Готово", "metadata": {"pr_text": text}}])
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        self.assertEqual(self.opened, [])
+        self.assertNotIn("feat/nt-7/make-x-fast", git(self.dir / "origin.git", "branch"))
+
+    def test_russian_pr_text_is_accepted_for_russian_colleagues(self):
+        from dataclasses import replace
+        self.project = replace(self.project, language={"owner": "ru", "colleagues": "ru"})
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done", runs=[{"profile": "worker", "outcome": "review_requested",
+                                             "summary": "Готово", "metadata": {"pr_text": "## Изменения\n- Исправлено\n\n## Проверки\n- Успешно"}}])
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertIn("Исправлено", self.opened[0]["body"])
+        self.assertIn("passed (exit 0)", self.opened[0]["body"])
+
+    def test_corrected_pr_text_after_failed_check_is_used(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s, ok=False)
+        self.board_set("t_1", "done", runs=[{"profile": "worker", "outcome": "review_requested", "metadata": {"pr_text": "Old text"}}])
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        (Path(s["worktree"]) / "ok.flag").write_text("")
+        self.board_set("t_2", "done", runs=[{"profile": "worker", "outcome": "review_requested", "metadata": {"pr_text": "## What changed\n- Corrected.\n\n## Checks\n- Passed."}}])
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertIn("Corrected.", self.opened[0]["body"])
+        body = next(call[call.index("--body") + 1] for call in self.calls() if call[:2] == ["kanban", "create"] and "fix: the project check" in call[2])
+        self.assertIn("metadata.pr_text", body)
+
     def test_done_and_verified_opens_the_pr(self):
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s)
         self.board_set("t_1", "done", runs=[{"profile": "worker", "outcome": "review_requested",
-                                             "summary": "X is cached now."}])
+                                             "summary": "X is cached now.",
+                                             "metadata": {"pr_text": "## What changed\n- X is cached now.\n\n## Checks\n- Tests passed."}}])
         self.assertEqual(self.deliver(), "PR_OPEN")
         pr = self.opened[0]
         self.assertEqual((pr["base"], pr["head"], pr["title"]), ("master", "feat/nt-7/make-x-fast",
                                                                  "perf: make x fast [NT-7]"))
         self.assertTrue(pr["body"].startswith("[NT-7](https://tracker/t/7)\n\n## What changed\n- X is cached now."))
-        self.assertIn("## Checks\n- `test -f ok.flag` — passed (exit 0).", pr["body"])
+        self.assertIn("`test -f ok.flag` — passed (exit 0).", pr["body"])
         self.assertNotIn("## Notes", pr["body"])
         self.assertIn("X is cached now.", pr["body"])
         self.assertEqual((pr["labels"], pr["reviewers"]), (["backend only"], ["alice"]))
@@ -880,6 +946,19 @@ class FixPr(KanbanRun):
         return kanban_run.deliver(self.project, self.state_dir, run_id, self.tracker, self.sent.append,
                                   post=self.post)
 
+    def test_fix_with_invalid_pr_text_is_returned_before_publish(self):
+        s = self.start_fix()
+        tree = Path(s['worktree'])
+        (tree / 'x.py').write_text('x = 6\n')
+        git(tree, *ID, 'commit', '-q', '-am', 'fix: six [NT-7]')
+        (tree / 'ok.flag').write_text('')
+        Path(s['assessment']).write_text(json.dumps([]))
+        self.board_set('t_1', 'done', runs=[{'profile': 'worker', 'outcome': 'review_requested',
+                                            'metadata': {'pr_text': 'Исправлено и проверено'}}])
+        self.assertEqual(self.deliver_fix(s['id']), 'VERIFY_FIX')
+        self.assertEqual(self.posted, [])
+        self.assertEqual(git(self.dir / 'origin.git', 'show', 'feat/nt-7/x:x.py'), 'x = 5')
+
     def test_done_and_verified_is_published_at_once_and_the_owner_gets_one_line(self):
         s = self.start_fix()
         tree = Path(s["worktree"])
@@ -901,8 +980,10 @@ class FixPr(KanbanRun):
         self.assertEqual(git(self.dir / "origin.git", "show", "feat/nt-7/x:x.py"), "x = 6")
         self.assertIn("t=T1", self.posted[0])
         self.assertTrue(any('<!-- harness -->' in value for value in self.posted[0]))
-        self.assertEqual(self.posted[1][3], "repos/o/r/pulls/9/requested_reviewers")
-        self.assertEqual(len(self.posted), 2)
+        self.assertEqual(self.posted[1][3], "repos/o/r/pulls/9")
+        self.assertIn('body=## What changed\n- X is cached now.\n\n## Checks\n- Tests passed.', self.posted[1])
+        self.assertEqual(self.posted[2][3], "repos/o/r/pulls/9/requested_reviewers")
+        self.assertEqual(len(self.posted), 3)
 
     def test_a_reply_to_a_pr_conversation_comment_goes_to_the_pr_conversation(self):
         s = self.start_fix()
