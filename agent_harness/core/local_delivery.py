@@ -204,10 +204,13 @@ def give_back(project, state_dir, run_id, number, port, made, failure):
 # -- deliver -------------------------------------------------------------------------------------------------
 
 
-def stop(state_dir, s, notify, why, text):
+def stop(state_dir, s, notify, why, text, *, project=None, wake_stopped=None):
     """The run leaves the sweep for the owner: nothing was merged or written, nothing is turned into READY or DONE."""
     s.update(phase="WAITING_OWNER", error=why)
     kanban_run.save(state_dir, s)
+    if project is not None:
+        from . import language
+        notify = language.run_notifier(notify, project, s, wake_stopped)
     notify(say("ld_stop", ref=s["ref"], title=s["title"], text=text, id=s["id"]))
     return s["phase"]
 

@@ -76,6 +76,29 @@ def localized(notify, language, project=None):
     return send
 
 
+def run_notifier(notify, project, run, wake_stopped):
+    def send(text):
+        if not isinstance(text, Text) or AUDIENCE.get(text.key) != "orchestrator":
+            return notify(text)
+        where = audience(text, project)
+        if where == "info":
+            return notify(text)
+        rendered = render(text, settings_of(project)["owner"])
+        error = ""
+        if where == "orchestrator":
+            try:
+                if not run.get("tasks"):
+                    raise ValueError("no board task")
+                if wake_stopped is None:
+                    raise ValueError("orchestrator webhook unavailable")
+                wake_stopped(run, str(rendered))
+                return
+            except (OSError, ValueError, KeyError, IndexError) as failure:
+                error = f"\n{failure}"
+        return notify(say("ask_hermes", text=rendered, error=error, id=run["id"]))
+    return send
+
+
 def check(language):
     if language not in CATALOG:
         raise ValueError(f"no texts for language {language!r}; the harness speaks {', '.join(sorted(CATALOG))}")

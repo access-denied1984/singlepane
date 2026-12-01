@@ -139,6 +139,12 @@ def wake_owner_threads(run):
                          "assignee": run.get("worker"), "run_id": run["id"]}})
 
 
+def wake_stopped(run, reason):
+    post_wake({"event_type": EVENT, "profile": run["worker"],
+               "extra": {"task_id": run["tasks"][-1], "kind": "run_stopped", "reason": reason,
+                         "assignee": run["worker"], "run_id": run["id"]}})
+
+
 def main():
     payload = json.load(sys.stdin)
     task = (payload.get("extra") or {}).get("task_id")

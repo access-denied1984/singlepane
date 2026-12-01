@@ -517,7 +517,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             alarms.report(f"blocked tasks' workers not checked: {error}")
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
-        for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads).items()
+        for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped).items()
                            if swept else ()):
             print(f"{run} {phase}")
     now = datetime.now().astimezone()
@@ -728,7 +728,7 @@ def run_kanban_command(args, machine):
                 import fcntl
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
-            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads).items()
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped).items()
                                if swept else ()):
                 print(f"{run} {phase}")
             # Clean up the lock file if one was passed (set by ``run_board_done``).
@@ -794,7 +794,8 @@ def run_kanban_command(args, machine):
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
-        print(kanban_run.deliver(project, state_dir, args.run, tracker_for(project), owner_in(notify, project), gate=gate))
+        print(kanban_run.deliver(project, state_dir, args.run, tracker_for(project), owner_in(notify, project),
+                                 gate=gate, wake_stopped=blocked_hook.wake_stopped))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
