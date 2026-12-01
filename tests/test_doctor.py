@@ -103,9 +103,14 @@ class Silence(unittest.TestCase):
         own["comments"][0]["body"] = "BLOCKED: Need a decision"          # the board's own note of the block
         self.assertEqual(doctor.unanswered([own], NOW), ["ACME-7 X"])
 
-    def test_an_answered_a_fresh_or_an_owner_made_block_is_not(self):
-        self.assertEqual(doctor.unanswered([self.task(20, comment_min_ago=10)], NOW), [])
-        self.assertEqual(doctor.unanswered([self.task(20, comment_min_ago=20)], NOW), [])   # answered at once
+    def test_triage_and_comments_do_not_end_the_report(self):
+        triage = self.task(20)
+        triage["task"]["status"] = "triage"
+        commented = self.task(20, comment_min_ago=10)
+        commented["comments"][0]["body"] = "Running the split"
+        self.assertEqual(doctor.unanswered([triage, commented], NOW), ["ACME-7 X", "ACME-7 X"])
+
+    def test_a_fresh_or_an_owner_made_block_is_not(self):
         self.assertEqual(doctor.unanswered([self.task(5)], NOW), [])
         self.assertEqual(doctor.unanswered([self.task(60, reason="Stopped by the owner: later")], NOW), [])
         self.assertEqual(doctor.unanswered([self.task(60, reason="Paused by the owner: not now")], NOW), [])
