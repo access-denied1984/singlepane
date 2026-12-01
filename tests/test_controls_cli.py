@@ -43,6 +43,22 @@ class Set(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+    def test_project_limit_cli_show_and_reset(self):
+        machine = self.path.parent / "machine.toml"
+        machine.write_text('[pools.c]\nclient = "claude"\n[projects.a]\nrepo = "/a"\nkey = "A"\ndelivery = "push"\n'
+                           '[projects.b]\nrepo = "/b"\nkey = "B"\ndelivery = "push"\n')
+        from contextlib import redirect_stdout
+        from io import StringIO
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(cli.main(["--config", str(machine), "controls", "set", json.dumps({"project": "a", "max_active": 1})]), 0)
+            output.seek(0); output.truncate()
+            self.assertEqual(cli.main(["--config", str(machine), "controls", "show", "--json"]), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["effective"]["a"]["max_active"], 1)
+        self.assertIsNone(result["effective"]["b"]["max_active"])
+        self.assertEqual(result["max_active_limit"], cli.modes.MAX_ACTIVE)
+
     def test_project_cli_show_and_reject_unknown_project(self):
         machine = self.path.parent / "machine.toml"
         machine.write_text('[pools.c]\nclient = "claude"\n[projects.a]\nrepo = "/a"\nkey = "A"\ndelivery = "push"\n'

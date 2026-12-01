@@ -12,6 +12,7 @@ When to take new cards and how many at once stay in the work mode (modes.py).
 """
 import json
 from pathlib import Path
+from . import modes
 
 JOBS = {
     "review_colleagues": False,   # review colleagues' PRs where the owner is a reviewer (drafts only)
@@ -40,7 +41,7 @@ class ControlsError(Exception):
 
 
 def defaults():
-    return {"queue": [], "jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": [], "skip": [],
+    return {"queue": [], "jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": [], "skip": [], "max_active": None,
             "policy": {"priority": list(POLICY["priority"]), "on_comment": POLICY["on_comment"]}}
 
 
@@ -81,6 +82,11 @@ def load(path, project=None):
             policy = own.get("policy", {})
             if isinstance(policy, dict) and policy.get("on_comment") in ON_COMMENT:
                 out["policy"]["on_comment"] = policy["on_comment"]
+            if isinstance(policy, dict) and isinstance(policy.get("priority"), list) and sorted(policy["priority"]) == sorted(WORKS):
+                out["policy"]["priority"] = list(policy["priority"])
+            limit = own.get("max_active")
+            if type(limit) is int and 1 <= limit <= modes.MAX_ACTIVE:
+                out["max_active"] = limit
     return out
 
 
@@ -133,7 +139,7 @@ def check_policy(policy):
     return policy
 
 
-def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=None, policy=None, project=None, reset=None):
+def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=None, policy=None, project=None, reset=None, max_active=None):
     """Validates the change, merges it into the file and writes it atomically; a bad value writes nothing."""
     current = load(path)
     per_project = overrides(path)
@@ -142,13 +148,13 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
     if reset is not None and (project is None or not isinstance(reset, list)):
         raise ControlsError("reset requires a project and a list of fields")
     fields = {f"{group}.{name}" for group, names in (("jobs", JOBS), ("approvals", APPROVALS),
-                                                     ("policy", {"on_comment"})) for name in names}
+                                                     ("policy", POLICY)) for name in names} | {"max_active"}
     if any(not isinstance(field, str) or field not in fields for field in (reset or [])):
         raise ControlsError("reset contains an unknown project field")
     if project is not None and any(v is not None for v in (queue, stopped, skip)):
         raise ControlsError("queue, stopped and skip are not per-project controls")
-    if project is not None and policy is not None and (not isinstance(policy, dict) or set(policy) - {"on_comment"}):
-        raise ControlsError("only on_comment is a per-project policy")
+    if max_active is not None and (project is None or type(max_active) is not int or not 1 <= max_active <= modes.MAX_ACTIVE):
+        raise ControlsError(f"max_active requires a project and an integer from 1 to {modes.MAX_ACTIVE}")
     if any(value is not None and not isinstance(value, dict) for value in (jobs, approvals)):
         raise ControlsError("jobs and approvals must be objects")
     if project is not None and policy is not None and "on_comment" in policy and policy["on_comment"] not in ON_COMMENT:
@@ -178,10 +184,15 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
         current["skip"] = check_skip(skip)
     if policy is not None:
         target["policy"].update(check_policy(policy))
+    if max_active is not None:
+        target["max_active"] = max_active
     if project is not None:
         for field in reset or []:
-            group, name = field.split(".")
-            target[group].pop(name, None)
+            if field == "max_active":
+                target.pop(field, None)
+            else:
+                group, name = field.split(".")
+                target[group].pop(name, None)
         own = {group: values for group, values in target.items() if values}
         if own:
             per_project[project] = own

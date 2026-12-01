@@ -178,13 +178,14 @@ def set_controls(path, change, projects=None):
         change = json.loads(change)
     except ValueError as error:
         raise controls.ControlsError(f"not JSON: {error}") from error
-    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals", "policy", "skip", "project", "reset"}:
-        raise controls.ControlsError("a change has queue, jobs, approvals, policy, skip, project or reset")
+    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals", "policy", "skip", "project", "reset", "max_active"}:
+        raise controls.ControlsError("a change has queue, jobs, approvals, policy, skip, project, reset or max_active")
     project = change.get("project")
     if project is not None and (not isinstance(project, str) or projects is None or project not in projects):
         raise controls.ControlsError(f"unknown project: {project!r}")
     out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"),
-                          policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"))
+                          policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"),
+                          max_active=change.get("max_active"))
     for name, value in ((change.get("jobs") or {}) if project is None else {}).items():
         if name in CRON_JOBS:
             done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
@@ -1246,9 +1247,9 @@ def main(argv=None):
             except controls.ControlsError as error:
                 print(f"harness: {error}", file=sys.stderr)
                 return 2
-            current = dict(current, projects=list(machine.projects), per_project=controls.overrides(path),
+            current = dict(current, projects=list(machine.projects), per_project=controls.overrides(path), max_active_limit=modes.MAX_ACTIVE,
                            effective={name: {key: value for key, value in controls.load(path, name).items()
-                                             if key in ("jobs", "approvals", "policy")} for name in machine.projects})
+                                             if key in ("jobs", "approvals", "policy", "max_active")} for name in machine.projects})
             print(json.dumps(current, ensure_ascii=False) if getattr(args, "json", False) or args.action == "set"
                   else json.dumps(current, ensure_ascii=False, indent=2))
             return 0
