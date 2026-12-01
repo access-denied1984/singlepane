@@ -16,6 +16,7 @@ NOT_IMPORTED = {"singlepane.__main__"}
 
 
 def modules(skip=()):
+    """Every module of the package except the AcmeTrack adapter, whose checks live in tests/acmetrack/."""
     found = []
     for path in sorted(PACKAGE.rglob("*.py")):
         relative = path.relative_to(ROOT).with_suffix("")
@@ -23,7 +24,11 @@ def modules(skip=()):
         if parts[-1] == "__init__":
             parts.pop()
         found.append(".".join(parts))
-    return [name for name in found if name not in skip]
+    return [name for name in found if name not in skip and not is_acmetrack(name)]
+
+
+def is_acmetrack(name):
+    return name == "singlepane.adapters.acmetrack" or name.startswith("singlepane.adapters.acmetrack.")
 
 
 def test_pyproject_names_the_package_and_the_console_script():
@@ -48,7 +53,8 @@ def test_module_imports(name):
 
 
 def test_walk_finds_the_same_modules_as_the_files():
-    walked = {info.name for info in pkgutil.walk_packages([str(PACKAGE)], "singlepane.")}
+    walked = {info.name for info in pkgutil.walk_packages([str(PACKAGE)], "singlepane.", onerror=lambda name: None)
+              if not is_acmetrack(info.name)}
     assert walked == {name for name in modules() if name != "singlepane"}
 
 
@@ -57,13 +63,7 @@ def test_the_forgejo_client_lives_with_the_forgejo_adapter():
     assert {"Forgejo", "WorkflowForgejo"} <= set(vars(client))
 
 
-def test_the_acmetrack_client_holds_only_acmetrack():
-    from singlepane.adapters.acmetrack import client
-    assert "Acmetrack" in vars(client)
-    assert "Forgejo" not in vars(client) and "WorkflowForgejo" not in vars(client)
-
-
-def test_the_registry_builds_both_builtin_trackers():
+def test_the_forgejo_tracker_is_built_by_the_registry_and_acmetrack_stays_a_builtin_name():
     from singlepane.ports import tracker
 
     class Project:
@@ -73,12 +73,12 @@ def test_the_registry_builds_both_builtin_trackers():
         api = None
         repo = None
         project_id = "x"
+        tracker = "forgejo"
 
-    for kind in ("forgejo", "acmetrack"):
-        Project.tracker = kind
-        with pytest.raises(tracker.TrackerError, match="token_file is required"):
-            tracker.build(Project)
-    assert {"forgejo", "acmetrack"} <= set(tracker.FACTORIES)
+    with pytest.raises(tracker.TrackerError, match="token_file is required"):
+        tracker.build(Project)
+    assert "forgejo" in tracker.FACTORIES
+    assert {"forgejo", "acmetrack"} <= set(tracker.BUILTIN)
 
 
 def test_the_registry_names_no_tracker_kind_in_code():

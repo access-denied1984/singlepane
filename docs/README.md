@@ -293,7 +293,9 @@ The AcmeTrack Tracker project settings: `tracker = "acmetrack"`, `workspace` and
 API key file, machine file), optional `api`. The adapter waits out the API's rate limit (HTTP 429,
 Retry-After). Trackers are plugins: a tracker is a factory registered by name (`@tracker.register("linear")` on
 `factory(project) -> tracker`, see the docstring of `tracker.py` for the methods). The machine file lists the
-modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); the core names no tracker. Such a module
+modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); an entry is a `.py` file, a directory with
+an `__init__.py` (its parent goes on `sys.path`, the package is imported by its folder name) or a dotted module name
+(`"my_company.linear"`); anything else is an error naming the entry. The core names no tracker. Such a module
 runs with the harness's rights: list only your own.
 
 ## Owner channel

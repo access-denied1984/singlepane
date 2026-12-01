@@ -290,7 +290,8 @@ def pin_comments(project, pr_fixes):
                         text=True).stdout.strip()
     return comments_to_me.run(comments_to_me.GhApi(project.repo), me, tracker.build(project).notifications(),
                               state_dir_of(project.repo) / "comments-to-me.json", comments_to_me.corkboard_pin,
-                              pr_fixes=pr_fixes, now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+                              pr_fixes=pr_fixes, now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                              tracker=project.tracker)
 
 
 SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION")

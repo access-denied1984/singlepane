@@ -10,7 +10,7 @@ from singlepane.core import controls
 
 
 def test_tick_discards_pending_reviews_even_when_all_projects_are_off(tmp_path):
-    project = config.Project(name='a', repo=str(tmp_path / 'a'), key='A', tracker='acmetrack', delivery='local')
+    project = config.Project(name='a', repo=str(tmp_path / 'a'), key='A', tracker='acme', delivery='local')
     machine = config.Machine({}, {}, None, {'a': project})
     drafts = tmp_path / 'drafts.json'
     drafts.write_text(json.dumps([{'repo': project.repo, 'pr': 1, 'sha': 'abc'}]))
@@ -26,7 +26,7 @@ def test_tick_discards_pending_reviews_even_when_all_projects_are_off(tmp_path):
 
 def test_tick_runs_colleague_reviews_when_any_project_enables_it(tmp_path):
     projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
-                                     tracker='acmetrack', delivery='local') for name in ('a', 'b')}
+                                     tracker='acme', delivery='local') for name in ('a', 'b')}
     machine = config.Machine({}, {}, None, projects)
     controls.update(tmp_path / 'controls.json', project='a', jobs={'review_colleagues': True})
     with patch.object(cli.workers, 'reconcile'), patch.object(cli.kanban_run, 'sweep', return_value={}), \
@@ -40,7 +40,7 @@ def test_tick_runs_colleague_reviews_when_any_project_enables_it(tmp_path):
 
 def test_tick_reads_background_jobs_for_each_project(tmp_path):
     projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
-                                     tracker='acmetrack', delivery='pr') for name in ('a', 'b')}
+                                     tracker='acme', delivery='pr') for name in ('a', 'b')}
     machine = config.Machine({}, {}, None, projects)
     path = tmp_path / 'controls.json'
     controls.update(path, jobs={'comments_to_me': True, 'stack_sync': True, 'pr_fixes': True})
@@ -67,7 +67,7 @@ def test_tick_reads_background_jobs_for_each_project(tmp_path):
 ])
 def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, initial, budget, expected):
     projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
-                                     tracker='acmetrack', delivery='local') for name in ('a', 'b')}
+                                     tracker='acme', delivery='local') for name in ('a', 'b')}
     machine = config.Machine({}, {}, None, projects)
     controls_file = tmp_path / 'controls.json'
     controls.update(controls_file, queue=[{'kind': 'card', 'project': n, 'number': 1} for n in projects],

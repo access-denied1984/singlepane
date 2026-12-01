@@ -2,9 +2,11 @@
 """Comments to the owner -> the corkboard: a mention, a comment on his PR or issue, a reply to his review comment;
 not his own, not a bot's, not a review comment on his PR while PR fixes are on (that job answers them); each once;
 the first pass only sets the starting point."""
+import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -52,8 +54,9 @@ class Pass(unittest.TestCase):
         self.state = Path(tempfile.mkdtemp()) / "comments.json"
         self.pins = []
 
-    def run_pass(self, gh, pr_fixes=True, tracker=(), now="2026-11-19T12:00:00Z"):
-        return comments_to_me.run(gh, ME, list(tracker), self.state, self.pins.append, pr_fixes=pr_fixes, now=now)
+    def run_pass(self, gh, pr_fixes=True, tracker=(), now="2026-11-19T12:00:00Z", name="acme"):
+        return comments_to_me.run(gh, ME, list(tracker), self.state, self.pins.append, pr_fixes=pr_fixes, now=now,
+                                  tracker=name)
 
     def test_the_first_pass_only_sets_the_starting_point(self):
         gh = GitHub(issues=[issue_comment(1, "robin", "@me look", on="5")])
@@ -107,8 +110,58 @@ class Pass(unittest.TestCase):
                    "resourceId": "t3"}]
         self.run_pass(GitHub(), tracker=events)
         self.run_pass(GitHub(), tracker=events)
-        self.assertEqual([p["key"] for p in self.pins], ["acmetrack:n1"])
+        self.assertEqual([p["key"] for p in self.pins], ["acme:n1"])
         self.assertIn("Battery estimates", self.pins[0]["title"])
+        self.assertEqual(json.loads(self.state.read_text())["seen"], ["acme:n1"])
+
+    def event(self, eid="n1"):
+        return {"id": eid, "type": "task_comment_created", "isRead": False, "eventData": {"taskTitle": "T"}}
+
+    def test_the_first_pass_stores_qualified_keys(self):
+        self.run_pass(GitHub(), tracker=[self.event("n1")])
+        self.assertEqual(json.loads(self.state.read_text())["seen"], ["acme:n1"])
+
+    def test_an_old_state_file_with_plain_ids_pins_nothing_again(self):
+        self.started()
+        state = json.loads(self.state.read_text())
+        self.state.write_text(json.dumps(dict(state, seen=["n1", "n2"])))
+        self.run_pass(GitHub(), tracker=[self.event("n1"), self.event("n2")])
+        self.assertEqual(self.pins, [])
+        self.assertEqual(json.loads(self.state.read_text())["seen"], ["acme:n1", "acme:n2"])
+
+    def test_an_event_already_pinned_under_its_full_key_is_not_pinned_again(self):
+        self.started()
+        state = json.loads(self.state.read_text())
+        self.state.write_text(json.dumps(dict(state, seen=["acme:n1"])))
+        self.run_pass(GitHub(), tracker=[self.event("n1")])
+        self.assertEqual(self.pins, [])
+
+    def test_an_event_whose_corkboard_entry_exists_under_the_former_full_key_is_not_pinned_twice(self):
+        # The state write was interrupted: `seen` is empty, but the corkboard already holds the entry.
+        self.started()
+        board = {"harness:comment:acmetrack:n1"}
+        calls = []
+
+        def corkboard(argv, **kwargs):
+            calls.append(argv)
+            board.add(argv[argv.index("--dedupe-key") + 1])
+
+        def pin(note):
+            with mock.patch.object(comments_to_me.subprocess, "run", corkboard):
+                comments_to_me.corkboard_pin(note)
+
+        before = len(board)
+        comments_to_me.run(GitHub(), ME, [self.event("n1")], self.state, pin, pr_fixes=True,
+                           now="2026-11-19T12:00:00Z", tracker="acmetrack")
+        self.assertEqual([c[c.index("--dedupe-key") + 1] for c in calls], ["harness:comment:acmetrack:n1"])
+        self.assertEqual(len(board), before)
+
+    def test_two_trackers_with_the_same_event_id_are_both_pinned_once(self):
+        self.started()
+        for name in ("acme", "beta", "acme", "beta"):
+            self.run_pass(GitHub(), tracker=[self.event("n1")], name=name)
+        self.assertEqual([p["key"] for p in self.pins], ["acme:n1", "beta:n1"])
+        self.assertEqual(json.loads(self.state.read_text())["seen"], ["acme:n1", "beta:n1"])
 
 
 if __name__ == "__main__":

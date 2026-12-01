@@ -1,9 +1,11 @@
-"""`harness tick` plans from a neutral port: the same graph behind a Forgejo adapter and a AcmeTrack adapter gives the same
+"""`harness tick` plans from a neutral port: the same graph behind a Forgejo adapter and a neutral fake tracker gives the same
 order and the same reason for every card that waits. The planner never sees a status, a label scheme or a PR."""
 import dataclasses
 import json
 import tempfile
 import unittest
+
+import pytest
 from pathlib import Path
 from unittest import mock
 
@@ -13,13 +15,12 @@ from types import SimpleNamespace
 
 from conftest import CONFIG_REPO
 from singlepane.adapters.forgejo import client as forgejo_client
-from singlepane.adapters.acmetrack import client as acmetrack_client
 from singlepane import cli
 from singlepane.settings import config
 from singlepane.core import controls, delivery, planning
 from singlepane.ports import tracker
 from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort
-from singlepane.adapters.acmetrack.plan import AcmetrackPort
+from fakes.acme_tracker import Acme, AcmePort
 from test_forgejo_workflow import FlowCase
 
 ENTRIES = [{"kind": "epic", "project": "p", "name": "E"}]
@@ -37,56 +38,6 @@ EXPECTED = planning.Plan(
              8: planning.Wait("cycle"), 10: planning.Wait("not-ready"), 11: planning.Wait("owned"),
              12: planning.Wait("skipped")},
     cycles={"E": [7, 8]}, denied=None)
-
-
-class FakeAcmetrack:
-    """The calls of acmetrack_client.Acmetrack the adapter uses, over the graph above."""
-
-    def __init__(self, deny=None):
-        self.deny = deny
-        self.reads = Counter()          # (call, card number) -> how many times the tracker was asked
-        # number: (status, assigned to me, [numbers that block it], labels)
-        self.cards = {2: ("to-do", True, [], []), 3: ("to-do", True, [2], []), 4: ("to-do", True, [9], []),
-                      5: ("to-do", True, [], []), 6: ("to-do", True, [], []), 7: ("to-do", True, [8], []),
-                      8: ("to-do", True, [7], []), 9: ("to-do", True, [], []), 10: ("backlog", True, [], []),
-                      11: ("to-do", False, [], []), 12: ("to-do", True, [], ["frontend"]),
-                      13: ("done", True, [], []), 14: ("to-do", True, [13], [])}
-        self.epic = [2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14]
-
-    def reachable(self):
-        if self.deny:
-            raise tracker.TrackerError("GET /project/p1: HTTP 403", self.deny)
-
-    def epic_cards(self, name):
-        assert name == "E"
-        return [{"number": n, "deps": sorted(d for d in self.cards[n][2] if d in self.epic)} for n in self.epic]
-
-    def task(self, number):
-        self.reads["task", number] += 1
-        status, mine, _, _ = self.cards[number]
-        return {"number": number, "status": status, "mine": mine, "title": f"Card {number}"}
-
-    def status(self, number):
-        return self.cards[number][0]
-
-    def issue(self, number):
-        self.reads["issue", number] += 1
-        return {"number": number, "title": f"Card {number}", "body": "", "state": "open"}
-
-    def is_closed(self, task):
-        return task["status"] == "done"
-
-    def is_mine(self, number):
-        self.reads["is_mine", number] += 1
-        return self.cards[number][1]
-
-    def blockers(self, number):
-        self.reads["blockers", number] += 1
-        return [{"number": b, "closed": self.cards[b][0] == "done", "status": self.cards[b][0]}
-                for b in self.cards[number][2]]
-
-    def labelled(self, names):
-        return {n for n, card in self.cards.items() if set(card[3]) & set(names)}
 
 
 class ForgejoGraph(FlowCase):
@@ -124,12 +75,12 @@ class ForgejoGraph(FlowCase):
 class SamePlan(ForgejoGraph):
     def test_one_graph_two_ports_one_plan(self):
         forgejo = planning.plan(self.port(), self.entries(), skip=SKIP, busy=BUSY, skip_tags={"модуль/frontend"})
-        acmetrack = planning.plan(AcmetrackPort(FakeAcmetrack(), watch=("frontend",)), ENTRIES, skip=SKIP, busy=BUSY,
+        acme = planning.plan(AcmePort(watch=("frontend",)), ENTRIES, skip=SKIP, busy=BUSY,
                               skip_tags={"frontend"})
         self.assertEqual(list(forgejo.cycles), ["1"])      # an epic is named as its tracker names it
-        self.assertEqual(sorted(forgejo.titles), sorted(acmetrack.titles))       # titles are each tracker's own text
+        self.assertEqual(sorted(forgejo.titles), sorted(acme.titles))       # titles are each tracker's own text
         self.assertEqual(dataclasses.replace(forgejo, cycles={"E": forgejo.cycles["1"]}, titles={}), EXPECTED)
-        self.assertEqual(dataclasses.replace(acmetrack, titles={}), EXPECTED)
+        self.assertEqual(dataclasses.replace(acme, titles={}), EXPECTED)
 
     def test_an_open_blocker_whose_work_is_in_the_batch_branch_does_not_hold_a_card(self):
         self.server.deps[3] = [2]
@@ -141,8 +92,8 @@ class SamePlan(ForgejoGraph):
     def test_a_denied_read_is_one_normalized_reason_and_plans_nothing(self):
         self.server.refusals[("GET", "/issues")] = (403, "token has no issue read")
         forgejo = planning.plan(self.port(), self.entries())
-        acmetrack = planning.plan(AcmetrackPort(FakeAcmetrack(deny=403)), ENTRIES)
-        self.assertEqual(forgejo, acmetrack)
+        acme = planning.plan(AcmePort(deny=403), ENTRIES)
+        self.assertEqual(forgejo, acme)
         self.assertEqual(forgejo, planning.Plan([], [], {}, {}, denied="scope"))
 
     def test_a_card_listed_twice_is_tried_once_at_its_first_place(self):
@@ -208,11 +159,10 @@ class Picker(ForgejoGraph):
         self.add("C-under-closed", "done", parent=closed, state="closed")
         self.assertEqual([e["name"] for e in self.port().epics()], ["1"])
 
-    def test_a_acmetrack_project_keeps_its_picker_rows(self):
-        fake = FakeAcmetrack()
-        fake.epics = lambda: [{"name": "E", "total": 3, "completed": 1}]
-        fake.open_cards = lambda: [{"number": 2, "title": "t", "status": "to-do"}]
-        port = AcmetrackPort(fake)
+    def test_a_neutral_project_keeps_its_picker_rows(self):
+        port = AcmePort()
+        port.epic_rows = [{"name": "E", "total": 3, "completed": 1}]
+        port.card_rows = [{"number": 2, "title": "t", "status": "to-do"}]
         self.assertEqual(port.epics(), [{"name": "E", "total": 3, "completed": 1}])
         self.assertEqual(port.open_cards(), [{"number": 2, "title": "t", "status": "to-do"}])
 
@@ -256,14 +206,11 @@ class Assembly(unittest.TestCase):
         with self.assertRaises(planning.PortError):
             planning.build_port(self.project(tracker="mute-tracker"))
 
-    def test_both_trackers_build_their_own_port(self):
+    def test_the_forgejo_tracker_builds_its_own_port(self):
         project = self.project(skip_labels=("x",), statuses={"merged": "done"})
         statuses = tomllib.loads((CONFIG_REPO / "projects" / "acme.toml").read_text())["statuses"]
         flow = forgejo_client.WorkflowForgejo("http://127.0.0.1:1/api/v1/repos/o/r", "t", None, statuses, "/r")
         self.assertIsInstance(flow.planning_port(project), ForgejoPort)
-        acmetrack = acmetrack_client.Acmetrack("key", "p1").planning_port(project)
-        self.assertIsInstance(acmetrack, AcmetrackPort)
-        self.assertEqual(acmetrack.settled, {"done"})
         with self.assertRaises(planning.PortError):                # a flat Forgejo project has no card process to plan
             planning.build_port(self.project(tracker="forgejo", token_file=self.token(), api="http://127.0.0.1:1/api/v1/repos/o/r"))
 
@@ -274,11 +221,11 @@ class Assembly(unittest.TestCase):
         return str(path)
 
     def test_what_a_project_may_do_is_its_delivery_not_its_tracker_or_process(self):
-        self.assertFalse(delivery.acts(self.project(tracker="acmetrack", delivery="preview")))
+        self.assertFalse(delivery.acts(self.project(tracker="acme", delivery="preview")))
         self.assertFalse(delivery.acts(self.project(tracker="forgejo", delivery="ship")))      # unknown: not acted on
         self.assertTrue(delivery.acts(self.project(tracker="forgejo", statuses={"events": {}, "definitions": {}, "form": {}},
                                                     delivery="pr")))
-        self.assertTrue(delivery.acts(self.project(tracker="acmetrack")))                           # the old default stays
+        self.assertTrue(delivery.acts(self.project(tracker="acme")))                           # the old default stays
 
     def test_the_shipped_acme_project_only_previews(self):
         directory = Path(tempfile.mkdtemp())
@@ -298,7 +245,7 @@ class Assembly(unittest.TestCase):
 class Adapters(unittest.TestCase):
     def test_nothing_depends_on_what_it_must_not(self):
         root = Path(planning.__file__).parent.parent
-        for name, banned in (("adapters/forgejo/forgejo_plan.py", ("acmetrack", "delivery")), ("adapters/acmetrack/plan.py", ("forgejo", "delivery")),
+        for name, banned in (("adapters/forgejo/forgejo_plan.py", ("acmetrack", "delivery")),
                              ("core/planning.py", ("forgejo", "acmetrack", "delivery", "gh ", "pull")),
                              ("core/delivery.py", ("tracker", "forgejo", "acmetrack", "forgejo_plan", "acmetrack_plan"))):
             code = [line for line in (root / name).read_text().splitlines()
@@ -389,6 +336,7 @@ class Tick(ForgejoGraph):
         self.assertFalse((work / "state").exists())
 
 
+@pytest.mark.usefixtures("acme_tracker")
 class PullRequestQueue(unittest.TestCase):
     """The queue of a project that delivers by pull requests keeps its meaning: an open PR of a blocker is enough,
     the card is stacked on it. The decision is the delivery's (delivery.py), asked by the planner."""
@@ -400,17 +348,17 @@ class PullRequestQueue(unittest.TestCase):
         controls.update(controls_file, queue=queue or [{"kind": "epic", "project": "acmes", "name": "E"}])
         if project_limit is not None:
             controls.update(controls_file, project='acmes', max_active=project_limit)
-        project = config.Project(name="acmes", repo=str(work), key="NOO", tracker="acmetrack", delivery="pr")
+        project = config.Project(name="acmes", repo=str(work), key="NOO", tracker="acme", delivery="pr")
         machine = config.Machine({}, {}, None, {"acmes": project})
-        fake, shown = fake or FakeAcmetrack(), []
-        fake.epic = [2, 3, 4]
+        fake, shown = fake or AcmePort(), []
+        fake.epic_members = [2, 3, 4]
         (work / "state").mkdir()
         started = []
         gh = mock.Mock(return_value=mock.Mock(stdout=json.dumps(prs)))
         with mock.patch.object(cli, "controls_path_of_mode", return_value=controls_file), \
                 mock.patch.object(cli, "state_dir_of", return_value=work / "state"), \
-                mock.patch.object(cli.planning, "build_port", return_value=AcmetrackPort(fake)), \
-                mock.patch.object(cli, "tracker_for", return_value=fake), \
+                mock.patch.object(cli.planning, "build_port", return_value=fake), \
+                mock.patch.object(cli, "tracker_for", return_value=Acme(project, port=fake)), \
                 mock.patch.object(cli.subprocess, "run", gh), \
                 mock.patch.object(cli.modes, "load", return_value={"kind": "nonstop"}), \
                 mock.patch.object(cli.modes, "allowed", return_value=(budget, "")), \
@@ -456,7 +404,7 @@ class PullRequestQueue(unittest.TestCase):
     def test_the_tracker_is_read_once_per_card_by_a_dry_and_by_a_real_tick(self):
         pr = {"number": 455, "title": "feat: two", "headRefName": "feat/noo-2/two", "baseRefName": "release"}
         for dry in (True, False):
-            fake = FakeAcmetrack()
+            fake = AcmePort()
             result, _ = self.run_tick([pr], dry_run=dry, fake=fake)
             self.assertEqual({key: n for key, n in fake.reads.items() if n > 1}, {}, f"dry={dry}")
             self.assertTrue(fake.reads)
@@ -467,7 +415,7 @@ class PullRequestQueue(unittest.TestCase):
         base = {"title": "x", "baseRefName": "release"}
         chain = [dict(base, number=455, headRefName="feat/noo-2/a"),
                  dict(base, number=467, headRefName="feat/noo-4/b", baseRefName="feat/noo-2/a")]
-        fake = FakeAcmetrack()
+        fake = AcmePort()
         fake.cards[3] = ("to-do", True, [2, 4], [])
         fake.cards[4] = ("to-do", True, [], [])
         shown, _ = self.run_tick(chain, fake=fake)

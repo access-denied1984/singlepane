@@ -23,3 +23,12 @@ def no_item_recollection(monkeypatch):
     patches it with what arrives."""
     from singlepane.core import kanban_run
     monkeypatch.setattr(kanban_run, "recollect", lambda *args, **kwargs: None)
+
+
+@pytest.fixture
+def acme_tracker():
+    """The neutral fake tracker `acme` (tests/fakes/acme_tracker.py), registered for one test."""
+    from fakes import acme_tracker as fake
+    undo = fake.register()
+    yield fake
+    undo()

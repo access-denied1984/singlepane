@@ -26,7 +26,7 @@ class Config(unittest.TestCase):
     def test_a_project_file_in_the_playbook_is_overridden_key_by_key_by_the_machine(self):
         projects = self.dir / "projects"
         projects.mkdir()
-        (projects / "ec.toml").write_text('''tracker = "acmetrack"
+        (projects / "ec.toml").write_text('''tracker = "acme"
 target = "release-*"
 review_free = ["bench/"]
 verify = "pnpm test"
@@ -40,7 +40,7 @@ key = "EC"
 target = "main"
 '''))
         project = machine.projects["ec"]
-        self.assertEqual((project.tracker, project.target, project.verify), ("acmetrack", "main", "pnpm test"))
+        self.assertEqual((project.tracker, project.target, project.verify), ("acme", "main", "pnpm test"))
         self.assertEqual(project.review_free, ["bench/"])
 
     def load_project(self, extra="", project_toml=None):
@@ -143,7 +143,7 @@ profile = "acct-b"
     def test_a_project_file_for_a_project_this_machine_does_not_run_is_ignored(self):
         projects = self.dir / "projects"
         projects.mkdir()
-        (projects / "other.toml").write_text('tracker = "acmetrack"\n')
+        (projects / "other.toml").write_text('tracker = "acme"\n')
         machine = config.load(shared=None, projects_dir=projects, path=self.write('''
 [pools.c]
 client = "claude"
@@ -199,24 +199,24 @@ token_file = "~/.config/forgejo/harness-token"
         with self.assertRaises(config.ConfigError):
             config.load(shared=None, projects_dir=self.dir / "none", path=self.write('[pools.c]\nclient = "claude"\n[projects.x]\nrepo = "/r"\n'))
 
-    def test_acmetrack_project_retains_the_project_id_and_rejects_a_workspace_id(self):
+    def test_a_project_retains_the_project_id_and_rejects_a_workspace_id(self):
         machine = config.load(shared=None, projects_dir=self.dir / "none", path=self.write('''
 [pools.c]
 client = "claude"
 [projects.cc]
 repo = "/r"
 key = "sc"
-tracker = "acmetrack"
-token_file = "~/.config/acmetrack-tracker/api-key"
+tracker = "acme"
+token_file = "~/.config/acme-tracker/api-key"
 project_id = "p1"
 '''))
         project = machine.projects["cc"]
-        self.assertEqual((project.tracker, project.project_id), ("acmetrack", "p1"))
+        self.assertEqual((project.tracker, project.project_id), ("acme", "p1"))
         with self.assertRaisesRegex(config.ConfigError, "workspace"):
             config.load(shared=None, projects_dir=self.dir / "none", path=self.write(
-                '[pools.c]\nclient = "claude"\n[projects.cc]\nrepo = "/r"\nkey = "sc"\ntracker = "acmetrack"\n'
+                '[pools.c]\nclient = "claude"\n[projects.cc]\nrepo = "/r"\nkey = "sc"\ntracker = "acme"\n'
                 'workspace = "w1"\nproject_id = "p1"\n'))
-        self.assertEqual(project.token_file, str(Path.home() / ".config/acmetrack-tracker/api-key"))
+        self.assertEqual(project.token_file, str(Path.home() / ".config/acme-tracker/api-key"))
 
     def test_project_overrides_default_to_the_harness_behaviour_and_validate(self):
         base = '[pools.c]\nclient = "claude"\n[projects.p]\nrepo = "/r"\nkey = "P"\n'
