@@ -15,6 +15,41 @@ class Store(unittest.TestCase):
     def setUp(self):
         self.path = Path(tempfile.mkdtemp()) / "controls.json"
 
+    def test_project_overrides_inherit_and_survive_default_and_queue_changes(self):
+        controls.update(self.path, project="a", jobs={"pr_fixes": False}, approvals={"merge": "ask"}, policy={"on_comment": "fix"})
+        controls.update(self.path, approvals={"merge": "auto"}, queue=[])
+        a, b = controls.load(self.path, "a"), controls.load(self.path, "b")
+        self.assertFalse(a["jobs"]["pr_fixes"])
+        self.assertTrue(b["jobs"]["pr_fixes"])
+        self.assertEqual(a["approvals"]["merge"], "ask")
+        self.assertEqual(b["approvals"]["merge"], "auto")
+        self.assertEqual(a["policy"]["on_comment"], "fix")
+        self.assertEqual(b["policy"]["on_comment"], "ask")
+        self.assertEqual(json.loads(self.path.read_text())["per_project"]["a"]["approvals"]["merge"], "ask")
+
+    def test_reset_restores_inheritance_and_removes_empty_overrides(self):
+        controls.update(self.path, project="a", jobs={"pr_fixes": False}, approvals={"merge": "auto"}, policy={"on_comment": "fix"})
+        controls.update(self.path, project="a", reset=["jobs.pr_fixes", "approvals.merge", "policy.on_comment"])
+        self.assertEqual(controls.load(self.path, "a"), controls.load(self.path))
+        self.assertNotIn("a", json.loads(self.path.read_text())["per_project"])
+
+    def test_bad_project_changes_write_nothing(self):
+        for change in ({"project": "a", "reset": ["policy.priority"]}, {"project": "a", "policy": {"priority": ["cards", "pr_fixes"]}},
+                       {"reset": ["approvals.merge"]}, {"project": "a", "jobs": {"pr_fixes": "yes"}}):
+            with self.subTest(change=change), self.assertRaises(controls.ControlsError):
+                controls.update(self.path, **change)
+        self.assertFalse(self.path.exists())
+
+    def test_legacy_file_has_same_effective_controls(self):
+        self.path.write_text(json.dumps({"jobs": {"pr_fixes": False}, "approvals": {"merge": "auto"}}))
+        self.assertEqual(controls.load(self.path, "a"), controls.load(self.path))
+
+    def test_project_rejects_invalid_group_types_and_null_comment(self):
+        for change in ({"jobs": []}, {"approvals": "auto"}, {"policy": {"on_comment": None}}):
+            with self.subTest(change=change), self.assertRaises(controls.ControlsError):
+                controls.update(self.path, project="a", **change)
+        self.assertFalse(self.path.exists())
+
     def test_a_missing_file_gives_the_defaults(self):
         c = controls.load(self.path)
         self.assertEqual(c["queue"], [])

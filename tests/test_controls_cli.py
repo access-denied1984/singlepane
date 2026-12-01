@@ -43,6 +43,28 @@ class Set(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+    def test_project_cli_show_and_reject_unknown_project(self):
+        machine = self.path.parent / "machine.toml"
+        machine.write_text('[pools.c]\nclient = "claude"\n[projects.a]\nrepo = "/a"\nkey = "A"\ndelivery = "push"\n'
+                           '[projects.b]\nrepo = "/b"\nkey = "B"\ndelivery = "push"\n')
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(cli.main(["--config", str(machine), "controls", "set", json.dumps({"project": "a", "approvals": {"merge": "auto"}})]), 0)
+            output.seek(0); output.truncate()
+            self.assertEqual(cli.main(["--config", str(machine), "controls", "show", "--json"]), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["projects"], ["a", "b"])
+        self.assertEqual(result["per_project"]["a"]["approvals"]["merge"], "auto")
+        self.assertEqual(result["effective"]["a"]["approvals"]["merge"], "auto")
+        self.assertEqual(result["effective"]["b"]["approvals"]["merge"], "ask")
+        before = self.path.read_text()
+        with redirect_stderr(StringIO()):
+            self.assertEqual(cli.main(["--config", str(machine), "controls", "set", json.dumps({"project": "unknown", "jobs": {"pr_fixes": False}})]), 2)
+        self.assertEqual(self.path.read_text(), before)
+
+
 class FixSwitch(unittest.TestCase):
     def test_fix_pr_starts_nothing_while_review_fixes_are_off(self):
         d = Path(tempfile.mkdtemp())
