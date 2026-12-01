@@ -14,6 +14,7 @@ from agent_harness.core.items import Store, MARKER
 
 git, ID = base.git, base.ID
 DECISION = 'decision:t_1:5'
+PR_TEXT = '## What changed\n- X is cached now.\n\n## Checks\n- Tests passed.'
 
 
 class Gates(unittest.TestCase):
@@ -51,7 +52,7 @@ class Gates(unittest.TestCase):
 
     def handed(self, task, worker=(), reviewer=None, status='done'):
         runs = [{'profile': 'worker', 'outcome': 'review_requested', 'summary': 'did it',
-                 'metadata': {'items': list(worker)}}]
+                 'metadata': {'items': list(worker), 'pr_text': PR_TEXT}}]
         if reviewer is not None:
             runs.append({'profile': 'reviewer', 'outcome': 'completed', 'metadata': {'items': list(reviewer)}})
         self.board_set(task, status, runs=runs)

@@ -244,7 +244,9 @@ def brief(project, issue, s):
            f'`metadata={{"retirement": {{"base": "{s["retirement_base"]}", "head": "<full reviewed SHA>", '
            '"replacementUnchanged": true}}}`.'] if s.get("retirement_base") else []),
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; put what changed and the "
-        "commands you ran with their results in the handoff.",
+        "commands you ran with their results in the handoff. In metadata.pr_text provide the complete PR text in the "
+        "colleagues language: What changed bullets and checks run with their results, separate from the owner summary. "
+        "Reviewer: check that the PR text is in the colleagues language and matches the change.",
         *item_gate.shape_lines(s),
     ]
     return "\n".join(lines)
@@ -498,6 +500,8 @@ def fix_brief(project, pr, s):
                           '{"item": "<id>", "verdict": "fixed|fixed_differently|disagree|owner", '
                           '"why": "reason", "reply": null, "evidence": null, "actions": []}.',
                           f"When done, call kanban_request_review with reviewer {s['reviewer']}. "
+                          'Include the complete updated PR text in metadata.pr_text in the colleagues language, with changes and check results. '
+                          'The reviewer checks the PR text language and accuracy. '
                           'The reviewer checks each item against the current text and returns '
                           'metadata={"items": [{"id": "<item id>", "confirmed": true, "why": "evidence"}]}.',
                           *item_gate.shape_lines(s)])
@@ -542,7 +546,9 @@ def fix_brief(project, pr, s):
            "words, no quote) and what you answered and why. Do not say what Yes or No do: the harness adds that. Leave "
            "it out when no thread is disputed."] if s.get("question") else []),
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\". The reviewer checks the code, that "
-        "every disagreement is justified, and that the owner's question reads clearly on its own (it rewrites it if not).",
+        "every disagreement is justified, and that the owner's question reads clearly on its own (it rewrites it if not). "
+        "Include the complete updated PR text in metadata.pr_text in the colleagues language, with changes and check results. "
+        "The reviewer checks the PR text language and accuracy.",
     ]
     names = {audience: language.name_of(language.settings_of(project)[audience]) for audience, *_ in AUDIENCES}
     return "\n".join(lines).replace("<owner language>", names["owner"]) \
@@ -663,6 +669,20 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
          "worktree": str(worktree), "assessment": str(runs_dir(state_dir) / f"{run_id}.assessment.json"),
          "question": str(runs_dir(state_dir) / f"{run_id}.question.txt"), "threads": [t["id"] for t in pr["threads"]], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0,
          "reviewers": to_ask_again(pr), "said": thread_digest(pr["threads"])}
+    original = next((old for path in run_files(state_dir)
+                     if (old := json.loads(path.read_text())).get('pr') == pr['url']
+                     and old.get('kind') not in ('fix', 'sync')), {})
+    number_for_link = original.get('number') or (int(ref.group(1).split('-')[-1]) if ref else None)
+    s['pr_link'] = original.get('pr_link') or (getattr(tracker, 'url', lambda number: '')(number_for_link)
+                                                if number_for_link else '')
+    s['pr_stacked'] = original.get('pr_stacked')
+    if 'pr_stacked' not in original:
+        if original.get('stacked_prs'):
+            s['pr_stacked'] = ', '.join(f"#{p['number']}" for p in original['stacked_prs'])
+        elif original.get('parent'):
+            parent = load(state_dir, original['parent'])
+            if pr['baseRefName'] == parent.get('branch'):
+                s['pr_stacked'] = parent.get('pr')
     if open_items is not None:
         s['items'] = open_items
     s['brief_pr'] = pr
@@ -903,6 +923,11 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
                              'or infrastructure, set its "verdict" to "owner" (the orchestrator then settles it). '
                              "Rewrite the assessment file and the owner question file, commit, and request review again.",
                              notify)
+    text = handoff(shown or {}, s['worker'])
+    problem = pr_text_problem(text, language.settings_of(project)['colleagues'])
+    if problem:
+        return verify_failed(project, state_dir, s, problem, notify)
+    s['pr_text'] = text
     s.update(phase="WAITING_DECISION", ready=head)
     if 'items' in s:
         s['verified_assessment'] = assessment
@@ -993,6 +1018,9 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     stopped = items_stop()
     if stopped:
         return stopped
+    problem = pr_text_problem(s.get('pr_text'), language.settings_of(project)['colleagues'])
+    if problem:
+        return verify_failed(project, state_dir, s, problem, notify)
     s.pop("awaiting", None)
     worktree = Path(s["worktree"])
     git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
@@ -1020,6 +1048,10 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
                  "input: {pullRequestReviewThreadId: $t, body: $b}) { comment { id } } }",
                  "-F", f"t={item['thread']}", "-f", f"b={marked(item['reply'])}", cwd=worktree)
             posted += 1
+    verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
+    body = pr_body(s['ref'], s.get('pr_link'), s['pr_text'], verify, s.get('pr_stacked'))
+    post("api", "-X", "PATCH", f"repos/{s['slug']}/pulls/{s['pr_number']}",
+         "-f", f"body={body}", cwd=worktree)
     for login in s["reviewers"]:
         post("api", "-X", "POST", f"repos/{s['slug']}/pulls/{s['pr_number']}/requested_reviewers",
              "-f", f"reviewers[]={login}", cwd=worktree)
@@ -1144,11 +1176,41 @@ def board_tasks(task_ids):
 
 
 def handoff(shown, profile):
-    """The first summary the implementer handed to review (the whole change; later ones are fixes): the PR text."""
-    for run in shown.get("runs", []):
-        if run.get("profile") == profile and run.get("outcome") == "review_requested" and run.get("summary"):
-            return run["summary"]
-    return shown.get("latest_summary") or ""
+    """The most recent worker review handoff's PR text, never the owner summary."""
+    for run in reversed(shown.get("runs", [])):
+        if run.get("profile") == profile and run.get("outcome") == "review_requested":
+            return (run.get("metadata") or {}).get("pr_text")
+    return None
+
+
+SCRIPT_LANGUAGES = {
+    **dict.fromkeys('ru uk be bg sr mk kk'.split(), 'CYRILLIC'),
+    **dict.fromkeys('el'.split(), 'GREEK'),
+    **dict.fromkeys('he'.split(), 'HEBREW'),
+    **dict.fromkeys('ar fa'.split(), 'ARABIC'),
+    **dict.fromkeys('zh ja ko'.split(), 'CJK'),
+    **dict.fromkeys('en de fr es it pt pl nl cs sv da no fi is ro hu sk hr sl et lv lt tr id vi'.split(), 'LATIN'),
+}
+
+
+def pr_text_problem(text, code):
+    if not isinstance(text, str) or not text.strip():
+        return "The review handoff is missing metadata.pr_text."
+    expected = SCRIPT_LANGUAGES.get(code.lower().replace('_', '-').split('-')[0])
+    if not expected:
+        return None
+    import unicodedata
+    counts = {script: 0 for script in set(SCRIPT_LANGUAGES.values())}
+    for char in text:
+        if char.isalpha():
+            name = unicodedata.name(char, '')
+            for script in counts:
+                if script in name or (script == 'CJK' and any(part in name for part in ('HIRAGANA', 'KATAKANA', 'HANGUL', 'IDEOGRAPH'))):
+                    counts[script] += 1
+                    break
+    if any(count > counts[expected] for script, count in counts.items() if script != expected):
+        return f"metadata.pr_text is dominated by a script that does not match colleagues language {code}."
+    return None
 
 
 def agent_blocks(state_dir, board=None, crashes_too=False):
@@ -1336,6 +1398,10 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     save(state_dir, s)
     if local:                  # the merge into the local target, not a push and a pull request
         return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
+    text = handoff(shown, s["worker"])
+    problem = pr_text_problem(text, language.settings_of(project)["colleagues"])
+    if problem:
+        return verify_failed(project, state_dir, s, problem, notify)
     verdict = gate("open_pr", f"{s['id']}@{head[:9]}", title=f"Open the PR of {s['ref']}?",
                    question=f"«{s['title']}»: review and the project check passed at {head[:9]}. Yes pushes the branch "
                             "and opens the PR with its reviewers.",
@@ -1347,7 +1413,6 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         save(state_dir, s)
         notify(say("declined", ref=s["ref"], title=s["title"], branch=s["branch"]))
         return s["phase"]
-    summary = handoff(board_task(s["tasks"][0]) if len(s["tasks"]) > 1 else shown, s["worker"])
     git(worktree, "push", "-q", "-u", "origin", f"HEAD:refs/heads/{s['branch']}")
     # a PR on the release goes to the newest release branch, never to an older one the card was cut from; an
     # older one the newest does not contain needs a person (its changes would be lost or doubled)
@@ -1372,13 +1437,13 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     stacked = (", ".join(f"#{p['number']}" for p in s["stacked_prs"]) if s.get("stacked_prs")
                else load(state_dir, s["parent"]).get("pr") if s.get("parent") and base != latest_base else None)
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
-    body = pr_body(s["ref"], link, summary or s["title"], verify, stacked)
+    body = pr_body(s["ref"], link, text, verify, stacked)
     changed = git(worktree, "diff", "--name-only", f"{s['base']}...HEAD").splitlines()
     areas = pr_rules.touched(changed, project.areas)
     url = open_pr(repo=worktree, base=base, head=s["branch"], title=title, body=body,
                   labels=pr_rules.labels(areas, project.labels),
                   reviewers=pr_rules.reviewers(areas, project.areas, author=None))
-    s.update(phase="PR_OPEN", pr=url, pushed=head)
+    s.update(phase="PR_OPEN", pr=url, pushed=head, pr_link=link, pr_stacked=stacked)
     save(state_dir, s)
     move(project, tracker, s, "pr_open")
     notify(say("pr_open", ref=s["ref"], title=s["title"], url=url))
@@ -1393,12 +1458,12 @@ def pr_title(subject, ref):
 
 
 def pr_body(ref, link, summary, verify, stacked):
-    """The team's PR text: task link, What changed, Checks with the observed result, Notes when needed."""
-    changed = summary.strip()
-    if not changed.lstrip().startswith("-"):
-        changed = f"- {changed}"
-    lines = [f"[{ref}]({link})" if link else f"[{ref}]", "", "## What changed", changed, "", "## Checks",
-             f"- `{verify}` — passed (exit 0)." if verify else "- No project check is configured."]
+    """The reviewed PR text with the harness's verified project check and stack notes."""
+    lines = [f"[{ref}]({link})" if link else f"[{ref}]", "", summary.strip()]
+    if verify:
+        lines += ["", f"- `{verify}` — passed (exit 0)."]
+    else:
+        lines += ["", "- No project check is configured."]
     if stacked:
         lines += ["", "## Notes", f"- Stacked on {stacked}: merge that PR first."]
     return "\n".join(lines)
@@ -1413,7 +1478,9 @@ def verify_failed(project, state_dir, s, reason, notify):
     s["fixes"] += 1
     created = json.loads(kanban("create", f"{s['ref']} fix: the project check", "--body",
                                 f"{reason}\n\nFix it in {s['worktree']} on {s['branch']}, commit, {RERUN}, "
-                                f"then call kanban_request_review with reviewer \"{s['reviewer']}\". Never push.",
+                                f"then call kanban_request_review with reviewer \"{s['reviewer']}\". "
+                                "Include the complete PR text in metadata.pr_text in the colleagues language, with change "
+                                "bullets and check results; the reviewer checks its language and accuracy. Never push.",
                                 "--assignee", s["worker"], "--workspace", f"dir:{s['worktree']}",
                                 "--parent", s["tasks"][-1], "--completion-contract", "local-only",
                                 "--max-runtime", "1h", "--max-retries", str(MAX_BOARD_RETRIES),
