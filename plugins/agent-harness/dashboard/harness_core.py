@@ -93,7 +93,7 @@ def mode_args(form):
 
 
 SWITCHES = ("stop", "stop-all", "start")
-CONTROL_KEYS = {"queue", "jobs", "approvals", "policy", "skip"}
+CONTROL_KEYS = {"queue", "jobs", "approvals", "policy", "skip", "project", "reset", "max_active"}
 PROJECT = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 
 

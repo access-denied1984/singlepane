@@ -34,6 +34,19 @@ class ActiveRuns(unittest.TestCase):
                                   lambda ids: [{"task": {"id": i, "status": statuses[i]}} for i in ids if i in statuses]):
             return cli.active_runs(self.machine)
 
+    def test_project_count_only_reads_its_own_runs(self):
+        other = self.dir / 'other'
+        other.mkdir()
+        self.machine.projects['q'] = SimpleNamespace(repo=other)
+        paths = self.runs(('RUNNING', 't_a'), ('RUNNING', 't_b'))
+        with mock.patch.object(cli, 'state_dir_of', lambda repo: repo), \
+                mock.patch.object(kanban_run, 'run_files', lambda d: paths if d == self.dir else []), \
+                mock.patch.object(kanban_run, 'board_tasks', lambda ids: [
+                    {'task': {'id': i, 'status': 'blocked' if i == 't_b' else 'running'}} for i in ids]):
+            self.assertEqual(cli.active_runs(self.machine, 'p'), 1)
+            self.assertEqual(cli.active_runs(self.machine, 'q'), 0)
+            self.assertEqual(cli.active_runs(self.machine), 1)
+
     def test_a_blocked_board_task_frees_its_slot(self):
         files = self.runs(("RUNNING", "t_a"), ("RUNNING", "t_b"), ("PR_OPEN", "t_c"))
         self.assertEqual(self.count(files, {"t_a": "running", "t_b": "blocked", "t_c": "done"}), 1)

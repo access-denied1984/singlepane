@@ -1,0 +1,67 @@
+import json
+import pytest
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from agent_harness import cli
+from agent_harness.settings import config
+from agent_harness.core import controls
+
+
+@pytest.mark.parametrize('mixed,initial,budget,expected', [
+    ('mixed', 0, 3, [('fix', 'a'), ('card', 'b'), ('fix', 'b')]),
+    ('mixed', 1, 3, [('card', 'b'), ('fix', 'b')]),
+    ('mixed', 0, 1, [('fix', 'a')]),
+    ('default', 0, 4, [('fix', 'a'), ('fix', 'b'), ('card', 'a'), ('card', 'b')]),
+    ('reverse', 0, 4, [('card', 'a'), ('card', 'b'), ('fix', 'a'), ('fix', 'b')]),
+])
+def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, initial, budget, expected):
+    projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
+                                     tracker='acmetrack', delivery='local') for name in ('a', 'b')}
+    machine = config.Machine({}, {}, None, projects)
+    controls_file = tmp_path / 'controls.json'
+    controls.update(controls_file, queue=[{'kind': 'card', 'project': n, 'number': 1} for n in projects],
+                    jobs={'pr_fixes': True})
+    if mixed == 'mixed':
+        controls.update(controls_file, project='a', max_active=1)
+        controls.update(controls_file, project='b', policy={'priority': ['cards', 'pr_fixes']})
+    elif mixed == 'reverse':
+        controls.update(controls_file, policy={'priority': ['cards', 'pr_fixes']})
+    events = []
+    counts = {'a': initial, 'b': 0}
+    def fixes(machine, budget, notify, mode, project=None):
+        events.append(('collect', project))
+        if budget:
+            events.append(('fix', project))
+            counts[project] += 1
+            return 1
+        return 0
+    def start(project, number, state, tracker, **kwargs):
+        events.append(('card', project.name))
+        counts[project.name] += 1
+        directory = state / 'kanban'
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / 'run.json').write_text(json.dumps({'phase': 'RUNNING', 'number': number}))
+    planned = SimpleNamespace(denied=False, ready=[1], prepared={}, titles={1: 'One'},
+                              finished=[], waiting={}, cycles={})
+    patches = [(cli, 'controls_path_of_mode', lambda mode: controls_file),
+               (cli, 'state_dir_of', lambda repo: __import__('pathlib').Path(repo)),
+               (cli, 'active_runs', lambda machine, project=None: sum(counts.values()) if project is None else counts[project]),
+               (cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}),
+               (cli, 'start_pr_fixes', fixes), (cli, 'tracker_for', lambda p: None),
+               (cli, 'pick_pair', lambda *a: ('w', 'r')),
+               (cli.planning, 'build_port', lambda p: object()),
+               (cli.planning, 'plan', lambda *a, **kw: planned),
+               (cli.delivery, 'for_project', lambda *a: SimpleNamespace(busy=lambda: set())),
+               (cli.workers, 'reconcile', lambda *a: None),
+               (cli.kanban_run, 'sweep', lambda *a, **kw: {}),
+               (cli.kanban_run, 'start', start), (cli.kanban_run, 'ready_waiters', lambda *a: []),
+               (cli.modes, 'allowed', lambda *a: (budget, '')),
+               (cli.modes, 'started', lambda *a: None)]
+    with ExitStack() as stack:
+        for obj, name, value in patches:
+            stack.enter_context(patch.object(obj, name, value))
+        cli.run_tick(machine, lambda text: None, False, tmp_path / 'mode.json')
+    assert [event for event in events if event[0] != 'collect'] == expected
+    assert {name for kind, name in events if kind == 'collect'} == {'a', 'b'}

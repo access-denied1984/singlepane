@@ -393,11 +393,13 @@ class PullRequestQueue(unittest.TestCase):
     """The queue of a project that delivers by pull requests keeps its meaning: an open PR of a blocker is enough,
     the card is stacked on it. The decision is the delivery's (delivery.py), asked by the planner."""
 
-    def run_tick(self, prs, dry_run=True, fake=None, queue=None):
+    def run_tick(self, prs, dry_run=True, fake=None, queue=None, project_limit=None, active=0, budget=3):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         controls_file = self.controls_file = work / "controls.json"
         controls.update(controls_file, queue=queue or [{"kind": "epic", "project": "acmes", "name": "E"}])
+        if project_limit is not None:
+            controls.update(controls_file, project='acmes', max_active=project_limit)
         project = config.Project(name="acmes", repo=str(work), key="NOO", tracker="acmetrack", delivery="pr")
         machine = config.Machine({}, {}, None, {"acmes": project})
         fake, shown = fake or FakeAcmetrack(), []
@@ -411,9 +413,9 @@ class PullRequestQueue(unittest.TestCase):
                 mock.patch.object(cli, "tracker_for", return_value=fake), \
                 mock.patch.object(cli.subprocess, "run", gh), \
                 mock.patch.object(cli.modes, "load", return_value={"kind": "nonstop"}), \
-                mock.patch.object(cli.modes, "allowed", return_value=(3, "")), \
+                mock.patch.object(cli.modes, "allowed", return_value=(budget, "")), \
                 mock.patch.object(cli.modes, "last_start", return_value=None), \
-                mock.patch.object(cli, "active_runs", return_value=0), \
+                mock.patch.object(cli, "active_runs", return_value=active), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
                 mock.patch.object(cli, "start_pr_fixes", return_value=0), \
                 mock.patch.object(cli.workers, "reconcile"), \
@@ -425,6 +427,20 @@ class PullRequestQueue(unittest.TestCase):
                 mock.patch("builtins.print", side_effect=lambda *a, **k: shown.append(a[0])):
             cli.run_tick(machine, shown.append, dry_run, work / "mode.json", as_json=dry_run)
         return (json.loads(shown[-1]) if dry_run else started), gh
+
+    def test_project_limit_moves_ready_cards_to_waiting(self):
+        shown, _ = self.run_tick([], project_limit=1, active=1)
+        self.assertEqual(shown['may_start'], 3)
+        self.assertEqual(shown['may_start_by_project']['acmes'], 0)
+        self.assertNotIn('NOO-2', [item['ref'] for item in shown['queue']])
+        self.assertEqual({item['ref']: item['reason'] for item in shown['waiting']}['NOO-2'],
+                         {'kind': 'project-limit', 'cards': []})
+
+    def test_project_limit_reason_wins_even_if_machine_is_full(self):
+        shown, _ = self.run_tick([], project_limit=1, active=1, budget=0)
+        self.assertEqual(shown['may_start'], 0)
+        self.assertEqual(shown['may_start_by_project']['acmes'], 0)
+        self.assertEqual({item['ref']: item['reason']['kind'] for item in shown['waiting']}['NOO-2'], 'project-limit')
 
     def test_an_open_pr_of_the_blocker_stacks_the_card_on_it(self):
         pr = {"number": 455, "title": "feat: two", "headRefName": "feat/noo-2/two", "baseRefName": "release"}

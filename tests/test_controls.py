@@ -33,8 +33,18 @@ class Store(unittest.TestCase):
         self.assertEqual(controls.load(self.path, "a"), controls.load(self.path))
         self.assertNotIn("a", json.loads(self.path.read_text())["per_project"])
 
+    def test_project_capacity_and_priority_inherit_and_reset(self):
+        controls.update(self.path, project="a", max_active=1, policy={"priority": ["cards", "pr_fixes"]})
+        self.assertEqual(controls.load(self.path, "a")["max_active"], 1)
+        self.assertIsNone(controls.load(self.path, "b")["max_active"])
+        self.assertEqual(controls.load(self.path, "a")["policy"]["priority"], ["cards", "pr_fixes"])
+        controls.update(self.path, project="a", reset=["max_active", "policy.priority"])
+        self.assertEqual(controls.load(self.path, "a"), controls.load(self.path))
+
     def test_bad_project_changes_write_nothing(self):
-        for change in ({"project": "a", "reset": ["policy.priority"]}, {"project": "a", "policy": {"priority": ["cards", "pr_fixes"]}},
+        for change in ({"project": "a", "policy": 42}, {"project": "a", "policy": {"priority": [1, "cards"]}},
+                       {"project": "a", "max_active": 0}, {"project": "a", "max_active": True},
+                       {"project": "a", "policy": {"priority": ["cards"]}},
                        {"reset": ["approvals.merge"]}, {"project": "a", "jobs": {"pr_fixes": "yes"}}):
             with self.subTest(change=change), self.assertRaises(controls.ControlsError):
                 controls.update(self.path, **change)
