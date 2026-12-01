@@ -1323,10 +1323,11 @@ def latest_of(project):
 
 
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
-            is_ancestor=git_is_ancestor, qa=None):
+            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None):
     """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
     s = load(state_dir, run_id)
     from . import local_delivery
+    notify = language.run_notifier(notify, project, s, wake_stopped)
     local = project.delivery == "local"
     if s["phase"] not in ("RUNNING", "VERIFY_FIX", item_gate.ITEMS_OPEN) + (("STATUS_PENDING",) if local else ()):
         return s["phase"]
@@ -1564,14 +1565,14 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
-          qa=None, wake=None):
+          qa=None, wake=None, wake_stopped=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. `wake(run)` calls the orchestrator for a fix run with threads left to the owner,
     once per verified head (a failed call is tried again by the next sweep)."""
     changed = {}
     told = notify
     for project in projects:
-        notify = language.localized(told, language.settings_of(project)["owner"])   # the project's owner language
+        notify = language.localized(told, language.settings_of(project)["owner"], project)
         state_dir = state_dir_of(project.repo)
         try:
             latest = None if project.delivery == "local" else latest_release(project)   # a local base is no release
@@ -1627,7 +1628,8 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
             if project.delivery == "local" and s["phase"] == "IN_BATCH" and s.get("checkpoint_proof"):
                 from . import local_delivery
                 try:
-                    local_delivery.refresh_checkpoint(project, state_dir, s, tracker_for(project), notify, qa)
+                    local_delivery.refresh_checkpoint(project, state_dir, s, tracker_for(project),
+                                                      language.run_notifier(notify, project, s, wake_stopped), qa)
                 except (KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
                     notify(say("checkpoint_failed", ref=s["ref"], title=s["title"], error=error))
                 continue
@@ -1635,7 +1637,8 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                 continue
             try:
                 phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
-                                post=post, gate=gate, latest=latest, is_ancestor=is_ancestor, qa=qa)
+                                post=post, gate=gate, latest=latest, is_ancestor=is_ancestor, qa=qa,
+                                wake_stopped=wake_stopped)
             except (KanbanError, subprocess.CalledProcessError, HandoffError) as error:
                 what = say("what_local" if project.delivery == "local" else "what_pr")
                 notify(say("deliver_failed", ref=s["ref"], title=s["title"], what=what, error=error, id=s["id"]))
