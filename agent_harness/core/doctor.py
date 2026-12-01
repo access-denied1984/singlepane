@@ -249,7 +249,8 @@ def orchestrator_answers():
         event = [e for e in card.get("events", []) if e.get("kind") in ("blocked", "block_loop_detected")][-1]
         reason = (event.get("payload") or {}).get("reason") or "—"
         question = f"Причина: {reason}\nЗапуск harness: {task.get('current_run_id') or event.get('run_id') or '—'}\nНужно продолжить?"
-        approvals.ask(f"harness:blocked:{task['id']}", task.get("title") or task["id"], question)
+        approvals.ask(f"harness:blocked:{task['id']}", task.get("title") or task["id"], question,
+                      since=event.get("created_at") or 0)
     return not silent, "tasks still blocked or in triage after 15 minutes: " + "; ".join(silent)
 
 

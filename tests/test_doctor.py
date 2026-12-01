@@ -112,12 +112,13 @@ class Silence(unittest.TestCase):
         calls = []
         def read(*args):
             return (0, [task["task"]]) if args[2] == "list" else (0, task)
-        with patch.object(doctor, "run_json", side_effect=read), patch.object(doctor.approvals, "ask", side_effect=lambda *a: calls.append(a)):
+        with patch.object(doctor, "run_json", side_effect=read), patch.object(doctor.approvals, "ask", side_effect=lambda *a, **kw: calls.append((a, kw))):
             doctor.orchestrator_answers()
             doctor.orchestrator_answers()
-        self.assertEqual([c[0] for c in calls], ["harness:blocked:t_123"] * 2)
-        self.assertIn("Need a decision", calls[0][2])
-        self.assertIn("42", calls[0][2])
+        self.assertEqual([c[0][0] for c in calls], ["harness:blocked:t_123"] * 2)
+        self.assertIn("Need a decision", calls[0][0][2])
+        self.assertIn("42", calls[0][0][2])
+        self.assertEqual(calls[0][1]["since"], task["events"][-1]["created_at"])
 
     def test_triage_and_comments_do_not_end_the_report(self):
         triage = self.task(20)

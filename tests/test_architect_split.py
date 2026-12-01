@@ -54,6 +54,17 @@ exit 0
         self.assertIn("--kind yes_no", self.calls.read_text())
         self.assertIn(f"file://{draft}", self.calls.read_text())
 
+    def test_new_draft_requests_a_fresh_question(self):
+        from unittest.mock import patch
+        from agent_harness.core import architect_split
+        folder = self.tmp / "draft"
+        folder.mkdir()
+        (folder / "brief.md").write_text("brief")
+        (folder / "split.md").write_text("new cards")
+        with patch.object(architect_split.subprocess, "run"), patch.object(architect_split.approvals, "ask") as ask:
+            architect_split.finish(folder, "ACME-9", "t_1a", environ={"HARNESS_ARCHITECT": "true"})
+        self.assertTrue(ask.call_args.kwargs["fresh"])
+
     def test_the_brief_takes_language_and_limits_from_the_project(self):
         self.run_split("true")
         brief = (self.tmp / "s" / "brief.md").read_text()

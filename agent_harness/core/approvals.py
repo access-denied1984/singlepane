@@ -69,9 +69,13 @@ def answer(key, *, db=DB):
     return None
 
 
-def ask(key, title, question, link=None, *, db=DB, pin=corkboard_pin):
-    if answer(key, db=db) is not None:
-        return
+def ask(key, title, question, link=None, *, db=DB, pin=corkboard_pin, since=None, fresh=False):
+    if not fresh:
+        if since is None and answer(key, db=db) is not None:
+            return
+        result = response(key, db=db) if since is not None else None
+        if result and result[2] and result[2] >= since:
+            return
     return pin(["hermes", "corkboard", "add", title, "--kind", "yes_no", "--question", question,
                 *(["--link", link] if link else []), "--dedupe-key", key])
 

@@ -75,7 +75,7 @@ def finish(folder, ref, task, environ=None):
     split = folder / "split.md"
     if split.is_file() and split.stat().st_size:
         approvals.ask(f"harness:split:{task}", f"{ref}: черновик разбиения готов",
-                      "Записать разбиение в трекер и продолжить задачу?", f"file://{split}")
+                      "Записать разбиение в трекер и продолжить задачу?", f"file://{split}", fresh=True)
     else:
         note = [f"{ref}: architect не написал разбиение, см. {folder}/architect.out",
                 "--dedupe-key", f"harness:split-failed:{ref}"]
