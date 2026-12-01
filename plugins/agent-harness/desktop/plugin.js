@@ -390,30 +390,53 @@ function Section({ title, children }) {
     jsx('div', { className: 'pt-3 pb-1 text-xs font-medium uppercase text-(--ui-text-tertiary)', children: title }), ...children] })
 }
 
-function useSettings() {
-  const client = useQueryClient()
+// whose controls the tabs show: '' is the defaults, a name is that project (its effective values, its own marked)
+function ProjectPicker({ project, onChange }) {
   const { data } = useControls()
-  const save = (change, done) => { haptic('tap'); return saveControls(client, change, done) }
-  const job = (id, title, hint) => jsx(Row, { title, hint, children: jsx(Switch, { checked: !!data.jobs[id],
-    onCheckedChange: v => save({ jobs: { [id]: v } }, `${title}: ${v ? 'on' : 'off'}`) }) }, id)
-  const ask = (id, title, hint) => jsx(Row, { title, hint, children: jsx(SegmentedControl,
-    { options: [{ id: 'ask', label: 'Ask me' }, { id: 'auto', label: 'Do it' }], value: data.approvals[id],
-      onChange: v => save({ approvals: { [id]: v } }, `${title}: ${v === 'ask' ? 'ask me' : 'do it'}`) }) }, id)
-  return { data, save, job, ask }
+  if (!data?.ok) return null
+  return jsx('select', { 'aria-label': 'Project', value: project, onChange: e => onChange(e.currentTarget.value),
+    children: [jsx('option', { value: '', children: 'All projects (default)' }),
+      ...data.projects.map(p => jsx('option', { value: p, children: p }, p))] })
 }
 
-function OurPrsTab() {
-  const { data, save, job, ask } = useSettings()
-  if (!data?.ok) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
-  const policy = data.policy ?? { priority: ['pr_fixes', 'cards'], on_comment: 'ask' }
+function useSettings(project = '') {
+  const client = useQueryClient()
+  const { data } = useControls()
+  const save = (change, done) => { haptic('tap'); return saveControls(client, project ? { project, ...change } : change, done) }
+  const shown = project ? data?.effective?.[project] : data
+  const owns = field => {
+    const [group, name] = field.split('.')
+    const own = data?.per_project?.[project]
+    return !!project && (name === undefined ? own?.[group] !== undefined : own?.[group]?.[name] !== undefined)
+  }
+  // a project's own value carries a mark and a button that sends `reset`; the defaults have neither
+  const mark = (fields, done) => project && fields.some(owns) && jsxs('span', { className: 'flex items-center gap-1', children: [
+    jsx('span', { className: muted, children: 'own value' }),
+    jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => save({ reset: fields.filter(owns) }, done), children: 'reset' })] })
+  const job = (id, title, hint) => jsx(Row, { title, hint, children: jsxs('span', { className: 'flex items-center gap-2', children: [
+    mark([`jobs.${id}`], `${title}: default restored`),
+    jsx(Switch, { checked: !!shown.jobs[id], onCheckedChange: v => save({ jobs: { [id]: v } }, `${title}: ${v ? 'on' : 'off'}`) })] }) }, id)
+  const ask = (id, title, hint) => jsx(Row, { title, hint, children: jsxs('span', { className: 'flex items-center gap-2', children: [
+    mark([`approvals.${id}`], `${title}: default restored`),
+    jsx(SegmentedControl, { options: [{ id: 'ask', label: 'Ask me' }, { id: 'auto', label: 'Do it' }], value: shown.approvals[id],
+      onChange: v => save({ approvals: { [id]: v } }, `${title}: ${v === 'ask' ? 'ask me' : 'do it'}`) })] }) }, id)
+  return { data, shown, save, job, ask, mark, owns }
+}
+
+function OurPrsTab({ project = '' }) {
+  const { data, shown, save, job, ask, mark } = useSettings(project)
+  if (!data?.ok || !shown) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
+  const policy = shown.policy ?? { priority: ['pr_fixes', 'cards'], on_comment: 'ask' }
   return jsxs('div', { className: 'flex flex-col', children: [
     jsx(Section, { title: 'Review comments on our PRs', children: [
       job('pr_fixes', 'Handle new review comments by myself', 'a worker checks each comment, fixes or answers it; nothing goes to GitHub before the decision below'),
       jsx(Row, { title: 'What happens with the result',
         hint: 'Ask me: you get what the reviewer wrote, the agent\'s verdict and why, and decide. Do it: pushed and answered at once.',
-        children: jsx(SegmentedControl, { options: [{ id: 'ask', label: 'Ask me' }, { id: 'fix', label: 'Do it' }], value: policy.on_comment,
-          onChange: v => save({ policy: { on_comment: v }, approvals: { publish_fixes: v === 'fix' ? 'auto' : 'ask' } },
-            `Review comments: ${v === 'fix' ? 'do it' : 'ask me'}`) }) }, 'on_comment')
+        children: jsxs('span', { className: 'flex items-center gap-2', children: [
+          mark(['policy.on_comment', 'approvals.publish_fixes'], 'Review comments: default restored'),
+          jsx(SegmentedControl, { options: [{ id: 'ask', label: 'Ask me' }, { id: 'fix', label: 'Do it' }], value: policy.on_comment,
+            onChange: v => save({ policy: { on_comment: v }, approvals: { publish_fixes: v === 'fix' ? 'auto' : 'ask' } },
+              `Review comments: ${v === 'fix' ? 'do it' : 'ask me'}`) })] }) }, 'on_comment')
     ] }),
     jsx(Section, { title: 'Stacks and merge', children: [
       job('stack_sync', 'Keep PR stacks up to date', 'the base is merged into our PRs; conflicts go to a worker'),
@@ -422,9 +445,9 @@ function OurPrsTab() {
   ] })
 }
 
-function ColleaguesTab() {
-  const { data, job, ask } = useSettings()
-  if (!data?.ok) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
+function ColleaguesTab({ project = '' }) {
+  const { data, shown, job, ask } = useSettings(project)
+  if (!data?.ok || !shown) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
   return jsxs('div', { className: 'flex flex-col', children: [
     jsx(Section, { title: "Colleagues' PRs", children: [
       job('review_colleagues', "Review colleagues' PRs", 'where I am a reviewer; the agent writes drafts only'),
@@ -436,9 +459,9 @@ function ColleaguesTab() {
   ] })
 }
 
-function SafetyTab() {
-  const { data, ask } = useSettings()
-  if (!data?.ok) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
+function SafetyTab({ project = '' }) {
+  const { data, shown, ask } = useSettings(project)
+  if (!data?.ok || !shown) return jsx('div', { className: muted, children: data?.error ?? 'loading…' })
   return jsxs('div', { className: 'flex flex-col', children: [
     jsx('div', { className: 'pb-1 ' + muted, children: 'Ask me: a Yes/No question in Corkboard, the action waits. Do it: done at once, you get one line.' }),
     jsx(Section, { title: 'Without asking', children: [
@@ -449,21 +472,17 @@ function SafetyTab() {
 }
 
 // the limit and the mode are the Mode panel; the order of work is beside them
-function CapacityTab() {
-  const { data, save } = useSettings()
-  const [project, setProject] = useState('')
+function CapacityTab({ project = '' }) {
+  const { data, save } = useSettings(project)
   const policy = (project ? data?.effective?.[project]?.policy : data?.policy) ?? { priority: ['pr_fixes', 'cards'] }
   const fixesFirst = policy.priority[0] === 'pr_fixes'
   const limit = project ? data?.effective?.[project]?.max_active : null
   return jsxs('div', { className: 'flex flex-col', children: [
-    data?.ok && jsx('select', { 'aria-label': 'Project', value: project, onChange: e => setProject(e.currentTarget.value),
-      children: [jsx('option', { value: '', children: 'All projects (default)' }),
-        ...data.projects.map(p => jsx('option', { value: p, children: p }, p))] }),
     !project && jsx(ModeTab, {}),
     project && data?.ok && jsx(Row, { title: 'Cards at once', children:
       jsx('select', { 'aria-label': 'Cards at once', value: limit == null ? '' : String(limit),
-        onChange: e => save(e.currentTarget.value ? { project, max_active: Number(e.currentTarget.value) }
-          : { project, reset: ['max_active'] }, 'Project capacity saved'),
+        onChange: e => save(e.currentTarget.value ? { max_active: Number(e.currentTarget.value) }
+          : { reset: ['max_active'] }, 'Project capacity saved'),
         children: [jsx('option', { value: '', children: 'Machine limit' }),
           ...Array.from({ length: data.max_active_limit }, (_, i) => jsx('option', { value: String(i + 1), children: String(i + 1) }, i))] }) }),
     data?.ok && jsx(Section, { title: 'Order of work', children: [
@@ -471,9 +490,9 @@ function CapacityTab() {
         hint: 'Fixes of our PRs and new cards share the machine limit.',
         children: jsx(SegmentedControl, { options: [{ id: 'fixes', label: 'Fixes first' }, { id: 'cards', label: 'Cards first' }],
           value: fixesFirst ? 'fixes' : 'cards',
-          onChange: v => save({ ...(project ? { project } : {}), policy: { priority: v === 'fixes' ? ['pr_fixes', 'cards'] : ['cards', 'pr_fixes'] } },
+          onChange: v => save({ policy: { priority: v === 'fixes' ? ['pr_fixes', 'cards'] : ['cards', 'pr_fixes'] } },
             `Order: ${v === 'fixes' ? 'fixes first' : 'cards first'}`) }) }, 'priority'),
-      project && jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => save({ project, reset: ['policy.priority'] }, 'Default order restored'),
+      project && jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => save({ reset: ['policy.priority'] }, 'Default order restored'),
         children: 'Use default order' })
     ] })
   ] })
@@ -556,6 +575,7 @@ function ModeTab() {
 // one header and five tabs: cards and their progress are on the Kanban board, questions to the owner on Corkboard
 function Page() {
   const [tab, setTab] = useState('queue')
+  const [project, setProject] = useState('')
   const tabs = [{ id: 'queue', label: 'Queue' }, { id: 'capacity', label: 'Capacity' }, { id: 'prs', label: 'Our PRs' },
     { id: 'colleagues', label: 'Colleagues' }, { id: 'safety', label: 'Safety' }]
   return jsxs('div', {
@@ -564,11 +584,12 @@ function Page() {
       jsx('div', { className: 'text-base font-medium', children: 'Agent harness' }),
       jsx(Header, {}),
       jsx(Tabs, { tabs, value: tab, onChange: setTab }),
+      tab !== 'queue' && jsx(ProjectPicker, { project, onChange: setProject }),
       tab === 'queue' && jsx(QueueTab, {}),
-      tab === 'capacity' && jsx(CapacityTab, {}),
-      tab === 'prs' && jsx(OurPrsTab, {}),
-      tab === 'colleagues' && jsx(ColleaguesTab, {}),
-      tab === 'safety' && jsx(SafetyTab, {}),
+      tab === 'capacity' && jsx(CapacityTab, { project }),
+      tab === 'prs' && jsx(OurPrsTab, { project }),
+      tab === 'colleagues' && jsx(ColleaguesTab, { project }),
+      tab === 'safety' && jsx(SafetyTab, { project }),
       jsx('div', { className: 'pt-2 ' + muted, children: 'Cards and their progress: the Kanban board. Questions to you: Corkboard.' })
     ]
   })

@@ -90,6 +90,24 @@ class HandlerCallsTick(unittest.TestCase):
             asyncio.run(api.set_controls({"jobs": {"tick": True}}))
             tick_mock.assert_not_called()
 
+    def test_set_controls_passes_project_and_reset_to_the_command(self):
+        """POST /controls with project and reset runs `controls set` with that change; an unknown key runs nothing."""
+        api = load("agent-harness")
+        change = {"project": "a", "reset": ["approvals.open_pr"]}
+        with mock.patch.object(api, "_tick_now"), \
+                mock.patch.object(api.harness_core, "command") as cmd_mock, \
+                mock.patch.object(api.harness_core, "query") as query_mock:
+            cmd_mock.return_value = (True, "ok")
+            query_mock.return_value = (True, {})
+            asyncio.run(api.set_controls(change))
+            args = cmd_mock.call_args.args[1]
+            self.assertEqual(args[:2], ["controls", "set"])
+            self.assertEqual(__import__("json").loads(args[2]), change)
+            cmd_mock.reset_mock()
+            result = asyncio.run(api.set_controls({"project": "a", "other": 1}))
+            self.assertFalse(result["ok"])
+            cmd_mock.assert_not_called()
+
     def test_set_mode_calls_tick_now(self):
         """POST /mode calls _tick_now on success."""
         api = load("agent-harness")

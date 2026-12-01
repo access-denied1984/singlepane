@@ -4,20 +4,18 @@ from pathlib import Path
 
 def test_capacity_project_selection_and_writes():
     js = Path('plugins/agent-harness/desktop/plugin.js').read_text()
-    start = js.index('function CapacityTab()')
+    start = js.index('function CapacityTab(')
     end = js.index('\n// cards the harness never takes', start)
     code = '''
 const assert = require('assert');
 const calls = [];
 const jsx = (type, props) => ({type, props}); const jsxs = jsx;
 const Row='Row', Section='Section', ModeTab='ModeTab', Button='Button', SegmentedControl='SegmentedControl';
-let selected = 'a';
-const useState = () => [selected, () => {}];
 const useSettings = () => ({data: {ok:true, projects:['a','b'], max_active_limit:3,
   policy:{priority:['pr_fixes','cards']}, effective:{a:{max_active:2,policy:{priority:['cards','pr_fixes']}}},
-  per_project:{a:{max_active:2,policy:{priority:['cards','pr_fixes']}}}}, save: c => calls.push(c)});
+  per_project:{a:{max_active:2,policy:{priority:['cards','pr_fixes']}}}}, save: c => calls.push({project: 'a', ...c})});
 ''' + js[start:end] + '''
-const tree = CapacityTab();
+const tree = CapacityTab({project: 'a'});
 function walk(node, result=[]) { if (!node || typeof node !== 'object') return result;
   result.push(node); const c=node.props?.children; (Array.isArray(c)?c:[c]).forEach(x=>walk(x,result)); return result; }
 const nodes=walk(tree);

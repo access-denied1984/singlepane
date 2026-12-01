@@ -193,6 +193,16 @@ class Controls(unittest.TestCase):
                        {'project': 'a', 'reset': ['max_active', 'policy.priority']}):
             self.assertEqual(json.loads(harness_core.controls_args(change)[2]), change)
 
+    def test_a_project_change_and_a_reset_pass_unchanged(self):
+        for change in ({'project': 'a', 'approvals': {'open_pr': 'auto'}},
+                       {'project': 'a', 'jobs': {'pr_fixes': False}},
+                       {'project': 'a', 'reset': ['approvals.open_pr']}):
+            args = harness_core.controls_args(change)
+            self.assertEqual(args[:2], ['controls', 'set'])
+            self.assertEqual(json.loads(args[2]), change)
+        with self.assertRaises(ValueError):
+            harness_core.controls_args({'project': 'a', 'unknown': 1})
+
     def test_the_picker_reads_epics_or_cards_of_a_named_project(self):
         self.assertEqual(harness_core.tracker_args("acme-cc", "epics"), ["tracker", "epics", "acme-cc"])
         for project, what in (("x; rm", "epics"), ("acme-cc", "labels")):
