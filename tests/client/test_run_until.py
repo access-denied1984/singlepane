@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-TOOL = [sys.executable, "-m", "agent_harness", "run-until"]
+TOOL = [sys.executable, "-m", "singlepane", "run-until"]
 
 
 def run(*args, timeout=30):

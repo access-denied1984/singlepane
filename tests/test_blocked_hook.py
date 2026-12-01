@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import blocked_hook  # noqa: E402
+from singlepane.core import blocked_hook  # noqa: E402
 
 PAYLOAD = {"hook_event_name": "kanban_task_blocked", "profile": "codex",
            "extra": {"task_id": "t_1", "board": None, "assignee": "codex", "run_id": 7, "reason": "which contract?"}}

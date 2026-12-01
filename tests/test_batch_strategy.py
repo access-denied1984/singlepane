@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import qa_step, handoff, kanban_run  # noqa: E402
-from agent_harness.settings.config import Project  # noqa: E402
+from singlepane.core import qa_step, handoff, kanban_run  # noqa: E402
+from singlepane.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
 

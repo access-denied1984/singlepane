@@ -19,7 +19,7 @@ from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
 from .client import connect_project, hooks as client_hooks, review_rounds, run_until
 from .retro import collect, events, workflow
 from .retro.registry import make_store
-from .settings import config
+from .settings import config, names as command_names
 from .ports import tracker
 from .accounts.governor import verdict
 
@@ -803,7 +803,7 @@ def run_kanban_command(args, machine):
 
 
 # ─── hooks ────────────────────────────────────────────────────────────────────
-# Each hook is a module `agent_harness.core.<name>` that reads JSON from stdin
+# Each hook is a module `singlepane.core.<name>` that reads JSON from stdin
 # and writes JSON to stdout.  `harness hook board-done` runs a delivery sweep in
 # the background (the sweep may take minutes, the hook must return at once).
 
@@ -847,7 +847,7 @@ def _record_review_round(text):
     if not text.strip():
         return
     try:
-        child = subprocess.Popen([sys.executable, "-m", "agent_harness", "hook", "review-round"],
+        child = subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "review-round"],
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  start_new_session=True, text=True)
         child.stdin.write(text)
@@ -886,7 +886,7 @@ def run_board_done():
         env = _node_first({k: v for k, v in os.environ.items() if not k.startswith("HERMES_")})
         job = os.environ.get("HARNESS_SWEEP")
         argv = (["bash", "-c", f'echo "--- $(date -Is)"; {job}'] if job
-                else [sys.executable, "-m", "agent_harness", "tick", "--lock-fd", str(fd)])
+                else [sys.executable, "-m", "singlepane", "tick", "--lock-fd", str(fd)])
         log = _sweep_log_path()
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a") as out:
@@ -955,18 +955,32 @@ def run_install(args):
     if clone_dir.parent.name == ".worktrees" and (clone_dir / ".git").is_file() and not getattr(args, "from_worktree", False):
         print(f"harness: install from the main clone {clone_dir.parent.parent}, or pass --from-worktree", file=sys.stderr)
         return 1
+    command = command_names.invoked()
     if pathinstall.have_pip(sys.executable):
-        pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
-                             capture_output=True, text=True, timeout=120)
-        if pip.returncode:
-            print(f"harness: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
-            return 1
-        print("harness: installed with pip")
+        if pathinstall.old_distribution_installed():
+            gone = subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", pathinstall.OLD_DISTRIBUTION],
+                                  capture_output=True, text=True, timeout=120)
+            if gone.returncode:
+                print(f"{command}: pip uninstall {pathinstall.OLD_DISTRIBUTION} failed:\n{gone.stderr[-500:]}", file=sys.stderr)
+                return 1
+        registered = pathinstall.installed_from(clone_dir)
+        if registered and pathinstall.console_scripts_present(pathinstall.user_scripts_dir()):
+            print(f"{command}: already installed with pip, unchanged")
+        else:
+            # registered but a script is gone: the old distribution shared `harness` and took it along
+            repair = ["--no-deps", "--force-reinstall"] if registered else []
+            pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir), *repair],
+                                 capture_output=True, text=True, timeout=120)
+            if pip.returncode:
+                print(f"{command}: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
+                return 1
+            print(f"{command}: installed with pip")
     else:
         target, stale = pathinstall.site_dirs()
-        changed = pathinstall.install_without_pip(clone_dir, sys.executable, pathinstall.user_bin(), target, stale)
-        print("harness: installed without pip (wrapper and .pth file)" if changed
-              else "harness: already installed without pip, unchanged")
+        changed = pathinstall.install_without_pip(clone_dir, sys.executable, pathinstall.user_bin(), target, stale,
+                                                  command=command)
+        print(f"{command}: installed without pip (wrapper and .pth file)" if changed
+              else f"{command}: already installed without pip, unchanged")
     if args.no_plugins:
         print("harness: skipping plugins (--no-plugins)")
         return 0
@@ -1049,8 +1063,8 @@ def main(argv=None):
             return 2
         if name in client_hooks.HOOKS:
             return client_hooks.HOOKS[name](argv[2:])   # a hook needs no machine config
-    parser = argparse.ArgumentParser(prog="harness", description="Runs tracker cards on the Hermes Kanban board and reports the subscription limits.")
-    parser.add_argument("--config", default=str(config.DEFAULT_PATH), help="machine config (TOML)")
+    parser = argparse.ArgumentParser(prog=command_names.invoked(), description="Runs tracker cards on the Hermes Kanban board and reports the subscription limits.")
+    parser.add_argument("--config", default=str(config.default_path()), help="machine config (TOML)")
     commands = parser.add_subparsers(dest="command", required=True)
     status = commands.add_parser("status", help="limit windows of every pool and whether it may take a turn")
     status.add_argument("--json", action="store_true")
@@ -1243,7 +1257,7 @@ def main(argv=None):
         if args.command == "review-draft":
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary)
-            subprocess.Popen([sys.executable, "-m", "agent_harness", "hook", "board-done"],   # ask now
+            subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0
         if args.command == "project-setting":

@@ -8,7 +8,7 @@ from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.adapters.github import watch  # noqa: E402
+from singlepane.adapters.github import watch  # noqa: E402
 
 
 class Get:
@@ -69,7 +69,7 @@ class Fire(unittest.TestCase):
     def test_fire_runs_the_board_done_hook(self):
         with mock.patch.object(watch.subprocess, "run") as run:
             watch.fire()
-        self.assertEqual(run.call_args_list[0].args[0], [sys.executable, "-m", "agent_harness", "hook", "board-done"])
+        self.assertEqual(run.call_args_list[0].args[0], [sys.executable, "-m", "singlepane", "hook", "board-done"])
 
 
 if __name__ == "__main__":

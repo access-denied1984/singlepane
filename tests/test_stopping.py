@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import controls, stopping  # noqa: E402
+from singlepane.core import controls, stopping  # noqa: E402
 
 REASON = "Stopped by the owner: stop all; resume with Start"
 

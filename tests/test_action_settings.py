@@ -1,6 +1,6 @@
 import pytest
 
-from agent_harness.settings import config
+from singlepane.settings import config
 
 
 def test_defaults_and_modes():

@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = ROOT / "agent_harness"
+PACKAGE = ROOT / "singlepane"
 # Modules that stay out of the import check: they run code on import or wait for the later cards (HAR.6-HAR.8).
-NOT_IMPORTED = {"agent_harness.__main__"}
+NOT_IMPORTED = {"singlepane.__main__"}
 
 
 def modules(skip=()):
@@ -28,11 +28,12 @@ def modules(skip=()):
 
 def test_pyproject_names_the_package_and_the_console_script():
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert meta["project"]["name"] == "agent-harness"
-    assert meta["project"]["scripts"]["harness"].startswith("agent_harness.")
-    entry_module, _, entry_function = meta["project"]["scripts"]["harness"].partition(":")
+    assert meta["project"]["name"] == "singlepane"
+    assert meta["project"]["scripts"] == {"singlepane": "singlepane.cli:main", "harness": "singlepane.cli:main"}
+    entry_module, _, entry_function = meta["project"]["scripts"]["singlepane"].partition(":")
     assert callable(getattr(importlib.import_module(entry_module), entry_function))
-    assert "agent_harness*" in meta["tool"]["setuptools"]["packages"]["find"]["include"]
+    assert set(meta["tool"]["setuptools"]["packages"]["find"]["include"]) == {"singlepane*", "agent_harness*"}
+    assert meta["tool"]["setuptools"]["package-data"].keys() == {"singlepane"}
 
 
 def test_every_folder_of_the_package_is_a_package():
@@ -47,23 +48,23 @@ def test_module_imports(name):
 
 
 def test_walk_finds_the_same_modules_as_the_files():
-    walked = {info.name for info in pkgutil.walk_packages([str(PACKAGE)], "agent_harness.")}
-    assert walked == {name for name in modules() if name != "agent_harness"}
+    walked = {info.name for info in pkgutil.walk_packages([str(PACKAGE)], "singlepane.")}
+    assert walked == {name for name in modules() if name != "singlepane"}
 
 
 def test_the_forgejo_client_lives_with_the_forgejo_adapter():
-    from agent_harness.adapters.forgejo import client
+    from singlepane.adapters.forgejo import client
     assert {"Forgejo", "WorkflowForgejo"} <= set(vars(client))
 
 
 def test_the_acmetrack_client_holds_only_acmetrack():
-    from agent_harness.adapters.acmetrack import client
+    from singlepane.adapters.acmetrack import client
     assert "Acmetrack" in vars(client)
     assert "Forgejo" not in vars(client) and "WorkflowForgejo" not in vars(client)
 
 
 def test_the_registry_builds_both_builtin_trackers():
-    from agent_harness.ports import tracker
+    from singlepane.ports import tracker
 
     class Project:
         name = "p"
@@ -81,7 +82,7 @@ def test_the_registry_builds_both_builtin_trackers():
 
 
 def test_the_registry_names_no_tracker_kind_in_code():
-    source = (ROOT / "agent_harness" / "ports" / "tracker.py").read_text()
+    source = (ROOT / "singlepane" / "ports" / "tracker.py").read_text()
     assert "Forgejo(" not in source and "Acmetrack(" not in source
 
 
@@ -104,7 +105,7 @@ def test_the_package_finder_walks_no_namespace_folders():
     """The PEP 420 finder walks every folder, symlinks included; a task worktree links its agent folder back into the
     tree, so discovery never finishes. Regular packages only."""
     find = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]["packages"]["find"]
-    assert find["include"] == ["agent_harness*"] and find["namespaces"] is False
+    assert find["include"] == ["singlepane*", "agent_harness*"] and find["namespaces"] is False
 
 
 @pytest.mark.skipif(uv_binary() is None, reason="needs uv to make the isolated environment")
@@ -115,7 +116,7 @@ def test_an_isolated_install_of_the_real_source_provides_the_console_script_and_
     machine = home / ".config" / "agent-harness" / "machine.toml"
     machine.parent.mkdir(parents=True)
     machine.write_text('[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "/r"\nkey = "ACME"\n')   # valid, names no repository
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "HARNESS_CONFIG")}
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "HARNESS_CONFIG", "SINGLEPANE_CONFIG")}
     env["HOME"] = str(home)
     run = lambda *args, **kw: subprocess.run(args, capture_output=True, text=True, env=env, cwd=tmp_path, timeout=240, **kw)
     assert run(uv, "venv", "-q", str(venv)).returncode == 0
@@ -128,7 +129,7 @@ def test_an_isolated_install_of_the_real_source_provides_the_console_script_and_
     assert done.returncode == 0, done.stderr
     script = run(str(venv / "bin" / "harness"), "--help")
     assert script.returncode == 0 and "usage: harness" in script.stdout, script.stderr
-    where = run(python, "-I", "-c", "import agent_harness.client as c, pathlib; p = pathlib.Path(c.__file__).parent; "
+    where = run(python, "-I", "-c", "import singlepane.client as c, pathlib; p = pathlib.Path(c.__file__).parent; "
                 "print(p, (p / 'output_gate.json').is_file())")
     assert where.returncode == 0, where.stderr
     folder, has_data = where.stdout.split()
@@ -136,4 +137,4 @@ def test_an_isolated_install_of_the_real_source_provides_the_console_script_and_
     # a valid machine file that names no repository: the installed command stops with what to set, not with a traceback
     bare = run(str(venv / "bin" / "harness"), "status")
     assert bare.returncode != 0 and "Traceback" not in bare.stderr
-    assert f"no config repository: set HARNESS_CONFIG or `config_repo` in {machine}" in bare.stderr, bare.stderr
+    assert f"no config repository: set SINGLEPANE_CONFIG (or HARNESS_CONFIG) or `config_repo` in {machine}" in bare.stderr, bare.stderr

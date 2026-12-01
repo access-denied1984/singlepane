@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HOOK = [sys.executable, "-m", "agent_harness", "hook", "output-gate"]
-LIMITS = json.loads((ROOT / "agent_harness" / "client" / "output_gate.json").read_text(encoding="utf-8"))
+HOOK = [sys.executable, "-m", "singlepane", "hook", "output-gate"]
+LIMITS = json.loads((ROOT / "singlepane" / "client" / "output_gate.json").read_text(encoding="utf-8"))
 
 
 class OutputGate(unittest.TestCase):

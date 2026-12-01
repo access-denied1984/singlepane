@@ -17,9 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from unittest import mock  # noqa: E402
 
-from agent_harness import cli  # noqa: E402
-from agent_harness.settings import config  # noqa: E402
-from agent_harness.core import board_requeue, stopping, workers  # noqa: E402
+from singlepane import cli  # noqa: E402
+from singlepane.settings import config  # noqa: E402
+from singlepane.core import board_requeue, stopping, workers  # noqa: E402
 from test_stop_workers import alive, start_worker, token  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -220,7 +220,7 @@ class BlockedTaskHook(RealBoard):
                    "extra": {"task_id": task_id, "board": None, "assignee": "claude-personal", "run_id": 1,
                              "reason": reason}}
         env = {**self.env, "HOME": str(self.tmp)}   # no route secret there: the wake itself must not matter
-        return subprocess.run([sys.executable, "-m", "agent_harness.core.blocked_hook"], input=json.dumps(payload),
+        return subprocess.run([sys.executable, "-m", "singlepane.core.blocked_hook"], input=json.dumps(payload),
                               capture_output=True, text=True, env=env, timeout=60, cwd=ROOT)
 
     def test_a_plain_block_ends_the_worker_and_its_children(self):
@@ -272,7 +272,7 @@ print(child.pid, flush=True)
 sys.stdin.readline()                       # the test binds this process to the task, then lets it block itself
 task, reason, payload = sys.argv[1:4]
 subprocess.run(["hermes", "kanban", "block", task, reason], check=True, capture_output=True)
-hook = subprocess.run([sys.executable, "-m", "agent_harness.core.blocked_hook"], input=payload, capture_output=True,
+hook = subprocess.run([sys.executable, "-m", "singlepane.core.blocked_hook"], input=payload, capture_output=True,
                       text=True, cwd=sys.argv[4])
 print(json.dumps(hook.stderr), flush=True)
 threading.Event().wait()

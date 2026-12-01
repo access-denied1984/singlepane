@@ -17,7 +17,7 @@ from pathlib import Path
 from conftest import SHARED_REPO
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HARNESS = [sys.executable, "-m", "agent_harness"]
+HARNESS = [sys.executable, "-m", "singlepane"]
 
 
 class SessionEvents(unittest.TestCase):

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HOOK = [sys.executable, "-m", "agent_harness", "hook", "command-gate"]
+HOOK = [sys.executable, "-m", "singlepane", "hook", "command-gate"]
 
 
 def run(command, *rules):

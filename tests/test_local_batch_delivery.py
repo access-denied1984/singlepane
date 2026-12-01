@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import batch_delivery, qa_step, handoff, local_delivery  # noqa: E402
+from singlepane.core import batch_delivery, qa_step, handoff, local_delivery  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 
 BRANCH = "batch/q-1"
@@ -166,7 +166,7 @@ class BatchCase(unittest.TestCase):
 
 class RetirementCheckpoint(BatchCase):
     def test_pending_and_failed_do_not_release_the_edge_and_pass_is_bound_to_the_batch_head(self):
-        from agent_harness.core import checkpoint, kanban_run
+        from singlepane.core import checkpoint, kanban_run
 
         self.both_in_batch()
         tree = self.repo / ".worktrees" / "two"
@@ -212,7 +212,7 @@ class RetirementCheckpoint(BatchCase):
         self.assertFalse(accepted(2, BRANCH, scenario))
 
     def test_retirement_cannot_integrate_on_top_of_an_unproved_batch_change(self):
-        from agent_harness.core import checkpoint
+        from singlepane.core import checkpoint
         self.port.order = [1, 2, 9, 3]
         self.integrate(self.task("first", 1), 1)
         base = self.ref()

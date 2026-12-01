@@ -1,6 +1,6 @@
-"""`python -m agent_harness <command>`: the same entry point as the `harness` command."""
+"""`python -m agent_harness <command>`: the old name of `python -m singlepane`, kept for wrappers that call it."""
 import sys
 
-from .cli import main
+from singlepane.cli import main
 
 sys.exit(main())

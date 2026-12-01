@@ -1,4 +1,5 @@
-"""The machine configuration: subscription pools, tiers and limits (`~/.config/agent-harness/machine.toml`)."""
+"""The machine configuration: subscription pools, tiers and limits (`~/.config/singlepane/machine.toml`, or the
+older `~/.config/agent-harness/machine.toml`)."""
 import os
 import re
 import tomllib
@@ -10,11 +11,28 @@ from ..accounts import assign
 from ..accounts.governor import Limits
 from ..core import actions, language as texts
 
-DEFAULT_PATH = Path.home() / ".config" / "agent-harness" / "machine.toml"
+MACHINE_DIR = "singlepane"
+OLD_MACHINE_DIR = "agent-harness"
+MACHINE_FILE = "machine.toml"
+
+
+def machine_dir(home=None):
+    """`~/.config/singlepane` when it holds `machine.toml`, else `~/.config/agent-harness`. The machine file and every
+    sibling file (controls, mode, host lists, backups) live in this one directory, never in both."""
+    base = (Path.home() if home is None else Path(home)) / ".config"
+    return base / MACHINE_DIR if (base / MACHINE_DIR / MACHINE_FILE).is_file() else base / OLD_MACHINE_DIR
+
+
+def default_path(home=None):
+    return machine_dir(home) / MACHINE_FILE
+
+
 # The config repository holds what is the same on every machine: pools, tiers and limits in `harness.toml`, the
 # per-project settings in `projects/<name>.toml`, the roles and the rules. The machine's own file only adds and
-# overrides. It is named by `HARNESS_CONFIG` or the machine file's `config_repo`; without a valid one nothing starts.
-ENV_CONFIG = "HARNESS_CONFIG"
+# overrides. It is named by `SINGLEPANE_CONFIG`, else `HARNESS_CONFIG`, else the machine file's `config_repo`; without
+# a valid one nothing starts.
+ENV_CONFIG = "SINGLEPANE_CONFIG"
+ENV_CONFIG_OLD = "HARNESS_CONFIG"
 _active = None   # the repository the last `load` resolved: later calls in the same process use the same one
 SHARED_FILE = "harness.toml"
 # Per-project settings that are not machine facts (tracker, target, delivery, areas, labels, review_free, verify,
@@ -37,19 +55,20 @@ def machine_value(path, key):
         return None
 
 
-def resolve_repo(named=None, machine_path=DEFAULT_PATH, environ=None):
-    """The config repository: `named`, else `HARNESS_CONFIG`, else `config_repo` of the machine file. A missing or
-    wrong one is a `ConfigError` that says what to set, never an empty configuration."""
+def resolve_repo(named=None, machine_path=None, environ=None):
+    """The config repository: `named`, else `SINGLEPANE_CONFIG`, else `HARNESS_CONFIG`, else `config_repo` of the
+    machine file. A missing or wrong one is a `ConfigError` that says what to set, never an empty configuration."""
     environ = os.environ if environ is None else environ
-    value = named or environ.get(ENV_CONFIG) or machine_value(machine_path, "config_repo")
+    machine_path = default_path() if machine_path is None else machine_path
+    value = named or environ.get(ENV_CONFIG) or environ.get(ENV_CONFIG_OLD) or machine_value(machine_path, "config_repo")
     if not value:
-        raise ConfigError(f"no config repository: set {ENV_CONFIG} or `config_repo` in {machine_path} to the folder "
+        raise ConfigError(f"no config repository: set {ENV_CONFIG} (or {ENV_CONFIG_OLD}) or `config_repo` in {machine_path} to the folder "
                           "that holds harness.toml, projects/, roles/ and the rules")
     if not isinstance(value, (str, os.PathLike)):
         raise ConfigError(f"config_repo is a folder path, not {value!r}")
     repo = Path(value).expanduser()
     if not repo.is_dir():
-        raise ConfigError(f"the config repository {repo} is not a folder: fix {ENV_CONFIG} or `config_repo` in {machine_path}")
+        raise ConfigError(f"the config repository {repo} is not a folder: fix {ENV_CONFIG} (or {ENV_CONFIG_OLD}) or `config_repo` in {machine_path}")
     lacking = [name for name, there in ((SHARED_FILE, (repo / SHARED_FILE).is_file()),
                                         (f"{PROJECTS_FOLDER}/", (repo / PROJECTS_FOLDER).is_dir())) if not there]
     if lacking:
@@ -57,7 +76,7 @@ def resolve_repo(named=None, machine_path=DEFAULT_PATH, environ=None):
     return repo
 
 
-def config_repo(machine_path=DEFAULT_PATH):
+def config_repo(machine_path=None):
     """The config repository this process works with (the one `load` resolved, else resolved now)."""
     return _active if _active is not None else resolve_repo(machine_path=machine_path)
 
@@ -290,10 +309,10 @@ def pool_of(name, spec):
     return Pool(name, client, spec.get("binary", client), dict(spec.get("env", {})), **extra)
 
 
-def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
+def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
     """The machine, with the shared settings of the config repository below it. `shared=None` reads no shared file."""
     global _active
-    path = Path(path).expanduser()
+    path = Path(default_path() if path is None else path).expanduser()
     try:
         with path.open("rb") as handle:
             raw = tomllib.load(handle)

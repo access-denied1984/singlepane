@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.settings import config  # noqa: E402
+from singlepane.settings import config  # noqa: E402
 
 CONFIG_REPO = Path(__file__).resolve().parent / "fixtures" / "config_repo"
 SHARED_REPO = CONFIG_REPO.parent / "config_repo_shared"   # the same, with a harness.toml of pools
@@ -21,5 +21,5 @@ def fixture_config_repo(monkeypatch):
 def no_item_recollection(monkeypatch):
     """A gate re-reads the board and GitHub (`kanban_run.recollect`); tests of delivery do not, a test of a gate
     patches it with what arrives."""
-    from agent_harness.core import kanban_run
+    from singlepane.core import kanban_run
     monkeypatch.setattr(kanban_run, "recollect", lambda *args, **kwargs: None)

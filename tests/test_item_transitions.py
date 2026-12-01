@@ -1,5 +1,5 @@
 """Item transitions for resolved and deleted comments."""
-from agent_harness.core import items
+from singlepane.core import items
 
 
 def record(ident="comment:1", text="Please fix"):

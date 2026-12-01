@@ -10,8 +10,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import alarms  # noqa: E402
-from agent_harness import cli  # noqa: E402
+from singlepane.core import alarms  # noqa: E402
+from singlepane import cli  # noqa: E402
 
 
 class Report(unittest.TestCase):
@@ -63,7 +63,7 @@ class Sites(unittest.TestCase):
         alarms.sink = None
 
     def test_a_card_the_tracker_refuses_to_move_is_reported(self):
-        from agent_harness.core import kanban_run
+        from singlepane.core import kanban_run
         tracker = SimpleNamespace(set_status=mock.Mock(side_effect=RuntimeError("HTTP 500")))
         project = SimpleNamespace(statuses={"pr_open": "pr-review"})
         kanban_run.move(project, tracker, {"ref": "ACME-7", "number": 7}, "pr_open")
@@ -71,7 +71,7 @@ class Sites(unittest.TestCase):
         self.assertIn("card 7 not moved to pr-review", self.sent[0])
 
     def test_an_approval_question_that_cannot_be_pinned_is_reported(self):
-        from agent_harness.core import approvals
+        from singlepane.core import approvals
         fallback = mock.Mock()
         with mock.patch.object(approvals.subprocess, "run",
                                lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "boom")), \

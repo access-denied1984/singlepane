@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import cli  # noqa: E402
+from singlepane import cli  # noqa: E402
 
 
 class ProjectSetting(unittest.TestCase):

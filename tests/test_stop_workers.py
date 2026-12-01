@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import controls, stopping, workers  # noqa: E402
+from singlepane.core import controls, stopping, workers  # noqa: E402
 
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 STUBBORN = textwrap.dedent("""

@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from conftest import CONFIG_REPO, SHARED_REPO
-from agent_harness.settings import config  # noqa: E402
+from singlepane.settings import config  # noqa: E402
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "docs" / "machine.example.toml"
 

@@ -1,5 +1,5 @@
-from agent_harness.adapters.github import colleague_reviews
-from agent_harness.core.items import MARKER
+from singlepane.adapters.github import colleague_reviews
+from singlepane.core.items import MARKER
 
 
 def test_review_body_and_each_inline_comment_are_marked():

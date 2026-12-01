@@ -35,7 +35,7 @@ def load(plugin):
 
 
 class DefaultCommand(unittest.TestCase):
-    def test_agent_harness_default_is_the_command(self):
+    def test_singlepane_default_is_the_command(self):
         self.assertEqual(load("agent-harness").HARNESS, "harness")
 
     def test_agent_limits_default_is_the_command(self):

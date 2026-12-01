@@ -9,7 +9,7 @@ costs one `hermes kanban list`. Stdlib only: it runs in a bare subprocess.
 Hook entry in the default profile's config.yaml:
   hooks:
     on_kanban_dispatch_tick:
-      - command: python3 -m agent_harness.core.owner_decision
+      - command: python3 -m singlepane.core.owner_decision
 """
 import json
 import subprocess

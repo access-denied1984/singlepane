@@ -4,9 +4,9 @@ import unittest
 from unittest import mock
 
 import test_item_gates as base
-from agent_harness.core import actions, kanban_run
-from agent_harness.core.items import Store
-from agent_harness.ports.tracker import TrackerError
+from singlepane.core import actions, kanban_run
+from singlepane.core.items import Store
+from singlepane.ports.tracker import TrackerError
 
 DECISION = base.DECISION
 TASK = {'name': 'tracker_task', 'params': {'title': 'Ask the architect', 'body': 'Please look.'}}

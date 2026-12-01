@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.adapters.github import comments_to_me  # noqa: E402
+from singlepane.adapters.github import comments_to_me  # noqa: E402
 
 ME = "me"
 
