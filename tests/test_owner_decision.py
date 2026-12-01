@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import owner_decision  # noqa: E402
+from singlepane.core import owner_decision  # noqa: E402
 
 
 def task(events, comments):

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HOOK = [sys.executable, "-m", "agent_harness", "hook", "rebuild-agents-md"]
+HOOK = [sys.executable, "-m", "singlepane", "hook", "rebuild-agents-md"]
 
 
 def run(cwd):

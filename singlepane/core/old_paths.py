@@ -77,12 +77,12 @@ def _read(path, problems):
 
 
 def _is_checkout(directory):
-    return (Path(directory) / "agent_harness" / "core" / "old_paths.py").exists()
+    return (Path(directory) / "singlepane" / "core" / "old_paths.py").exists()
 
 
 def _files(root, exclude, problems):
     """The files under `root`, links followed once per real target. In a harness checkout (found by its marker file)
-    the tool's own text is skipped, at the checkout root only: `tests` and `agent_harness` (fixtures and generated
+    the tool's own text is skipped, at the checkout root only: `tests`, `singlepane` and the `agent_harness` alias (fixtures and generated
     headers that name old paths on purpose) and `defaults/old-paths.txt`, the inventory itself."""
     root = Path(root)
     if root.is_file():
@@ -102,7 +102,7 @@ def _files(root, exclude, problems):
         checkout = _is_checkout(here)
         if checkout:
             own.add(os.path.join(os.path.realpath(here), "defaults", "old-paths.txt"))
-        skip = SKIP_DIRS | ({"tests", "agent_harness"} if checkout else set())
+        skip = SKIP_DIRS | ({"tests", "singlepane", "agent_harness"} if checkout else set())
         dirs[:] = sorted(d for d in dirs if d not in skip and not fnmatch.fnmatch(d, "*.pre-split"))
         for name in sorted(names):
             if any(fnmatch.fnmatch(name, pattern) for pattern in SKIP_FILES):

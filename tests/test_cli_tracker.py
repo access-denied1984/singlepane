@@ -7,9 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.adapters.acmetrack import client as acmetrack_client
-from agent_harness import cli  # noqa: E402
-from agent_harness.ports import tracker  # noqa: E402
+from singlepane.adapters.acmetrack import client as acmetrack_client
+from singlepane import cli  # noqa: E402
+from singlepane.ports import tracker  # noqa: E402
 
 
 class TrackerSelection(unittest.TestCase):

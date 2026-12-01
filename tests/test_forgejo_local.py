@@ -3,8 +3,8 @@ process, read and written only through the workflow's guards. Another tracker im
 nothing here is shared with the planning adapter except the workflow it is handed."""
 import unittest
 
-from agent_harness.core import handoff
-from agent_harness.adapters.forgejo.forgejo_local import ForgejoBatch, ForgejoHandoff
+from singlepane.core import handoff
+from singlepane.adapters.forgejo.forgejo_local import ForgejoBatch, ForgejoHandoff
 from test_forgejo_workflow import FlowCase
 
 EXECUTOR = "harness:acme-1"
@@ -161,7 +161,7 @@ class BatchPort(FlowCase):
 
     def test_the_owner_s_word_is_not_a_comment_of_the_card_any_more(self):
         """The owner's Yes is `approvals.gate` (controls.json): the port has no ask, no word and no owner logins."""
-        from agent_harness.adapters.forgejo.forgejo_local import ForgejoBatch
+        from singlepane.adapters.forgejo.forgejo_local import ForgejoBatch
         for name in ("ask_word", "owner_word", "asked"):
             self.assertFalse(hasattr(ForgejoBatch, name), name)
         with self.assertRaises(TypeError):
@@ -185,8 +185,8 @@ class BatchPort(FlowCase):
         self.assertTrue(self.port().look(single).live)
 
     def test_a_checkpoint_is_a_separate_scenario_and_an_accepted_proof_releases_the_edge(self):
-        from agent_harness.core import delivery, planning
-        from agent_harness.adapters.forgejo.forgejo_plan import ForgejoPort
+        from singlepane.core import delivery, planning
+        from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort
         epic = self.add("E-0", "idea")
         proof = self.add("E-1", "in-progress", parent=epic,
                          extra="\n## QA\nПроверить до удаления.\n\n## QA checkpoint\npre-retirement\n")
@@ -202,13 +202,13 @@ class BatchPort(FlowCase):
         self.assertEqual(ForgejoBatch(flow, checkpoint_passed=accepted).checkpoint_blockers(final), ())
 
     def plan(self, numbers, delivery_, in_batch=()):
-        from agent_harness.core import planning
-        from agent_harness.adapters.forgejo.forgejo_plan import ForgejoPort
+        from singlepane.core import planning
+        from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort
         flow = self.flow(probe=lambda flow, task, tasks=None: task.number in in_batch)
         return planning.plan(ForgejoPort(flow), [{"kind": "card", "number": n} for n in numbers], delivery_)
 
     def test_the_planner_takes_a_live_card_like_any_other_card_since_the_check_is_a_step_of_the_harness(self):
-        from agent_harness.core import delivery
+        from singlepane.core import delivery
         _, ids = self.batch("ready", "ready", "ready")
         single = self.add("S-2", "ready", extra="\n## QA\nПройти сценарий.\n")
         plan = self.plan([ids[0], ids[1], single], delivery.Local())
@@ -216,19 +216,19 @@ class BatchPort(FlowCase):
         self.assertNotIn(single, plan.waiting)
 
     def test_no_delivery_keeps_the_notion_of_a_card_the_harness_may_not_take_for_its_live_step(self):
-        from agent_harness.core import delivery, planning
+        from singlepane.core import delivery, planning
         self.assertFalse(hasattr(delivery.Local, "refuses_live"))
         self.assertFalse(hasattr(planning.Free, "refuses_live"))
         self.assertFalse(hasattr(planning.Card, "live"))
 
     def test_the_last_card_waits_as_batch_waiting_until_every_other_member_is_in_the_batch_or_closed(self):
-        from agent_harness.core import delivery
+        from singlepane.core import delivery
         _, ids = self.batch("in-progress", "ready", "ready")
         plan = self.plan([ids[2]], delivery.Local(), in_batch=[ids[0]])
         self.assertEqual((plan.ready, plan.waiting[ids[2]].kind), ([], "batch-waiting"))
 
     def test_checkpoint_dependency_is_not_settled_by_batch_integration_or_closing(self):
-        from agent_harness.core import delivery, kanban_run, local_delivery
+        from singlepane.core import delivery, kanban_run, local_delivery
         for index, status in enumerate(("in-progress", "done"), start=1):
             with self.subTest(status=status):
                 epic = self.add(f"E-{index}", "idea")
@@ -256,7 +256,7 @@ class BatchPort(FlowCase):
         self.assertEqual([member.live for member in view.members], [False, True])
 
     def test_the_last_card_is_ready_once_every_other_member_is_in_the_batch(self):
-        from agent_harness.core import delivery
+        from singlepane.core import delivery
         _, ids = self.batch("in-progress", "in-progress", "ready")
         self.assertEqual(self.plan([ids[2]], delivery.Local(), in_batch=[ids[0], ids[1]]).ready, [ids[2]])
 

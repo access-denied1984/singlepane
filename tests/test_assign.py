@@ -6,10 +6,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.accounts import assign  # noqa: E402
-from agent_harness.settings.config import Pool  # noqa: E402
-from agent_harness.accounts.governor import Limits, pressure  # noqa: E402
-from agent_harness.accounts.usage import Window  # noqa: E402
+from singlepane.accounts import assign  # noqa: E402
+from singlepane.settings.config import Pool  # noqa: E402
+from singlepane.accounts.governor import Limits, pressure  # noqa: E402
+from singlepane.accounts.usage import Window  # noqa: E402
 
 NOW = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
 LIMITS = Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10)

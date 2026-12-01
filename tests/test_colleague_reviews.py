@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.adapters.github import colleague_reviews  # noqa: E402
-from agent_harness.core import controls  # noqa: E402
+from singlepane.adapters.github import colleague_reviews  # noqa: E402
+from singlepane.core import controls  # noqa: E402
 
 REVIEW = {"event": "REQUEST_CHANGES", "body": "Two blockers.",
           "comments": [{"path": "a.ts", "line": 12, "body": "Null here."}]}
@@ -38,7 +38,7 @@ class Pending(unittest.TestCase):
                                      self.sent.append, projects={}, controls_path=self.controls)
 
     def test_unknown_repo_uses_default_controls(self):
-        from agent_harness.core import approvals, controls
+        from singlepane.core import approvals, controls
         self.add()
         path = self.state.with_name('controls.json')
         controls.update(path, project='other', approvals={'post_review': 'auto'})
@@ -51,7 +51,7 @@ class Pending(unittest.TestCase):
 
     def test_known_repo_uses_its_project_approval(self):
         from types import SimpleNamespace
-        from agent_harness.core import approvals
+        from singlepane.core import approvals
         self.add()
         controls.update(self.controls, project='a', approvals={'post_review': 'auto'})
         colleague_reviews.run(self.state, lambda project, *args, **kw: approvals.gate(
@@ -61,7 +61,7 @@ class Pending(unittest.TestCase):
         self.assertEqual(len(self.posted), 1)
 
     def test_disabled_project_draft_is_dropped_while_enabled_project_is_reviewed(self):
-        from agent_harness.core import controls
+        from singlepane.core import controls
         from types import SimpleNamespace
         self.add()
         path = self.state.with_name('controls.json')

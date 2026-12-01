@@ -2,12 +2,12 @@ import argparse
 import json
 from types import SimpleNamespace
 
-from agent_harness import cli
-from agent_harness.core.items import Store
+from singlepane import cli
+from singlepane.core.items import Store
 
 
 def test_recorded_pr_items_mark_and_reopen_through_cli(tmp_path, capsys, monkeypatch):
-    from agent_harness.core import item_collection
+    from singlepane.core import item_collection
     from test_item_collection import comment, connection
     store = Store(tmp_path)
     thread = {'id': 't1', 'isResolved': False, 'resolvedBy': None}

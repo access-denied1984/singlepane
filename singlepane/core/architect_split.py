@@ -56,7 +56,7 @@ def start(task, ref, why, environ=None):
     root = str(Path(__file__).resolve().parents[2])
     child_env = {**env, "PYTHONPATH": os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))}
     with open(folder / "architect.out", "w") as out:
-        subprocess.Popen([sys.executable, "-m", "agent_harness.core.architect_split", str(folder), ref, task],
+        subprocess.Popen([sys.executable, "-m", "singlepane.core.architect_split", str(folder), ref, task],
                          stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
                          env=child_env)
     return folder

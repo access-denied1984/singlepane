@@ -12,7 +12,7 @@ from unittest import mock
 from conftest import CONFIG_REPO
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HARNESS = [sys.executable, "-m", "agent_harness"]
+HARNESS = [sys.executable, "-m", "singlepane"]
 NAMES = ["blocked", "review-cap", "test-gate", "owner-decision", "command-gate", "output-gate", "question-first",
          "rebuild-agents-md", "notify-done", "session-end", "network-up", "review-round"]
 BARE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin"}   # no HARNESS_CONFIG, no machine.toml
@@ -20,7 +20,7 @@ BARE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin"}   # no HARNESS_CONFIG, no ma
 
 def harness(*args, stdin="", env=None, **kw):
     return subprocess.run([*HARNESS, *args], input=stdin, capture_output=True, text=True, timeout=30, cwd=ROOT,
-                          env=BARE_ENV if env is None else env, **kw)
+                          env={**(BARE_ENV if env is None else env), "SINGLEPANE_PROG": "harness"}, **kw)
 
 
 def bash(command):
@@ -29,7 +29,7 @@ def bash(command):
 
 class HookRegistry(unittest.TestCase):
     def test_every_named_hook_is_registered(self):
-        from agent_harness.client import hooks
+        from singlepane.client import hooks
         self.assertEqual(sorted(hooks.HOOKS), sorted(NAMES))
 
     def test_unknown_hook_is_refused_with_the_known_names(self):
@@ -77,16 +77,16 @@ class ClientHooksNeedNoMachineConfig(unittest.TestCase):
 
 class NetworkUpAndSessionEnd(unittest.TestCase):
     def test_network_up_retries_the_outbox(self):
-        from agent_harness.client import hooks
-        with mock.patch("agent_harness.retro.events.flush") as flush, \
-                mock.patch("agent_harness.client.owner_corrections.bind_store"):
+        from singlepane.client import hooks
+        with mock.patch("singlepane.retro.events.flush") as flush, \
+                mock.patch("singlepane.client.owner_corrections.bind_store"):
             self.assertEqual(hooks.HOOKS["network-up"]([]), 0)
         flush.assert_called_once_with()
 
     def test_session_end_retries_the_outbox_and_reads_stdin(self):
-        from agent_harness.client import hooks
-        with mock.patch("agent_harness.retro.events.flush") as flush, mock.patch("sys.stdin") as stdin, \
-                mock.patch("agent_harness.client.owner_corrections.bind_store"):
+        from singlepane.client import hooks
+        with mock.patch("singlepane.retro.events.flush") as flush, mock.patch("sys.stdin") as stdin, \
+                mock.patch("singlepane.client.owner_corrections.bind_store"):
             stdin.read.return_value = json.dumps({"session_id": "s"})
             self.assertEqual(hooks.HOOKS["session-end"]([]), 0)
         flush.assert_called_once_with()
@@ -100,9 +100,9 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         bindir = base / "bin"
         bindir.mkdir()
         shim = bindir / "harness"
-        # the console script `harness = agent_harness.cli:main`, run from the caller's own directory
-        shim.write_text(f'#!/bin/sh\nPYTHONPATH="{ROOT}" exec "{sys.executable}" -c '
-                        "'import sys; from agent_harness.cli import main; sys.exit(main())' \"$@\"\n")
+        # the console script `harness = singlepane.cli:main`, run from the caller's own directory
+        shim.write_text(f'#!/bin/sh\nSINGLEPANE_PROG=harness PYTHONPATH="{ROOT}" exec "{sys.executable}" -c '
+                        "'import sys; from singlepane.cli import main; sys.exit(main())' \"$@\"\n")
         shim.chmod(0o755)
         self.env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(base), "HARNESS_CONFIG": str(CONFIG_REPO)}
         self.base = base

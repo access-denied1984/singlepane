@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 WORKTREE = Path(__file__).resolve().parent.parent
-HARNESS_MODULE = str(WORKTREE / "agent_harness")
+HARNESS_MODULE = str(WORKTREE / "singlepane")
 
 
 class BoardDoneHook(unittest.TestCase):
@@ -39,9 +39,9 @@ class BoardDoneHook(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="harness-hook-test-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         lock_path = tmp / "sweep.lock"
-        with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_path), \
-                mock.patch("agent_harness.cli.subprocess.Popen"):
-            from agent_harness.cli import run_board_done
+        with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_path), \
+                mock.patch("singlepane.cli.subprocess.Popen"):
+            from singlepane.cli import run_board_done
             import io
             from contextlib import redirect_stdout
             buf = io.StringIO()
@@ -55,14 +55,14 @@ class BoardDoneHook(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="harness-hook-test-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         lock_path = tmp / "sweep.lock"
-        with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_path), \
-                mock.patch("agent_harness.cli.subprocess.Popen") as Popen:
-            from agent_harness.cli import run_board_done
+        with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_path), \
+                mock.patch("singlepane.cli.subprocess.Popen") as Popen:
+            from singlepane.cli import run_board_done
             run_board_done()
             Popen.assert_called_once()
             argv = Popen.call_args.args[0]
             self.assertEqual(argv[:4],
-                             [sys.executable, "-m", "agent_harness", "tick"][0:4])
+                             [sys.executable, "-m", "singlepane", "tick"][0:4])
             # --lock-fd must be present and point to the fd number.
             self.assertIn("--lock-fd", argv)
             # pass_fds must contain the lock fd number.
@@ -72,25 +72,25 @@ class BoardDoneHook(unittest.TestCase):
             self.assertTrue(len(fds) >= 1, "pass_fds must contain the lock fd")
 
     def test_existing_unlocked_file_starts_sweep(self):
-        from agent_harness.cli import run_board_done
+        from singlepane.cli import run_board_done
 
         with tempfile.TemporaryDirectory(prefix="harness-hook-test-") as tmp:
             lock_path = Path(tmp) / "sweep.lock"
             lock_path.touch()
-            with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_path), \
-                    mock.patch("agent_harness.cli.subprocess.Popen") as popen:
+            with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_path), \
+                    mock.patch("singlepane.cli.subprocess.Popen") as popen:
                 self.assertEqual(run_board_done(), 0)
                 popen.assert_called_once()
                 argv = popen.call_args.args[0]
                 fds = popen.call_args.kwargs["pass_fds"]
-                self.assertEqual(argv, [sys.executable, "-m", "agent_harness", "tick",
+                self.assertEqual(argv, [sys.executable, "-m", "singlepane", "tick",
                                         "--lock-fd", str(fds[0])])
                 self.assertEqual(len(fds), 1)
 
     def test_lock_path_is_fixed(self):
         """The lock is under ~/.local/state/harness/, not a temp dir."""
         # Import the real function directly (no patch).
-        from agent_harness.cli import _sweep_lock_path
+        from singlepane.cli import _sweep_lock_path
         lock = _sweep_lock_path()
         self.assertIn(".local", str(lock))
         self.assertIn("state", str(lock))
@@ -110,7 +110,7 @@ class BoardDoneLockContention(unittest.TestCase):
         os.environ.pop("HARNESS_SWEEP", None)
 
     def test_live_child_holds_lock_until_exit(self):
-        from agent_harness.cli import run_board_done
+        from singlepane.cli import run_board_done
 
         real_popen = subprocess.Popen
         with tempfile.TemporaryDirectory(prefix="harness-lock-test-") as tmp:
@@ -120,7 +120,7 @@ class BoardDoneLockContention(unittest.TestCase):
             def start_child(argv, **kwargs):
                 nonlocal child
                 fd, = kwargs["pass_fds"]
-                self.assertEqual(argv, [sys.executable, "-m", "agent_harness", "tick",
+                self.assertEqual(argv, [sys.executable, "-m", "singlepane", "tick",
                                         "--lock-fd", str(fd)])
                 script = ("import fcntl, sys; "
                           "fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB); "
@@ -131,8 +131,8 @@ class BoardDoneLockContention(unittest.TestCase):
                 return child
 
             try:
-                with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_path), \
-                        mock.patch("agent_harness.cli.subprocess.Popen", side_effect=start_child) as popen:
+                with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_path), \
+                        mock.patch("singlepane.cli.subprocess.Popen", side_effect=start_child) as popen:
                     self.assertEqual(run_board_done(), 0)
                     self.assertEqual(child.stdout.readline().strip(), "ready")
                     self.assertEqual(run_board_done(), 0)
@@ -162,9 +162,9 @@ class BoardDoneLockContention(unittest.TestCase):
         fd = os.open(str(lock_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # Second call (via run_board_done) should find the lock and return {}.
-        with mock.patch("agent_harness.cli._sweep_lock_path", return_value=lock_file), \
-                mock.patch("agent_harness.cli.subprocess.Popen") as Popen:
-            from agent_harness.cli import run_board_done
+        with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_file), \
+                mock.patch("singlepane.cli.subprocess.Popen") as Popen:
+            from singlepane.cli import run_board_done
             run_board_done()
             Popen.assert_not_called()
         os.close(fd)
@@ -194,9 +194,9 @@ class InstallCommand(unittest.TestCase):
 
     def _with_mock(self, fn):
         """Apply the two patches and call fn()."""
-        from agent_harness import cli
+        from singlepane import cli
         ctx = mock.patch.multiple(
-            "agent_harness.cli",
+            "singlepane.cli",
             HERMES_PLUGINS=self.hermes_plugins,
             HERMES_PROFILES=self.hermes_profiles,
         )
@@ -210,7 +210,7 @@ class InstallCommand(unittest.TestCase):
         (self.hermes_profiles / "profile-b" / "plugins").mkdir(parents=True)
 
         def do_link():
-            from agent_harness.cli import link_plugins
+            from singlepane.cli import link_plugins
             return link_plugins(str(self.plugins_dir))
 
         result = self._with_mock(do_link)
@@ -226,7 +226,7 @@ class InstallCommand(unittest.TestCase):
             self.assertTrue(pt.is_symlink())
 
     def test_link_plugins_skips_deleted_profile(self):
-        from agent_harness.cli import link_plugins
+        from singlepane.cli import link_plugins
 
         ordinary = self.hermes_profiles / "profile-a" / "plugins"
         deleted = self.hermes_profiles / ".deleted" / "plugins"
@@ -244,7 +244,7 @@ class InstallCommand(unittest.TestCase):
             self.assertFalse((deleted / name).is_symlink(), f"unexpected archived profile link: {name}")
 
     def test_link_gateway_hooks_skips_deleted_profile(self):
-        from agent_harness.cli import link_gateway_hooks
+        from singlepane.cli import link_gateway_hooks
 
         profiles = self.hermes_profiles
         (profiles / '.deleted').mkdir()
@@ -255,7 +255,7 @@ class InstallCommand(unittest.TestCase):
         source = self.tmp / 'hooks-src'
         (source / 'sample-hook').mkdir(parents=True)
         global_hooks = self.tmp / 'global-hooks'
-        with mock.patch.multiple('agent_harness.cli', HERMES_PROFILES=profiles, HERMES_HOOKS=global_hooks):
+        with mock.patch.multiple('singlepane.cli', HERMES_PROFILES=profiles, HERMES_HOOKS=global_hooks):
             self.assertEqual(link_gateway_hooks(str(source)), 0)
         self.assertTrue((global_hooks / 'sample-hook').is_symlink())
         self.assertTrue((profiles / 'normal' / 'hooks' / 'sample-hook').is_symlink())
@@ -270,7 +270,7 @@ class InstallCommand(unittest.TestCase):
         (existing / "old-content.txt").write_text("old")
 
         def do_link():
-            from agent_harness.cli import link_plugins
+            from singlepane.cli import link_plugins
             link_plugins(str(self.plugins_dir))
 
         self._with_mock(do_link)
@@ -285,7 +285,7 @@ class InstallCommand(unittest.TestCase):
         """The link points to the plugin ROOT (has plugin.yaml), not dashboard/."""
 
         def do_link():
-            from agent_harness.cli import link_plugins
+            from singlepane.cli import link_plugins
             link_plugins(str(self.plugins_dir))
 
         self._with_mock(do_link)
@@ -298,11 +298,11 @@ class InstallCommand(unittest.TestCase):
 
     def test_no_plugins_skips_links(self):
         """--no-plugins only installs; link_plugins is not called."""
-        from agent_harness.cli import run_install
+        from singlepane.cli import run_install
         args = argparse.Namespace(no_plugins=True, plugins_dir=None, from_worktree=True)
         # Mock pip so we don't actually install
-        with mock.patch("agent_harness.cli.subprocess.run") as pip_mock, \
-                mock.patch("agent_harness.cli.link_plugins") as link_mock:
+        with mock.patch("singlepane.cli.subprocess.run") as pip_mock, \
+                mock.patch("singlepane.cli.link_plugins") as link_mock:
             pip_mock.return_value = mock.Mock(returncode=0, stderr="")
             result = run_install(args)
         self.assertEqual(result, 0)
@@ -310,12 +310,13 @@ class InstallCommand(unittest.TestCase):
 
     def test_pip_target_path(self):
         """pip install --user -e targets the clone dir that holds
-        ``agent_harness/``."""
-        from agent_harness.cli import run_install
+        ``singlepane/``."""
+        from singlepane.cli import run_install
         args = argparse.Namespace(no_plugins=False, plugins_dir=None, from_worktree=True)
-        with mock.patch("agent_harness.cli.pathinstall.have_pip", return_value=True), \
-                mock.patch("agent_harness.cli.subprocess.run") as pip_mock, \
-                mock.patch("agent_harness.cli.link_plugins") as link_mock:
+        with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
+                mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=False), \
+                mock.patch("singlepane.cli.subprocess.run") as pip_mock, \
+                mock.patch("singlepane.cli.link_plugins") as link_mock:
             pip_mock.return_value = mock.Mock(returncode=0, stderr="")
             run_install(args)
         pip_mock.assert_called_once()
@@ -324,8 +325,8 @@ class InstallCommand(unittest.TestCase):
         # argv ends with the clone directory
         target_dir = Path(argv[-1])
         self.assertTrue(target_dir.exists(), f"target dir {target_dir} does not exist")
-        self.assertTrue((target_dir / "agent_harness").exists(),
-                        f"target dir {target_dir} does not contain agent_harness/")
+        self.assertTrue((target_dir / "singlepane").exists(),
+                        f"target dir {target_dir} does not contain singlepane/")
 
     def test_existing_symlink_is_relinked(self):
         """An existing symlink at the link target is replaced in-place."""
@@ -333,7 +334,7 @@ class InstallCommand(unittest.TestCase):
         os.symlink("/old/target", str(existing))
 
         def do_link():
-            from agent_harness.cli import link_plugins
+            from singlepane.cli import link_plugins
             link_plugins(str(self.plugins_dir))
 
         self._with_mock(do_link)

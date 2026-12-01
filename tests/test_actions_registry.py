@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_harness.core import actions
-from agent_harness.core.items import MARKER
-from agent_harness.ports.tracker import TrackerError
-from agent_harness.settings import config
+from singlepane.core import actions
+from singlepane.core.items import MARKER
+from singlepane.ports.tracker import TrackerError
+from singlepane.settings import config
 
 
 class FakeTracker:

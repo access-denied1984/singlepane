@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_harness.core import kanban_run, language, modes, next_cards
-from agent_harness.settings import config
+from singlepane.core import kanban_run, language, modes, next_cards
+from singlepane.settings import config
 
 ALL_DIFFERENT = {"owner": "en", "tracker": "de", "code": "fr", "colleagues": "es"}
 
@@ -150,7 +150,7 @@ def test_every_russian_message_has_an_english_one_with_the_same_fields():
 
 
 def test_a_sweep_notifies_in_the_project_language(tmp_path):
-    from agent_harness.adapters.github.git_tools import TargetError
+    from singlepane.adapters.github.git_tools import TargetError
     project = SimpleNamespace(name="p", repo=str(tmp_path), delivery="pr", language={**language.DEFAULTS, "owner": "en"})
     sent = []
 
@@ -172,7 +172,7 @@ def test_the_mode_line_follows_the_language():
 
 
 def test_the_machine_notifier_writes_owner_texts_in_the_machine_language(capsys):
-    from agent_harness import cli
+    from singlepane import cli
     machine = SimpleNamespace(owner_channel=None, language={**language.DEFAULTS, "owner": "en"})
     cli.notifier(machine)(language.say("sync_done", number=1, title="T", target="main"))
     assert "[info] ℹ️ PR #1 “T”: main pulled in, the conflict is resolved." in capsys.readouterr().out
@@ -181,8 +181,8 @@ def test_the_machine_notifier_writes_owner_texts_in_the_machine_language(capsys)
 
 
 def test_a_waiting_item_announcement_uses_the_project_owner_language(tmp_path, monkeypatch):
-    from agent_harness import cli
-    from agent_harness.core.items import Store
+    from singlepane import cli
+    from singlepane.core.items import Store
     store = Store(tmp_path)
     store.collect("pr:7", [dict(id="comment:1", subject="pr:7", source="conversation", ref="url", thread=None,
                                 author="me", text="fix", created_at="now")])

@@ -12,14 +12,14 @@ from collections import Counter
 from types import SimpleNamespace
 
 from conftest import CONFIG_REPO
-from agent_harness.adapters.forgejo import client as forgejo_client
-from agent_harness.adapters.acmetrack import client as acmetrack_client
-from agent_harness import cli
-from agent_harness.settings import config
-from agent_harness.core import controls, delivery, planning
-from agent_harness.ports import tracker
-from agent_harness.adapters.forgejo.forgejo_plan import ForgejoPort
-from agent_harness.adapters.acmetrack.plan import AcmetrackPort
+from singlepane.adapters.forgejo import client as forgejo_client
+from singlepane.adapters.acmetrack import client as acmetrack_client
+from singlepane import cli
+from singlepane.settings import config
+from singlepane.core import controls, delivery, planning
+from singlepane.ports import tracker
+from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort
+from singlepane.adapters.acmetrack.plan import AcmetrackPort
 from test_forgejo_workflow import FlowCase
 
 ENTRIES = [{"kind": "epic", "project": "p", "name": "E"}]

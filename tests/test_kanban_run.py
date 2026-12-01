@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import kanban_run  # noqa: E402
-from agent_harness.settings.config import Project  # noqa: E402
+from singlepane.core import kanban_run  # noqa: E402
+from singlepane.settings.config import Project  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
 ID = ("-c", "user.name=anon", "-c", "user.email=anon@localhost")
@@ -759,7 +759,7 @@ class FixPr(KanbanRun):
         self.assertEqual(kanban_run.MAX_BOARD_RETRIES, 3)
 
     def test_fix_starts_for_conversation_item_without_legacy_threads(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='https://pr/9#77',
                                     thread=None, author='me', text='Please fix', created_at='2026-11-13')])
@@ -774,7 +774,7 @@ class FixPr(KanbanRun):
         self.assertNotEqual(s['id'], 'nt-pr9')
 
     def test_item_assessment_publishes_and_closes_conversation_item(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='https://pr/9#77',
                                     thread=None, author='me', text='Please fix', created_at='2026-11-13')])
@@ -794,7 +794,7 @@ class FixPr(KanbanRun):
         self.assertTrue(any('https://pr/9#77' in value for value in self.posted[0]))
 
     def test_fix_task_creation_recovers_after_interrupted_start(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='2026-11-13')])
@@ -818,7 +818,7 @@ class FixPr(KanbanRun):
         self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix")
 
     def test_fix_assessment_requires_owner_decisions_of_its_run(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='2026-11-13')])
@@ -833,7 +833,7 @@ class FixPr(KanbanRun):
         self.assertEqual(self.posted, [])
 
     def test_changed_item_during_publish_approval_is_not_pushed(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         store = Store(self.state_dir)
         record = dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                       thread=None, author='me', text='fix', created_at='2026-11-13')
@@ -854,7 +854,7 @@ class FixPr(KanbanRun):
         self.assertEqual(git(self.dir / 'origin.git', 'show', 'feat/nt-7/x:x.py'), 'x = 5')
 
     def test_item_close_missing_reviewer_confirmation_returns_to_worker(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='now')])
@@ -873,7 +873,7 @@ class FixPr(KanbanRun):
         self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix")
 
     def test_owner_verdict_in_item_assessment_can_be_listed(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='now')])
@@ -887,7 +887,7 @@ class FixPr(KanbanRun):
         self.assertEqual(kanban_run.owner_threads(self.state_dir)[0]['threads'][0]['thread'], 'comment:77')
 
     def test_owner_item_decision_publishes_and_closes(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         for verdict in ('fixed', 'disagree'):
             with self.subTest(verdict=verdict):
                 store = Store(self.state_dir)
@@ -911,7 +911,7 @@ class FixPr(KanbanRun):
                 self.assertEqual(item['status'], 'done' if verdict == 'fixed' else 'not_doing')
 
     def test_owner_decision_cannot_change_reviewed_entries_or_publish_invalid_verdict(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id=f'comment:{n}', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='now') for n in (1, 2)])
@@ -936,7 +936,7 @@ class FixPr(KanbanRun):
         self.assertEqual(self.posted, [])
 
     def test_non_object_item_assessment_returns_to_worker(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:1', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='now')])

@@ -25,10 +25,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from conftest import CONFIG_REPO
-from agent_harness.core import qa_step, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
-from agent_harness import cli  # noqa: E402
-from agent_harness.settings import config  # noqa: E402
-from agent_harness.settings.config import Project  # noqa: E402
+from singlepane.core import qa_step, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
+from singlepane import cli  # noqa: E402
+from singlepane.settings import config  # noqa: E402
+from singlepane.settings.config import Project  # noqa: E402
 from test_qa_step import RESOURCES, SCOPE, POLICY, Board as QaBoard, Server as AllocationServer  # noqa: E402
 from test_kanban_run import FAKE_HERMES, ID, git  # noqa: E402
 
@@ -247,7 +247,7 @@ class Merge(LocalCase):
         self.assertEqual(self.merges(), [])
 
     def test_a_comment_that_arrives_before_the_local_merge_stops_it(self):
-        from agent_harness.core.items import Store
+        from singlepane.core.items import Store
         self.finish_work()
         reads = []
 
@@ -930,14 +930,14 @@ class Surroundings(unittest.TestCase):
         return config.Machine({}, {}, None, projects)
 
     def test_the_doctor_asks_for_the_github_login_only_for_a_pull_request_project(self):
-        from agent_harness.core import doctor
+        from singlepane.core import doctor
         projects = self.machine().projects
         names = lambda *keys: [check[0] for check in doctor.checks(config.Machine({}, {}, None, {k: projects[k] for k in keys}))]
         self.assertNotIn("GitHub login", names("loc"))
         self.assertIn("GitHub login", names("pr"))
 
     def test_the_watch_does_not_ask_github_about_a_local_project(self):
-        from agent_harness.adapters.github import watch
+        from singlepane.adapters.github import watch
         asked = []
         with mock.patch.object(watch, "repo_slug", side_effect=lambda repo: asked.append(repo) or "o/r"):
             watch.urls(self.machine())
@@ -1000,7 +1000,7 @@ class Tick(unittest.TestCase):
             return planning.Card(number, True, None, (), frozenset(), f"card {number}")
 
     def tick(self, dry_run):
-        from agent_harness.core import controls
+        from singlepane.core import controls
         work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
         controls_file, mode = work / "controls.json", work / "mode.json"
@@ -1083,15 +1083,15 @@ class ChooseQa(unittest.TestCase):
     """`choose_qa`: the pool for the role `qa` from this machine's pools and their limits."""
 
     def machine(self):
-        from agent_harness.settings.config import Pool
-        from agent_harness.accounts.governor import Limits
+        from singlepane.settings.config import Pool
+        from singlepane.accounts.governor import Limits
         return SimpleNamespace(
             pools={"a": Pool("a", "claude", "claude", profile="pa"), "b": Pool("b", "codex", "codex", profile="pb")},
             limits=Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10), projects={})
 
     def read(self, now, week_a=10, week_b=20, fail=()):
-        from agent_harness.accounts import usage
-        from agent_harness.accounts.usage import Window
+        from singlepane.accounts import usage
+        from singlepane.accounts.usage import Window
 
         def read(pool, at):
             if pool.name in fail:

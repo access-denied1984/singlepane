@@ -70,8 +70,8 @@ def urls(machine):
     return [f"{API}/notifications"] + [f"{API}/repos/{slug}/events?per_page=1" for slug in slugs]
 
 
-HOOK = [sys.executable, "-m", "agent_harness", "hook", "board-done"]
-COLLECT = [sys.executable, "-m", "agent_harness"]
+HOOK = [sys.executable, "-m", "singlepane", "hook", "board-done"]
+COLLECT = [sys.executable, "-m", "singlepane"]
 COLLECT_ARGS = ["retro", "collect"]
 COLLECT_TIMEOUT = 900
 

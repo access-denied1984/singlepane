@@ -14,7 +14,7 @@ repository. From them this script makes, for both clients from one source:
 - the roles (`playbook_roles`, default every `roles/*.md`): `.claude/agents/<role>.md` and
   `.codex/agents/<role>.toml` generated from the role's file (its tier gives the Claude model, its base
   effort and write mode the rest); a legacy reviewer lens named from `agents/` is linked as before;
-- the client hooks (HOOKS below), each a `harness hook <name>` line; hooks that run other commands and the
+- the client hooks (HOOKS below), each a `<command> hook <name>` line, `<command>` being the name that runs the connect (`singlepane` or `harness`); hooks that run other commands and the
   files' other settings are kept. `"hooks": "local"` (default) writes them into `.claude/settings.local.json`
   and `.codex/hooks.json`; `"hooks": "committed"`, for a project that keeps its agent files in Git, into
   `.claude/settings.json` and `.codex/hooks.json`.
@@ -30,7 +30,7 @@ import os
 import sys
 from pathlib import Path
 
-from ..settings import config
+from ..settings import config, names
 from . import build_agents_md
 
 
@@ -55,7 +55,7 @@ HOOKS = [
     ("UserPromptSubmit", None, "question-first"),
     ("SessionStart", None, "rebuild-agents-md"),
 ]
-HARNESS_HOOK = "harness hook "
+HOOK_VERB = " hook "
 LEGACY_HOOKS = "playbook/hooks/"   # the scripts these lines ran before they became `harness hook`
 
 find_agents_dir = build_agents_md.find_agents_dir
@@ -204,10 +204,12 @@ def connect_roles(root, agents_dir, roles):
         target.write_text(toml)
 
 
-def playbook_hooks(client):
+def playbook_hooks(client, name=None):
+    """The hook groups for `client`; each line starts with `name`, the command that runs the connect."""
+    name = names.invoked() if name is None else name
     config = {}
     for event, matcher, command in HOOKS:
-        hook = {"type": "command", "command": HARNESS_HOOK + command.format(client=client), "timeout": 10}
+        hook = {"type": "command", "command": name + HOOK_VERB + command.format(client=client), "timeout": 10}
         if client == "claude" and command.startswith("command-gate"):
             hook["onFailure"] = "block"  # a broken gate must not let `git add -A` through
         group = {"hooks": [hook]} if matcher is None else {"matcher": matcher, "hooks": [hook]}
@@ -216,7 +218,9 @@ def playbook_hooks(client):
 
 
 # Every line a connect writes, for either client: only these (and the scripts they replaced) are connect's to replace.
-GENERATED = {HARNESS_HOOK + command.format(client=client) for _, _, command in HOOKS for client in ("claude", "codex")}
+# Either command name's line counts as connect's own, so a connect under the other name replaces it.
+GENERATED = {name + HOOK_VERB + command.format(client=client) for name in names.COMMANDS for _, _, command in HOOKS
+             for client in ("claude", "codex")}
 
 
 def is_playbook_hook(hook):
@@ -224,7 +228,7 @@ def is_playbook_hook(hook):
     return command in GENERATED or LEGACY_HOOKS in command
 
 
-def merge_hooks(path, client):
+def merge_hooks(path, client, name=None):
     """Replaces the hooks connect wrote in a client's JSON settings, one by one: the other hooks of a group, the
     group's own settings and every other hook stay."""
     if path.is_symlink():
@@ -240,18 +244,18 @@ def merge_hooks(path, client):
         hooks[event] = kept
         if not hooks[event]:
             del hooks[event]
-    for event, groups in playbook_hooks(client).items():
+    for event, groups in playbook_hooks(client, name).items():
         hooks.setdefault(event, []).extend(groups)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
 
 
-def connect_hooks(root, mode):
+def connect_hooks(root, mode, name=None):
     paths = {"committed": {"codex": ".codex/hooks.json", "claude": ".claude/settings.json"},
              "local": {"codex": ".codex/hooks.json", "claude": ".claude/settings.local.json"}}
     if mode in paths:
         for client, path in paths[mode].items():
-            merge_hooks(root / path, client)
+            merge_hooks(root / path, client, name)
     else:
         sys.exit(f"project.json hooks must be local or committed, not {mode!r}")
 

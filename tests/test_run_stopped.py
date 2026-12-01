@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_harness import cli
-from agent_harness.core import blocked_hook, kanban_run, language, local_delivery
+from singlepane import cli
+from singlepane.core import blocked_hook, kanban_run, language, local_delivery
 
 
 def run(tasks=None):

@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_harness import cli
-from agent_harness.core import alarms, approvals, controls, language
-from agent_harness.core.language import say
+from singlepane import cli
+from singlepane.core import alarms, approvals, controls, language
+from singlepane.core.language import say
 
 PACKAGE = pathlib.Path(cli.__file__).parent
 

@@ -38,8 +38,8 @@ from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parents[2] / "harness"
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from agent_harness.ports import tracker  # noqa: E402  setup only: the cards, the labels and their readback
-from agent_harness.settings.config import Project  # noqa: E402
+from singlepane.ports import tracker  # noqa: E402  setup only: the cards, the labels and their readback
+from singlepane.settings.config import Project  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rehearse_batch_delivery import ID, git, toml_of, ACME  # noqa: E402
@@ -72,7 +72,7 @@ elif args[:2] == ["kanban", "unblock"]:
 DRIVER = r'''
 import sys
 sys.path.insert(0, sys.argv[1])
-from agent_harness import cli
+from singlepane import cli
 cli.doctor_pass = lambda machine, dry_run: {"problems": [], "stop": False}      # the real doctor is run apart
 cli.pick_pair = lambda machine, args: (getattr(args, "worker", None) or "w", getattr(args, "reviewer", None) or "r")
 sys.exit(cli.main(sys.argv[2:]))

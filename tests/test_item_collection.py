@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from agent_harness.core import item_collection
+from singlepane.core import item_collection
 
 
 def connection(nodes, more=False, cursor=None):
@@ -144,8 +144,8 @@ def test_recollect_reads_the_run_and_marks_an_unreadable_pr(tmp_path):
 
     def broken(document, **variables):
         raise item_collection.ReadError('down')
-    with patch.dict('os.environ', {'HERMES_KANBAN_DB': str(db)}), patch('agent_harness.core.kanban_run.gh', gh), \
-            patch('agent_harness.core.alarms.report'):
+    with patch.dict('os.environ', {'HERMES_KANBAN_DB': str(db)}), patch('singlepane.core.kanban_run.gh', gh), \
+            patch('singlepane.core.alarms.report'):
         item_collection.recollect(project, store, run, query=broken)
     assert [i['id'] for i in store.read('run:r')['items']] == ['decision:task-1:1']
     assert store.read('pr:7')['unreadable'] is True

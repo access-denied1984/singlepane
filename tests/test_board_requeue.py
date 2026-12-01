@@ -26,7 +26,7 @@ class BoardRequeue(unittest.TestCase):
         self.env = {**os.environ, "HERMES_HOME": str(self.home), "PYTHONPATH": str(ROOT)}
 
     def run_cmd(self, *args, env=None):
-        return subprocess.run([sys.executable, "-m", "agent_harness", "board-requeue", *args], capture_output=True,
+        return subprocess.run([sys.executable, "-m", "singlepane", "board-requeue", *args], capture_output=True,
                               text=True, env=env or self.env, timeout=20)
 
     def test_it_runs_hermes_python_isolated_with_the_requeue_code_and_the_task_id(self):

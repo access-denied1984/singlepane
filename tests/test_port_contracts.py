@@ -18,12 +18,12 @@ OPERATIONS = {
 
 @pytest.mark.parametrize("port,operations", OPERATIONS.items())
 def test_schema_and_protocol_cover_operations(port, operations):
-    path = Path(__file__).parents[1] / "agent_harness" / "ports" / "schemas" / f"{port}.json"
+    path = Path(__file__).parents[1] / "singlepane" / "ports" / "schemas" / f"{port}.json"
     schema = json.loads(path.read_text())
     assert schema["port"] == port
     assert schema["version"] == "1.0"
     assert set(schema["operations"]) == set(operations.split())
-    cls = getattr(importlib.import_module(f"agent_harness.ports.{port}"), "".join(part.title() for part in port.split("_")))
+    cls = getattr(importlib.import_module(f"singlepane.ports.{port}"), "".join(part.title() for part in port.split("_")))
     for name, operation in schema["operations"].items():
         method = getattr(cls, name)
         inputs = operation["input"]

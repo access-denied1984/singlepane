@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from agent_harness.core import items
+from singlepane.core import items
 
 
 def comment(text="Please fix this", ident="comment:123"):

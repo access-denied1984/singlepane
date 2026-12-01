@@ -25,7 +25,7 @@ class NeutralNamesTest(unittest.TestCase):
         self.assertEqual(bad, [])
 
     def test_card_reference_has_no_default_key(self):
-        from agent_harness.core import next_cards
+        from singlepane.core import next_cards
         import inspect
         for fn in (next_cards.report_cycles, next_cards.run):
             self.assertIs(inspect.signature(fn).parameters["ref"].default, inspect.Parameter.empty)

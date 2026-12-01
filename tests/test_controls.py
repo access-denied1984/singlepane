@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import controls  # noqa: E402
+from singlepane.core import controls  # noqa: E402
 
 
 class Store(unittest.TestCase):

@@ -3,7 +3,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from agent_harness.core import item_collection, items
+from singlepane.core import item_collection, items
 
 
 def test_incomplete_fix_task_recovers_when_collection_fails(tmp_path):

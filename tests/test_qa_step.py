@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import qa_step  # noqa: E402
-from agent_harness.settings.config import Project  # noqa: E402
+from singlepane.core import qa_step  # noqa: E402
+from singlepane.settings.config import Project  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
 CARD = "## Цель\nОткрыть дверь.\n\n## Сценарий\n1. Зайти.\n2. Открыть дверь.\n\n## Критерий\nДверь открыта."

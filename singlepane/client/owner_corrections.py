@@ -27,7 +27,7 @@ def bind_store():
     except RuntimeError:
         pass
     try:
-        machine = config.load(config.DEFAULT_PATH)
+        machine = config.load()
     except config.ConfigError:
         return
     if machine.retro:

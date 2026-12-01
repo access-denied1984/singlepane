@@ -30,7 +30,7 @@ exit 0
 
     def run_split(self, architect, args=("t_1a", "ACME-9", "too many mechanisms"), env=None):
         started = time.monotonic()
-        done = subprocess.run([sys.executable, "-m", "agent_harness", "architect-split", *args], capture_output=True,
+        done = subprocess.run([sys.executable, "-m", "singlepane", "architect-split", *args], capture_output=True,
                               text=True, env={**self.env, "HARNESS_ARCHITECT": architect, **(env or {})}, timeout=20)
         return done, time.monotonic() - started
 
@@ -56,7 +56,7 @@ exit 0
 
     def test_new_draft_requests_a_fresh_question(self):
         from unittest.mock import patch
-        from agent_harness.core import architect_split
+        from singlepane.core import architect_split
         folder = self.tmp / "draft"
         folder.mkdir()
         (folder / "brief.md").write_text("brief")
@@ -89,7 +89,7 @@ exit 0
 
     def test_without_an_override_the_architect_is_hermes_chat_on_sonnet(self):
         env = {k: v for k, v in self.env.items() if k != "HARNESS_ARCHITECT"}
-        subprocess.run([sys.executable, "-m", "agent_harness", "architect-split", "t_1a", "ACME-9", "why"],
+        subprocess.run([sys.executable, "-m", "singlepane", "architect-split", "t_1a", "ACME-9", "why"],
                        capture_output=True, text=True, env=env, timeout=20)
         self.assertTrue(self.wait_for("chat -m sonnet -s architect -q Split ACME-9"))
 

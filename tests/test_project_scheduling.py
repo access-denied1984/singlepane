@@ -4,9 +4,9 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_harness import cli
-from agent_harness.settings import config
-from agent_harness.core import controls
+from singlepane import cli
+from singlepane.settings import config
+from singlepane.core import controls
 
 
 def test_tick_discards_pending_reviews_even_when_all_projects_are_off(tmp_path):

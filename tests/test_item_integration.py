@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_harness import cli
-from agent_harness.core import items
+from singlepane import cli
+from singlepane.core import items
 
 
 def test_start_fixes_collects_even_without_budget_and_retires_old_state(tmp_path):
@@ -30,7 +30,7 @@ def test_start_fixes_can_collect_only_one_project(tmp_path):
 
 
 def test_disabled_project_collects_items_without_spending_shared_budget(tmp_path):
-    from agent_harness.core import controls
+    from singlepane.core import controls
     a = SimpleNamespace(repo=tmp_path / 'a', name='a')
     b = SimpleNamespace(repo=tmp_path / 'b', name='b')
     machine = SimpleNamespace(projects={'a': a, 'b': b})
@@ -55,7 +55,7 @@ def test_disabled_project_collects_items_without_spending_shared_budget(tmp_path
 
 def test_disabled_project_does_not_recover_preparing_fix(tmp_path):
     import json
-    from agent_harness.core import controls
+    from singlepane.core import controls
     project = SimpleNamespace(repo=tmp_path / 'a', name='a')
     machine = SimpleNamespace(projects={'a': project})
     controls.update(tmp_path / 'controls.json', project='a', jobs={'pr_fixes': False})
@@ -74,7 +74,7 @@ def test_disabled_project_does_not_recover_preparing_fix(tmp_path):
 
 
 def test_fix_pr_respects_project_switch(tmp_path, capsys):
-    from agent_harness.core import controls
+    from singlepane.core import controls
     project = SimpleNamespace(repo=tmp_path, name='a', key='A', delivery='pr')
     machine = SimpleNamespace(projects={'a': project})
     controls.update(tmp_path / 'controls.json', project='a', jobs={'pr_fixes': False})

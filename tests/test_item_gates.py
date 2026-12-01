@@ -9,8 +9,8 @@ from pathlib import Path
 from unittest import mock
 
 import test_kanban_run as base
-from agent_harness.core import item_collection, kanban_run
-from agent_harness.core.items import Store, MARKER
+from singlepane.core import item_collection, kanban_run
+from singlepane.core.items import Store, MARKER
 
 git, ID = base.git, base.ID
 DECISION = 'decision:t_1:5'

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness import cli  # noqa: E402
+from singlepane import cli  # noqa: E402
 
 
 def sent(channel, text):

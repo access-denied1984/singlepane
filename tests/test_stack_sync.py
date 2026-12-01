@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agent_harness.core import stack_sync  # noqa: E402
+from singlepane.core import stack_sync  # noqa: E402
 
 
 def pr(number, head, base, decision=None, state="BLOCKED"):
@@ -196,7 +196,7 @@ class RealGitOnARepo(unittest.TestCase):
 class Projects(unittest.TestCase):
     def test_only_projects_that_deliver_by_pull_request_have_stacks_to_sync(self):
         from types import SimpleNamespace
-        from agent_harness import cli
+        from singlepane import cli
         machine = SimpleNamespace(projects={
             "pr": SimpleNamespace(name="pr", delivery="pr"), "push": SimpleNamespace(name="push", delivery="push"),
             "preview": SimpleNamespace(name="preview", delivery="preview")})

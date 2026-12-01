@@ -1,8 +1,8 @@
 import pytest
 
-from agent_harness.adapters.forgejo.client import Forgejo, WorkflowForgejo
+from singlepane.adapters.forgejo.client import Forgejo, WorkflowForgejo
 from types import SimpleNamespace
-from agent_harness.ports.tracker import TrackerError
+from singlepane.ports.tracker import TrackerError
 
 
 def test_find_task_checks_exact_marker_and_excludes_pull_requests(monkeypatch):

@@ -10,7 +10,7 @@ block the owner made (`Stopped by the owner`) wakes nobody. Stdlib only: it runs
 Hook entry in each worker profile's config.yaml:
   hooks:
     kanban_task_blocked:
-      - command: python3 -m agent_harness.core.blocked_hook
+      - command: python3 -m singlepane.core.blocked_hook
 """
 import hashlib
 import hmac
@@ -110,13 +110,13 @@ def spawn_reap(task, run_id, bound):
     log = REAP_LOG
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a") as out:
-        subprocess.Popen([sys.executable, "-m", "agent_harness.core.blocked_hook", "reap", task, str(run_id),
+        subprocess.Popen([sys.executable, "-m", "singlepane.core.blocked_hook", "reap", task, str(run_id),
                          json.dumps(bound)],
                          stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
 
 
 def reap(task, run_id, bound):
-    """`python -m agent_harness.core.blocked_hook reap <task> <run id> <[[pid, token]...]>`: ends what is left of the
+    """`python -m singlepane.core.blocked_hook reap <task> <run id> <[[pid, token]...]>`: ends what is left of the
     blocked run's worker, and only of that run."""
     wait = float(os.environ.get("HARNESS_REAP_GRACE", HOOK_GRACE))
     left = workers.reap(lambda *args: board_show(args[1]), task, lambda line: print(line, flush=True), wait, HOOK_GRACE,
