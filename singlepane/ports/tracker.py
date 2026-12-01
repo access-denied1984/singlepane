@@ -128,10 +128,16 @@ def load_plugins(paths):
             elif path.is_dir():
                 if not (path / "__init__.py").is_file():
                     raise TrackerError(f"tracker module {entry!r} is a directory without an __init__.py")
-                parent = str(path.resolve().parent)
-                if parent not in sys.path:
-                    sys.path.insert(0, parent)
-                importlib.import_module(path.resolve().name)
+                folder = path.resolve()
+                parent = str(folder.parent)
+                loaded = sys.modules.get(folder.name)
+                if loaded is not None and folder not in [Path(p).resolve() for p in getattr(loaded, "__path__", ())]:
+                    for name in [n for n in sys.modules if n == folder.name or n.startswith(f"{folder.name}.")]:
+                        del sys.modules[name]       # another package of that name is loaded: the listed folder wins
+                if parent in sys.path:
+                    sys.path.remove(parent)
+                sys.path.insert(0, parent)
+                importlib.import_module(folder.name)
             elif DOTTED.fullmatch(entry):
                 importlib.import_module(entry)
             else:

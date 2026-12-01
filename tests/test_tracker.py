@@ -176,6 +176,26 @@ class TransitionalAcmetrack(unittest.TestCase):
         sys.path.insert(0, str(package.parent))
         self.assertEqual(tracker.build(self.project()), ("installed", "p"))
 
+    def test_a_listed_plugin_wins_after_the_fallback_already_loaded_the_package(self):
+        self.assertEqual(type(tracker.build(self.project())).__module__, "singlepane_acmetrack.client")
+        package = self.dir / "elsewhere" / "singlepane_acmetrack"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(MARKED.format(where="listed"))
+        tracker.load_plugins([package])
+        self.assertEqual(tracker.build(self.project()), ("listed", "p"))
+
+    def test_a_listed_plugin_wins_after_an_importable_package_was_loaded(self):
+        installed = self.dir / "installed" / "singlepane_acmetrack"
+        installed.mkdir(parents=True)
+        (installed / "__init__.py").write_text(MARKED.format(where="installed"))
+        sys.path.insert(0, str(installed.parent))
+        self.assertEqual(tracker.build(self.project()), ("installed", "p"))
+        package = self.dir / "elsewhere" / "singlepane_acmetrack"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(MARKED.format(where="listed"))
+        tracker.load_plugins([package])
+        self.assertEqual(tracker.build(self.project()), ("listed", "p"))
+
     def test_a_missing_package_is_a_tracker_error_naming_it(self):
         from unittest import mock
         with mock.patch.dict(tracker.BUNDLED, {"acmetrack": self.dir / "nothing"}), self.assertRaises(tracker.TrackerError) as error:

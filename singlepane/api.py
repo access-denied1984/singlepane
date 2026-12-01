@@ -14,9 +14,8 @@ instead of the modules behind them. `load_config` also imports the tracker modul
 
 The tracker-plugin API, for a package that registers a tracker (`singlepane_acmetrack`): `register_tracker(name)`
 decorates the factory `factory(project) -> tracker`; `TrackerError` is what a tracker raises; `Access`, `Blocker`,
-`Card` and `Member` are the values of the planning port a tracker may offer through `planning_port(project)`;
-`status_event(statuses, event)` reads the column a project names for a harness event. `planning` (`plan`, `Plan`,
-`Wait`) serves the plugins' tests.
+`Card` and `Member` are the values of the planning port a tracker may offer through `planning_port(project)`.
+`planning` (`plan`, `Plan`, `Wait`) serves the plugins' tests.
 """
 from .adapters.forgejo import forgejo_transport, workflow_data
 from .adapters.forgejo.forgejo_issues import Issues, Refused
@@ -29,7 +28,6 @@ from .ports import tracker as _tracker
 from .ports.tracker import TrackerError
 from .ports.tracker import register as register_tracker
 from .settings import config as _config
-from .settings.config import status_event
 
 
 def load_config(path=None):
@@ -46,4 +44,4 @@ def build_tracker(project):
 
 __all__ = ["forgejo_transport", "workflow_data", "Issues", "Refused", "ClaimLost", "Neighbours", "Task", "Workflow",
            "header_field", "batch_delivery", "shell_command", "load_config", "build_tracker",
-           "TrackerError", "register_tracker", "Access", "Blocker", "Card", "Member", "status_event", "planning"]
+           "TrackerError", "register_tracker", "Access", "Blocker", "Card", "Member", "planning"]

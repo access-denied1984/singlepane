@@ -175,9 +175,13 @@ class ApiEntryPoints(unittest.TestCase):
 
     def test_they_call_the_internal_entry_points(self):
         from singlepane import api
-        with mock.patch("singlepane.settings.config.load", return_value="machine") as load:
-            self.assertEqual(api.load_config("/x/machine.toml"), "machine")
+        from types import SimpleNamespace
+        machine = SimpleNamespace(tracker_plugins=("/plugins/one",))
+        with mock.patch("singlepane.settings.config.load", return_value=machine) as load, \
+                mock.patch("singlepane.ports.tracker.load_plugins") as plugins:
+            self.assertIs(api.load_config("/x/machine.toml"), machine)
             api.load_config()
+        self.assertEqual([c.args for c in plugins.call_args_list], [(("/plugins/one",),)] * 2)
         self.assertEqual([c.args for c in load.call_args_list], [("/x/machine.toml",), (None,)])
         with mock.patch("singlepane.ports.tracker.build", return_value="client") as build:
             self.assertEqual(api.build_tracker("project"), "client")
