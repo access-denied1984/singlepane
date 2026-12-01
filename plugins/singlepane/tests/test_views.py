@@ -1,0 +1,323 @@
+"""Every view of the window, rendered under node with the Hermes SDK stubbed: the chips, the page and its five tabs,
+the epic card of the chat, the controls. The scope checks are the two scope checks of the old agent-harness window
+(project controls, capacity) run on this plugin's file."""
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent.parent
+JS = (ROOT / "plugins" / "singlepane" / "desktop" / "plugin.js").read_text()
+IMPORTS = re.compile(r"^import [\s\S]*?from '[^']+'\n", re.M)
+
+PRELUDE = '''
+const assert = require('assert');
+const calls = [];            // what the controls sent: [path, options] or [action, value]
+const notes = [];
+const jsx = (type, props, key) => ({type, props: props ?? {}, key}); const jsxs = jsx;
+const Button = 'Button', Switch = 'Switch', SegmentedControl = 'SegmentedControl', StatusDot = 'StatusDot', Tip = 'Tip';
+const ROUTES_AREA = 'routes', SIDEBAR_NAV_AREA = 'nav', TRANSCRIPT_DIRECTIVE_AREA = 'directive';
+const STATUSBAR_AREAS = {right: 'status-right'};
+const cn = (...a) => a.filter(Boolean).join(' ');
+const haptic = () => {};
+const host = {navigate: p => calls.push(['navigate', p]), notify: n => notes.push(n),
+  composer: {submit: (s, text) => { calls.push(['submit', s, text]); return true }}};
+const QUERIES = {};          // queryKey[1] -> data
+const useQuery = o => ({data: QUERIES[o.queryKey[1]], isError: !!QUERIES.__error, refetch() {}});
+const useQueryClient = () => ({invalidateQueries() {}, setQueryData() {}});
+// state lives in slots by call order within one render; an effect runs where it is declared
+let slots = [], slot = 0;
+const useState = init => { const i = slot++; if (!(i in slots)) slots[i] = typeof init === 'function' ? init() : init;
+  return [slots[i], v => { slots[i] = typeof v === 'function' ? v(slots[i]) : v }] };
+const useEffect = fn => { fn() };
+function expand(node) {      // a tree of host elements: function components are called
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(expand);
+  if (typeof node.type === 'function') return expand(node.type(node.props));
+  const c = node.props.children;
+  return {...node, props: {...node.props, children: c === undefined ? c : Array.isArray(c) ? c.map(expand) : expand(c)}};
+}
+function walk(node, out = []) {
+  if (Array.isArray(node)) { node.forEach(x => walk(x, out)); return out }
+  if (!node || typeof node !== 'object') return out;
+  out.push(node); walk(node.props?.children, out); return out;
+}
+const at = (fn, props = {}) => { slot = 0; return fn(props) };
+const render = tree => expand(tree);
+const find = (tree, type, pred = () => true) => walk(render(tree)).filter(x => x.type === type && pred(x));
+const text = tree => walk(render(tree)).flatMap(x => [x.props?.children, x.props?.label])
+  .flat(Infinity).filter(x => typeof x === 'string').join(' | ');
+const bodies = () => calls.map(c => c[1].body);
+const POOLS = {pools: [
+  {pool: 'claude-work', label: 'W', tone: 'good', five_hour: 17, week: 64, open: true, reason: 'ok',
+   five_hour_resets: null, week_resets: null},
+  {pool: 'codex', label: 'C', tone: 'bad', five_hour: null, week: null, open: false, reason: 'unreadable: x',
+   five_hour_resets: null, week_resets: null}], age_s: 30, error: null, refreshing: false};
+const MODE = {ok: true, active: 1, effective: {kind: 'window', max_active: 2}, mode: {kind: 'window', max_active: 2}};
+const CONTROLS = {ok: true, projects: ['a', 'b'], max_active_limit: 3, queue: [{kind: 'card', project: 'a', number: 7}],
+  skip: [{project: 'a', number: 9}], jobs: {pr_fixes: true, review_colleagues: true, comments_to_me: true, stack_sync: true},
+  approvals: {open_pr: 'ask', tracker_move: 'ask', merge: 'ask', post_review: 'ask', publish_fixes: 'ask'},
+  policy: {priority: ['pr_fixes', 'cards'], on_comment: 'ask'}, per_project: {}, effective: {}};
+const EPIC = {id: 'EC-2', kind: 'epic', phase: 'RUN', title: 'Epic two', step: 'review', step_since: new Date().toISOString(),
+  tasks: [{id: 'T1', title: 'one', status: 'accepted'}, {id: 'T2', title: 'two', status: 'working'}], current: 'T2'};
+const PR = {id: 'nt-pr9', kind: 'kanban', phase: 'WAITING_OWNER', title: 'Fix', pr: 'https://x/pull/9', board: 't_1',
+  question: 'Push?', question_from: 'worker', options: ['ok nt-pr9', 'no'], recommendation: 'ok nt-pr9', tasks: []};
+let rest = async (path, options) => { calls.push([path, options]); return {ok: true, state: 'done', output: ''} };
+const later = fn => new Promise(resolve => setTimeout(() => { fn(); resolve() }, 5));
+'''
+
+
+def run(body):
+    """The plugin's source (imports removed, the default export a constant) followed by `body`, run under node."""
+    source = IMPORTS.sub("", JS).replace("export default {", "const PLUGIN = {").replace("let rest = null", "")
+    code = PRELUDE + source + "\n;(async () => {\n" + body + "\n})().catch(e => { console.error(e); process.exit(1) })\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        file = Path(tmp) / "case.js"
+        file.write_text(code)
+        result = subprocess.run(["node", str(file)], text=True, capture_output=True, cwd=tmp)
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_window_parses_as_a_module():
+    with tempfile.TemporaryDirectory() as tmp:
+        file = Path(tmp) / "plugin.mjs"
+        file.write_text(JS)
+        result = subprocess.run(["node", "--check", str(file)], text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_register_puts_every_chip_the_page_the_nav_entry_and_the_epic_directive_in_one_plugin():
+    run('''
+const registered = [];
+PLUGIN.register({rest, register: x => registered.push(x), registerMany: xs => registered.push(...xs)});
+assert.equal(PLUGIN.id, 'singlepane');
+assert.deepEqual(registered.map(r => r.id).sort(), ['chip', 'epic-card', 'limits-chip', 'nav', 'page']);
+const by = id => registered.find(r => r.id === id);
+assert.equal(by('epic-card').area, TRANSCRIPT_DIRECTIVE_AREA);
+assert.equal(by('epic-card').data.name, 'epic');
+assert.equal(by('limits-chip').area, STATUSBAR_AREAS.right); assert.equal(by('chip').area, STATUSBAR_AREAS.right);
+assert.notEqual(by('limits-chip').order, by('chip').order);
+assert.equal(by('page').data.path, '/singlepane'); assert.equal(by('nav').data.path, '/singlepane');
+assert.equal(registered.filter(r => r.area === ROUTES_AREA).length, 1);
+assert.equal(registered.filter(r => r.area === SIDEBAR_NAV_AREA).length, 1);
+''')
+
+
+def test_limits_chip_shows_a_dot_per_pool_and_opens_the_page():
+    run('''
+QUERIES.limits = POOLS;
+assert.deepEqual(find(at(LimitsChip), 'StatusDot').map(d => d.props.tone), ['good', 'bad']);
+const t = text(at(LimitsChip));
+assert(t.includes('W 17·64'), t); assert(t.includes('C ?·?'), t); assert(t.includes('unreadable: x'), t);
+find(at(LimitsChip), 'button')[0].props.onClick();
+assert.deepEqual(calls, [['navigate', '/singlepane']]);
+QUERIES.limits = undefined; assert(text(at(LimitsChip)).includes('limits…'));
+QUERIES.limits = {pools: [], error: 'status: broken'}; assert(text(at(LimitsChip)).includes('limits ⚠'));
+QUERIES.__error = true; QUERIES.limits = undefined; assert(text(at(LimitsChip)).includes('limits ⚠'));
+''')
+
+
+def test_limits_panel_lists_every_pool_and_refresh_reads_the_providers_now():
+    run('''
+QUERIES.limits = {...POOLS, refreshing: true};
+const t = text(at(LimitsPanel));
+for (const word of ['Agent limits', 'claude-work', '17%', '64%', 'open', 'codex', 'unreadable: x', 'refreshing']) assert(t.includes(word), word + ' in ' + t);
+await find(at(LimitsPanel), 'Button')[0].props.onClick();
+assert.deepEqual(calls, [['/limits/refresh', {method: 'POST'}]]);
+QUERIES.limits = {pools: [], error: 'status: broken', age_s: null};
+assert(text(at(LimitsPanel)).includes('status: broken'));
+''')
+
+
+def test_mode_chip_shows_the_mode_and_cards_in_work():
+    run('''
+QUERIES.mode = MODE;
+const t = text(at(ModeChip));
+assert(t.includes('🕑 1/2'), t); assert(t.includes('1 of 2 cards in work'), t);
+find(at(ModeChip), 'button')[0].props.onClick();
+assert.deepEqual(calls, [['navigate', '/singlepane']]);
+QUERIES.mode = {...MODE, effective: {kind: 'pause', max_active: 1}}; assert(text(at(ModeChip)).includes('⏸ 1/1'));
+QUERIES.mode = {ok: false, error: 'no config'}; assert(text(at(ModeChip)).includes('harness ⚠'));
+QUERIES.mode = undefined; assert(text(at(ModeChip)).includes('harness…'));
+''')
+
+
+def test_header_buttons_press_the_three_switches_and_show_the_queue_line_and_problems():
+    run('''
+QUERIES.mode = MODE; QUERIES.controls = CONTROLS;
+QUERIES.queue = {ok: true, queue: [{ref: 'a#1'}, {ref: 'a#2'}, {ref: 'a#3'}],
+  problems: [{name: 'git', detail: 'down', blocking: true}, {name: 'gh', detail: 'slow', blocking: false}]};
+const buttons = find(at(Header), 'Button');
+assert.deepEqual(buttons.map(b => b.props.children), ['▶ Start', '⏸ Stop', '⏹ Stop all']);
+const t = text(at(Header));
+assert(t.includes('next: a#1, a#2') && !t.includes('a#3'), t);
+assert(t.includes('⛔ no new cards — git: down') && t.includes('⚠ gh: slow'), t);
+for (const b of buttons) await b.props.onClick();
+assert.deepEqual(calls.map(c => c[0]), ['/switch/start', '/switch/stop', '/switch/stop-all']);
+assert(calls.every(c => c[1].method === 'POST'));
+''')
+
+
+def test_page_has_the_limits_the_header_and_five_tabs():
+    run('''
+QUERIES.limits = POOLS; QUERIES.mode = MODE; QUERIES.queue = {ok: true, queue: []}; QUERIES.controls = CONTROLS;
+const tree = at(Page);
+const types = tree.props.children.filter(Boolean).map(k => typeof k.type === 'function' ? k.type.name : k.type);
+assert(types.includes('LimitsPanel') && types.includes('Header') && types.includes('Tabs'), types);
+const tabs = find(tree, 'button').map(b => b.props.children?.[0]).filter(x => typeof x === 'string');
+assert.deepEqual(tabs.filter(x => ['Queue', 'Capacity', 'Our PRs', 'Colleagues', 'Safety'].includes(x)),
+  ['Queue', 'Capacity', 'Our PRs', 'Colleagues', 'Safety']);
+const t = text(tree);
+assert(t.includes('Singlepane') && t.includes('Agent limits') && t.includes('Questions to you: Corkboard'), t);
+assert(t.includes('+ Epic') && t.includes('+ Card'), t);   // the queue tab is the first
+''')
+
+
+def test_queue_tab_lists_the_queue_and_reorders_removes_and_saves_it():
+    run('''
+QUERIES.controls = {...CONTROLS, queue: [{kind: 'card', project: 'a', number: 7}, {kind: 'epic', project: 'a', name: '5'}]};
+QUERIES.queue = {ok: true, queue: [{ref: 'a#7', on_prs: [3]}], titles: [{project: 'a', number: 7, title: 'Seven'}]};
+QUERIES.picker = {ok: true, items: [{number: 7, title: 'Seven', status: 'open'}]};
+render(at(QueueTab));                              // the first render takes the queue from the controls
+const t = text(at(QueueTab));
+for (const word of ['#7', 'Seven', '#5', 'Next to start: a#7 (on #3)', 'Never taken by the harness', '#9']) assert(t.includes(word), word + ' in ' + t);
+const buttons = find(at(QueueTab), 'Button');
+assert.deepEqual(buttons.slice(0, 2).map(b => b.props.children), ['+ Epic', '+ Card']);
+const rows = buttons.filter(b => ['↑', '↓', '✕'].includes(b.props.children));
+assert.equal(rows.length, 7);   // three per queue row, the skip list's ✕ last
+await rows[1].props.onClick();   // first row, down
+await rows[5].props.onClick();   // second row, remove
+assert.deepEqual(bodies(), [{queue: [{kind: 'epic', project: 'a', name: '5'}, {kind: 'card', project: 'a', number: 7}]},
+  {queue: [{kind: 'card', project: 'a', number: 7}]}]);
+''')
+
+
+def test_a_project_shows_effective_values_marks_its_own_and_reset_sends_reset():
+    run('''
+QUERIES.controls = {...CONTROLS, effective: {a: {jobs: CONTROLS.jobs, approvals: {...CONTROLS.approvals, open_pr: 'auto'}, policy: CONTROLS.policy},
+  b: {jobs: CONTROLS.jobs, approvals: CONTROLS.approvals, policy: CONTROLS.policy}}, per_project: {a: {approvals: {open_pr: 'auto'}}}};
+const view = project => find(at(SafetyTab, {project}), 'SegmentedControl');
+const a = view('a'), b = view('b'), none = view('');
+assert.equal(a[0].props.value, 'auto');            // effective value of the project
+assert.equal(b[0].props.value, 'ask');             // another project keeps the default
+assert.equal(none[0].props.value, 'ask');
+const resets = tree => find(tree, 'Button', x => x.props.children === 'reset');
+assert.equal(resets(at(SafetyTab, {project: 'a'})).length, 1);   // only the own value is marked
+assert.equal(resets(at(SafetyTab, {project: 'b'})).length, 0);
+assert.equal(resets(at(SafetyTab, {project: ''})).length, 0);
+await resets(at(SafetyTab, {project: 'a'}))[0].props.onClick();
+await a[1].props.onChange('auto');
+await none[1].props.onChange('auto');
+assert.deepEqual(bodies(), [{project: 'a', reset: ['approvals.open_pr']},
+  {project: 'a', approvals: {tracker_move: 'auto'}}, {approvals: {tracker_move: 'auto'}}]);
+''')
+
+
+def test_our_prs_and_colleagues_follow_the_project():
+    run('''
+const jobs = {...CONTROLS.jobs, pr_fixes: false, review_colleagues: false};
+QUERIES.controls = {...CONTROLS, effective: {a: {jobs, approvals: CONTROLS.approvals, policy: CONTROLS.policy},
+  b: {jobs: CONTROLS.jobs, approvals: CONTROLS.approvals, policy: CONTROLS.policy}}, per_project: {a: {jobs: {pr_fixes: false}}}};
+assert.equal(find(at(OurPrsTab, {project: 'a'}), 'Switch')[0].props.checked, false);
+assert.equal(find(at(OurPrsTab, {project: 'b'}), 'Switch')[0].props.checked, true);
+assert.equal(find(at(ColleaguesTab, {project: 'a'}), 'Switch')[0].props.checked, false);
+const reset = find(at(OurPrsTab, {project: 'a'}), 'Button', x => x.props.children === 'reset');
+assert.equal(reset.length, 1); await reset[0].props.onClick();
+await find(at(ColleaguesTab, {project: 'a'}), 'Switch')[0].props.onCheckedChange(true);
+assert.deepEqual(bodies(), [{project: 'a', reset: ['jobs.pr_fixes']}, {project: 'a', jobs: {review_colleagues: true}}]);
+''')
+
+
+def test_our_prs_comment_policy_sends_the_policy_and_the_publish_approval_together():
+    run('''
+QUERIES.controls = {...CONTROLS, effective: {}};
+await find(at(OurPrsTab, {project: ''}), 'SegmentedControl')[0].props.onChange('fix');
+assert.deepEqual(bodies(), [{policy: {on_comment: 'fix'}, approvals: {publish_fixes: 'auto'}}]);
+''')
+
+
+def test_capacity_project_selection_and_writes():
+    run('''
+QUERIES.controls = {ok: true, projects: ['a', 'b'], max_active_limit: 3, policy: {priority: ['pr_fixes', 'cards']},
+  effective: {a: {max_active: 2, policy: {priority: ['cards', 'pr_fixes']}}}, per_project: {a: {max_active: 2, policy: {priority: ['cards', 'pr_fixes']}}}};
+const tree = at(CapacityTab, {project: 'a'});
+const capacity = find(tree, 'select', x => x.props['aria-label'] === 'Cards at once')[0];
+assert(capacity); assert.equal(capacity.props.value, '2');
+await capacity.props.onChange({currentTarget: {value: '3'}});
+await capacity.props.onChange({currentTarget: {value: ''}});
+const order = find(tree, 'SegmentedControl')[0];
+assert.equal(order.props.value, 'cards'); await order.props.onChange('fixes');
+await find(tree, 'Button', x => x.props.children === 'Use default order')[0].props.onClick();
+assert.deepEqual(bodies(), [{project: 'a', max_active: 3}, {project: 'a', reset: ['max_active']},
+  {project: 'a', policy: {priority: ['pr_fixes', 'cards']}}, {project: 'a', reset: ['policy.priority']}]);
+''')
+
+
+def test_capacity_without_a_project_embeds_the_mode_panel():
+    run('''
+QUERIES.controls = CONTROLS; QUERIES.mode = MODE;
+const tree = at(CapacityTab, {project: ''});
+assert(walk(tree.props.children.filter(Boolean)).some(x => x.type === ModeTab));
+assert(find(at(CapacityTab, {project: ''}), 'SegmentedControl').length >= 1);
+''')
+
+
+def test_mode_panel_sends_its_form_to_the_mode_route():
+    run('''
+QUERIES.mode = MODE;
+text(at(ModeTab));                                   // the first render sets the draft from the mode in force
+const t = text(at(ModeTab));
+for (const word of ['When to take new cards', 'Window', 'A new card every', 'Cards at once', 'Today only']) assert(t.includes(word), word + ' in ' + t);
+await find(at(ModeTab), 'Button', x => x.props.children === 'Apply')[0].props.onClick();
+assert.deepEqual(calls.map(c => [c[0], c[1].method, c[1].body]),
+  [['/mode', 'POST', {kind: 'window', max_active: 2, start: '14:00', end: '19:00', every_min: 90, today: false}]]);
+assert.equal(notes[0].kind, 'success');
+''')
+
+
+def test_skip_list_removes_a_card_of_the_list():
+    run('''
+QUERIES.controls = CONTROLS;
+const tree = at(SkipList, {project: 'a', titles: {}});
+assert(text(tree).includes('#9'));
+await find(tree, 'Button', x => x.props.children === '✕')[0].props.onClick();
+assert.deepEqual(bodies(), [{skip: []}]);
+''')
+
+
+def test_epic_card_shows_state_and_a_kanban_run_publishes_with_its_button():
+    run('''
+let t = text(at(EpicCard, {epic: EPIC}));
+for (const word of ['EC-2', 'RUN', 'Epic two', 'now: review', 'T1', 'T2']) assert(t.includes(word), word + ' in ' + t);
+t = text(at(EpicCard, {epic: PR}));
+for (const word of ['WAITING', 'PR #9', 'board t_1', '❓ worker: Push?', 'ok nt-pr9']) assert(t.includes(word), word + ' in ' + t);
+const buttons = find(at(EpicCard, {epic: PR}), 'Button');
+assert.deepEqual(buttons.map(b => b.props.children), ['ok nt-pr9', 'no']);
+assert.equal(buttons[0].props.variant, 'default'); assert.equal(buttons[1].props.variant, 'outline');
+await buttons[0].props.onClick();
+assert.deepEqual(calls, [['/publish/nt-pr9', {method: 'POST'}]]);
+assert.equal(notes[notes.length - 1].kind, 'success');
+''')
+
+
+def test_epic_card_of_a_plain_epic_answers_in_the_chat_composer():
+    run('''
+const epic = {...EPIC, phase: 'WAITING_OWNER', question: 'Which?', question_from: 'architect', options: ['A', 'B']};
+await find(at(EpicCard, {epic, sessionId: 's1'}), 'Button')[1].props.onClick();
+assert.deepEqual(calls, [['submit', 's1', 'EC-2 B']]);
+''')
+
+
+def test_epic_directive_picks_epics_by_id_or_all_and_says_what_is_wrong():
+    run('''
+QUERIES.epics = {epics: [EPIC, PR]};
+const one = text(at(EpicDirective, {attrs: {id: 'EC-2'}}));
+assert(one.includes('Epic two') && !one.includes('Fix'), one);
+const all = text(at(EpicDirective, {attrs: {id: 'all'}}));
+assert(all.includes('Epic two') && all.includes('Fix'), all);
+assert(text(at(EpicDirective, {attrs: {id: 'EC-9'}})).includes('EC-9'));
+assert(text(at(EpicDirective, {attrs: {}})).includes('::epic needs id='));
+QUERIES.epics = {epics: []}; assert(text(at(EpicDirective, {attrs: {id: 'all'}})).includes('Nothing running.'));
+QUERIES.epics = undefined; assert(text(at(EpicDirective, {attrs: {id: 'all'}})).includes('loading the epic'));
+QUERIES.__error = true; assert(text(at(EpicDirective, {attrs: {id: 'all'}})).includes('singlepane: backend unreachable'));
+''')
