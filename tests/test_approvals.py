@@ -34,6 +34,45 @@ class Gate(unittest.TestCase):
         conn.commit()
         conn.close()
 
+    def test_response_includes_owner_note_and_draft_link(self):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("ALTER TABLE pins ADD COLUMN answer_note TEXT")
+            conn.execute("ALTER TABLE pins ADD COLUMN answered_at INTEGER")
+            conn.execute("ALTER TABLE pins ADD COLUMN link TEXT")
+            conn.execute("INSERT INTO pins VALUES ('p', 'harness:split:t_1', 'done', 'yes_no', 'no', 'reason', 15, 'file:///draft')")
+        self.assertEqual(approvals.response('harness:split:t_1', db=self.db), ('no', 'reason', 15, 'file:///draft'))
+
+    def test_keyed_question_reopens_unanswered_and_preserves_current_answers(self):
+        key = "harness:blocked:t_1"
+        approvals.ask(key, "Title", "Question", "file:///draft", db=self.db, pin=self.pin)
+        self.assertEqual(self.pinned[-1][-2:], ["--dedupe-key", key])
+        self.answer("blocked:t_1", "done", None)
+        approvals.ask(key, "Title", "Question", None, db=self.db, pin=self.pin)
+        self.assertEqual(len(self.pinned), 2)
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("UPDATE pins SET answer='yes' WHERE dedupe_key=?", (key,))
+        self.assertEqual(approvals.answer(key, db=self.db), "yes")
+        approvals.ask(key, "Title", "Question", None, db=self.db, pin=self.pin)
+        self.assertEqual(len(self.pinned), 2)
+
+    def test_new_block_reopens_answer_but_current_answer_is_preserved(self):
+        key = "harness:blocked:t_1"
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("ALTER TABLE pins ADD COLUMN answer_note TEXT")
+            conn.execute("ALTER TABLE pins ADD COLUMN answered_at INTEGER")
+            conn.execute("ALTER TABLE pins ADD COLUMN link TEXT")
+            conn.execute("INSERT INTO pins VALUES ('p', ?, 'done', 'yes_no', 'yes', NULL, 100, NULL)", (key,))
+        approvals.ask(key, "Title", "Question", db=self.db, pin=self.pin, since=99)
+        self.assertEqual(self.pinned, [])
+        approvals.ask(key, "Title", "Question", db=self.db, pin=self.pin, since=101)
+        self.assertEqual(len(self.pinned), 1)
+
+    def test_new_split_draft_reopens_previous_answer(self):
+        key = "harness:split:t_1"
+        self.answer("split:t_1", "done", "yes")
+        approvals.ask(key, "Title", "Question", db=self.db, pin=self.pin, fresh=True)
+        self.assertEqual(len(self.pinned), 1)
+
     def test_auto_goes_at_once_and_pins_nothing(self):
         self.assertEqual(self.ask(), "go")
         self.assertEqual(self.pinned, [])

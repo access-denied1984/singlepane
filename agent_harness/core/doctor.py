@@ -18,6 +18,7 @@ from pathlib import Path
 from ..accounts.endpoint import Reading
 from ..accounts.governor import pressure, verdict
 from ..accounts.usage import UsageError, read_pool
+from . import approvals
 
 OWNER_MADE = ("Stopped by the owner", "Paused by the owner")
 SILENCE = timedelta(minutes=15)
@@ -67,11 +68,10 @@ def cached(path, key, fn, ttl, pause):
 
 
 def unanswered(shown_tasks, now):
-    """Titles of blocked board tasks that nobody answered for SILENCE: the orchestrator did not run or did not
-    decide. A block the owner made waits for him and is not counted."""
+    """Titles of tasks still blocked or in triage after SILENCE, excluding owner-made blocks."""
     out = []
     for shown in shown_tasks:
-        if (shown.get("task") or {}).get("status") != "blocked":
+        if (shown.get("task") or {}).get("status") not in ("blocked", "triage"):
             continue
         blocks = [e for e in shown.get("events") or [] if e.get("kind") in ("blocked", "block_loop_detected")]
         if not blocks:
@@ -82,10 +82,7 @@ def unanswered(shown_tasks, now):
         at = last.get("created_at") or 0
         if now.timestamp() - at < SILENCE.total_seconds():
             continue
-        answered = any((c.get("created_at") or 0) >= at and not str(c.get("body") or "").startswith("BLOCKED:")
-                       for c in shown.get("comments") or [])
-        if not answered:
-            out.append(shown["task"].get("title") or shown["task"]["id"])
+        out.append(shown["task"].get("title") or shown["task"]["id"])
     return out
 
 
@@ -239,12 +236,22 @@ def orchestrator_answers():
         return False, f"board not read: {tasks[-200:]}"
     shown = []
     for task in tasks:
-        if task.get("status") == "blocked":
+        if task.get("status") in ("blocked", "triage"):
             c, card = run_json("hermes", "kanban", "show", task["id"], "--json")
             if c == 0:
                 shown.append(card)
-    silent = unanswered(shown, datetime.now(timezone.utc))
-    return not silent, "nobody answered these blocked tasks for 15 minutes: " + "; ".join(silent)
+    now = datetime.now(timezone.utc)
+    silent = unanswered(shown, now)
+    for card in shown:
+        if not unanswered([card], now):
+            continue
+        task = card["task"]
+        event = [e for e in card.get("events", []) if e.get("kind") in ("blocked", "block_loop_detected")][-1]
+        reason = (event.get("payload") or {}).get("reason") or "—"
+        question = f"Причина: {reason}\nЗапуск harness: {task.get('current_run_id') or event.get('run_id') or '—'}\nНужно продолжить?"
+        approvals.ask(f"harness:blocked:{task['id']}", task.get("title") or task["id"], question,
+                      since=event.get("created_at") or 0)
+    return not silent, "tasks still blocked or in triage after 15 minutes: " + "; ".join(silent)
 
 
 def harness_command():

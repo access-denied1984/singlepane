@@ -103,9 +103,31 @@ class Silence(unittest.TestCase):
         own["comments"][0]["body"] = "BLOCKED: Need a decision"          # the board's own note of the block
         self.assertEqual(doctor.unanswered([own], NOW), ["ACME-7 X"])
 
-    def test_an_answered_a_fresh_or_an_owner_made_block_is_not(self):
-        self.assertEqual(doctor.unanswered([self.task(20, comment_min_ago=10)], NOW), [])
-        self.assertEqual(doctor.unanswered([self.task(20, comment_min_ago=20)], NOW), [])   # answered at once
+    def test_question_is_keyed_and_updated_for_each_blocked_task(self):
+        from unittest.mock import patch
+        task = self.task(20)
+        task["task"]["id"] = "t_123"
+        task["task"]["current_run_id"] = 42
+        task["events"][-1]["payload"] = {"reason": "Need a decision"}
+        calls = []
+        def read(*args):
+            return (0, [task["task"]]) if args[2] == "list" else (0, task)
+        with patch.object(doctor, "run_json", side_effect=read), patch.object(doctor.approvals, "ask", side_effect=lambda *a, **kw: calls.append((a, kw))):
+            doctor.orchestrator_answers()
+            doctor.orchestrator_answers()
+        self.assertEqual([c[0][0] for c in calls], ["harness:blocked:t_123"] * 2)
+        self.assertIn("Need a decision", calls[0][0][2])
+        self.assertIn("42", calls[0][0][2])
+        self.assertEqual(calls[0][1]["since"], task["events"][-1]["created_at"])
+
+    def test_triage_and_comments_do_not_end_the_report(self):
+        triage = self.task(20)
+        triage["task"]["status"] = "triage"
+        commented = self.task(20, comment_min_ago=10)
+        commented["comments"][0]["body"] = "Running the split"
+        self.assertEqual(doctor.unanswered([triage, commented], NOW), ["ACME-7 X", "ACME-7 X"])
+
+    def test_a_fresh_or_an_owner_made_block_is_not(self):
         self.assertEqual(doctor.unanswered([self.task(5)], NOW), [])
         self.assertEqual(doctor.unanswered([self.task(60, reason="Stopped by the owner: later")], NOW), [])
         self.assertEqual(doctor.unanswered([self.task(60, reason="Paused by the owner: not now")], NOW), [])

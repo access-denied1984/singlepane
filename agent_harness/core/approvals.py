@@ -49,6 +49,37 @@ def pinned(db, key):
     return row
 
 
+def response(key, *, db=DB):
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT answer, answer_note, answered_at, link FROM pins "
+                               "WHERE dedupe_key=? AND status='done'", (key,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return row if row and (row[0] or "").strip().lower() in ("yes", "no") else None
+
+
+def answer(key, *, db=DB):
+    row = pinned(db, key)
+    if row and row[0] == "done" and (row[1] or "").strip():
+        return row[1]
+    return None
+
+
+def ask(key, title, question, link=None, *, db=DB, pin=corkboard_pin, since=None, fresh=False):
+    if not fresh:
+        if since is None and answer(key, db=db) is not None:
+            return
+        result = response(key, db=db) if since is not None else None
+        if result and result[2] and result[2] >= since:
+            return
+    return pin(["hermes", "corkboard", "add", title, "--kind", "yes_no", "--question", question,
+                *(["--link", link] if link else []), "--dedupe-key", key])
+
+
 def gate(controls_path, action, subject, *, title, question, link=None, db=DB, pin=corkboard_pin, notify=None):
     """`go`, `wait` or `stop` for one action on one subject (a run and its commit, a PR and its head)."""
     loaded = controls.load(controls_path)
