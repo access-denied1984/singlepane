@@ -1,4 +1,5 @@
 import json
+import pytest
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,17 +9,24 @@ from agent_harness.settings import config
 from agent_harness.core import controls
 
 
-def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path):
+@pytest.mark.parametrize('mixed,initial,budget,expected', [
+    (True, 0, 3, [('fix', 'a'), ('card', 'b'), ('fix', 'b')]),
+    (True, 1, 3, [('card', 'b'), ('fix', 'b')]),
+    (True, 0, 1, [('fix', 'a')]),
+    (False, 0, 4, [('fix', 'a'), ('fix', 'b'), ('card', 'a'), ('card', 'b')]),
+])
+def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, initial, budget, expected):
     projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
                                      tracker='acmetrack', delivery='local') for name in ('a', 'b')}
     machine = config.Machine({}, {}, None, projects)
     controls_file = tmp_path / 'controls.json'
     controls.update(controls_file, queue=[{'kind': 'card', 'project': n, 'number': 1} for n in projects],
                     jobs={'pr_fixes': True})
-    controls.update(controls_file, project='a', max_active=1)
-    controls.update(controls_file, project='b', policy={'priority': ['cards', 'pr_fixes']})
+    if mixed:
+        controls.update(controls_file, project='a', max_active=1)
+        controls.update(controls_file, project='b', policy={'priority': ['cards', 'pr_fixes']})
     events = []
-    counts = {'a': 0, 'b': 0}
+    counts = {'a': initial, 'b': 0}
     def fixes(machine, budget, notify, mode, project=None):
         events.append(('collect', project))
         if budget:
@@ -46,11 +54,11 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path):
                (cli.workers, 'reconcile', lambda *a: None),
                (cli.kanban_run, 'sweep', lambda *a, **kw: {}),
                (cli.kanban_run, 'start', start), (cli.kanban_run, 'ready_waiters', lambda *a: []),
-               (cli.modes, 'allowed', lambda *a: (3, '')),
+               (cli.modes, 'allowed', lambda *a: (budget, '')),
                (cli.modes, 'started', lambda *a: None)]
     with ExitStack() as stack:
         for obj, name, value in patches:
             stack.enter_context(patch.object(obj, name, value))
         cli.run_tick(machine, lambda text: None, False, tmp_path / 'mode.json')
-    assert [event for event in events if event[0] != 'collect'] == [('fix', 'a'), ('card', 'b'), ('fix', 'b')]
+    assert [event for event in events if event[0] != 'collect'] == expected
     assert {name for kind, name in events if kind == 'collect'} == {'a', 'b'}
