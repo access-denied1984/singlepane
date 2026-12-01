@@ -128,6 +128,7 @@ class Project:
     notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks
     items: dict = field(default_factory=lambda: item_settings({}))
     language: dict = field(default_factory=lambda: language_settings({}))   # the language of each audience's texts
+    messages: dict = field(default_factory=dict)
     statuses: dict = field(default_factory=dict)   # tracker column slug per event: started, pr_open, fix, published, merged
 
 
@@ -207,6 +208,17 @@ def language_settings(value):
     except ValueError as error:
         raise ConfigError(f"language: owner: {error}") from None
     return merged_settings
+
+
+def message_settings(value):
+    if not isinstance(value, dict):
+        raise ConfigError("messages must be a table")
+    for key, val in value.items():
+        if key not in texts.AUDIENCE or key == "ask_hermes":
+            raise ConfigError(f"messages: unknown or locked key {key}")
+        if not isinstance(val, str) or val not in ("info", "owner", "orchestrator"):
+            raise ConfigError(f"messages: invalid audience for {key}: {val!r}")
+    return dict(value)
 
 
 def checked_settings(name, spec):
@@ -307,10 +319,13 @@ def load(path=DEFAULT_PATH, shared=_SHARED, projects_dir=None, repo=None):
                               f"it, or set `delivery` in the machine file's [projects.{name}] to run without one")
         item_settings(shared_spec.get('items', {}))
         item_settings(spec.get('items', {}))
+        shared_messages = message_settings(shared_spec.get('messages', {}))
+        local_messages = message_settings(spec.get('messages', {}))
         item_spec = merged(merged(raw.get('items', {}), raw.get('owner', {}).get('items', {})),
                            merged(shared_spec.get('items', {}), spec.get('items', {})))
         language_spec = merged(merged(raw.get('language', {}), shared_spec.get('language', {})), spec.get('language', {}))
-        spec = {**shared_spec, **spec, 'items': item_settings(item_spec), 'language': language_settings(language_spec)}
+        spec = {**shared_spec, **spec, 'items': item_settings(item_spec), 'language': language_settings(language_spec),
+                'messages': merged(shared_messages, local_messages)}
         if not spec.get("repo") or not spec.get("key"):
             raise ConfigError(f"project {name}: repo and key are required")
         if spec.get("delivery", "push") not in ("push", "pr", "preview", "local"):
