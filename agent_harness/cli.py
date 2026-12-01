@@ -486,10 +486,11 @@ def start_pr_fixes(machine, budget, notify, mode_file, project=None):
             owner_in(notify, project)(say("fix_started", number=number, worker=worker, reviewer=reviewer))
 
         try:
-            available = budget - started if controls.load(controls_path_of_mode(mode_file), project.name)['jobs']['pr_fixes'] else 0
+            enabled = controls.load(controls_path_of_mode(mode_file), project.name)['jobs']['pr_fixes']
+            available = budget - started if enabled else 0
             started += item_collection.collect_and_start(
                 store, lambda: collect_project_items(project, store), start, max(0, available),
-                recover=lambda s: kanban_run.recover_fix(project, state_dir, s, tracker=tracker_for(project)))
+                recover=(lambda s: kanban_run.recover_fix(project, state_dir, s, tracker=tracker_for(project))) if enabled else None)
         except (subprocess.SubprocessError, kanban_run.KanbanError, item_collection.ReadError,
                 OSError, ValueError) as error:
             alarms.report(f"PR fixes of {project.name} not started: {error}")

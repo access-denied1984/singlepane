@@ -53,6 +53,26 @@ def test_disabled_project_collects_items_without_spending_shared_budget(tmp_path
     assert items.Store(a.repo).read('pr:7')['items']
 
 
+def test_disabled_project_does_not_recover_preparing_fix(tmp_path):
+    import json
+    from agent_harness.core import controls
+    project = SimpleNamespace(repo=tmp_path / 'a', name='a')
+    machine = SimpleNamespace(projects={'a': project})
+    controls.update(tmp_path / 'controls.json', project='a', jobs={'pr_fixes': False})
+    state = project.repo / 'kanban'
+    state.mkdir(parents=True)
+    (state / 'run.json').write_text(json.dumps({'kind': 'fix', 'phase': 'PREPARE', 'tasks': [], 'brief_pr': {}}))
+    with patch.object(cli, 'pr_projects', return_value=[project]), \
+         patch.object(cli.delivery, 'acts', return_value=False), \
+         patch.object(cli, 'state_dir_of', return_value=project.repo), \
+         patch.object(cli, 'collect_project_items', return_value=[]) as collect, \
+         patch.object(cli, 'tracker_for', return_value=None), \
+         patch.object(cli.kanban_run, 'recover_fix') as recover:
+        assert cli.start_pr_fixes(machine, 1, lambda _: None, tmp_path / 'mode') == 0
+    collect.assert_called_once()
+    recover.assert_not_called()
+
+
 def test_fix_pr_respects_project_switch(tmp_path, capsys):
     from agent_harness.core import controls
     project = SimpleNamespace(repo=tmp_path, name='a', key='A', delivery='pr')
