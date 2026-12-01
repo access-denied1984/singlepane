@@ -169,7 +169,7 @@ def controls_path(machine_path):
 CRON_JOBS = {"review_colleagues": "pr-review-colleagues"}   # a job that is a Hermes cron job, by its name
 
 
-def set_controls(path, change):
+def set_controls(path, change, projects=None):
     """Applies the desktop tab's JSON change (`{"queue": [...]}`, `{"jobs": {...}}`, `{"approvals": {...}}`) to the
     controls; a job that is a cron job is resumed or paused with it. A bad change raises ControlsError, writes
     nothing and touches no job."""
@@ -177,11 +177,14 @@ def set_controls(path, change):
         change = json.loads(change)
     except ValueError as error:
         raise controls.ControlsError(f"not JSON: {error}") from error
-    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals", "policy", "skip"}:
-        raise controls.ControlsError("a change has queue, jobs, approvals, policy or skip")
+    if not isinstance(change, dict) or set(change) - {"queue", "jobs", "approvals", "policy", "skip", "project", "reset"}:
+        raise controls.ControlsError("a change has queue, jobs, approvals, policy, skip, project or reset")
+    project = change.get("project")
+    if project is not None and (not isinstance(project, str) or projects is None or project not in projects):
+        raise controls.ControlsError(f"unknown project: {project!r}")
     out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"),
-                          policy=change.get("policy"), skip=change.get("skip"))
-    for name, value in (change.get("jobs") or {}).items():
+                          policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"))
+    for name, value in ((change.get("jobs") or {}) if project is None else {}).items():
         if name in CRON_JOBS:
             done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
                                   capture_output=True, text=True, timeout=60)
@@ -1232,11 +1235,13 @@ def main(argv=None):
         if args.command == "controls":
             path = controls_path(args.config)
             try:
-                current = set_controls(path, args.change) if args.action == "set" else controls.load(path)
+                current = set_controls(path, args.change, machine.projects) if args.action == "set" else controls.load(path)
             except controls.ControlsError as error:
                 print(f"harness: {error}", file=sys.stderr)
                 return 2
-            current = dict(current, projects=list(machine.projects))   # the queue picker's project choice
+            current = dict(current, projects=list(machine.projects), per_project=controls.overrides(path),
+                           effective={name: {key: value for key, value in controls.load(path, name).items()
+                                             if key in ("jobs", "approvals", "policy")} for name in machine.projects})
             print(json.dumps(current, ensure_ascii=False) if getattr(args, "json", False) or args.action == "set"
                   else json.dumps(current, ensure_ascii=False, indent=2))
             return 0
