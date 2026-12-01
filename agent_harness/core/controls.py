@@ -157,6 +157,8 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
         raise ControlsError(f"max_active requires a project and an integer from 1 to {modes.MAX_ACTIVE}")
     if any(value is not None and not isinstance(value, dict) for value in (jobs, approvals)):
         raise ControlsError("jobs and approvals must be objects")
+    if policy is not None:
+        check_policy(policy)
     if project is not None and policy is not None and "on_comment" in policy and policy["on_comment"] not in ON_COMMENT:
         raise ControlsError(f"on_comment is one of {', '.join(ON_COMMENT)}")
     own = per_project.get(project, {}) if project is not None else {}

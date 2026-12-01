@@ -42,7 +42,7 @@ class Store(unittest.TestCase):
         self.assertEqual(controls.load(self.path, "a"), controls.load(self.path))
 
     def test_bad_project_changes_write_nothing(self):
-        for change in ({"project": "a", "max_active": 0}, {"project": "a", "max_active": True},
+        for change in ({"project": "a", "policy": 42}, {"project": "a", "max_active": 0}, {"project": "a", "max_active": True},
                        {"project": "a", "policy": {"priority": ["cards"]}},
                        {"reset": ["approvals.merge"]}, {"project": "a", "jobs": {"pr_fixes": "yes"}}):
             with self.subTest(change=change), self.assertRaises(controls.ControlsError):
