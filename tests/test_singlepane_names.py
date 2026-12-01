@@ -312,6 +312,7 @@ class InstallBranches(unittest.TestCase):
             with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
                     mock.patch("singlepane.cli.pathinstall.old_distribution_installed", side_effect=lambda: state["old"]), \
                     mock.patch("singlepane.cli.pathinstall.installed_from", side_effect=lambda clone: state["clone"]), \
+                    mock.patch("singlepane.cli.pathinstall.console_scripts_present", side_effect=lambda d: state["clone"]), \
                     mock.patch("singlepane.cli.command_names.invoked", return_value="singlepane"), \
                     mock.patch("singlepane.cli.subprocess.run", runs), contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(cli.run_install(self.args()), 0)
@@ -322,6 +323,41 @@ class InstallBranches(unittest.TestCase):
         self.assertEqual(first, ["uninstall", "install"])
         self.assertEqual(second, [])
         self.assertIn("unchanged", said)
+
+    def test_both_console_scripts_survive_the_removal_of_the_old_distribution(self):
+        """Both distributions are installed editable from the clone and share the script `harness`: removing the old
+        one deletes it while the metadata of the new one still says installed. The files decide, not the metadata."""
+        scripts = self.home / "user-scripts"
+        scripts.mkdir()
+        for name in ("singlepane", "harness"):
+            (scripts / name).write_text("#!/bin/sh\n")
+        state = {"old": True}
+
+        def fake_run(command, **_):
+            if command[3] == "uninstall":
+                state["old"] = False
+                (scripts / "harness").unlink()
+            if command[3] == "install":
+                for name in ("singlepane", "harness"):
+                    (scripts / name).write_text("#!/bin/sh\n")
+            return mock.Mock(returncode=0, stderr="")
+
+        def run_once():
+            runs = mock.Mock(side_effect=fake_run)
+            with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
+                    mock.patch("singlepane.cli.pathinstall.old_distribution_installed", side_effect=lambda: state["old"]), \
+                    mock.patch("singlepane.cli.pathinstall.installed_from", return_value=True), \
+                    mock.patch("singlepane.cli.pathinstall.user_scripts_dir", return_value=scripts), \
+                    mock.patch("singlepane.cli.command_names.invoked", return_value="singlepane"), \
+                    mock.patch("singlepane.cli.subprocess.run", runs), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.run_install(self.args()), 0)
+            return [c.args[0] for c in runs.call_args_list]
+
+        first = run_once()
+        self.assertEqual([c[3] for c in first], ["uninstall", "install"])
+        self.assertEqual(first[1][4:], ["--user", "-e", str(CLONE), "--no-deps", "--force-reinstall"])
+        self.assertTrue((scripts / "singlepane").is_file() and (scripts / "harness").is_file())
+        self.assertEqual(run_once(), [])
 
     def test_a_clone_installed_by_pip_is_recognised_by_its_metadata(self):
         site_dir = self.home / "pip-site"

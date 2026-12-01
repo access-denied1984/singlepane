@@ -963,10 +963,13 @@ def run_install(args):
             if gone.returncode:
                 print(f"{command}: pip uninstall {pathinstall.OLD_DISTRIBUTION} failed:\n{gone.stderr[-500:]}", file=sys.stderr)
                 return 1
-        if pathinstall.installed_from(clone_dir):
+        registered = pathinstall.installed_from(clone_dir)
+        if registered and pathinstall.console_scripts_present(pathinstall.user_scripts_dir()):
             print(f"{command}: already installed with pip, unchanged")
         else:
-            pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
+            # registered but a script is gone: the old distribution shared `harness` and took it along
+            repair = ["--no-deps", "--force-reinstall"] if registered else []
+            pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir), *repair],
                                  capture_output=True, text=True, timeout=120)
             if pip.returncode:
                 print(f"{command}: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)

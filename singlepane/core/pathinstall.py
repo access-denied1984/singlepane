@@ -22,6 +22,7 @@ PTH_NAME = "singlepane.pth"
 OLD_PTH_NAME = "agent-harness.pth"
 DISTRIBUTION = "singlepane"
 OLD_DISTRIBUTION = "agent-harness"
+CONSOLE_SCRIPTS = ("singlepane", "harness")
 
 
 def have_pip(python):
@@ -51,6 +52,17 @@ def installed_from(clone, path=None):
                 and Path(urllib.request.url2pathname(url.path)).resolve() == Path(clone).resolve():
             return True
     return False
+
+
+def user_scripts_dir():
+    """The directory where `pip install --user` puts console scripts."""
+    return Path(sysconfig.get_path("scripts", sysconfig.get_preferred_scheme("user")))
+
+
+def console_scripts_present(scripts_dir):
+    """True when both console scripts exist as files in `scripts_dir` (they are checked as files because the old and
+    the new distribution share `harness`: removing the old one deletes it while the new one's metadata remains)."""
+    return all((Path(scripts_dir) / name).exists() for name in CONSOLE_SCRIPTS)
 
 
 def user_bin():
