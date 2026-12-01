@@ -961,20 +961,22 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
             raise KanbanError(f"{run_id}: invalid assessment after review ({error})") from error
     if any(item.get("verdict") == "owner" for item in assessment):
         raise KanbanError(f"{run_id}: a thread is undecided; record its verdict in {s['assessment']} first")
-    def items_stop():
-        """The gate of §5: nothing goes out past an item the run has not closed."""
+    def items_stop(allowed=True):
+        """The gate of §5: nothing goes out past an item the run has not closed. A reply the project asks about is
+        published only once the publish is allowed (`allowed`) and the owner said yes."""
         if 'items' not in s:
             return None
         recollect(project, state_dir, s)
         refused = [e['item'] for e in assessment if e.get('verdict') == 'disagree'] \
             if project.items['refusal_accepted_by'] == 'owner' else []
         acting = [e['item'] for e in assessment if e.get('verdict') == 'action']
-        action_run.step(project, items.Store(state_dir), item_collection.subjects(s))
+        action_run.step(project, items.Store(state_dir), item_collection.subjects(s), hold_attached=not allowed)
         replying = item_gate.replying_items(assessment) if project.actions['pr_reply'] == 'ask' else []
         return item_gate.refuse(project, state_dir, s, notify,
-                                item_gate.fix_blockers(items.Store(state_dir), s, refused, acting, replying))
+                                item_gate.fix_blockers(items.Store(state_dir), s, refused, acting, replying,
+                                                       unperformed=allowed))
 
-    stopped = items_stop()
+    stopped = items_stop(allowed=False)
     if stopped:
         return stopped
     fixed = sum(1 for item in assessment if item.get("verdict") in ("fixed", "fixed_differently"))

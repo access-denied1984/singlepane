@@ -304,3 +304,40 @@ def test_an_attached_action_is_performed_but_never_closes_the_item(world):
     action_run.step(project(), store, [SUBJECT])
     item = item_of(store)
     assert len(entry.performed) == 1 and item['actions'][0]['state'] == 'performed' and item['status'] == 'open'
+
+
+def test_an_edited_item_drops_its_actions_and_an_old_yes_performs_nothing(world):
+    store, entry = world
+    request(store, TASK)
+    ask = project(tracker_task='ask')
+    action_run.step(ask, store, [SUBJECT])
+    store.answer(SUBJECT, ITEM, None, 'yes')
+    store.collect(SUBJECT, [dict(id=ITEM, subject=SUBJECT, source='decision', ref='board:t_1', thread=None,
+                                 author='owner', text='Owner decision: something else', created_at='2026-01-01T00:00:00Z')])
+    action_run.step(ask, store, [SUBJECT])
+    assert entry.performed == [] and item_of(store)['actions'] == []
+
+
+def test_step_performs_nothing_for_an_action_of_an_older_text_even_when_the_store_kept_it(world):
+    store, entry = world
+    request(store, TASK)
+    ask = project(tracker_task='ask')
+    action_run.step(ask, store, [SUBJECT])
+    store.answer(SUBJECT, ITEM, None, 'yes')
+    data = store.read(SUBJECT)
+    data['items'][0]['text_sha'] = 'f' * 64      # the text changed; the actions of the old text are still recorded
+    store.write(SUBJECT, data)
+    action_run.step(ask, store, [SUBJECT])
+    assert entry.performed == [] and item_of(store)['actions'] == [] and item_of(store)['status'] == 'open'
+
+
+def test_a_held_attached_action_asks_but_is_not_performed_even_after_yes(world):
+    store, entry = world
+    action_run.register(store, SUBJECT, ITEM, [TASK], confirmed=True, attached=True)
+    ask = project(tracker_task='ask')
+    action_run.step(ask, store, [SUBJECT], hold_attached=True)
+    store.answer(SUBJECT, ITEM, None, 'yes')
+    action_run.step(ask, store, [SUBJECT], hold_attached=True)
+    assert entry.performed == [] and len(item_of(store)['waiting']) == 1
+    action_run.step(ask, store, [SUBJECT])
+    assert len(entry.performed) == 1

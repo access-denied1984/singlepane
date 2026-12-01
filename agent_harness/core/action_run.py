@@ -85,7 +85,7 @@ def skip(item, action, why):
     note(item, f"action {action['name']} skipped: {why}")
 
 
-def prepare(project, index, item):
+def prepare(project, index, item, hold_attached=False):
     """Under the lock: what to do with action `index`: None (nothing now) or `perform` / `find`."""
     action = item["actions"][index]
     if action.get("halted"):
@@ -109,6 +109,8 @@ def prepare(project, index, item):
         if question["answer"]["text"].strip().lower() == "no":
             skip(item, action, str(say("action_declined", name=action["name"])))
             return None
+    if hold_attached and action.get("attached"):
+        return None         # the consent is given; the publish the action rides on has not been allowed yet
     if action["state"] == "pending":
         action["state"] = "performing"
         return "perform"
@@ -169,8 +171,15 @@ def close(store, subject, ident):
                                                        off="; ".join(f"{a['name']} ({a['reason']})" for a in off))), by)
 
 
-def step(project, store, subjects):
-    """One pass over the open items of `subjects` that have actions: each action is advanced at most once."""
+def drop_stale(item):
+    """Under the lock: removes the actions recorded for an older text of the item; their consent does not carry over."""
+    sha = item["text_sha"][:12]
+    item["actions"] = [a for a in item["actions"] if f":{sha}:" in a["key"]]
+
+
+def step(project, store, subjects, hold_attached=False):
+    """One pass over the open items of `subjects` that have actions: each action is advanced at most once. With
+    `hold_attached` an action attached to a verdict is asked about but not performed (its publish is not allowed yet)."""
     for subject in subjects:
         try:
             data = store.read(subject)
@@ -180,10 +189,12 @@ def step(project, store, subjects):
             if found["status"] != "open" or not found.get("actions"):
                 continue
             ident = found["id"]
+            edit(store, subject, ident, drop_stale)
+            found = next(i for i in store.read(subject)["items"] if i["id"] == ident)
             for index in range(len(found["actions"])):
                 if found["actions"][index]["state"] in DONE or not found["actions"][index]["confirmed"]:
                     continue
-                how = edit(store, subject, ident, lambda item, i=index: prepare(project, i, item))
+                how = edit(store, subject, ident, lambda item, i=index: prepare(project, i, item, hold_attached))
                 if how:
                     attempt(project, store, subject, ident, index, how)
             close(store, subject, ident)

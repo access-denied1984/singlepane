@@ -187,10 +187,10 @@ def ask_refusals(store, s, disagree):
                 store.write(source["subject"], data)
 
 
-def fix_blockers(store, s, disagree=(), acting=(), replying=()):
+def fix_blockers(store, s, disagree=(), acting=(), replying=(), unperformed=True):
     """What stops the publish of a fix run: its own items are closed by the publish itself, so an item the run
     holds is a blocker only when its text changed since the reviewer saw it, or when it is a refusal (`disagree`)
-    the owner has not accepted, or one whose reply (`replying`) waits for the owner's yes or is not performed yet;
+    the owner has not accepted, or one whose reply (`replying`) waits for the owner's yes or, with `unperformed`, is not performed yet;
     every other item is a blocker as for any run."""
     snapshot = {i["id"]: i for i in s.get("items", [])}
     subjects = item_collection.subjects(s)
@@ -203,7 +203,7 @@ def fix_blockers(store, s, disagree=(), acting=(), replying=()):
             question = latest_refusal(item) if item["id"] in disagree else None
             if item["text_sha"] != before["text_sha"]:
                 found["open"].append(item)
-            elif item["id"] in replying and (unsettled(item) or in_progress(item, attached=True)):
+            elif item["id"] in replying and (unsettled(item) or (unperformed and in_progress(item, attached=True))):
                 found["waiting" if unsettled(item) else "acting"].append(item)  # the reply is not published before it
             elif item["id"] in acting:
                 found["waiting" if unsettled(item) else "acting" if in_progress(item) else "open"].append(item)
@@ -436,12 +436,12 @@ def resume(project, state_dir, s, notify):
     from . import action_run, kanban_run
     store = Store(state_dir)
     kanban_run.recollect(project, state_dir, s)
-    action_run.step(project, store, item_collection.subjects(s))
+    action_run.step(project, store, item_collection.subjects(s), hold_attached=s.get("kind") == "fix")
     if s.get("kind") == "fix":
         disagree = [e["item"] for e in s.get("verified_assessment", []) if e.get("verdict") == "disagree"
                     and project.items["refusal_accepted_by"] == "owner"]
         acting = [e["item"] for e in s.get("verified_assessment", []) if e.get("verdict") == "action"]
-        found = fix_blockers(store, s, disagree, acting, replying_items(s.get("verified_assessment", [])))
+        found = fix_blockers(store, s, disagree, acting, replying_items(s.get("verified_assessment", [])), unperformed=False)
     else:
         found = blockers(store, item_collection.subjects(s))
     if found["waiting"] or found["unreadable"]:

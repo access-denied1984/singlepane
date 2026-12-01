@@ -255,6 +255,42 @@ class ActionGates(unittest.TestCase):
         self.assertEqual(self.replied() + [c for c in self.posted if 'issues/9/comments' in c[1]], [])
         self.assertEqual(self.item('pr:9', 'comment:1')['status'], 'done')
 
+    def answered_yes_run(self):
+        self.reply_mode('ask')
+        s = self.reply_fix()
+        self.assertEqual(self.deliver_fix(s['id']), 'WAITING_OWNER')
+        Store(self.state_dir).answer('pr:9', 'comment:1', None, 'yes')
+        return s
+
+    def sweep_with(self, verdict):
+        return kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                self.sent.append, open_pr=self.open_pr, post=self.post, gate=lambda *a, **kw: verdict,
+                                latest_release=lambda project: 'master')
+
+    def test_pr_reply_ask_is_not_published_while_the_publish_gate_waits_even_after_yes(self):
+        s = self.answered_yes_run()
+        self.sweep_with('wait')
+        self.sweep_with('wait')
+        self.assertEqual(self.replied(), [])
+        self.assertEqual(self.sweep_with('go'), {s['id']: 'PUBLISHED'})
+        self.assertEqual(len(self.replied()), 1)
+
+    def test_pr_reply_ask_is_not_published_when_the_publish_gate_stops(self):
+        s = self.answered_yes_run()
+        self.sweep_with('stop')
+        self.sweep_with('stop')
+        self.assertEqual(self.replied(), [])
+        self.assertNotEqual(kanban_run.load(self.state_dir, s['id'])['phase'], 'PUBLISHED')
+
+    def test_an_item_edited_while_its_ask_action_waits_is_not_performed_by_the_old_yes(self):
+        self.mode('ask')
+        self.request()
+        self.assertEqual(self.deliver(), 'WAITING_OWNER')
+        self.decision(text='Owner decision: use Y instead')
+        Store(self.state_dir).answer('run:nt-7', DECISION, None, 'yes')
+        self.sweep()
+        self.assertEqual(self.remote.created, [])
+
     def test_pr_reply_auto_still_posts_the_reply_at_the_publish(self):
         self.reply_mode('auto')
         s = self.reply_fix()
