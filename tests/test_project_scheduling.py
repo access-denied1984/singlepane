@@ -10,10 +10,11 @@ from agent_harness.core import controls
 
 
 @pytest.mark.parametrize('mixed,initial,budget,expected', [
-    (True, 0, 3, [('fix', 'a'), ('card', 'b'), ('fix', 'b')]),
-    (True, 1, 3, [('card', 'b'), ('fix', 'b')]),
-    (True, 0, 1, [('fix', 'a')]),
-    (False, 0, 4, [('fix', 'a'), ('fix', 'b'), ('card', 'a'), ('card', 'b')]),
+    ('mixed', 0, 3, [('fix', 'a'), ('card', 'b'), ('fix', 'b')]),
+    ('mixed', 1, 3, [('card', 'b'), ('fix', 'b')]),
+    ('mixed', 0, 1, [('fix', 'a')]),
+    ('default', 0, 4, [('fix', 'a'), ('fix', 'b'), ('card', 'a'), ('card', 'b')]),
+    ('reverse', 0, 4, [('card', 'a'), ('card', 'b'), ('fix', 'a'), ('fix', 'b')]),
 ])
 def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, initial, budget, expected):
     projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
@@ -22,9 +23,11 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
     controls_file = tmp_path / 'controls.json'
     controls.update(controls_file, queue=[{'kind': 'card', 'project': n, 'number': 1} for n in projects],
                     jobs={'pr_fixes': True})
-    if mixed:
+    if mixed == 'mixed':
         controls.update(controls_file, project='a', max_active=1)
         controls.update(controls_file, project='b', policy={'priority': ['cards', 'pr_fixes']})
+    elif mixed == 'reverse':
+        controls.update(controls_file, policy={'priority': ['cards', 'pr_fixes']})
     events = []
     counts = {'a': initial, 'b': 0}
     def fixes(machine, budget, notify, mode, project=None):
