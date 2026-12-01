@@ -451,17 +451,30 @@ function SafetyTab() {
 // the limit and the mode are the Mode panel; the order of work is beside them
 function CapacityTab() {
   const { data, save } = useSettings()
-  const policy = data?.policy ?? { priority: ['pr_fixes', 'cards'], on_comment: 'ask' }
+  const [project, setProject] = useState('')
+  const policy = (project ? data?.effective?.[project]?.policy : data?.policy) ?? { priority: ['pr_fixes', 'cards'] }
   const fixesFirst = policy.priority[0] === 'pr_fixes'
+  const limit = project ? data?.effective?.[project]?.max_active : null
   return jsxs('div', { className: 'flex flex-col', children: [
-    jsx(ModeTab, {}),
+    data?.ok && jsx('select', { 'aria-label': 'Project', value: project, onChange: e => setProject(e.currentTarget.value),
+      children: [jsx('option', { value: '', children: 'All projects (default)' }),
+        ...data.projects.map(p => jsx('option', { value: p, children: p }, p))] }),
+    !project && jsx(ModeTab, {}),
+    project && data?.ok && jsx(Row, { title: 'Cards at once', children:
+      jsx('select', { 'aria-label': 'Cards at once', value: limit == null ? '' : String(limit),
+        onChange: e => save(e.currentTarget.value ? { project, max_active: Number(e.currentTarget.value) }
+          : { project, reset: ['max_active'] }, 'Project capacity saved'),
+        children: [jsx('option', { value: '', children: 'Machine limit' }),
+          ...Array.from({ length: data.max_active_limit }, (_, i) => jsx('option', { value: String(i + 1), children: String(i + 1) }, i))] }) }),
     data?.ok && jsx(Section, { title: 'Order of work', children: [
       jsx(Row, { title: 'What takes a free slot first',
-        hint: 'Fixes of our PRs and new cards share the limit above.',
+        hint: 'Fixes of our PRs and new cards share the machine limit.',
         children: jsx(SegmentedControl, { options: [{ id: 'fixes', label: 'Fixes first' }, { id: 'cards', label: 'Cards first' }],
           value: fixesFirst ? 'fixes' : 'cards',
-          onChange: v => save({ policy: { priority: v === 'fixes' ? ['pr_fixes', 'cards'] : ['cards', 'pr_fixes'] } },
-            `Order: ${v === 'fixes' ? 'fixes first' : 'cards first'}`) }) }, 'priority')
+          onChange: v => save({ ...(project ? { project } : {}), policy: { priority: v === 'fixes' ? ['pr_fixes', 'cards'] : ['cards', 'pr_fixes'] } },
+            `Order: ${v === 'fixes' ? 'fixes first' : 'cards first'}`) }) }, 'priority'),
+      project && jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => save({ project, reset: ['policy.priority'] }, 'Default order restored'),
+        children: 'Use default order' })
     ] })
   ] })
 }
