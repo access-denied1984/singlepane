@@ -198,7 +198,8 @@ class KanbanRun(unittest.TestCase):
                 self.assertIsNotNone(kanban_run.pr_text_problem(text, code))
 
     def test_unknown_language_keeps_english_service_labels(self):
-        self.assertIn('passed (exit 0)', kanban_run.pr_body('X-1', '', 'Text', 'pytest', None, 'zz'))
+        self.assertIn('passed (exit 0)', kanban_run.pr_body('X-1', '', 'Text', 'pytest', None))
+        self.assertIn('No project check is configured.', kanban_run.pr_body('X-1', '', 'Text', None, None))
 
     def test_missing_pr_text_does_not_open_pr(self):
         self.assert_pr_text_refused(None)
@@ -423,6 +424,8 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.deliver("nt-8"), "PR_OPEN")
         self.assertEqual(self.opened[-1]["base"], "feat/nt-7/make-x-fast")
         self.assertIn("## Notes\n- Stacked on https://pr/1: merge that PR first.", self.opened[-1]["body"])
+        saved = kanban_run.load(self.state_dir, child['id'])
+        self.assertEqual((saved['pr_link'], saved['pr_stacked']), ('https://tracker/t/8', 'https://pr/1'))
 
     def test_a_card_stacked_on_two_open_prs_branches_from_the_lower_and_merges_the_other(self):
         for name, file in (("feat/a", "a.py"), ("feat/b", "b.py")):
@@ -959,7 +962,15 @@ class FixPr(KanbanRun):
         self.assertEqual(self.posted, [])
         self.assertEqual(git(self.dir / 'origin.git', 'show', 'feat/nt-7/x:x.py'), 'x = 5')
 
+    def test_existing_stacked_run_supplies_pr_context_to_fix(self):
+        kanban_run.save(self.state_dir, {'id': 'original', 'pr': 'https://pr/9', 'number': 7,
+                                         'stacked_prs': [{'number': 8}, {'number': 6}]})
+        s = self.start_fix()
+        self.assertEqual((s['pr_link'], s['pr_stacked']), ('https://tracker/t/7', '#8, #6'))
+
     def test_done_and_verified_is_published_at_once_and_the_owner_gets_one_line(self):
+        kanban_run.save(self.state_dir, {'id': 'original', 'pr': 'https://pr/9', 'kind': 'task',
+                                         'pr_link': 'https://tracker/t/7', 'pr_stacked': '#8'})
         s = self.start_fix()
         tree = Path(s["worktree"])
         (tree / "x.py").write_text("x = 6\n")
@@ -981,7 +992,11 @@ class FixPr(KanbanRun):
         self.assertIn("t=T1", self.posted[0])
         self.assertTrue(any('<!-- harness -->' in value for value in self.posted[0]))
         self.assertEqual(self.posted[1][3], "repos/o/r/pulls/9")
-        self.assertIn('body=## What changed\n- X is cached now.\n\n## Checks\n- Tests passed.', self.posted[1])
+        body = next(value[5:] for value in self.posted[1] if value.startswith('body='))
+        self.assertIn('[NT-7](https://tracker/t/7)', body)
+        self.assertIn('## What changed\n- X is cached now.', body)
+        self.assertIn(f"`{self.project.verify.replace('{base}', s['base_sha'])}` — passed (exit 0).", body)
+        self.assertIn('Stacked on #8: merge that PR first.', body)
         self.assertEqual(self.posted[2][3], "repos/o/r/pulls/9/requested_reviewers")
         self.assertEqual(len(self.posted), 3)
 

@@ -669,6 +669,20 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
          "worktree": str(worktree), "assessment": str(runs_dir(state_dir) / f"{run_id}.assessment.json"),
          "question": str(runs_dir(state_dir) / f"{run_id}.question.txt"), "threads": [t["id"] for t in pr["threads"]], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0,
          "reviewers": to_ask_again(pr), "said": thread_digest(pr["threads"])}
+    original = next((old for path in run_files(state_dir)
+                     if (old := json.loads(path.read_text())).get('pr') == pr['url']
+                     and old.get('kind') not in ('fix', 'sync')), {})
+    number_for_link = original.get('number') or (int(ref.group(1).split('-')[-1]) if ref else None)
+    s['pr_link'] = original.get('pr_link') or (getattr(tracker, 'url', lambda number: '')(number_for_link)
+                                                if number_for_link else '')
+    s['pr_stacked'] = original.get('pr_stacked')
+    if 'pr_stacked' not in original:
+        if original.get('stacked_prs'):
+            s['pr_stacked'] = ', '.join(f"#{p['number']}" for p in original['stacked_prs'])
+        elif original.get('parent'):
+            parent = load(state_dir, original['parent'])
+            if pr['baseRefName'] == parent.get('branch'):
+                s['pr_stacked'] = parent.get('pr')
     if open_items is not None:
         s['items'] = open_items
     s['brief_pr'] = pr
@@ -1034,8 +1048,10 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
                  "input: {pullRequestReviewThreadId: $t, body: $b}) { comment { id } } }",
                  "-F", f"t={item['thread']}", "-f", f"b={marked(item['reply'])}", cwd=worktree)
             posted += 1
+    verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
+    body = pr_body(s['ref'], s.get('pr_link'), s['pr_text'], verify, s.get('pr_stacked'))
     post("api", "-X", "PATCH", f"repos/{s['slug']}/pulls/{s['pr_number']}",
-         "-f", f"body={s['pr_text']}", cwd=worktree)
+         "-f", f"body={body}", cwd=worktree)
     for login in s["reviewers"]:
         post("api", "-X", "POST", f"repos/{s['slug']}/pulls/{s['pr_number']}/requested_reviewers",
              "-f", f"reviewers[]={login}", cwd=worktree)
@@ -1421,13 +1437,13 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     stacked = (", ".join(f"#{p['number']}" for p in s["stacked_prs"]) if s.get("stacked_prs")
                else load(state_dir, s["parent"]).get("pr") if s.get("parent") and base != latest_base else None)
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
-    body = pr_body(s["ref"], link, text, verify, stacked, language.settings_of(project)["colleagues"])
+    body = pr_body(s["ref"], link, text, verify, stacked)
     changed = git(worktree, "diff", "--name-only", f"{s['base']}...HEAD").splitlines()
     areas = pr_rules.touched(changed, project.areas)
     url = open_pr(repo=worktree, base=base, head=s["branch"], title=title, body=body,
                   labels=pr_rules.labels(areas, project.labels),
                   reviewers=pr_rules.reviewers(areas, project.areas, author=None))
-    s.update(phase="PR_OPEN", pr=url, pushed=head)
+    s.update(phase="PR_OPEN", pr=url, pushed=head, pr_link=link, pr_stacked=stacked)
     save(state_dir, s)
     move(project, tracker, s, "pr_open")
     notify(say("pr_open", ref=s["ref"], title=s["title"], url=url))
@@ -1441,11 +1457,13 @@ def pr_title(subject, ref):
     return f"{subject} [{ref}]"
 
 
-def pr_body(ref, link, summary, verify, stacked, code="en"):
+def pr_body(ref, link, summary, verify, stacked):
     """The reviewed PR text with the harness's verified project check and stack notes."""
     lines = [f"[{ref}]({link})" if link else f"[{ref}]", "", summary.strip()]
     if verify:
         lines += ["", f"- `{verify}` — passed (exit 0)."]
+    else:
+        lines += ["", "- No project check is configured."]
     if stacked:
         lines += ["", "## Notes", f"- Stacked on {stacked}: merge that PR first."]
     return "\n".join(lines)
