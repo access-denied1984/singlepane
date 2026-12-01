@@ -361,7 +361,8 @@ class OldPathsCommand(unittest.TestCase):
 
 class Api(unittest.TestCase):
     NAMES = ("forgejo_transport", "workflow_data", "Issues", "Refused", "ClaimLost", "Neighbours", "Task",
-             "Workflow", "header_field", "batch_delivery", "shell_command", "load_config", "build_tracker")
+             "Workflow", "header_field", "batch_delivery", "shell_command", "load_config", "build_tracker",
+             "TrackerError", "register_tracker", "Access", "Blocker", "Card", "Member", "planning")
     SHELL = ("PYTHON", "PYTHON_VALUE_OPTIONS", "SHELLS", "UNDER_XARGS", "Refused", "positional", "walk_command",
              "walk_text")
 

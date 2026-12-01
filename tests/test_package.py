@@ -16,7 +16,7 @@ NOT_IMPORTED = {"singlepane.__main__"}
 
 
 def modules(skip=()):
-    """Every module of the package except the AcmeTrack adapter, whose checks live in tests/acmetrack/."""
+    """Every module of the package."""
     found = []
     for path in sorted(PACKAGE.rglob("*.py")):
         relative = path.relative_to(ROOT).with_suffix("")
@@ -24,11 +24,7 @@ def modules(skip=()):
         if parts[-1] == "__init__":
             parts.pop()
         found.append(".".join(parts))
-    return [name for name in found if name not in skip and not is_acmetrack(name)]
-
-
-def is_acmetrack(name):
-    return name == "singlepane.adapters.acmetrack" or name.startswith("singlepane.adapters.acmetrack.")
+    return [name for name in found if name not in skip]
 
 
 def test_pyproject_names_the_package_and_the_console_script():
@@ -53,8 +49,7 @@ def test_module_imports(name):
 
 
 def test_walk_finds_the_same_modules_as_the_files():
-    walked = {info.name for info in pkgutil.walk_packages([str(PACKAGE)], "singlepane.", onerror=lambda name: None)
-              if not is_acmetrack(info.name)}
+    walked = {info.name for info in pkgutil.walk_packages([str(PACKAGE)], "singlepane.", onerror=lambda name: None)}
     assert walked == {name for name in modules() if name != "singlepane"}
 
 
