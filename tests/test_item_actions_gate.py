@@ -71,7 +71,8 @@ class ActionGates(unittest.TestCase):
         self.decision()
         self.board_set(s['tasks'][-1], 'done', runs=[
             {'profile': 'worker', 'outcome': 'review_requested', 'summary': 'x',
-             'metadata': {'items': [{'id': DECISION, 'status': 'action', 'actions': []}], 'actions': [{'item': DECISION, **TASK}]}},
+             'metadata': {'items': [{'id': DECISION, 'status': 'action', 'actions': []}],
+                          'actions': [{'item': DECISION, **TASK}], 'pr_text': base.PR_TEXT}},
             {'profile': 'reviewer', 'outcome': 'completed', 'metadata': {'items': [{'id': DECISION, 'confirmed': True}]}}])
         self.assertEqual(self.deliver(), 'PR_OPEN')
         self.assertEqual(self.item()['status'], 'done')
