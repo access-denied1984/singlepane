@@ -247,9 +247,9 @@ class Assembly(unittest.TestCase):
 class Adapters(unittest.TestCase):
     def test_nothing_depends_on_what_it_must_not(self):
         root = Path(planning.__file__).parent.parent
-        for name, banned in (("adapters/forgejo/forgejo_plan.py", ("acmetrack", "delivery")),
-                             ("core/planning.py", ("forgejo", "acmetrack", "delivery", "gh ", "pull")),
-                             ("core/delivery.py", ("tracker", "forgejo", "acmetrack", "forgejo_plan", "acmetrack_plan"))):
+        for name, banned in (("adapters/forgejo/forgejo_plan.py", ("delivery",)),
+                             ("core/planning.py", ("forgejo", "delivery", "gh ", "pull")),
+                             ("core/delivery.py", ("tracker", "forgejo", "forgejo_plan"))):
             code = [line for line in (root / name).read_text().splitlines()
                     if line.startswith(("import ", "from "))]
             for word in banned:

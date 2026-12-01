@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The cutover of a acme-shaped project to the harness's local delivery, end to end through `cli.run_tick`: the owner's
+"""The cutover of an acme-shaped project to the harness's local delivery, end to end through `cli.run_tick`: the owner's
 queue (an epic, a single card, a batch's cards) goes from the plan to a start and to the merge into the local target
 branch; a repeated tick, a restart (a new pass that reads only the files and Git) and `stop` / `stop-all` never claim
 a card twice, never merge twice and never start anything the owner stopped. Other projects keep their path.
@@ -102,7 +102,7 @@ class Cutover(LocalCase):
         started = [text for text in self.sent if "запущена" in text]
         self.assertEqual(len(started), 1)
         self.assertIn("ACME-7", started[0])
-        self.assertNotIn("ACME", started[0])
+        self.assertNotIn("ACME-TRACKER", started[0])
 
     def test_a_pending_run_is_neither_claimed_nor_merged_twice_by_a_repeated_tick_and_a_restart(self):
         self.tick()

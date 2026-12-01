@@ -13,7 +13,7 @@ harness/agent_harness/colleague_reviews.py
 harness/agent_harness/comments_to_me.py
 harness/agent_harness/config.py
 harness/agent_harness/controls.py
-harness/agent_harness/acmetrack_plan.py
+harness/agent_harness/plugin_plan.py
 harness/agent_harness/delivery.py
 harness/agent_harness/doctor.py
 harness/agent_harness/forgejo_issues.py
@@ -73,7 +73,7 @@ harness/tests/test_comments_to_me.py
 harness/tests/test_config.py
 harness/tests/test_controls.py
 harness/tests/test_controls_cli.py
-harness/tests/test_acmetrack_tracker.py
+harness/tests/test_plugin_tracker.py
 harness/tests/test_doctor.py
 harness/tests/test_forgejo_cli_surface.py
 harness/tests/test_forgejo_issues.py

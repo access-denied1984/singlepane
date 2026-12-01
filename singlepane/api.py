@@ -12,7 +12,7 @@ returns the tracker client of one of that machine's projects (`machine.projects[
 instead of the modules behind them. `load_config` also imports the tracker modules the machine file lists under
 `trackers`, so `build_tracker` finds their trackers. `agent_harness.api` is the same module under the old name.
 
-The tracker-plugin API, for a package that registers a tracker (`singlepane_acmetrack`): `register_tracker(name)`
+The tracker-plugin API, for a package that registers a tracker (an external package): `register_tracker(name)`
 decorates the factory `factory(project) -> tracker`; `TrackerError` is what a tracker raises; `Access`, `Blocker`,
 `Card` and `Member` are the values of the planning port a tracker may offer through `planning_port(project)`.
 `planning` (`plan`, `Plan`, `Wait`) serves the plugins' tests.

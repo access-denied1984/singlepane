@@ -82,7 +82,7 @@ LINK = re.compile(r"https?://\S+")
 def owner_argv(channel, text):
     """The command that delivers an owner message. Channel `desktop` (the work
     laptop) pins it on the owner's corkboard in Hermes, one pin per message text; any other channel is a
-    `hermes send` target (Telegram on the home server). What reaches it is already routed by audience (`notifier`)."""
+    `hermes send` target (e.g. Telegram on a home server). What reaches it is already routed by audience (`notifier`)."""
     if channel != "desktop":
         return ["hermes", "send", "-q", "-t", channel, text]
     argv = ["hermes", "corkboard", "add", " — ".join(line.strip() for line in text.splitlines() if line.strip())]

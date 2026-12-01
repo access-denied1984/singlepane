@@ -1,7 +1,7 @@
 """What `harness tick` plans from: a neutral port and the one planner over it.
 
 The harness owns this contract. A tracker adapter implements it for its own data (`forgejo_plan.py`,
-`acmetrack_plan.py`), independently of the others, and is handed out by the project's tracker client; the
+the plan module of a tracker plugin), independently of the others, and is handed out by the project's tracker client; the
 planner sees only the types below: card numbers, edges, tags and normalized reasons, never a status, a column, a
 label scheme, a pull request or an API field. Delivery (pull requests, a stack of branches) is another boundary: the
 planner takes its decision for a card with open blockers from it (`Admission`) and does not know why a delivery

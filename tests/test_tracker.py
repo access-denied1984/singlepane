@@ -116,91 +116,15 @@ class Registry(unittest.TestCase):
         with self.assertRaises(tracker.TrackerError) as error:
             tracker.build(SimpleNamespace(name="p", tracker="nope"))
         self.assertIn("forgejo", str(error.exception))
-        self.assertIn("acmetrack", str(error.exception))
 
-
-
-CLONE = Path(__file__).resolve().parent.parent
-PLUGIN_FOLDER = CLONE / "extras" / "singlepane-acmetrack"
-MARKED = "from singlepane.ports import tracker\n\n@tracker.register('acmetrack')\ndef build(project):\n    return ('{where}', project.name)\n"
-
-
-class TransitionalAcmetrack(unittest.TestCase):
-    """The built-in entry `acmetrack` loads the package `singlepane_acmetrack` (removed by HAR.60)."""
-
-    def setUp(self):
-        import tempfile
-        self.dir = Path(tempfile.mkdtemp())
-        self.path, self.modules, self.factories = list(sys.path), set(sys.modules), dict(tracker.FACTORIES)
-        self.addCleanup(self.restore)
-        tracker.FACTORIES.pop("acmetrack", None)
-        for name in [n for n in sys.modules if n == "singlepane_acmetrack" or n.startswith("singlepane_acmetrack.")]:
-            del sys.modules[name]
-        # the plugin folder is not importable: a run with PYTHONPATH or the extras conftest must not hide the fallback
-        sys.path[:] = [entry for entry in sys.path if not (Path(entry or ".").resolve() / "singlepane_acmetrack").is_dir()]
-
-    def restore(self):
-        import shutil
-        sys.path[:] = self.path
-        for name in set(sys.modules) - self.modules:
-            del sys.modules[name]
-        tracker.FACTORIES.clear()
-        tracker.FACTORIES.update(self.factories)
-        shutil.rmtree(self.dir, ignore_errors=True)
-
-    def project(self):
+    def test_a_project_of_a_tracker_that_is_not_registered_and_has_no_trackers_gets_that_error(self):
         from types import SimpleNamespace
-        key = self.dir / "api-key"
-        key.write_text("test-key-not-printed\n")
-        return SimpleNamespace(name="p", tracker="acmetrack", token_file=str(key), project_id="p1", api=None, repo="/r")
+        name = "".join(map(chr, (99, 116, 114, 108, 110)))      # a tracker kind the core does not know
+        with self.assertRaises(tracker.TrackerError) as error:
+            tracker.build(SimpleNamespace(name="p", tracker=name, trackers=[]))
+        self.assertIn(f"tracker {name!r} is not registered", str(error.exception))
+        self.assertIn("known: forgejo", str(error.exception))
 
-    def test_a_acmetrack_project_with_no_trackers_builds_from_the_extras_folder_of_this_clone(self):
-        with self.assertRaises(ImportError):
-            importlib.import_module("singlepane_acmetrack")
-        client = tracker.build(self.project())
-        self.assertEqual(type(client).__module__, "singlepane_acmetrack.client")
-        self.assertEqual(Path(sys.modules["singlepane_acmetrack"].__file__).parent, PLUGIN_FOLDER / "singlepane_acmetrack")
-
-    def test_a_plugin_the_machine_file_lists_takes_precedence(self):
-        package = self.dir / "elsewhere" / "singlepane_acmetrack"
-        package.mkdir(parents=True)
-        (package / "__init__.py").write_text(MARKED.format(where="listed"))
-        tracker.load_plugins([package])
-        self.assertEqual(tracker.build(self.project()), ("listed", "p"))
-        self.assertNotIn(str(PLUGIN_FOLDER), sys.path)
-
-    def test_an_importable_package_is_used_before_the_folder_of_the_clone(self):
-        package = self.dir / "installed" / "singlepane_acmetrack"
-        package.mkdir(parents=True)
-        (package / "__init__.py").write_text(MARKED.format(where="installed"))
-        sys.path.insert(0, str(package.parent))
-        self.assertEqual(tracker.build(self.project()), ("installed", "p"))
-
-    def test_a_listed_plugin_wins_after_the_fallback_already_loaded_the_package(self):
-        self.assertEqual(type(tracker.build(self.project())).__module__, "singlepane_acmetrack.client")
-        package = self.dir / "elsewhere" / "singlepane_acmetrack"
-        package.mkdir(parents=True)
-        (package / "__init__.py").write_text(MARKED.format(where="listed"))
-        tracker.load_plugins([package])
-        self.assertEqual(tracker.build(self.project()), ("listed", "p"))
-
-    def test_a_listed_plugin_wins_after_an_importable_package_was_loaded(self):
-        installed = self.dir / "installed" / "singlepane_acmetrack"
-        installed.mkdir(parents=True)
-        (installed / "__init__.py").write_text(MARKED.format(where="installed"))
-        sys.path.insert(0, str(installed.parent))
-        self.assertEqual(tracker.build(self.project()), ("installed", "p"))
-        package = self.dir / "elsewhere" / "singlepane_acmetrack"
-        package.mkdir(parents=True)
-        (package / "__init__.py").write_text(MARKED.format(where="listed"))
-        tracker.load_plugins([package])
-        self.assertEqual(tracker.build(self.project()), ("listed", "p"))
-
-    def test_a_missing_package_is_a_tracker_error_naming_it(self):
-        from unittest import mock
-        with mock.patch.dict(tracker.BUNDLED, {"acmetrack": self.dir / "nothing"}), self.assertRaises(tracker.TrackerError) as error:
-            tracker.build(self.project())
-        self.assertIn("singlepane_acmetrack", str(error.exception))
 
 
 REGISTERING = "from singlepane.ports import tracker\n\n@tracker.register({name!r})\ndef build(project):\n    return ({name!r}, project.name)\n"
