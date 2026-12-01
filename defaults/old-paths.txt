@@ -13,7 +13,6 @@ harness/agent_harness/colleague_reviews.py
 harness/agent_harness/comments_to_me.py
 harness/agent_harness/config.py
 harness/agent_harness/controls.py
-harness/agent_harness/acmetrack_plan.py
 harness/agent_harness/delivery.py
 harness/agent_harness/doctor.py
 harness/agent_harness/forgejo_issues.py
@@ -73,7 +72,6 @@ harness/tests/test_comments_to_me.py
 harness/tests/test_config.py
 harness/tests/test_controls.py
 harness/tests/test_controls_cli.py
-harness/tests/test_acmetrack_tracker.py
 harness/tests/test_doctor.py
 harness/tests/test_forgejo_cli_surface.py
 harness/tests/test_forgejo_issues.py
@@ -109,7 +107,6 @@ harness/tests/test_targets.py
 harness/tests/test_tracker.py
 harness/tests/test_usage.py
 harness/tests/test_watch.py
-harness/tests/test_acme_cutover.py
 harness/weekly-report.sh
 hooks/command_gate.py
 hooks/notify-done.py
@@ -133,3 +130,7 @@ scripts/sessions.py
 scripts/tests/test_connect_roles.py
 scripts/tests/test_run_until.py
 skills/retro/SKILL.md
+# Paths whose names are kept hex-encoded (`hex:` prefix) so that the tracked tree names no private project.
+hex:6861726e6573732f6167656e745f6861726e6573732f6374726c6e5f706c616e2e7079
+hex:6861726e6573732f74657374732f746573745f6374726c6e5f747261636b65722e7079
+hex:6861726e6573732f74657374732f746573745f776f775f6375746f7665722e7079

@@ -1,14 +1,13 @@
-# Open items — contracts (annex to cards HAR.A–F), revision 6
+# Open items — contracts
 
-Target repository file: `docs/items.md` (card A copies this annex there). Verified against `owner/singlepane` master
-`42056c0`, the Hermes board database and GitHub on 2026-11-26 (§11). Critic round 1: MISMATCH (25), round 2: MISMATCH (partial + 5 new), answered here.
-Owner decisions (2026-11-26): a thread resolved by somebody else closes its item; until the harness tab exists a
-waiting item is announced by `harness notify`; every rule below that is not a safety or honesty invariant is a
-setting (§12), including who accepts an agent's refusal and every language.
+An open item is a request the harness tracks until it is closed with evidence or a reason: a review comment on one
+of the project's open pull requests, or an owner decision on the board task of a live run. This document is the
+contract of the items store, its gates, its CLI and its settings. Every rule below that is not a safety or honesty
+invariant is a setting (§12), including who accepts an agent's refusal and every language.
 
-Scope: requests written on OUR open pull requests (by anyone except text the automation itself posted) and owner
-decisions on the board tasks of live runs. Requests in other people's PRs and comments on tracker cards are out of
-scope of these cards (a separate card after A, see the cards file).
+Scope: requests written on the project's own open pull requests (by anyone except text the automation itself
+posted) and owner decisions on the board tasks of live runs. Requests in other people's pull requests and comments
+on tracker cards are out of scope.
 
 ## 1. Item record
 `<state dir>/items/<subject>.json` — `{"subject": str, "items": [Item]}`; every read-modify-write happens under an
@@ -85,7 +84,7 @@ them (the reviewer checks it).
   imported (only open PRs are tracked; items are collected fresh from GitHub).
 
 ## 4. Closing
-- Worker, card/sync run: `kanban_request_review(summary, metadata={"items": [ItemClose], "actions": [Action]})`.
+- Worker, task/sync run: `kanban_request_review(summary, metadata={"items": [ItemClose], "actions": [Action]})`.
 - Worker, fix run: the assessment is keyed by item: `[{item: "<item id>", verdict: fixed | fixed_differently |
   disagree | owner | action, why: str, reply: str|null, evidence: str|null, actions: [Action]}]` for every open item of its subjects (both
   subjects of §3, so an `Owner decision:` on the fix run's own board task is an entry too). fixed/fixed_differently → done (evidence = the fix commit SHA, or
@@ -111,7 +110,7 @@ them (the reviewer checks it).
 - The brief lists the open items of the run's subjects (id, source, author, ref, text) and the two shapes above.
 
 ## 5. Gates
-`kanban_run.deliver` (card and sync runs), `kanban_run.publish` (fix runs) and the local merge in
+`kanban_run.deliver` (task and sync runs), `kanban_run.publish` (fix runs) and the local merge in
 `local_delivery` first re-collect their subjects (§3), then refuse when any item of the subjects is `open`, closed
 by a profile without `confirmed: true`, or the subject is `unreadable`. A refusal does not use `verify_failed`
 (no `MAX_VERIFY_FIXES` count): it creates a board task for the worker titled `<ref> open items` whose body lists
@@ -139,17 +138,17 @@ Exit 0; 2 on an unknown subject/id or a missing evidence/reason, reason on stder
 accepts, `no` (exactly) rejects (action: only that action counts as `off` and the item closes by the §8 outcome
 rule once every action has an outcome; refusal: the item opens again for the worker), and anything else is kept as
 the answer and the question stays unsettled.
-Where the owner sees questions until the harness tab card: `harness notify` with one line per new waiting item
-(`ждёт тебя: <subject> <id>: <question> — ответ: harness item answer …`) and `harness item list --waiting`.
-Existing approvals (`approvals.gate`: open_pr, merge, publish_fixes, post_review) are unchanged by these cards.
+Where the owner sees questions: `harness notify` with one line per new waiting item
+(`waiting for you: <subject> <id>: <question> — reply: harness item answer …`, in the owner language, §9) and
+`harness item list --waiting`.
+Existing approvals (`approvals.gate`: open_pr, merge, publish_fixes, post_review) are unchanged by items.
 
 ## 7. Replies
 A reply goes where its item lives: thread_comment → `addPullRequestReviewThreadReply` on `thread`; conversation
 and review → a PR conversation comment that starts with a link to the item's `ref`. Every reply carries the
 `<!-- harness -->` marker. Whether a reply is posted is the `pr_reply` action's mode (§8): `auto` keeps today's
 behaviour (fixed_differently and disagree replies go out at publish), `ask` makes each reply a waiting action,
-`off` posts none (the item still closes by its verdict). The default of `pr_reply` is `auto`, so installing
-card C changes nothing for a project that does not set it.
+`off` posts none (the item still closes by its verdict). The default of `pr_reply` is `auto`, so a project that does not set it sees no change.
 
 ## 8. Actions outside the code
 - Registry `agent_harness/core/actions.py`: `ACTIONS = {name: {params: JSON Schema, default_mode: str,
@@ -193,7 +192,7 @@ tracker comments; default `"en"`), `language.code` (code, comments in code, comm
 `language.colleagues` (PR texts, replies on GitHub; default `"en"`). `comment_ru`/`did_ru` are renamed
 `comment_owner`/`did_owner`; the old names are still read.
 
-## 10. Tests the cards must carry (each against real shapes recorded from GitHub and the board database)
+## 10. Behaviours covered by tests (against real shapes recorded from the Git host and the board database)
 two comments in one thread are two items; our marked reply closes nothing; an unmarked comment of our login is an
 item; an edit after closing reopens; a resolved-by-other thread closes; a missing reviewer entry reopens; a comment
 arriving between tick and gate stops the gate; three refusals go to WAITING_OWNER; an unreadable PR stops the gate;
@@ -216,10 +215,11 @@ Unknown keys or values → `ConfigError` naming them. Invariants that are not se
 without evidence or a reason; a close by a profile needs the reviewer's confirmation; nothing is merged or
 published past an open item.
 
-## 11. Probes (2026-11-26)
-- `hermes kanban show --json` comments carry `author, body, created_at` only; `task_comments.id` exists in the
-  board database. Runs carry `metadata` (task_runs 450, 451 hold request_review and complete metadata).
-- GitHub GraphQL: `lastEditedAt`, `userContentEdits`, `resolvedBy` exist; PR 509 shows a thread comment rewritten
-  36 minutes after creation and a conversation comment rewritten three times.
-- `pr-fixes-seen.json` holds 4 threads of PRs 497, 503, 504 recorded as seen with no assessment entry.
-- `local_delivery.py:324` and `:338` both run `git status --porcelain` (before the merge and after an abort).
+## 11. Reference notes
+- Board comments carry `author, body, created_at`; runs carry `metadata` (the handoff of `request_review` and
+  `complete`).
+- The Git host's GraphQL API exposes `lastEditedAt`, `userContentEdits` and `resolvedBy`; a review comment or a
+  conversation comment can be rewritten after it was posted, which is why an edit after closing reopens an item.
+- A thread seen by an earlier version of the harness may have no assessment entry; such threads are not imported
+  (§3).
+- A local merge runs `git status --porcelain` before the merge and again after an abort.

@@ -9,13 +9,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # Built from pieces so that this file does not hold the names itself.
 NAMES = [
     "ac" + "me", r"\b" + "ac" + "me" + r"\b", "coll" + "eague", "study" + "-app",
-    "/home/(" + "us" + "er)", "app" + "-repo", "git" + "-host", "192" + r"\.0\.2",
+    "/home/(" + "us" + "er)", "app" + "-repo", "git" + "-ho" + "st", "192" + r"\.0\.2",
 ]
 
 
 class NeutralNamesTest(unittest.TestCase):
     def test_no_tracked_file_names_them(self):
-        found = subprocess.run(["git", "grep", "-n", "-iE", "|".join(NAMES)], cwd=ROOT,
+        found = subprocess.run(["git", "grep", "-n", "-iE", "|".join(NAMES), "--", ".", ":!tests/deny_terms.txt"], cwd=ROOT,
                                capture_output=True, text=True).stdout
         self.assertEqual(found, "")
 

@@ -7,7 +7,7 @@ review are sessions of Hermes profiles, one profile per subscription account (`c
 
 One codebase, one set of rules for every project. Differences between projects (tracker, delivery target) and
 machines (accounts, paths, owner channel) are configuration, not separate rules. An instance runs on the machine
-that holds the repository: work repositories on the work laptop, home server repositories on the home server. Both
+that holds the repository: work repositories on the work laptop, home repositories on the home server. Both
 instances share the same subscription accounts.
 
 ## One card on the Kanban board
@@ -67,7 +67,7 @@ A PR belongs to the card named in its branch or title (`sc-<n>`, `acme-<n>`). Bl
 tracker's `blocks` relations.
 
 The plan is built from a neutral port (`agent_harness/planning.py`) that the project's tracker client hands out
-(`planning_port(project)`; the adapters are `forgejo_plan.py` and the AcmeTrack plugin's `plan.py`): card numbers, epic membership,
+(`planning_port(project)`; the adapters are `forgejo_plan.py` and the `plan.py` of a tracker plugin): card numbers, epic membership,
 blocker edges, tags and normalized availability, so the same graph gives the same order and the same wait reason
 (`skipped`, `busy`, `failed`, `cycle`, `external-blocker`, `blocked`, `stack`, `live`, `not-ready`, `owned`, `batch-waiting`, `invalid-form`)
 on any tracker; `tick --dry-run --json` lists them in `waiting`. The planner is the one place that decides which
@@ -76,7 +76,7 @@ as a step) is held back as `live` by a delivery that cannot run one (`local`). A
 (`delivery.py`), which keeps all pull-request data: a PR delivery admits it when every open blocker has an open PR
 and those PRs form one stack, and hands the PR to stack on back inside the plan; the tracker and the planner never see
 a PR. What a project may do is its own setting, `delivery`: `push` and `pr` start and deliver (a tick applies the
-PR stack rules to both, as it always has), `local` (below) merges into the local target branch, `preview` (acme, `projects/acme.toml`) only shows the plan: even a real tick
+PR stack rules to both, as it always has), `local` (below) merges into the local target branch, `preview` (e.g. `projects/acme.toml`) only shows the plan: even a real tick
 runs no sweep, no `gh`, no start, no write, no stack sync, no comment pinning for it, and no PR list or missing `gh`
 answer ever grants a start. The manual `harness kanban start`, `fix-pr`, `publish` and `deliver` refuse such a project
 before touching the tracker or the pool, the manual `sweep` leaves it out, `show`, `list` and `blocked` still read it, and
@@ -90,7 +90,7 @@ delivers by PR) and the colleague-review job (off by default, GitHub only).
 step, works it on the board and, after the project check, merges it `--no-ff` into the local target branch; the Git remote
 is never touched (no fetch, no push, no PR, no `gh`: nothing stands in for the local base). It is enabled by a machine
 file only, for an isolated test configuration: `projects/<name>.toml` cannot set it, a project file's `preview` can be
-replaced by it, which is how production `acme` is enabled (a machine-file change, reversed by removing it), and its `target` is a plain branch name, not `release-*`.
+replaced by it, which is how a production project is enabled (a machine-file change, reversed by removing it), and its `target` is a plain branch name, not `release-*`.
 
 - Start (a tick or `harness kanban start`, which refuse `--on`/`--on-pr`): the card is read and must be open, free,
   takeable and without a live step; it is claimed for the executor `harness:<run>` before any worktree, branch or board
@@ -104,8 +104,8 @@ replaced by it, which is how production `acme` is enabled (a machine-file change
   the owner hears it once) and `git merge --no-ff -m "Merge <ID> #<N>: <name>"` runs. A conflict is aborted at once and
   goes back to the worker as a merge of the target into the task branch (the check runs again on the new head); a merge
   git refuses (the hook) stops with the owner, the tree clean.
-- Status: after the merge the run is `STATUS_PENDING` and the card is finished by `handoff.finish` (acme: the executor is
-  released into the status the project's `merged` event names; acme: `done`). A stop between the merge and the status is settled from Git: the next pass
+- Status: after the merge the run is `STATUS_PENDING` and the card is finished by `handoff.finish` (for a project with a status table: the executor is
+  released into the status the project's `merged` event names, e.g. `done`). A stop between the merge and the status is settled from Git: the next pass
   finds the head merged in the target and finishes the status without a second merge. A failed write never frees the card
   (READY) or finishes it (DONE): the run stays `STATUS_PENDING`, the owner hears it once, the same call repeats.
 - A card with a live step is taken like any other. Its live check is the step `qa` (below), by the runbook's table:
@@ -115,8 +115,8 @@ replaced by it, which is how production `acme` is enabled (a machine-file change
 - Who commits and where it goes are project settings (`projects/<name>.toml`, next to `delivery` and `target`):
   `commit_author` (`Name <email>`; the harness commits and merges as it, else as the machine's `identity`) and `remote`
   (a remote's name or empty, the default: none; the local delivery never touches one). A hook reads both with
-  `harness project-setting <project> remote|commit_author`; wiring acme's own `.githooks/pre-push` to it is a change in
-  the acme repository. A server for the step needs `allocations`, `allocation_policy`, `allocation_scope` and `allocation_resources` (the create request's `initialResources`)
+  `harness project-setting <project> remote|commit_author`; wiring a repository's own `.githooks/pre-push` to it is a change in
+  that repository. A server for the step needs `allocations`, `allocation_policy`, `allocation_scope` and `allocation_resources` (the create request's `initialResources`)
   in the machine file (all five or none).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
@@ -131,7 +131,7 @@ last member is the one that carries the batch to the target. It is not a second 
 same `delivery = "local"`, the same `tick` / `kanban start` / `kanban sweep`, the same planner, the same card form.
 There is no batch status, no header line and no check task: membership is read from Git (a member is in the batch when
 its `Task: <ID> #<N>` commits are on the batch branch), the claim stays with the member's own run until the delivery.
-A project that does not deliver locally never sees it, and production `acme` stays a `preview` (no start, no sweep, no write) until the machine file sets `delivery = "local"` for it.
+A project that does not deliver locally never sees it, and a production project stays a `preview` (no start, no sweep, no write) until the machine file sets `delivery = "local"` for it.
 
 - Planning. A card with a live step is taken like any other. The last member is not ready (`batch-waiting`) until every
   other member is in the batch or closed; a blocker that is in the batch counts as settled.
@@ -178,7 +178,7 @@ A project that does not deliver locally never sees it, and production `acme` sta
 A project goes from its manual cycle to the harness in two separate acts: the code is laid out (every project file and
 machine file keeps `delivery = "preview"` or its old value, so nothing acts), and the owner enables it by his own
 decision after a rehearsal. The enabling is a machine-file change (`delivery = "local"` for an isolated test project;
-acme's `projects/acme.toml` stays `preview`; the machine file replaces it with `local` only, config.py) together with the queue in
+a production project's `projects/acme.toml` stays `preview`; the machine file replaces it with `local` only, config.py) together with the queue in
 `controls.json` and the work mode; nothing else changes.
 
 - Rehearsal: `harness/tests/live/rehearse_cutover.py <sandbox repo API> <token file> --reader-token F --blind-token F`
@@ -196,7 +196,7 @@ acme's `projects/acme.toml` stays `preview`; the machine file replaces it with `
   `kanban sweep`). A project of another delivery keeps its own path.
 - The push rules of a hook: `harness project-setting <project> remote` prints the remote's name (an empty line: none, a
   push is refused) and `commit_author` prints `Name <email>`. A hook must read both from there, refuse a push to any
-  remote other than the named one, and compare `git config user.name` / `user.email` with the author it read; acme
+  remote other than the named one, and compare `git config user.name` / `user.email` with the author it read; the project
   registers on the machine in `[projects.acme]` (`repo`, `key`) for the command to know it.
 
 ## Tracker columns
@@ -218,7 +218,7 @@ restarted by `deliver` up to 3 times without any agent. `deliver` never forwards
 
 ## Delivery target and stacked pull requests
 
-The target is project configuration: `master` on the home server; at work the newest `release-*` branch on `origin`
+The target is project configuration: `master` on a home server; at work the newest `release-*` branch on `origin`
 (after a fetch; highest version in the name, commit date as tie-break), resolved at the start of a run.
 
 Where merging needs a PR with approval, the next card does not wait for the previous PR: `--on <run>` cuts the
@@ -289,19 +289,18 @@ loopback or an exact match in `FORGEJO_DIRECT_HOSTS` / `~/.config/forgejo/direct
 (`FORGEJO_SOCKS` / `~/.config/forgejo/socks`). Redirects are errors; connection failures and truncated
 responses are retried for GET, never for a write.
 
-The AcmeTrack Tracker project settings: `tracker = "acmetrack"`, `workspace` and `project_id` (ids), `token_file` (the
-API key file, machine file), optional `api`. The adapter waits out the API's rate limit (HTTP 429,
-Retry-After). Trackers are plugins: a tracker is a factory registered by name (`@tracker.register("linear")` on
-`factory(project) -> tracker`, see the docstring of `tracker.py` for the methods). The machine file lists the
-modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); an entry is a `.py` file, a directory with
-an `__init__.py` (its parent goes on `sys.path`, the package is imported by its folder name) or a dotted module name
-(`"my_company.linear"`); anything else is an error naming the entry. The core names no tracker. Such a module
-runs with the harness's rights: list only your own.
+A project that uses a tracker plugin sets `tracker = "<name>"` and whatever settings that plugin documents. A plugin
+may read, for example, a workspace id, a project id, a `token_file` (an API key file, machine file) and an optional
+`api`, and may wait out its API's rate limit (HTTP 429, Retry-After); these are examples of one adapter, not a
+contract of every plugin. Trackers are plugins: a tracker is a factory registered by name
+(`@tracker.register("linear")` on `factory(project) -> tracker`, see the docstring of `tracker.py` for the
+methods). The machine file lists the modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); an entry
+is a `.py` file, a directory with an `__init__.py` (its parent goes on `sys.path`, the package is imported by its
+folder name) or a dotted module name (`"my_company.linear"`); anything else is an error naming the entry. The core
+names no tracker. Such a module runs with the harness's rights: list only your own.
 
-The AcmeTrack adapter is the package `singlepane_acmetrack` in `extras/singlepane-acmetrack/` (it imports only `singlepane.api`);
-importing it registers `acmetrack`. Until HAR.60 the core's `acmetrack` entry imports it, from that folder when it is not
-installed; an entry of `trackers` takes precedence. Its tests run apart from the core suite:
-`PYTHONPATH=extras/singlepane-acmetrack python -m pytest -q extras/singlepane-acmetrack/tests`.
+A tracker adapter that is not Forgejo is a separate package (it imports only `singlepane.api`); importing it
+registers its name, and the machine file lists it under `trackers`. Its tests run apart from the core suite.
 
 ## Owner channel
 
@@ -310,7 +309,7 @@ The machine file's `[owner] channel` says where owner messages go; agents send t
 - `desktop` (the work laptop): a message that wants something from the owner becomes a pin on the corkboard
   plugin's pane in Hermes (`hermes corkboard add`, its link, one pin per text); pure info (`▶️`, `ℹ️`) only goes
   to the log, the board shows it anyway.
-- Any other value is a `hermes send -t` target, e.g. `telegram` on the home server.
+- Any other value is a `hermes send -t` target, e.g. `telegram` on a home server.
 
 Questions with options are pinned by the orchestrator with the `corkboard` tool, `reply_to` the board task. The
 owner's button posts `Owner decision: ...` on the task; a comment does not resume a blocked task in Hermes, so the
@@ -352,7 +351,7 @@ mode before the stop. `harness tracker epics|cards <project> --json` feeds the q
 
 ## Work modes
 
-`harness mode show|set` says when `tick` may start new cards, switched by the owner with the "Режим работы" panel
+`harness mode show|set` says when `tick` may start new cards, switched by the owner with the work-mode panel
 in the agent-harness tab (or by asking in a chat): `nonstop` (every free slot, up to `--max-active`), `window`
 (`--start`/`--end` local time, one card at least `--every` minutes apart), `pause`; `--today` lasts until midnight,
 then the mode before returns. Started cards always finish. The mode is a machine file (`mode.json` beside the
@@ -370,13 +369,13 @@ GitHub login, worker hooks, tick timer, GitHub watch, the desktop tab's copy, bl
 ## Tests
 
 `python3 -m pytest -q tests` checks our logic on fakes. The fakes copy what the live systems answered;
-`HARNESS_LIVE=1 python3 -m pytest -q tests/live` checks those contracts against AcmeTrack, GitHub and Hermes
+`HARNESS_LIVE=1 python3 -m pytest -q tests/live` checks those contracts against the tracker, GitHub and Hermes
 (read-only, one corkboard pin dismissed at once). Run it after a change at a boundary and before Start after an
 update of Hermes; a failing contract means the matching fakes are wrong too.
 
 ### Structured `[statuses]` (card process as data)
 
-A project whose `[statuses]` has `events`, `definitions` and `form` tables (`projects/acme.toml`) gets a
+A project whose `[statuses]` has `events`, `definitions` and `form` tables (e.g. `projects/acme.toml`) gets a
 `tracker.WorkflowForgejo`: `build(project).workflow()` returns the `forgejo_workflow.Workflow` that runs the table
 (`set_status`, `claim`, `release`, `set_body`, `create`, `rename`, `set_parent`, `block`/`unblock`, `takeable`,
 `reconcile_labels`). Its ordinary `close`, `create`, `edit` and `rename` are refused, a comment cannot start like a

@@ -116,7 +116,7 @@ class Project:
     target: str = "master"
     identity: str | None = None
     utc: bool = False
-    detail: str = "minimal"         # owner messages: "minimal" (work) or "full" (home server)
+    detail: str = "minimal"         # owner messages: "minimal" (work) or "full" (home)
     delivery: str = "push"          # "push": merge into the target; "pr": push a branch and open a pull request;
     #                                 "local": merge into the local target branch, no remote (local_delivery.py);
     #                                 "preview": the tick shows the plan and acts on nothing (delivery.py)
@@ -141,7 +141,7 @@ class Project:
     labels: tuple = ()              # PR labels by touched areas: [{label, requires, forbids}]
     tracker: str = "forgejo"
     token_file: str | None = None
-    project_id: str | None = None   # the tracker project the cards live in (AcmeTrack Tracker)
+    project_id: str | None = None   # the tracker project the cards live in (a tracker plugin)
     api: str | None = None          # the tracker API base URL, when it is not the default
     ca_file: str | None = None
     notes: str | None = None        # appended to every worker brief: how to run the tests, local quirks

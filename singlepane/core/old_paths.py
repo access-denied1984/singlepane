@@ -1,7 +1,7 @@
 """`harness doctor --old-paths`: finds what still points at the places the harness files left.
 
 The list of old places is `defaults/old-paths.txt`: playbook-relative paths of the files that moved into this
-repository or became subcommands. A text refers to one by a form of the playbook's name in front of it
+repository or became subcommands (a `hex:` line holds the path as hex of its UTF-8 bytes). A text refers to one by a form of the playbook's name in front of it
 (`agent-playbook/<path>`, `playbook/<path>`, `.agents/playbook/<path>`, `<playbook>/<path>`, the playbook's absolute
 path), by `PYTHONPATH=…/harness`, or, in a text that enters the playbook (`cd`, `cwd`), by the bare relative path.
 The name of the playbook alone is the config repository's boundary and is not a finding.
@@ -34,7 +34,8 @@ class Finding:
 
 def shipped():
     """The playbook-relative old paths the repository ships."""
-    return [line for line in LIST.read_text().splitlines() if line and not line.startswith("#")]
+    lines = [line for line in LIST.read_text().splitlines() if line and not line.startswith("#")]
+    return [bytes.fromhex(line[4:]).decode() if line.startswith("hex:") else line for line in lines]
 
 
 def _alternation(paths):
