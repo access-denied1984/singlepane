@@ -1650,6 +1650,7 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
             notify(say("no_release", project=project.name, error=error))
             continue
         for path in run_files(state_dir):
-            if handle(project, state_dir, path, latest, notify) and stop is not None and stop():
+            handle(project, state_dir, path, latest, notify)
+            if stop is not None and stop():
                 return changed
     return changed

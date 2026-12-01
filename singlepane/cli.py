@@ -1324,9 +1324,6 @@ def main(argv=None):
             try:
                 return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config),
                                 as_json=args.json and args.dry_run, lock_fd=args.lock_fd)
-            except kanban_run.KanbanError as error:
-                alarms.report(f"tick stopped: {error}")
-                return 1
             except Exception as error:
                 alarms.report(f"tick crashed: {type(error).__name__}: {error}")
                 return 1

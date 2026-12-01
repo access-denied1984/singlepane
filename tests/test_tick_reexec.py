@@ -1,10 +1,9 @@
 """A tick that merges its own code finishes on the new code, and a tick that crashes alarms (HAR.62)."""
-import fcntl
 import json
 import os
 import subprocess
 import sys
-import textwrap
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,12 +66,13 @@ def test_a_sweep_without_stop_delivers_every_run(tmp_path):
         assert sweep_of(tmp_path, project_in(tmp_path)) == {'r0': 'PR_OPEN', 'r1': 'PR_OPEN'}
 
 
-def test_stop_is_not_asked_for_a_run_that_needs_nothing(tmp_path):
-    directory = runs_in(tmp_path, 1)
-    (directory / 'r0.json').write_text(json.dumps({'id': 'r0', 'phase': 'MERGED'}))
+def test_stop_is_asked_after_a_run_that_needs_nothing_too(tmp_path):
+    directory = runs_in(tmp_path, 2)
+    for name in ('r0', 'r1'):
+        (directory / f'{name}.json').write_text(json.dumps({'id': name, 'phase': 'MERGED'}))
     asked = []
-    assert sweep_of(tmp_path, project_in(tmp_path), stop=lambda: asked.append(1)) == {}
-    assert asked == []
+    assert sweep_of(tmp_path, project_in(tmp_path), stop=lambda: asked.append(1) or True) == {}
+    assert asked == [1]
 
 
 class Exec(Exception):
@@ -233,38 +233,29 @@ def test_a_dry_run_never_execs(tmp_path):
 
 def test_the_lock_survives_the_exec(tmp_path):
     path = tmp_path / 'lock'
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT)
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    os.set_inheritable(fd, True)
     ready = tmp_path / 'ready'
-    child = textwrap.dedent(f'''
-        import os, pathlib, sys, time
-        sys.stdout.flush()
-        pathlib.Path({str(ready)!r}).write_text('x')
-        time.sleep(30)
-    ''')
-    parent = subprocess.Popen([sys.executable, '-c', textwrap.dedent(f'''
-        import os
-        os.execv({sys.executable!r}, [{sys.executable!r}, '-c', {child!r}])
-    '''.replace('import os', 'import os', 1))], pass_fds=(fd,))
+    child = f"import pathlib, time; pathlib.Path({str(ready)!r}).write_text('x'); time.sleep(30)"
+    # the helper alone takes the lock, makes it inheritable and execs the child; this process never holds it
+    helper = (f"import fcntl, os, sys\n"
+              f"fd = os.open({str(path)!r}, os.O_WRONLY | os.O_CREAT)\n"
+              f"fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+              f"os.set_inheritable(fd, True)\n"
+              f"os.execv(sys.executable, [sys.executable, '-c', {child!r}])\n")
+    probe = ("import fcntl, os, sys\n"
+             f"fd = os.open({str(path)!r}, os.O_WRONLY)\n"
+             "try:\n    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError:\n    sys.exit(7)\n")
+    holder = subprocess.Popen([sys.executable, '-c', helper])
     try:
         for _ in range(100):
             if ready.exists():
                 break
-            import time
             time.sleep(0.05)
         assert ready.exists()
-        other = os.open(path, os.O_WRONLY)
-        with pytest.raises(BlockingIOError):
-            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        os.close(other)
+        assert subprocess.run([sys.executable, '-c', probe]).returncode == 7     # held after the exec
     finally:
-        parent.kill()
-        parent.wait()
-        os.close(fd)
-    other = os.open(path, os.O_WRONLY)
-    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)      # released once the holder is gone
-    os.close(other)
+        holder.kill()
+        holder.wait()
+    assert subprocess.run([sys.executable, '-c', probe]).returncode == 0         # released with the holder
 
 
 def test_unexpected_planning_error_alarms_naming_the_project_and_starts_nothing_later(tmp_path):
@@ -307,10 +298,11 @@ def main_with(run_tick, alarms_seen):
         return cli.main(['tick'])
 
 
-def test_a_crashed_tick_alarms_and_main_returns_one():
+@pytest.mark.parametrize('error', [RuntimeError('boom'), kanban_run.KanbanError('boom')])
+def test_a_crashed_tick_alarms_and_main_returns_one(error):
     seen = []
 
     def crash(*a, **kw):
-        raise RuntimeError('boom')
+        raise error
     assert main_with(crash, seen) == 1
     assert any('tick crashed' in text and 'boom' in text for text in seen)
