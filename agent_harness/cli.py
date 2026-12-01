@@ -484,8 +484,9 @@ def start_pr_fixes(machine, budget, notify, mode_file, project=None):
             owner_in(notify, project)(say("fix_started", number=number, worker=worker, reviewer=reviewer))
 
         try:
+            available = budget - started if controls.load(controls_path_of_mode(mode_file), project.name)['jobs']['pr_fixes'] else 0
             started += item_collection.collect_and_start(
-                store, lambda: collect_project_items(project, store), start, max(0, budget - started),
+                store, lambda: collect_project_items(project, store), start, max(0, available),
                 recover=lambda s: kanban_run.recover_fix(project, state_dir, s, tracker=tracker_for(project)))
         except (subprocess.SubprocessError, kanban_run.KanbanError, item_collection.ReadError,
                 OSError, ValueError) as error:
@@ -555,7 +556,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             if work == 'pr_fixes':
                 limit = project_limits[project.name]
                 available = budget if limit is None else max(0, min(budget, limit - project_active[project.name]))
-                started_fixes = start_pr_fixes(machine, available if jobs['pr_fixes'] else 0, notify, mode_file, project=project.name)
+                started_fixes = start_pr_fixes(machine, available, notify, mode_file, project=project.name)
                 budget -= started_fixes
                 project_active[project.name] += started_fixes
                 continue
@@ -758,10 +759,10 @@ def run_kanban_command(args, machine):
                   f"worktree {s['worktree']}, branch {s['branch']}")
             return 0
         if args.action == "fix-pr":
-            if not controls.load(controls_path(args.config))["jobs"]["pr_fixes"]:
+            project = acting_project(kanban_project(machine, args.project), pull_requests=True)
+            if not controls.load(controls_path(args.config), project.name)["jobs"]["pr_fixes"]:
                 print("harness: review fixes on our PRs are switched off (Automation tab); nothing started")
                 return 0
-            project = acting_project(kanban_project(machine, args.project), pull_requests=True)
             worker, reviewer = pick_pair(machine, args)
             s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer,
                                   tracker=tracker_for(project))
