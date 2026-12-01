@@ -5,6 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from ..core.language import say
 from .store import StoreAdapter
 
 BRANCH_NAME = "master"
@@ -155,7 +156,7 @@ class GitStore(StoreAdapter):
             if result.returncode:
                 git("rebase", "--abort", check=False)
                 self._state = "diverged"
-                self._notify_owner("⛔ retro: git rebase conflict — event left in outbox.")
+                self._notify_owner(say("retro_conflict"))
                 raise GitStoreConflict()
 
         try:

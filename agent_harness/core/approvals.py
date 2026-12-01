@@ -96,8 +96,10 @@ def gate(controls_path, project, action, subject, *, title, question, link=None,
                      *(["--link", link] if link else []), "--dedupe-key", key])
         found = re.match(r"pinned (\S+)", added or "")
         if notify and found:
-            notify(say("approval_message", head="\n".join([title, question, *([link] if link else [])]),
-                       pin=found.group(1)))
+            message = say("approval_message", head="\n".join([title, question, *([link] if link else [])]),
+                          pin=found.group(1))
+            message.project = project
+            notify(message)
         return "wait"
     status, answer = row
     if status == "done":
