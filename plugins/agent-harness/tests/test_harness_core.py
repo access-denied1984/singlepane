@@ -187,6 +187,12 @@ class Controls(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 harness_core.controls_args(bad)
 
+    def test_project_capacity_controls_reach_cli(self):
+        for change in ({'project': 'a', 'max_active': 1},
+                       {'project': 'a', 'policy': {'priority': ['cards', 'pr_fixes']}},
+                       {'project': 'a', 'reset': ['max_active', 'policy.priority']}):
+            self.assertEqual(json.loads(harness_core.controls_args(change)[2]), change)
+
     def test_the_picker_reads_epics_or_cards_of_a_named_project(self):
         self.assertEqual(harness_core.tracker_args("acme-cc", "epics"), ["tracker", "epics", "acme-cc"])
         for project, what in (("x; rm", "epics"), ("acme-cc", "labels")):
