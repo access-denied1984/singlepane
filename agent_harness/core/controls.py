@@ -132,7 +132,9 @@ def check_policy(policy):
     if not isinstance(policy, dict) or set(policy) - set(POLICY):
         raise ControlsError(f"policy has only {', '.join(POLICY)}")
     priority = policy.get("priority")
-    if priority is not None and (not isinstance(priority, list) or sorted(priority) != sorted(WORKS)):
+    if priority is not None and (not isinstance(priority, list) or len(priority) != len(WORKS) or
+                                 any(not isinstance(item, str) or item not in WORKS for item in priority) or
+                                 len(set(priority)) != len(WORKS)):
         raise ControlsError(f"priority lists each of {', '.join(WORKS)} once, most urgent first")
     if policy.get("on_comment") not in (None, *ON_COMMENT):
         raise ControlsError(f"on_comment is one of {', '.join(ON_COMMENT)}")
