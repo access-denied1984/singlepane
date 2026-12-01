@@ -252,3 +252,55 @@ def test_unconfirmed_requests_wait_for_the_reviewer_and_are_withdrawn_without_a_
     action_run.review(store, [SUBJECT], {ITEM: True})
     action_run.step(project(), store, [SUBJECT])
     assert len(entry.performed) == 1 and item_of(store)['status'] == 'done'
+
+
+def test_a_valid_action_beside_an_unknown_one_does_not_close_the_item_until_the_question_is_answered(world):
+    store, entry = world
+    request(store, TASK, {'name': 'ring_bell', 'params': {}})
+    action_run.step(project(), store, [SUBJECT])
+    item = item_of(store)
+    assert len(entry.performed) == 1 and item['status'] == 'open'
+    assert [q['kind'] for q in item['waiting']] == ['owner_question']
+    store.answer(SUBJECT, ITEM, None, 'drop it')
+    action_run.step(project(), store, [SUBJECT])
+    assert item_of(store)['status'] == 'done'
+
+
+def test_a_yes_to_an_earlier_version_of_the_item_is_not_consent_to_a_new_action(world):
+    store, entry = world
+    request(store, COMMENT)
+    action_run.step(project(), store, [SUBJECT])
+    old = item_of(store)['waiting'][0]
+    assert old['kind'] == 'action' and old['action_key'] == item_of(store)['actions'][0]['key']
+    store.answer(SUBJECT, ITEM, None, 'yes')
+    data = store.read(SUBJECT)
+    store.collect(SUBJECT, [dict(id=ITEM, subject=SUBJECT, source='decision', ref='board:t_1', thread=None,
+                                 author='owner', text='Owner decision: ask the architect, differently',
+                                 created_at='2026-01-01T00:00:00Z')])
+    request(store, {'name': 'tracker_comment', 'params': {'card': '6', 'text': 'y'}})
+    action_run.step(project(), store, [SUBJECT])
+    item = item_of(store)
+    assert entry.performed == [] and item['status'] == 'open'
+    fresh = [q for q in item['waiting'] if q['kind'] == 'action' and not q['answer']]
+    assert len(fresh) == 1 and fresh[0]['action_key'] == item['actions'][0]['key']
+    store.answer(SUBJECT, ITEM, None, 'no')
+    action_run.step(project(), store, [SUBJECT])
+    assert entry.performed == [] and item_of(store)['status'] == 'not_doing'
+
+
+def test_an_unanswered_question_of_a_dropped_action_does_not_linger(world):
+    store, entry = world
+    request(store, COMMENT)
+    action_run.step(project(), store, [SUBJECT])
+    store.collect(SUBJECT, [dict(id=ITEM, subject=SUBJECT, source='decision', ref='board:t_1', thread=None,
+                                 author='owner', text='Owner decision: changed', created_at='2026-01-01T00:00:00Z')])
+    request(store, TASK)
+    assert [q for q in item_of(store)['waiting'] if q['kind'] == 'action' and not q['answer']] == []
+
+
+def test_an_attached_action_is_performed_but_never_closes_the_item(world):
+    store, entry = world
+    action_run.register(store, SUBJECT, ITEM, [TASK], confirmed=True, attached=True)
+    action_run.step(project(), store, [SUBJECT])
+    item = item_of(store)
+    assert len(entry.performed) == 1 and item['actions'][0]['state'] == 'performed' and item['status'] == 'open'

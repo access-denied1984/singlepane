@@ -881,6 +881,12 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
             if entry['verdict'] == 'action':
                 source = next(i for i in s['items'] if i['id'] == entry['item'])
                 action_run.register(store, source['subject'], entry['item'], entry['actions'], confirmed=True)
+            elif (project.actions['pr_reply'] == 'ask' and entry.get('reply') and entry['verdict'] != 'owner'):
+                source = next(i for i in s['items'] if i['id'] == entry['item'])
+                if source['source'] != 'decision':     # the project asks before replying: the reply is an action
+                    action_run.register(store, source['subject'], entry['item'],
+                                        [{'name': 'pr_reply', 'params': {'item': entry['item'], 'text': entry['reply']}}],
+                                        confirmed=True, attached=True)
     head = git(worktree, "rev-parse", "HEAD")
     if project.verify and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") != "0":
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
@@ -964,8 +970,9 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
             if project.items['refusal_accepted_by'] == 'owner' else []
         acting = [e['item'] for e in assessment if e.get('verdict') == 'action']
         action_run.step(project, items.Store(state_dir), item_collection.subjects(s))
+        replying = item_gate.replying_items(assessment) if project.actions['pr_reply'] == 'ask' else []
         return item_gate.refuse(project, state_dir, s, notify,
-                                item_gate.fix_blockers(items.Store(state_dir), s, refused, acting))
+                                item_gate.fix_blockers(items.Store(state_dir), s, refused, acting, replying))
 
     stopped = items_stop()
     if stopped:
@@ -992,8 +999,8 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
         source = next((i for i in s.get('items', []) if i['id'] == item.get('item')), None)
         if source and source['source'] == 'decision':
             continue
-        if project.actions['pr_reply'] == 'off':
-            continue        # the project posts no replies (docs/items.md §7); the item still closes by its verdict
+        if project.actions['pr_reply'] != 'auto':
+            continue        # off: no replies (docs/items.md §7); ask: the reply is an action performed after the owner's yes
         if source and item.get('reply') and source['source'] != 'thread_comment':
             post("api", f"repos/{s['slug']}/issues/{s['pr_number']}/comments", "-f",
                  f"body={marked(source['ref'] + chr(10) + chr(10) + item['reply'])}", cwd=worktree)

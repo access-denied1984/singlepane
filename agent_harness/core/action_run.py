@@ -8,7 +8,7 @@ per pass up to `max_action_retries` and then asked about, and the item closes wh
 import json
 
 from . import actions
-from .item_gate import ask, settled
+from .item_gate import ask, settled, unsettled
 from .items import Store, now
 from .language import say
 
@@ -29,15 +29,18 @@ def note(item, text):
     item["history"].append(dict(at=now(), **{"from": item["status"], "to": item["status"], "by": "action", "note": text}))
 
 
-def register(store, subject, ident, requests, confirmed=False):
+def register(store, subject, ident, requests, confirmed=False, attached=False):
     """Records the valid `{name, params}` requests as pending actions of the item, a repeated one once. An unknown
     action or params that fail the schema give the item a new `owner_question` with the request. An action is
-    performed only once the reviewer confirmed the request (`review`). Returns the problems found."""
+    performed only once the reviewer confirmed the request (`review`). An `attached` action belongs to a verdict
+    that closes the item itself: it is performed but never closes the item. Returns the problems found."""
     problems = []
 
     def change(item):
         sha = item["text_sha"][:12]
         item["actions"] = [a for a in item["actions"] if f":{sha}:" in a["key"]]
+        item["waiting"] = [q for q in item["waiting"] if q["kind"] != "action" or settled(q)
+                           or q.get("action_key") in {a["key"] for a in item["actions"]}]
         for request in requests if isinstance(requests, list) else [requests]:
             why = actions.problem(request)
             if why is None and request["name"] == "pr_reply" and request["params"]["item"] != ident:
@@ -49,7 +52,7 @@ def register(store, subject, ident, requests, confirmed=False):
             if any(a["name"] == request["name"] and a["params"] == request["params"] for a in item["actions"]):
                 continue
             item["actions"].append(dict(name=request["name"], params=request["params"], state="pending", result=None,
-                                        errors=0, confirmed=confirmed,
+                                        errors=0, confirmed=confirmed, attached=attached,
                                         key=actions.key_of(item, request["name"], len(item["actions"]))))
     edit(store, subject, ident, change)
     return problems
@@ -96,11 +99,10 @@ def prepare(project, index, item):
         skip(item, action, str(say("action_off", name=action["name"])))
         return None
     if mode == "ask":
-        question = next((q for q in reversed(item["waiting"]) if q["kind"] == "action" and q["action_index"] == index), None)
+        question = next((q for q in reversed(item["waiting"]) if q["kind"] == "action" and q.get("action_key") == action["key"]), None)
         if question is None:
             ask(item, "action", say("action_ask", name=action["name"],
-                                    params=json.dumps(action["params"], ensure_ascii=False)))
-            item["waiting"][-1]["action_index"] = index
+                                    params=json.dumps(action["params"], ensure_ascii=False)), index, action["key"])
             return None
         if not settled(question):
             return None
@@ -152,7 +154,8 @@ def close(store, subject, ident):
     """Closes the item once every action has an outcome (§8): all performed → done; otherwise not_doing, listing
     what was performed with its results and what was not."""
     item = next(i for i in store.read(subject)["items"] if i["id"] == ident)
-    if (item["status"] != "open" or not item["actions"]
+    if (item["status"] != "open" or not item["actions"] or unsettled(item, ("owner_question",))
+            or any(a.get("attached") for a in item["actions"])
             or any(a["state"] not in DONE or not a["confirmed"] for a in item["actions"])):
         return
     done = [a for a in item["actions"] if a["state"] == "performed"]

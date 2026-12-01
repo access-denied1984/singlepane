@@ -178,3 +178,36 @@ def test_pr_reply_context_comes_from_the_item(monkeypatch):
         'pr': 12, 'source': 'thread_comment', 'thread': 'T1', 'ref': 'u', 'slug': 'o/r'}
     with pytest.raises(TrackerError):
         actions.ACTIONS['pr_reply']['context'](PROJECT, dict(item, subject='run:nt-1'))
+
+
+@pytest.mark.parametrize('name', [[], {}, 5, None, True])
+def test_a_name_of_any_json_type_is_a_problem_not_an_error(name):
+    assert actions.problem({'name': name, 'params': {}}) is not None
+
+
+PROBE = {'type': 'object', 'required': ['count'], 'additionalProperties': False, 'properties': {
+    'count': {'type': 'integer', 'minimum': 1},
+    'tags': {'type': 'array', 'items': {'type': 'string'}},
+    'mode': {'enum': ['a', 'b']},
+    'extra': {'type': 'object', 'required': ['x'], 'additionalProperties': False,
+              'properties': {'x': {'type': 'string', 'minLength': 1}}}}}
+
+
+@pytest.mark.parametrize('params, ok', [
+    ({'count': 2}, True),
+    ({'count': 2, 'tags': ['a'], 'mode': 'b', 'extra': {'x': 'y'}}, True),
+    ({}, False),
+    ({'count': '3'}, False),
+    ({'count': True}, False),
+    ({'count': 0}, False),
+    ({'count': 1, 'tags': [1]}, False),
+    ({'count': 1, 'tags': 'a'}, False),
+    ({'count': 1, 'mode': 'c'}, False),
+    ({'count': 1, 'extra': {}}, False),
+    ({'count': 1, 'extra': {'x': 1}}, False),
+    ({'count': 1, 'extra': {'x': ''}}, False),
+    ({'count': 1, 'extra': {'x': 'y', 'z': 1}}, False),
+    ({'count': 1, 'other': 1}, False)])
+def test_the_declared_schema_is_what_is_checked(monkeypatch, params, ok):
+    monkeypatch.setitem(actions.ACTIONS, 'probe', {'params': PROBE, 'default_mode': 'ask'})
+    assert (actions.problem({'name': 'probe', 'params': params}) is None) is ok

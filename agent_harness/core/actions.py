@@ -43,24 +43,57 @@ def schema(*names):
             'required': list(names), 'additionalProperties': False}
 
 
+TYPES = {'string': str, 'object': dict, 'array': list, 'boolean': bool}
+
+
+def violation(spec, value, where):
+    """What in `value` breaks the JSON Schema `spec` (type, enum, minimum, minLength, required, properties,
+    additionalProperties, items), or None."""
+    kind = spec.get('type')
+    if kind in ('integer', 'number'):
+        numbers = (int,) if kind == 'integer' else (int, float)
+        if isinstance(value, bool) or not isinstance(value, numbers):
+            return f'{where} must be {"an integer" if kind == "integer" else "a number"}'
+    elif kind is not None and not isinstance(value, TYPES[kind]):
+        return f'{where} must be {"an" if kind in ("object", "array") else "a"} {kind}'
+    if 'enum' in spec and not any(type(value) is type(o) and value == o for o in spec['enum']):
+        return f'{where} must be one of {spec["enum"]}'
+    if 'minimum' in spec and value < spec['minimum']:
+        return f'{where} must be at least {spec["minimum"]}'
+    if 'minLength' in spec and len(value) < spec['minLength']:
+        return f'{where} must not be shorter than {spec["minLength"]}'
+    if kind == 'object':
+        for field in spec.get('required', []):
+            if field not in value:
+                return f'{where}: {field} is required'
+        for field, inner in value.items():
+            if field in spec.get('properties', {}):
+                found = violation(spec['properties'][field], inner, f'{where}.{field}')
+                if found:
+                    return found
+            elif spec.get('additionalProperties', True) is False:
+                return f'{where}: unexpected param {field}'
+    if kind == 'array' and 'items' in spec:
+        for index, inner in enumerate(value):
+            found = violation(spec['items'], inner, f'{where}[{index}]')
+            if found:
+                return found
+    return None
+
+
 def problem(request):
     """What is wrong with an agent's `{name, params}` request, or None."""
     if not isinstance(request, dict):
         return f'request must be an object, got {request!r}'
     name = request.get('name')
+    if not isinstance(name, str):
+        return f'request has no name: {request!r}'
     if name not in ACTIONS:
-        return f'unknown action {name!r}' if isinstance(name, str) else f'request has no name: {request!r}'
+        return f'unknown action {name!r}'
     params = request.get('params')
     if not isinstance(params, dict):
         return f'{name}: params must be an object'
-    spec = ACTIONS[name]['params']
-    for field in spec['required']:
-        if not isinstance(params.get(field), str):
-            return f'{name}: {field} must be a string'
-    for field in params:
-        if field not in spec['properties']:
-            return f'{name}: unexpected param {field}'
-    return None
+    return violation(ACTIONS[name]['params'], params, name)
 
 
 # -- tracker_task, tracker_comment --------------------------------------------------------------------------
