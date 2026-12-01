@@ -178,6 +178,24 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.deliver(), "RUNNING")
         self.assertEqual(self.opened, [])
 
+    def sweep(self):
+        return kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                self.sent.append, open_pr=self.open_pr, latest_release=lambda project: None)
+
+    def test_an_archived_board_task_turns_its_run_into_waiting_for_the_owner(self):
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.board_set("t_1", "archived")
+        self.assertEqual(self.sweep(), {"nt-7": "WAITING_OWNER"})
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], s["error"]), ("WAITING_OWNER", "board task t_1 archived while RUNNING"))
+        self.assertEqual(self.opened, [])
+
+    def test_a_done_board_task_still_goes_through_delivery(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.assertEqual(self.sweep(), {"nt-7": "PR_OPEN"})
+
     def test_pr_text_is_separate_from_owner_summary(self):
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s)

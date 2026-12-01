@@ -1349,6 +1349,10 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
             kanban("unblock", s["tasks"][-1])
             return s["phase"]
         return s["phase"]     # an agent's own block is for triage (`kanban blocked`), not for the owner
+    if status == "archived":      # taken off the board by hand: nothing will finish it, the owner decides
+        s.update(phase="WAITING_OWNER", error=f"board task {s['tasks'][-1]} archived while {s['phase']}")
+        save(state_dir, s)
+        return s["phase"]
     if status != "done":
         return s["phase"]
     move_out_of_git(state_dir, s)
