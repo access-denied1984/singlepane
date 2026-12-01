@@ -34,6 +34,14 @@ class Gate(unittest.TestCase):
         conn.commit()
         conn.close()
 
+    def test_response_includes_owner_note_and_draft_link(self):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("ALTER TABLE pins ADD COLUMN answer_note TEXT")
+            conn.execute("ALTER TABLE pins ADD COLUMN answered_at INTEGER")
+            conn.execute("ALTER TABLE pins ADD COLUMN link TEXT")
+            conn.execute("INSERT INTO pins VALUES ('p', 'harness:split:t_1', 'done', 'yes_no', 'no', 'reason', 15, 'file:///draft')")
+        self.assertEqual(approvals.response('harness:split:t_1', db=self.db), ('no', 'reason', 15, 'file:///draft'))
+
     def test_keyed_question_reopens_unanswered_and_preserves_answers(self):
         key = "harness:blocked:t_1"
         approvals.ask(key, "Title", "Question", "file:///draft", db=self.db, pin=self.pin)
