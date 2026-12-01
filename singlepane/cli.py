@@ -11,6 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import singlepane
 from .core import alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
 from .core import item_collection, language, test_gate
 from .core.language import say
@@ -506,11 +507,32 @@ def start_pr_fixes(machine, budget, notify, mode_file, project=None):
     return started
 
 
-def run_tick(machine, notify, dry_run, mode_file, as_json=False):
+def own_repo(machine):
+    """The repository whose work tree holds the running package (the configured project whose `repo` contains it), or
+    None."""
+    here = Path(singlepane.__file__).resolve()
+    for project in machine.projects.values():
+        try:
+            here.relative_to(Path(project.repo).resolve())
+        except ValueError:
+            continue
+        return Path(project.repo)
+    return None
+
+
+def repo_head(repo):
+    """`HEAD` of `repo`, or None when git cannot tell."""
+    done = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
+def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
     publish, merged cards), then, as far as the work mode allows (modes.py), the ready cards of each project's
-    `epics` start (see next_cards.py)."""
+    `epics` start (see next_cards.py). A delivery that merged into the checkout this process runs from leaves the
+    pass to a new process (`os.execv`): the modules loaded here may be gone or changed. `lock_fd` is the tick's lock
+    (`--lock-fd`), kept across that exec."""
     if not dry_run:
         try:                                   # a task blocked by hand keeps no worker (no hook runs for that block)
             workers.reconcile(owner_kanban, print)
@@ -518,9 +540,23 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             alarms.report(f"blocked tasks' workers not checked: {error}")
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
-        for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped).items()
-                           if swept else ()):
-            print(f"{run} {phase}")
+        own = own_repo(machine)
+        head_before = repo_head(own) if own else None
+        moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
+        try:
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                                stop=moved if head_before is not None else None).items()
+                               if swept else ()):
+                print(f"{run} {phase}")
+        except Exception as error:
+            alarms.report(f"delivery stopped: {type(error).__name__}: {error}")
+            if not moved():
+                return 1
+        if moved():                            # the code this process loaded is not the code on disk: the new process carries on
+            if lock_fd is not None:
+                os.set_inheritable(lock_fd, True)
+            sys.stdout.flush()
+            os.execv(sys.executable, sys.orig_argv)
     now = datetime.now().astimezone()
     mode = modes.load(mode_file)
     holding = active_runs(machine)
@@ -565,121 +601,125 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode), language.settings_of(machine)['owner'])}")
     queue_of = controls.load(controls_path_of_mode(mode_file))["queue"]
-    for pass_index in range(1 if dry_run else 2):
-        for project in machine.projects.values():
-            priority = controls.load(controls_path_of_mode(mode_file), project.name)['policy']['priority']
-            work = 'cards' if dry_run else priority[pass_index]
-            if work == 'pr_fixes':
-                limit = project_limits[project.name]
-                available = budget if limit is None else max(0, min(budget, limit - project_active[project.name]))
-                started_fixes = start_pr_fixes(machine, available, notify, mode_file, project=project.name)
-                budget -= started_fixes
-                project_active[project.name] += started_fixes
-                continue
-            entries = controls.project_queue(queue_of, project.name)
-            if not entries:
-                continue
-            state_dir = state_dir_of(project.repo)
-            runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
-            started = {int(s["number"]) for s in runs if s.get("number")}
-            active = sum(1 for s in runs if s["phase"] in ACTIVE)
-            available = budget if project_limits[project.name] is None else max(0, min(budget, project_limits[project.name] - project_active[project.name]))
-            limit = active + available
-            try:
-                port = planning.build_port(project)
-            except planning.PortError as error:      # one project with no plan to read must not stop the others
-                print(f"{project.name}: nothing planned ({error})")
-                continue
-            acts = delivery.acts(project)           # a project that does not act is shown, never acted on, on a real pass too
-            prs = json.loads(subprocess.run(
-                ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName"],
-                cwd=project.repo, check=True, capture_output=True, text=True).stdout) if delivery.uses_prs(project) else []
-            ways = delivery.for_project(project, prs)
-            skip_file = state_dir / "next-skipped.json"
-            skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
-            current = controls.load(controls_path_of_mode(mode_file))
-            try:
-                planned = planning.plan(port, entries, ways, skip=controls.skipped_cards(current, project.name),
-                                        busy=started | ways.busy(), failed=skipped, skip_tags=project.skip_labels)
-            except planning.PortError as error:      # a queued card or epic the tracker does not have
-                print(f"{project.name}: nothing planned ({error})")
-                continue
-            if planned.denied:
-                print(f"{project.name}: cards cannot be read ({planned.denied}), nothing planned")
-                continue
-            ready = [(number, planned.prepared.get(number, [])) for number in planned.ready]
-            titles += [{"project": project.name, "number": number, "title": title}
-                       for number, title in planned.titles.items()]
-            if planned.finished and not dry_run:     # a card closed in the tracker has nothing left to start: it leaves
-                done = set(planned.finished)
-                current = controls.load(controls_path_of_mode(mode_file))
-                controls.update(controls_path_of_mode(mode_file), queue=[
-                    e for e in current["queue"]
-                    if not (e["kind"] == "card" and e["project"] == project.name and e["number"] in done)])
-            if dry_run or not acts:
-                if as_json:
-                    at_limit = (dry_run and project_limits[project.name] is not None and
-                                project_active[project.name] >= project_limits[project.name])
-                    if at_limit:
-                        waiting += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
-                                     "reason": {"kind": "project-limit", "cards": []}} for number, _ in ready]
-                    else:
-                        queue += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
-                                   "title": planned.titles[number], "on_prs": stack} for number, stack in ready]
-                    waiting += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
-                                 "reason": {"kind": wait.kind, "cards": list(wait.cards)}}
-                                for number, wait in planned.waiting.items()]
+    project = None
+    try:
+        for pass_index in range(1 if dry_run else 2):
+            for project in machine.projects.values():
+                priority = controls.load(controls_path_of_mode(mode_file), project.name)['policy']['priority']
+                work = 'cards' if dry_run else priority[pass_index]
+                if work == 'pr_fixes':
+                    limit = project_limits[project.name]
+                    available = budget if limit is None else max(0, min(budget, limit - project_active[project.name]))
+                    started_fixes = start_pr_fixes(machine, available, notify, mode_file, project=project.name)
+                    budget -= started_fixes
+                    project_active[project.name] += started_fixes
                     continue
-                for name, cards in planned.cycles.items():
-                    print(f"{project.name}: epic {name!r} has a cycle, not started: {cards}")
-                for number, wait in planned.waiting.items():
-                    print(f"{project.key}-{number}: waits, {wait.kind}" + (f" {list(wait.cards)}" if wait.cards else ""))
-                for number, stack in ready:
-                    print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
-                if ready:
-                    try:
-                        chosen = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
-                        if chosen[0] == chosen[1]:
-                            print(f"{project.name}: reviewer on the writer's account: no other pool open")
-                    except assign.AssignError as error:
-                        print(f"{project.name}: no pair of pools for a start: {error}")
-                print(f"{project.name}: {active} active; may start now: {budget if acts else 0}"
-                      + (f" ({language.render(why, language.settings_of(machine)['owner'])})" if acts and why else "" if acts else " (preview only)"))
-                continue
-            tracker_ = tracker_for(project)
-
-            def start(number, stack):
-                args = argparse.Namespace(worker=None, reviewer=None)
-                worker, reviewer = pick_pair(machine, args)
+                entries = controls.project_queue(queue_of, project.name)
+                if not entries:
+                    continue
+                state_dir = state_dir_of(project.repo)
+                runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
+                started = {int(s["number"]) for s in runs if s.get("number")}
+                active = sum(1 for s in runs if s["phase"] in ACTIVE)
+                available = budget if project_limits[project.name] is None else max(0, min(budget, project_limits[project.name] - project_active[project.name]))
+                limit = active + available
                 try:
-                    kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
-                except (kanban_run.KanbanError, handoff.HandoffError) as error:
-                    raise next_cards.StartFailed(str(error)) from error
-                modes.started(mode_file, datetime.now().astimezone())
+                    port = planning.build_port(project)
+                except planning.PortError as error:      # one project with no plan to read must not stop the others
+                    print(f"{project.name}: nothing planned ({error})")
+                    continue
+                acts = delivery.acts(project)           # a project that does not act is shown, never acted on, on a real pass too
+                prs = json.loads(subprocess.run(
+                    ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName"],
+                    cwd=project.repo, check=True, capture_output=True, text=True).stdout) if delivery.uses_prs(project) else []
+                ways = delivery.for_project(project, prs)
+                skip_file = state_dir / "next-skipped.json"
+                skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
+                current = controls.load(controls_path_of_mode(mode_file))
+                try:
+                    planned = planning.plan(port, entries, ways, skip=controls.skipped_cards(current, project.name),
+                                            busy=started | ways.busy(), failed=skipped, skip_tags=project.skip_labels)
+                except planning.PortError as error:      # a queued card or epic the tracker does not have
+                    print(f"{project.name}: nothing planned ({error})")
+                    continue
+                if planned.denied:
+                    print(f"{project.name}: cards cannot be read ({planned.denied}), nothing planned")
+                    continue
+                ready = [(number, planned.prepared.get(number, [])) for number in planned.ready]
+                titles += [{"project": project.name, "number": number, "title": title}
+                           for number, title in planned.titles.items()]
+                if planned.finished and not dry_run:     # a card closed in the tracker has nothing left to start: it leaves
+                    done = set(planned.finished)
+                    current = controls.load(controls_path_of_mode(mode_file))
+                    controls.update(controls_path_of_mode(mode_file), queue=[
+                        e for e in current["queue"]
+                        if not (e["kind"] == "card" and e["project"] == project.name and e["number"] in done)])
+                if dry_run or not acts:
+                    if as_json:
+                        at_limit = (dry_run and project_limits[project.name] is not None and
+                                    project_active[project.name] >= project_limits[project.name])
+                        if at_limit:
+                            waiting += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
+                                         "reason": {"kind": "project-limit", "cards": []}} for number, _ in ready]
+                        else:
+                            queue += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
+                                       "title": planned.titles[number], "on_prs": stack} for number, stack in ready]
+                        waiting += [{"project": project.name, "ref": f"{project.key}-{number}".upper(),
+                                     "reason": {"kind": wait.kind, "cards": list(wait.cards)}}
+                                    for number, wait in planned.waiting.items()]
+                        continue
+                    for name, cards in planned.cycles.items():
+                        print(f"{project.name}: epic {name!r} has a cycle, not started: {cards}")
+                    for number, wait in planned.waiting.items():
+                        print(f"{project.key}-{number}: waits, {wait.kind}" + (f" {list(wait.cards)}" if wait.cards else ""))
+                    for number, stack in ready:
+                        print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
+                    if ready:
+                        try:
+                            chosen = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+                            if chosen[0] == chosen[1]:
+                                print(f"{project.name}: reviewer on the writer's account: no other pool open")
+                        except assign.AssignError as error:
+                            print(f"{project.name}: no pair of pools for a start: {error}")
+                    print(f"{project.name}: {active} active; may start now: {budget if acts else 0}"
+                          + (f" ({language.render(why, language.settings_of(machine)['owner'])})" if acts and why else "" if acts else " (preview only)"))
+                    continue
+                tracker_ = tracker_for(project)
 
-            state_dir.mkdir(parents=True, exist_ok=True)     # the first tick of a project may be the first thing to write there
-            cycles_file = state_dir / "tick-cycles.json"
-            told = json.loads(cycles_file.read_text()) if cycles_file.exists() else {}
-            card_ref = lambda number, key=project.key: f"{key}-{number}".upper()
-            speak = owner_in(notify, project)
-            next_cards.report_cycles(planned.cycles, told, speak, card_ref)
-            cycles_file.write_text(json.dumps(told))
-            waiters_file = state_dir / "waiters-told.json"      # a card whose wait is over: said once per set of PRs
-            said = set(json.loads(waiters_file.read_text())) if waiters_file.exists() else set()
-            for waiter in kanban_run.ready_waiters(state_dir):
-                key = f"{waiter['run']}:{','.join(map(str, waiter['prs']))}"
-                if key not in said:
-                    said.add(key)
-                    speak(say("waiter_ready", ref=waiter["ref"], waits=", ".join(waiter["waits_on"]),
-                              prs=", ".join("#" + str(n) for n in waiter["prs"]), project=project.name,
-                              number=waiter["ref"].rsplit("-", 1)[-1], pr_list=",".join(map(str, waiter["prs"]))))
-            waiters_file.write_text(json.dumps(sorted(said)))
-            before = len(kanban_run.run_files(state_dir))
-            next_cards.run(ready, planned.titles.__getitem__, active, limit, start, speak, skipped, card_ref)
-            skip_file.write_text(json.dumps(sorted(skipped)))
-            started_now = len(kanban_run.run_files(state_dir)) - before
-            budget = max(0, budget - started_now)
-            project_active[project.name] += started_now
+                def start(number, stack):
+                    args = argparse.Namespace(worker=None, reviewer=None)
+                    worker, reviewer = pick_pair(machine, args)
+                    try:
+                        kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
+                    except (kanban_run.KanbanError, handoff.HandoffError) as error:
+                        raise next_cards.StartFailed(str(error)) from error
+                    modes.started(mode_file, datetime.now().astimezone())
+
+                state_dir.mkdir(parents=True, exist_ok=True)     # the first tick of a project may be the first thing to write there
+                cycles_file = state_dir / "tick-cycles.json"
+                told = json.loads(cycles_file.read_text()) if cycles_file.exists() else {}
+                card_ref = lambda number, key=project.key: f"{key}-{number}".upper()
+                speak = owner_in(notify, project)
+                next_cards.report_cycles(planned.cycles, told, speak, card_ref)
+                cycles_file.write_text(json.dumps(told))
+                waiters_file = state_dir / "waiters-told.json"      # a card whose wait is over: said once per set of PRs
+                said = set(json.loads(waiters_file.read_text())) if waiters_file.exists() else set()
+                for waiter in kanban_run.ready_waiters(state_dir):
+                    key = f"{waiter['run']}:{','.join(map(str, waiter['prs']))}"
+                    if key not in said:
+                        said.add(key)
+                        speak(say("waiter_ready", ref=waiter["ref"], waits=", ".join(waiter["waits_on"]),
+                                  prs=", ".join("#" + str(n) for n in waiter["prs"]), project=project.name,
+                                  number=waiter["ref"].rsplit("-", 1)[-1], pr_list=",".join(map(str, waiter["prs"]))))
+                waiters_file.write_text(json.dumps(sorted(said)))
+                before = len(kanban_run.run_files(state_dir))
+                next_cards.run(ready, planned.titles.__getitem__, active, limit, start, speak, skipped, card_ref)
+                skip_file.write_text(json.dumps(sorted(skipped)))
+                started_now = len(kanban_run.run_files(state_dir)) - before
+                budget = max(0, budget - started_now)
+                project_active[project.name] += started_now
+    except Exception as error:     # not handled above: counters may be half-updated, so nothing more starts in this pass
+        alarms.report(f"{project.name if project else 'tick'}: planning or starting stopped: {type(error).__name__}: {error}")
     if as_json:
         print(json.dumps({"queue": queue, "waiting": waiting, "titles": titles, "may_start": budget,
                           "may_start_by_project": capacity, "problems": health["problems"]},
@@ -1283,9 +1323,9 @@ def main(argv=None):
                 fcntl.flock(args.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config),
-                                as_json=args.json and args.dry_run)
-            except kanban_run.KanbanError as error:
-                alarms.report(f"tick stopped: {error}")
+                                as_json=args.json and args.dry_run, lock_fd=args.lock_fd)
+            except Exception as error:
+                alarms.report(f"tick crashed: {type(error).__name__}: {error}")
                 return 1
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))
