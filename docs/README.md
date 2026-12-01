@@ -289,14 +289,15 @@ loopback or an exact match in `FORGEJO_DIRECT_HOSTS` / `~/.config/forgejo/direct
 (`FORGEJO_SOCKS` / `~/.config/forgejo/socks`). Redirects are errors; connection failures and truncated
 responses are retried for GET, never for a write.
 
-The settings of a hosted tracker plugin project: `tracker = "<name>"`, `workspace` and `project_id` (ids), `token_file` (the
-API key file, machine file), optional `api`. The adapter waits out the API's rate limit (HTTP 429,
-Retry-After). Trackers are plugins: a tracker is a factory registered by name (`@tracker.register("linear")` on
-`factory(project) -> tracker`, see the docstring of `tracker.py` for the methods). The machine file lists the
-modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); an entry is a `.py` file, a directory with
-an `__init__.py` (its parent goes on `sys.path`, the package is imported by its folder name) or a dotted module name
-(`"my_company.linear"`); anything else is an error naming the entry. The core names no tracker. Such a module
-runs with the harness's rights: list only your own.
+A project that uses a tracker plugin sets `tracker = "<name>"` and whatever settings that plugin documents. A plugin
+may read, for example, a workspace id, a project id, a `token_file` (an API key file, machine file) and an optional
+`api`, and may wait out its API's rate limit (HTTP 429, Retry-After); these are examples of one adapter, not a
+contract of every plugin. Trackers are plugins: a tracker is a factory registered by name
+(`@tracker.register("linear")` on `factory(project) -> tracker`, see the docstring of `tracker.py` for the
+methods). The machine file lists the modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); an entry
+is a `.py` file, a directory with an `__init__.py` (its parent goes on `sys.path`, the package is imported by its
+folder name) or a dotted module name (`"my_company.linear"`); anything else is an error naming the entry. The core
+names no tracker. Such a module runs with the harness's rights: list only your own.
 
 A tracker adapter that is not Forgejo is a separate package (it imports only `singlepane.api`); importing it
 registers its name, and the machine file lists it under `trackers`. Its tests run apart from the core suite.
@@ -350,7 +351,7 @@ mode before the stop. `harness tracker epics|cards <project> --json` feeds the q
 
 ## Work modes
 
-`harness mode show|set` says when `tick` may start new cards, switched by the owner with the "Режим работы" panel
+`harness mode show|set` says when `tick` may start new cards, switched by the owner with the work-mode panel
 in the agent-harness tab (or by asking in a chat): `nonstop` (every free slot, up to `--max-active`), `window`
 (`--start`/`--end` local time, one card at least `--every` minutes apart), `pause`; `--today` lasts until midnight,
 then the mode before returns. Started cards always finish. The mode is a machine file (`mode.json` beside the

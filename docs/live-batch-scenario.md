@@ -1,25 +1,25 @@
 # The live check of a batch: how a card describes it
 
-The live check is the harness step `qa` (`agent_harness/qa_step.py`, README → «Local delivery of a batch»). It is
+The live check is the harness step `qa` (`agent_harness/qa_step.py`, README, "Local delivery of a batch"). It is
 the same for every project: the harness knows no game, stand or server by name. This file says what the card (the batch's
 epic, a member or a single task) must hold so that a QA can run it.
 
 ## What the card holds
 
-The block is headed `## QA` (`qa_heading` in the project file); the QA gets the epic's block and then the members' in the batch's order. Inside it, under `### Сценарий` the steps, each one an action and the result to look at; under `### Критерий` what makes the check a
+The block is headed `## QA` (`qa_heading` in the project file); the QA gets the epic's block and then the members' in the batch's order. Inside it, under `### Scenario` the steps, each one an action and the result to look at; under `### Criterion` what makes the check a
 `pass` (and, when it matters, what is a `fail`). The QA gets exactly this text, the head `<SHA>` of the batch and the
 Allocation, and nothing else: a step that needs knowledge the card does not give is a step the QA cannot judge.
 
 ```
 ## QA
-<одна строка: что проверяется и на чём>
+<one line: what is checked and on what>
 
-### Сценарий
-1. <действие> — <что должно получиться>
+### Scenario
+1. <action> — <the expected result>
 2. …
 
-### Критерий
-Пройдено, если <проверяемое условие>; провал, если <условие>.
+### Criterion
+Passes if <a checkable condition>; fails if <condition>.
 ```
 
 ## What the harness does
