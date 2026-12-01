@@ -133,12 +133,11 @@ class SameLimits(Fake):
     def test_refresh_reads_the_same_pools_and_the_snapshot_agrees(self):
         a, b = old_limits.Cache(self.cmd, pools_every=0.0), new.LimitsCache(self.cmd, pools_every=0.0)
         a.refresh(), b.refresh()
+        a.pools_every = b.pools_every = 1e9  # both are fresh now: a snapshot starts no background refresh
         self.assertEqual((a.pools, a.error), (b.pools, b.error))
+        self.assertEqual((a.refreshing, b.refreshing), (False, False))
         self.assertEqual({**a.snapshot(), "age_s": 0}, {**b.snapshot(), "age_s": 0})
-        for _ in range(100):
-            if not (a.refreshing or b.refreshing):
-                break
-            time.sleep(0.05)
+        self.assertEqual((a.refreshing, b.refreshing), (False, False))
 
     def test_a_failed_refresh_keeps_the_last_data_in_both(self):
         a, b = old_limits.Cache(self.cmd), new.LimitsCache(self.cmd)

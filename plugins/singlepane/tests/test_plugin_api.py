@@ -67,6 +67,26 @@ class Command(unittest.TestCase):
             api._tick_now()
         self.assertEqual(popen.call_args.args[0], ["singlepane", "hook", "board-done"])
 
+    def test_the_publish_endpoint_returns_before_the_publish_finishes(self):
+        import os, stat, tempfile, time
+        api = load(lambda name: f"/bin/{name}")
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "slow"
+            script.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(1.5)\nprint('pushed')\n")
+            script.chmod(script.stat().st_mode | stat.S_IEXEC)
+            api.publishing.harness = str(script)
+            started = time.monotonic()
+            answer = asyncio.run(api.publish("nt-pr9"))
+            took = time.monotonic() - started
+            self.assertEqual((answer["state"], answer["ok"]), ("running", True))
+            self.assertLess(took, 0.7)
+            self.assertEqual(asyncio.run(api.publish_status("nt-pr9"))["state"], "running")
+            for _ in range(100):
+                if api.publishing.status("nt-pr9")["state"] != "running":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(api.publishing.status("nt-pr9")["state"], "done")
+
     def test_no_playbook_path_and_no_env_var_left(self):
         text = (DASHBOARD / "plugin_api.py").read_text() + (DASHBOARD / "singlepane_core.py").read_text()
         for bad in ("agent-playbook", "on-board-done", "AGENT_HARNESS_BIN", "AGENT_LIMITS_HARNESS", "os.environ.get"):

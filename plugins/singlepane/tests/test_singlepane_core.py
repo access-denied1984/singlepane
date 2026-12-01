@@ -146,10 +146,6 @@ class Publish(unittest.TestCase):
     def test_an_unknown_run_is_idle(self):
         self.assertEqual(harness_core.Publish("x").status("nt-pr1")["state"], "idle")
 
-    def test_the_endpoint_never_waits_for_the_publish(self):
-        source = (Path(__file__).resolve().parent.parent / "dashboard" / "plugin_api.py").read_text()
-        self.assertNotIn("harness_core.act", source)
-
 
 class ModeForm(unittest.TestCase):
     """The mode panel's form becomes `harness mode set` arguments; anything else is refused before a call."""
