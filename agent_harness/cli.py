@@ -212,15 +212,15 @@ def owner_kanban(*args):
 
 def active_runs(machine, project=None):
     """Runs of every project of the machine that hold a worker now (cards and PR fixes): an active phase, and its
-    board task not blocked (waiting for an answer or stopped by the owner frees the slot)."""
+    board task not ended (blocked, in triage, done or archived frees the slot: `kanban_run.ENDED`)."""
     projects = machine.projects.values() if project is None else (machine.projects[project],)
     runs = [json.loads(path.read_text()) for entry in projects
             for path in kanban_run.run_files(state_dir_of(entry.repo))]
     runs = [s for s in runs if s["phase"] in ACTIVE]
     last = [s["tasks"][-1] for s in runs if s.get("tasks")]
-    blocked = {shown["task"]["id"] for shown in (kanban_run.board_tasks(last) if last else [])
-               if shown["task"].get("status") in ("blocked", "triage")}
-    return sum(1 for s in runs if not (s.get("tasks") and s["tasks"][-1] in blocked))
+    ended = {shown["task"]["id"] for shown in (kanban_run.board_tasks(last) if last else [])
+             if shown["task"].get("status") in kanban_run.ENDED}
+    return sum(1 for s in runs if not (s.get("tasks") and s["tasks"][-1] in ended))
 
 
 def run_mode_command(args, machine, mode_file):

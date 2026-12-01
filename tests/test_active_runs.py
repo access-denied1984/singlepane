@@ -56,6 +56,14 @@ class ActiveRuns(unittest.TestCase):
         files = self.runs(("RUNNING", "t_a"), ("RUNNING", "t_b"))
         self.assertEqual(self.count(files, {"t_a": "running", "t_b": "triage"}), 1)
 
+    def test_an_archived_or_done_board_task_frees_its_slot(self):
+        files = self.runs(("RUNNING", "t_a"), ("RUNNING", "t_b"), ("VERIFY_FIX", "t_c"))
+        self.assertEqual(self.count(files, {"t_a": "running", "t_b": "archived", "t_c": "done"}), 1)
+
+    def test_a_running_board_task_holds_its_slot(self):
+        files = self.runs(("RUNNING", "t_a"), ("ITEMS_OPEN", "t_b"))
+        self.assertEqual(self.count(files, {"t_a": "running", "t_b": "ready"}), 2)
+
     def test_a_run_still_preparing_counts(self):
         files = self.runs(("PREPARE", None), ("VERIFY_FIX", "t_a"))
         self.assertEqual(self.count(files, {"t_a": "ready"}), 2)
