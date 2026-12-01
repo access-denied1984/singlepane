@@ -25,7 +25,7 @@ class Gate(unittest.TestCase):
         self.pinned.append(argv)
 
     def ask(self, action="open_pr", key="acme-1586@abc"):
-        return approvals.gate(self.controls, action, key, title="Open the PR of ACME-1586?",
+        return approvals.gate(self.controls, None, action, key, title="Open the PR of ACME-1586?",
                               question="The check passed at abc.", link="https://t/1586", db=self.db, pin=self.pin)
 
     def answer(self, key, status, answer):
@@ -73,6 +73,13 @@ class Gate(unittest.TestCase):
         approvals.ask(key, "Title", "Question", db=self.db, pin=self.pin, fresh=True)
         self.assertEqual(len(self.pinned), 1)
 
+    def test_project_merge_and_comment_policy(self):
+        controls.update(self.controls, project="alpha", approvals={"merge": "auto"}, policy={"on_comment": "fix"})
+        for action in ("merge", "publish_fixes"):
+            with self.subTest(action=action):
+                self.assertEqual(approvals.gate(self.controls, "alpha", action, "subject", title="t", question="q", db=self.db, pin=self.pin), "go")
+                self.assertEqual(approvals.gate(self.controls, "beta", action, "subject", title="t", question="q", db=self.db, pin=self.pin), "wait")
+
     def test_auto_goes_at_once_and_pins_nothing(self):
         self.assertEqual(self.ask(), "go")
         self.assertEqual(self.pinned, [])
@@ -90,7 +97,7 @@ class Gate(unittest.TestCase):
         controls.update(self.controls, approvals={"open_pr": "ask"})
         sent = []
         self.pin = lambda argv: "pinned 89fccdef Open the PR of ACME-1586?"
-        approvals.gate(self.controls, "open_pr", "acme-1586@abc", title="Open the PR of ACME-1586?",
+        approvals.gate(self.controls, None, "open_pr", "acme-1586@abc", title="Open the PR of ACME-1586?",
                        question="The check passed at abc.", link="https://t/1586", db=self.db, pin=self.pin,
                        notify=sent.append)
         self.assertEqual(len(sent), 1)
@@ -102,9 +109,9 @@ class Gate(unittest.TestCase):
         controls.update(self.controls, approvals={"open_pr": "ask"})
         sent = []
         self.answer("open_pr:acme-1586@abc", "open", None)
-        approvals.gate(self.controls, "open_pr", "acme-1586@abc", title="t", question="q", db=self.db,
+        approvals.gate(self.controls, None, "open_pr", "acme-1586@abc", title="t", question="q", db=self.db,
                        pin=lambda argv: "pinned 1 t", notify=sent.append)
-        approvals.gate(self.controls, "open_pr", "other", title="t", question="q", db=self.db,
+        approvals.gate(self.controls, None, "open_pr", "other", title="t", question="q", db=self.db,
                        pin=lambda argv: None, notify=sent.append)
         self.assertEqual(sent, [])
 

@@ -263,7 +263,7 @@ class KanbanRun(unittest.TestCase):
         self.board_set("t_1", "done")
         answers = iter(["wait", "go"])
         asked = []
-        def gate(action, subject, **kw):
+        def gate(project, action, subject, **kw):
             asked.append((action, subject, kw["title"]))
             return next(answers)
         deliver = lambda: kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
@@ -547,7 +547,7 @@ class KanbanRun(unittest.TestCase):
                 "baseRefName": "master", "headRefOid": "abc123def456", "number": 1}
         info.update(view)
         asked = []
-        def ask(action, subject, **kw):
+        def ask(project, action, subject, **kw):
             asked.append((action, subject))
             return gate
         kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
@@ -570,7 +570,7 @@ class KanbanRun(unittest.TestCase):
         self.retargeted, asked = [], []
         kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
                          open_pr=self.open_pr, pr_view=lambda repo, url: info,
-                         gate=lambda action, subject, **kw: asked.append(action) or gate,
+                         gate=lambda project, action, subject, **kw: asked.append(action) or gate,
                          merge=lambda repo, number, sha: self.merged.append((number, sha)),
                          latest_release=lambda project: latest, is_ancestor=lambda repo, old, new: ancestor,
                          retarget=lambda repo, number, base: self.retargeted.append((number, base)))
@@ -1126,7 +1126,7 @@ class FixPr(KanbanRun):
         Path(s["assessment"]).write_text(json.dumps([{"thread": "T1", "verdict": "fixed", "why": "6", "reply": "Done."}]))
         self.board_set("t_1", "done")
         answer = {"now": "wait"}
-        gate = lambda action, subject, **kw: answer["now"] if action == "publish_fixes" else "go"
+        gate = lambda project, action, subject, **kw: answer["now"] if action == "publish_fixes" else "go"
         phase = kanban_run.deliver(self.project, self.state_dir, self.fix_id, self.tracker, self.sent.append,
                                    post=self.post, gate=gate)
         self.assertEqual(phase, "WAITING_DECISION")

@@ -186,8 +186,10 @@ def set_controls(path, change, projects=None):
     out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"),
                           policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"),
                           max_active=change.get("max_active"))
-    for name, value in ((change.get("jobs") or {}) if project is None else {}).items():
+    changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
+    for name in changed_jobs:
         if name in CRON_JOBS:
+            value = any(controls.load(path, name_)["jobs"][name] for name_ in projects) if projects else controls.load(path)["jobs"][name]
             done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
                                   capture_output=True, text=True, timeout=60)
             if done.returncode:
@@ -484,9 +486,11 @@ def start_pr_fixes(machine, budget, notify, mode_file, project=None):
             owner_in(notify, project)(say("fix_started", number=number, worker=worker, reviewer=reviewer))
 
         try:
+            enabled = controls.load(controls_path_of_mode(mode_file), project.name)['jobs']['pr_fixes']
+            available = budget - started if enabled else 0
             started += item_collection.collect_and_start(
-                store, lambda: collect_project_items(project, store), start, max(0, budget - started),
-                recover=lambda s: kanban_run.recover_fix(project, state_dir, s, tracker=tracker_for(project)))
+                store, lambda: collect_project_items(project, store), start, max(0, available),
+                recover=(lambda s: kanban_run.recover_fix(project, state_dir, s, tracker=tracker_for(project))) if enabled else None)
         except (subprocess.SubprocessError, kanban_run.KanbanError, item_collection.ReadError,
                 OSError, ValueError) as error:
             alarms.report(f"PR fixes of {project.name} not started: {error}")
@@ -515,26 +519,30 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     health = doctor_pass(machine, dry_run)
     if health["stop"]:
         budget, why = 0, say("health_stop", names="; ".join(p["name"] for p in health["problems"] if p["blocking"]))
-    jobs = controls.load(controls_path_of_mode(mode_file))["jobs"]
-    if not dry_run and jobs["review_colleagues"]:
+    controls_file = controls_path_of_mode(mode_file)
+    if not dry_run and (Path(REVIEW_DRAFTS).exists() or
+                        any(controls.load(controls_file, name)["jobs"]["review_colleagues"] for name in machine.projects)):
         try:
             colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify),
-                                  colleague_reviews.gh_head, colleague_reviews.gh_post, notify)
+                                  colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects=machine.projects,
+                                  controls_path=controls_file)
         except (subprocess.CalledProcessError, OSError) as error:
             alarms.report(f"colleague reviews not handled: {error}")
-    if not dry_run and jobs["comments_to_me"]:
+    if not dry_run:
         for project in machine.projects.values():
-            if not delivery.uses_prs(project):      # it reads GitHub: a preview or a local project has none
+            project_jobs = controls.load(controls_path_of_mode(mode_file), project.name)["jobs"]
+            if not project_jobs["comments_to_me"] or not delivery.uses_prs(project):
                 continue
             try:
-                pinned = pin_comments(project, jobs["pr_fixes"])
+                pinned = pin_comments(project, project_jobs["pr_fixes"])
                 if pinned:
                     print(f"{project.name}: {len(pinned)} comment(s) to the owner pinned")
             except (subprocess.CalledProcessError, OSError, ValueError, tracker.TrackerError) as error:
                 alarms.report(f"comments to the owner in {project.name} not read: {error}")
-    if not dry_run and modes.effective(mode, now)["kind"] != "pause" \
-            and controls.load(controls_path_of_mode(mode_file))["jobs"]["stack_sync"]:
+    if not dry_run and modes.effective(mode, now)["kind"] != "pause":
         for project in pr_projects(machine):
+            if not controls.load(controls_path_of_mode(mode_file), project.name)["jobs"]["stack_sync"]:
+                continue
             try:
                 for number, what in sync_stacks(machine, project, notify).items():
                     print(f"PR #{number} {what}")
@@ -555,7 +563,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
             if work == 'pr_fixes':
                 limit = project_limits[project.name]
                 available = budget if limit is None else max(0, min(budget, limit - project_active[project.name]))
-                started_fixes = start_pr_fixes(machine, available if jobs['pr_fixes'] else 0, notify, mode_file, project=project.name)
+                started_fixes = start_pr_fixes(machine, available, notify, mode_file, project=project.name)
                 budget -= started_fixes
                 project_active[project.name] += started_fixes
                 continue
@@ -758,10 +766,10 @@ def run_kanban_command(args, machine):
                   f"worktree {s['worktree']}, branch {s['branch']}")
             return 0
         if args.action == "fix-pr":
-            if not controls.load(controls_path(args.config))["jobs"]["pr_fixes"]:
+            project = acting_project(kanban_project(machine, args.project), pull_requests=True)
+            if not controls.load(controls_path(args.config), project.name)["jobs"]["pr_fixes"]:
                 print("harness: review fixes on our PRs are switched off (Automation tab); nothing started")
                 return 0
-            project = acting_project(kanban_project(machine, args.project), pull_requests=True)
             worker, reviewer = pick_pair(machine, args)
             s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer,
                                   tracker=tracker_for(project))
