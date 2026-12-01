@@ -49,6 +49,17 @@ class Pending(unittest.TestCase):
         self.assertEqual(self.posted, [])
         self.assertEqual(len(colleague_reviews.load(self.state)), 1)
 
+    def test_known_repo_uses_its_project_approval(self):
+        from types import SimpleNamespace
+        from agent_harness.core import approvals
+        self.add()
+        controls.update(self.controls, project='a', approvals={'post_review': 'auto'})
+        colleague_reviews.run(self.state, lambda project, *args, **kw: approvals.gate(
+            self.controls, project, *args, db=self.state.with_name('missing.db'), pin=lambda _: None, **kw),
+            lambda *args: 'abc', lambda *args: self.posted.append(args), self.sent.append,
+            projects={'a': SimpleNamespace(repo='/repo')}, controls_path=self.controls)
+        self.assertEqual(len(self.posted), 1)
+
     def test_disabled_project_draft_is_dropped_while_enabled_project_is_reviewed(self):
         from agent_harness.core import controls
         from types import SimpleNamespace
