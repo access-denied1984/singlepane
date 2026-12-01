@@ -1565,12 +1565,82 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
-          qa=None, wake=None, wake_stopped=None):
+          qa=None, wake=None, wake_stopped=None, stop=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. `wake(run)` calls the orchestrator for a fix run with threads left to the owner,
-    once per verified head (a failed call is tried again by the next sweep)."""
+    once per verified head (a failed call is tried again by the next sweep). `stop()` is asked after each run that was
+    handled, however its handling ended; when true the sweep returns at once with what it changed so far (the tick
+    stops delivering with code a merge has replaced)."""
     changed = {}
     told = notify
+    def handle(project, state_dir, path, latest, notify):
+        """Handles one run file; False when the run needed nothing (no tracker, git or forge was touched)."""
+        s = json.loads(path.read_text())
+        if s["phase"] in ("PR_OPEN", "PUBLISHED") and s.get("pr"):
+            try:
+                info = pr_view(project.repo, s["pr"])
+            except (subprocess.CalledProcessError, OSError, ValueError):
+                return True
+            if info.get("state") == "OPEN":
+                try:
+                    if follow_release(project, state_dir, s, info, latest, notify, is_ancestor, retarget):
+                        offer_merge(project, state_dir, s, info, notify, gate, merge, latest)
+                except (subprocess.CalledProcessError, OSError) as error:
+                    notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
+                return True
+            if info.get("state") == "MERGED":
+                s["phase"] = "MERGED"
+                save(state_dir, s)
+                move(project, tracker_for(project), s, "merged")
+                changed[s["id"]] = "MERGED"
+            return True
+        if s["phase"] == "WAITING_OWNER" and s.get("items_waiting"):
+            waiting = s["phase"]
+            try:
+                phase = item_gate.resume(project, state_dir, s, notify)
+            except (KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+                alarms.report(f"{s['id']}: items not resumed: {error}")
+                return True
+            if phase and phase != waiting:
+                changed[s["id"]] = phase
+            return True
+        if wake and s["phase"] == "WAITING_DECISION" and s.get("kind") == "fix" and s.get("ready") \
+                and s.get("woken") != s["ready"] and owner_thread_ids(s):
+            try:
+                wake(s)
+            except (OSError, ValueError, KeyError) as error:
+                alarms.report(f"orchestrator not woken for {s['id']}: {error}")
+            else:
+                s["woken"] = s["ready"]
+                save(state_dir, s)
+            return True
+        if s["phase"] == "WAITING_DECISION" and s.get("awaiting") == "publish_fixes":
+            phase = publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker_for(project),
+                            gate=gate)
+            if phase != s["phase"]:
+                changed[s["id"]] = phase
+            return True
+        if project.delivery == "local" and s["phase"] == "IN_BATCH" and s.get("checkpoint_proof"):
+            from . import local_delivery
+            try:
+                local_delivery.refresh_checkpoint(project, state_dir, s, tracker_for(project),
+                                                  language.run_notifier(notify, project, s, wake_stopped), qa)
+            except (KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
+                notify(say("checkpoint_failed", ref=s["ref"], title=s["title"], error=error))
+            return True
+        if s["phase"] not in ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING"):
+            return False
+        try:
+            phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
+                            post=post, gate=gate, latest=latest, is_ancestor=is_ancestor, qa=qa,
+                            wake_stopped=wake_stopped)
+        except (KanbanError, subprocess.CalledProcessError, HandoffError) as error:
+            what = say("what_local" if project.delivery == "local" else "what_pr")
+            notify(say("deliver_failed", ref=s["ref"], title=s["title"], what=what, error=error, id=s["id"]))
+            return True
+        if phase != s["phase"]:
+            changed[s["id"]] = phase
+        return True
     for project in projects:
         notify = language.localized(told, language.settings_of(project)["owner"], project)
         state_dir = state_dir_of(project.repo)
@@ -1580,69 +1650,6 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
             notify(say("no_release", project=project.name, error=error))
             continue
         for path in run_files(state_dir):
-            s = json.loads(path.read_text())
-            if s["phase"] in ("PR_OPEN", "PUBLISHED") and s.get("pr"):
-                try:
-                    info = pr_view(project.repo, s["pr"])
-                except (subprocess.CalledProcessError, OSError, ValueError):
-                    continue
-                if info.get("state") == "OPEN":
-                    try:
-                        if follow_release(project, state_dir, s, info, latest, notify, is_ancestor, retarget):
-                            offer_merge(project, state_dir, s, info, notify, gate, merge, latest)
-                    except (subprocess.CalledProcessError, OSError) as error:
-                        notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
-                    continue
-                if info.get("state") == "MERGED":
-                    s["phase"] = "MERGED"
-                    save(state_dir, s)
-                    move(project, tracker_for(project), s, "merged")
-                    changed[s["id"]] = "MERGED"
-                continue
-            if s["phase"] == "WAITING_OWNER" and s.get("items_waiting"):
-                waiting = s["phase"]
-                try:
-                    phase = item_gate.resume(project, state_dir, s, notify)
-                except (KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
-                    alarms.report(f"{s['id']}: items not resumed: {error}")
-                    continue
-                if phase and phase != waiting:
-                    changed[s["id"]] = phase
-                continue
-            if wake and s["phase"] == "WAITING_DECISION" and s.get("kind") == "fix" and s.get("ready") \
-                    and s.get("woken") != s["ready"] and owner_thread_ids(s):
-                try:
-                    wake(s)
-                except (OSError, ValueError, KeyError) as error:
-                    alarms.report(f"orchestrator not woken for {s['id']}: {error}")
-                else:
-                    s["woken"] = s["ready"]
-                    save(state_dir, s)
-                continue
-            if s["phase"] == "WAITING_DECISION" and s.get("awaiting") == "publish_fixes":
-                phase = publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker_for(project),
-                                gate=gate)
-                if phase != s["phase"]:
-                    changed[s["id"]] = phase
-                continue
-            if project.delivery == "local" and s["phase"] == "IN_BATCH" and s.get("checkpoint_proof"):
-                from . import local_delivery
-                try:
-                    local_delivery.refresh_checkpoint(project, state_dir, s, tracker_for(project),
-                                                      language.run_notifier(notify, project, s, wake_stopped), qa)
-                except (KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
-                    notify(say("checkpoint_failed", ref=s["ref"], title=s["title"], error=error))
-                continue
-            if s["phase"] not in ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING"):
-                continue
-            try:
-                phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
-                                post=post, gate=gate, latest=latest, is_ancestor=is_ancestor, qa=qa,
-                                wake_stopped=wake_stopped)
-            except (KanbanError, subprocess.CalledProcessError, HandoffError) as error:
-                what = say("what_local" if project.delivery == "local" else "what_pr")
-                notify(say("deliver_failed", ref=s["ref"], title=s["title"], what=what, error=error, id=s["id"]))
-                continue
-            if phase != s["phase"]:
-                changed[s["id"]] = phase
+            if handle(project, state_dir, path, latest, notify) and stop is not None and stop():
+                return changed
     return changed
