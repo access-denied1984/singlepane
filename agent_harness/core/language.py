@@ -359,4 +359,6 @@ AUDIENCE = {
     "ld_batch_live": "info", "mode_pause": "info", "mode_busy": "info", "mode_outside": "info",
     "mode_next": "info", "mode_nonstop": "info", "mode_window": "info", "mode_until": "info",
     "mode_running": "info", "mode_why": "info", "item_gate_question": "owner", "ask_hermes": "owner",
+    "action_ask": "owner", "action_invalid": "owner", "action_failed": "owner", "action_off": "info",
+    "action_declined": "info", "action_outcome": "info",
 }
