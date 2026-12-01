@@ -226,6 +226,8 @@ class Assembly(unittest.TestCase):
         self.assertTrue(delivery.acts(self.project(tracker="forgejo", statuses={"events": {}, "definitions": {}, "form": {}},
                                                     delivery="pr")))
         self.assertTrue(delivery.acts(self.project(tracker="acme")))                           # the old default stays
+        self.assertFalse(delivery.acts(self.project(tracker="acmetrack", delivery="preview")))
+        self.assertTrue(delivery.acts(self.project(tracker="acmetrack")))
 
     def test_the_shipped_acme_project_only_previews(self):
         directory = Path(tempfile.mkdtemp())

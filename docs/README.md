@@ -67,7 +67,7 @@ A PR belongs to the card named in its branch or title (`sc-<n>`, `acme-<n>`). Bl
 tracker's `blocks` relations.
 
 The plan is built from a neutral port (`agent_harness/planning.py`) that the project's tracker client hands out
-(`planning_port(project)`; the adapters are `forgejo_plan.py` and `acmetrack_plan.py`): card numbers, epic membership,
+(`planning_port(project)`; the adapters are `forgejo_plan.py` and the AcmeTrack plugin's `plan.py`): card numbers, epic membership,
 blocker edges, tags and normalized availability, so the same graph gives the same order and the same wait reason
 (`skipped`, `busy`, `failed`, `cycle`, `external-blocker`, `blocked`, `stack`, `live`, `not-ready`, `owned`, `batch-waiting`, `invalid-form`)
 on any tracker; `tick --dry-run --json` lists them in `waiting`. The planner is the one place that decides which
@@ -297,6 +297,11 @@ modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); an entry 
 an `__init__.py` (its parent goes on `sys.path`, the package is imported by its folder name) or a dotted module name
 (`"my_company.linear"`); anything else is an error naming the entry. The core names no tracker. Such a module
 runs with the harness's rights: list only your own.
+
+The AcmeTrack adapter is the package `singlepane_acmetrack` in `extras/singlepane-acmetrack/` (it imports only `singlepane.api`);
+importing it registers `acmetrack`. Until HAR.60 the core's `acmetrack` entry imports it, from that folder when it is not
+installed; an entry of `trackers` takes precedence. Its tests run apart from the core suite:
+`PYTHONPATH=extras/singlepane-acmetrack python -m pytest -q extras/singlepane-acmetrack/tests`.
 
 ## Owner channel
 

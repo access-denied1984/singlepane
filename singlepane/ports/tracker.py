@@ -5,7 +5,9 @@ optional: `rename(n, title)`, `block(blocker, blocked)`, `url(n)`, and `containe
 cards (an epic). A new tracker is a factory registered by name: `@register("name")` on a function
 `factory(project) -> tracker`, in a module the machine file lists under `trackers = [...]`; the core never
 names a tracker. The adapters shipped with the harness are listed in `BUILTIN` by name and module and imported on
-the first `build` that asks for them.
+the first `build` that asks for them. Transitional (removed by HAR.60): `acmetrack` is the package `singlepane_acmetrack`;
+when it is not importable, `build` imports it from the folder named in `BUNDLED` (`extras/singlepane-acmetrack` of this
+clone). A machine file that lists the plugin under `trackers` registers it first, so that entry wins.
 """
 import importlib
 import importlib.util
@@ -66,7 +68,9 @@ class TrackerError(Exception):
 
 
 FACTORIES = {}
-BUILTIN = {"forgejo": "singlepane.adapters.forgejo.client", "acmetrack": "singlepane.adapters.acmetrack.client"}
+BUILTIN = {"forgejo": "singlepane.adapters.forgejo.client", "acmetrack": "singlepane_acmetrack"}
+CLONE = Path(__file__).resolve().parent.parent.parent
+BUNDLED = {"acmetrack": CLONE / "extras" / "singlepane-acmetrack"}      # transitional, with the `acmetrack` entry: HAR.60 removes both
 
 
 def register(name):
@@ -76,10 +80,27 @@ def register(name):
     return decorate
 
 
+def import_builtin(name):
+    """Imports the module of a built-in tracker; one with a folder in `BUNDLED` is looked for there when it is not importable."""
+    module = BUILTIN[name]
+    try:
+        importlib.import_module(module)       # registers its factory
+    except ModuleNotFoundError as error:
+        folder = BUNDLED.get(name)
+        if error.name != module or folder is None:
+            raise
+        if str(folder) not in sys.path:
+            sys.path.append(str(folder))
+        try:
+            importlib.import_module(module)
+        except ModuleNotFoundError as missing:
+            raise TrackerError(f"tracker {name!r}: module {module!r} is not importable and not in {folder}") from missing
+
+
 def build(project):
     """The tracker client of a project, from the factory registered under its `tracker` name."""
     if project.tracker not in FACTORIES and project.tracker in BUILTIN:
-        importlib.import_module(BUILTIN[project.tracker])       # registers its factory
+        import_builtin(project.tracker)
     if project.tracker not in FACTORIES:
         raise TrackerError(f"project {project.name}: tracker {project.tracker!r} is not registered "
                            f"(known: {', '.join(sorted({*FACTORIES, *BUILTIN}))}); list its module under `trackers` in the machine file")

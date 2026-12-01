@@ -18,12 +18,14 @@ harness = "singlepane.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["singlepane*", "agent_harness*"]
+exclude = ["extras*"]
 # regular packages only: the PEP 420 finder walks every folder, symlinks included, and a task worktree's docs/agents
 # link loops back into the tree
 namespaces = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = ["extras"]       # the extras suites run on their own: PYTHONPATH=extras/<name> pytest extras/<name>/tests
 pythonpath = ["."]
 
 [tool.setuptools.package-data]

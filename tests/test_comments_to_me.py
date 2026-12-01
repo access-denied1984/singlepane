@@ -156,6 +156,12 @@ class Pass(unittest.TestCase):
         self.assertEqual([c[c.index("--dedupe-key") + 1] for c in calls], ["harness:comment:acmetrack:n1"])
         self.assertEqual(len(board), before)
 
+    def test_a_acmetrack_event_is_pinned_under_the_key_it_always_had(self):
+        self.started()
+        self.run_pass(GitHub(), tracker=[self.event("n1")], name="acmetrack")
+        self.assertEqual([p["key"] for p in self.pins], ["acmetrack:n1"])
+        self.assertEqual(json.loads(self.state.read_text())["seen"], ["acmetrack:n1"])
+
     def test_two_trackers_with_the_same_event_id_are_both_pinned_once(self):
         self.started()
         for name in ("acme", "beta", "acme", "beta"):
