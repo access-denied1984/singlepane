@@ -175,7 +175,9 @@ def test_the_machine_notifier_writes_owner_texts_in_the_machine_language(capsys)
     from agent_harness import cli
     machine = SimpleNamespace(owner_channel=None, language={**language.DEFAULTS, "owner": "en"})
     cli.notifier(machine)(language.say("sync_done", number=1, title="T", target="main"))
-    assert "ℹ️ PR #1 “T”: main pulled in, the conflict is resolved." in capsys.readouterr().err
+    assert "[info] ℹ️ PR #1 “T”: main pulled in, the conflict is resolved." in capsys.readouterr().out
+    cli.notifier(machine)(language.say("no_release", project="p", error="e"))
+    assert "⛔ p: no release found (e)" in capsys.readouterr().err
 
 
 def test_a_waiting_item_announcement_uses_the_project_owner_language(tmp_path, monkeypatch):

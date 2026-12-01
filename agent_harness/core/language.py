@@ -15,6 +15,7 @@ class Text(str):
     key: str
     fields: dict
     localized: bool
+    project = None      # the project it was sent for (a name or a settings object), set where it is sent
 
     def render(self, language):
         return render(self, language)
@@ -63,12 +64,14 @@ def settings_of(project):
     return {**DEFAULTS, **(settings if isinstance(settings, dict) else {})}
 
 
-def localized(notify, language):
-    """`notify` that writes every `Text` it gets in `language`."""
+def localized(notify, language, project=None):
+    """`notify` that writes every `Text` it gets in `language` and stamps it with `project`."""
     def send(text, *args, **kwargs):
         text = render(text, language)
         if isinstance(text, Text):
             text.localized = True
+            if project is not None:
+                text.project = project
         return notify(text, *args, **kwargs)
     return send
 
@@ -107,6 +110,7 @@ RU = {
     "review_refused": "⛔ Ревью PR #{pr} ({author}) GitHub не принял ({error}); черновик: {file}.",
     "review_sent": "✅ Ревью PR #{pr} ({author}) отправлено.",
     "task_done": "{client}: задача сделана",
+    "retro_conflict": "⛔ retro: git rebase conflict — событие осталось в outbox.",
     # kanban_run
     "publish_title": "PR #{number} «{name}»: отправить правки и ответы ревьюеру?",
     "yes_no_publish": "Yes — отправить правки и ответы в PR, ревьюер проверит снова. No — ничего не отправлять.",
@@ -148,7 +152,7 @@ RU = {
     "what_local": "влить в локальный master",
     "what_pr": "открыть PR или запушить",
     # local_delivery
-    "ld_stop": "⛔ {ref} «{title}»: {text} Что сделать: скажи Hermes в чате «разберись с {id}».",
+    "ld_stop": "⛔ {ref} «{title}»: {text}",
     "ld_wait": "⏸ {ref} «{title}»: вливание ждёт: {why}. Пройдёт само, когда это уйдёт.",
     "ld_held": "карточку держит {holder}, а не {executor}; не вливаю.",
     "ld_nobody": "никто",
@@ -232,6 +236,7 @@ EN = {
     "review_refused": "⛔ Review of PR #{pr} ({author}) was refused by GitHub ({error}); draft: {file}.",
     "review_sent": "✅ Review of PR #{pr} ({author}) sent.",
     "task_done": "{client}: the task is done",
+    "retro_conflict": "⛔ retro: git rebase conflict — event left in outbox.",
     "publish_title": "PR #{number} “{name}”: send the fixes and replies to the reviewer?",
     "yes_no_publish": "Yes — send the fixes and replies to the PR, the reviewer checks again. No — send nothing.",
     "q_head": "The reviewer left {total} {remarks} on this PR. The agent fixed {fixed}.",
@@ -271,7 +276,7 @@ EN = {
                       "tell Hermes in the chat “sort out {id}”.",
     "what_local": "merge into the local master",
     "what_pr": "open the PR or push",
-    "ld_stop": "⛔ {ref} “{title}”: {text} What to do: tell Hermes in the chat “sort out {id}”.",
+    "ld_stop": "⛔ {ref} “{title}”: {text}",
     "ld_wait": "⏸ {ref} “{title}”: the merge waits: {why}. It passes by itself when that goes away.",
     "ld_held": "the card is held by {holder}, not by {executor}; not merging.",
     "ld_nobody": "nobody",
@@ -338,7 +343,7 @@ AUDIENCE = {
     "sync_done": "info", "doctor_fixed": "info", "item_waiting": "owner", "fix_started": "info",
     "health_stop": "orchestrator", "waiter_ready": "owner", "approval_message": "owner",
     "split_ready": "owner", "split_failed": "owner", "review_unreadable": "owner", "review_refused": "owner",
-    "review_sent": "info", "task_done": "info", "publish_title": "owner", "yes_no_publish": "owner",
+    "review_sent": "info", "task_done": "info", "retro_conflict": "owner", "publish_title": "owner", "yes_no_publish": "owner",
     "q_head": "owner", "remarks_one": "owner", "remarks_few": "owner", "remarks_many": "owner",
     "q_disputed": "owner", "q_none_disputed": "owner", "q_no_file": "owner", "q_reviewer_says": "owner",
     "q_remark": "owner", "q_owner_decides": "owner", "pr_replies": "info", "pr_asked_again": "info",

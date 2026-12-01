@@ -34,12 +34,9 @@ class Desktop(unittest.TestCase):
         key = lambda argv: argv[argv.index("--dedupe-key") + 1]
         self.assertEqual(key(one[0]), key(two[0]))
 
-    def test_pure_info_is_only_logged(self):
-        for text in ("▶️ ACME-1 «A» запущена.", "ℹ️ PR #1 «A»: исправлено замечаний: 2"):
-            with self.subTest(text=text):
-                calls, log = sent("desktop", text)
-                self.assertEqual(calls, [])
-                self.assertIn(text, log)
+    def test_a_plain_text_is_always_pinned(self):
+        calls, _ = sent("desktop", "ℹ️ ACME-1 «A» запущена.")
+        self.assertEqual(calls[0][:3], ["hermes", "corkboard", "add"])
 
     def test_another_channel_is_hermes_send(self):
         calls, _ = sent("telegram", "▶️ ACME-1 «A» запущена.")

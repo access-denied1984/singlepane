@@ -76,18 +76,15 @@ def tracker_for(project):
         raise config.ConfigError(str(error)) from error
 
 
-INFO = ("▶️", "ℹ️")   # messages that ask nothing of the owner
 LINK = re.compile(r"https?://\S+")
 
 
 def owner_argv(channel, text):
-    """The command that delivers an owner message, or None when it is only logged. Channel `desktop` (the work
-    laptop) pins it on the owner's corkboard in Hermes, one pin per message text, and logs pure info; any other
-    channel is a `hermes send` target (Telegram on the home server)."""
+    """The command that delivers an owner message. Channel `desktop` (the work
+    laptop) pins it on the owner's corkboard in Hermes, one pin per message text; any other channel is a
+    `hermes send` target (Telegram on the home server). What reaches it is already routed by audience (`notifier`)."""
     if channel != "desktop":
         return ["hermes", "send", "-q", "-t", channel, text]
-    if text.startswith(INFO):
-        return None
     argv = ["hermes", "corkboard", "add", " — ".join(line.strip() for line in text.splitlines() if line.strip())]
     link = LINK.search(text)
     if link:
@@ -97,16 +94,28 @@ def owner_argv(channel, text):
 
 def owner_in(notify, project):
     """`notify` that writes owner messages in the project's owner language."""
-    return language.localized(notify, language.settings_of(project)["owner"])
+    return language.localized(notify, language.settings_of(project)["owner"], project)
 
 
 def notifier(machine):
-    """Sends an owner message through the machine's owner channel (owner_argv)."""
+    """Sends a message by its audience (`language.audience`, with the project the text was stamped with): `info` is
+    printed to stdout, `owner` goes through the machine's owner channel (owner_argv), `orchestrator` goes to the owner
+    as `ask_hermes` carrying the text. A plain `str` always goes to the owner."""
     owner = language.settings_of(machine)["owner"]
+
+    def project_of(text):
+        project = getattr(text, "project", None)
+        return getattr(machine, "projects", {}).get(project) if isinstance(project, str) else project
 
     def notify(text):
         if not getattr(text, "localized", False):
             text = language.render(text, owner)
+        where = language.audience(text, project_of(text))
+        if where == "info":
+            print(f"[info] {text}")
+            return
+        if isinstance(text, language.Text) and language.AUDIENCE.get(text.key) == "orchestrator":
+            text = language.render(say("ask_hermes", text=text, error="", id=text.fields.get("id", "")), owner)
         argv = owner_argv(machine.owner_channel, text) if machine.owner_channel else None
         if not argv:
             print(f"[owner] {text}", file=sys.stderr)
@@ -117,7 +126,6 @@ def notifier(machine):
             print(f"harness: owner message not sent ({why}):\n{text}", file=sys.stderr)
             alarms.fallback(text, why)
     return notify
-
 
 
 def pick_pair(machine, args):
