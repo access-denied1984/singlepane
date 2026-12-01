@@ -103,6 +103,22 @@ class Silence(unittest.TestCase):
         own["comments"][0]["body"] = "BLOCKED: Need a decision"          # the board's own note of the block
         self.assertEqual(doctor.unanswered([own], NOW), ["ACME-7 X"])
 
+    def test_question_is_keyed_and_updated_for_each_blocked_task(self):
+        from unittest.mock import patch
+        task = self.task(20)
+        task["task"]["id"] = "t_123"
+        task["task"]["current_run_id"] = 42
+        task["events"][-1]["payload"] = {"reason": "Need a decision"}
+        calls = []
+        def read(*args):
+            return (0, [task["task"]]) if args[2] == "list" else (0, task)
+        with patch.object(doctor, "run_json", side_effect=read), patch.object(doctor.approvals, "ask", side_effect=lambda *a: calls.append(a)):
+            doctor.orchestrator_answers()
+            doctor.orchestrator_answers()
+        self.assertEqual([c[0] for c in calls], ["harness:blocked:t_123"] * 2)
+        self.assertIn("Need a decision", calls[0][2])
+        self.assertIn("42", calls[0][2])
+
     def test_triage_and_comments_do_not_end_the_report(self):
         triage = self.task(20)
         triage["task"]["status"] = "triage"

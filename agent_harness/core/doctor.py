@@ -18,6 +18,7 @@ from pathlib import Path
 from ..accounts.endpoint import Reading
 from ..accounts.governor import pressure, verdict
 from ..accounts.usage import UsageError, read_pool
+from . import approvals
 
 OWNER_MADE = ("Stopped by the owner", "Paused by the owner")
 SILENCE = timedelta(minutes=15)
@@ -239,7 +240,16 @@ def orchestrator_answers():
             c, card = run_json("hermes", "kanban", "show", task["id"], "--json")
             if c == 0:
                 shown.append(card)
-    silent = unanswered(shown, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    silent = unanswered(shown, now)
+    for card in shown:
+        if not unanswered([card], now):
+            continue
+        task = card["task"]
+        event = [e for e in card.get("events", []) if e.get("kind") in ("blocked", "block_loop_detected")][-1]
+        reason = (event.get("payload") or {}).get("reason") or "—"
+        question = f"Причина: {reason}\nЗапуск harness: {task.get('current_run_id') or event.get('run_id') or '—'}\nНужно продолжить?"
+        approvals.ask(f"harness:blocked:{task['id']}", task.get("title") or task["id"], question)
     return not silent, "tasks still blocked or in triage after 15 minutes: " + "; ".join(silent)
 
 
