@@ -9,6 +9,8 @@ the first `build` that asks for them.
 """
 import importlib
 import importlib.util
+import re
+import sys
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -84,11 +86,34 @@ def build(project):
     return FACTORIES[project.tracker](project)
 
 
+DOTTED = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+
+
 def load_plugins(paths):
-    """Imports the modules that register more trackers. They run with the harness's rights: list only your own."""
+    """Imports the modules that register more trackers. They run with the harness's rights: list only your own.
+
+    An entry is a `.py` file, a directory with an `__init__.py` (its parent goes on `sys.path`, the package is
+    imported by its folder name) or the dotted name of an importable module.
+    """
     for raw in paths or ():
-        path = Path(raw).expanduser()
-        spec = importlib.util.spec_from_file_location(f"harness_tracker_{path.stem}", path)
-        if spec is None or spec.loader is None or not path.is_file():
-            raise TrackerError(f"tracker module {path} cannot be loaded")
-        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+        entry = str(raw)
+        path = Path(entry).expanduser()
+        try:
+            if path.is_file() and path.suffix == ".py":
+                spec = importlib.util.spec_from_file_location(f"harness_tracker_{path.stem}", path)
+                if spec is None or spec.loader is None:
+                    raise TrackerError(f"tracker module {entry!r} cannot be loaded")
+                spec.loader.exec_module(importlib.util.module_from_spec(spec))
+            elif path.is_dir():
+                if not (path / "__init__.py").is_file():
+                    raise TrackerError(f"tracker module {entry!r} is a directory without an __init__.py")
+                parent = str(path.resolve().parent)
+                if parent not in sys.path:
+                    sys.path.insert(0, parent)
+                importlib.import_module(path.resolve().name)
+            elif DOTTED.fullmatch(entry):
+                importlib.import_module(entry)
+            else:
+                raise TrackerError(f"tracker module {entry!r} is not a .py file, a package directory or a module name")
+        except ImportError as error:
+            raise TrackerError(f"tracker module {entry!r} cannot be imported: {error}") from error

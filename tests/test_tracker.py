@@ -116,3 +116,57 @@ class Registry(unittest.TestCase):
             tracker.build(SimpleNamespace(name="p", tracker="nope"))
         self.assertIn("forgejo", str(error.exception))
         self.assertIn("acmetrack", str(error.exception))
+
+
+REGISTERING = "from singlepane.ports import tracker\n\n@tracker.register({name!r})\ndef build(project):\n    return ({name!r}, project.name)\n"
+
+
+class Plugins(unittest.TestCase):
+    """An entry of `trackers = [...]`: a `.py` file, a package directory or a dotted module name."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = Path(tempfile.mkdtemp())
+        self.path, self.modules = list(sys.path), set(sys.modules)
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        import shutil
+        sys.path[:] = self.path
+        for name in set(sys.modules) - self.modules:
+            del sys.modules[name]
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def built(self, name):
+        from types import SimpleNamespace
+        self.addCleanup(tracker.FACTORIES.pop, name, None)
+        return tracker.build(SimpleNamespace(name="p", tracker=name))
+
+    def test_a_dotted_module_name_is_imported(self):
+        (self.dir / "acme_dotted.py").write_text(REGISTERING.format(name="dotted"))
+        sys.path.insert(0, str(self.dir))
+        tracker.load_plugins(["acme_dotted"])
+        self.assertEqual(self.built("dotted"), ("dotted", "p"))
+
+    def test_a_package_directory_is_imported_by_its_folder_name_from_its_parent(self):
+        package = self.dir / "acme_package"
+        package.mkdir()
+        (package / "__init__.py").write_text(REGISTERING.format(name="packaged"))
+        tracker.load_plugins([package])
+        self.assertEqual(self.built("packaged"), ("packaged", "p"))
+        self.assertIn(str(self.dir.resolve()), sys.path)
+        self.assertIn("acme_package", sys.modules)
+
+    def test_a_py_file_is_loaded_as_before(self):
+        (self.dir / "mine.py").write_text(REGISTERING.format(name="filed"))
+        tracker.load_plugins([str(self.dir / "mine.py")])
+        self.assertEqual(self.built("filed"), ("filed", "p"))
+
+    def test_anything_else_raises_a_tracker_error_naming_the_entry(self):
+        (self.dir / "bare").mkdir()
+        (self.dir / "notes.txt").write_text("x")
+        for entry in (str(self.dir / "bare"), str(self.dir / "notes.txt"), str(self.dir / "gone.py"),
+                      "no_such_module_here", "two words", "a/b"):
+            with self.subTest(entry=entry), self.assertRaises(tracker.TrackerError) as error:
+                tracker.load_plugins([entry])
+            self.assertIn(entry, str(error.exception))

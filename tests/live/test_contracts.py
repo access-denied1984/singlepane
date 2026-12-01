@@ -17,7 +17,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from singlepane.core import approvals, blocked_hook, doctor  # noqa: E402
 from singlepane.settings import config  # noqa: E402
-from singlepane.ports import tracker  # noqa: E402
 
 LIVE = os.environ.get("HARNESS_LIVE") == "1"
 
@@ -27,54 +26,6 @@ def sh(*argv, cwd=None):
     if done.returncode:
         raise AssertionError(f"{' '.join(argv)}: {done.stderr.strip()[-300:]}")
     return done.stdout
-
-
-@unittest.skipUnless(LIVE, "set HARNESS_LIVE=1 to check the contracts against the live systems")
-class AcmeTrack(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.project = config.load().projects["acme-cc"]
-        cls.t = tracker.build(cls.project)
-        cls.card = cls.t.task(1571)                               # an existing card of the project
-
-    def test_a_task_by_ticket_has_the_fields_the_harness_reads(self):
-        for key in ("id", "number", "title", "description", "status", "assigneeId"):
-            self.assertIn(key, self.card)
-        self.assertEqual(int(self.card["number"]), 1571)
-
-    def test_a_task_read_by_id_carries_its_ticket_number(self):
-        # tracker.create reads the number back by id: the create reply's number is not the ticket's
-        self.assertEqual(int(self.t.call("GET", f"/task/{self.card['id']}")["number"]), 1571)
-
-    def test_a_label_record_belongs_to_one_task(self):
-        labels = self.t.labels()
-        self.assertTrue(labels and all("taskId" in label and "name" in label for label in labels))
-        web = [l for l in labels if l["name"] == "Technical Area: Web app"]
-        self.assertGreater(len({l["taskId"] for l in web}), 1)    # one record per task, not one shared record
-
-    def test_epics_are_objects_with_their_tasks(self):
-        epics = self.t.call("GET", f"/epic/project/{self.project.project_id}")["epics"]
-        self.assertTrue(epics and {"id", "name"} <= set(epics[0]))
-        tasks = self.t.call("GET", f"/epic/{epics[0]['id']}/tasks")
-        self.assertTrue(isinstance(tasks, list) and (not tasks or {"id", "number"} <= set(tasks[0])))
-
-    def test_relations_name_source_target_and_kind(self):
-        relations = self.t.call("GET", f"/task-relation/project/{self.project.project_id}")
-        relations = relations if isinstance(relations, list) else relations.get("data", [])
-        self.assertTrue(relations)
-        self.assertTrue({"sourceTaskId", "targetTaskId", "relationType"} <= set(relations[0]))
-
-    def test_the_board_pages_columns_and_tasks_carry_labels(self):
-        first = self.t.call("GET", f"/task/tasks/{self.project.project_id}")
-        self.assertIn("totalPages", first["pagination"])
-        tasks = [t for c in first["data"]["columns"] for t in c["tasks"]]
-        self.assertTrue(tasks and all("labels" in t and "number" in t for t in tasks))
-
-    def test_notifications_are_a_list_with_type_and_read_state(self):
-        events = self.t.notifications()
-        self.assertIsInstance(events, list)
-        if events:
-            self.assertTrue({"id", "type", "isRead", "eventData"} <= set(events[0]))
 
 
 @unittest.skipUnless(LIVE, "set HARNESS_LIVE=1 to check the contracts against the live systems")

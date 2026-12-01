@@ -36,12 +36,17 @@ def to_me(gh, comment, me, pr_fixes, review):
     return gh.author_of(comment["issue_url"]).lower() == me.lower()
 
 
-def run(gh, me, tracker_events, state_path, pin, pr_fixes, now):
-    """One pass; `pin({"key", "title", "link"})` puts one note on the corkboard (deduplicated by its key there)."""
+def qualified(tracker, key):
+    """A stored notification key is `<tracker>:<id>`; a plain id is one an earlier version stored for this project's tracker."""
+    return key if ":" in key else f"{tracker}:{key}"
+
+
+def run(gh, me, tracker_events, state_path, pin, pr_fixes, now, *, tracker):
+    """One pass over the project's `tracker` (its name); `pin({"key", "title", "link"})` puts one note on the corkboard (deduplicated by its key there)."""
     state_path = Path(state_path)
     state = json.loads(state_path.read_text()) if state_path.exists() else None
     if state is None:
-        state = {"since": now, "seen": [e["id"] for e in tracker_events]}
+        state = {"since": now, "seen": [f"{tracker}:{e['id']}" for e in tracker_events]}
         state_path.parent.mkdir(parents=True, exist_ok=True)
         state_path.write_text(json.dumps(state))
         return []
@@ -54,14 +59,15 @@ def run(gh, me, tracker_events, state_path, pin, pr_fixes, now):
         where = gh.title_of(comment["pull_request_url" if review else "issue_url"])
         pinned.append({"key": f"gh:{comment['id']}", "link": comment["html_url"],
                        "title": f"💬 {comment['user']['login']} в «{short(where, 60)}»: {short(comment.get('body'))}"})
-    seen = set(state["seen"])
+    seen = {qualified(tracker, key) for key in state["seen"]}
     for event in tracker_events:
-        if event["id"] in seen or event.get("isRead") or not any(t in event["type"] for t in TRACKER_TYPES):
+        key = f"{tracker}:{event['id']}"
+        if key in seen or event.get("isRead") or not any(t in event["type"] for t in TRACKER_TYPES):
             continue
-        seen.add(event["id"])
+        seen.add(key)
         data = event.get("eventData") or {}
         text = short(event.get("content") or data.get("comment") or data.get("content") or "")
-        pinned.append({"key": f"acmetrack:{event['id']}", "link": data.get("url"),
+        pinned.append({"key": key, "link": data.get("url"),
                        "title": f"💬 Трекер, «{short(data.get('taskTitle') or '', 60)}»" + (f": {text}" if text else "")})
     for note in pinned:
         pin(note)
