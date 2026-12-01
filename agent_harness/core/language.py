@@ -14,6 +14,7 @@ class Text(str):
     """A message in the default language that can be rendered in another one."""
     key: str
     fields: dict
+    localized: bool
 
     def render(self, language):
         return render(self, language)
@@ -65,7 +66,10 @@ def settings_of(project):
 def localized(notify, language):
     """`notify` that writes every `Text` it gets in `language`."""
     def send(text, *args, **kwargs):
-        return notify(render(text, language), *args, **kwargs)
+        text = render(text, language)
+        if isinstance(text, Text):
+            text.localized = True
+        return notify(text, *args, **kwargs)
     return send
 
 

@@ -105,7 +105,8 @@ def notifier(machine):
     owner = language.settings_of(machine)["owner"]
 
     def notify(text):
-        text = language.render(text, owner)
+        if not getattr(text, "localized", False):
+            text = language.render(text, owner)
         argv = owner_argv(machine.owner_channel, text) if machine.owner_channel else None
         if not argv:
             print(f"[owner] {text}", file=sys.stderr)

@@ -41,6 +41,19 @@ def test_render_and_localized_preserve_outer_identity_and_fields():
     assert language.render(sent[0], "ru") == text
 
 
+@pytest.mark.parametrize("project_language,machine_language", [("en", "ru"), ("ru", "en")])
+def test_project_language_survives_owner_delivery(monkeypatch, project_language, machine_language):
+    from agent_harness import cli
+
+    commands = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda argv, **kwargs: commands.append(argv) or SimpleNamespace(returncode=0))
+    machine = SimpleNamespace(language={"owner": machine_language}, owner_channel="telegram")
+    project = SimpleNamespace(language={"owner": project_language})
+    text = language.say("item_gate_question", ref="S-1", title="Title", names="item")
+    cli.owner_in(cli.notifier(machine), project)(text)
+    assert commands[0][-1] == language.render(text, project_language)
+
+
 def test_audience_uses_outer_key_and_project_overrides():
     text = language.say("ld_wait", ref="R", title="T", why=language.say("ld_owner_word", branch="b", target="m", head="h"))
     assert language.audience(text, None) == "info"
