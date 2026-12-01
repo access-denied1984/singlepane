@@ -963,12 +963,15 @@ def run_install(args):
             if gone.returncode:
                 print(f"{command}: pip uninstall {pathinstall.OLD_DISTRIBUTION} failed:\n{gone.stderr[-500:]}", file=sys.stderr)
                 return 1
-        pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
-                             capture_output=True, text=True, timeout=120)
-        if pip.returncode:
-            print(f"{command}: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
-            return 1
-        print(f"{command}: installed with pip")
+        if pathinstall.installed_from(clone_dir):
+            print(f"{command}: already installed with pip, unchanged")
+        else:
+            pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir)],
+                                 capture_output=True, text=True, timeout=120)
+            if pip.returncode:
+                print(f"{command}: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
+                return 1
+            print(f"{command}: installed with pip")
     else:
         target, stale = pathinstall.site_dirs()
         changed = pathinstall.install_without_pip(clone_dir, sys.executable, pathinstall.user_bin(), target, stale,

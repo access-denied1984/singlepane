@@ -20,6 +20,19 @@ class _Alias(importlib.abc.Loader):
     def exec_module(self, module):
         """The module ran under its own name."""
 
+    def get_code(self, fullname):
+        """`python -m agent_harness.X.Y` (runpy) runs the code of the module under its new name."""
+        return self._real().get_code(self.module.__name__)
+
+    def get_source(self, fullname):
+        return self._real().get_source(self.module.__name__)
+
+    def is_package(self, fullname):
+        return hasattr(self.module, "__path__")
+
+    def _real(self):
+        return self.module.__spec__.loader
+
 
 class AliasFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):

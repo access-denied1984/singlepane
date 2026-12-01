@@ -5,18 +5,22 @@ runs ``python -P -m singlepane``; the ``.pth`` file makes ``import singlepane`` 
 from any directory. Both are rewritten only when their text differs; the ``.pth`` of the old name is removed.
 """
 import importlib.metadata
+import json
 import os
 import shlex
 import subprocess
 import site
 import sys
 import sysconfig
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from ..settings.names import ENV_PROG
 
 PTH_NAME = "singlepane.pth"
 OLD_PTH_NAME = "agent-harness.pth"
+DISTRIBUTION = "singlepane"
 OLD_DISTRIBUTION = "agent-harness"
 
 
@@ -31,6 +35,22 @@ def old_distribution_installed():
     except importlib.metadata.PackageNotFoundError:
         return False
     return True
+
+
+def installed_from(clone, path=None):
+    """True when the distribution `singlepane` is installed here as an editable install of `clone` (pip's
+    `direct_url.json` names the directory); `path` limits the search to those directories."""
+    for dist in importlib.metadata.distributions(name=DISTRIBUTION, path=path) if path is not None \
+            else importlib.metadata.distributions(name=DISTRIBUTION):
+        try:
+            direct = json.loads(dist.read_text("direct_url.json") or "{}")
+        except ValueError:
+            continue
+        url = urllib.parse.urlparse(direct.get("url", ""))
+        if direct.get("dir_info", {}).get("editable") and url.scheme == "file" \
+                and Path(urllib.request.url2pathname(url.path)).resolve() == Path(clone).resolve():
+            return True
+    return False
 
 
 def user_bin():

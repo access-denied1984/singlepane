@@ -20,12 +20,14 @@ from singlepane.core import pathinstall  # noqa: E402
 from singlepane.settings import config, names  # noqa: E402
 
 CONFIG_REPO = CLONE / "tests" / "fixtures" / "config_repo"
+OFFLINE_MARKS = ("Could not find a version that satisfies the requirement setuptools", "No matching distribution found for setuptools",
+                 "Temporary failure in name resolution", "Network is unreachable")   # the only external prerequisite
 CONFIG_VARIABLES = (config.ENV_CONFIG, config.ENV_CONFIG_OLD, "PYTHONPATH", names.ENV_PROG)
 
 
-def python(*args, env=None, cwd=None):
+def python(*args, env=None, cwd=None, stdin=None):
     base = {k: v for k, v in os.environ.items() if k not in CONFIG_VARIABLES}
-    return subprocess.run([sys.executable, *args], capture_output=True, text=True, cwd=cwd,
+    return subprocess.run([sys.executable, *args], capture_output=True, text=True, cwd=cwd, input=stdin,
                           env={**base, "PYTHONPATH": str(CLONE), **(env or {})}, timeout=120)
 
 
@@ -51,6 +53,21 @@ class AgentHarnessAlias(unittest.TestCase):
         done = python("-c", "import agent_harness.no_such_module")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("ModuleNotFoundError", done.stderr)
+
+    def test_the_old_hook_entry_points_run_as_before(self):
+        """Hook settings written earlier run `python -m agent_harness.core.<module>`; each reaches the handler."""
+        for module in ("blocked_hook", "owner_decision", "review_cap"):
+            with self.subTest(module=module):
+                old = python("-m", f"agent_harness.core.{module}", env={"HOME": "/nonexistent"}, stdin="{}")
+                new = python("-m", f"singlepane.core.{module}", env={"HOME": "/nonexistent"}, stdin="{}")
+                self.assertEqual(old.returncode, 0, old.stderr)
+                self.assertNotIn("Traceback", old.stderr)
+                self.assertEqual((old.returncode, old.stdout), (new.returncode, new.stdout))
+
+    def test_a_module_run_by_the_old_name_sees_its_own_arguments(self):
+        done = python("-m", "agent_harness.core.architect_split")
+        self.assertIn("IndexError", done.stderr)   # it ran the module's own code, with no arguments
+        self.assertNotIn("get_code", done.stderr)
 
     def test_the_old_module_runs_the_same_command(self):
         done = python("-P", "-m", "agent_harness", "--help")
@@ -229,6 +246,7 @@ class InstallBranches(unittest.TestCase):
         buffer = io.StringIO()
         with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=have_pip), \
                 mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=old_installed), \
+                mock.patch("singlepane.cli.pathinstall.installed_from", return_value=False), \
                 mock.patch("singlepane.cli.pathinstall.site_dirs", return_value=(self.site, self.other_site)), \
                 mock.patch("singlepane.cli.pathinstall.user_bin", return_value=self.bin), \
                 mock.patch("singlepane.cli.command_names.invoked", return_value=command), \
@@ -277,11 +295,45 @@ class InstallBranches(unittest.TestCase):
         self.assertIn("unchanged", out)
         self.assertEqual(stamps, {p: p.stat().st_mtime_ns for p in files})
 
-    def test_a_second_run_with_pip_has_no_uninstall_left(self):
-        _, _, first = self.run_install("singlepane", True, old_installed=True)
-        _, _, second = self.run_install("singlepane", True, old_installed=False)   # the old one is gone after the first
-        self.assertEqual([c.args[0][3] for c in first.call_args_list], ["uninstall", "install"])
-        self.assertEqual([c.args[0][3] for c in second.call_args_list], ["install"])
+    def test_a_second_run_with_pip_changes_nothing(self):
+        """Fake pip state: the first run removes the old distribution and installs the clone; the second finds the
+        clone installed and runs no pip command at all."""
+        state = {"old": True, "clone": False}
+
+        def fake_run(command, **_):
+            if command[3] == "uninstall":
+                state["old"] = False
+            if command[3] == "install":
+                state["clone"] = True
+            return mock.Mock(returncode=0, stderr="")
+
+        def run_once():
+            runs = mock.Mock(side_effect=fake_run)
+            with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
+                    mock.patch("singlepane.cli.pathinstall.old_distribution_installed", side_effect=lambda: state["old"]), \
+                    mock.patch("singlepane.cli.pathinstall.installed_from", side_effect=lambda clone: state["clone"]), \
+                    mock.patch("singlepane.cli.command_names.invoked", return_value="singlepane"), \
+                    mock.patch("singlepane.cli.subprocess.run", runs), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.run_install(self.args()), 0)
+            return [c.args[0][3] for c in runs.call_args_list], out.getvalue()
+
+        first, _ = run_once()
+        second, said = run_once()
+        self.assertEqual(first, ["uninstall", "install"])
+        self.assertEqual(second, [])
+        self.assertIn("unchanged", said)
+
+    def test_a_clone_installed_by_pip_is_recognised_by_its_metadata(self):
+        site_dir = self.home / "pip-site"
+        info = site_dir / "singlepane-0.1.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text("Metadata-Version: 2.1\\nName: singlepane\\nVersion: 0.1\\n")
+        (info / "direct_url.json").write_text(json.dumps({"url": CLONE.as_uri(), "dir_info": {"editable": True}}))
+        self.assertTrue(pathinstall.installed_from(CLONE, path=[str(site_dir)]))
+        self.assertFalse(pathinstall.installed_from(self.home / "another-clone", path=[str(site_dir)]))
+        self.assertFalse(pathinstall.installed_from(CLONE, path=[str(self.home / "empty")]))
+        (info / "direct_url.json").write_text(json.dumps({"url": CLONE.as_uri(), "dir_info": {}}))
+        self.assertFalse(pathinstall.installed_from(CLONE, path=[str(site_dir)]))   # a plain copy is not the clone
 
 
 class BuiltWheel(unittest.TestCase):
@@ -294,9 +346,11 @@ class BuiltWheel(unittest.TestCase):
         env["HOME"] = str(tmp / "home")
         run = lambda *args: subprocess.run(args, capture_output=True, text=True, env=env, cwd=tmp, timeout=300)
         built = run(sys.executable, "-m", "pip", "wheel", "--no-deps", "-q", "-w", str(tmp / "dist"), str(CLONE))
-        if built.returncode:
-            self.skipTest(f"no build tool reachable: {built.stderr.strip()[-200:]}")
-        wheel = next((tmp / "dist").glob("singlepane-*.whl"))
+        if built.returncode and any(mark in built.stderr for mark in OFFLINE_MARKS):
+            self.skipTest(f"the build backend cannot be fetched here: {built.stderr.strip()[-200:]}")
+        self.assertEqual(built.returncode, 0, f"the project's wheel did not build:\n{built.stderr[-1500:]}")
+        wheel = next((tmp / "dist").glob("singlepane-*.whl"), None)
+        self.assertIsNotNone(wheel, "no singlepane wheel was produced")
         venv = tmp / "venv"
         self.assertEqual(run(sys.executable, "-m", "venv", str(venv)).returncode, 0)
         python_ = str(venv / "bin" / "python")
