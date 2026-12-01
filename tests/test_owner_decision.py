@@ -42,6 +42,55 @@ class Decide(unittest.TestCase):
 
 
 class Run(unittest.TestCase):
+    def test_blocked_question_answer_is_delivered_and_unblocks(self):
+        shown = task([blocked(10)], [])
+        calls = []
+        def kanban(*args):
+            calls.append(args)
+            if args[0] == "list": return [{"id": "t_1"}]
+            if args[0] == "show": return shown
+            if args[0] == "comment": shown["comments"].append(said(20, args[2]))
+            return "ok"
+        owner_decision.run(kanban, response=lambda key: ("no", "Reason", 15, None) if ":blocked:" in key else None, wake=lambda _: None)
+        self.assertIn("Owner decision: no — Reason", shown["comments"][0]["body"])
+        self.assertIn(("unblock", "t_1"), calls)
+
+    def test_split_yes_is_delivered_once_and_wakes_orchestrator(self):
+        shown = task([blocked(10)], [])
+        calls = []
+        def kanban(*args):
+            calls.append(args)
+            if args[0] == "list": return [{"id": "t_1"}]
+            if args[0] == "show": return shown
+            if args[0] == "comment":
+                shown["comments"].append(said(20, args[2]))
+                return "ok"
+            return "ok"
+        def response(key):
+            return ("yes", "", 15, "file:///draft") if key == "harness:split:t_1" else None
+        wakes = []
+        owner_decision.run(kanban, response=response, wake=wakes.append)
+        owner_decision.run(kanban, response=response, wake=wakes.append)
+        self.assertEqual(len([c for c in calls if c[0] == "comment"]), 1)
+        self.assertIn("file:///draft", shown["comments"][0]["body"])
+        self.assertIn("tracker write pending", shown["comments"][0]["body"])
+        self.assertNotIn(("unblock", "t_1"), calls)
+        self.assertEqual(len(wakes), 1)
+
+    def test_split_no_records_reason_without_unblocking(self):
+        shown = task([blocked(10)], [])
+        calls = []
+        def kanban(*args):
+            calls.append(args)
+            if args[0] == "list": return [{"id": "t_1"}]
+            if args[0] == "show": return shown
+            return "ok"
+        wakes = []
+        owner_decision.run(kanban, response=lambda key: ("no", "Нужны правки", 15, "file:///draft") if ":split:" in key else None, wake=wakes.append)
+        self.assertTrue(any(c[0] == "comment" and "Нужны правки" in c[2] for c in calls))
+        self.assertFalse(any(c[0] == "unblock" for c in calls))
+        self.assertEqual(wakes, [])
+
     def test_only_answered_blocked_tasks_are_unblocked_and_a_quiet_board_costs_one_list(self):
         calls = []
         boards = {"t_1": task([blocked(10)], [said(20, "Owner decision: Yes")]),
