@@ -520,7 +520,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False):
     if health["stop"]:
         budget, why = 0, say("health_stop", names="; ".join(p["name"] for p in health["problems"] if p["blocking"]))
     controls_file = controls_path_of_mode(mode_file)
-    if not dry_run and any(controls.load(controls_file, name)["jobs"]["review_colleagues"] for name in machine.projects):
+    if not dry_run and (Path(REVIEW_DRAFTS).exists() or
+                        any(controls.load(controls_file, name)["jobs"]["review_colleagues"] for name in machine.projects)):
         try:
             colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify),
                                   colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects=machine.projects,
