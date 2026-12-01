@@ -1,40 +1,35 @@
-"""No tracked file outside `extras/` names a private project, machine or host (`tests/deny_terms.txt`).
+"""No tracked file outside `extras/` names a private project, machine or host.
 
-The same test runs on the public tree, where `extras/` no longer exists."""
-import subprocess
+The list of names lives on the machine (`singlepane.core.deny_terms`), never in the repository. Without the file the
+checks are skipped, unless `SINGLEPANE_DENY_TERMS_REQUIRED=1` makes a missing file a failure. The same test runs on
+the public tree, where `extras/` no longer exists."""
+import os
 import unittest
 from pathlib import Path
 
+from singlepane.core import deny_terms
+
 ROOT = Path(__file__).resolve().parents[1]
-LIST = "tests/deny_terms.txt"
-
-
-def terms() -> list[str]:
-    lines = (ROOT / LIST).read_text(encoding="utf-8").splitlines()
-    return [t.strip().lower() for t in lines if t.strip()]
-
-
-def tracked() -> list[str]:
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    return [p for p in out.split("\0") if p and p != LIST and not p.startswith("extras/") and (ROOT / p).is_file()]
+LIST = deny_terms.path()
+REQUIRED = os.environ.get("SINGLEPANE_DENY_TERMS_REQUIRED") == "1"
 
 
 class DenyTermsTest(unittest.TestCase):
+    def setUp(self):
+        if not LIST.is_file():
+            message = f"no private-name list at {LIST}; set SINGLEPANE_DENY_TERMS"
+            if REQUIRED:
+                self.fail(message)
+            self.skipTest(message)
+
     def test_list_has_terms(self):
-        self.assertTrue(terms())
+        self.assertTrue(deny_terms.load(LIST))
 
     def test_no_tracked_path_names_a_term(self):
-        found = [p for p in tracked() if any(t in p.lower() for t in terms())]
-        self.assertEqual(found, [])
+        self.assertEqual(deny_terms.find_paths(ROOT, deny_terms.load(LIST)), [])
 
     def test_no_tracked_file_names_a_term(self):
-        wanted, found = terms(), []
-        for path in tracked():
-            text = (ROOT / path).read_bytes().decode("utf-8", "replace").lower()
-            for n, line in enumerate(text.splitlines(), 1):
-                if any(t in line for t in wanted):
-                    found.append(f"{path}:{n}")
-        self.assertEqual(found, [])
+        self.assertEqual(deny_terms.find_lines(ROOT, deny_terms.load(LIST)), [])
 
 
 if __name__ == "__main__":

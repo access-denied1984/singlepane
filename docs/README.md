@@ -373,6 +373,12 @@ GitHub login, worker hooks, tick timer, GitHub watch, the desktop tab's copy, bl
 (read-only, one corkboard pin dismissed at once). Run it after a change at a boundary and before Start after an
 update of Hermes; a failing contract means the matching fakes are wrong too.
 
+The list of private names (`tests/test_deny_terms.py`) is not in the repository: it is the file `deny_terms.txt` in
+the machine folder (`~/.config/singlepane/`, or `~/.config/agent-harness/` before the move), one term per line,
+compared case-insensitively as substrings. `SINGLEPANE_DENY_TERMS=<file>` points to another file. A machine without
+the file skips the check; `SINGLEPANE_DENY_TERMS_REQUIRED=1` makes a missing file a failure (set it in the project's
+`verify`).
+
 ### Structured `[statuses]` (card process as data)
 
 A project whose `[statuses]` has `events`, `definitions` and `form` tables (e.g. `projects/acme.toml`) gets a
