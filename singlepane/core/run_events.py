@@ -1,0 +1,372 @@
+"""The handlers of the events of a run (Annex T of issue #23) and the triggers that feed them.
+
+`kanban_run.sweep` used to walk every run and handle it in one function. The handling is split by event:
+
+- `board.task_done`: the run's delivery (`kanban_run.deliver`: verify, push, PR, local merge) when its phase is one of
+  the delivery phases; in any other phase the event is recorded on the run and changes nothing.
+- `run.resume`: what a waiting run does by itself (items resume, the orchestrator's wake, publishing the owner's
+  decisions, the checkpoint of a batch, the watch of an open PR) and the delivery of a run whose board task is done.
+- `reconcile.subject`: reads the run's board task and emits the event that differs (`board.task_done`) or
+  `run.resume` for a run that waits in a resumable phase. It acts on nothing itself.
+
+Triggers (the tick, `kanban sweep`, `kanban deliver`, the board hook) append events and dispatch them
+(`events.dispatch`): one handler per lock key at a time.
+"""
+import json
+import subprocess
+import uuid
+from datetime import datetime, timezone
+
+from . import alarms, events, item_gate, kanban_run, language, projection
+from .handoff import HandoffError
+from .language import say
+from ..adapters.github.git_tools import TargetError
+
+DELIVER_PHASES = ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING")
+ENDED = ("DECLINED", "SYNCED", "NO_CHANGES", "PREPARE_FAILED")      # nothing left to do, nothing to reconcile
+IGNORED_KEPT = 20
+UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, kanban_run.KanbanError)
+
+
+def now_text():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Handlers:
+    """The handlers of `board.task_done`, `run.resume` and `reconcile.subject` over the collaborators of a delivery
+    (the same ones `kanban_run.sweep` takes; a collaborator left `None` is looked up in `kanban_run` when it is
+    used). `changed` collects `{run: phase}` of what the handlers moved."""
+
+    def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
+                 merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
+                 wake_stopped=None, fast_forward=None, strict=False):
+        self.projects = {project.name: project for project in projects}
+        self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
+        self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
+                                  latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
+                                  fast_forward=fast_forward)
+        self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
+        self.strict = strict       # a failed delivery raises (the event is retried) instead of telling the owner
+        self.changed = {}
+        self.releases = {}
+
+    def use(self, name):
+        found = self.collaborators[name]
+        if found is not None:
+            return found
+        return {"open_pr": lambda: kanban_run.gh_open_pr, "pr_view": lambda: kanban_run.gh_pr_view,
+                "gate": lambda: kanban_run.no_gate, "post": lambda: None, "merge": lambda: kanban_run.gh_merge,
+                "latest_release": lambda: kanban_run.latest_of, "is_ancestor": lambda: kanban_run.git_is_ancestor,
+                "retarget": lambda: kanban_run.gh_retarget,
+                "fast_forward": lambda: kanban_run.clone_sync.fast_forward}[name]()
+
+    def table(self):
+        return {"board.task_done": self.board_task_done, "run.resume": self.run_resume,
+                "reconcile.subject": self.reconcile_subject}
+
+    # ---- what every handler starts with
+
+    def start(self, record):
+        """`(project, state_dir, notify, run)` of an event, or None when the event is of no run this machine acts on."""
+        project = self.projects.get(record["project"])
+        run_id = record.get("run")
+        if project is None or run_id is None:
+            return None
+        state_dir = self.state_dir_of(project.repo)
+        if not (kanban_run.runs_dir(state_dir) / f"{run_id}.json").exists():
+            return None
+        notify = language.localized(self.told, language.settings_of(project)["owner"], project)
+        return project, state_dir, notify, kanban_run.load(state_dir, run_id)
+
+    def latest(self, project, notify):
+        """The release a PR goes to now, resolved once per pass for the project; `TargetError` (told to the owner
+        once) when there is none. A manual delivery (`strict`) leaves it to `kanban_run.deliver`, which asks itself."""
+        if self.strict:
+            return None
+        if project.name not in self.releases:
+            try:
+                self.releases[project.name] = (None if project.delivery == "local"    # a local base is no release
+                                               else self.use("latest_release")(project), None)
+            except TargetError as error:
+                self.releases[project.name] = (None, error)
+                notify(say("no_release", project=project.name, error=error))
+        found, error = self.releases[project.name]
+        if error is not None:
+            raise error
+        return found
+
+    def preflight(self, project):
+        """False (and the owner told) when the project has no release to deliver to: its runs are not handled."""
+        try:
+            self.latest(project, language.localized(self.told, language.settings_of(project)["owner"], project))
+        except TargetError:
+            return False
+        return True
+
+    def ignore(self, state_dir, s, record):
+        """An event the run's phase has no transition for is recorded on the run and changes nothing."""
+        seen = [*(s.get("ignored_events") or []), {"id": record["id"], "kind": record["kind"], "phase": s["phase"],
+                                                   "at": now_text()}]
+        kanban_run.write(state_dir, s, ignored_events=seen[-IGNORED_KEPT:])
+
+    # ---- board.task_done
+
+    def board_task_done(self, record):
+        found = self.start(record)
+        if found is None:
+            return
+        project, state_dir, notify, s = found
+        if s["phase"] not in DELIVER_PHASES:
+            self.ignore(state_dir, s, record)
+            return
+        try:
+            latest = self.latest(project, notify)
+        except TargetError:
+            return
+        self.deliver(project, state_dir, s, latest, notify)
+
+    def deliver(self, project, state_dir, s, latest, notify):
+        try:
+            phase = kanban_run.deliver(project, state_dir, s["id"], self.tracker_for(project), notify,
+                                       open_pr=self.use("open_pr"), post=self.use("post"), gate=self.use("gate"),
+                                       latest=latest, is_ancestor=self.use("is_ancestor"), qa=self.qa,
+                                       wake_stopped=self.wake_stopped)
+        except (kanban_run.KanbanError, subprocess.CalledProcessError, HandoffError) as error:
+            if self.strict:
+                raise
+            what = say("what_local" if project.delivery == "local" else "what_pr")
+            notify(say("deliver_failed", ref=s["ref"], title=s["title"], what=what, error=error, id=s["id"]))
+            return
+        if phase != s["phase"]:
+            self.changed[s["id"]] = phase
+
+    # ---- run.resume
+
+    def run_resume(self, record):
+        found = self.start(record)
+        if found is None:
+            return
+        project, state_dir, notify, s = found
+        try:
+            latest = self.latest(project, notify)
+        except TargetError:
+            return
+        if projection.applies(project):
+            with events.locked(state_dir / "locks" / f"projection-{project.name}.lock"):
+                try:        # a projection that waited for an answer or failed is tried again
+                    projection.resume(project, state_dir, self.tracker_for(project), self.use("gate"))
+                except Exception as error:
+                    alarms.report(f"{project.name}: pending tracker moves not resumed: {error}")
+            s = kanban_run.load(state_dir, s["id"])
+        if s["phase"] in ("PR_OPEN", "PUBLISHED") and kanban_run.pr_url(s):
+            self.watch_pr(project, state_dir, s, latest, notify)
+        elif s["phase"] == "WAITING_OWNER" and s.get("items_waiting"):
+            waiting = s["phase"]
+            try:
+                phase = item_gate.resume(project, state_dir, s, notify)
+            except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+                alarms.report(f"{s['id']}: items not resumed: {error}")
+                return
+            if phase and phase != waiting:
+                self.changed[s["id"]] = phase
+        elif self.wake and s["phase"] == "WAITING_DECISION" and s.get("kind") == "fix" and s.get("ready") \
+                and s.get("woken") != s["ready"] and kanban_run.owner_thread_ids(s):
+            try:
+                self.wake(s)
+            except (OSError, ValueError, KeyError) as error:
+                alarms.report(f"orchestrator not woken for {s['id']}: {error}")
+            else:
+                s["woken"] = s["ready"]
+                kanban_run.write(state_dir, s)
+        elif s["phase"] == "WAITING_DECISION" and s.get("awaiting") == "publish_fixes":
+            phase = kanban_run.publish(project, state_dir, s["id"], notify, post=self.use("post") or kanban_run.gh,
+                                       tracker=self.tracker_for(project), gate=self.use("gate"))
+            if phase != s["phase"]:
+                self.changed[s["id"]] = phase
+        elif project.delivery == "local" and s["phase"] == "IN_BATCH" and s.get("checkpoint_proof"):
+            from . import local_delivery
+            try:
+                local_delivery.refresh_checkpoint(project, state_dir, s, self.tracker_for(project),
+                                                  language.run_notifier(notify, project, s, self.wake_stopped),
+                                                  self.qa)
+            except (kanban_run.KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
+                notify(say("checkpoint_failed", ref=s["ref"], title=s["title"], error=error))
+        elif s["phase"] in DELIVER_PHASES:
+            self.deliver(project, state_dir, s, latest, notify)
+
+    def watch_pr(self, project, state_dir, s, latest, notify):
+        """An open pull request: its head, the merge offer, and a merged one moving the card (the old sweep's branch)."""
+        try:
+            info = self.use("pr_view")(project.repo, kanban_run.pr_url(s))
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            return
+        write, move = kanban_run.write, kanban_run.move
+        if info.get("state") == "OPEN":
+            if info.get("headRefOid") and (s.get("pr") or {}).get("head") != info["headRefOid"]:
+                write(state_dir, s, pr=kanban_run.with_head(s, info["headRefOid"]))        # a push the run did not make
+            if (s.get("step") or {}).get("name") != "merge_wait":
+                write(state_dir, s, step="merge_wait", expect="approval, green checks and the owner's Yes")
+            try:
+                if kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
+                                             self.use("retarget")):
+                    kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"), self.use("merge"), latest)
+            except (subprocess.CalledProcessError, OSError) as error:
+                notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
+            return
+        if info.get("state") != "MERGED":
+            return
+        if projection.applies(project) and not info.get("headRefOid") \
+                and projection.verified_merge({**info, "headRefOid": "-"}, s, (projection.final_target(s), latest)):
+            alarms.report(f"{s['id']}: the merged PR shows no head yet, read again by the next sweep")
+            return
+        if not projection.applies(project):
+            write(state_dir, s, phase="MERGED", step="run_end")
+            move(project, self.tracker_for(project), s, "merged")
+            self.follow_clone(project, s, info, notify)
+        else:
+            try:        # stored before the run leaves PR_OPEN, so an interruption is found again by the next sweep
+                if projection.verified_merge(info, s, (projection.final_target(s), latest)):
+                    move(project, self.tracker_for(project), s, "merged", state_dir=state_dir, gate=self.use("gate"),
+                         head=info["headRefOid"], verified=True, strict=True)
+                    self.follow_clone(project, s, info, notify)
+            except Exception as error:
+                alarms.report(f"{s['id']}: the merge was not projected, the run stays open for the next sweep ({error})")
+                return
+            write(state_dir, s, phase="MERGED", step="run_end")     # an intermediate stacked merge moves and closes nothing
+        self.changed[s["id"]] = "MERGED"
+
+    def follow_clone(self, project, s, info, notify):
+        """After a merge into the target: the clone follows the remote, or the owner hears once why it did not."""
+        base = info.get("baseRefName") or ""
+        if not base or not kanban_run.fnmatch.fnmatchcase(base, project.target):
+            return
+        try:
+            state, why = self.use("fast_forward")(project.repo, base)
+        except (OSError, subprocess.SubprocessError) as error:
+            state, why = "left", str(error)
+        if state == "left":
+            notify(say("clone_left", ref=s["ref"], title=s["title"], base=base, why=why))
+
+    # ---- reconcile.subject
+
+    def reconcile_subject(self, record):
+        """Reads the run's board task and emits the events that differ; nothing else."""
+        found = self.start(record)
+        if found is None:
+            return
+        project, state_dir, notify, s = found
+        generation = record["data"].get("generation")
+        emit = lambda kind, subject, **data: events.append(state_dir, events.event(
+            "reconcile", kind, project.name, subject, {**data, "generation": generation}, run=s["id"]))
+        if s["phase"] in ENDED:
+            return
+        if s["phase"] == "MERGED":      # a finished run: only a projection of its merge that still waits is resumed
+            if pending_projection(project, state_dir, s):
+                emit("run.resume", subject_of(s))
+            return
+        if s["phase"] in DELIVER_PHASES and s.get("tasks"):
+            task = s["tasks"][-1]
+            if s["phase"] != "STATUS_PENDING":
+                try:
+                    status = kanban_run.board_task(task)["task"]["status"]
+                except UNREACHABLE:
+                    return          # an unreachable source emits nothing; the run is unchanged
+                if status != "done":
+                    emit("run.resume", subject_of(s))
+                    return
+            emit("board.task_done", f"board:{task}", task=task)
+            return
+        emit("run.resume", subject_of(s))
+
+
+def subject_of(s):
+    return f"card:{s['card']}" if s.get("card") is not None else f"run:{s['id']}"
+
+
+def pending_projection(project, state_dir, s):
+    if not projection.applies(project) or s.get("card") is None:
+        return False
+    for path in sorted(projection.folder(state_dir).glob("*.json")):
+        record = json.loads(path.read_text())
+        if record.get("state") == projection.PENDING and record.get("issue") == s["card"]:
+            return True
+    return False
+
+
+# ─── triggers ────────────────────────────────────────────────────────────────
+
+def deliver_event(project, s):
+    """The event of a manual `kanban deliver`: each call is its own event."""
+    task = (s.get("tasks") or [None])[-1]
+    return events.event("cli", "board.task_done", project.name, f"board:{task}",
+                        {"task": task, "by": "deliver", "nonce": uuid.uuid4().hex}, run=s["id"])
+
+
+def enqueue_reconcile(projects, state_dir_of, generation=None):
+    """A `reconcile.subject` for every run of `projects` that is not over; returns the ones appended."""
+    generation = generation or now_text()
+    appended = []
+    for project in projects:
+        state_dir = state_dir_of(project.repo)
+        for path in kanban_run.run_files(state_dir):
+            s = json.loads(path.read_text())
+            if s.get("phase") in ENDED:
+                continue
+            record = events.event("reconcile", "reconcile.subject", project.name, subject_of(s),
+                                  {"generation": generation}, run=s.get("id") or path.stem)
+            if events.append(state_dir, record):
+                appended.append(record)
+    return appended
+
+
+def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop=None, schedule=None, only=None):
+    """Dispatches the inbox of the projects' state dirs until a pass handles nothing (the events a handler emits are
+    handled by the next pass). `only(key)`: whether the lock key may run (the others are left for their own dispatcher)."""
+    dirs = [state_dir_of(project.repo) for project in projects]
+    by_name = {project.name: project for project in projects}
+
+    def give_up(record, error, attempts):
+        project = by_name.get(record["project"])
+        speak = language.localized(notify, language.settings_of(project)["owner"], project) if project else notify
+        speak(say("event_given_up", project=record["project"], id=record["id"], kind=record["kind"], error=error,
+                  attempts=attempts))
+    handled = []
+    stopped = []
+
+    def asked(record):
+        """`stop()` is about code a handler may have replaced: a reconcile reads and emits, it moves nothing."""
+        if record["kind"] != "reconcile.subject" and stop():
+            stopped.append(record["id"])
+            return True
+        return False
+    for _ in range(5):
+        done = events.dispatch(dirs, table, workers=workers, now=now, stop=asked if stop is not None else None, give_up=give_up, schedule=schedule,
+                               report=alarms.report, only=only)
+        handled += done
+        if not done or stopped:
+            break
+    return handled
+
+
+def deliver(project, state_dir_of, tracker_for, notify, run_id, *, workers=1, **collaborators):
+    """A manual `kanban deliver`: its own `board.task_done` event, dispatched for the run's lock key only. Returns the
+    run's phase; a delivery that failed raises `KanbanError` (the event stays for a retry)."""
+    state_dir = state_dir_of(project.repo)
+    record = deliver_event(project, kanban_run.load(state_dir, run_id))
+    events.append(state_dir, record)
+    key = events.route(events.rebuild_index(state_dir), record)[0]
+    handlers = Handlers([project], state_dir_of, tracker_for, notify, strict=True, **collaborators)
+    dispatch([project], state_dir_of, handlers.table(), notify, workers=workers, only=lambda found: found == key)
+    row = events.retries(state_dir).get(record["id"])
+    if row:
+        raise kanban_run.KanbanError(row["error"])
+    return kanban_run.load(state_dir, run_id)["phase"]
+
+
+def sweep(projects, state_dir_of, tracker_for, notify, *, workers=1, stop=None, schedule=None, **collaborators):
+    """What `kanban_run.sweep` does: a `reconcile.subject` for each run of each project, then everything in the inbox
+    handled; `{run: phase}` of what changed."""
+    handlers = Handlers(projects, state_dir_of, tracker_for, notify, **collaborators)
+    enqueue_reconcile([project for project in projects if handlers.preflight(project)], state_dir_of)
+    dispatch(projects, state_dir_of, handlers.table(), notify, workers=workers, stop=stop, schedule=schedule)
+    return handlers.changed

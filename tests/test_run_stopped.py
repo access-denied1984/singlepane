@@ -67,6 +67,7 @@ def test_sweep_passes_wake_to_delivery(tmp_path, monkeypatch):
     s["phase"] = "RUNNING"
     kanban_run.save(tmp_path, s)
     seen = []
+    monkeypatch.setattr(kanban_run, "board_task", lambda task: {"task": {"status": "done"}})
     monkeypatch.setattr(kanban_run, "deliver", lambda *args, **kwargs: seen.append(kwargs) or "RUNNING")
     wake = lambda *args: None
     kanban_run.sweep([p], lambda repo: tmp_path, lambda p: None, lambda x: None, wake_stopped=wake)
@@ -81,9 +82,10 @@ def test_direct_deliver_passes_wake(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "state_dir_of", lambda repo: tmp_path)
     monkeypatch.setattr(cli, "tracker_for", lambda p: None)
     seen = []
+    kanban_run.save(tmp_path, {**run(), "phase": "RUNNING"})
     monkeypatch.setattr(kanban_run, "deliver", lambda *args, **kwargs: seen.append(kwargs) or "RUNNING")
     args = SimpleNamespace(action="deliver", run="R-1", config=tmp_path / "machine.toml")
-    machine = SimpleNamespace(language={"owner": "en"}, owner_channel="desktop", projects={})
+    machine = SimpleNamespace(language={"owner": "en"}, owner_channel="desktop", projects={}, event_workers=1)
     assert cli.run_kanban_command(args, machine) == 0
     assert seen[0]["wake_stopped"] is blocked_hook.wake_stopped
 

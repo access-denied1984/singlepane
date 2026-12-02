@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Per-run dispatch: the sweep's handler split into `board.task_done`, `run.resume` and `reconcile.subject`, and the
+triggers (tick/sweep, `kanban deliver`, the board hook) that append events instead of calling delivery."""
+import json
+import os
+import sys
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_kanban_run as base  # noqa: E402
+from singlepane import cli  # noqa: E402
+from singlepane.core import events, kanban_run, run_events  # noqa: E402
+
+
+class RunEventCase(unittest.TestCase):
+    setUp = base.KanbanRun.setUp
+    calls = base.KanbanRun.calls
+    board_set = base.KanbanRun.board_set
+    work = base.KanbanRun.work
+
+    def open_pr(self, **kw):
+        with self.lock:
+            self.opened.append(kw)
+        return f"https://pr/{len(self.opened)}"
+
+    def start(self, number=7):
+        s = kanban_run.start(self.project, number, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        return s
+
+    def handlers(self, **kw):
+        return run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                   self.sent.append, open_pr=self.open_pr, latest_release=lambda project: None, **kw)
+
+    def event(self, kind, run=None, **data):
+        return events.event("test", kind, "p", f"run:{run}", data, run=run)
+
+    def dispatch(self, table, **kw):
+        return events.dispatch([self.state_dir], table, **kw)
+
+    def inbox_kinds(self):
+        return [e["kind"] for e in events.read(self.state_dir)[0]]
+
+    def run_phase(self, run_id="nt-7"):
+        return kanban_run.load(self.state_dir, run_id)["phase"]
+
+    def recording(self, table):
+        order = []
+        wrapped = {kind: (lambda record, f=handler: (order.append(record["id"]), f(record))[1])
+                   for kind, handler in table.items()}
+        return wrapped, order
+
+
+class Setup(RunEventCase):
+    def setUp(self):
+        super().setUp()
+        self.lock = threading.Lock()
+
+
+class BoardTaskDone(Setup):
+    def test_the_event_delivers_its_run(self):
+        self.start()
+        self.board_set("t_1", "done")
+        handlers = self.handlers()
+        events.append(self.state_dir, self.event("board.task_done", task="t_1"))
+        self.dispatch(handlers.table())
+        self.assertEqual((self.run_phase(), len(self.opened)), ("PR_OPEN", 1))
+        self.assertEqual(handlers.changed, {"nt-7": "PR_OPEN"})
+
+    def test_an_event_for_a_run_in_another_phase_is_recorded_on_the_run_and_changes_nothing(self):
+        self.start()
+        self.board_set("t_1", "done")
+        handlers = self.handlers()
+        first = self.event("board.task_done", task="t_1")
+        events.append(self.state_dir, first)
+        self.dispatch(handlers.table())
+        again = events.event("test", "board.task_done", "p", "board:t_1", {"task": "t_1", "n": 2})
+        events.append(self.state_dir, again)
+        self.dispatch(handlers.table())
+        self.assertEqual(len(self.opened), 1)
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual([(e["id"], e["kind"], e["phase"]) for e in s["ignored_events"]],
+                         [(again["id"], "board.task_done", "PR_OPEN")])
+
+    def test_a_task_that_is_no_runs_is_ignored(self):
+        handlers = self.handlers()
+        events.append(self.state_dir, self.event("board.task_done", task="t_404"))
+        self.dispatch(handlers.table())
+        self.assertEqual(handlers.changed, {})
+
+
+class Concurrency(Setup):
+    def test_board_done_reconcile_and_deliver_for_one_run_handle_each_event_once_in_order(self):
+        self.start()
+        self.board_set("t_1", "done")
+        handlers = self.handlers()
+        table, order = self.recording(handlers.table())
+        sent = [events.event("hook", "board.task_done", "p", "board:t_1", {"task": "t_1"}, id="hook-1"),
+                events.event("reconcile", "reconcile.subject", "p", "run:nt-7", {"generation": "g1"}, run="nt-7"),
+                events.event("cli", "board.task_done", "p", "board:t_1", {"task": "t_1", "by": "deliver"}, id="cli-1")]
+        for record in sent:
+            events.append(self.state_dir, record)
+        threads = [threading.Thread(target=self.dispatch, args=(table,)) for _ in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(order[:3], [r["id"] for r in sent])               # inbox order, each once
+        self.assertEqual(len(order), len(set(order)))
+        self.assertEqual(len(self.opened), 1)                              # one PR for three triggers
+        self.assertEqual(self.run_phase(), "PR_OPEN")
+
+    def test_two_runs_are_delivered_in_parallel(self):
+        self.start(7)
+        self.start(8)
+        self.board_set("t_1", "done")
+        self.board_set("t_2", "done")
+        meet = threading.Barrier(2, timeout=10)
+
+        def open_pr(**kw):
+            meet.wait()                                  # each delivery waits for the other one to be inside
+            return self.open_pr(**kw)
+        handlers = run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                       self.sent.append, open_pr=open_pr, latest_release=lambda project: None)
+        events.append(self.state_dir, self.event("board.task_done", task="t_1"))
+        events.append(self.state_dir, self.event("board.task_done", task="t_2"))
+        self.dispatch(handlers.table(), workers=2)
+        self.assertEqual((self.run_phase("nt-7"), self.run_phase("nt-8")), ("PR_OPEN", "PR_OPEN"))
+        self.assertFalse(meet.broken)
+
+
+class Crash(Setup):
+    def test_a_crash_after_the_pr_was_opened_and_before_the_marker_opens_no_second_pr(self):
+        self.start()
+        self.board_set("t_1", "done")
+        handlers = self.handlers()
+        record = self.event("board.task_done", task="t_1")
+        events.append(self.state_dir, record)
+        with mock.patch.object(events, "mark_done", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.dispatch(handlers.table())
+        self.assertEqual(len(self.opened), 1)
+        self.assertFalse(events.is_done(self.state_dir, record["id"]))
+        self.dispatch(handlers.table())                  # the event is handled again: it only reads
+        self.assertEqual(len(self.opened), 1)
+        self.assertTrue(events.is_done(self.state_dir, record["id"]))
+        self.assertEqual(self.run_phase(), "PR_OPEN")
+
+
+class Reconcile(Setup):
+    def reconcile(self, handlers, run="nt-7"):
+        record = events.event("reconcile", "reconcile.subject", "p", f"run:{run}", {"generation": "g"}, run=run)
+        events.append(self.state_dir, record)
+        table = {"reconcile.subject": handlers.table()["reconcile.subject"]}
+        self.dispatch(table)
+        return [e for e in events.read(self.state_dir)[0] if e["id"] != record["id"]]
+
+    def test_a_done_board_task_is_emitted_as_an_event_and_nothing_is_delivered(self):
+        self.start()
+        self.board_set("t_1", "done")
+        emitted = self.reconcile(self.handlers())
+        self.assertEqual([(e["kind"], e["data"]["task"], e["run"]) for e in emitted], [("board.task_done", "t_1", "nt-7")])
+        self.assertEqual((self.opened, self.run_phase()), ([], "RUNNING"))
+
+    def test_a_working_board_task_gives_run_resume(self):
+        self.start()
+        self.board_set("t_1", "running")
+        emitted = self.reconcile(self.handlers())
+        self.assertEqual([e["kind"] for e in emitted], ["run.resume"])
+
+    def test_a_run_that_waits_in_a_resumable_phase_gets_run_resume(self):
+        self.start()
+        s = kanban_run.load(self.state_dir, "nt-7")
+        kanban_run.write(self.state_dir, s, phase="WAITING_DECISION", awaiting="publish_fixes")
+        emitted = self.reconcile(self.handlers())
+        self.assertEqual([e["kind"] for e in emitted], ["run.resume"])
+
+    def test_a_finished_run_emits_nothing(self):
+        self.start()
+        s = kanban_run.load(self.state_dir, "nt-7")
+        kanban_run.write(self.state_dir, s, phase="MERGED")
+        self.assertEqual(self.reconcile(self.handlers()), [])
+
+    def test_an_unreachable_board_emits_nothing_and_changes_nothing(self):
+        self.start()
+        with mock.patch.object(kanban_run, "board_task", side_effect=OSError("board down")):
+            emitted = self.reconcile(self.handlers())
+        self.assertEqual((emitted, self.run_phase()), ([], "RUNNING"))
+
+    def test_the_same_generation_is_the_same_event(self):
+        self.start()
+        self.board_set("t_1", "done")
+        handlers = self.handlers()
+        self.reconcile(handlers)
+        self.reconcile(handlers)
+        self.assertEqual(self.inbox_kinds().count("board.task_done"), 1)
+
+
+class Sweep(Setup):
+    def sweep(self, **kw):
+        return kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                self.sent.append, open_pr=self.open_pr, latest_release=lambda project: None, **kw)
+
+    def test_a_sweep_enqueues_a_reconcile_per_run_and_dispatches_what_it_found(self):
+        self.start()
+        self.board_set("t_1", "done")
+        self.assertEqual(self.sweep(), {"nt-7": "PR_OPEN"})
+        kinds = self.inbox_kinds()
+        self.assertEqual(kinds[0], "reconcile.subject")
+        self.assertIn("board.task_done", kinds)
+
+    def test_a_sweep_with_nothing_to_do_changes_nothing(self):
+        self.start()
+        self.board_set("t_1", "running")
+        self.assertEqual(self.sweep(), {})
+        self.assertEqual(self.opened, [])
+
+    def test_stop_ends_the_sweep_after_the_delivery_that_asked(self):
+        self.start(7)
+        self.start(8)
+        self.board_set("t_1", "done")
+        self.board_set("t_2", "done")
+        self.sweep(stop=lambda: True)
+        self.assertEqual(len(self.opened), 1)            # reconciles move nothing: the first delivery is the one stop ends after
+        self.assertEqual((self.run_phase("nt-7"), self.run_phase("nt-8")), ("PR_OPEN", "RUNNING"))
+
+
+class Triggers(Setup):
+    def machine(self):
+        return SimpleNamespace(projects={"p": self.project}, event_workers=1, owner_channel=None, language={})
+
+    def patched(self):
+        stack = mock.patch.multiple(cli, state_dir_of=lambda repo: self.state_dir, tracker_for=lambda project: self.tracker)
+        return stack
+
+    def test_kanban_deliver_appends_an_event_and_dispatches_it(self):
+        self.start()
+        self.board_set("t_1", "done")
+        args = SimpleNamespace(action="deliver", run="nt-7", config="/nonexistent/machine.toml")
+        with self.patched(), mock.patch.object(kanban_run, "gh_open_pr", self.open_pr), \
+                mock.patch.object(cli, "notifier", return_value=self.sent.append), \
+                mock.patch.object(kanban_run, "latest_of", return_value="master"), mock.patch("builtins.print") as shown:
+            self.assertEqual(cli.run_kanban_command(args, self.machine()), 0)
+        shown.assert_called_with("PR_OPEN")
+        self.assertEqual(len(self.opened), 1)
+        sent = [e for e in events.read(self.state_dir)[0] if e["source"] == "cli"]
+        self.assertEqual([(e["kind"], e["data"]["task"], e["run"]) for e in sent], [("board.task_done", "t_1", "nt-7")])
+
+    def test_two_manual_delivers_are_two_events(self):
+        self.start()
+        a = run_events.deliver_event(self.project, kanban_run.load(self.state_dir, "nt-7"))
+        b = run_events.deliver_event(self.project, kanban_run.load(self.state_dir, "nt-7"))
+        self.assertNotEqual(a["id"], b["id"])
+
+    def test_the_hook_event_names_the_task_and_is_found_in_the_project_of_its_run(self):
+        self.start()
+        payload = json.dumps({"hook_event_name": "kanban_task_completed", "extra": {"task_id": "t_1"}})
+        with self.patched():
+            record = cli.append_board_done(payload, self.machine())
+        self.assertEqual((record["kind"], record["project"], record["data"]["task"]), ("board.task_done", "p", "t_1"))
+        self.assertEqual([e["id"] for e in events.read(self.state_dir)[0]], [record["id"]])
+
+    def test_a_hook_for_a_task_that_is_no_runs_appends_nothing(self):
+        self.start()
+        payload = json.dumps({"extra": {"task_id": "t_404"}})
+        with self.patched():
+            self.assertIsNone(cli.append_board_done(payload, self.machine()))
+            self.assertIsNone(cli.append_board_done("", self.machine()))
+            self.assertIsNone(cli.append_board_done("not json", self.machine()))
+        self.assertEqual(events.read(self.state_dir)[0], [])
+
+    def test_the_hook_appends_then_starts_events_run_detached_and_answers_at_once(self):
+        self.start()
+        payload = json.dumps({"extra": {"task_id": "t_1"}})
+        home = self.dir / "home"
+        started = []
+        with self.patched(), mock.patch.dict(os.environ, {"HOME": str(home), "HARNESS_SWEEP_LOCK": str(self.dir / "l")}), \
+                mock.patch.object(cli.config, "load", return_value=self.machine()), \
+                mock.patch.object(cli.sys, "stdin", SimpleNamespace(read=lambda: payload)), \
+                mock.patch.object(cli.subprocess, "Popen", side_effect=lambda argv, **kw: (started.append(argv), mock.MagicMock())[1]), \
+                mock.patch("builtins.print") as shown:
+            os.environ.pop("HARNESS_SWEEP", None)
+            self.assertEqual(cli.run_board_done(), 0)
+        shown.assert_called_with("{}")
+        self.assertEqual(self.inbox_kinds(), ["board.task_done"])
+        self.assertIn([sys.executable, "-m", "singlepane", "events", "run"], started)
+
+
+class Commands(Setup):
+    def machine(self):
+        return SimpleNamespace(projects={"p": self.project}, event_workers=2, owner_channel=None, language={})
+
+    def run_cli(self, *argv):
+        args = cli.argparse.Namespace(command="events", config="/nonexistent/machine.toml", action=argv[0],
+                                      id=argv[1] if len(argv) > 1 else None, json=False)
+        out = []
+        with mock.patch.multiple(cli, state_dir_of=lambda repo: self.state_dir, tracker_for=lambda project: self.tracker), \
+                mock.patch.object(kanban_run, "gh_open_pr", self.open_pr), \
+                mock.patch.object(kanban_run, "latest_of", return_value="master"), \
+                mock.patch.object(cli, "notifier", return_value=self.sent.append), \
+                mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(map(str, a)))):
+            code = cli.run_events_command(args, self.machine())
+        return code, out
+
+    def test_events_run_handles_the_inbox(self):
+        self.start()
+        self.board_set("t_1", "done")
+        events.append(self.state_dir, self.event("board.task_done", task="t_1"))
+        code, out = self.run_cli("run")
+        self.assertEqual((code, self.run_phase()), (0, "PR_OPEN"))
+
+    def test_events_list_shows_each_event_with_its_state(self):
+        self.start()
+        a = self.event("board.task_done", task="t_1")
+        b = self.event("run.resume", "nt-7", generation="1")
+        events.append(self.state_dir, a)
+        events.append(self.state_dir, b)
+        events.mark_done(self.state_dir, a["id"])
+        code, out = self.run_cli("list")
+        self.assertEqual(code, 0)
+        text = "\n".join(out)
+        self.assertRegex(text, rf"{a['id']}\s+board.task_done\s+done")
+        self.assertRegex(text, rf"{b['id']}\s+run.resume\s+pending")
+
+    def test_events_show_prints_the_event_and_its_retry_row(self):
+        a = self.event("run.resume", "nt-7", generation="1")
+        events.append(self.state_dir, a)
+        events.write_atomic(self.state_dir / "events" / "retry.json",
+                            json.dumps({a["id"]: {"attempts": 2, "next_at": 5.0, "error": "boom", "given_up": False}}))
+        code, out = self.run_cli("show", a["id"])
+        shown = json.loads("\n".join(out))
+        self.assertEqual((code, shown["event"]["id"], shown["retry"]["attempts"], shown["state"]), (0, a["id"], 2, "retry"))
+
+    def test_events_show_of_an_unknown_id_fails(self):
+        code, out = self.run_cli("show", "nope")
+        self.assertEqual(code, 2)
+
+
+class GiveUp(Setup):
+    def test_after_five_failures_the_owner_is_told_which_event_failed(self):
+        self.start()
+        handlers = self.handlers()
+        record = self.event("run.resume", "nt-7", generation="1")
+        events.append(self.state_dir, record)
+        table = {"run.resume": mock.Mock(side_effect=RuntimeError("forge down"))}
+        now = 1_800_000_000.0
+        for wait in (0, 60, 300, 900, 3600):
+            now += wait
+            run_events.dispatch([self.project], lambda repo: self.state_dir, table, self.sent.append,
+                                workers=1, now=lambda n=now: n, schedule=lambda at: None)
+        self.assertEqual(len(self.sent), 1)
+        text = str(self.sent[0])
+        self.assertIn(record["id"], text)
+        self.assertIn("run.resume", text)
+        self.assertIn("forge down", text)
+
+
+class Settings(unittest.TestCase):
+    def test_event_workers_is_a_machine_setting_from_one_to_eight_default_two(self):
+        from singlepane.settings import config
+        fields = {f.name: f for f in config.fields(config.Machine)}
+        self.assertEqual(fields["event_workers"].default, 2)
+        for bad in (0, 9, "2", True):
+            with self.assertRaises(config.ConfigError):
+                config.check_event_workers(bad)
+        self.assertEqual(config.check_event_workers(8), 8)
+
+    def test_the_machine_file_sets_it_and_a_shared_file_may_not(self):
+        import tempfile
+        from singlepane.settings import config
+        with tempfile.TemporaryDirectory() as raw:
+            machine, shared = Path(raw) / "machine.toml", Path(raw) / "harness.toml"
+            machine.write_text('event_workers = 3\n[pools.c]\nclient = "claude"\n')
+            self.assertEqual(config.load(path=machine, shared=None).event_workers, 3)
+            shared.write_text("event_workers = 4\n")
+            with self.assertRaisesRegex(config.ConfigError, "event_workers"):
+                config.load(path=machine, shared=shared)
+
+
+if __name__ == "__main__":
+    unittest.main()

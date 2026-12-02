@@ -66,13 +66,13 @@ def test_a_sweep_without_stop_delivers_every_run(tmp_path):
         assert sweep_of(tmp_path, project_in(tmp_path)) == {'r0': 'PR_OPEN', 'r1': 'PR_OPEN'}
 
 
-def test_stop_is_asked_after_a_run_that_needs_nothing_too(tmp_path):
+def test_stop_is_not_asked_after_a_reconcile_that_moved_nothing(tmp_path):
     directory = runs_in(tmp_path, 2)
     for name in ('r0', 'r1'):
         (directory / f'{name}.json').write_text(json.dumps({'id': name, 'phase': 'MERGED'}))
     asked = []
     assert sweep_of(tmp_path, project_in(tmp_path), stop=lambda: asked.append(1) or True) == {}
-    assert asked == [1]
+    assert asked == []
 
 
 class Exec(Exception):
