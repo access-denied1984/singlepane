@@ -284,6 +284,7 @@ def open_task(project, state_dir, s, found, problems, note=""):
     else:
         body += ["Close each open item above in your handoff, then commit what changed and "
                  f"call kanban_request_review with reviewer \"{s['reviewer']}\". Never push.", ""]
+    body += kanban_run.approval_lines(project)
     body += shape_lines(s)
     s["item_tasks"] = s.get("item_tasks", 0) + 1
     created = json.loads(kanban_run.kanban(
