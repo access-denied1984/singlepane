@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class OnBoardDone(unittest.TestCase):
+    # The hook leaves detached children (the sweep, `hook review-round`) running with HOME set to the temp folder; one
+    # of them can still be writing under HOME when the folder is removed, so a failed removal must not fail the test.
     def run_hook(self, tmp, sweep, extra_env=None, home=None):
         env = {**os.environ, "HOME": str(home or tmp), "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": sweep,
                "HARNESS_SWEEP_LOG": str(tmp / "sweep.log"), "HARNESS_SWEEP_LOCK": str(tmp / "sweep.lock"),
@@ -32,7 +34,7 @@ class OnBoardDone(unittest.TestCase):
         return False
 
     def test_it_starts_the_sweep_and_answers_the_hook_without_waiting_for_it(self):
-        with tempfile.TemporaryDirectory() as raw:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
             tmp = Path(raw)
             marker = tmp / "ran"
             done, took = self.run_hook(tmp, f"sleep 2; touch {marker}")
@@ -42,7 +44,7 @@ class OnBoardDone(unittest.TestCase):
             self.assertTrue(self.wait_for(marker.parent / "ran"))
 
     def test_the_default_job_is_the_tick(self):
-        with tempfile.TemporaryDirectory() as raw:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
             tmp = Path(raw)
             argv = tmp / "argv"
             from singlepane import cli
@@ -56,7 +58,7 @@ class OnBoardDone(unittest.TestCase):
 
     def test_the_tick_runs_as_the_machine_not_as_the_worker_that_fired_the_hook(self):
         # a worker's hook carries its profile and the board fence; the tick must act like the timer's
-        with tempfile.TemporaryDirectory() as raw:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
             tmp = Path(raw)
             seen = tmp / "env"
             self.run_hook(tmp, f"env > {seen}", extra_env={
@@ -68,7 +70,7 @@ class OnBoardDone(unittest.TestCase):
             self.assertEqual({n for n in names if n.startswith("HERMES_")}, set())
 
     def test_the_output_goes_to_the_log_after_a_dated_header(self):
-        with tempfile.TemporaryDirectory() as raw:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
             tmp = Path(raw)
             self.run_hook(tmp, "echo swept")
             self.assertTrue(self.wait_for(tmp / "sweep.log", 1, "swept"))
@@ -77,7 +79,7 @@ class OnBoardDone(unittest.TestCase):
             self.assertEqual(lines[1], "swept")
 
     def test_the_default_log_is_in_the_hermes_logs_folder(self):
-        with tempfile.TemporaryDirectory() as raw:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
             tmp = Path(raw)
             env = {k: v for k, v in os.environ.items() if k != "HARNESS_SWEEP_LOG"}
             done = subprocess.run([sys.executable, "-m", "singlepane", "hook", "board-done"], input="{}",
@@ -88,7 +90,7 @@ class OnBoardDone(unittest.TestCase):
             self.assertTrue(self.wait_for(tmp / ".hermes" / "logs" / "harness-sweep.log", 1, "hi"))
 
     def test_the_projects_node_comes_ahead_on_the_path(self):
-        with tempfile.TemporaryDirectory() as raw:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
             tmp = Path(raw)
             for version in ("v18.0.0", "v20.1.0", "v9.9.9"):
                 (tmp / ".nvm" / "versions" / "node" / version / "bin").mkdir(parents=True)
@@ -99,7 +101,7 @@ class OnBoardDone(unittest.TestCase):
                             seen.read_text())
 
     def test_a_second_hook_while_one_sweep_runs_starts_nothing_and_a_later_one_does(self):
-        with tempfile.TemporaryDirectory() as raw:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
             tmp = Path(raw)
             log = tmp / "order"
             sweep = f"echo start >> {log}; sleep 1; echo end >> {log}"
@@ -115,7 +117,7 @@ class OnBoardDone(unittest.TestCase):
             self.assertEqual(log.read_text().split(), ["start", "end", "start", "end"])
 
     def test_it_reads_the_hook_payload_to_the_end(self):
-        with tempfile.TemporaryDirectory() as raw:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as raw:
             tmp = Path(raw)
             env = {**os.environ, "HOME": raw, "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": "true",
                    "HARNESS_SWEEP_LOG": str(tmp / "l"), "HARNESS_SWEEP_LOCK": str(tmp / "k")}
