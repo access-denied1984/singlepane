@@ -280,11 +280,13 @@ def _failed(state_dir, record, error, now):
     result = {}
 
     def change(rows):
-        attempts = rows.get(record["id"], {}).get("attempts", 0) + 1
+        before = rows.get(record["id"], {})
+        attempts = before.get("attempts", 0) + 1
         over = attempts >= MAX_FAILURES
-        result.update(rows[record["id"]] if False else {})
-        rows[record["id"]] = result.update(attempts=attempts, error=error, given_up=over,
-                                           next_at=None if over else now + BACKOFF[attempts - 1]) or dict(result)
+        result.update(attempts=attempts, error=error, given_up=over, next_at=None if over else now + BACKOFF[attempts - 1])
+        if before.get("recovering"):
+            result["recovering"] = True       # the owner's item of this event stays linked through every attempt
+        rows[record["id"]] = dict(result)
     _update_retries(state_dir, change)
     return result
 
@@ -361,11 +363,12 @@ def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=No
                 again = bool(row.get("given_up"))
                 if again and not retry_given_up:
                     continue
-                if again:
-                    _succeeded(state_dir, record)                # the backoff starts over
-                    row = {}
+                if again:                                       # the backoff starts over, the item stays linked
+                    row = {"attempts": 0, "next_at": 0, "error": row.get("error"), "given_up": False, "recovering": True}
+                    _update_retries(state_dir, lambda rows, new=row: rows.__setitem__(record["id"], dict(new)))
                 if row and row["next_at"] > clock():
                     return                                      # the events after it wait their turn
+                recovering = bool(row.get("recovering"))
                 handler = handlers.get(record["kind"])
                 try:
                     if handler is not None:
@@ -382,7 +385,7 @@ def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=No
                     return
                 mark_done(state_dir, record["id"], clock())
                 _succeeded(state_dir, record)
-                if again and recovered is not None:
+                if recovering and recovered is not None:
                     recovered(record)
                 with guard:
                     done_ids.append(record["id"])

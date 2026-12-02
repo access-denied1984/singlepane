@@ -605,5 +605,73 @@ class Settings(unittest.TestCase):
                 config.load(path=machine, shared=shared)
 
 
+class RecoveryWithRealHandler(Setup):
+    """The full path: the real `board.task_done` handler and the item gate, five failures, the owner item, a failing
+    manual `events run`, then a later backoff attempt that delivers."""
+
+    def table(self, open_pr):
+        return run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                   self.sent.append, open_pr=open_pr, latest_release=lambda project: None).table()
+
+    def failing(self):
+        def open_pr(**kw):
+            raise kanban_run.KanbanError("gh pr create: boom")
+        return open_pr
+
+    def go(self, table, now, **kw):
+        run_events.dispatch([self.project], lambda repo: self.state_dir, table, self.sent.append, workers=1,
+                            now=lambda: now, schedule=lambda at: None, **kw)
+
+    def given_up(self):
+        self.start()
+        self.board_set("t_1", "done")
+        record = self.event("board.task_done", task="t_1")
+        events.append(self.state_dir, record)
+        now = T0
+        for wait in (0, 60, 300, 900, 3600):
+            now += wait
+            self.go(self.table(self.failing()), now)
+        return record, now
+
+    def item(self, record):
+        return next(i for i in Store(self.state_dir).read("run:nt-7")["items"] if i["id"] == f"event:{record['id']}")
+
+    def run_state(self):
+        return kanban_run.load(self.state_dir, "nt-7")
+
+    def test_the_item_survives_a_failed_manual_run_and_closes_on_the_later_success(self):
+        record, now = self.given_up()
+        self.assertEqual(self.item(record)["status"], "open")
+        self.go(self.table(self.failing()), now + 10, retry_given_up=True)         # the owner's run fails again
+        self.assertEqual(self.item(record)["status"], "open")
+        self.assertFalse(events.is_done(self.state_dir, record["id"]))
+        self.go(self.table(self.open_pr), now + 10 + 61)                            # the next backoff attempt works
+        self.assertTrue(events.is_done(self.state_dir, record["id"]))
+        self.assertEqual((self.run_phase(), len(self.opened)), ("PR_OPEN", 1))
+        item = self.item(record)
+        self.assertEqual((item["status"], item["by"]), ("done", "action:events"))
+
+    def test_the_own_item_does_not_stop_the_redelivery_nor_opens_a_board_task(self):
+        record, now = self.given_up()
+        tasks = list(self.run_state()["tasks"])
+        self.go(self.table(self.open_pr), now + 10, retry_given_up=True)
+        self.assertEqual((self.run_phase(), len(self.opened)), ("PR_OPEN", 1))
+        self.assertEqual(self.run_state()["tasks"], tasks)
+        self.assertEqual(self.item(record)["status"], "done")
+
+    def test_a_redelivery_that_fails_keeps_the_item_open(self):
+        record, now = self.given_up()
+        self.go(self.table(self.failing()), now + 10, retry_given_up=True)
+        self.assertEqual((self.item(record)["status"], len(self.opened)), ("open", 0))
+        self.assertFalse(events.is_done(self.state_dir, record["id"]))
+
+    def test_another_open_item_still_stops_the_delivery(self):
+        record, now = self.given_up()
+        Store(self.state_dir).collect("run:nt-7", [dict(id="x:1", subject="run:nt-7", source="comment", ref="x", thread=None,
+                                                        author="a", text="fix this", created_at="2026-01-01T00:00:00+00:00")])
+        self.go(self.table(self.open_pr), now + 10, retry_given_up=True)
+        self.assertEqual(len(self.opened), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

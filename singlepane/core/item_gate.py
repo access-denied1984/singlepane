@@ -419,7 +419,15 @@ def enforce(project, state_dir, s, notify, shown=None):
         confirm(store, subjects, reviewer, refusals=project.items["refusal_accepted_by"])
         action_run.review(store, subjects, {ident: entry.get("confirmed") is True for ident, entry in last_by_id(reviewer).items()})
         action_run.step(project, store, subjects)
-    return refuse(project, state_dir, s, notify, blockers(store, subjects), problems, shown)
+    return refuse(project, state_dir, s, notify, blockers(store, subjects, ignore=event_items(store, subjects)),
+                  problems, shown)
+
+
+def event_items(store, subjects):
+    """Ids of the items an event given up left for the owner. They ask for a retry of that event, which is the very
+    delivery this gate guards, so they do not stop it; the retry closes them."""
+    return [item["id"] for data in read_all(store, subjects).values() for item in data["items"]
+            if item.get("source") == "event" and item["status"] == "open"]
 
 
 def merge_blockers(project, state_dir, s):

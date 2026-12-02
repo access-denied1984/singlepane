@@ -37,8 +37,10 @@ forge that does not answer) is the event's, nothing is swallowed into a message.
 minutes; later events of the key wait. After the 5th failure the owner is told which event failed and the run of the
 event gets an open item `event:<id>` (`source: event`, subject `run:<id>`; an event of no run only the message); the
 event is not tried again by the tick and the next event of its key runs. The owner fixes the cause and runs
-`singlepane events run`: that run tries every given-up event again from its first attempt and closes the item of one
-that works. A dispatcher that ends with retries pending asks for one `singlepane events run` at the earliest time
+`singlepane events run`: that run tries every given-up event again from its first attempt (its retry row keeps
+`recovering` through all later attempts, failed or backed off) and closes the item when the event is finally
+handled; while it fails the item stays open. The item of an event does not stop that event's own redelivery in the
+item gate (it is ignored there, so no board task is opened for it); every other open item still does. A dispatcher that ends with retries pending asks for one `singlepane events run` at the earliest time
 (`systemd-run --user --on-active`, with the `--config` of the command that asked); the next tick's dispatch also finds
 due retries. A manual `kanban deliver` that cannot run because an earlier event of its run waits for its retry fails
 with that event named, leaves its own event in the inbox and asks for the retry time.
