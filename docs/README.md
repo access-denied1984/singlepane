@@ -67,9 +67,9 @@ A PR belongs to the card named in its branch or title (`sc-<n>`, `acme-<n>`). Bl
 tracker's `blocks` relations.
 
 The plan is built from a neutral port (`singlepane/core/planning.py`) that the project's tracker client hands out
-(`planning_port(project)`; the adapters are `forgejo_plan.py` and the `plan.py` of a tracker plugin): card numbers, epic membership,
+(`planning_port(project)`; the adapters are `forgejo_plan.py`, `issues_plan.py` for GitHub Issues (`docs/github-issues.md`) and the `plan.py` of a tracker plugin): card numbers, epic membership,
 blocker edges, tags and normalized availability, so the same graph gives the same order and the same wait reason
-(`skipped`, `busy`, `failed`, `cycle`, `external-blocker`, `blocked`, `stack`, `live`, `not-ready`, `owned`, `batch-waiting`, `invalid-form`)
+(`skipped`, `busy`, `failed`, `cycle`, `external-blocker`, `blocked`, `stack`, `live`, `not-ready`, `owned`, `batch-waiting`, `invalid-form`, `inaccessible`)
 on any tracker; `tick --dry-run --json` lists them in `waiting`. The planner is the one place that decides which
 cards are ready, and reads each card once. A card with a live step (the neutral `Card.live`: the card's live-check line says anything but none, a missing line counts
 as a step) is held back as `live` by a delivery that cannot run one (`local`). A card with open blockers is decided by the project's delivery

@@ -58,7 +58,7 @@ def test_the_forgejo_client_lives_with_the_forgejo_adapter():
     assert {"Forgejo", "WorkflowForgejo"} <= set(vars(client))
 
 
-def test_the_forgejo_tracker_is_built_by_the_registry_and_is_the_only_builtin_name():
+def test_the_forgejo_tracker_is_built_by_the_registry_and_the_builtin_names_are_forgejo_and_github():
     from singlepane.ports import tracker
 
     class Project:
@@ -73,7 +73,7 @@ def test_the_forgejo_tracker_is_built_by_the_registry_and_is_the_only_builtin_na
     with pytest.raises(tracker.TrackerError, match="token_file is required"):
         tracker.build(Project)
     assert "forgejo" in tracker.FACTORIES
-    assert set(tracker.BUILTIN) == {"forgejo"}
+    assert set(tracker.BUILTIN) == {"forgejo", "github"}
 
 
 def test_the_registry_names_no_tracker_kind_in_code():

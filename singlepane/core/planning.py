@@ -69,7 +69,7 @@ class Blocker:
 class Card:
     number: int
     takeable: bool                  # open, prepared and free for the owner's process, blockers aside
-    why: str | None = None          # when not takeable: "closed", "not-ready", "invalid-form", "owned" or "batch-waiting"
+    why: str | None = None          # when not takeable: "closed", "not-ready", "invalid-form", "owned", "inaccessible" or "batch-waiting"
     blockers: tuple = ()
     tags: frozenset = frozenset()
     title: str = ""                 # for the owner's messages

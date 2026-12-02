@@ -66,7 +66,7 @@ class TrackerError(Exception):
 
 
 FACTORIES = {}
-BUILTIN = {"forgejo": "singlepane.adapters.forgejo.client"}
+BUILTIN = {"forgejo": "singlepane.adapters.forgejo.client", "github": "singlepane.adapters.github.issues_client"}
 
 
 def register(name):
