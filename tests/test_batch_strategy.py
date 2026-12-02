@@ -13,9 +13,10 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import qa_step, handoff, kanban_run  # noqa: E402
+from singlepane.core import batch_delivery, qa_step, handoff, kanban_run  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
@@ -176,6 +177,23 @@ class Members(BatchCase):
         self.assertEqual(self.sweep(), {"acme-8": "IN_BATCH"})
         self.assertEqual(self.port.status[8], "in-progress")
 
+    def test_a_member_writes_merging_before_the_merge_into_the_batch_and_ends_with_its_attempt_done(self):
+        s = self.work(7)
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        seen = []
+        real = batch_delivery.integrate_member
+
+        def spy(*args, **kw):
+            seen.append(self.run_of(7)["step"]["name"])
+            return real(*args, **kw)
+        with mock.patch.object(batch_delivery, "integrate_member", spy):
+            self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
+        self.assertEqual(seen, ["merging"])
+        run = self.run_of(7)
+        self.assertEqual(run["step"]["name"], "run_end")
+        [attempt] = run["attempts"]
+        self.assertEqual((attempt["state"], attempt["pr_head"], bool(attempt["ended_at"])), ("done", head, True))
+
     def last_body_index(self):
         return json.loads(self.log.read_text().splitlines()[-1]).index("--body") + 1
 
@@ -225,6 +243,32 @@ class Checker(BatchCase):
         self.assertEqual(self.port.dropped, 1)
         self.assertEqual(self.run_of(9)["merged"], merge)
         self.assert_remote_untouched()
+
+    def test_the_final_check_writes_verify_and_the_batch_ends_with_the_attempt_of_the_check_task_done(self):
+        self.members_in()
+        s = self.checker()
+        head = self.ref()
+        seen = []
+        real = kanban_run.shell
+
+        def spy(command, cwd, timeout=1800):
+            seen.append(self.run_of(9)["step"]["name"])
+            return real(command, cwd, timeout)
+        with mock.patch.object(kanban_run, "shell", spy):
+            self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual(seen, ["verify"])
+        run = self.run_of(9)
+        self.assertEqual(run["step"]["name"], "run_end")
+        [attempt] = run["attempts"]
+        self.assertEqual((attempt["state"], attempt["pr_head"]), ("done", head))
+
+    def test_a_failing_final_check_settles_the_attempt_and_asks_the_worker_again(self):
+        self.members_in()
+        s = self.checker()
+        (Path(s["worktree"]) / "ok.flag").unlink()
+        self.assertEqual(self.sweep(), {"acme-9": "VERIFY_FIX"})
+        first, second = self.run_of(9)["attempts"]
+        self.assertEqual((first["state"], second["state"]), ("changes", "running"))
 
     def test_a_crash_after_the_batch_line_went_is_settled_from_git_without_a_second_merge_or_check(self):
         self.members_in()

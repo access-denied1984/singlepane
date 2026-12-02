@@ -1021,6 +1021,121 @@ class FixPr(KanbanRun):
         self.assertIn("master moves x", log)
         self.assertTrue(self.sent[-1].startswith("ℹ️ PR #9"))
 
+    # ---- the run record of a sync run and of a fix run
+
+    def disk(self, run_id):
+        return json.loads((self.state_dir / "kanban" / f"{run_id}.json").read_text())
+
+    def steps_seen(self):
+        """The step name on disk at each call of `kanban_run.shell` and of a `git push`."""
+        seen = []
+        real_shell, real_git = kanban_run.shell, kanban_run.git
+        run_id = self.watch
+
+        def shell(command, cwd, timeout=1800):
+            seen.append(("check", self.disk(run_id)["step"]["name"]))
+            return real_shell(command, cwd, timeout)
+
+        def spy_git(cwd, *args):
+            if args[:1] == ("push",):
+                seen.append(("push", self.disk(run_id)["step"]["name"]))
+            return real_git(cwd, *args)
+        kanban_run.shell, kanban_run.git = shell, spy_git
+        self.addCleanup(setattr, kanban_run, "shell", real_shell)
+        self.addCleanup(setattr, kanban_run, "git", real_git)
+        return seen
+
+    def sync_run(self, merged=True):
+        (self.repo / "x.py").write_text("x = 4\n")
+        git(self.repo, *ID, "commit", "-q", "-am", "master moves x")
+        git(self.repo, "push", "-q", "origin", "master")
+        pr = {"number": 9, "title": "feat: x five [NT-7]", "headRefName": "feat/nt-7/x", "baseRefName": "master",
+              "url": "https://pr/9", "headRefOid": "0" * 40}
+        s = kanban_run.sync_pr(self.project, pr, self.state_dir, worker="worker", reviewer="reviewer",
+                               why="conflict", detail="x.py")
+        tree = Path(s["worktree"])
+        subprocess.run(["git", "-C", str(tree), *ID, "merge", "-q", "origin/master"], capture_output=True)
+        (tree / "x.py").write_text("x = 5\n")
+        git(tree, "add", "x.py")
+        git(tree, *ID, "commit", "-q", "--no-edit")
+        if merged:
+            (tree / "ok.flag").write_text("")
+        self.board_set(s["tasks"][-1], "done")
+        return s
+
+    def test_a_sync_run_writes_verify_before_the_check_and_ends_with_its_attempt_done_at_the_pushed_head(self):
+        s = self.sync_run()
+        self.watch = s["id"]
+        self.assertEqual(self.disk(s["id"])["pr"]["head"], "0" * 40)     # the head the forge showed when it started
+        seen = self.steps_seen()
+        self.assertEqual(kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append),
+                         "SYNCED")
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        self.assertEqual(seen, [("check", "verify"), ("push", "push")])
+        disk = self.disk(s["id"])
+        self.assertEqual((disk["kind"], disk["step"]["name"], disk["pr"]["head"], disk["pr"]["number"]),
+                         ("sync", "run_end", head, 9))
+        [attempt] = disk["attempts"]
+        self.assertEqual((attempt["state"], attempt["pr_head"], bool(attempt["ended_at"])), ("done", head, True))
+
+    def test_a_sync_run_whose_check_fails_settles_the_attempt_and_starts_the_next(self):
+        s = self.sync_run(merged=False)
+        self.assertEqual(kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append),
+                         "VERIFY_FIX")
+        disk = self.disk(s["id"])
+        first, second = disk["attempts"]
+        self.assertEqual((first["state"], second["state"], second["role"]), ("changes", "running", "worker"))
+        self.assertEqual(disk["step"]["name"], "agent:worker")
+        self.assertIn("project check failed", first["outcome"])
+
+    def test_the_fix_run_starts_with_the_head_of_the_pr_and_the_query_asks_for_it(self):
+        self.assertIn("headRefOid", kanban_run.THREADS_QUERY)
+        feedback = lambda repo, number: {**self.feedback(repo, number), "headRefOid": "a" * 40}
+        s = kanban_run.fix_pr(self.project, 9, self.state_dir, worker="worker", reviewer="reviewer",
+                              feedback=feedback, tracker=self.tracker)
+        self.assertEqual(self.disk(s["id"])["pr"], {"number": 9, "head": "a" * 40, "url": "https://pr/9"})
+
+    def test_pr_feedback_passes_the_head_the_forge_gave(self):
+        answers = iter(["o/r\n", json.dumps({"data": {"repository": {"pullRequest": {
+            "number": 9, "title": "t", "url": "https://pr/9", "headRefName": "b", "baseRefName": "master",
+            "headRefOid": "c" * 40, "reviews": {"nodes": []}, "comments": {"nodes": []}, "commits": {"nodes": []},
+            "reviewThreads": {"nodes": []}}}}}), "me\n"])
+        queries = []
+
+        def fake(*args, cwd=None):
+            queries.append(args)
+            return next(answers)
+        real = kanban_run.gh
+        kanban_run.gh = fake
+        self.addCleanup(setattr, kanban_run, "gh", real)
+        self.assertEqual(kanban_run.pr_feedback(self.repo, 9)["headRefOid"], "c" * 40)
+        self.assertTrue(any("headRefOid" in str(a) for a in queries[1]))
+
+    def test_a_fix_run_writes_verify_then_push_and_ends_published_at_the_pushed_head(self):
+        feedback = lambda repo, number: {**self.feedback(repo, number), "headRefOid": "a" * 40}
+        s = kanban_run.fix_pr(self.project, 9, self.state_dir, worker="worker", reviewer="reviewer",
+                              feedback=feedback, tracker=self.tracker)
+        self.watch = s["id"]
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, *ID, "commit", "-q", "-am", "fix: six [NT-7]")
+        (tree / "ok.flag").write_text("")
+        Path(s["assessment"]).write_text(json.dumps([{"thread": "T1", "verdict": "fixed", "why": "done", "reply": "ok"}]))
+        self.board_set(s["tasks"][0], "done", runs=[{"outcome": "completed", "profile": "reviewer", "metadata": {}}])
+        seen = self.steps_seen()
+        waited = kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append,
+                                    post=self.post, gate=lambda *a, **kw: "wait")
+        self.assertEqual(waited, "WAITING_DECISION")
+        self.assertEqual(self.disk(s["id"])["step"]["name"], "push")
+        self.assertEqual(seen, [("check", "verify")])
+        self.assertEqual(kanban_run.publish(self.project, self.state_dir, s["id"], self.sent.append, post=self.post),
+                         "PUBLISHED")
+        head = git(tree, "rev-parse", "HEAD")
+        disk = self.disk(s["id"])
+        self.assertEqual((disk["step"]["name"], disk["pr"]["head"], disk["pr"]["number"]), ("pr_open", head, 9))
+        attempt = next(a for a in disk["attempts"] if a["role"] == "worker")
+        self.assertEqual((attempt["state"], attempt["pr_head"]), ("done", head))
+
     def post(self, *args, cwd=None):
         self.posted.append(args)
         return "{}"
@@ -1621,10 +1736,10 @@ class RunRecord(unittest.TestCase):
         before = self.path().read_bytes()
         s = kanban_run.load(self.state_dir, "nt-7")
         self.assertEqual(s["attempts"], [
-            {"attempt": 1, "role": None, "board_task": "t_1", "state": "done", "pr_head": None, "outcome": None,
-             "started_at": None, "ended_at": None},
-            {"attempt": 2, "role": None, "board_task": "t_9", "state": "unknown", "pr_head": None, "outcome": None,
-             "started_at": None, "ended_at": None}])
+            {"attempt": 1, "role": None, "board_task": "t_1", "board_run": None, "state": "done", "pr_head": None,
+             "outcome": None, "started_at": None, "ended_at": None},
+            {"attempt": 2, "role": None, "board_task": "t_9", "board_run": None, "state": "unknown", "pr_head": None,
+             "outcome": None, "started_at": None, "ended_at": None}])
         self.assertEqual((s["run_id"], s["kind"], s["card"], s["branch"], s["parent_run"], s["step"]),
                          ("nt-7", "card", 7, "feat/nt-7/x", "nt-3", None))
         self.assertEqual((s["pr"]["number"], s["pr"]["head"]), (12, None))
@@ -1768,6 +1883,118 @@ class RunRecord(unittest.TestCase):
         kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
                          pr_view=lambda repo, url: info, latest_release=lambda p: "master", merge=merge)
         self.assertEqual(steps, ["merging"])
+
+    # ---- the board's runs on one board task
+
+    def runs(self, *rows):
+        """Board runs as `hermes kanban show` gives them: (id, profile, outcome, started, ended)."""
+        return [{"id": i, "profile": p, "outcome": o, "started_at": a, "ended_at": b, "summary": None}
+                for i, p, o, a, b in rows]
+
+    def test_a_review_round_on_one_board_task_is_one_attempt_per_board_run(self):
+        s = self.start()
+        self.work(s)
+        runs = self.runs((11, "worker", "review_requested", 1000, 1100), (12, "reviewer", "changes_requested", 1100, 1200),
+                         (13, "worker", "review_requested", 1200, 1300), (14, "reviewer", "completed", 1300, 1400))
+        runs[2]["metadata"] = {"pr_text": "## What changed\n- X is cached now.\n\n## Checks\n- Tests passed."}
+        self.board_set("t_1", "done", runs=runs)
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        attempts = self.on_disk()["attempts"]
+        self.assertEqual([(a["attempt"], a["role"], a["board_task"], a["board_run"]) for a in attempts],
+                         [(1, "worker", "t_1", 11), (2, "reviewer", "t_1", 12), (3, "worker", "t_1", 13),
+                          (4, "reviewer", "t_1", 14)])
+        self.assertEqual([a["state"] for a in attempts], ["review", "changes", "done", "done"])
+        self.assertEqual(attempts[1]["started_at"], "1970-01-01T00:18:20Z")
+        self.assertEqual(attempts[1]["ended_at"], "1970-01-01T00:20:00Z")
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        self.assertEqual((attempts[2]["pr_head"], attempts[0]["pr_head"]), (head, None))   # the delivery settles the last worker
+
+    def test_the_live_board_run_is_the_step_and_a_repeated_pass_writes_nothing(self):
+        self.start()
+        self.board_set("t_1", "running", runs=self.runs(
+            (11, "worker", "review_requested", 1000, 1100), (12, "reviewer", None, 1200, None)))
+        self.assertEqual(self.deliver(), "RUNNING")
+        disk = self.on_disk()
+        self.assertEqual([(a["role"], a["state"]) for a in disk["attempts"]], [("worker", "review"), ("reviewer", "running")])
+        self.assertEqual((disk["step"]["name"], disk["step"]["since"]), ("agent:reviewer", "1970-01-01T00:20:00Z"))
+        before = self.path().read_bytes()
+        self.assertEqual(self.deliver(), "RUNNING")
+        self.assertEqual(self.path().read_bytes(), before)
+
+    def test_a_board_run_after_a_block_on_the_same_task_is_a_new_attempt(self):
+        self.start()
+        self.board_set("t_1", "blocked", runs=self.runs((11, "worker", "blocked", 1000, 1100)))
+        self.deliver()
+        self.assertEqual([a["state"] for a in self.on_disk()["attempts"]], ["blocked"])
+        self.board_set("t_1", "running", runs=self.runs((11, "worker", "blocked", 1000, 1100),
+                                                         (12, "worker", None, 1200, None)))
+        self.deliver()
+        self.assertEqual([(a["board_run"], a["state"]) for a in self.on_disk()["attempts"]],
+                         [(11, "blocked"), (12, "running")])
+
+    def test_a_v1_attempt_takes_the_role_of_the_board_run_it_stands_for(self):
+        self.path().parent.mkdir(parents=True)
+        self.path().write_text(json.dumps({"id": "nt-7", "number": 7, "ref": "NT-7", "title": "T", "phase": "RUNNING",
+                                           "worktree": str(self.dir), "branch": "b", "tasks": ["t_1"], "worker": "worker",
+                                           "reviewer": "reviewer", "fixes": 0, "target": "master"}))
+        self.board.write_text(json.dumps({"t_1": {"task": {"id": "t_1", "status": "running"}, "events": [], "runs": self.runs(
+            (11, "worker", "review_requested", 1000, 1100), (12, "reviewer", None, 1200, None))}}))
+        self.deliver()
+        self.assertEqual([(a["board_task"], a["role"], a["board_run"]) for a in self.on_disk()["attempts"]],
+                         [("t_1", "worker", 11), ("t_1", "reviewer", 12)])
+
+    # ---- identity and the one write
+
+    def test_a_null_identity_field_is_fixed_too(self):
+        s = self.start()
+        self.assertIsNone(s["parent_run"])
+        for field in ("parent_run", "pr_number", "card"):
+            with self.assertRaisesRegex(kanban_run.KanbanError, field):
+                kanban_run.write(self.state_dir, s, **{field: 3 if field != "parent_run" else "nt-3"})
+            s = kanban_run.load(self.state_dir, "nt-7")
+        s["parent_run"] = "nt-3"
+        with self.assertRaisesRegex(kanban_run.KanbanError, "parent_run"):
+            kanban_run.write(self.state_dir, s)
+        self.assertIsNone(self.on_disk()["parent_run"])
+
+    def test_a_v1_file_fixes_what_it_said_and_takes_the_rest_once(self):
+        self.path().parent.mkdir(parents=True)
+        self.path().write_text(json.dumps({"id": "nt-7", "number": 7, "phase": "RUNNING", "branch": "b", "tasks": []}))
+        s = kanban_run.load(self.state_dir, "nt-7")
+        with self.assertRaisesRegex(kanban_run.KanbanError, "branch"):
+            kanban_run.write(self.state_dir, s, branch="other")
+        kanban_run.write(self.state_dir, s, project="p")
+        self.assertEqual((self.on_disk()["project"], self.on_disk()["branch"]), ("p", "b"))
+
+    def test_nothing_stores_a_run_but_the_one_write(self):
+        import ast
+        core = Path(kanban_run.__file__).parent
+        found = []
+        for source in sorted(core.glob("*.py")):
+            tree = ast.parse(source.read_text())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+                    owner = getattr(node.func.value, "id", None) if isinstance(node.func, ast.Attribute) else None
+                    if name == "save" and (owner == "kanban_run" or (source.name == "kanban_run.py" and owner is None)):
+                        found.append(f"{source.name}:{node.lineno}")
+        self.assertEqual(len(found), 1, found)         # the atomic save inside `write`
+
+    # ---- a sync run
+
+    def test_the_head_of_an_open_pr_follows_the_forge_in_the_sweep(self):
+        s = self.start()
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.deliver()
+        head = self.on_disk()["pr"]["head"]
+        info = {"state": "OPEN", "number": 1, "baseRefName": "master", "headRefOid": "f" * 40, "isDraft": False,
+                "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "reviews": []}
+        kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                         pr_view=lambda repo, url: info, latest_release=lambda p: "master")
+        pr = self.on_disk()["pr"]
+        self.assertNotEqual(head, "f" * 40)
+        self.assertEqual((pr["head"], pr["number"], pr["url"]), ("f" * 40, 1, "https://pr/1"))
 
 
 if __name__ == "__main__":

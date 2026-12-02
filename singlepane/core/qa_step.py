@@ -95,7 +95,7 @@ class BoardQa:
         self.board_task = board_task or kanban_run.board_task
         self.http, self.taken, self.choose_qa = http, tuple(taken), qa
         self.workspace, self.retain = workspace or run["worktree"], retain
-        self.save = save or (lambda s: kanban_run.save(state_dir, s))
+        self.save = save or (lambda s: kanban_run.write(state_dir, s))
 
     # -- the server
 
@@ -183,6 +183,13 @@ class BoardQa:
 
     # -- the QA
 
+    def settle(self, record, state, outcome, head=None):
+        """The attempt of the QA's task ends with `state` (in the record, the caller stores it)."""
+        from . import kanban_run
+        if record.get("task"):
+            kanban_run.settle_attempt(self.run, role="qa", board_task=record["task"], state=state, outcome=outcome,
+                                      pr_head=head or record.get("sha"))
+
     def qa_profile(self):
         busy = {self.run.get("worker"), self.run.get("reviewer"), *self.taken} - {None}
         return self.choose_qa(busy)
@@ -232,6 +239,8 @@ class BoardQa:
             raise
         record["task"] = created["id"]
         self.run["qa"] = record
+        from . import kanban_run
+        kanban_run.begin_attempt(self.run, "qa", created["id"])       # the QA's task is an attempt, and the step
         self.save(self.run)
         return record
 
@@ -242,6 +251,7 @@ class BoardQa:
             self.close(record)
         self.run.setdefault("qa_history", []).append({**record, "voided": why})
         self.run.pop("qa", None)
+        self.settle(record, "failed", why)
         self.save(self.run)
 
     def __call__(self, head, stage):
@@ -312,5 +322,6 @@ class BoardQa:
             self.close(record)
         record["verdict"] = {"sha": str(meta.get("sha") or ""), "stage": stage, "outcome": meta["verdict"],
                              "evidence": evidence or (runs[-1].get("summary") or "").strip() or "no evidence given"}
+        self.settle(record, "done" if meta["verdict"] == "pass" else "changes", meta["verdict"], head)
         self.save(self.run)
         return Verdict(**record["verdict"])

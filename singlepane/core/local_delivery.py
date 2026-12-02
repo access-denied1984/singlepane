@@ -207,7 +207,7 @@ def give_back(project, state_dir, run_id, number, port, made, failure):
 def stop(state_dir, s, notify, why, text, *, project=None, wake_stopped=None):
     """The run leaves the sweep for the owner: nothing was merged or written, nothing is turned into READY or DONE."""
     s.update(phase="WAITING_OWNER", error=why)
-    kanban_run.save(state_dir, s)
+    kanban_run.write(state_dir, s)
     if project is not None:
         from . import language
         notify = language.run_notifier(notify, project, s, wake_stopped)
@@ -220,7 +220,7 @@ def wait(state_dir, s, notify, why):
     tries again, the owner hears each reason once."""
     if s.get("waiting") != why:
         s["waiting"] = why
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s)
         notify(say("ld_wait", ref=s["ref"], title=s["title"], why=why))
     return s["phase"]
 
@@ -451,7 +451,7 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
 
 def declined(state_dir, s, notify, head):
     s.update(phase="DECLINED")
-    kanban_run.save(state_dir, s)
+    kanban_run.write(state_dir, s, step="run_end")
     notify(say("ld_declined", ref=s["ref"], title=s["title"], head=head[:9], branch=s["branch"]))
     return s["phase"]
 
@@ -465,7 +465,7 @@ def live_gate(project, state_dir, s, port, notify, head, gate, qa, tracker):
                                          project.deliveries)       # a new head or new paths make the mode again
     if s.get("live_mode") != ("before" if touches else "after"):
         s["live_mode"] = "before" if touches else "after"
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s)
     executor = s.get("executor") or executor_of(s["id"])
     if s["live_mode"] == "before":
         verdict, phase = check_result(project, state_dir, s, notify, head, "before",
@@ -522,7 +522,7 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
     s.update(phase=PENDING, merged=detail, merged_head=head)
     if look.live or s.get("live_mode"):
         s["live_mode"] = s.get("live_mode") or "after"
-    kanban_run.save(state_dir, s)
+    kanban_run.write(state_dir, s)
     return settle(project, state_dir, s, tracker, notify, qa)
 
 
@@ -541,7 +541,7 @@ def settle_live(project, state_dir, s, tracker, notify, qa):
     except handoff.HandoffError as error:
         if s.get("status_error") != str(error):
             s["status_error"] = str(error)
-            kanban_run.save(state_dir, s)
+            kanban_run.write(state_dir, s)
             notify(say("ld_status_not_written", ref=s["ref"], title=s["title"], target=s["target"],
                        merged=s["merged"][:9], error=error))
         return s["phase"]
@@ -564,7 +564,7 @@ def settle(project, state_dir, s, tracker, notify, qa=None):
     except handoff.HandoffError as error:
         if s.get("status_error") != str(error):
             s["status_error"] = str(error)
-            kanban_run.save(state_dir, s)
+            kanban_run.write(state_dir, s)
             notify(say("ld_status_not_written", ref=s["ref"], title=s["title"], target=s["target"],
                        merged=s["merged"][:9], error=error))
         return s["phase"]
@@ -589,14 +589,15 @@ def final_check(project, state_dir, s, box):
         head = git(path, "rev-parse", "HEAD")
         if s.get("verified") == head or not project.verify:
             return True
-        code, tail = kanban_run.shell(project.verify.replace("{base}", s["base_sha"]), path)
+        code, tail = kanban_run.verified_by(state_dir, s, project.verify.replace("{base}", s["base_sha"]), path)
         s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
         if code:
             box["tail"] = tail
-            kanban_run.save(state_dir, s)
+            kanban_run.write(state_dir, s)
             return False
         s["verified"] = head
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s, step="merging", expect="the live check or the owner's Yes, then the merge of the "
+                         f"batch into {s['target']}", settle={"role": "worker", "pr_head": head})
         return True
     return run
 
@@ -619,7 +620,7 @@ def member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa
         if "qa" in s:
             s.setdefault("qa_history", []).append(s.pop("qa"))
         s["checkpoint_scenario_digest"] = digest
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s)
     try:
         verdict = batch_delivery.qa_of(project.repo, branch, head, step, checkpoint.STAGE)
     except (batch_delivery.QaFailed, batch_delivery.QaLeaseLost, batch_delivery.QaBroken,
@@ -660,12 +661,12 @@ def refresh_checkpoint(project, state_dir, s, tracker, notify, qa):
     if not checkpoint.valid_proof(proof, s["number"], branch, head, scenario):
         s.pop("checkpoint_proof", None)
         s["phase"] = "RUNNING"
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s)
         return
     if member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa) is not None:
         s.pop("checkpoint_proof", None)
         s["phase"] = "RUNNING"
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s)
 
 
 def checkpoint_finalization(project, state_dir, s, port, step):
@@ -674,7 +675,7 @@ def checkpoint_finalization(project, state_dir, s, port, step):
     def finalize(head):
         if s.get("cleanup_head") != head:
             s["cleanup_head"] = head
-            kanban_run.save(state_dir, s)
+            kanban_run.write(state_dir, s)
         view = port.batch(s["number"])
         for member in view.members:
             if member.number == s["number"] or not port.checkpoint(member.number):
@@ -727,6 +728,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
             if not batch_delivery.merged_in(project.repo, s["target"], head):
                 require_checkpoints(port, s["number"], s["id"], head=retirement_base)
         if not batch["checker"]:
+            kanban_run.write(state_dir, s, step="merging", expect=f"the merge into the batch branch {batch['branch']}")
             merge = batch_delivery.integrate_member(project.repo, port, s["number"], Path(s["worktree"]),
                                                     branch=batch["branch"], target=s["target"],
                                                     expected=retirement_base, **given)
@@ -751,10 +753,10 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
             merge = result.merged
     except batch_delivery.StatusPending as error:
         s.update(phase=PENDING, merged=error.merge, merged_head=head)
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s)
         if s.get("status_error") != str(error):
             s["status_error"] = str(error)
-            kanban_run.save(state_dir, s)
+            kanban_run.write(state_dir, s)
             notify(say("ld_merge_failed", ref=s["ref"], title=s["title"], error=error))
         return s["phase"]
     except (batch_delivery.Waiting, batch_delivery.NotReady) as error:
@@ -765,7 +767,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     except batch_delivery.QaFailed as error:
         if error.merged:
             s.update(phase=PENDING, merged=error.merged, merged_head=head)
-            kanban_run.save(state_dir, s)
+            kanban_run.write(state_dir, s)
             return stop(state_dir, s, notify, "live check failed",
                         say("ld_live_failed_batch", evidence=error.evidence))
         return kanban_run.verify_failed(project, state_dir, s, f"The live check of the batch head {head[:9]} failed. "
@@ -776,7 +778,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     except qa_step.CleanupBlocked as error:
         if s.get("cleanup_blocked") != str(error):
             s.update(phase=PENDING, cleanup_blocked=str(error))
-            kanban_run.save(state_dir, s)
+            kanban_run.write(state_dir, s)
             notify(say("ld_cleanup_unconfirmed", ref=s["ref"], title=s["title"], error=error))
         return s["phase"]
     except batch_delivery.CheckPending as error:
@@ -807,15 +809,16 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     s.pop("waiting", None)
     if result is None:
         s.update(phase="IN_BATCH", merged=merge, merged_head=head)
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s, step="run_end", settle={"role": "worker", "state": "done", "pr_head": head})
         notify(say("ld_in_batch", ref=s["ref"], title=s["title"], branch=batch["branch"], merge=merge[:9]))
         return s["phase"]
     if result.phase == "LIVE_PENDING":      # merged; the check after the merge runs: the batch line stays until it passed
         s.update(phase=PENDING, merged=merge, merged_head=head)
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s, step="merging", expect=f"the live check after the merge into {s['target']}",
+                         settle={"role": "worker", "state": "done", "pr_head": head})
         return wait(state_dir, s, notify, say("ld_batch_merged_waits", target=s["target"], merge=merge[:9], head=head[:9]))
     s.update(phase="MERGED", merged=merge, merged_head=head, live_mode=result.mode)
-    kanban_run.save(state_dir, s)
+    kanban_run.write(state_dir, s, step="run_end", settle={"role": "worker", "state": "done", "pr_head": head})
     notify(say("ld_batch_done", ref=s["ref"], title=s["title"], branch=batch["branch"], target=s["target"],
                merge=merge[:9], live=say("ld_batch_live") if result.mode in ("before", "after") else ""))
     return s["phase"]

@@ -78,7 +78,7 @@ def move_out_of_git(state_dir, s):
     target.parent.mkdir(exist_ok=True)
     git(repo, "worktree", "move", str(tree), str(target))
     s["worktree"] = str(target)
-    save(state_dir, s)
+    write(state_dir, s)
 
 
 def state_dir_of(repo):
@@ -117,22 +117,38 @@ IMMUTABLE = ("run_id", "kind", "project", "card", "pr_number", "branch", "parent
 # the attempt state a board task status stands for; a status the board adds later is `unknown`, never a guess
 ATTEMPT_STATE = {"triage": "running", "todo": "running", "ready": "running", "running": "running", "review": "review",
                  "blocked": "blocked", "done": "done", "archived": "failed"}
+# the attempt state a board run stands for by its outcome; an outcome the board adds later is a failure of the run
+RUN_STATE = {"review_requested": "review", "changes_requested": "changes", "completed": "done", "blocked": "blocked"}
 ENDED_ATTEMPT = ("done", "changes", "failed")
 pr_url = projection.pr_url
 
 
-def stamp():
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+def stamp(epoch=None):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
-def pr_ref(url, head=None):
-    return {"number": projection.pr_number(url), "head": head, "url": url} if url else None
+def board_time(value):
+    """A time the board gives (epoch seconds, an int or a string) as a stamp; None when it gives none."""
+    try:
+        return stamp(int(value)) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
-def identity(project, kind, *, run_id, branch, card=None, parent_run=None):
+def pr_ref(url, head=None, number=None):
+    number = projection.pr_number(url) if url else number
+    return {"number": number, "head": head, "url": url} if url or number else None
+
+
+def with_head(s, head):
+    """The `pr` of the run `s` with `head` as its head: the PR as it stands on the forge now."""
+    return {**(s.get("pr") or {"number": s.get("pr_number"), "url": None}), "head": head}
+
+
+def identity(project, kind, *, run_id, branch, card=None, parent_run=None, pr_number=None):
     """The fields of a schema 2 run that never change, with the empty mutable ones (`attempts`, `step`)."""
     return {"schema": SCHEMA, "run_id": run_id, "kind": kind, "project": project.name, "card": card, "branch": branch,
-            "parent_run": parent_run, "step": None, "attempts": []}
+            "parent_run": parent_run, "pr_number": pr_number, "step": None, "attempts": []}
 
 
 def upgrade(s, board=None):
@@ -151,21 +167,23 @@ def upgrade(s, board=None):
             status = {}
     kind = s.get("kind") or "card"
     s.setdefault("attempts", [
-        {"attempt": n, "role": None, "board_task": task, "state": ATTEMPT_STATE.get(status.get(task), "unknown"),
+        {"attempt": n, "role": None, "board_task": task, "board_run": None,
+         "state": ATTEMPT_STATE.get(status.get(task), "unknown"),
          "pr_head": None, "outcome": None, "started_at": None, "ended_at": None} for n, task in enumerate(ids, 1)])
-    s.update(schema=SCHEMA, run_id=s["id"], kind=kind)
+    s.update(schema=SCHEMA, run_id=s.get("id"), kind=kind)
     for key, value in (("project", None), ("card", s.get("number") if kind == "card" else None),
-                       ("branch", None), ("parent_run", s.get("parent")), ("step", None)):
+                       ("branch", None), ("parent_run", s.get("parent")), ("pr_number", None), ("step", None)):
         s.setdefault(key, value)
     if isinstance(s.get("pr"), str):
         s["pr"] = pr_ref(s["pr"])
     return s
 
 
-def settle_attempt(s, now=None, *, board_task=None, **changes):
-    """Updates an attempt of the record `s` in place (the one of `board_task`, default the last): `state`, `outcome`,
-    `pr_head`; an attempt that ended gets its end time once."""
-    found = next((a for a in reversed(s["attempts"]) if board_task in (None, a["board_task"])), None)
+def settle_attempt(s, now=None, *, board_task=None, role=None, **changes):
+    """Updates an attempt of the record `s` in place (the last one of `board_task` and of `role`, any by default):
+    `state`, `outcome`, `pr_head`; an attempt that ended gets its end time once."""
+    found = next((a for a in reversed(s.get("attempts") or []) if board_task in (None, a["board_task"])
+                  and (role is None or a["role"] in (role, None))), None)
     if found:
         found.update(changes)
         if found["state"] in ENDED_ATTEMPT and not found.get("ended_at"):
@@ -175,49 +193,105 @@ def settle_attempt(s, now=None, *, board_task=None, **changes):
 def begin_attempt(s, role, board_task, now=None):
     """Appends the next attempt of the record `s` in place, and makes the agent its current step."""
     now = now or stamp()
-    s["attempts"].append({"attempt": len(s["attempts"]) + 1, "role": role, "board_task": board_task, "state": "running",
-                          "pr_head": None, "outcome": None, "started_at": now, "ended_at": None})
+    attempts = s.setdefault("attempts", [])
+    attempts.append({"attempt": len(attempts) + 1, "role": role, "board_task": board_task, "board_run": None,
+                     "state": "running", "pr_head": None, "outcome": None, "started_at": now, "ended_at": None})
     s["step"] = {"name": f"agent:{role}", "since": now, "expect": "the board task's review"}
 
 
-def write(state_dir, s, *, step=None, expect=None, attempt=None, settle=None, pr=None, **fields):
-    """The one write of a run's record. `fields` are set as they are; `pr` is `{number, head, url}`; `step` names
-    what the run does now (`expect`: what it waits for), with the time it began; `settle` updates an attempt (see
-    `settle_attempt`) and `attempt` (`role`, `board_task`) appends a new one, in that order; a new attempt makes the
-    agent the step unless `step` says otherwise. The identity must equal the stored one. One atomic `save`: a
-    failure leaves the file, and `s`, as they were."""
+def role_of(s, profile):
+    """The role a board run's profile has in this run; a profile that is neither its worker nor its reviewer has none
+    the file can name."""
+    return next((role for role in ("worker", "reviewer") if profile and s.get(role) == profile), None)
+
+
+def follow_runs(s, shown_tasks):
+    """Takes the board's runs of the run's tasks into the record `s` in place: one attempt per board run, once (the
+    attempt a task was made for takes its first run, later runs of the same task are attempts of their own), the state
+    from the run's outcome while the delivery has not settled the attempt, and the run still going as the current
+    step. True when something changed."""
+    changed = False
+    for shown in shown_tasks:
+        task = shown["task"].get("id") or (s.get("tasks") or [None])[-1]
+        for index, run in enumerate(shown.get("runs") or []):
+            key, role = run.get("id", f"{task}:{index}"), role_of(s, run.get("profile"))
+            found = next((a for a in s["attempts"] if a.get("board_run") == key), None) or next(
+                (a for a in s["attempts"] if a["board_task"] == task and a.get("board_run") is None
+                 and a["role"] in (None, role) and (a["state"] not in ENDED_ATTEMPT or a["role"] is None)), None)
+            state = RUN_STATE.get(run.get("outcome"), "running" if run.get("outcome") is None
+                                  and not run.get("ended_at") else "failed")
+            started, ended = board_time(run.get("started_at")), board_time(run.get("ended_at"))
+            if found is None:
+                s["attempts"].append({"attempt": len(s["attempts"]) + 1, "role": role, "board_task": task,
+                                      "board_run": key, "state": state, "pr_head": None,
+                                      "outcome": run.get("outcome"), "started_at": started, "ended_at": ended})
+                changed = True
+            elif found.get("board_run") is None or found["state"] not in ENDED_ATTEMPT:
+                update = {"board_run": key, "role": found["role"] or role, "state": state, "outcome": run.get("outcome"),
+                          "started_at": found.get("started_at") or started, "ended_at": ended}
+                if any(found.get(k) != v for k, v in update.items()):
+                    found.update(update)
+                    changed = True
+            if state == "running":
+                name = f"agent:{role or run.get('profile')}"
+                since = board_time(run.get("started_at")) or (s.get("step") or {}).get("since") or stamp()
+                if (s.get("step") or {}).get("name") != name or (s["step"].get("since") != since):
+                    s["step"] = {"name": name, "since": since, "expect": "the board task's review"}
+                    changed = True
+    return changed
+
+
+def write(state_dir, s, *, step=None, expect=None, attempt=None, settle=None, pr=None, board=None, **fields):
+    """The one write of a run's record, and the only caller of `save`. `fields` are set as they are; `pr` is
+    `{number, head, url}`; `step` names what the run does now (`expect`: what it waits for), with the time it began;
+    `board` (the board tasks of the run as `hermes kanban show` gives them) takes their runs in as attempts (see
+    `follow_runs`); `settle` updates an attempt (see `settle_attempt`) and `attempt` (`role`, `board_task`) appends a
+    new one, in that order; a new attempt makes the agent the step unless `step` says otherwise. Every field of the
+    identity (`IMMUTABLE`, a null one too) must equal the stored one; a schema 1 file fixes only the fields it had.
+    One atomic `save`: a failure leaves the file, and `s`, as they were."""
     new = upgrade(copy.deepcopy(s))
     new.update(fields)
     if pr is not None:
         new["pr"] = pr
     now = stamp()
+    if board:
+        follow_runs(new, board)
     if settle:
         settle_attempt(new, now, **settle)
     if attempt:
         begin_attempt(new, attempt["role"], attempt["board_task"], now)
     if step:
         new["step"] = {"name": step, "since": now, "expect": expect}
-    path = runs_dir(state_dir) / f"{new['id']}.json"
+    path = runs_dir(state_dir) / f"{new.get('id')}.json"
     if path.exists():
         stored = json.loads(path.read_text())
-        for key in IMMUTABLE:
-            if stored.get(key) is not None and stored[key] != new.get(key):
-                raise KanbanError(f"{new['id']}: {key} of a run is fixed ({stored[key]!r}, not {new.get(key)!r})")
+        fixed = ({key: stored.get(key) for key in IMMUTABLE} if stored.get("schema") == SCHEMA else
+                 {key: value for key, value in upgrade(stored).items() if key in IMMUTABLE and value is not None
+                  and (key != "kind" or "kind" in stored)})
+        for key, value in fixed.items():
+            if new.get(key) != value:
+                raise KanbanError(f"{new['id']}: {key} of a run is fixed ({value!r}, not {new.get(key)!r})")
     save(state_dir, new)
     s.update(new)
 
 
-def track(state_dir, s, status):
-    """The last attempt follows its board task while it is not finished (`done` is settled by the delivery)."""
-    state = ATTEMPT_STATE.get(status)
-    last = (s.get("attempts") or [None])[-1]
-    if state and state != "done" and last and last["state"] != state and last["state"] not in ENDED_ATTEMPT:
-        write(state_dir, s, settle={"state": state})
+def follow_board(state_dir, s, shown):
+    """The board's runs of the task `shown` are the run's attempts: stored when they add anything (a pass that finds
+    nothing new writes nothing, a schema 1 file is not rewritten by it)."""
+    probe = copy.deepcopy(upgrade(s))
+    if follow_runs(probe, [shown]):
+        write(state_dir, s, board=[shown])
 
 
 def shell(command, cwd, timeout=1800):
     done = subprocess.run(["bash", "-c", command], cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
     return done.returncode, (done.stdout + done.stderr)[-3000:]
+
+
+def verified_by(state_dir, s, command, cwd):
+    """The project check as a delivery action: the step is `verify` while it runs; `(exit code, output tail)`."""
+    write(state_dir, s, step="verify", expect="the exit code of the project check")
+    return shell(command, cwd)
 
 
 def merge_steps(s):
@@ -486,12 +560,12 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
          "stacked_prs": [{"number": n, "branch": b} for n, b in stack],
          "merging": [{"number": n, "branch": b, "conflicts": git(worktree, "diff", "--name-only", "--diff-filter=U").splitlines()
                       if i == 0 else None} for i, (n, b) in enumerate(merging)], "worker": worker, "reviewer": reviewer, "tasks": [], "fixes": 0}
-    save(state_dir, s)
+    write(state_dir, s)
     if project.prepare:
         code, tail = shell(project.prepare, worktree)
         if code:
             s.update(phase="PREPARE_FAILED", error=tail)
-            save(state_dir, s)
+            write(state_dir, s)
             raise KanbanError(f"{run_id}: prepare failed:\n{tail}")
     created = json.loads(kanban("create", f"{ref} {issue['title']}", "--body", brief(project, issue, s),
                                 "--assignee", worker, "--workspace", f"dir:{worktree}",
@@ -505,7 +579,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
 
 THREADS_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    number title url headRefName baseRefName author { login }
+    number title url headRefName headRefOid baseRefName author { login }
     reviews(last: 50) { nodes { author { login } state body submittedAt } }
     commits(last: 1) { nodes { commit { committedDate } } }
     comments(last: 50) { nodes { databaseId author { login } body createdAt lastEditedAt } }
@@ -802,7 +876,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
         (worktree / "docs" / "agents").symlink_to(agents.resolve())
     ref = re.search(r"\[([A-Za-z]+-\d+)\]", pr["title"])
     s = {"id": run_id, "kind": "fix", "pr_number": number, "pr": pr_ref(pr["url"], pr.get("headRefOid")),
-         "slug": pr["slug"], **identity(project, "fix", run_id=run_id, branch=pr["headRefName"]),
+         "slug": pr["slug"], **identity(project, "fix", run_id=run_id, branch=pr["headRefName"], pr_number=number),
          "ref": ref.group(1).upper() if ref else f"PR-{number}", "title": pr["title"], "phase": "PREPARE",
          "target": pr["baseRefName"], "base": f"origin/{pr['headRefName']}",
          "base_sha": git(repo, "rev-parse", "--short", f"origin/{pr['headRefName']}"), "branch": pr["headRefName"],
@@ -830,7 +904,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
     if open_items is not None:
         s['items'] = open_items
     s['brief_pr'] = pr
-    save(state_dir, s)
+    write(state_dir, s)
     return recover_fix(project, state_dir, s, tracker=tracker)
 
 
@@ -843,10 +917,10 @@ def recover_fix(project, state_dir, s, tracker=None):
             code, tail = shell(project.prepare, Path(s['worktree']))
             if code:
                 s.update(phase='PREPARE_FAILED', error=tail)
-                save(state_dir, s)
+                write(state_dir, s)
                 raise KanbanError(f"{s['id']}: prepare failed:\n{tail}")
         s['prepared'] = True
-        save(state_dir, s)
+        write(state_dir, s)
     created = json.loads(kanban('create', f"PR #{s['pr_number']}: review feedback", '--body',
                                 fix_brief(project, s['brief_pr'], s), '--assignee', s['worker'],
                                 '--workspace', f"dir:{s['worktree']}", '--completion-contract', 'local-only',
@@ -898,17 +972,17 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
         (worktree / "AGENTS.md").write_text((repo / "AGENTS.md").read_text())
     ref = re.search(r"\[([A-Za-z]+-\d+)\]", pr["title"])
     s = {"id": run_id, "kind": "sync", "pr_number": pr["number"], "pr": pr_ref(pr.get("url"), pr.get("headRefOid")),
-         **identity(project, "sync", run_id=run_id, branch=pr["headRefName"]), "title": pr["title"],
+         **identity(project, "sync", run_id=run_id, branch=pr["headRefName"], pr_number=pr["number"]), "title": pr["title"],
          "ref": ref.group(1).upper() if ref else f"PR-{pr['number']}", "phase": "PREPARE", "target": pr["baseRefName"],
          "base": f"origin/{pr['headRefName']}", "base_sha": git(repo, "rev-parse", "--short", f"origin/{pr['headRefName']}"),
          "branch": pr["headRefName"], "worktree": str(worktree), "worker": worker, "reviewer": reviewer, "tasks": [],
          "fixes": 0}
-    save(state_dir, s)
+    write(state_dir, s)
     if project.prepare:
         code, tail = shell(project.prepare, worktree)
         if code:
             s.update(phase="PREPARE_FAILED", error=tail)
-            save(state_dir, s)
+            write(state_dir, s)
             raise KanbanError(f"{run_id}: prepare failed:\n{tail}")
     try:
         created = json.loads(kanban("create", f"PR #{pr['number']}: merge {pr['baseRefName']} in", "--body",
@@ -918,7 +992,7 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
                                     "--idempotency-key", f"harness:{run_id}:{s['base_sha']}", "--json"))
     except KanbanError as error:
         s.update(phase="START_FAILED", error=str(error))      # no worker holds it; the next pass redoes it
-        save(state_dir, s)
+        write(state_dir, s)
         raise
     s["tasks"].append(created["id"])
     write(state_dir, s, phase="RUNNING", attempt={"role": "worker", "board_task": created["id"]})
@@ -976,11 +1050,13 @@ def sync_ready(project, state_dir, s, notify):
                              f"`git merge origin/{s['target']}`, resolve, commit, then request review again.", notify)
     head = git(worktree, "rev-parse", "HEAD")
     if project.verify:
-        code, tail = shell(project.verify.replace("{base}", f"origin/{s['target']}"), worktree)
+        code, tail = verified_by(state_dir, s, project.verify.replace("{base}", f"origin/{s['target']}"), worktree)
         s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
+    write(state_dir, s, step="push", expect="the fast-forward push of the merge",
+          settle={"role": "worker", "pr_head": head})
     try:
         git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
     except subprocess.CalledProcessError:
@@ -990,7 +1066,8 @@ def sync_ready(project, state_dir, s, notify):
         if moved is not None:
             return verify_failed(project, state_dir, s, moved, notify)
         head = git(worktree, "rev-parse", "HEAD")
-    write(state_dir, s, phase="SYNCED", pushed=head, step="run_end")
+    write(state_dir, s, phase="SYNCED", pushed=head, step="run_end", pr=with_head(s, head),
+          settle={"role": "worker", "state": "done", "pr_head": head})
     notify(say("sync_done", number=s["pr_number"], title=s["title"], target=s["target"]))
     return s["phase"]
 
@@ -1072,7 +1149,7 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
                                         confirmed=True, attached=True)
     head = git(worktree, "rev-parse", "HEAD")
     if project.verify and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") != "0":
-        code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
+        code, tail = verified_by(state_dir, s, project.verify.replace("{base}", s["base_sha"]), worktree)
         s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
@@ -1096,7 +1173,8 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
         s['verified_assessment'] = assessment
         if project.items['refusal_accepted_by'] == 'owner':
             item_gate.ask_refusals(items.Store(state_dir), s, [e['item'] for e in assessment if e['verdict'] == 'disagree'])
-    save(state_dir, s)
+    write(state_dir, s, step="push", expect="the decision on the threads and the owner's Yes, then the push",
+          settle={"role": "worker", "state": "done", "pr_head": head})
     if any(item.get("verdict") == "owner" for item in assessment):
         if 'items' in s:
             from uuid import uuid4
@@ -1176,7 +1254,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     if verdict != "go":
         s.update(awaiting="publish_fixes" if verdict == "wait" else None,
                  **({"phase": "DECLINED"} if verdict == "stop" else {}))
-        save(state_dir, s)
+        write(state_dir, s)
         return s["phase"]
     stopped = items_stop()
     if stopped:
@@ -1244,7 +1322,8 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
                 store.write(subject, data)
     s.update(phase="PUBLISHED", pushed=git(worktree, "rev-parse", "HEAD"), replies=posted)
     move(project, tracker, s, "published", state_dir=state_dir, gate=gate, head=s["pushed"])
-    save(state_dir, s)
+    write(state_dir, s, pr=with_head(s, s["pushed"]), step="pr_open", expect="the PR's review and merge",
+          settle={"role": "worker", "state": "done", "pr_head": s["pushed"]})
     again = say("pr_asked_again", reviewers=", ".join(s["reviewers"])) if s["reviewers"] else say("pr_replies")
     notify(say("pr_published", number=s["pr_number"], title=s["title"], fixed=fixed, declined=declined, again=again))
     return s["phase"]
@@ -1522,6 +1601,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
                                                 git(s["worktree"], "rev-parse", "HEAD"), gate=gate, qa=qa)
         return local_delivery.settle(project, state_dir, s, tracker, notify, qa)
     shown = board_task(s["tasks"][-1])
+    follow_board(state_dir, s, shown)
     status = shown["task"]["status"]
     if status == "blocked":
         last = next((e for e in reversed(shown.get("events", [])) if e.get("kind") in ("blocked", "gave_up")), {})
@@ -1532,14 +1612,12 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
             write(state_dir, s, crash_unblocks=s.get("crash_unblocks", 0) + 1)
             kanban("unblock", s["tasks"][-1])
             return s["phase"]
-        track(state_dir, s, status)
         return s["phase"]     # an agent's own block is for triage (`kanban blocked`), not for the owner
     if status == "archived":      # taken off the board by hand: nothing will finish it, the owner decides
         write(state_dir, s, phase="WAITING_OWNER", error=f"board task {s['tasks'][-1]} archived while {s['phase']}",
-              settle={"state": "failed", "outcome": "archived"})
+              settle={"role": "worker", "state": "failed", "outcome": "archived"})
         return s["phase"]
     if status != "done":
-        track(state_dir, s, status)
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
@@ -1561,14 +1639,14 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
                                  "The retirement review must attest that the replacement is unchanged, for the full "
                                  f"base `{s['retirement_base']}` and head `{head}`. Request that review again.", notify)
         s["retirement_reviewed_head"] = head
-        save(state_dir, s)
+        write(state_dir, s)
     if batch and local_delivery.batch_merged(project, s, head):
         return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if local and not batch and local_delivery.merged_in(project.repo, s["target"], head):
         # a pass that died between the merge and the record: Git says it is merged, only the status is left
         return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if not (batch and batch["checker"]) and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") == "0":
-        write(state_dir, s, phase="NO_CHANGES", step="run_end", settle={"state": "done", "pr_head": head})
+        write(state_dir, s, phase="NO_CHANGES", step="run_end", settle={"role": "worker", "state": "done", "pr_head": head})
         notify(say("no_commit", ref=s["ref"], title=s["title"], board=s["tasks"][-1]))
         return s["phase"]
     if local:
@@ -1579,16 +1657,18 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if project.verify and s.get("verified") != head:
         write(state_dir, s, step="verify", expect="the exit code of the project check",
-              settle={"state": "done", "pr_head": head})
+              settle={"role": "worker", "pr_head": head})
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
         s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
     # a pass that waits for the owner's Yes below does not run the check again
-    entering = not local and (s.get("step") or {}).get("name") != "open_pr"     # a waiting pass keeps its `since`
-    write(state_dir, s, step="open_pr" if entering else None, expect="the owner's Yes, then the push", verified=head,
-          settle={"state": "done", "pr_head": head})
+    name, expect = (("merging", f"the owner's Yes or the live check, then the merge into {s['target']}") if local
+                    else ("open_pr", "the owner's Yes, then the push"))
+    entering = (s.get("step") or {}).get("name") != name       # a waiting pass keeps its `since`
+    write(state_dir, s, step=name if entering else None, expect=expect, verified=head,
+          settle={"role": "worker", "state": "done", "pr_head": head})
     if local:                  # the merge into the local target, not a push and a pull request
         return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     text = run_pr_text(s, shown)
@@ -1616,7 +1696,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if not s.get("stacked_prs") and not s.get("parent") and base != s["target"] \
             and not is_ancestor(project.repo, s["target"], base):
         s.update(phase="WAITING_OWNER", error=f"{s['target']} is not in {base}")
-        save(state_dir, s)
+        write(state_dir, s)
         notify(say("old_base", ref=s["ref"], title=s["title"], target=s["target"], base=base))
         return s["phase"]
     if s.get("stacked_prs"):
@@ -1676,7 +1756,7 @@ def pr_body(ref, link, summary, verify, stacked, number=None, github=False):
 def verify_failed(project, state_dir, s, reason, notify):
     outcome = reason.strip().splitlines()[0][:160]
     if s["fixes"] >= MAX_VERIFY_FIXES:
-        write(state_dir, s, phase="WAITING_OWNER", settle={"state": "changes", "outcome": outcome})
+        write(state_dir, s, phase="WAITING_OWNER", settle={"role": "worker", "state": "changes", "outcome": outcome})
         notify(say("verify_stuck", ref=s["ref"], title=s["title"], fixes=s["fixes"]))
         return s["phase"]
     s["fixes"] += 1
@@ -1691,7 +1771,7 @@ def verify_failed(project, state_dir, s, reason, notify):
                                 "--max-runtime", "1h", "--max-retries", str(MAX_BOARD_RETRIES),
                                 "--idempotency-key", f"harness:{s['id']}:fix{s['fixes']}", "--json"))
     s["tasks"].append(created["id"])
-    write(state_dir, s, phase="VERIFY_FIX", settle={"state": "changes", "outcome": outcome},
+    write(state_dir, s, phase="VERIFY_FIX", settle={"role": "worker", "state": "changes", "outcome": outcome},
           attempt={"role": "worker", "board_task": created["id"]})
     return s["phase"]
 
@@ -1723,7 +1803,7 @@ def follow_release(project, state_dir, s, info, latest, notify, is_ancestor, ret
         notify(say("pr_moved", ref=s["ref"], title=s["title"], number=info["number"], base=base, latest=latest))
     elif s.get("release_warned") != base:
         s["release_warned"] = base
-        save(state_dir, s)
+        write(state_dir, s)
         notify(say("pr_not_moved", ref=s["ref"], title=s["title"], number=info["number"], base=base, latest=latest))
     return False
 
@@ -1834,6 +1914,8 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
             except (subprocess.CalledProcessError, OSError, ValueError):
                 return True
             if info.get("state") == "OPEN":
+                if info.get("headRefOid") and (s.get("pr") or {}).get("head") != info["headRefOid"]:
+                    write(state_dir, s, pr=with_head(s, info["headRefOid"]))        # a push the run did not make
                 if (s.get("step") or {}).get("name") != "merge_wait":
                     write(state_dir, s, step="merge_wait", expect="approval, green checks and the owner's Yes")
                 try:
@@ -1882,7 +1964,7 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                 alarms.report(f"orchestrator not woken for {s['id']}: {error}")
             else:
                 s["woken"] = s["ready"]
-                save(state_dir, s)
+                write(state_dir, s)
             return True
         if s["phase"] == "WAITING_DECISION" and s.get("awaiting") == "publish_fixes":
             phase = publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker_for(project),

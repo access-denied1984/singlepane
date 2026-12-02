@@ -314,7 +314,7 @@ def sync_stacks(machine, project, notify):
     runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
     busy = {s["branch"] for s in runs if s.get("kind") in ("fix", "sync") and s["phase"] in SYNC_BUSY}
     prs = json.loads(subprocess.run(["gh", "pr", "list", "--author", "@me", "--state", "open", "--limit", "100", "--json",
-                                     "number,title,url,headRefName,baseRefName,reviewDecision,mergeStateStatus,isDraft"],
+                                     "number,title,url,headRefName,headRefOid,baseRefName,reviewDecision,mergeStateStatus,isDraft"],
                                     cwd=project.repo, check=True, capture_output=True, text=True).stdout)
 
     def start_task(pr, why, detail):
