@@ -7,8 +7,8 @@ path), by `PYTHONPATH=…/harness`, or, in a text that enters the playbook (`cd`
 The name of the playbook alone is the config repository's boundary and is not a finding, and neither is the
 `PYTHONPATH` line of a `harness` or `singlepane` wrapper (the installed command), which names its own clone.
 
-Task worktrees (`.worktrees`, `.claude/worktrees`, the worktrees of the config repository) hold copies of repositories
-and are not searched unless asked; a file over `MAX_BYTES` is skipped without a problem. Both are counted in `Skipped`.
+Task worktrees (`.worktrees`, `.claude/worktrees`, the worktrees of the config repository), `.git` and `node_modules`
+hold copies of repositories and are not searched unless asked (`worktrees`); a file over `MAX_BYTES` is skipped without a problem. Both are counted in `Skipped`.
 """
 import fnmatch
 import os
@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 LIST = Path(__file__).resolve().parent.parent.parent / "defaults" / "old-paths.txt"
-SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", "sessions", "file-history", "notes", ".cache", ".npm",
+HEAVY_DIRS = {".git", "node_modules"}   # searched again with `worktrees`
+SKIP_DIRS = {".venv", "__pycache__", "sessions", "file-history", "notes", ".cache", ".npm",
              ".nvm", ".curator_backups", "backups", "plugin-update-checks"}
 SKIP_FILES = (".bash_history", ".zsh_history", ".python_history", ".lesshst", "*.pre-split", "*.jsonl")
 MAX_BYTES = 2_000_000
@@ -95,7 +96,13 @@ def _is_wrapper(path, text):
     return path.name in WRAPPER_NAMES and WRAPPER_MARK in text
 
 
-def _lines(name, text, prefixed, relative, wrapper=False):
+def _own_clone(target, playbook):
+    """A wrapper's `PYTHONPATH` target is its own clone unless it points into the playbook (the old copy)."""
+    front = re.compile(r"playbook>?/harness(?![\w-])")
+    return not (front.search(target) or (playbook and str(playbook).rstrip("/") in target))
+
+
+def _lines(name, text, prefixed, relative, wrapper=False, playbook=None):
     enters = bool(ENTERS.search(text))
     for number, line in enumerate(text.splitlines(), 1):
         seen = {m.group(1) for m in prefixed.finditer(line)}
@@ -103,7 +110,8 @@ def _lines(name, text, prefixed, relative, wrapper=False):
             seen |= {m.group(1) for m in relative.finditer(line)}
         for old in sorted(seen):
             yield Finding(name, number, old, line.strip()[:200])
-        if not wrapper and PYTHONPATH.search(line):
+        match = PYTHONPATH.search(line)
+        if match and not (wrapper and _own_clone(match.group(0), playbook)):
             yield Finding(name, number, "harness", line.strip()[:200])
 
 
@@ -139,6 +147,7 @@ def _files(root, exclude, problems, skipped, worktrees=False, skip_dirs=()):
     if root.is_file():
         yield root
         return
+    skip_all = SKIP_DIRS | (set() if worktrees else HEAVY_DIRS)
     skip_real = {os.path.realpath(d) for d in skip_dirs}
     seen = set()
     done = set()
@@ -154,7 +163,7 @@ def _files(root, exclude, problems, skipped, worktrees=False, skip_dirs=()):
         checkout = _is_checkout(here)
         if checkout:
             own.add(os.path.join(os.path.realpath(here), "defaults", "old-paths.txt"))
-        skip = SKIP_DIRS | ({"tests", "singlepane"} if checkout else set())
+        skip = skip_all | ({"tests", "singlepane"} if checkout else set())
         kept = []
         for d in sorted(dirs):
             if d in skip or fnmatch.fnmatch(d, "*.pre-split"):
@@ -169,7 +178,7 @@ def _files(root, exclude, problems, skipped, worktrees=False, skip_dirs=()):
                 continue
             path = Path(here) / name
             target = os.path.realpath(path)
-            if target in done or target in own or SKIP_DIRS & set(Path(target).parts):
+            if target in done or target in own or skip_all & set(Path(target).parts):
                 continue
             done.add(target)
             relative = path.relative_to(root).as_posix()
@@ -191,7 +200,7 @@ def find(roots, paths, playbook=None, exclude=(), extra=None, problems=None, ski
         for path in _files(root, exclude, problems, skipped, worktrees, skip_dirs):
             text = _read(path, problems, skipped)
             if text is not None:
-                found.extend(_lines(str(path), text, prefixed, relative, _is_wrapper(path, text)))
+                found.extend(_lines(str(path), text, prefixed, relative, _is_wrapper(path, text), playbook))
     for name, text in (extra or {}).items():
         found.extend(_lines(name, text, prefixed, relative))
     return found

@@ -336,6 +336,32 @@ class OldPaths(unittest.TestCase):
         self.write("bin/other.sh", "PYTHONPATH=/home/x/harness python3 -m x\n")
         self.assertEqual(self.found(), {("bin/other.sh", "harness")})
 
+    def test_a_wrapper_line_naming_the_old_playbook_copy_is_still_a_finding(self):
+        wrapper = ("#!/bin/sh\nPYTHONPATH=/home/x/agent-playbook/harness python3 -m singlepane \"$@\"\n"
+                   "PYTHONPATH=/home/x/harness export PYTHONPATH\n")
+        self.write("bin/harness", wrapper)
+        found = [f for f in self.find() if f.file.endswith("bin/harness")]
+        self.assertEqual([f.line for f in found], [2])
+
+    def test_git_and_node_modules_are_skipped_by_default_and_searched_with_the_option(self):
+        line = "~/agent-playbook/harness/harness tick\n"
+        for name in ("p/.git/hooks/a.sh", "p/node_modules/m/a.sh", "p/src/a.sh"):
+            self.write(name, line)
+        self.assertEqual(self.found(), {("p/src/a.sh", "harness/harness")})
+        self.assertEqual({f for f, _ in self.found(worktrees=True)},
+                         {"p/.git/hooks/a.sh", "p/node_modules/m/a.sh", "p/src/a.sh"})
+
+    def test_a_big_worktree_is_not_walked_or_read(self):
+        for i in range(300):
+            self.write(f"p/.worktrees/t/d{i % 10}/f{i}.sh", "x\n")
+        self.write("real/a.sh", "~/agent-playbook/harness/harness tick\n")
+        read = []
+        original = old_paths._read
+        with mock.patch.object(old_paths, "_read", side_effect=lambda p, *a: read.append(str(p)) or original(p, *a)):
+            found = self.found()
+        self.assertEqual(found, {("real/a.sh", "harness/harness")})
+        self.assertEqual([r for r in read if ".worktrees" in r], [])
+
     def test_crontab_and_unit_lines_are_searched(self):
         found = old_paths.find([], ["harness/harness"], playbook=self.playbook,
                                extra={"crontab": "0 * * * * ~/agent-playbook/harness/harness tick\n"})
