@@ -156,6 +156,7 @@ class Project:
     issue_graph_page_size: int = 100            # GitHub Issues: rows per page of a list read (1..100)
     tracker_notifications: str = "provider"     # "provider": the tracker's own notifications are an input | "none": not an input
     tracker_public: bool = False                # the tracker is public: outgoing text is checked against the private-name list
+    merge_approval: str = "github"              # "github": a PR counts as approved by GitHub's reviews | "run_review": by the run's last GO on its head
 
 
 @dataclass(frozen=True)
@@ -289,6 +290,8 @@ def check_issue_settings(name, spec):
         raise ConfigError(f"project {name}: tracker_public is true or false, not {spec['tracker_public']!r}")
     if spec.get("tracker_notifications", "provider") not in ("provider", "none"):
         raise ConfigError(f"project {name}: tracker_notifications is provider or none, not {spec['tracker_notifications']!r}")
+    if spec.get("merge_approval", "github") not in ("github", "run_review"):
+        raise ConfigError(f"project {name}: merge_approval is github or run_review, not {spec['merge_approval']!r}")
     label = spec.get("issue_ready_label", "ready-for-work")
     if not (isinstance(label, str) and label.strip()):
         raise ConfigError(f"project {name}: issue_ready_label is a label name, not {label!r}")

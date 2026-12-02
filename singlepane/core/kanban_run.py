@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import action_run, alarms, item_collection, item_gate, language, pr_rules, projection, regenerate
+from . import action_run, alarms, clone_sync, item_collection, item_gate, language, pr_rules, projection, regenerate
 from .language import say
 from . import items
 from .items import marked
@@ -194,6 +194,14 @@ def language_lines(project):
                               for audience, title, what in AUDIENCES], ""]
 
 
+def approval_lines(project):
+    """The reviewer's instruction under `merge_approval = run_review`: the GO names the head it approves."""
+    if getattr(project, "merge_approval", "github") != "run_review":
+        return []
+    return ["- Reviewer: on GO complete the task with `metadata={\"approved_commit\": \"<full SHA of the reviewed head>\"}`; "
+            "the harness merges only that head."]
+
+
 def start_line(s):
     """Where the worktree starts: the base commit, or for a stacked card the lowest PR's head with the other PRs
     merged in (the worker builds on all of them)."""
@@ -269,6 +277,7 @@ def brief(project, issue, s):
         "colleagues language: What changed bullets and checks run with their results, separate from the owner summary. "
         "Reviewer: check that the PR text is in the colleagues language and matches the change.",
         *item_gate.shape_lines(s),
+        *approval_lines(project),
     ]
     return "\n".join(lines)
 
@@ -573,6 +582,7 @@ def fix_brief(project, pr, s):
         "every disagreement is justified, and that the owner's question reads clearly on its own (it rewrites it if not). "
         "Include the complete updated PR text in metadata.pr_text in the colleagues language, with changes and check results. "
         "The reviewer checks the PR text language and accuracy.",
+        *approval_lines(project),
     ]
     names = {audience: language.name_of(language.settings_of(project)[audience]) for audience, *_ in AUDIENCES}
     return "\n".join(lines).replace("<owner language>", names["owner"]) \
@@ -762,6 +772,7 @@ def sync_brief(project, pr, s, why, detail):
         "never post on GitHub, never write to the tracker: the harness pushes once the check passes.",
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; the reviewer checks that the "
         "merge kept both sides and that nothing outside the conflict changed. Say in the handoff what you resolved.",
+        *approval_lines(project),
         *item_gate.shape_lines(s),
     ])
 
@@ -1566,7 +1577,8 @@ def verify_failed(project, state_dir, s, reason, notify):
                                 f"{reason}\n\nFix it in {s['worktree']} on {s['branch']}, commit, {RERUN}, "
                                 f"then call kanban_request_review with reviewer \"{s['reviewer']}\". "
                                 "Include the complete PR text in metadata.pr_text in the colleagues language, with change "
-                                "bullets and check results; the reviewer checks its language and accuracy. Never push.",
+                                "bullets and check results; the reviewer checks its language and accuracy. Never push."
+                                + "".join(f" {line[2:]}" for line in approval_lines(project)),
                                 "--assignee", s["worker"], "--workspace", f"dir:{s['worktree']}",
                                 "--parent", s["tasks"][-1], "--completion-contract", "local-only",
                                 "--max-runtime", "1h", "--max-retries", str(MAX_BOARD_RETRIES),
@@ -1624,13 +1636,36 @@ def approved(info):
             and not any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()))
 
 
+def run_approved(s, info, board=None):
+    """Whether the run's last review is a GO for exactly this PR head: the newest ended run of the reviewer over the
+    run's board tasks completed with `approved_commit` equal to `headRefOid`. A later push, a later refusal or no
+    review at all is not approved."""
+    head = info.get("headRefOid")
+    board = board or board_tasks
+    runs = [run for shown in board(s.get("tasks", [])) for run in shown.get("runs", [])
+            if run.get("profile") == s.get("reviewer") and run.get("outcome")]
+    if not head or not runs:
+        return False
+    last = max(enumerate(runs), key=lambda pair: (int(pair[1].get("started_at") or 0), pair[0]))[1]
+    return last["outcome"] == "completed" and (last.get("metadata") or {}).get("approved_commit") == head
+
+
+def pr_approved(project, s, info):
+    """`approved` by the project's `merge_approval`: GitHub's reviews, or the run's own review for a PR opened from
+    the owner's account (its author cannot approve it on GitHub). GitHub's rejection holds in both."""
+    if approved(info):
+        return True
+    return project.merge_approval == "run_review" and info.get("reviewDecision") != "CHANGES_REQUESTED" \
+        and run_approved(s, info)
+
+
 def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
-    """A PR of ours that GitHub would merge now (approved by `approved`, checks and protection green, not a draft) and that sits
+    """A PR of ours that GitHub would merge now (approved by `pr_approved`, checks and protection green, not a draft) and that sits
     on the release branch (the bottom of its stack): merged on the owner's Yes, or at once when he set merges to
     auto. The Yes holds for that head only."""
     base = info.get("baseRefName") or ""
-    if info.get("isDraft") or not approved(info) or info.get("mergeStateStatus") != "CLEAN" \
-            or base != latest:
+    if info.get("isDraft") or info.get("mergeStateStatus") != "CLEAN" or base != latest \
+            or not pr_approved(project, s, info):
         return
     if not item_gate.clear(item_gate.merge_blockers(project, state_dir, s)):
         return          # an item of the PR or of its run is open, unconfirmed, waiting or unreadable: nothing is merged
@@ -1646,14 +1681,27 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
-          qa=None, wake=None, wake_stopped=None, stop=None):
+          qa=None, wake=None, wake_stopped=None, stop=None, fast_forward=clone_sync.fast_forward):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. `wake(run)` calls the orchestrator for a fix run with threads left to the owner,
     once per verified head (a failed call is tried again by the next sweep). `stop()` is asked after each run that was
     handled, however its handling ended; when true the sweep returns at once with what it changed so far (the tick
-    stops delivering with code a merge has replaced)."""
+    stops delivering with code a merge has replaced). `fast_forward(repo, branch)` brings the project's clone level
+    with the remote after a verified merge into the target (`clone_sync.fast_forward`)."""
     changed = {}
     told = notify
+    def follow_clone(project, s, info, notify):
+        """After a merge into the target: the clone follows the remote, or the owner hears once why it did not."""
+        base = info.get("baseRefName") or ""
+        if not base or not fnmatch.fnmatchcase(base, project.target):
+            return
+        try:
+            state, why = fast_forward(project.repo, base)
+        except (OSError, subprocess.SubprocessError) as error:
+            state, why = "left", str(error)
+        if state == "left":
+            notify(say("clone_left", ref=s["ref"], title=s["title"], base=base, why=why))
+
     def handle(project, state_dir, path, latest, notify):
         """Handles one run file; False when the run needed nothing (no tracker, git or forge was touched)."""
         s = json.loads(path.read_text())
@@ -1678,11 +1726,13 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                     s["phase"] = "MERGED"
                     save(state_dir, s)
                     move(project, tracker_for(project), s, "merged")
+                    follow_clone(project, s, info, notify)
                 else:
                     try:        # stored before the run leaves PR_OPEN, so an interruption is found again by the next sweep
                         if projection.verified_merge(info, s, (projection.final_target(s), latest)):
                             move(project, tracker_for(project), s, "merged", state_dir=state_dir, gate=gate,
                                  head=info["headRefOid"], verified=True, strict=True)
+                            follow_clone(project, s, info, notify)
                     except Exception as error:
                         alarms.report(f"{s['id']}: the merge was not projected, the run stays open for the next sweep ({error})")
                         return True

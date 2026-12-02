@@ -315,3 +315,17 @@ key = "P"
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_merge_approval_defaults_to_github_and_accepts_run_review():
+    from singlepane.settings import config
+    assert config.Project.__dataclass_fields__["merge_approval"].default == "github"
+    assert config.checked_settings("p", {"merge_approval": "run_review"})["merge_approval"] == "run_review"
+    assert config.checked_settings("p", {"merge_approval": "github"})["merge_approval"] == "github"
+
+
+def test_merge_approval_refuses_other_values():
+    import pytest
+    from singlepane.settings import config
+    with pytest.raises(config.ConfigError, match="merge_approval"):
+        config.checked_settings("p", {"merge_approval": "auto"})

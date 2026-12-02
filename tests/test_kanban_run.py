@@ -795,6 +795,91 @@ class KanbanRun(unittest.TestCase):
         view = {"reviewDecision": "CHANGES_REQUESTED", "reviews": [self.review("a", "APPROVED")]}
         self.assertEqual(self.sweep_with(view, "go"), [])
 
+    # ---- merge_approval = run_review
+
+    def run_review_sweep(self, runs, view=None, gate="go", merge_approval="run_review"):
+        """An own-account PR: GitHub shows no approval at all; the run's reviewer is on the board."""
+        if not hasattr(self, "merged"):
+            self.opened_run()
+        self.project = Project(**{**self.project.__dict__, "merge_approval": merge_approval})
+        self.board_set("t_1", "done", runs=runs)
+        return self.sweep_with({"reviewDecision": "", "reviews": [], **(view or {})}, gate)
+
+    def go(self, commit="abc123def456", started=10):
+        return {"profile": "reviewer", "outcome": "completed", "started_at": started,
+                "metadata": {"approved_commit": commit}}
+
+    def test_run_review_merges_an_own_account_pr_when_the_last_go_names_its_head(self):
+        self.assertEqual(self.run_review_sweep([self.go()]), [("merge", "1@abc123def456")])
+        self.assertEqual(self.merged, [(1, "abc123def456")])
+
+    def test_run_review_does_not_merge_on_a_go_for_an_older_head(self):
+        self.assertEqual(self.run_review_sweep([self.go("oldhead")]), [])
+        self.assertEqual(self.merged, [])
+
+    def test_run_review_does_not_merge_without_a_go_or_after_a_later_refusal(self):
+        refusal = {"profile": "reviewer", "outcome": "changes_requested", "started_at": 20, "metadata": {}}
+        for runs in ([], [{"profile": "reviewer", "outcome": "completed", "started_at": 10, "metadata": {}}],
+                     [self.go(), refusal], [{**self.go(), "profile": "worker"}]):
+            with self.subTest(runs=runs):
+                self.assertEqual(self.run_review_sweep(runs), [])
+        self.assertEqual(self.merged, [])
+
+    def test_run_review_takes_the_newest_review_when_a_new_go_follows_a_refusal(self):
+        refusal = {"profile": "reviewer", "outcome": "changes_requested", "started_at": 5, "metadata": {}}
+        self.assertEqual(self.run_review_sweep([refusal, self.go(started=30)]), [("merge", "1@abc123def456")])
+
+    def test_run_review_keeps_the_checks_the_gate_and_the_open_items(self):
+        for view in ({"mergeStateStatus": "BLOCKED"}, {"isDraft": True}, {"baseRefName": "feat/a"}):
+            with self.subTest(view=view):
+                self.assertEqual(self.run_review_sweep([self.go()], view), [])
+        self.assertEqual(self.run_review_sweep([self.go()], gate="wait"), [("merge", "1@abc123def456")])
+        self.assertEqual(self.merged, [])
+
+    def test_github_mode_ignores_the_run_review(self):
+        self.assertEqual(self.run_review_sweep([self.go()], merge_approval="github"), [])
+        self.assertEqual(self.merged, [])
+
+    def test_run_review_does_not_override_a_github_rejection(self):
+        view = {"reviewDecision": "CHANGES_REQUESTED"}
+        self.assertEqual(self.run_review_sweep([self.go()], view), [])
+
+    def test_the_brief_asks_the_reviewer_for_the_approved_commit_only_under_run_review(self):
+        for mode, number, expected in (("run_review", 8, True), ("github", 7, False)):
+            project = Project(**{**self.project.__dict__, "merge_approval": mode})
+            kanban_run.start(project, number, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+            created = [" ".join(c) for c in self.calls() if c[:2] == ["kanban", "create"]][-1]
+            self.assertEqual("approved_commit" in created, expected, mode)
+
+    # ---- the clone follows a merge
+
+    def merged_sweep(self, fast_forward, base="master"):
+        self.opened_run()
+        kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                         open_pr=self.open_pr, pr_view=lambda repo, url: {"state": "MERGED", "baseRefName": base,
+                                                                          "headRefOid": "abc123def456"},
+                         fast_forward=fast_forward)
+
+    def test_a_verified_merge_into_the_target_fast_forwards_the_clone(self):
+        calls = []
+        self.merged_sweep(lambda repo, branch: calls.append((repo, branch)) or ("updated", ""))
+        self.assertEqual(calls, [(str(self.repo), "master")])
+
+    def test_a_clone_that_is_left_alone_is_reported(self):
+        self.merged_sweep(lambda repo, branch: ("left", "uncommitted changes"))
+        self.assertEqual(sum("uncommitted changes" in m for m in self.sent), 1)
+
+    def test_a_merge_into_another_branch_leaves_the_clone_alone(self):
+        calls = []
+        self.merged_sweep(lambda repo, branch: calls.append(branch) or ("updated", ""), base="feat/a")
+        self.assertEqual(calls, [])
+
+    def test_a_clone_that_cannot_be_read_does_not_stop_the_sweep(self):
+        def broken(repo, branch):
+            raise OSError("no git")
+        self.merged_sweep(broken)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["phase"], "MERGED")
+
     # ---- sweep
 
     def test_sweep_delivers_finished_runs_only(self):
