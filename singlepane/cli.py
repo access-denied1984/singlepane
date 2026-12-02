@@ -966,14 +966,19 @@ def run_old_paths(args):
         playbook = None
     roots = [Path(r).expanduser() for r in args.root] or [Path.home(), Path("/repo"), *([playbook] if playbook else [])]
     problems = []
+    skipped = old_paths.Skipped()
+    skip_dirs = old_paths.repo_worktrees(playbook, problems) if playbook and not args.worktrees else []
     extra = old_paths.system_texts(problems) if not args.root else {}
     found = old_paths.find([r for r in roots if r.exists()], old_paths.shipped(), playbook=playbook,
-                           exclude=args.exclude, extra=extra, problems=problems)
+                           exclude=args.exclude, extra=extra, problems=problems, skipped=skipped,
+                           worktrees=args.worktrees, skip_dirs=skip_dirs)
     for item in found:
         where = item.file if item.file == "crontab" else f"{item.file}:{item.line}"
         print(f"{where}: {item.old}\n    {item.text}")
     for problem in problems:
         print(f"incomplete: {problem}", file=sys.stderr)
+    if skipped.summary():
+        print(skipped.summary())
     if found:
         print(f"{len(found)} old path(s)")
     elif problems:
@@ -1142,6 +1147,9 @@ def main(argv=None):
                        help="with --old-paths: search here instead of the home folder, /repo and the config repository")
     check.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                        help="with --old-paths: skip paths (relative to their root) that match")
+    check.add_argument("--worktrees", action="store_true",
+                       help="with --old-paths: also search task worktrees (.worktrees, .claude/worktrees, the config "
+                            "repository's worktrees), skipped by default")
     path = commands.add_parser("path", help="print the folder of the harness clone that holds the named files")
     path.add_argument("name", help=f"one of: {', '.join(CLONE_PATHS)}")
     retro = commands.add_parser("retro", help="the retro's review data: collect it, report what waits, read and keep it "

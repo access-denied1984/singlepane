@@ -303,12 +303,38 @@ class OldPaths(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("secret.sh", problems[0])
 
-    def test_an_oversized_file_is_a_problem(self):
-        self.write("big.txt", "x")
-        problems = []
+    def test_an_oversized_file_is_skipped_quietly_and_counted(self):
+        self.write("big.txt", "xx")
+        problems, skipped = [], old_paths.Skipped()
         with mock.patch.object(old_paths, "MAX_BYTES", 0):
-            self.find(problems=problems)
-        self.assertEqual(len(problems), 1)
+            self.find(problems=problems, skipped=skipped)
+        self.assertEqual(problems, [])
+        self.assertEqual((skipped.big_files, skipped.big_bytes), (1, 2))
+
+    def test_task_worktrees_are_skipped_and_counted(self):
+        line = "~/agent-playbook/harness/harness tick\n"
+        for name in (".worktrees/t1/a.sh", ".claude/worktrees/t2/a.sh", "p/.worktrees/t3/a.sh", "real/a.sh"):
+            self.write(name, line)
+        skipped = old_paths.Skipped()
+        self.assertEqual(self.found(skipped=skipped), {("real/a.sh", "harness/harness")})
+        self.assertEqual(skipped.folders, 3)
+
+    def test_the_option_brings_the_worktrees_back(self):
+        self.write(".worktrees/t1/a.sh", "~/agent-playbook/harness/harness tick\n")
+        self.assertEqual(self.found(worktrees=True), {(".worktrees/t1/a.sh", "harness/harness")})
+
+    def test_a_worktree_of_the_config_repository_is_skipped(self):
+        self.write("elsewhere/wt/a.sh", "~/agent-playbook/harness/harness tick\n")
+        self.write("real/a.sh", "~/agent-playbook/harness/harness tick\n")
+        found = self.found(skip_dirs=[self.root / "elsewhere" / "wt"])
+        self.assertEqual(found, {("real/a.sh", "harness/harness")})
+
+    def test_a_wrapper_naming_its_own_clone_is_not_a_finding(self):
+        wrapper = ("#!/bin/sh\nPYTHONPATH=/home/x/harness${PYTHONPATH:+:$PYTHONPATH} export PYTHONPATH\n"
+                   "exec python3 -P -m singlepane \"$@\"\n")
+        self.write("bin/harness", wrapper)
+        self.write("bin/other.sh", "PYTHONPATH=/home/x/harness python3 -m x\n")
+        self.assertEqual(self.found(), {("bin/other.sh", "harness")})
 
     def test_crontab_and_unit_lines_are_searched(self):
         found = old_paths.find([], ["harness/harness"], playbook=self.playbook,
@@ -344,6 +370,27 @@ class SystemTexts(unittest.TestCase):
 
 
 class OldPathsCommand(unittest.TestCase):
+    def test_a_big_worktree_in_a_fake_home_is_skipped_and_a_real_finding_reported(self):
+        with tempfile.TemporaryDirectory(prefix="harness-oldpaths-home-") as directory:
+            home = Path(directory)
+            line = "~/agent-playbook/harness/harness tick\n"
+            (home / "proj" / ".worktrees" / "t1").mkdir(parents=True)
+            (home / "proj" / ".worktrees" / "t1" / "a.sh").write_text(line)
+            (home / "proj" / "node_modules" / "m").mkdir(parents=True)
+            (home / "proj" / "node_modules" / "m" / "a.sh").write_text(line)
+            (home / "real.sh").write_text(line)
+            args = ("--config", "/nowhere/machine.toml", "doctor", "--old-paths")
+            with mock.patch("singlepane.cli.Path.home", return_value=home), \
+                    mock.patch("singlepane.cli.old_paths.system_texts", return_value={}):
+                code, out, _ = run_cli(*args)
+                with_worktrees = run_cli(*args, "--worktrees")[1]
+        self.assertEqual(code, 1)
+        self.assertIn("real.sh:1", out)
+        self.assertNotIn("t1/a.sh", out)
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("skipped:")]), 1)
+        self.assertIn("1 task worktree folder", out)
+        self.assertIn("t1/a.sh", with_worktrees)
+
     def test_an_incomplete_scan_is_not_ok(self):
         with tempfile.TemporaryDirectory(prefix="harness-oldpaths-cli-") as directory:
             path = Path(directory) / "a.sh"
