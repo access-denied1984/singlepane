@@ -146,6 +146,12 @@ class Project:
     language: dict = field(default_factory=lambda: language_settings({}))   # the language of each audience's texts
     messages: dict = field(default_factory=dict)
     statuses: dict = field(default_factory=dict)   # tracker column slug per event: started, pr_open, fix, published, merged
+    issue_readiness: str = "assigned_ready"     # GitHub Issues: "assigned_ready" (the executor is assigned) | "ready" (status alone)
+    issue_status_mode: str = "labels"           # GitHub Issues: status from one `status/*` label | "native" (Project status)
+    issue_statuses: dict = field(default_factory=dict)   # semantic status (idea, ready, working, review, done, not_planned) -> name
+    issue_ready_label: str = "ready-for-work"   # GitHub Issues, native mode: the explicit dispatch label
+    not_planned_settles: bool = False           # GitHub Issues: an issue closed as not planned settles the cards it blocks
+    issue_graph_page_size: int = 100            # GitHub Issues: rows per page of a list read (1..100)
 
 
 @dataclass(frozen=True)
@@ -249,6 +255,28 @@ def message_settings(value):
     return dict(value)
 
 
+ISSUE_STATUSES = ("idea", "ready", "working", "review", "done", "not_planned")
+
+
+def check_issue_settings(name, spec):
+    """The GitHub Issues settings of one project (docs/github-issues.md), validated."""
+    for key, allowed in (("issue_readiness", ("assigned_ready", "ready")), ("issue_status_mode", ("labels", "native"))):
+        if spec.get(key, allowed[0]) not in allowed:
+            raise ConfigError(f"project {name}: {key} is one of {', '.join(allowed)}, not {spec[key]!r}")
+    size = spec.get("issue_graph_page_size", 100)
+    if not (isinstance(size, int) and not isinstance(size, bool) and 1 <= size <= 100):
+        raise ConfigError(f"project {name}: issue_graph_page_size is an integer from 1 to 100, not {size!r}")
+    if not isinstance(spec.get("not_planned_settles", False), bool):
+        raise ConfigError(f"project {name}: not_planned_settles is true or false, not {spec['not_planned_settles']!r}")
+    label = spec.get("issue_ready_label", "ready-for-work")
+    if not (isinstance(label, str) and label.strip()):
+        raise ConfigError(f"project {name}: issue_ready_label is a label name, not {label!r}")
+    names = spec.get("issue_statuses", {})
+    if not (isinstance(names, dict) and set(names) <= set(ISSUE_STATUSES)
+            and all(isinstance(v, str) and v.strip() for v in names.values())):
+        raise ConfigError(f"project {name}: issue_statuses maps {', '.join(ISSUE_STATUSES)} to a name, not {names!r}")
+
+
 def checked_settings(name, spec):
     """`remote`, `commit_author` and `deliveries` of one project, validated; the table's lists become tuples."""
     if not isinstance(spec.get("remote", ""), str):
@@ -273,6 +301,7 @@ def checked_settings(name, spec):
         if lacking:
             raise ConfigError(f"project {name}: `allocations` names a server for the step `qa`, so it needs "
                               + ", ".join(lacking))
+    check_issue_settings(name, spec)
     table = spec.get("deliveries", {})
     if not isinstance(table, dict) or any(
             not isinstance(prefixes, list) or not prefixes or not all(isinstance(p, str) and p for p in prefixes)
