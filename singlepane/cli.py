@@ -8,13 +8,14 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import singlepane
 from .core import alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
-from .core import item_collection, language, run_events, test_gate
+from .core import item_collection, language, reconcile, run_events, test_gate
 from .core import events as event_inbox
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -529,6 +530,39 @@ def repo_head(repo):
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
+def run_reconcile(machine, config_path):
+    """`singlepane reconcile`: a `reconcile.subject` of a new generation for every live run and every queued entry of the
+    projects this machine acts on, then the inbox dispatched; the pass the timer runs (a tick is this plus the planning,
+    the starts and the jobs). The time it ran is kept for the detection of a sleep."""
+    notify = notifier(machine)
+    gate = functools.partial(approvals.gate, controls_path(config_path), notify=notify)
+    swept = [p for p in machine.projects.values() if delivery.acts(p)]
+    queue = controls.load(controls_path(config_path))["queue"]
+    for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads,
+                                        wake_stopped=blocked_hook.wake_stopped, queue=queue, workers=machine.event_workers,
+                                        schedule=event_scheduler(config_path)).items() if swept else ()):
+        print(f"{run} {phase}")
+    reconcile.record(config_path, time.time())
+    return 0
+
+
+def run_timer(machine, show):
+    """`singlepane timer`: the cron job `harness-tick` on `reconcile_every` and the script that runs the reconcile;
+    with `--show`, the schedule it has now."""
+    wanted = reconcile.schedule_text(machine.reconcile_every)
+    try:
+        if show:
+            print(f"{reconcile.JOB}: {reconcile.current_schedule()} (wanted {wanted})")
+            return 0
+        reconcile.install_script()
+        reconcile.sync_timer(machine.reconcile_every)
+    except (reconcile.TimerError, OSError, subprocess.SubprocessError) as error:
+        print(f"harness: {error}", file=sys.stderr)
+        return 1
+    print(f"{reconcile.JOB}: {wanted}")
+    return 0
+
+
 def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, config_path=None):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
@@ -549,9 +583,11 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                 stop=moved if head_before is not None else None,
+                                                queue=controls.load(controls_path_of_mode(mode_file))["queue"],
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
+            reconcile.record(config_path or config.default_path(), time.time())
         except Exception as error:
             alarms.report(f"delivery stopped: {type(error).__name__}: {error}")
             if not moved():
@@ -1225,6 +1261,10 @@ def main(argv=None):
     tick.add_argument("--dry-run", action="store_true", help="print what would start; deliver and start nothing")
     tick.add_argument("--json", action="store_true", help="with --dry-run: the queue as JSON, for the desktop tab")
     tick.add_argument("--lock-fd", type=int, help="file descriptor of a lock the caller took (held while the tick runs)")
+    commands.add_parser("reconcile", help="re-check every live run and queued entry through events and dispatch them "
+                        "(what the timer runs; a tick is this plus planning and starts)")
+    timer = commands.add_parser("timer", help="set the cron job harness-tick to reconcile_every and the reconcile script")
+    timer.add_argument("--show", action="store_true", help="print the schedule the job has now")
     draft = commands.add_parser("review-draft", help="register a drafted review of a colleague's PR; it is posted "
                                 "after the owner's Yes (approval post_review)")
     draft.add_argument("--repo", required=True)
@@ -1439,6 +1479,10 @@ def main(argv=None):
             except Exception as error:
                 alarms.report(f"tick crashed: {type(error).__name__}: {error}")
                 return 1
+        if args.command == "reconcile":
+            return run_reconcile(machine, args.config)
+        if args.command == "timer":
+            return run_timer(machine, args.show)
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))
         if args.command == "controls":

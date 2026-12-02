@@ -4,13 +4,17 @@ it against the rate limit; a new ETag means something happened (a comment, a rev
 `singlepane tick` runs for the pass (`singlepane hook board-done`, under its lock) and so does an incremental
 `singlepane retro collect` (it takes the pull requests updated since its last run itself, so nothing here names the
 pull request that changed). The first look only learns the ETags. The
-interval is GitHub's X-Poll-Interval, never under a minute; the 15-minute tick timer stays as the reconcile.
+interval is GitHub's X-Poll-Interval, never under a minute; the timer of `singlepane reconcile` (`reconcile_every`) stays as the reconcile,
+and a gap of more than twice its interval since the last reconcile (a machine that slept) runs one at once.
 """
+import functools
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+
+from ...settings.config import default_path
 
 MIN_INTERVAL = 60
 API = "https://api.github.com"
@@ -74,6 +78,7 @@ HOOK = [sys.executable, "-m", "singlepane", "hook", "board-done"]
 COLLECT = [sys.executable, "-m", "singlepane"]
 COLLECT_ARGS = ["retro", "collect"]
 COLLECT_TIMEOUT = 900
+RECONCILE_TIMEOUT = 900
 
 
 def report(name, done):
@@ -96,8 +101,26 @@ def fire(config=None):
         print(f"singlepane watch: retro collect: {error}", file=sys.stderr)
 
 
-def run(machine, sleep=time.sleep, config=None):
+def run_reconcile(config=None):
+    """One `singlepane reconcile`, for a machine that slept through its interval; a failure is told and the watch goes on."""
+    argv = [sys.executable, "-m", "singlepane", *(["--config", str(config)] if config else []), "reconcile"]
+    print(f"singlepane watch: gap since the last reconcile, reconcile at {time.strftime('%H:%M:%S')}", flush=True)
+    try:
+        report("reconcile", subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=RECONCILE_TIMEOUT))
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"singlepane watch: reconcile: {error}", file=sys.stderr)
+
+
+def run(machine, sleep=time.sleep, config=None, now=time.time, last=None, reconcile_now=None):
+    """Polls the feeds; before each poll, a gap of more than twice `reconcile_every` since the last reconcile (the
+    machine slept, the timer did not fire) runs one reconcile at once."""
+    from ...core import reconcile
     feeds = Feeds(urls(machine))
     get = github_get(gh_token)
+    machine_file = config or default_path()
+    last = last or reconcile.last
+    reconcile_now = reconcile_now or functools.partial(run_reconcile, config)
     while True:
+        if reconcile.overdue(last(machine_file), now(), machine.reconcile_every):
+            reconcile_now()
         sleep(feeds.check(get, lambda: fire(config)))

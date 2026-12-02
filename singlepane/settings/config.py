@@ -171,12 +171,20 @@ class Machine:
     review_other_account: str = assign.OTHER_ACCOUNT_DEFAULT   # `[review] other_account`: "prefer" | "require"
     language: dict = field(default_factory=lambda: language_settings({}))   # `[language]` of the machine and harness.toml
     event_workers: int = 2             # `event_workers`: events of different lock keys handled at once (machine only)
+    reconcile_every: int = 15          # `reconcile_every`: minutes between two reconciles of the timer (machine only)
 
 
 def check_event_workers(value):
     """`event_workers`: an int from 1 to 8; a fact of the machine (shared CPU), so only the machine file sets it."""
     if type(value) is not int or not 1 <= value <= 8:
         raise ConfigError(f"event_workers must be an int from 1 to 8, not {value!r}")
+    return value
+
+
+def check_reconcile_every(value):
+    """`reconcile_every`: minutes, an int from 1 to 1440; the timer of the machine, so only the machine file sets it."""
+    if type(value) is not int or not 1 <= value <= 1440:
+        raise ConfigError(f"reconcile_every must be an int from 1 to 1440 minutes, not {value!r}")
     return value
 
 
@@ -412,6 +420,8 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         language_settings(shared_raw.get('language', {}))
         if "event_workers" in shared_raw:
             raise ConfigError("event_workers is a fact of the machine: set it in the machine file, not in the shared one")
+        if "reconcile_every" in shared_raw:
+            raise ConfigError("reconcile_every is a fact of the machine: set it in the machine file, not in the shared one")
         raw = merged(shared_raw, raw)
     pools = {}
     for name, spec in raw.get("pools", {}).items():
@@ -478,4 +488,5 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         projects[name] = Project(name=name, **spec)
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"),
                    tuple(raw.get("trackers", ())), dict(raw.get("retro", {})), other_account,
-                   language_settings(raw.get("language", {})), check_event_workers(raw.get("event_workers", 2)))
+                   language_settings(raw.get("language", {})), check_event_workers(raw.get("event_workers", 2)),
+                   check_reconcile_every(raw.get("reconcile_every", 15)))

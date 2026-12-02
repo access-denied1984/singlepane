@@ -60,9 +60,22 @@ any other torn line: the inbox is read as bytes.
 - Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
   not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
 
+## Reconcile timer
+`singlepane reconcile` is the pass the timer runs: it re-checks every live subject through events, so an event that was
+lost (a hook that did not fire, a machine that was off) is found from the state of the board and the forge. A new
+generation makes each `reconcile.subject` a new event, so every reconcile checks the same run again; the same generation
+is one event. The timer is the Hermes cron job `harness-tick`: the machine setting `reconcile_every` (minutes, 1–1440,
+default 15, machine file only) is its schedule (`every <n>m`) and its script `harness-reconcile.sh` runs
+`singlepane reconcile`; `singlepane timer` sets both (the job itself must exist; `timer --show` prints the schedule
+read back from `hermes cron list`). The time of each reconcile is kept in `reconcile.json` beside the machine file;
+`singlepane watch` runs one reconcile at once when that time is more than twice `reconcile_every` ago (the machine
+slept through the timer).
+
 ## Commands
 `singlepane events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
-`retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. The tick and
-`kanban sweep` append a `reconcile.subject` for each run that is not over and dispatch; `kanban deliver` appends its
+`retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. `singlepane reconcile`, the tick and
+`kanban sweep` append a `reconcile.subject` of a new generation for each run that is not over and, for the first two,
+each entry of the controls queue (subject `queue:card:<n>` or `queue:epic:<name>`, no run: the event is handled and moves
+nothing; the tick's planning decides what starts), and dispatch; the tick is the reconcile plus planning, starts and jobs; `kanban deliver` appends its
 own `board.task_done` and dispatches the run's key only; the board hook appends the finished task's event and
 starts `events run` detached.

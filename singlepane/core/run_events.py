@@ -240,7 +240,8 @@ class Handlers:
     # ---- reconcile.subject
 
     def reconcile_subject(self, record):
-        """Reads the run's board task and emits the events that differ; nothing else."""
+        """Reads the run's board task and emits the events that differ; nothing else. A queued entry has no run: the
+        reconcile records that it was looked at, and the tick's planning pass decides what starts from it."""
         found = self.start(record)
         if found is None:
             return
@@ -292,12 +293,24 @@ def deliver_event(project, s):
                         {"task": task, "by": "deliver", "nonce": uuid.uuid4().hex}, run=s["id"])
 
 
-def enqueue_reconcile(projects, state_dir_of, generation=None):
-    """A `reconcile.subject` for every run of `projects` that is not over; returns the ones appended."""
+def queue_subject(entry):
+    return f"queue:card:{entry['number']}" if entry["kind"] == "card" else f"queue:epic:{entry['name']}"
+
+
+def enqueue_reconcile(projects, state_dir_of, generation=None, queue=()):
+    """A `reconcile.subject` for every run of `projects` that is not over and for every `queue` entry (a controls queue
+    entry of one of the projects: it has no run); returns the ones appended. A new `generation` makes each of them a new
+    event, so a second reconcile checks the same subject again."""
     generation = generation or now_text()
     appended = []
     for project in projects:
         state_dir = state_dir_of(project.repo)
+        for entry in queue:
+            if entry["project"] == project.name:
+                record = events.event("reconcile", "reconcile.subject", project.name, queue_subject(entry),
+                                      {"generation": generation, "entry": entry})
+                if events.append(state_dir, record):
+                    appended.append(record)
         for path in kanban_run.run_files(state_dir):
             s = json.loads(path.read_text())
             if s.get("phase") in ENDED:
@@ -403,10 +416,10 @@ def deliver(project, state_dir_of, tracker_for, notify, run_id, *, workers=1, no
     return kanban_run.load(state_dir, run_id)["phase"]
 
 
-def sweep(projects, state_dir_of, tracker_for, notify, *, workers=1, stop=None, schedule=None, **collaborators):
-    """What `kanban_run.sweep` does: a `reconcile.subject` for each run of each project, then everything in the inbox
-    handled; `{run: phase}` of what changed."""
+def sweep(projects, state_dir_of, tracker_for, notify, *, workers=1, stop=None, schedule=None, queue=(), **collaborators):
+    """What `kanban_run.sweep` does: a `reconcile.subject` for each run of each project and each `queue` entry, then
+    everything in the inbox handled; `{run: phase}` of what changed."""
     handlers = Handlers(projects, state_dir_of, tracker_for, notify, **collaborators)
-    enqueue_reconcile([project for project in projects if handlers.preflight(project)], state_dir_of)
+    enqueue_reconcile([project for project in projects if handlers.preflight(project)], state_dir_of, queue=queue)
     dispatch(projects, state_dir_of, handlers.table(), notify, workers=workers, stop=stop, schedule=schedule)
     return handlers.changed

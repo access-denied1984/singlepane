@@ -360,7 +360,8 @@ Every failure the harness gives up on reaches the owner as a ⛔ message through
 (`singlepane/core/alarms.py`); when the channel itself refuses, a desktop notification and
 `~/.hermes/logs/harness-alarms.log` take it. Each real `tick` runs `singlepane doctor` first
 (`singlepane/core/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
-GitHub login, worker hooks, tick timer, GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
+GitHub login, worker hooks, tick timer (the cron job `harness-tick`, which runs `singlepane reconcile` every
+`reconcile_every` minutes; `singlepane timer` sets it), GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
 15 minutes, tracker. A failed blocking check stops new cards; the tab shows the last pass.
 
 ## Tests
