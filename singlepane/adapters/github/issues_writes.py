@@ -77,7 +77,9 @@ class Writes:
                               error.status, error.reason, "unknown") from None
 
     def change(self, number, method, path, payload, applied, what):
-        """One idempotent write to issue `number`, then the exact state read back: `applied(record)` must hold."""
+        """One idempotent write to issue `number`, then the exact state read back: `applied(record)` must hold.
+        The target is read first: a pull request answers the Issues API too, and a write must never reach it."""
+        self.read(number)
         try:
             self.send(method, path, payload)
         except GitHubError as error:
@@ -89,8 +91,9 @@ class Writes:
                 raise error from None
             if applied(record):
                 return record
-            raise GitHubError(f"GitHub Issues: {what} of #{number} did not take effect (read back)", error.status,
-                              error.reason, "none") from None
+            raise GitHubError(f"GitHub Issues: {what} of #{number} has an unknown effect (the read-back does not show "
+                              "it, and a late or repeated change is not ruled out)", error.status, error.reason,
+                              "unknown") from None
         record = self.readback(number)
         if not applied(record):
             raise mismatch(f"{what} of #{number} was accepted but the read-back differs")
@@ -308,8 +311,8 @@ class Writes:
             except GitHubError:
                 raise error from None
             if not (isinstance(now, dict) and now.get("id") == status["id"]):
-                raise GitHubError(f"GitHub Issues: the status of #{number} did not change (read back)", error.status,
-                                  error.reason, "none") from None
+                raise GitHubError(f"GitHub Issues: the status of #{number} has an unknown effect (the read-back does "
+                                  "not show it)", error.status, error.reason, "unknown") from None
         else:
             try:
                 now = self.native_status_of(node_id)

@@ -1,8 +1,10 @@
 """The write side of the GitHub Issues tracker client: issue create/edit/close, comments, labels and status, with
 verified read-back, typed failures and the capability record (docs/github-issues.md), over `fakes/github_server.py`."""
+import json
+
 import pytest
 
-from fakes.github_server import Server, issue
+from fakes.github_server import Server, issue, pull
 from singlepane.adapters.github import issues_client
 from singlepane.adapters.github.issues_transport import GitHubError
 from singlepane.core import doctor
@@ -132,11 +134,27 @@ def test_a_lost_edit_is_read_back_as_applied():
     assert server.issues[1]["body"] == "new body" and len(server.sent) == 1
 
 
-def test_a_lost_edit_that_was_not_applied_is_a_failure_with_no_write():
+def test_a_lost_edit_that_does_not_read_back_as_applied_stays_unknown():
     server = Server().add(issue(1, body="old"))
     server.write = lambda method, path, payload: (_ for _ in ()).throw(OSError("dropped"))
     error = failure(lambda: make(server).edit(1, "new body"))
-    assert (error.reason, error.write) == ("transient", "none")
+    assert (error.reason, error.write) == ("transient", "unknown")
+
+
+@pytest.mark.parametrize("call", [lambda c: c.edit(5, "b"), lambda c: c.rename(5, "t"), lambda c: c.close(5),
+                                  lambda c: c.comment(5, "x"), lambda c: c.label(5, "bug"),
+                                  lambda c: c.set_status(5, "working")])
+def test_a_pull_request_number_is_refused_before_any_write(call):
+    server = Server().add(issue(1), pull(5))
+    error = failure(lambda: call(make(server)))
+    assert error.write == "none" and server.sent == [] and server.mutated == []
+
+
+def test_a_status_label_outside_the_status_prefix_is_read_back_as_its_status():
+    server = Server().add(issue(1, labels=("bug",)), issue(2, labels=("state:working",)))
+    client = make(server, issue_statuses={"working": "state:working"})
+    client.set_status(1, "working")
+    assert client.status_of(client.read(1)) == "working"
 
 
 def test_close_is_completed_and_the_kind_is_read_back():
@@ -291,7 +309,10 @@ def test_native_status_accepts_a_configured_status_id():
     (500, "boom", {}, "transient", "unknown"), (502, "bad gateway", {}, "transient", "unknown")])
 def test_write_failures_are_typed_with_their_effect(status, text, extra, reason, write):
     server = Server().add(issue(1, body="old"))
-    server.fail[f"{ISSUES}/1"] = (status, text, extra)
+    def answer(method, path, payload):          # only the write fails: the read of the target before it succeeds
+        server.sent.append((method, path, payload))
+        return status, {k.lower(): v for k, v in extra.items()}, json.dumps({"message": text}).encode()
+    server.write = answer
     error = failure(lambda: make(server).edit(1, "new"))
     assert (error.reason, error.write) == (reason, write)       # a 5xx whose read-back also fails stays unknown
 

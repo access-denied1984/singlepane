@@ -89,7 +89,7 @@ before), and anything else is `unknown`.
 | `rate_limited` | 429, 403 with an exhausted limit | `none` |
 | `conflict` | 409, a read-back that differs from what was accepted | `none` / `partial` |
 | `unsupported` | a method this adapter does not do | `none` |
-| `transient` | other 5xx, a dropped connection, an unreadable answer | `none` for a read, `unknown` for a write |
+| `transient` | other 5xx, a dropped connection, an unreadable answer | `none` for a read, `unknown` for a write (a read-back that does not show the change does not clear it) |
 
 **Capability `notifications`.** The client advertises `capabilities = {"notifications": False}`; `notifications()` itself
 raises `unsupported`. The owner's comment job takes the tracker's notifications through

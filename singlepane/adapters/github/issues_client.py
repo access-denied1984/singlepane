@@ -224,7 +224,8 @@ class GitHubIssues(Writes):
         """The semantic status of an open issue, or None when it has none, an unknown one or several."""
         if self.project.issue_status_mode == "native":
             return self.native_statuses().get(record["number"])
-        found = [label["name"] for label in record["labels"] if label["name"].startswith(STATUS_PREFIX)]
+        found = [label["name"] for label in record["labels"]
+                 if label["name"].startswith(STATUS_PREFIX) or label["name"].strip().casefold() in self.names_of]
         return self.names_of.get(found[0].strip().casefold()) if len(found) == 1 else None
 
     def native_statuses(self):
