@@ -70,7 +70,7 @@ exit 0
         brief = (self.tmp / "s" / "brief.md").read_text()
         self.assertIn("project's card language", brief)
         self.assertIn("card_max_lines", brief)
-        self.assertIn("harness project-setting", brief)
+        self.assertIn("singlepane project-setting", brief)
         self.assertNotIn("in English", brief)
         self.assertNotIn("agent-playbook", brief)
 
