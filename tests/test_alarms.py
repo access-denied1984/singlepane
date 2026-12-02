@@ -65,7 +65,7 @@ class Sites(unittest.TestCase):
     def test_a_card_the_tracker_refuses_to_move_is_reported(self):
         from singlepane.core import kanban_run
         tracker = SimpleNamespace(set_status=mock.Mock(side_effect=RuntimeError("HTTP 500")))
-        project = SimpleNamespace(statuses={"pr_open": "pr-review"})
+        project = SimpleNamespace(statuses={"pr_open": "pr-review"}, tracker="forgejo")
         kanban_run.move(project, tracker, {"ref": "ACME-7", "number": 7}, "pr_open")
         self.assertEqual(len(self.sent), 1)
         self.assertIn("card 7 not moved to pr-review", self.sent[0])

@@ -702,6 +702,28 @@ class FixPr(KanbanRun):
         self.fix_id = s['id']
         return s
 
+    def github_project(self):
+        return Project(**{**self.project.__dict__, "tracker": "github"})
+
+    def test_a_fix_run_keeps_the_issue_and_the_final_target_of_the_run_it_fixes(self):
+        project = self.github_project()
+        kanban_run.save(self.state_dir, {"id": "nt-7", "number": 7, "ref": "NT-7", "pr": "https://pr/9",
+                                         "target": "master", "phase": "PUBLISHED"})
+        stacked = lambda repo, number: {**self.feedback(repo, number), "baseRefName": "feat/nt-6/parent"}
+        s = kanban_run.fix_pr(project, 9, self.state_dir, worker="worker", reviewer="reviewer", feedback=stacked,
+                              tracker=self.tracker)
+        self.assertEqual((s["number"], s["target"], s["final_target"]), (7, "feat/nt-6/parent", "master"))
+
+    def test_a_fix_run_of_a_pr_with_no_run_behind_it_names_no_issue(self):
+        project = self.github_project()
+        anonymous = lambda repo, number: {**self.feedback(repo, number), "title": "feat: x five"}
+        s = kanban_run.fix_pr(project, 9, self.state_dir, worker="worker", reviewer="reviewer", feedback=anonymous,
+                              tracker=self.tracker)
+        self.assertEqual(s["ref"], "PR-9")
+        self.assertNotIn("number", s)
+        self.assertIsNone(s.get("final_target"))
+        self.assertFalse((self.state_dir / "projections").exists())
+
     def test_a_sync_run_whose_board_task_was_never_created_is_started_again(self):
         pr = {"number": 9, "title": "feat: x five [NT-7]", "headRefName": "feat/nt-7/x", "baseRefName": "master"}
         kanban_run.save(self.state_dir, {"id": "nt-sync9", "phase": "PREPARE", "tasks": []})
@@ -909,6 +931,44 @@ class FixPr(KanbanRun):
                                                     post=self.post), 'PUBLISHED')
                 item = next(i for i in store.read('pr:9')['items'] if i['id'] == ident)
                 self.assertEqual(item['status'], 'done' if verdict == 'fixed' else 'not_doing')
+
+    def test_a_fix_run_with_no_issue_number_still_loses_every_closing_link_on_update(self):
+        from singlepane.core.items import Store
+        closing = "Fixes https://github.com/o/r/issues/7"
+        text = f"## What changed\n- X is cached now.\n\n## Checks\n- Tests passed.\n\n{closing}"
+        for tracker in ("github", "forgejo"):
+            with self.subTest(tracker=tracker):
+                self.project = Project(**{**self.project.__dict__, "tracker": tracker})
+                ident = "comment:" + tracker
+                store = Store(self.state_dir)
+                store.collect("pr:9", [dict(id=ident, subject="pr:9", source="conversation", ref="url", thread=None,
+                                            author="me", text="fix", created_at="now")], complete=True)
+                for old in store.read("pr:9")["items"]:
+                    if old["id"] != ident and old["status"] == "open":
+                        store.mark("pr:9", old["id"], "done", "previous")
+                s = self.start_fix()
+                tree = Path(s["worktree"])
+                (tree / "x.py").write_text(f"x = '{tracker}'\n")
+                git(tree, *ID, "commit", "-q", "-am", "fix: " + tracker)
+                (tree / "ok.flag").write_text("")
+                Path(s["assessment"]).write_text(json.dumps([{"item": ident, "verdict": "fixed_differently",
+                                                             "why": "fixed", "reply": "done", "evidence": None,
+                                                             "actions": []}]))
+                self.board_set(s["tasks"][0], "done", runs=[
+                    {"profile": "worker", "outcome": "review_requested", "summary": "Done",
+                     "metadata": {"pr_text": text}},
+                    {"outcome": "completed", "profile": "reviewer",
+                     "metadata": {"items": [{"id": ident, "confirmed": True}]}}])
+                self.assertEqual(self.deliver_fix(s["id"]), "PUBLISHED")
+                self.assertNotIn("number", kanban_run.load(self.state_dir, s["id"]))
+                patch = [a for a in self.posted if "PATCH" in a][-1]
+                body = next(x for x in patch if str(x).startswith("body="))
+                if tracker == "github":
+                    self.assertNotIn("Fixes", body)
+                    self.assertNotIn("issues/7", body.replace("Refs https://github.com/o/r/issues/7", ""))
+                    self.assertIn("Refs", body)
+                else:
+                    self.assertIn(closing, body)
 
     def test_owner_decision_cannot_change_reviewed_entries_or_publish_invalid_verdict(self):
         from singlepane.core.items import Store
