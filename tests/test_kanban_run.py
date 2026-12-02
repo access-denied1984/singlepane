@@ -498,6 +498,28 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("`git merge origin/feat/b` (PR #6); it conflicts in: same.py", body)
         self.assertIn("Then `git merge origin/feat/c` (PR #7)", body)
 
+    def test_a_failing_regenerate_command_leaves_the_real_conflict_to_the_worker_at_card_start(self):
+        for name, text in (("feat/a", "from a\n"), ("feat/b", "from b\n")):
+            git(self.repo, "checkout", "-q", "-b", name, "master")
+            (self.repo / "pnpm-lock.yaml").write_text(text)
+            git(self.repo, "add", "-A")
+            git(self.repo, *ID, "commit", "-q", "-m", name)
+            git(self.repo, "push", "-q", "origin", name)
+        git(self.repo, "checkout", "-q", "master")
+        heads = {"5": "OPEN feat/a", "6": "OPEN feat/b"}
+        original = kanban_run.gh
+        kanban_run.gh = lambda *args, cwd=None: heads[args[2]]
+        self.addCleanup(setattr, kanban_run, "gh", original)
+        rules = ({"paths": ("pnpm-lock.yaml",), "command": "echo junk > other.txt; exit 3"},)
+        project = Project(**{**self.project.__dict__, "regenerate_on_conflict": rules})
+        s = kanban_run.start(project, 7, self.state_dir, self.tracker, on_prs=[5, 6], worker="worker", reviewer="reviewer")
+        tree = Path(s["worktree"])
+        self.assertEqual(s["merging"][0], {"number": 6, "branch": "feat/b", "conflicts": ["pnpm-lock.yaml"]})
+        self.assertEqual(sorted(line.split()[2] for line in git(tree, "ls-files", "-u").splitlines()), ["2", "3"])       # an add/add conflict has no base stage
+        text = (tree / "pnpm-lock.yaml").read_text()
+        self.assertTrue("from a" in text and "from b" in text and "<<<<<<<" in text)
+        self.assertFalse((tree / "other.txt").exists())          # the failed command's side effects are undone
+
     def test_stacked_prs_that_merge_cleanly_need_no_merge_steps(self):
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.assertEqual(s["merging"], [])

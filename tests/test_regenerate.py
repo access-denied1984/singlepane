@@ -70,6 +70,18 @@ class Resolve(unittest.TestCase):
         self.assertIn("<<<<<<<", (self.tree / "pnpm-lock.yaml").read_text())      # the markers are back
         self.assertEqual(sh(self.tree, "diff", "--name-only", "--diff-filter=U"), "pnpm-lock.yaml")
 
+    def test_a_failed_command_restores_the_three_index_stages_and_undoes_its_side_effects(self):
+        self.conflict("pnpm-lock.yaml")
+        before = sh(self.tree, "ls-files", "-u")
+        marked = (self.tree / "pnpm-lock.yaml").read_text()
+        rules = ({"paths": ("pnpm-lock.yaml",), "command": "echo x > new.txt; echo y >> src.py; exit 3"},)
+        self.assertEqual(regenerate.resolve(self.tree, rules), (False, ["pnpm-lock.yaml"]))
+        self.assertEqual(sh(self.tree, "ls-files", "-u"), before)
+        self.assertEqual(len(before.splitlines()), 3)
+        self.assertEqual((self.tree / "pnpm-lock.yaml").read_text(), marked)
+        self.assertFalse((self.tree / "new.txt").exists())
+        self.assertEqual((self.tree / "src.py").read_text(), "base\n")
+
     def test_a_command_that_leaves_conflict_markers_is_a_failure(self):
         self.conflict("pnpm-lock.yaml")
         rules = ({"paths": ("pnpm-lock.yaml",), "command": "printf '<<<<<<< x\\n=======\\n>>>>>>> y\\n' > pnpm-lock.yaml"},)
