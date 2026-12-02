@@ -205,6 +205,120 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("Cache X.", self.opened[0]["body"])
         self.assertNotIn("Изменения", self.opened[0]["body"])
 
+    # ---- the PR text of a run: any board task of it
+
+    def second_task(self, s, runs):
+        """A later board task of the run (a service task, a fix round) with the given runs."""
+        created = json.loads(kanban_run.kanban("create", "service task", "--json"))
+        s["tasks"].append(created["id"])
+        kanban_run.save(self.state_dir, s)
+        self.board_set(created["id"], "done", runs=runs)
+        return created["id"]
+
+    NO_TEXT = [{"profile": "worker", "outcome": "review_requested", "metadata": {"items": []}}]
+
+    def worker_text(self, text):
+        return [{"profile": "worker", "outcome": "review_requested", "metadata": {"pr_text": text}}]
+
+    def test_the_pr_text_of_an_earlier_task_is_used_when_the_last_one_has_none(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done", runs=self.worker_text("## What changed\n- Cached X.\n\n## Checks\n- Passed."))
+        self.second_task(s, self.NO_TEXT)
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertIn("Cached X.", self.opened[0]["body"])
+
+    def test_a_newer_pr_text_wins_over_an_earlier_one(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done", runs=self.worker_text("## What changed\n- Old text.\n\n## Checks\n- Passed."))
+        self.second_task(s, self.worker_text("## What changed\n- Newer text.\n\n## Checks\n- Passed."))
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertIn("Newer text.", self.opened[0]["body"])
+        self.assertNotIn("Old text.", self.opened[0]["body"])
+
+    def test_no_pr_text_in_any_task_still_goes_back_to_the_worker(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done", runs=self.NO_TEXT)
+        self.second_task(s, self.NO_TEXT)
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        self.assertEqual(self.opened, [])
+
+    def test_a_reviewers_pr_text_is_not_taken_for_the_workers(self):
+        runs = [{"profile": "reviewer", "outcome": "review_requested", "metadata": {"pr_text": "## What changed\n- Reviewer."}}]
+        self.assertIsNone(kanban_run.handoff([{"runs": runs}], "worker"))
+
+    def test_handoff_takes_the_newest_run_by_start_time_across_tasks(self):
+        def run(text, started):
+            return {"profile": "worker", "outcome": "review_requested", "started_at": started, "metadata": {"pr_text": text}}
+        shown = [{"runs": [run("late", 30)]}, {"runs": [run("early", 10), run("mid", 20)]}]
+        self.assertEqual(kanban_run.handoff(shown, "worker"), "late")
+        self.assertEqual(kanban_run.handoff({"runs": [run("a", 1), run("b", 2)]}, "worker"), "b")
+
+    # ---- the PR body
+
+    def test_a_pr_text_that_starts_with_the_card_link_gets_no_second_link(self):
+        text = "[NT-7](https://tracker/t/7)\n\n## What changed\n- X."
+        body = kanban_run.pr_body("NT-7", "https://tracker/t/7", text, "pytest", None)
+        self.assertEqual(body.count("https://tracker/t/7"), 1)
+        self.assertTrue(body.startswith("[NT-7](https://tracker/t/7)"))
+        self.assertIn("passed (exit 0)", body)
+
+    def test_a_pr_text_that_links_another_card_keeps_the_own_link_line(self):
+        body = kanban_run.pr_body("NT-7", "https://tracker/t/7", "[NT-8](https://tracker/t/8)\n\n- X.", None, None)
+        self.assertTrue(body.startswith("[NT-7](https://tracker/t/7)\n"))
+
+    def test_a_leading_title_line_is_not_in_the_body(self):
+        text = "Title: feat: cache X [NT-7]\n\n[NT-7](https://tracker/t/7)\n\n## What changed\n- X."
+        body = kanban_run.pr_body("NT-7", "https://tracker/t/7", text, None, None)
+        self.assertNotIn("Title:", body)
+        self.assertEqual(body.count("https://tracker/t/7"), 1)
+        self.assertEqual(kanban_run.pr_body("NT-7", "", "Title: t\n\n- X.", None, None).count("Title"), 0)
+
+    def test_a_title_line_not_at_the_start_stays(self):
+        body = kanban_run.pr_body("NT-7", "", "- X.\n\nTitle: kept", None, None)
+        self.assertIn("Title: kept", body)
+
+    def test_a_text_without_a_link_gets_the_card_link_line(self):
+        body = kanban_run.pr_body("NT-7", "https://tracker/t/7", "## What changed\n- X.", None, None)
+        self.assertTrue(body.startswith("[NT-7](https://tracker/t/7)\n"))
+
+    # ---- the branch moved on the remote before the push
+
+    def push_elsewhere(self, branch, name, content):
+        """Another clone adds a commit to `branch` on origin (the stack sync, a colleague)."""
+        other = self.dir / f"other-{name}"
+        git(self.dir, "clone", "-q", str(self.dir / "origin.git"), str(other))
+        remote = git(other, "branch", "-r").split()
+        git(other, "checkout", "-q", "-B", "tmp", f"origin/{branch if f'origin/{branch}' in remote else 'master'}")
+        (other / name).write_text(content)
+        git(other, "add", name)
+        git(other, *ID, "commit", "-q", "-m", f"chore: {name}")
+        git(other, "push", "-q", "origin", f"tmp:refs/heads/{branch}")
+
+    def test_a_card_branch_that_moved_on_the_remote_is_merged_before_the_push(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.push_elsewhere(s["branch"], "sync.txt", "from the sync\n")
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        origin = self.dir / "origin.git"
+        self.assertEqual(git(origin, "show", f"{s['branch']}:sync.txt"), "from the sync")
+        self.assertEqual(git(origin, "show", f"{s['branch']}:x.py"), "x = 2")
+        self.assertEqual(len(git(origin, "rev-list", "--merges", f"{s['branch']}").split()), 1)
+
+    def test_a_card_branch_that_conflicts_with_the_remote_goes_back_to_the_worker(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.push_elsewhere(s["branch"], "x.py", "x = 9\n")
+        before = git(self.dir / "origin.git", "rev-parse", s["branch"])
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        self.assertEqual(self.opened, [])
+        self.assertEqual(git(self.dir / "origin.git", "rev-parse", s["branch"]), before)
+        self.assertEqual(git(s["worktree"], "status", "--porcelain"), "")
+
     def test_script_validation_known_unknown_and_mixed(self):
         for code, text in [('en', 'Changed cache. Исправлено.'), ('ru', 'Исправлено и проверено. Tests passed.'),
                            ('ja', '修正しました'), ('zz', 'Исправлено')]:
@@ -1077,6 +1191,57 @@ class FixPr(KanbanRun):
         self.assertIn('Stacked on #8: merge that PR first.', body)
         self.assertEqual(self.posted[2][3], "repos/o/r/pulls/9/requested_reviewers")
         self.assertEqual(len(self.posted), 3)
+
+    # ---- the PR text and the moved branch of a fix run
+
+    def finished_fix(self):
+        s = self.start_fix()
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, *ID, "commit", "-q", "-am", "fix(x): six [NT-7]")
+        (tree / "ok.flag").write_text("")
+        Path(s["assessment"]).write_text(json.dumps([]))
+        return s
+
+    def test_a_fix_run_uses_the_pr_text_of_an_earlier_task_when_the_last_has_none(self):
+        s = self.finished_fix()
+        self.board_set("t_1", "done")
+        self.second_task(s, self.NO_TEXT)
+        self.assertEqual(self.deliver_fix(s["id"]), "PUBLISHED")
+        body = next(v[5:] for v in self.posted[-2] if v.startswith("body="))
+        self.assertIn("X is cached now.", body)
+
+    def test_a_fix_branch_that_moved_on_the_remote_is_merged_before_the_push(self):
+        s = self.finished_fix()
+        self.board_set("t_1", "done")
+        self.push_elsewhere("feat/nt-7/x", "sync.txt", "from the sync\n")
+        self.assertEqual(self.deliver_fix(s["id"]), "PUBLISHED")
+        origin = self.dir / "origin.git"
+        self.assertEqual(git(origin, "show", "feat/nt-7/x:sync.txt"), "from the sync")
+        self.assertEqual(git(origin, "show", "feat/nt-7/x:x.py"), "x = 6")
+        self.assertEqual(len(git(origin, "rev-list", "--merges", "feat/nt-7/x").split()), 1)
+
+    def test_a_fix_branch_whose_check_fails_after_taking_the_remote_in_goes_back_to_the_worker(self):
+        from dataclasses import replace
+        self.project = replace(self.project, verify="test -f ok.flag && ! test -f bad.txt")
+        s = self.finished_fix()
+        self.board_set("t_1", "done")
+        self.push_elsewhere("feat/nt-7/x", "bad.txt", "oops\n")
+        before = git(self.dir / "origin.git", "rev-parse", "feat/nt-7/x")
+        self.assertEqual(self.deliver_fix(s["id"]), "VERIFY_FIX")
+        self.assertEqual(git(self.dir / "origin.git", "rev-parse", "feat/nt-7/x"), before)
+        self.assertEqual(self.posted, [])
+
+    def test_a_fix_branch_that_conflicts_with_the_remote_goes_back_to_the_worker(self):
+        s = self.finished_fix()
+        self.board_set("t_1", "done")
+        self.push_elsewhere("feat/nt-7/x", "x.py", "x = 9\n")
+        before = git(self.dir / "origin.git", "rev-parse", "feat/nt-7/x")
+        self.assertEqual(self.deliver_fix(s["id"]), "VERIFY_FIX")
+        self.assertEqual(git(self.dir / "origin.git", "rev-parse", "feat/nt-7/x"), before)
+        self.assertEqual(git(s["worktree"], "status", "--porcelain"), "")
+        body = next(c[c.index("--body") + 1] for c in self.calls() if c[:2] == ["kanban", "create"] and "fix: the project check" in c[2])
+        self.assertIn("git merge origin/feat/nt-7/x", body)
 
     def test_a_reply_to_a_pr_conversation_comment_goes_to_the_pr_conversation(self):
         s = self.start_fix()
