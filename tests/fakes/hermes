@@ -16,8 +16,9 @@ from pathlib import Path
 args = sys.argv[1:]
 log = os.environ.get("FAKE_HERMES_LOG")
 if log:
-    with open(log, "a") as out:
-        out.write(json.dumps(args) + "\n")
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)      # one write: a reader never sees half a line
+    os.write(fd, (json.dumps(args) + "\n").encode())
+    os.close(fd)
 board = Path(os.environ["FAKE_HERMES_BOARD"]) if os.environ.get("FAKE_HERMES_BOARD") else None
 
 if args[:2] == ["kanban", "show"] and len(args) >= 3:

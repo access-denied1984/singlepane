@@ -20,12 +20,11 @@ def fixture_config_repo(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def fake_hermes_first_on_path(monkeypatch, request):
+def fake_hermes_first_on_path(monkeypatch):
     """No test starts the real `hermes`: the stand-in of tests/fakes comes first on PATH, in this process and in every
-    child it starts. A test that needs board answers sets FAKE_HERMES_BOARD (see tests/fakes/hermes). The live checks
-    (HARNESS_LIVE=1, tests/live) and a module marked `real_hermes` (the stop-all board tests, until the card-state work
-    replaces them) talk to the real command on purpose."""
-    if os.environ.get("HARNESS_LIVE") == "1" or request.node.get_closest_marker("real_hermes"):
+    child it starts. A test that needs board answers sets FAKE_HERMES_BOARD (see tests/fakes/hermes). Only the
+    live run (HARNESS_LIVE=1: tests/live and the stop-all board tests) talks to the real command."""
+    if os.environ.get("HARNESS_LIVE") == "1":
         return
     monkeypatch.setenv("PATH", f"{FAKES}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.delenv("FAKE_HERMES_BOARD", raising=False)

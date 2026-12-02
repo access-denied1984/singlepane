@@ -51,16 +51,47 @@ class OnBoardDone(unittest.TestCase):
             self.assertLess(took, 1.5)                    # the sweep (verify can take minutes) is not awaited
             self.assertTrue(self.wait_for(marker.parent / "ran"))
 
-    def test_the_review_round_child_reads_the_fake_board_and_writes_nothing_into_home(self):
+    def wait_for_line(self, path, count=1):
+        """True once `path` holds `count` finished lines (a file that exists may still be empty)."""
+        for _ in range(80):
+            if path.exists() and path.read_text().count("\n") >= count:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_the_review_round_child_records_the_recorded_board_answer(self):
+        # the detached child asks the board for t_1 (the recorded answer of tests/fixtures/hermes/show.json: one
+        # review_requested event) and puts one review_round row into the outbox under its HOME
+        with scratch_home() as raw:
+            tmp = Path(raw)
+            board = tmp / "board"
+            board.mkdir()
+            shown = json.loads((ROOT / "tests" / "fixtures" / "hermes" / "show.json").read_text())
+            shown["task"]["id"] = "t_1"
+            (board / "t_1.json").write_text(json.dumps(shown))
+            log, marker = tmp / "hermes.log", tmp / "ran"
+            done, _ = self.run_hook(tmp, f"touch {marker}", extra_env={
+                "FAKE_HERMES_BOARD": str(board), "FAKE_HERMES_LOG": str(log)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(self.wait_for(marker))
+            outbox = tmp / ".local" / "state" / "harness" / "outbox.jsonl"
+            self.assertTrue(self.wait_for_line(outbox), "the review_round row was not written")
+            row = json.loads(outbox.read_text().splitlines()[0])
+            self.assertEqual((row["kind"], row["url"]), ("review_round", "board:t_1"))
+            self.assertEqual((row["payload"]["task"], row["payload"]["title"], row["payload"]["rounds"]),
+                             ("t_1", "Sample card", 1))
+            self.assertEqual(json.loads(log.read_text().splitlines()[0]), ["kanban", "show", "t_1", "--json"])
+
+    def test_a_task_the_board_does_not_know_records_nothing(self):
         with scratch_home() as raw:
             tmp = Path(raw)
             log, marker = tmp / "hermes.log", tmp / "ran"
             done, _ = self.run_hook(tmp, f"touch {marker}", extra_env={"FAKE_HERMES_LOG": str(log)})
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertTrue(self.wait_for(marker))
-            self.assertTrue(self.wait_for(log))
+            self.assertTrue(self.wait_for_line(log), "the child never asked the board")   # no outbox row to wait for
             self.assertEqual(json.loads(log.read_text().splitlines()[0]), ["kanban", "show", "t_1", "--json"])
-            self.assertFalse((tmp / ".hermes" / "installs").exists())
+            self.assertFalse((tmp / ".local").exists())
 
     def test_the_default_job_is_the_tick(self):
         with scratch_home() as raw:
@@ -138,11 +169,13 @@ class OnBoardDone(unittest.TestCase):
     def test_it_reads_the_hook_payload_to_the_end(self):
         with scratch_home() as raw:
             tmp = Path(raw)
-            env = {**os.environ, "HOME": raw, "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": "true",
+            marker = tmp / "ran"
+            env = {**os.environ, "HOME": raw, "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": f"touch {marker}",
                    "HARNESS_SWEEP_LOG": str(tmp / "l"), "HARNESS_SWEEP_LOCK": str(tmp / "k")}
             done = subprocess.run([sys.executable, "-m", "singlepane", "hook", "board-done"], input="x" * 2_000_000,
                                   capture_output=True, text=True, env=env, timeout=20)
             self.assertEqual((done.returncode, done.stdout.strip()), (0, "{}"), done.stderr[-300:])
+            self.assertTrue(self.wait_for(marker))        # the detached sweep ends before HOME is removed
 
 
 if __name__ == "__main__":

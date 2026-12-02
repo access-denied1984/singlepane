@@ -27,7 +27,6 @@ testpaths = ["tests"]
 addopts = "-n auto"             # parallel by default; `-n 0` (or `-p no:xdist`) runs in one process
 norecursedirs = ["extras"]       # the extras suites run on their own: PYTHONPATH=extras/<name> pytest extras/<name>/tests
 pythonpath = ["."]
-markers = ["real_hermes: talks to the real hermes command (not the stand-in of tests/fakes)"]
 
 [tool.setuptools.package-data]
 singlepane = ["client/*.json", "ports/schemas/*.json"]
