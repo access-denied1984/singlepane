@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 PR_SET_CHILD_SUBREAPER = 36
+PR_GET_CHILD_SUBREAPER = 37
 
 
 def _prctl(option, value):
@@ -26,6 +27,17 @@ def _prctl(option, value):
         return libc.prctl(option, value, 0, 0, 0) == 0
     except (OSError, AttributeError):
         return False
+
+
+def _subreaper():
+    """The process's current child-subreaper flag (0 or 1), or None where it cannot be read."""
+    try:
+        import ctypes
+        flag = ctypes.c_int(0)
+        libc = ctypes.CDLL(None, use_errno=True)
+        return flag.value if libc.prctl(PR_GET_CHILD_SUBREAPER, ctypes.byref(flag), 0, 0, 0) == 0 else None
+    except (OSError, AttributeError):
+        return None
 
 
 def _children():
@@ -61,7 +73,8 @@ def scratch_home(wait=15):
     with that HOME. For the length of the block this process is a child subreaper, so every descendant that outlives
     its parent is reparented to it and cannot hide from the cleanup: on exit it waits `wait` seconds for them to finish
     and reaps them, kills what remains, and only then removes the folder."""
-    if not _prctl(PR_SET_CHILD_SUBREAPER, 1):
+    saved = _subreaper()
+    if saved is None or not _prctl(PR_SET_CHILD_SUBREAPER, 1):
         raise unittest.SkipTest("prctl(PR_SET_CHILD_SUBREAPER) is unavailable on this platform")
     try:
         with tempfile.TemporaryDirectory() as raw:
@@ -78,7 +91,7 @@ def scratch_home(wait=15):
                                 os.kill(pid, signal.SIGKILL)
                         _reap(time.monotonic() + 5)
     finally:
-        _prctl(PR_SET_CHILD_SUBREAPER, 0)
+        _prctl(PR_SET_CHILD_SUBREAPER, saved)
 
 
 def _detached(code, home, *args):
@@ -101,6 +114,21 @@ class ScratchHome(unittest.TestCase):
         self.out = tempfile.TemporaryDirectory()
         self.addCleanup(self.out.cleanup)
         self.marker = Path(self.out.name) / "done"          # outside the scratch HOME
+
+    def test_a_process_that_is_already_a_subreaper_still_is_afterwards(self):
+        self.assertTrue(_prctl(PR_SET_CHILD_SUBREAPER, 1))
+        self.addCleanup(_prctl, PR_SET_CHILD_SUBREAPER, 0)
+        with scratch_home():
+            self.assertEqual(_subreaper(), 1)
+        self.assertEqual(_subreaper(), 1)
+
+    def test_nested_contexts_restore_their_own_saved_value(self):
+        self.assertEqual(_subreaper(), 0)
+        with scratch_home():
+            with scratch_home():
+                self.assertEqual(_subreaper(), 1)
+            self.assertEqual(_subreaper(), 1)
+        self.assertEqual(_subreaper(), 0)
 
     def test_a_detached_child_still_writing_is_finished_before_the_folder_is_removed(self):
         with scratch_home() as raw:
