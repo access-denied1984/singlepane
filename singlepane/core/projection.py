@@ -1,0 +1,175 @@
+"""The events of a pull-request delivery, projected onto the status of a GitHub issue.
+
+A run of a `delivery = "pr"` project emits `started`, `fix`, `published`, `pr_open` and `merged`; the project's
+`statuses` (config.status_event) names the status each one moves its issue to, and an event with no entry moves
+nothing. The issue's own status stays the only status. What this module keeps is the latest intent per issue
+(`<state dir>/projections/<number>.json`), not a second status:
+
+- a newer event replaces the stored projection, so an approval that arrives for an older one finds nothing to
+  write and cannot move the issue back;
+- every projection asks `approvals.tracker_move` (`gate`) before its write: `auto` goes at once, `ask` waits for
+  the owner's Yes on a question tied to project, run, event and verified head, and a No or a pending question
+  writes nothing;
+- a write that fails or has an unknown effect leaves the projection `pending` with a diagnostic; the next pass
+  reads the issue as it is, and writes only what is still missing;
+- the terminal status (`done`) is written only for a merge verified by `verified_merge` (the exact PR, into the
+  target), selects the status once in native mode (GitHub closes the issue) and in labels mode writes the label
+  and then closes, two checked writes of the same projection.
+
+The PR names its issue by plain number (`mention`); a closing keyword would close the issue outside this gate,
+so the PR text never keeps one. Assignment is never written here. Only the transitions of this delivery are
+projected; reconciling the tracker with Git is another job.
+"""
+import json
+import re
+from pathlib import Path
+
+from . import alarms
+from ..settings import config
+
+TRACKERS = ("github",)      # the trackers whose issues this module moves; the others keep `kanban_run.move` as it was
+ACTION = "tracker_move"
+TERMINAL = "done"
+PENDING, DONE, REFUSED, SKIPPED = "pending", "done", "refused", "skipped"
+CLOSING = re.compile(r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(?=\s*:?\s+(?:[\w.-]+/[\w.-]+)?#\d)", re.IGNORECASE)
+
+
+def applies(project):
+    return project.tracker in TRACKERS
+
+
+def folder(state_dir):
+    return Path(state_dir) / "projections"
+
+
+def load(state_dir, number):
+    path = folder(state_dir) / f"{number}.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def save(state_dir, record):
+    path = folder(state_dir) / f"{record['issue']}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(record, indent=2))
+    tmp.replace(path)
+
+
+def propose(project, state_dir, s, event, *, number=None, head=None, verified=False):
+    """The projection of `event` of run `s`, stored as the latest one of its issue (it replaces the older one, however
+    far that got); None when the project maps no status to the event."""
+    status, number = config.status_event(project.statuses, event), number or s.get("number")
+    if not status or number is None:
+        return None
+    old = load(state_dir, number)
+    record = {"issue": int(number), "seq": (old["seq"] + 1) if old else 1, "run": s["id"], "event": event,
+              "status": status, "head": head, "verified": bool(verified), "state": PENDING, "attempts": 0,
+              "diagnostic": None}
+    save(state_dir, record)
+    return record
+
+
+def subject(project, record):
+    """What the owner's answer is tied to: project, run, event and the verified head (`-` when there is none)."""
+    return f"{project.name}/{record['run']}/{record['event']}@{(record['head'] or '-')[:12]}"
+
+
+def pr_number(url):
+    found = re.search(r"/pull/(\d+)", url or "") or re.search(r"(\d+)/?$", url or "")
+    return int(found.group(1)) if found else None
+
+
+def verified_merge(info, s, targets):
+    """Whether `info` (the PR as the forge shows it now) is the run's own PR, merged into a final target. A merge
+    into another PR's branch is an intermediate one of a stack: it closes nothing."""
+    return (info.get("state") == "MERGED" and pr_number(s.get("pr")) is not None
+            and info.get("number") == pr_number(s.get("pr")) and info.get("baseRefName") in {t for t in targets if t})
+
+
+def mention(text):
+    """`text` without a closing keyword before an issue reference (`Fixes #7` -> `Refs #7`): GitHub would link and
+    close the issue when the PR merges, outside the gate."""
+    return CLOSING.sub("Refs", text)
+
+
+def apply(tracker, record):
+    """Writes what the issue still lacks. Returns the state it ends in; a failure raises with `.step` named."""
+    number, status = record["issue"], record["status"]
+    step = "read"
+    try:
+        issue = tracker.issue(number)
+        closed = issue.get("state") == "closed"
+        if closed:
+            reason = issue.get("state_reason")
+            return DONE if status == TERMINAL and reason in (None, "completed") else SKIPPED
+        step = "status"
+        if tracker.status(number) != status:
+            tracker.set_status(number, status)
+        if status == TERMINAL:
+            step = "close"
+            if tracker.issue(number).get("state") != "closed":
+                tracker.close(number)
+    except Exception as error:
+        error.step = step
+        raise
+    return DONE
+
+
+def failed(project, state_dir, record, error):
+    record.update(attempts=record["attempts"] + 1, state=PENDING,
+                  diagnostic=f"{error.step} of #{record['issue']} failed ({type(error).__name__}: {error}); "
+                             f"the issue is read again before the next try")
+    save(state_dir, record)
+    alarms.report(f"{project.name}: {record['event']} of {record['run']} not projected onto #{record['issue']}: "
+                  f"{record['diagnostic']}")
+    return PENDING
+
+
+def process(project, state_dir, tracker, number, gate):
+    """One step of the issue's stored projection: ask `tracker_move`, then write. Returns its state; `pending`
+    means it waits for an answer, a gate or a retry."""
+    record = load(state_dir, number)
+    if record is None or record["state"] != PENDING:
+        return record and record["state"]
+    if record["status"] == TERMINAL and not record["verified"]:
+        record.update(state=SKIPPED, diagnostic="the merge of the exact PR into the target is not verified")
+        save(state_dir, record)
+        return SKIPPED
+    if gate is None:
+        return PENDING
+    try:
+        link = tracker.url(number)
+    except Exception:
+        link = None
+    verdict = gate(project.name, ACTION, subject(project, record),
+                   title=f"Move #{number} to {record['status']}?",
+                   question=f"{record['run']}: {record['event']} moves #{number} to «{record['status']}»"
+                            + (" and closes it" if record["status"] == TERMINAL else "")
+                            + f" (head {(record['head'] or '-')[:12]}). Yes writes it.", link=link)
+    current = load(state_dir, number)
+    if current is None or current["seq"] != record["seq"]:
+        return PENDING                      # a newer event replaced this one while it was asked
+    if verdict == "stop":
+        record["state"] = REFUSED
+        save(state_dir, record)
+        return REFUSED
+    if verdict != "go":
+        return PENDING
+    try:
+        record["state"] = apply(tracker, record)
+    except Exception as error:
+        return failed(project, state_dir, record, error)
+    record["diagnostic"] = None
+    save(state_dir, record)
+    return record["state"]
+
+
+def resume(project, state_dir, tracker, gate):
+    """Every stored projection that is still pending (waiting for an answer or for a retry), one step each; the
+    states it ended in."""
+    out = []
+    for path in sorted(folder(state_dir).glob("*.json")):
+        record = json.loads(path.read_text())
+        if record["state"] == PENDING:
+            out.append(process(project, state_dir, tracker, record["issue"], gate))
+    return out

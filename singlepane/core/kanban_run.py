@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import action_run, alarms, item_collection, item_gate, language, pr_rules
+from . import action_run, alarms, item_collection, item_gate, language, pr_rules, projection
 from .language import say
 from . import items
 from .items import marked
@@ -138,10 +138,21 @@ def card_number(s):
     return int(found.group(1)) if found else None
 
 
-def move(project, tracker, s, event):
+def move(project, tracker, s, event, *, state_dir=None, gate=None, head=None, verified=False):
     """Moves the run's card to the column the project names for `event`; a tracker that cannot, or a failure, is
-    skipped: the run goes on."""
+    skipped: the run goes on. The issue of a GitHub project goes through its stored projection instead
+    (projection.py): asked on `tracker_move` with `gate`, written at once when there is one, else left pending for
+    the next sweep; `head` is the verified head of the event, `verified` a merge verified into the target."""
     slug, number = config.status_event(project.statuses, event), card_number(s)
+    if projection.applies(project):
+        if state_dir is None or tracker is None or number is None:
+            return
+        try:
+            if projection.propose(project, state_dir, s, event, number=number, head=head, verified=verified) and gate:
+                projection.process(project, state_dir, tracker, number, gate)
+        except Exception as error:      # the tracker is not the run's to stop
+            alarms.report(f"card {number} not projected for {event} ({error})")
+        return
     if not slug or number is None or tracker is None or not getattr(tracker, "set_status", None):
         return
     try:
@@ -361,7 +372,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     s["tasks"].append(created["id"])
     s["phase"] = "RUNNING"
     save(state_dir, s)
-    move(project, tracker, s, "started")
+    move(project, tracker, s, "started", state_dir=state_dir)
     return s
 
 
@@ -711,7 +722,7 @@ def recover_fix(project, state_dir, s, tracker=None):
     s['tasks'].append(created['id'])
     s['phase'] = 'RUNNING'
     save(state_dir, s)
-    move(project, tracker, s, 'fix')
+    move(project, tracker, s, 'fix', state_dir=state_dir)
     return s
 
 
@@ -1049,7 +1060,8 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
                  "-F", f"t={item['thread']}", "-f", f"b={marked(item['reply'])}", cwd=worktree)
             posted += 1
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
-    body = pr_body(s['ref'], s.get('pr_link'), s['pr_text'], verify, s.get('pr_stacked'))
+    body = pr_body(s['ref'], s.get('pr_link'), s['pr_text'], verify, s.get('pr_stacked'),
+                   number=card_number(s) if projection.applies(project) else None)
     post("api", "-X", "PATCH", f"repos/{s['slug']}/pulls/{s['pr_number']}",
          "-f", f"body={body}", cwd=worktree)
     for login in s["reviewers"]:
@@ -1075,7 +1087,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
                                           'by': s['worker'], 'note': detail})
                 store.write(subject, data)
     s.update(phase="PUBLISHED", pushed=git(worktree, "rev-parse", "HEAD"), replies=posted)
-    move(project, tracker, s, "published")
+    move(project, tracker, s, "published", state_dir=state_dir, gate=gate, head=s["pushed"])
     save(state_dir, s)
     again = say("pr_asked_again", reviewers=", ".join(s["reviewers"])) if s["reviewers"] else say("pr_replies")
     notify(say("pr_published", number=s["pr_number"], title=s["title"], fixed=fixed, declined=declined, again=again))
@@ -1442,7 +1454,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     stacked = (", ".join(f"#{p['number']}" for p in s["stacked_prs"]) if s.get("stacked_prs")
                else load(state_dir, s["parent"]).get("pr") if s.get("parent") and base != latest_base else None)
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
-    body = pr_body(s["ref"], link, text, verify, stacked)
+    body = pr_body(s["ref"], link, text, verify, stacked,
+                   number=s["number"] if projection.applies(project) else None)
     changed = git(worktree, "diff", "--name-only", f"{s['base']}...HEAD").splitlines()
     areas = pr_rules.touched(changed, project.areas)
     url = open_pr(repo=worktree, base=base, head=s["branch"], title=title, body=body,
@@ -1450,7 +1463,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
                   reviewers=pr_rules.reviewers(areas, project.areas, author=None))
     s.update(phase="PR_OPEN", pr=url, pushed=head, pr_link=link, pr_stacked=stacked)
     save(state_dir, s)
-    move(project, tracker, s, "pr_open")
+    move(project, tracker, s, "pr_open", state_dir=state_dir, gate=gate, head=head)
     notify(say("pr_open", ref=s["ref"], title=s["title"], url=url))
     return s["phase"]
 
@@ -1462,9 +1475,11 @@ def pr_title(subject, ref):
     return f"{subject} [{ref}]"
 
 
-def pr_body(ref, link, summary, verify, stacked):
-    """The reviewed PR text with the harness's verified project check and stack notes."""
-    lines = [f"[{ref}]({link})" if link else f"[{ref}]", "", summary.strip()]
+def pr_body(ref, link, summary, verify, stacked, number=None):
+    """The reviewed PR text with the harness's verified project check and stack notes. `number`: the issue the PR
+    names by a plain mention, with no closing keyword left in the text (projection.mention)."""
+    lines = [f"[{ref}]({link})" if link else f"[{ref}]", *([f"Issue #{number}"] if number else []), "",
+             (projection.mention(summary) if number else summary).strip()]
     if verify:
         lines += ["", f"- `{verify}` — passed (exit 0)."]
     else:
@@ -1591,7 +1606,11 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
             if info.get("state") == "MERGED":
                 s["phase"] = "MERGED"
                 save(state_dir, s)
-                move(project, tracker_for(project), s, "merged")
+                if not projection.applies(project):
+                    move(project, tracker_for(project), s, "merged")
+                elif projection.verified_merge(info, s, (s.get("target"), latest)):
+                    move(project, tracker_for(project), s, "merged", state_dir=state_dir, gate=gate,
+                         head=s.get("pushed"), verified=True)      # an intermediate stacked merge moves and closes nothing
                 changed[s["id"]] = "MERGED"
             return True
         if s["phase"] == "WAITING_OWNER" and s.get("items_waiting"):
@@ -1649,6 +1668,11 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
         except TargetError as error:
             notify(say("no_release", project=project.name, error=error))
             continue
+        if projection.applies(project):
+            try:        # a projection that waited for an answer or failed is tried again, before newer events
+                projection.resume(project, state_dir, tracker_for(project), gate)
+            except Exception as error:
+                alarms.report(f"{project.name}: pending tracker moves not resumed: {error}")
         for path in run_files(state_dir):
             handle(project, state_dir, path, latest, notify)
             if stop is not None and stop():

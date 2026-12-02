@@ -102,7 +102,7 @@ project does not use are not reported.
 
 | Setting | Type / variants | Default | Consumer |
 | --- | --- | --- | --- |
-| `issue_readiness` | `assigned_ready` \| `ready` | `assigned_ready` | `GitHubPort.refusal` |
+| `issue_readiness` | `assigned_ready` \| `ready` | `assigned_ready` | `GitHubPort.refusal`; an assignment alone never adds the native `issue_ready_label` |
 | `issue_status_mode` | `labels` \| `native` | `labels` | `GitHubIssues.status_of`, `Writes.set_status` |
 | `issue_statuses` | table `idea/ready/working/review/done/not_planned` -> name (native: status name or id), one name per status | `status/<name>`; native needs `ready` | status mapping |
 | `issue_ready_label` | label name | `ready-for-work` | native readiness |
@@ -110,6 +110,8 @@ project does not use are not reported.
 | `issue_graph_page_size` | integer 1..100 | `100` | every list read |
 | `tracker_notifications` | `provider` \| `none` | `provider` | `ports.tracker.notification_events`, `doctor.tracker_capabilities` |
 | `tracker_public` | bool | `false` | `ports.tracker.build` wraps the client in `core/public_guard.Guarded`; `actions.perform_reply` |
+| `statuses.events` (for GitHub) | table `started`, `fix`, `published`, `pr_open`, `merged` -> semantic status | none: an event with no entry moves nothing | `core/projection.propose` |
+| `approvals.tracker_move` (controls) | `ask` \| `auto` | `auto` | `core/projection.process` through `approvals.gate` |
 
 All are per-project keys of the machine file or `projects/<name>.toml`; the defaults above are the machine
 defaults. Existing settings used: `tracker`, `repo`, `key`, `skip_labels` (watched tags), `api`.
@@ -137,3 +139,36 @@ loading, case-insensitive substrings (the text is also folded to NFKC and stripp
   neither the text nor a term is in it, and nothing is sent to GitHub.
 - Outside the guard: a write made in the GitHub web UI or with another client, and pull request text sent through
   `gh` by the delivery code (it is covered by the code-scanning policy, which this setting does not change).
+
+## Delivery events on the issue (`delivery = "pr"`)
+
+A GitHub project's run moves its issue through `core/projection.py`; other trackers keep the move they had. The
+project's `statuses` maps an event to a semantic status (the example is the recommended map, there is no built-in
+default):
+
+```toml
+[statuses]
+started = "working"
+fix = "working"
+published = "review"
+pr_open = "review"
+merged = "done"
+```
+
+- An event with no entry moves nothing, and a newer event replaces the stored projection of the issue
+  (`<state dir>/projections/<number>.json`: run, event, status, verified head, state, attempts, diagnostic). It is
+  the latest intent, not a status; the issue's own status stays the only one.
+- Every projection asks `approvals.tracker_move`. `auto` writes; `ask` pins one question tied to project, run, event
+  and verified head (`<project>/<run>/<event>@<head>`) and writes only after Yes. Pending, No or a dismissed question
+  write nothing; an answer for an event that a newer one replaced is never read, so it cannot move the issue back.
+- Before a write the issue is read: a status already held is not written again, and a closed issue is not reopened by
+  a non-closing event. A failed or unknown write leaves the projection `pending` with a diagnostic; the next sweep
+  reads the issue and writes what is still missing (status first, then the close).
+- `done` is written only for the run's own PR, read as merged into the target (`baseRefName` is the project's target or
+  the newest release). A merge into another PR's branch (an intermediate merge of a stack) moves and closes nothing; the
+  issue of a stacked card is settled by its own merge or by reconciliation, which is not part of this delivery. In native
+  mode one status write selects `done` and GitHub closes the issue; in `labels` mode the label and the close are two
+  checked writes of the same projection, both behind the same gate.
+- The PR names its issue by a plain `Issue #<n>` line; a closing keyword in the PR text (`Fixes #n`) is rewritten to
+  `Refs`, so no Development link and no automatic close bypass the gate. Ordinary writes never assign, and a person's
+  assignment in the GitHub UI does not make a native-mode issue takeable (it needs `issue_ready_label`).
