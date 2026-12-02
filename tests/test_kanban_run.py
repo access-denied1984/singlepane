@@ -1590,5 +1590,185 @@ class FixPr(KanbanRun):
         self.assertEqual(self.deliver(self.fix_id), "VERIFY_FIX")
 
 
+class RunRecord(unittest.TestCase):
+    """The run file of schema 2: immutable identity, attempts, the current step."""
+    setUp = KanbanRun.setUp
+    calls = KanbanRun.calls
+    board_set = KanbanRun.board_set
+    work = KanbanRun.work
+    open_pr = KanbanRun.open_pr
+    deliver = KanbanRun.deliver
+    sweep = KanbanRun.sweep
+
+    def path(self, run_id="nt-7"):
+        return self.state_dir / "kanban" / f"{run_id}.json"
+
+    def on_disk(self, run_id="nt-7"):
+        return json.loads(self.path(run_id).read_text())
+
+    def start(self):
+        return kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+
+    # ---- the v1 file
+
+    def test_a_v1_file_reads_as_attempts_with_unknowns_null_and_is_not_rewritten(self):
+        v1 = {"id": "nt-7", "number": 7, "ref": "NT-7", "title": "T", "phase": "PR_OPEN", "branch": "feat/nt-7/x",
+              "parent": "nt-3", "pr": "https://pr/12", "tasks": ["t_1", "t_9"], "worker": "worker",
+              "reviewer": "reviewer", "fixes": 1}
+        self.path().parent.mkdir(parents=True)
+        self.path().write_text(json.dumps(v1))
+        self.board.write_text(json.dumps({"t_1": {"task": {"id": "t_1", "status": "done"}, "runs": [], "events": []}}))
+        before = self.path().read_bytes()
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual(s["attempts"], [
+            {"attempt": 1, "role": None, "board_task": "t_1", "state": "done", "pr_head": None, "outcome": None,
+             "started_at": None, "ended_at": None},
+            {"attempt": 2, "role": None, "board_task": "t_9", "state": "unknown", "pr_head": None, "outcome": None,
+             "started_at": None, "ended_at": None}])
+        self.assertEqual((s["run_id"], s["kind"], s["card"], s["branch"], s["parent_run"], s["step"]),
+                         ("nt-7", "card", 7, "feat/nt-7/x", "nt-3", None))
+        self.assertEqual((s["pr"]["number"], s["pr"]["head"]), (12, None))
+        self.assertEqual(s["tasks"], ["t_1", "t_9"])
+        self.assertEqual(self.path().read_bytes(), before)          # reading rewrites nothing
+
+    def test_the_next_real_change_of_a_v1_file_writes_it_as_v2(self):
+        self.path().parent.mkdir(parents=True)
+        self.path().write_text(json.dumps({"id": "nt-7", "number": 7, "phase": "RUNNING", "branch": "b", "tasks": ["t_1"]}))
+        self.board.write_text("{}")
+        s = kanban_run.load(self.state_dir, "nt-7")
+        kanban_run.write(self.state_dir, s, step="verify")
+        disk = self.on_disk()
+        self.assertEqual((disk["schema"], disk["step"]["name"], len(disk["attempts"])), (2, "verify", 1))
+        self.assertEqual(disk["attempts"][0]["state"], "unknown")
+
+    # ---- a new run
+
+    def test_start_stores_the_identity_the_first_attempt_and_the_agent_step(self):
+        self.start()
+        disk = self.on_disk()
+        self.assertEqual((disk["schema"], disk["run_id"], disk["kind"], disk["project"], disk["card"], disk["branch"],
+                          disk["parent_run"]), (2, "nt-7", "card", "p", 7, "feat/nt-7/make-x-fast", None))
+        [attempt] = disk["attempts"]
+        self.assertEqual((attempt["attempt"], attempt["role"], attempt["board_task"], attempt["state"],
+                          attempt["pr_head"], attempt["outcome"], attempt["ended_at"]),
+                         (1, "worker", "t_1", "running", None, None, None))
+        self.assertTrue(attempt["started_at"])
+        self.assertEqual(disk["step"]["name"], "agent:worker")
+        self.assertTrue(disk["step"]["since"])
+        self.assertEqual(disk["tasks"], ["t_1"])
+
+    def test_the_identity_cannot_change_on_a_later_write(self):
+        s = self.start()
+        with self.assertRaisesRegex(kanban_run.KanbanError, "branch"):
+            kanban_run.write(self.state_dir, s, branch="feat/other")
+        self.assertEqual(self.on_disk()["branch"], "feat/nt-7/make-x-fast")
+
+    def test_a_fix_run_is_stored_with_its_kind_and_pr(self):
+        fix = FixPr("test_a_fix_run_keeps_the_issue_and_the_final_target_of_the_run_it_fixes")
+        fix.setUp()
+        self.addCleanup(fix.doCleanups)
+        s = fix.start_fix()
+        disk = json.loads((fix.state_dir / "kanban" / f"{s['id']}.json").read_text())
+        self.assertEqual((disk["kind"], disk["pr_number"], disk["pr"]["number"], disk["pr"]["url"], disk["branch"]),
+                         ("fix", 9, 9, "https://pr/9", "feat/nt-7/x"))
+        self.assertEqual((disk["attempts"][0]["role"], disk["step"]["name"]), ("worker", "agent:worker"))
+
+    # ---- attempts
+
+    def test_a_failed_project_check_appends_an_attempt_and_keeps_the_first(self):
+        s = self.start()
+        self.work(s, ok=False)
+        self.board_set("t_1", "done")
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        disk = self.on_disk()
+        first, second = disk["attempts"]
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        self.assertEqual((first["board_task"], first["state"], first["pr_head"]), ("t_1", "changes", head))
+        self.assertIn("project check failed", first["outcome"])
+        self.assertTrue(first["ended_at"])
+        self.assertEqual((second["attempt"], second["board_task"], second["state"], second["role"], second["ended_at"]),
+                         (2, "t_2", "running", "worker", None))
+        self.assertEqual(disk["step"]["name"], "agent:worker")
+        self.assertEqual(disk["tasks"], ["t_1", "t_2"])
+
+    # ---- the step
+
+    def test_the_step_is_written_before_the_project_check_and_after_it(self):
+        s = self.start()
+        self.work(s)
+        self.board_set("t_1", "done")
+        seen = []
+        real = kanban_run.shell
+        def spy(command, cwd, timeout=1800):
+            seen.append(self.on_disk()["step"]["name"])
+            return real(command, cwd, timeout)
+        kanban_run.shell = spy
+        self.addCleanup(setattr, kanban_run, "shell", real)
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertEqual(seen, ["verify"])
+        disk = self.on_disk()
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        self.assertEqual(disk["step"]["name"], "pr_open")
+        self.assertEqual((disk["pr"]["number"], disk["pr"]["head"], disk["pr"]["url"]), (1, head, "https://pr/1"))
+        self.assertEqual((disk["attempts"][0]["state"], disk["attempts"][0]["pr_head"]), ("done", head))
+
+    def test_the_step_between_the_check_and_the_pr_is_open_pr(self):
+        s = self.start()
+        self.work(s)
+        self.board_set("t_1", "done")
+        def gate(project, action, subject, **kw):
+            self.assertEqual(self.on_disk()["step"]["name"], "open_pr")
+            return "wait"
+        kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
+                           open_pr=self.open_pr, gate=gate)
+        self.assertEqual(self.on_disk()["step"]["name"], "open_pr")
+
+    def test_a_crash_between_two_step_writes_leaves_the_previous_step(self):
+        s = self.start()
+        before = self.on_disk()
+        real = Path.replace
+        def crash(self_, target):
+            raise OSError("killed")
+        Path.replace = crash
+        try:
+            with self.assertRaises(OSError):
+                kanban_run.write(self.state_dir, s, step="verify")
+        finally:
+            Path.replace = real
+        self.assertEqual(self.on_disk(), before)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["step"]["name"], "agent:worker")
+        self.assertEqual(s["step"]["name"], "agent:worker")          # the caller's record did not move either
+
+    def test_an_open_pr_waits_for_the_merge_and_a_merged_one_ends_the_run(self):
+        s = self.start()
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        info = {"state": "OPEN", "number": 1, "baseRefName": "master", "headRefOid": "abc", "isDraft": False,
+                "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "reviews": []}
+        def sweep():
+            return kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                    self.sent.append, pr_view=lambda repo, url: info, latest_release=lambda p: "master")
+        sweep()
+        self.assertEqual(self.on_disk()["step"]["name"], "merge_wait")
+        info["state"] = "MERGED"
+        self.assertEqual(sweep(), {"nt-7": "MERGED"})
+        self.assertEqual(self.on_disk()["step"]["name"], "run_end")
+
+    def test_the_merge_is_preceded_by_the_merging_step(self):
+        s = self.start()
+        self.work(s)
+        self.board_set("t_1", "done")
+        self.deliver()
+        info = {"state": "OPEN", "number": 1, "baseRefName": "master", "headRefOid": "abc", "isDraft": False,
+                "mergeStateStatus": "CLEAN", "reviewDecision": "APPROVED", "reviews": []}
+        steps = []
+        def merge(repo, number, sha):
+            steps.append(self.on_disk()["step"]["name"])
+        kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                         pr_view=lambda repo, url: info, latest_release=lambda p: "master", merge=merge)
+        self.assertEqual(steps, ["merging"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -494,6 +494,8 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
             if stopped:
                 return stopped
     common = git(project.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if (s.get("step") or {}).get("name") != "merging":
+        kanban_run.write(state_dir, s, step="merging", expect=f"the merge into {s['target']}")
     try:
         with exclusive(Path(common) / "integration.lock", LOCK_WAIT):
             outcome, detail = merge_locked(project, s, head, look.title, look.reference)
@@ -545,8 +547,7 @@ def settle_live(project, state_dir, s, tracker, notify, qa):
         return s["phase"]
     s.pop("status_error", None)
     s.pop("waiting", None)
-    s["phase"] = "MERGED"
-    kanban_run.save(state_dir, s)
+    kanban_run.write(state_dir, s, phase="MERGED", step="run_end")
     notify(say("ld_merged_live", ref=s["ref"], title=s["title"], target=s["target"], merged=s["merged"][:9],
                head=s["merged_head"][:9]))
     return s["phase"]
@@ -568,8 +569,7 @@ def settle(project, state_dir, s, tracker, notify, qa=None):
                        merged=s["merged"][:9], error=error))
         return s["phase"]
     s.pop("status_error", None)
-    s["phase"] = "MERGED"
-    kanban_run.save(state_dir, s)
+    kanban_run.write(state_dir, s, phase="MERGED", step="run_end")
     notify(say("ld_merged", ref=s["ref"], title=s["title"], target=s["target"], merged=s["merged"][:9]))
     return s["phase"]
 

@@ -81,11 +81,17 @@ def pr_number(url):
     return int(found.group(1)) if found else None
 
 
+def pr_url(run):
+    """The URL of a run's PR: `pr` is `{number, head, url}` (run schema 2), a bare URL in a schema 1 file."""
+    pr = run.get("pr")
+    return pr.get("url") if isinstance(pr, dict) else pr
+
+
 def verified_merge(info, s, targets):
     """Whether `info` (the PR as the forge shows it now) is the run's own PR, merged into a final target with a head
     the forge names. A merge into another PR's branch is an intermediate one of a stack: it closes nothing."""
-    return (info.get("state") == "MERGED" and bool(info.get("headRefOid")) and pr_number(s.get("pr")) is not None
-            and info.get("number") == pr_number(s.get("pr")) and info.get("baseRefName") in {t for t in targets if t})
+    return (info.get("state") == "MERGED" and bool(info.get("headRefOid")) and pr_number(pr_url(s)) is not None
+            and info.get("number") == pr_number(pr_url(s)) and info.get("baseRefName") in {t for t in targets if t})
 
 
 def final_target(s):
