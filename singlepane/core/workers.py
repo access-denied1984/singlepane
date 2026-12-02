@@ -173,13 +173,13 @@ def reap(kanban, task_id, say, wait, grace=GRACE, run_id=None, pids=()):
     """Left after a hook ran inside the worker's own tree: after `wait` seconds, when the worker has not exited by
     itself, ends it and its children from outside, and checks. This process only is spared.
 
-    It is bound to the run that blocked (`run_id`) and to the processes `pids` [(pid, token)] seen then: when the task
-    has a newer run by now (unblocked and started again), nothing is touched, and a pid that no longer has its start
-    token is never signalled."""
+    It is bound to the run that blocked (`run_id`) and to the processes `pids` [(pid, token)] seen then, and ends
+    only those: a pid that no longer has its start token is never signalled. When the task has a newer run by now
+    (unblocked and started again), the blocked run's captured processes still end, the newer run's are never
+    touched."""
     time.sleep(wait)
     shown = kanban("show", task_id)
     latest = latest_run(shown or {})
     if latest is not None and latest["id"] != run_id:
         say(f"{task_id}: run {run_id} is over, the newer run {latest['id']} is not touched")
-        return []
     return end_task(shown, task_id, say, grace, spare={os.getpid()}, pids=[(p, t) for p, t in pids])

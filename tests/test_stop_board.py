@@ -379,14 +379,16 @@ class ReapBoundToItsRun(RealBoard):
         self.setup_board("block", task_id, "which contract?")
         return task_id, proc, grandchild, bound
 
-    def test_a_reap_after_the_task_was_resumed_leaves_the_new_worker_alone(self):
+    def test_a_reap_after_the_task_was_resumed_ends_the_old_tree_and_leaves_the_new_worker_alone(self):
         task_id, old, old_grandchild, (run_id, pids) = self.blocked_run("plain")
         self.setup_board("unblock", task_id)
         new_id, new, new_grandchild = self.running_with_worker("resumed", task_id=task_id)   # a new run, a new worker
         self.assertNotEqual(workers.latest_run(self.board("show", task_id))["id"], run_id)
         said = []
         left = workers.reap(self.board, task_id, said.append, 0, grace=0.05, run_id=run_id, pids=pids)
+        old.wait(timeout=5)
         self.assertEqual(left, [])
+        self.assertFalse(alive(old.pid) or alive(old_grandchild), "the blocked run's worker tree is gone")
         self.assertTrue(alive(new.pid) and alive(new_grandchild), "the resumed run's worker survives")
         self.assertTrue(any("newer run" in line and "not touched" in line for line in said), said)
 
