@@ -424,7 +424,10 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
             shared_raw = tomllib.load(handle)
         item_settings(shared_raw.get('items', {}))
         language_settings(shared_raw.get('language', {}))
+        presets = {**shared_raw.get("role_presets", {}), **raw.get("role_presets", {})}
         raw = merged(shared_raw, raw)
+        if presets:
+            raw["role_presets"] = presets
     pools = {}
     for name, spec in raw.get("pools", {}).items():
         pools[name] = pool_of(name, spec)

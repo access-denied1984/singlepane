@@ -151,6 +151,18 @@ on = { done = "reviewer" }
         machine = self.machine(WORKER.format(p="default"))
         self.assertEqual([r.name for r in machine.projects["a"].roles.enabled()], ["worker"])
 
+    def test_a_machine_preset_replaces_the_shared_one_of_the_same_name_whole(self):
+        shared = self.dir / "harness.toml"
+        shared.write_text(WORKER.format(p="p") + REVIEWER.format(p="p") + WORKER.format(p="other"))
+        projects = self.dir / "projects"
+        projects.mkdir(exist_ok=True)
+        path = self.dir / "machine.toml"
+        path.write_text('[pools.c]\nclient = "claude"\n' + WORKER.format(p="p")
+                        + '\n[projects.a]\nrepo = "/x"\nkey = "A"\nrole_preset = "p"\n')
+        machine = config.load(shared=shared, projects_dir=projects, path=path)
+        self.assertEqual([r.name for r in machine.projects["a"].roles.enabled()], ["worker"])
+        self.assertIn("other", machine.role_presets)
+
     def test_the_project_file_may_hold_its_own_role_table(self):
         machine = self.machine(project_toml='''
 [roles.worker]
@@ -236,14 +248,18 @@ verdicts = ["done"]
     def test_another_verdict_than_the_roles_own_fails_the_attempt(self):
         outcome = self.decide("worker", {"verdict": "go"})
         self.assertEqual((outcome.kind, outcome.failed), ("retry", True))
-        self.assertEqual(self.decide("reviewer", {"verdict": "done"}).kind, "retry")
+        self.assertEqual(self.decide("reviewer", {"verdict": "done"}).kind, "owner_item")
 
-    def test_a_missing_verdict_past_the_round_limit_is_an_owner_item(self):
-        graph = self.machine().projects["a"].roles
-        limit = graph.role("worker").round_limit
-        self.assertEqual(self.decide("worker", {}, failures=limit - 1).kind, "retry")
-        outcome = self.decide("worker", {}, failures=limit)
+    def test_a_missing_verdict_reaching_the_round_limit_is_an_owner_item(self):
+        graph = self.graph(WORKER.format(p="p").replace("verdicts", "round_limit = 3\nverdicts"))
+        self.assertEqual(roles.decide(graph, "worker", {}, 0).kind, "retry")
+        self.assertEqual(roles.decide(graph, "worker", {}, 1).kind, "retry")
+        outcome = roles.decide(graph, "worker", {}, 2)
         self.assertEqual((outcome.kind, outcome.role, outcome.failed), ("owner_item", None, True))
+
+    def test_a_round_limit_of_one_makes_the_first_missing_verdict_an_owner_item(self):
+        graph = self.graph(WORKER.format(p="p").replace("verdicts", "round_limit = 1\nverdicts"))
+        self.assertEqual(roles.decide(graph, "worker", {}, 0).kind, "owner_item")
 
     def test_a_good_verdict_routes_by_the_graph(self):
         outcome = self.decide("worker", {"verdict": "done"})

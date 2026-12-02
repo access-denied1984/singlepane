@@ -231,12 +231,13 @@ def check_briefs(graph, repo):
 def decide(graph, name, metadata, failures=0):
     """What the result of role `name` leads to. `metadata` is the completion's metadata; `failures` how many earlier
     attempts of this role failed or came back negative. A missing verdict, or one the role does not have, fails the
-    attempt: the role runs again until its round limit, then the owner gets an item. A negative verdict counts as a
+    attempt: the role runs again until `round_limit` attempts have failed; the attempt that reaches it gives the
+    owner an item. A negative verdict counts as a
     round and routes on until the limit. `escalate` is a result at any count."""
     role = graph.role(name)
     verdict = metadata.get("verdict") if isinstance(metadata, dict) else None
     if not isinstance(verdict, str) or verdict not in role.verdicts:
-        if failures + 1 > role.round_limit:
+        if failures + 1 >= role.round_limit:
             return Outcome("owner_item", failed=True)
         return Outcome("retry", name, failed=True)
     if verdict == ESCALATE:
