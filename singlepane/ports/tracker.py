@@ -83,7 +83,11 @@ def build(project):
     if project.tracker not in FACTORIES:
         raise TrackerError(f"project {project.name}: tracker {project.tracker!r} is not registered "
                            f"(known: {', '.join(sorted({*FACTORIES, *BUILTIN}))}); list its module under `trackers` in the machine file")
-    return FACTORIES[project.tracker](project)
+    client = FACTORIES[project.tracker](project)
+    if getattr(project, "tracker_public", False):
+        from ..core import public_guard     # imported here: the core imports this module
+        return public_guard.wrap(project, client)
+    return client
 
 
 DOTTED = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")

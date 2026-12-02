@@ -7,7 +7,7 @@ on a failed or partial search; `perform` returns `{result}`. A new action is a n
 import functools
 import json
 
-from . import item_collection
+from . import item_collection, public_guard
 from .items import MARKER
 from ..ports import tracker as trackers
 from ..ports.tracker import TrackerError
@@ -133,6 +133,8 @@ THREAD_REPLY = ('mutation($t: ID!, $b: String!) { addPullRequestReviewThreadRepl
 def perform_reply(project, params, key):
     """The reply goes where the item lives (§7); `pr`, `source`, `thread`, `ref` and `slug` come from the item."""
     text = marked(params['text'], key)
+    sent = text if params['source'] == 'thread_comment' else f"{params['ref']}\n\n{text}"
+    public_guard.check(project, {'text': sent})
     if params['source'] == 'thread_comment':
         out = gh('api', 'graphql', '-f', f'query={THREAD_REPLY}', '-F', f"t={params['thread']}", '-f', f'b={text}',
                  cwd=project.repo)

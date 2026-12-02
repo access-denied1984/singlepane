@@ -152,6 +152,7 @@ class Project:
     issue_ready_label: str = "ready-for-work"   # GitHub Issues, native mode: the explicit dispatch label
     not_planned_settles: bool = False           # GitHub Issues: an issue closed as not planned settles the cards it blocks
     issue_graph_page_size: int = 100            # GitHub Issues: rows per page of a list read (1..100)
+    tracker_public: bool = False                # the tracker is public: outgoing text is checked against the private-name list
 
 
 @dataclass(frozen=True)
@@ -281,6 +282,8 @@ def check_issue_settings(name, spec):
         raise ConfigError(f"project {name}: issue_graph_page_size is an integer from 1 to 100, not {size!r}")
     if not isinstance(spec.get("not_planned_settles", False), bool):
         raise ConfigError(f"project {name}: not_planned_settles is true or false, not {spec['not_planned_settles']!r}")
+    if not isinstance(spec.get("tracker_public", False), bool):
+        raise ConfigError(f"project {name}: tracker_public is true or false, not {spec['tracker_public']!r}")
     label = spec.get("issue_ready_label", "ready-for-work")
     if not (isinstance(label, str) and label.strip()):
         raise ConfigError(f"project {name}: issue_ready_label is a label name, not {label!r}")
