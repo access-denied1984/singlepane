@@ -2,6 +2,7 @@
 """`singlepane reconcile`: every live subject re-checked through events, the timer that runs it and the detection of
 a machine that slept through its interval (SP-27)."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_run_events as base  # noqa: E402
 from singlepane import cli  # noqa: E402
 from singlepane.adapters.github import watch  # noqa: E402
-from singlepane.core import events, kanban_run, reconcile, run_events  # noqa: E402
+from singlepane.core import controls, events, kanban_run, reconcile, run_events  # noqa: E402
 from singlepane.settings import config  # noqa: E402
 
 # `hermes cron list` as the real command printed it for a job with a schedule of 15 minutes (colour codes removed).
@@ -112,44 +113,119 @@ class QueuedEntries(Reconciling):
         self.assertEqual(events.retries(self.state_dir), {})
         self.assertTrue(all(events.is_done(self.state_dir, e["id"]) for e in events.read(self.state_dir)[0]))
 
+    def test_a_card_that_closed_between_two_reconciles_leaves_the_queue_at_the_second(self):
+        closed, dropped = set(), []
+        kw = dict(entry_closed=lambda project, entry: entry["number"] in closed, drop_entry=dropped.append)
+        self.run_reconcile("g1", queue=self.ENTRIES[:1], **kw)
+        self.assertEqual(dropped, [])
+        closed.add(9)                       # the source changed after the first reconcile
+        self.run_reconcile("g2", queue=self.ENTRIES[:1], **kw)
+        self.assertEqual(dropped, [self.ENTRIES[0]])
+
+    def test_an_open_card_stays_and_an_epic_is_not_looked_up(self):
+        looked, dropped = [], []
+        self.run_reconcile("g1", queue=self.ENTRIES[:2], entry_closed=lambda p, e: looked.append(e) or False,
+                           drop_entry=dropped.append)
+        self.assertEqual((looked, dropped), ([self.ENTRIES[0]], []))
+
+    def test_an_unreachable_source_keeps_the_entry_and_the_event_is_handled(self):
+        def down(project, entry):
+            raise OSError("tracker down")
+        dropped = []
+        self.run_reconcile("g1", queue=self.ENTRIES[:1], entry_closed=down, drop_entry=dropped.append)
+        self.assertEqual(dropped, [])
+        self.assertEqual(events.retries(self.state_dir), {})
+
     def test_a_second_generation_checks_the_entry_again(self):
         run_events.enqueue_reconcile([self.project], lambda repo: self.state_dir, "g1", queue=self.ENTRIES[:1])
         run_events.enqueue_reconcile([self.project], lambda repo: self.state_dir, "g2", queue=self.ENTRIES[:1])
         self.assertEqual(self.kinds(), ["reconcile.subject"] * 2)
 
 
-class Command(base.Setup):
-    def machine(self):
-        return SimpleNamespace(projects={"p": self.project}, event_workers=1, owner_channel=None, language={},
-                               reconcile_every=15)
+class Command:
+    """`singlepane reconcile` is the pass the old timer ran, under the tick's lock, with the same stop on a merge into
+    this checkout."""
 
-    def run_command(self, tmp, queue=()):
-        controls = tmp / "controls.json"
-        controls.write_text(json.dumps({"queue": list(queue)}))
-        with mock.patch.multiple(cli, state_dir_of=lambda repo: self.state_dir, tracker_for=lambda project: self.tracker), \
-                mock.patch.object(cli, "notifier", return_value=self.sent.append), \
-                mock.patch.object(kanban_run, "gh_open_pr", self.open_pr), \
-                mock.patch.object(kanban_run, "latest_of", return_value="master"), mock.patch("builtins.print") as shown:
-            code = cli.run_reconcile(self.machine(), str(tmp / "machine.toml"))
-        return code, [call.args[0] for call in shown.call_args_list]
+    @staticmethod
+    def call(tmp_path, **kw):
+        def run(machine, notify, dry_run, mode_file, lock_fd=None, **more):
+            with mock.patch.object(cli, "notifier", return_value=lambda text: None):
+                return cli.run_reconcile(machine, str(tmp_path / "machine.toml"), **kw)
+        return run
 
-    def test_the_command_checks_every_run_and_queued_entry_and_dispatches(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as name:
-            tmp = Path(name)
-            self.start()
-            self.board_set("t_1", "running")
-            code, shown = self.run_command(tmp, [{"kind": "card", "project": "p", "number": 9}])
-            self.assertEqual((code, shown), (0, []))
-            subjects = sorted(e["subject"] for e in events.read(self.state_dir)[0] if e["kind"] == "reconcile.subject")
-            self.assertEqual(subjects, ["card:7", "queue:card:9"])
-            self.assertIsNotNone(reconcile.last(tmp / "machine.toml"))      # the time of this reconcile is kept
 
-    def test_the_command_starts_no_card_and_runs_no_planning(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as name, mock.patch.object(cli, "doctor_pass") as doctor:
-            self.run_command(Path(name))
-            doctor.assert_not_called()
+def test_the_command_plans_and_starts_ready_cards_like_the_tick_did(tmp_path, monkeypatch):
+    import test_tick_reexec as ticks
+    monkeypatch.setenv("HARNESS_SWEEP_LOCK", str(tmp_path / "lock"))
+    tick = ticks.Tick(tmp_path)
+    tick.run(lambda *a, **kw: {}, call=Command.call(tmp_path))
+    assert [e for e in tick.events if e[0] == "card"] == [("card", "a"), ("card", "b")]
+    assert tick.alarms == [] and tick.execs == []
+
+
+def test_the_command_stops_and_restarts_when_a_delivery_merged_into_this_checkout(tmp_path, monkeypatch):
+    import test_tick_reexec as ticks
+    monkeypatch.setenv("HARNESS_SWEEP_LOCK", str(tmp_path / "lock"))
+    tick = ticks.Tick(tmp_path)
+    seen = []
+
+    def sweep(*a, stop=None, **kw):
+        seen.append(stop())
+        tick.move(tick.own_repo)
+        seen.append(stop())
+        return {"r0": "MERGED"}
+    tick.run(sweep, call=Command.call(tmp_path))
+    assert seen == [False, True]
+    assert len(tick.execs) == 1
+    assert [e for e in tick.events if e[0] in ("plan", "card")] == []
+
+
+def test_the_command_gives_the_sweep_the_queue_and_the_closed_card_check(tmp_path, monkeypatch):
+    import test_tick_reexec as ticks
+    monkeypatch.setenv("HARNESS_SWEEP_LOCK", str(tmp_path / "lock"))
+    tick = ticks.Tick(tmp_path)
+    given = {}
+    tick.run(lambda *a, **kw: given.update(kw) or {}, call=Command.call(tmp_path))
+    assert [e["number"] for e in given["queue"]] == [1, 1]
+    assert given["entry_closed"] is cli.queue_closed
+    given["drop_entry"](given["queue"][0])
+    assert controls.load(tick.controls_file)["queue"] == given["queue"][1:]
+
+
+def test_the_command_does_nothing_while_another_pass_holds_the_lock(tmp_path, monkeypatch):
+    import fcntl
+    import test_tick_reexec as ticks
+    monkeypatch.setenv("HARNESS_SWEEP_LOCK", str(tmp_path / "lock"))
+    held = os.open(tmp_path / "lock", os.O_WRONLY | os.O_CREAT)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        tick = ticks.Tick(tmp_path)
+        assert tick.run(lambda *a, **kw: {}, call=Command.call(tmp_path)) == 0
+        assert tick.events == []
+    finally:
+        os.close(held)
+
+
+def test_a_card_is_closed_when_the_planning_port_says_so(monkeypatch):
+    def port(state):
+        return SimpleNamespace(card=lambda number: SimpleNamespace(takeable=state[0], why=state[1]))
+    project = SimpleNamespace(name="p")
+    for state, closed in (((False, "closed"), True), ((True, None), False), ((False, "blocked"), False)):
+        monkeypatch.setattr(cli.planning, "build_port", lambda p, state=state: port(state))
+        assert cli.queue_closed(project, {"number": 1}) is closed
+
+    def none(p):
+        raise cli.planning.PortError("no port")
+    monkeypatch.setattr(cli.planning, "build_port", none)
+    assert cli.queue_closed(project, {"number": 1}) is False
+
+
+def test_the_dropper_removes_only_its_entry(tmp_path):
+    path = tmp_path / "controls.json"
+    entries = [{"kind": "card", "project": "p", "number": n} for n in (1, 2)]
+    controls.update(path, queue=entries)
+    cli.queue_dropper(path)(entries[0])
+    assert controls.load(path)["queue"] == entries[1:]
 
 
 class Timer(base.Setup):

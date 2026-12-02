@@ -1890,7 +1890,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
           qa=None, wake=None, wake_stopped=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1, schedule=None,
-          queue=()):
+          queue=(), entry_closed=None, drop_entry=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. Appends a `reconcile.subject` event for each run and dispatches the inbox
     (run_events.py): each run is handled by one dispatcher at a time, `workers` runs at once. `wake(run)` calls the
@@ -1898,9 +1898,11 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
     by the next sweep). `stop()` is asked after each event that was handled; when true the sweep returns at once with
     what it changed so far (the tick stops delivering with code a merge has replaced). `fast_forward(repo, branch)`
     brings the project's clone level with the remote after a verified merge into the target
-    (`clone_sync.fast_forward`). A `queue` entry (controls.json) of a project gets a `reconcile.subject` too."""
+    (`clone_sync.fast_forward`). A `queue` entry (controls.json) of a project gets a `reconcile.subject` too:
+    `entry_closed(project, entry)` says whether the card of a queued card entry is closed, and `drop_entry(entry)` takes
+    such an entry out of the queue."""
     from . import run_events
     return run_events.sweep(projects, state_dir_of, tracker_for, notify, workers=workers, stop=stop, schedule=schedule, queue=queue, open_pr=open_pr,
                             pr_view=pr_view, gate=gate, post=post, merge=merge, latest_release=latest_release,
                             is_ancestor=is_ancestor, retarget=retarget, qa=qa, wake=wake, wake_stopped=wake_stopped,
-                            fast_forward=fast_forward)
+                            fast_forward=fast_forward, entry_closed=entry_closed, drop_entry=drop_entry)

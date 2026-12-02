@@ -41,13 +41,14 @@ class Handlers:
 
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
-                 wake_stopped=None, fast_forward=None, manual=False):
+                 wake_stopped=None, fast_forward=None, manual=False, entry_closed=None, drop_entry=None):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
                                   latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
                                   fast_forward=fast_forward)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
+        self.entry_closed, self.drop_entry = entry_closed, drop_entry
         self.manual = manual       # a manual delivery: `kanban_run.deliver` asks for the release itself
         self.changed = {}
         self.releases = {}
@@ -241,7 +242,10 @@ class Handlers:
 
     def reconcile_subject(self, record):
         """Reads the run's board task and emits the events that differ; nothing else. A queued entry has no run: the
-        reconcile records that it was looked at, and the tick's planning pass decides what starts from it."""
+        reconcile reads its source: a card entry whose card is closed in the tracker leaves the queue (the planning pass
+        of the tick starts what is ready from the entries that stay)."""
+        if str(record.get("subject")).startswith("queue:"):
+            return self.queue_entry(record)
         found = self.start(record)
         if found is None:
             return
@@ -268,6 +272,19 @@ class Handlers:
             emit("board.task_done", f"board:{task}", task=task)
             return
         emit("run.resume", subject_of(s))
+
+    def queue_entry(self, record):
+        """A queued card entry is looked at in the tracker: when its card is closed, the entry leaves the queue."""
+        entry = record["data"].get("entry") or {}
+        project = self.projects.get(record["project"])
+        if project is None or entry.get("kind") != "card" or self.entry_closed is None:
+            return
+        try:
+            closed = self.entry_closed(project, entry)
+        except UNREACHABLE:
+            return              # an unreachable source changes nothing; the next reconcile reads it again
+        if closed and self.drop_entry is not None:
+            self.drop_entry(entry)
 
 
 def subject_of(s):

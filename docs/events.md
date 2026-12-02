@@ -61,7 +61,7 @@ any other torn line: the inbox is read as bytes.
   not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
 
 ## Reconcile timer
-`singlepane reconcile` is the pass the timer runs: it re-checks every live subject through events, so an event that was
+`singlepane reconcile` is the pass the timer runs, under the tick's lock and with the tick's stop on a merge into its own checkout: it re-checks every live subject through events and then starts the ready cards and runs the jobs as the tick does, so the timer loses nothing by the change. It re-checks every live subject through events, so an event that was
 lost (a hook that did not fire, a machine that was off) is found from the state of the board and the forge. A new
 generation makes each `reconcile.subject` a new event, so every reconcile checks the same run again; the same generation
 is one event. The timer is the Hermes cron job `harness-tick`: the machine setting `reconcile_every` (minutes, 1–1440,
@@ -75,7 +75,7 @@ slept through the timer).
 `singlepane events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
 `retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. `singlepane reconcile`, the tick and
 `kanban sweep` append a `reconcile.subject` of a new generation for each run that is not over and, for the first two,
-each entry of the controls queue (subject `queue:card:<n>` or `queue:epic:<name>`, no run: the event is handled and moves
-nothing; the tick's planning decides what starts), and dispatch; the tick is the reconcile plus planning, starts and jobs; `kanban deliver` appends its
+each entry of the controls queue (subject `queue:card:<n>` or `queue:epic:<name>`, no run: the handler reads a card entry's card in the tracker and drops the entry from the queue when the card is closed;
+an unreachable tracker changes nothing; the planning decides what starts), and dispatch; `reconcile` and `tick` are the same pass (`tick` also takes `--dry-run`); `kanban deliver` appends its
 own `board.task_done` and dispatches the run's key only; the board hook appends the finished task's event and
 starts `events run` detached.

@@ -99,7 +99,7 @@ class Tick:
     def move(self, repo):
         self.heads[str(Path(repo).resolve())] = 'h1'
 
-    def run(self, sweep, dry_run=False, lock_fd=None, **kw):
+    def run(self, sweep, dry_run=False, lock_fd=None, call=None, **kw):
         planned = SimpleNamespace(denied=False, ready=[1], prepared={}, titles={1: 'One'}, finished=[], waiting={}, cycles={})
 
         def build_port(project):
@@ -136,7 +136,7 @@ class Tick:
             for obj, name, value in patches:
                 stack.enter_context(patch.object(obj, name, value))
             try:
-                return cli.run_tick(self.machine, lambda text: None, dry_run, self.tmp_path / 'mode.json', lock_fd=lock_fd, **kw)
+                return (call or cli.run_tick)(self.machine, lambda text: None, dry_run, self.tmp_path / 'mode.json', lock_fd=lock_fd, **kw)
             except Exec:
                 return None
 
