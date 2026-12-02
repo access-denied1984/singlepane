@@ -1,6 +1,6 @@
 """A finished review task, recorded as one `review_round` event (design §4).
 
-`harness hook board-done` is fired by Hermes on `kanban_task_completed` (and by the watch and the desktop to ask for
+`singlepane hook board-done` is fired by Hermes on `kanban_task_completed` (and by the watch and the desktop to ask for
 a sweep, with no payload). When the completed task went through review, the board's own record of it is the source:
 `hermes kanban show <id> --json` gives the events (`review_requested`, `changes_requested`) and the runs (profile and
 outcome). The row's `url` is `board:<task>`, so the hook firing again for the task leaves one row. With no store

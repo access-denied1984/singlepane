@@ -47,7 +47,7 @@ def test_notify_new_waiting_item_once(tmp_path, monkeypatch):
     cli.notify_items(machine, sent.append)
     assert len(sent) == 1
     assert 'pr:7 comment:1: Proceed?' in sent[0]
-    assert 'harness item answer' in sent[0]
+    assert 'singlepane item answer' in sent[0]
 
 
 def test_list_mark_and_unknown(tmp_path, capsys, monkeypatch):

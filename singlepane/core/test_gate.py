@@ -14,7 +14,7 @@ Hook entry in each worker profile's config.yaml (and the same pair in its shell-
   hooks:
     pre_tool_call:
       - matcher: "^terminal$"
-        command: <abs>/harness hook test-gate
+        command: <abs>/singlepane hook test-gate
 """
 import json
 import os

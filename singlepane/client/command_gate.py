@@ -1,4 +1,4 @@
-"""PreToolUse hook for Bash: `harness hook command-gate <rule>...`, the hook's JSON on stdin.
+"""PreToolUse hook for Bash: `singlepane hook command-gate <rule>...`, the hook's JSON on stdin.
 
 A refusal exits 2 with the reason on stderr, which the agent sees. Rules judge the commands
 shell_command.py finds, so quoted text, heredoc bodies and arguments of other commands never trigger them.
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .shell_command import Refused, walk_text
 
-RUN_UNTIL = "`harness run-until`"
+RUN_UNTIL = "`singlepane run-until`"
 
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 BROAD_PATHS = {".", "./", ":/", ":/.", ":(top)", "*"}

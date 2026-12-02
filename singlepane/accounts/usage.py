@@ -103,7 +103,7 @@ def _codex_rpc(binary, requests, timeout=30):
         raise UsageError("codex app-server closed before replying")
 
     try:
-        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-harness", "version": "0"}}})
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "singlepane", "version": "0"}}})
         reply(1)
         send({"method": "initialized"})
         results = []

@@ -185,8 +185,8 @@ class InstallIntegration(unittest.TestCase):
 class DoctorChecks(unittest.TestCase):
     def test_both_checks_are_in_the_doctor_list(self):
         names = [name for name, _, _ in doctor.checks(mock.Mock(pools={}, projects={}, owner_channel=None))]
-        self.assertIn("harness command", names)
-        self.assertIn("harness import", names)
+        self.assertIn("singlepane command", names)
+        self.assertIn("singlepane import", names)
 
     def test_harness_missing_from_path_fails(self):
         with mock.patch("singlepane.core.doctor.shutil.which", return_value=None):
@@ -195,13 +195,13 @@ class DoctorChecks(unittest.TestCase):
         self.assertIn("PATH", detail)
 
     def test_harness_command_that_runs_passes(self):
-        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/harness"), \
+        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/singlepane"), \
                 mock.patch("singlepane.core.doctor.sh", return_value=(0, "usage")) as sh:
             self.assertEqual(doctor.harness_command(), (True, ""))
-        self.assertEqual(sh.call_args.args[0], "/x/harness")
+        self.assertEqual(sh.call_args.args[0], "/x/singlepane")
 
     def test_harness_command_that_fails_reports_its_output(self):
-        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/harness"), \
+        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/singlepane"), \
                 mock.patch("singlepane.core.doctor.sh", return_value=(1, "No module named singlepane")):
             ok, detail = doctor.harness_command()
         self.assertFalse(ok)

@@ -12,7 +12,7 @@ instances share the same subscription accounts.
 
 ## One card on the Kanban board
 
-`harness kanban start <project> <N> [--on <run>] [--on-pr N[,N]]` runs one tracker card on the board. The harness
+`singlepane kanban start <project> <N> [--on <run>] [--on-pr N[,N]]` runs one tracker card on the board. The harness
 makes the worktree on the PR branch (from the target, from a parent run's PR branch, or from open PRs given with
 `--on-pr`), runs `prepare`, copies `AGENTS.md` into it, chooses who writes and who reviews, and creates the board
 task for the writer's profile. Any account may do either role: the writer is the open pool under the least
@@ -20,16 +20,16 @@ pressure (`governor.pressure`), the reviewer the least busy open pool of another
 Codex reviews, and the other way round), else another pool of the same family. `--worker` and `--reviewer` name
 profiles and override the choice. The card's body has a "Who does what" list with the role file of each profile.
 The writer hands off with `kanban_request_review` to the reviewer's profile, which answers with
-`kanban_request_changes` or completes the task. When the task is done, the shell hook `kanban_task_completed` (`harness hook board-done`, in every worker
-profile) starts `harness kanban sweep` in the background, which runs `verify` on the head; a failure goes back to the worker as a child task (at most twice, then the owner), a pass
+`kanban_request_changes` or completes the task. When the task is done, the shell hook `kanban_task_completed` (`singlepane hook board-done`, in every worker
+profile) starts `singlepane kanban sweep` in the background, which runs `verify` on the head; a failure goes back to the worker as a child task (at most twice, then the owner), a pass
 pushes and opens the PR with the project's labels and reviewers. A blocked task (`kanban_block`) is reported to
 the owner once. State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
 
-Review remarks on our own open PR: `harness kanban fix-pr <project> <PR>` assesses every thread and fixes on the
+Review remarks on our own open PR: `singlepane kanban fix-pr <project> <PR>` assesses every thread and fixes on the
 PR branch. Once the board task is done and the project check passes, the push, the replies and the new review
 request go out by themselves and the owner gets one line; a thread the writer left undecided waits for the
-orchestrator, which records its verdict and runs `harness kanban publish <run>`.
-`harness kanban list [--json]` lists the runs (the agent-harness desktop plugin reads it); `show <run>` prints one.
+orchestrator, which records its verdict and runs `singlepane kanban publish <run>`.
+`singlepane kanban list [--json]` lists the runs (the singlepane desktop plugin reads it); `show <run>` prints one.
 
 Roles: `roles/worker.md`, `roles/reviewer.md` and `roles/qa.md`, section "On the Hermes Kanban board"; a profile reads the role
 its card names for it. A pool is a `[pools.<name>]` table in `harness.toml` with `profile = "<Hermes profile>"`; a
@@ -43,7 +43,7 @@ Rules that answer observed failures:
 - A worker does not edit its own red tests while making them pass, unless a reviewer found a flaw in them.
 - A reviewer reports every finding in one pass. Round 2 sees only the fix diff and its own previous findings; a
   new `must` there is allowed only where the fix broke something that worked.
-- The round limit is code: the shell hook `agent_harness/review_cap.py` (`pre_tool_call`, matcher
+- The round limit is code: the shell hook `singlepane/core/review_cap.py` (`pre_tool_call`, matcher
   `kanban_request_changes`, in every worker profile) allows one round of changes per task and then tells the
   reviewer to complete or block with `Review limit: ...`. `blocked_hook.py` wakes the orchestrator with that kind;
   it decides each open finding, and a comment `Decision: one more round` grants one more round, once per task.
@@ -51,11 +51,11 @@ Rules that answer observed failures:
 
 ## Cards that start by themselves
 
-`harness tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
+`singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
-owner set them in the desktop tab (`controls.json` beside the machine config, `agent_harness/controls.py`;
-`harness controls show|set`). Every trigger calls it and nothing else: the hook `kanban_task_completed`
-(`harness hook board-done`), the owner, a timer. Queue order first; inside an epic each card after the cards that block it (`blocks` relations, ties by number); a cycle leaves its cards out
+owner set them in the desktop tab (`controls.json` beside the machine config, `singlepane/core/controls.py`;
+`singlepane controls show|set`). Every trigger calls it and nothing else: the hook `kanban_task_completed`
+(`singlepane hook board-done`), the owner, a timer. Queue order first; inside an epic each card after the cards that block it (`blocks` relations, ties by number); a cycle leaves its cards out
 and is told to the owner once (`tick-cycles.json`). A card is ready
 when it is to-do, assigned to the owner of the API key, has no run and no open PR, and every card that blocks it is
 closed or has an open PR: it then starts stacked on those PRs (`--on-pr`). Nothing waits for a review or a merge.
@@ -66,7 +66,7 @@ is edited.
 A PR belongs to the card named in its branch or title (`sc-<n>`, `acme-<n>`). Blockers come from the
 tracker's `blocks` relations.
 
-The plan is built from a neutral port (`agent_harness/planning.py`) that the project's tracker client hands out
+The plan is built from a neutral port (`singlepane/core/planning.py`) that the project's tracker client hands out
 (`planning_port(project)`; the adapters are `forgejo_plan.py` and the `plan.py` of a tracker plugin): card numbers, epic membership,
 blocker edges, tags and normalized availability, so the same graph gives the same order and the same wait reason
 (`skipped`, `busy`, `failed`, `cycle`, `external-blocker`, `blocked`, `stack`, `live`, `not-ready`, `owned`, `batch-waiting`, `invalid-form`)
@@ -78,7 +78,7 @@ and those PRs form one stack, and hands the PR to stack on back inside the plan;
 a PR. What a project may do is its own setting, `delivery`: `push` and `pr` start and deliver (a tick applies the
 PR stack rules to both, as it always has), `local` (below) merges into the local target branch, `preview` (e.g. `projects/acme.toml`) only shows the plan: even a real tick
 runs no sweep, no `gh`, no start, no write, no stack sync, no comment pinning for it, and no PR list or missing `gh`
-answer ever grants a start. The manual `harness kanban start`, `fix-pr`, `publish` and `deliver` refuse such a project
+answer ever grants a start. The manual `singlepane kanban start`, `fix-pr`, `publish` and `deliver` refuse such a project
 before touching the tracker or the pool, the manual `sweep` leaves it out, `show`, `list` and `blocked` still read it, and
 the machine file can replace a `delivery = "preview"` of the project file only with the `local` delivery (no remote, no PR), never with `push` or `pr`. Nothing but this setting decides it. The machine-wide parts of a pass are not tied to a
 project and keep running: the doctor (a read-only look at each tracker; `gh auth status` only when a project
@@ -86,13 +86,13 @@ delivers by PR) and the colleague-review job (off by default, GitHub only).
 
 ## Local delivery of a single card
 
-`delivery = "local"` (`agent_harness/local_delivery.py`, tracker side `handoff.py`) takes one allowed card without a live
+`delivery = "local"` (`singlepane/core/local_delivery.py`, tracker side `handoff.py`) takes one allowed card without a live
 step, works it on the board and, after the project check, merges it `--no-ff` into the local target branch; the Git remote
 is never touched (no fetch, no push, no PR, no `gh`: nothing stands in for the local base). It is enabled by a machine
 file only, for an isolated test configuration: `projects/<name>.toml` cannot set it, a project file's `preview` can be
 replaced by it, which is how a production project is enabled (a machine-file change, reversed by removing it), and its `target` is a plain branch name, not `release-*`.
 
-- Start (a tick or `harness kanban start`, which refuse `--on`/`--on-pr`): the card is read and must be open, free,
+- Start (a tick or `singlepane kanban start`, which refuse `--on`/`--on-pr`): the card is read and must be open, free,
   takeable and without a live step; it is claimed for the executor `harness:<run>` before any worktree, branch or board
   task exists. A claim lost to another executor (a `/task` session) leaves nothing behind; two starts of one card meet at
   a per-run lock and make one run. A start that fails before a board task exists (the worktree, `prepare`) removes what it made, gives the claim back to
@@ -115,7 +115,7 @@ replaced by it, which is how a production project is enabled (a machine-file cha
 - Who commits and where it goes are project settings (`projects/<name>.toml`, next to `delivery` and `target`):
   `commit_author` (`Name <email>`; the harness commits and merges as it, else as the machine's `identity`) and `remote`
   (a remote's name or empty, the default: none; the local delivery never touches one). A hook reads both with
-  `harness project-setting <project> remote|commit_author`; wiring a repository's own `.githooks/pre-push` to it is a change in
+  `singlepane project-setting <project> remote|commit_author`; wiring a repository's own `.githooks/pre-push` to it is a change in
   that repository. A server for the step needs `allocations`, `allocation_policy`, `allocation_scope` and `allocation_resources` (the create request's `initialResources`)
   in the machine file (all five or none).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
@@ -187,14 +187,14 @@ a production project's `projects/acme.toml` stays `preview`; the machine file re
   run (no second claim, no second merge); `stop`, `stop-all`, `start`; a `403` on the read and on the write (mandatory: without both tokens the exit code is 2, and each scene needs
   the tick's own request, seen by a loopback recording proxy, answered with exactly 403: its GET of the issues / its claim POST of a comment); a card held
   by another executor; the return to `kanban start` / `kanban sweep`; a preview project beside; no `gh` on `PATH`.
-  Every call is a new process (the restart). `HOME` is temporary, the Hermes board is a stand-in. Run `harness doctor`
+  Every call is a new process (the restart). `HOME` is temporary, the Hermes board is a stand-in. Run `singlepane doctor`
   for real apart: the rehearsal replaces only the tick's own doctor pass. The step `qa` needs the project's server
   and the QA role and is not played there.
-- Back to the manual path: take the project's queue entries out of `controls.json` (or `harness stop`) and wait for the
-  active runs (`harness kanban list`) or stop them (`harness stop-all`, `harness start` to resume); the cards, the
+- Back to the manual path: take the project's queue entries out of `controls.json` (or `singlepane stop`) and wait for the
+  active runs (`singlepane kanban list`) or stop them (`singlepane stop-all`, `singlepane start` to resume); the cards, the
   claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,
   `kanban sweep`). A project of another delivery keeps its own path.
-- The push rules of a hook: `harness project-setting <project> remote` prints the remote's name (an empty line: none, a
+- The push rules of a hook: `singlepane project-setting <project> remote` prints the remote's name (an empty line: none, a
   push is refused) and `commit_author` prints `Name <email>`. A hook must read both from there, refuse a push to any
   remote other than the named one, and compare `git config user.name` / `user.email` with the author it read; the project
   registers on the machine in `[projects.acme]` (`repo`, `key`) for the command to know it.
@@ -209,7 +209,7 @@ printed and never stops a run; a tracker without `set_status` is skipped.
 
 ## The orchestrator
 
-A blocked board task fires the shell hook `kanban_task_blocked` (`agent_harness/blocked_hook.py`), which wakes an
+A blocked board task fires the shell hook `kanban_task_blocked` (`singlepane/core/blocked_hook.py`), which wakes an
 agent with the skill `harness-orchestrator` through the gateway's webhook route `kanban-blocked`, with the kind of
 block (`question`, `review_limit`, `repeat`). The agent answers the technical questions of writers, decides open
 review findings, gives a card it cannot finish to another account and unblocks it; splitting a card is the
@@ -229,7 +229,7 @@ base = the parent's PR branch and the line `Stacked on <parent PR url>` in its t
 
 ## Limits
 
-`harness status [--json]` reads every pool's windows from the provider and says whether it is open (an endpoint pool shows `up` or `down` instead of percents), without
+`singlepane status [--json]` reads every pool's windows from the provider and says whether it is open (an endpoint pool shows `up` or `down` instead of percents), without
 spending a model turn:
 
 - Claude Code: `CLAUDE_CONFIG_DIR=<account> claude -p "/usage" --output-format json`; parse "Current session:
@@ -239,7 +239,7 @@ spending a model turn:
 
 A pool is open when its 5-hour use is below `five_hour_max` (85%), its weekly use is below `weekly_max` and at
 most the elapsed fraction of the week plus `weekly_buffer`. The pool is closed when the plan runs on credits
-(Claude extra usage, Codex credits), which cost money. `harness report [--days N]` turns the journals of past
+(Claude extra usage, Codex credits), which cost money. `singlepane report [--days N]` turns the journals of past
 runs into tokens per 1% of each window per pool and model.
 
 A pool with `kind = "endpoint"` (a local model, see `machine.example.toml`) has no windows: it is open while
@@ -258,7 +258,7 @@ still reads.
 One harness, one configuration on every machine. The settings come from the config repository: its folder is
 named by `HARNESS_CONFIG` or by `config_repo` in the machine file (the variable wins). Without one the harness
 refuses to start and says what to set. `harness.toml` in the config repository holds what is the same everywhere:
-pools (accounts), tiers and limits. The machine's own `~/.config/agent-harness/machine.toml` holds only what is
+pools (accounts), tiers and limits. The machine's own `~/.config/singlepane/machine.toml` holds only what is
 local: the owner channel and the projects whose repositories live on that machine (their names and tokens never go
 into `harness.toml`). Per-project settings that are not machine facts live in `projects/<name>.toml` of the config
 repository; the machine file's `[projects.<name>]` overrides any key of it and adds the repo path, token file and
@@ -267,7 +267,7 @@ key by key. See `machine.example.toml`.
 
 `[review] other_account` in `harness.toml` chooses what happens when no pool but the writer's is open:
 `"prefer"` (the default) puts the reviewer on the writer's own pool, `"require"` starts nothing until another pool
-opens. The limit gate holds for every pool either way; `harness tick --dry-run` prints "reviewer on the writer's
+opens. The limit gate holds for every pool either way; `singlepane tick --dry-run` prints "reviewer on the writer's
 account: no other pool open" for the fallback. Any other value is a configuration error.
 
 ### Project commands run by the harness
@@ -278,7 +278,7 @@ Per project:
   the harness's own network. A worker's sandbox may have none.
 - `verify`: a shell command run on the task's HEAD before the PR is opened. A failure goes back to the worker
   (at most twice, then the owner). `{base}` in either command is replaced by the task's base branch.
-- `areas`, `labels`: PR reviewers and labels by the touched paths (`agent_harness/pr_rules.py`).
+- `areas`, `labels`: PR reviewers and labels by the touched paths (`singlepane/core/pr_rules.py`).
 - `notes`: appended to every worker brief (how to run the tests, local quirks).
 
 A Forgejo project can set `api` to its tracker repository's API base (`https://<host>[/<prefix>]/api/v1/repos/<owner>/<repo>`),
@@ -294,7 +294,7 @@ may read, for example, a workspace id, a project id, a `token_file` (an API key 
 `api`, and may wait out its API's rate limit (HTTP 429, Retry-After); these are examples of one adapter, not a
 contract of every plugin. Trackers are plugins: a tracker is a factory registered by name
 (`@tracker.register("linear")` on `factory(project) -> tracker`, see the docstring of `tracker.py` for the
-methods). The machine file lists the modules (`trackers = ["~/.config/agent-harness/trackers/linear.py"]`); an entry
+methods). The machine file lists the modules (`trackers = ["~/.config/singlepane/trackers/linear.py"]`); an entry
 is a `.py` file, a directory with an `__init__.py` (its parent goes on `sys.path`, the package is imported by its
 folder name) or a dotted module name (`"my_company.linear"`); anything else is an error naming the entry. The core
 names no tracker. Such a module runs with the harness's rights: list only your own.
@@ -304,7 +304,7 @@ registers its name, and the machine file lists it under `trackers`. Its tests ru
 
 ## Owner channel
 
-The machine file's `[owner] channel` says where owner messages go; agents send theirs with `harness notify
+The machine file's `[owner] channel` says where owner messages go; agents send theirs with `singlepane notify
 "<text>"`, never by another path.
 - `desktop` (the work laptop): a message that wants something from the owner becomes a pin on the corkboard
   plugin's pane in Hermes (`hermes corkboard add`, its link, one pin per text); pure info (`▶️`, `ℹ️`) only goes
@@ -313,56 +313,56 @@ The machine file's `[owner] channel` says where owner messages go; agents send t
 
 Questions with options are pinned by the orchestrator with the `corkboard` tool, `reply_to` the board task. The
 owner's button posts `Owner decision: ...` on the task; a comment does not resume a blocked task in Hermes, so the
-default profile's `on_kanban_dispatch_tick` hook (`agent_harness/owner_decision.py`) unblocks every blocked task
+default profile's `on_kanban_dispatch_tick` hook (`singlepane/core/owner_decision.py`) unblocks every blocked task
 with such a comment after its latest block, and the worker reads the answer.
 
 ## Owner controls
 
-`controls.json` (machine file, not git) holds what the agent-harness tab sets: the queue, the jobs the agents do by
+`controls.json` (machine file, not git) holds what the singlepane tab sets: the queue, the jobs the agents do by
 themselves (`review_colleagues` is the cron job `pr-review-colleagues`, paused and resumed with the switch;
 `pr_fixes`, `comments_to_me`, `stack_sync`) and per action `ask` or `auto` (merge, post a review, publish fixes,
 open a PR, move a card). `ask` pins a Yes/No question on the corkboard and the action waits for the next pass
-after his answer (`agent_harness/approvals.py` reads the answer from corkboard's database); wired so far: opening
+after his answer (`singlepane/core/approvals.py` reads the answer from corkboard's database); wired so far: opening
 a card's PR (after the check, which is not run again), publishing fixes on our PRs, and merging an approved,
 green PR of ours that sits on the release branch (a merge commit of that head; `gh pr merge --match-head-commit`).
-The job `stack_sync` (`agent_harness/stack_sync.py`, each `tick` while the mode is not paused): every open PR of
+The job `stack_sync` (`singlepane/core/stack_sync.py`, each `tick` while the mode is not paused): every open PR of
 ours whose base moved on gets the base merged in, lowest PRs first, with the project check before a fast-forward
 push; never a rebase or a force push. A conflict or a failing check becomes a board run for a worker
 (`kanban_run.sync_pr`, kind `sync`), pushed once checked. An approved PR is synced only when GitHub needs it
 (behind a base that requires it, or in conflict).
-The job `comments_to_me` (`agent_harness/comments_to_me.py`, each `tick`, also while paused: it only reads) pins
+The job `comments_to_me` (`singlepane/adapters/github/comments_to_me.py`, each `tick`, also while paused: it only reads) pins
 on the corkboard what people write to the owner: a GitHub mention, a comment on his PR or issue, a reply to his
 review comment (a review comment on his PR stays with `pr_fixes` while that is on), and the tracker's comment and
 mention notifications. The first pass only sets the starting point.
 Reviews of colleagues' PRs (job `review_colleagues`, the cron `pr-review-colleagues`): the agent writes a draft
-(`.md` to read, `.json` to post) and registers it with `harness review-draft`; each tick asks the owner through
-the approval `post_review` (`agent_harness/colleague_reviews.py`). A Yes posts exactly the draft at the head it
+(`.md` to read, `.json` to post) and registers it with `singlepane review-draft`; each tick asks the owner through
+the approval `post_review` (`singlepane/adapters/github/colleague_reviews.py`). A Yes posts exactly the draft at the head it
 was written for; a No drops it; a moved head drops it unposted until the next review.
-GitHub events without a webhook: `harness watch` (`agent_harness/watch.py`) runs as the user service
+GitHub events without a webhook: `singlepane watch` (`singlepane/adapters/github/watch.py`) runs as the user service
 `harness-watch` (`~/.config/systemd/user/harness-watch.service`, `ExecStart=env -u PYTHONPATH
-harness watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
+singlepane watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
 project repository's events with `If-None-Match`; an unchanged feed answers 304, which does not count against the
-rate limit, and a changed one runs `harness hook board-done` (one tick under its lock). The interval is GitHub's
+rate limit, and a changed one runs `singlepane hook board-done` (one tick under its lock). The interval is GitHub's
 `X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and
 spent the limit. Stop it with `systemctl --user disable --now harness-watch`.
-`harness stop` pauses new cards; `harness stop-all` also blocks every live board task with
-the owner's reason (no corkboard pin, no orchestrator wake-up) and `harness start` resumes exactly those and the
-mode before the stop. `harness tracker epics|cards <project> --json` feeds the queue picker.
+`singlepane stop` pauses new cards; `singlepane stop-all` also blocks every live board task with
+the owner's reason (no corkboard pin, no orchestrator wake-up) and `singlepane start` resumes exactly those and the
+mode before the stop. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
 
 ## Work modes
 
-`harness mode show|set` says when `tick` may start new cards, switched by the owner with the work-mode panel
-in the agent-harness tab (or by asking in a chat): `nonstop` (every free slot, up to `--max-active`), `window`
+`singlepane mode show|set` says when `tick` may start new cards, switched by the owner with the work-mode panel
+in the singlepane tab (or by asking in a chat): `nonstop` (every free slot, up to `--max-active`), `window`
 (`--start`/`--end` local time, one card at least `--every` minutes apart), `pause`; `--today` lasts until midnight,
 then the mode before returns. Started cards always finish. The mode is a machine file (`mode.json` beside the
-machine config), not git (`agent_harness/modes.py`).
+machine config), not git (`singlepane/core/modes.py`).
 
 ## Health and failures
 
 Every failure the harness gives up on reaches the owner as a ⛔ message through the owner channel
-(`agent_harness/alarms.py`); when the channel itself refuses, a desktop notification and
-`~/.hermes/logs/harness-alarms.log` take it. Each real `tick` runs `harness doctor` first
-(`agent_harness/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
+(`singlepane/core/alarms.py`); when the channel itself refuses, a desktop notification and
+`~/.hermes/logs/harness-alarms.log` take it. Each real `tick` runs `singlepane doctor` first
+(`singlepane/core/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
 GitHub login, worker hooks, tick timer, GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
 15 minutes, tracker. A failed blocking check stops new cards; the tab shows the last pass.
 
@@ -374,7 +374,7 @@ GitHub login, worker hooks, tick timer, GitHub watch, the desktop tab's copy, bl
 update of Hermes; a failing contract means the matching fakes are wrong too.
 
 The list of private names (`tests/test_deny_terms.py`) is not in the repository: it is the file `deny_terms.txt` in
-the machine folder (`~/.config/singlepane/`, or `~/.config/agent-harness/` before the move), one term per line,
+the machine folder (`~/.config/singlepane/`), one term per line,
 compared case-insensitively as substrings. `SINGLEPANE_DENY_TERMS=<file>` points to another file. A machine without
 the file skips the check; `SINGLEPANE_DENY_TERMS_REQUIRED=1` makes a missing file a failure (set it in the project's
 `verify`).

@@ -1,8 +1,0 @@
-{
-  "name": "agent-harness",
-  "label": "Agent harness",
-  "description": "Epics of the agent harness: phase, who works now, tasks, questions to the owner",
-  "version": "0.1.0",
-  "tab": { "hidden": true },
-  "api": "plugin_api.py"
-}

@@ -27,7 +27,7 @@ import singlepane_core as core  # noqa: E402
 from fastapi import APIRouter, Body  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
 
-HARNESS = core.resolve_command()
+HARNESS = core.COMMAND
 cache = core.EpicsCache(HARNESS)
 limits = core.LimitsCache(HARNESS)
 publishing = core.Publish(HARNESS)

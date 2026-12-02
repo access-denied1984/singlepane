@@ -1,8 +1,8 @@
-"""GitHub watch (`harness watch`, a user service): instead of a public webhook, conditional requests to the owner's
+"""GitHub watch (`singlepane watch`, a user service): instead of a public webhook, conditional requests to the owner's
 notifications and to each project repository's events. GitHub answers 304 to an unchanged ETag without counting
 it against the rate limit; a new ETag means something happened (a comment, a review, a push, a merge), and one
-`harness tick` runs for the pass (`harness hook board-done`, under its lock) and so does an incremental
-`harness retro collect` (it takes the pull requests updated since its last run itself, so nothing here names the
+`singlepane tick` runs for the pass (`singlepane hook board-done`, under its lock) and so does an incremental
+`singlepane retro collect` (it takes the pull requests updated since its last run itself, so nothing here names the
 pull request that changed). The first look only learns the ETags. The
 interval is GitHub's X-Poll-Interval, never under a minute; the 15-minute tick timer stays as the reconcile.
 """
@@ -28,7 +28,7 @@ class Feeds:
             try:
                 status, new, poll = get(url, etag)
             except (OSError, ValueError) as error:
-                print(f"harness watch: {url}: {error}", file=sys.stderr)
+                print(f"singlepane watch: {url}: {error}", file=sys.stderr)
                 continue
             interval = max(interval, int(poll or 0))
             if status == 200 and new and new != etag:
@@ -81,11 +81,11 @@ def report(name, done):
     if done.returncode:
         tail = (done.stderr or b"")[-500:]
         tail = tail.decode(errors="replace") if isinstance(tail, bytes) else tail
-        print(f"harness watch: {name} exited {done.returncode}: {tail.strip()}", file=sys.stderr, flush=True)
+        print(f"singlepane watch: {name} exited {done.returncode}: {tail.strip()}", file=sys.stderr, flush=True)
 
 
 def fire(config=None):
-    print(f"harness watch: GitHub changed, tick at {time.strftime('%H:%M:%S')}", flush=True)
+    print(f"singlepane watch: GitHub changed, tick at {time.strftime('%H:%M:%S')}", flush=True)
     report("board-done", subprocess.run(HOOK, stdin=subprocess.DEVNULL, capture_output=True, timeout=60))
     collect = [*COLLECT, *(["--config", str(config)] if config else []), *COLLECT_ARGS]
     try:
@@ -93,7 +93,7 @@ def fire(config=None):
         report("retro collect", subprocess.run(collect, stdin=subprocess.DEVNULL, capture_output=True,
                                                timeout=COLLECT_TIMEOUT))
     except (OSError, subprocess.SubprocessError) as error:
-        print(f"harness watch: retro collect: {error}", file=sys.stderr)
+        print(f"singlepane watch: retro collect: {error}", file=sys.stderr)
 
 
 def run(machine, sleep=time.sleep, config=None):

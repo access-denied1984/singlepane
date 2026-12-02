@@ -136,7 +136,7 @@ class CleanImport(unittest.TestCase):
         """HOME is a folder of its own holding a valid machine file that names no config repository."""
         self.home = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, self.home, ignore_errors=True)
-        machine = self.home / ".config" / "agent-harness" / "machine.toml"
+        machine = self.home / ".config" / "singlepane" / "machine.toml"
         machine.parent.mkdir(parents=True)
         machine.write_text(ACME)
 
@@ -162,7 +162,7 @@ class CleanImport(unittest.TestCase):
                 done = self.run_clean(*args(root))
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn("no config repository: set SINGLEPANE_CONFIG (or HARNESS_CONFIG) or `config_repo` in", done.stderr)
-                self.assertIn(str(self.home / ".config" / "agent-harness" / "machine.toml"), done.stderr)
+                self.assertIn(str(self.home / ".config" / "singlepane" / "machine.toml"), done.stderr)
                 self.assertNotIn("Traceback", done.stderr)
 
 

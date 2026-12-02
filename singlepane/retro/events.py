@@ -33,7 +33,7 @@ def record(kind, source, payload, *, url=None, store=None):
     ``~/.local/state/harness/outbox.jsonl``), then flushed to the
     store.  Events the store rejects stay in the outbox for the next
     flush (triggered by the next ``record`` or by external triggers
-    such as gateway start, card start, ``harness hook network-up``).
+    such as gateway start, card start, ``singlepane hook network-up``).
 
     An unbound or failing store never loses the event: the outbox
     row is written before the store is resolved.  Tests inject
@@ -80,7 +80,7 @@ def flush():
     """Flush the outbox using the bound store and the default path.
 
     Called from external triggers (gateway start, card start,
-    ``harness hook network-up``).
+    ``singlepane hook network-up``).
     """
     store = resolve_store("retro")
     _flush(store, DEFAULT_OUTBOX)

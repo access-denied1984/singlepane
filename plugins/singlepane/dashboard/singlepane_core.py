@@ -1,6 +1,6 @@
 """singlepane backend logic (stdlib only): the harness epics and controls, and the limit windows of every pool.
 
-Everything is a call of the product's command (`singlepane`, or `harness` where only that one is on PATH), so the
+Everything is a call of the product's command (`singlepane`), so the
 plugin holds no state of its own. The epics only read state files (no provider calls, no model turn), so a short
 cache is enough and a card that asks right after a state change sees it: `EpicsCache.snapshot(force=True)` skips the
 cache. The limit windows come from `status --json`, which asks every pool's provider (a few seconds per pool): it
@@ -14,14 +14,8 @@ import subprocess
 import threading
 import time
 
-COMMANDS = ("singlepane", "harness")   # the product's own command first; the old one where the new is not installed
+COMMAND = "singlepane"
 LAUNCHER_ONLY = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX")
-
-
-def resolve_command(which=None):
-    """`singlepane` when it is on PATH, else `harness`."""
-    which = which or shutil.which
-    return next((name for name in COMMANDS if which(name)), COMMANDS[-1])
 
 
 def _env():
@@ -201,7 +195,7 @@ def label(name):
 
 def limits_payload(pools, updated_at, error, refreshing, now=None):
     now = time.time() if now is None else now
-    # "epics"/"waiting_owner": empty, only so a window still running the old agent-limits (which read them) does not crash
+    # "epics"/"waiting_owner": empty, only so a window still running the old limits plugin (which read them) does not crash
     return {"pools": [dict(p, label=label(p["pool"]), tone=tone(p)) for p in pools or []],
             "epics": [], "waiting_owner": 0,
             "age_s": None if updated_at is None else int(now - updated_at),

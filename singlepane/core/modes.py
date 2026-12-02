@@ -1,5 +1,5 @@
-"""Work modes: when `harness tick` may start new cards. The owner switches them with buttons in the desktop tab
-(the agent-harness plugin calls `harness mode set`) or by asking in a chat.
+"""Work modes: when `singlepane tick` may start new cards. The owner switches them with buttons in the desktop tab
+(the singlepane plugin calls `singlepane mode set`) or by asking in a chat.
 
 - `nonstop`: every free slot (up to `max_active` runs at once) is filled at once.
 - `window`: between `start` and `end` (local time) one card at a time, at least `every_min` minutes apart.

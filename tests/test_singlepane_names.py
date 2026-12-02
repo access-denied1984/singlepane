@@ -1,5 +1,5 @@
-"""The product is `singlepane`; the old names (`agent_harness`, `harness`, `~/.config/agent-harness`,
-`HARNESS_CONFIG`) keep working from the same clone."""
+"""The product is `singlepane`; the old names (`agent_harness`, the `harness` command, `~/.config/agent-harness`,
+the old plugins) are gone."""
 import argparse
 import contextlib
 import io
@@ -31,57 +31,50 @@ def python(*args, env=None, cwd=None, stdin=None):
                           env={**base, "PYTHONPATH": str(CLONE), **(env or {})}, timeout=120)
 
 
-class AgentHarnessAlias(unittest.TestCase):
-    CHECK = ("import {first}.core.pathinstall as one, {second}.core.pathinstall as two; "
-             "assert one is two, 'two objects'; assert one.__name__ == 'singlepane.core.pathinstall'; "
-             "import sys; assert sys.modules['agent_harness.core.pathinstall'] is one")
+class OldNamesAreGone(unittest.TestCase):
+    def test_the_old_package_does_not_import(self):
+        for code in ("import agent_harness", "import agent_harness.api", "import agent_harness.core.pathinstall"):
+            with self.subTest(code=code):
+                done = python("-c", code)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("ModuleNotFoundError", done.stderr)
 
-    def test_a_nested_module_is_one_object_old_name_first(self):
-        done = python("-c", self.CHECK.format(first="agent_harness", second="singlepane"))
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_a_nested_module_is_one_object_new_name_first(self):
-        done = python("-c", self.CHECK.format(first="singlepane", second="agent_harness"))
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_api_and_from_imports_are_the_same_modules(self):
-        done = python("-c", "import agent_harness.api as a, singlepane.api as b; assert a is b; "
-                      "from agent_harness import cli; import singlepane.cli as c; assert cli is c")
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_a_name_that_does_not_exist_is_an_import_error(self):
-        done = python("-c", "import agent_harness.no_such_module")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("ModuleNotFoundError", done.stderr)
-
-    def test_the_old_hook_entry_points_run_as_before(self):
-        """Hook settings written earlier run `python -m agent_harness.core.<module>`; each reaches the handler."""
-        for module in ("blocked_hook", "owner_decision", "review_cap"):
-            with self.subTest(module=module):
-                old = python("-m", f"agent_harness.core.{module}", env={"HOME": "/nonexistent"}, stdin="{}")
-                new = python("-m", f"singlepane.core.{module}", env={"HOME": "/nonexistent"}, stdin="{}")
-                self.assertEqual(old.returncode, 0, old.stderr)
-                self.assertNotIn("Traceback", old.stderr)
-                self.assertEqual((old.returncode, old.stdout), (new.returncode, new.stdout))
-
-    def test_a_module_run_by_the_old_name_sees_its_own_arguments(self):
-        done = python("-m", "agent_harness.core.architect_split")
-        self.assertIn("IndexError", done.stderr)   # it ran the module's own code, with no arguments
-        self.assertNotIn("get_code", done.stderr)
-
-    def test_the_old_module_runs_the_same_command(self):
+    def test_the_old_module_does_not_run(self):
         done = python("-P", "-m", "agent_harness", "--help")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("usage: singlepane", done.stdout)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("No module named agent_harness", done.stderr)
+
+    def test_the_old_folders_are_not_in_the_tree(self):
+        for folder in ("agent_harness", "plugins/agent-harness", "plugins/agent-limits"):
+            self.assertFalse((CLONE / folder).exists(), folder)
+        self.assertEqual(sorted(p.name for p in (CLONE / "plugins").iterdir() if p.is_dir()), ["singlepane"])
+
+    def test_the_project_file_names_one_package_and_one_command(self):
+        import tomllib
+        meta = tomllib.loads((CLONE / "pyproject.toml").read_text())
+        self.assertEqual(meta["project"]["scripts"], {"singlepane": "singlepane.cli:main"})
+        self.assertEqual(meta["tool"]["setuptools"]["packages"]["find"]["include"], ["singlepane*"])
+
+    def test_the_gateway_hook_looks_for_the_new_command(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("outbox_handler", CLONE / "gateway_hooks" / "harness-outbox" / "handler.py")
+        handler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(handler)
+        with mock.patch.object(handler.shutil, "which", side_effect=lambda name: f"/bin/{name}" if name == "singlepane" else None) as which:
+            self.assertEqual(handler.command(), ["/bin/singlepane"])
+        with mock.patch.object(handler.shutil, "which", return_value=None) as which:
+            self.assertEqual(handler.command(), [sys.executable, "-m", "singlepane"])
+        self.assertEqual([c.args for c in which.call_args_list], [("singlepane",)])
 
 
 class InvokedName(unittest.TestCase):
-    def test_a_console_script_name_is_the_name(self):
-        self.assertEqual(names.invoked("/x/bin/harness", {}), "harness")
-        self.assertEqual(names.invoked("/x/bin/singlepane", {"SINGLEPANE_PROG": "harness"}), "singlepane")
+    def test_the_console_script_name_is_the_name(self):
+        self.assertEqual(names.invoked("/x/bin/singlepane", {}), "singlepane")
 
-    def test_a_wrapper_names_the_command_through_the_environment(self):
-        self.assertEqual(names.invoked("/x/singlepane/__main__.py", {"SINGLEPANE_PROG": "harness"}), "harness")
+    def test_the_old_command_name_is_not_a_name(self):
+        self.assertEqual(names.COMMANDS, ("singlepane",))
+        self.assertEqual(names.invoked("/x/bin/harness", {}), "singlepane")
+        self.assertEqual(names.invoked("/x/singlepane/__main__.py", {"SINGLEPANE_PROG": "harness"}), "singlepane")
 
     def test_anything_else_is_singlepane(self):
         self.assertEqual(names.invoked("-c", {}), "singlepane")
@@ -98,32 +91,19 @@ class MachineDirectory(unittest.TestCase):
     def siblings(self, machine):
         return cli.mode_path(machine), cli.controls_path(machine)
 
-    def test_new_directory_with_machine_toml_wins(self):
-        for folder in (self.new, self.old):
-            folder.mkdir(parents=True)
-            (folder / "machine.toml").write_text("")
+    def test_the_machine_directory_is_singlepane(self):
         chosen = config.default_path(self.home)
         self.assertEqual(chosen, self.new / "machine.toml")
         self.assertEqual(self.siblings(chosen), (self.new / "mode.json", self.new / "controls.json"))
 
-    def test_new_directory_without_machine_toml_is_ignored(self):
-        self.new.mkdir(parents=True)
-        (self.new / "controls.json").write_text("{}")
+    def test_the_old_directory_is_ignored_even_when_it_holds_the_machine_file(self):
         self.old.mkdir(parents=True)
         (self.old / "machine.toml").write_text("")
-        chosen = config.default_path(self.home)
-        self.assertEqual(chosen, self.old / "machine.toml")
-        self.assertEqual(self.siblings(chosen), (self.old / "mode.json", self.old / "controls.json"))
+        self.assertEqual(config.default_path(self.home), self.new / "machine.toml")
+        self.assertEqual(config.machine_dir(self.home), self.new)
+        self.assertFalse(hasattr(config, "OLD_MACHINE_DIR"))
 
-    def test_only_the_old_directory(self):
-        self.old.mkdir(parents=True)
-        (self.old / "machine.toml").write_text("")
-        self.assertEqual(config.default_path(self.home), self.old / "machine.toml")
-
-    def test_neither_directory_falls_back_to_the_old_one(self):
-        self.assertEqual(config.default_path(self.home), self.old / "machine.toml")
-
-    def test_the_command_default_follows_the_rule(self):
+    def test_the_command_default_is_the_new_directory(self):
         self.new.mkdir(parents=True)
         (self.new / "machine.toml").write_text("")
         done = python("-m", "singlepane", "status", env={"HOME": str(self.home)}, cwd=self.home)
@@ -208,26 +188,28 @@ class ConnectNames(unittest.TestCase):
         settings = json.loads((self.root / ".claude" / "settings.local.json").read_text())
         return [h["command"] for groups in settings["hooks"].values() for g in groups for h in g["hooks"]]
 
-    def test_each_command_writes_its_own_name(self):
-        self.connect("harness")
-        self.assertTrue(all(c.startswith("harness hook ") for c in self.commands()), self.commands())
+    def test_connect_writes_the_singlepane_name(self):
         self.connect("singlepane")
         self.assertTrue(all(c.startswith("singlepane hook ") for c in self.commands()), self.commands())
 
-    def test_connect_as_harness_then_singlepane_leaves_one_entry_per_hook(self):
+    def test_a_wrapper_naming_the_old_command_still_writes_singlepane(self):
         self.connect("harness")
+        self.assertTrue(all(c.startswith("singlepane hook ") for c in self.commands()), self.commands())
+
+    def test_hook_lines_of_the_old_command_are_replaced(self):
+        self.connect("singlepane")
+        path = self.root / ".claude" / "settings.local.json"
         before = sorted(self.commands())
+        path.write_text(path.read_text().replace("singlepane hook ", "harness hook "))
+        self.assertTrue(all(c.startswith("harness hook ") for c in self.commands()))
         self.connect("singlepane")
-        self.connect("singlepane")
-        commands = self.commands()
-        self.assertEqual(sorted(commands), sorted("singlepane" + c[len("harness"):] for c in before))
-        self.assertFalse([c for c in commands if c.startswith("harness ")])
+        self.assertEqual(sorted(self.commands()), before)
 
     def test_a_foreign_hook_stays(self):
         path = self.root / ".claude" / "settings.local.json"
         path.parent.mkdir()
         path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine.sh"}]}]}}))
-        self.connect("harness")
+        self.connect("singlepane")
         self.connect("singlepane")
         self.assertIn("mine.sh", self.commands())
 
@@ -276,17 +258,17 @@ class InstallBranches(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(runs.call_count, 1)
 
-    def test_without_pip_the_wrapper_has_the_invoked_name_and_the_old_pth_goes(self):
+    def test_without_pip_the_wrapper_is_singlepane_and_the_old_pth_goes(self):
         for folder in (self.site, self.other_site):
             folder.mkdir(parents=True)
             (folder / pathinstall.OLD_PTH_NAME).write_text("old\n")
-        code, _, runs = self.run_install("harness", False)
+        code, _, runs = self.run_install("singlepane", False)
         self.assertEqual(code, 0)
         runs.assert_not_called()
-        wrapper = (self.bin / "harness").read_text()
-        self.assertIn("SINGLEPANE_PROG=harness", wrapper)
+        wrapper = (self.bin / "singlepane").read_text()
+        self.assertIn("SINGLEPANE_PROG=singlepane", wrapper)
         self.assertIn("-P -m singlepane", wrapper)
-        self.assertFalse((self.bin / "singlepane").exists())
+        self.assertFalse((self.bin / "harness").exists())
         self.assertEqual((self.site / "singlepane.pth").read_text().strip(), str(CLONE))
         self.assertFalse((self.site / pathinstall.OLD_PTH_NAME).exists())
         self.assertFalse((self.other_site / pathinstall.OLD_PTH_NAME).exists())
@@ -328,40 +310,13 @@ class InstallBranches(unittest.TestCase):
         self.assertEqual(second, [])
         self.assertIn("unchanged", said)
 
-    def test_both_console_scripts_survive_the_removal_of_the_old_distribution(self):
-        """Both distributions are installed editable from the clone and share the script `harness`: removing the old
-        one deletes it while the metadata of the new one still says installed. The files decide, not the metadata."""
+    def test_the_only_console_script_is_singlepane(self):
         scripts = self.home / "user-scripts"
         scripts.mkdir()
-        for name in ("singlepane", "harness"):
-            (scripts / name).write_text("#!/bin/sh\n")
-        state = {"old": True}
-
-        def fake_run(command, **_):
-            if command[3] == "uninstall":
-                state["old"] = False
-                (scripts / "harness").unlink()
-            if command[3] == "install":
-                for name in ("singlepane", "harness"):
-                    (scripts / name).write_text("#!/bin/sh\n")
-            return mock.Mock(returncode=0, stderr="")
-
-        def run_once():
-            runs = mock.Mock(side_effect=fake_run)
-            with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
-                    mock.patch("singlepane.cli.pathinstall.old_distribution_installed", side_effect=lambda: state["old"]), \
-                    mock.patch("singlepane.cli.pathinstall.installed_from", return_value=True), \
-                    mock.patch("singlepane.cli.pathinstall.user_scripts_dir", return_value=scripts), \
-                    mock.patch("singlepane.cli.command_names.invoked", return_value="singlepane"), \
-                    mock.patch("singlepane.cli.subprocess.run", runs), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(cli.run_install(self.args()), 0)
-            return [c.args[0] for c in runs.call_args_list]
-
-        first = run_once()
-        self.assertEqual([c[3] for c in first], ["uninstall", "install"])
-        self.assertEqual(first[1][4:], ["--user", "-e", str(CLONE), "--no-deps", "--force-reinstall"])
-        self.assertTrue((scripts / "singlepane").is_file() and (scripts / "harness").is_file())
-        self.assertEqual(run_once(), [])
+        self.assertFalse(pathinstall.console_scripts_present(scripts))
+        (scripts / "singlepane").write_text("#!/bin/sh\n")
+        self.assertEqual(pathinstall.CONSOLE_SCRIPTS, ("singlepane",))
+        self.assertTrue(pathinstall.console_scripts_present(scripts))
 
     def test_a_clone_installed_by_pip_is_recognised_by_its_metadata(self):
         site_dir = self.home / "pip-site"
@@ -377,9 +332,9 @@ class InstallBranches(unittest.TestCase):
 
 
 class BuiltWheel(unittest.TestCase):
-    """The wheel of this tree, installed offline into a fresh venv, answers to every name."""
+    """The wheel of this tree, installed offline into a fresh venv, answers to the new name only."""
 
-    def test_the_wheel_provides_both_commands_and_the_old_module(self):
+    def test_the_wheel_provides_one_command_and_no_old_module(self):
         tmp = Path(tempfile.mkdtemp(prefix="singlepane-wheel-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         env = {k: v for k, v in os.environ.items() if k not in CONFIG_VARIABLES}
@@ -396,14 +351,13 @@ class BuiltWheel(unittest.TestCase):
         python_ = str(venv / "bin" / "python")
         done = run(python_, "-m", "pip", "install", "-q", "--no-index", "--no-deps", str(wheel))
         self.assertEqual(done.returncode, 0, done.stderr)
-        for command in ("singlepane", "harness"):
-            help_ = run(str(venv / "bin" / command), "--help")
-            self.assertEqual(help_.returncode, 0, help_.stderr)
-            self.assertIn(f"usage: {command}", help_.stdout)
-        old = run(python_, "-I", "-m", "agent_harness", "--help")
-        self.assertEqual(old.returncode, 0, old.stderr)
-        for first, second in (("agent_harness", "singlepane"), ("singlepane", "agent_harness")):
-            code = (f"import {first}.core.pathinstall as a, {second}.core.pathinstall as b; assert a is b; "
-                    "import singlepane.client as c, pathlib; assert (pathlib.Path(c.__file__).parent / 'output_gate.json').is_file()")
-            nested = run(python_, "-I", "-c", code)
-            self.assertEqual(nested.returncode, 0, nested.stderr)
+        help_ = run(str(venv / "bin" / "singlepane"), "--help")
+        self.assertEqual(help_.returncode, 0, help_.stderr)
+        self.assertIn("usage: singlepane", help_.stdout)
+        self.assertFalse((venv / "bin" / "harness").exists())
+        old = run(python_, "-I", "-c", "import agent_harness")
+        self.assertNotEqual(old.returncode, 0)
+        self.assertIn("ModuleNotFoundError", old.stderr)
+        modules = run(python_, "-I", "-c", "import singlepane.core.pathinstall, singlepane.client as c, pathlib; "
+                      "assert (pathlib.Path(c.__file__).parent / 'output_gate.json').is_file()")
+        self.assertEqual(modules.returncode, 0, modules.stderr)

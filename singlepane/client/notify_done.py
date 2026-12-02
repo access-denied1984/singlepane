@@ -1,6 +1,6 @@
 """Stop hook for Claude Code and Codex: a desktop notification only when the agent marked the task done.
 
-    harness hook notify-done <client name>
+    singlepane hook notify-done <client name>
 
 The marker is a line consisting of exactly "✅ DONE" in the last assistant message (the rule is in the
 playbook's personal/rules.md). Turns that end on "waiting for server/CI/answer" have no marker and stay

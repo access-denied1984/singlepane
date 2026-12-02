@@ -3,7 +3,7 @@ from pathlib import Path
 
 
 def test_capacity_project_selection_and_writes():
-    js = Path('plugins/agent-harness/desktop/plugin.js').read_text()
+    js = Path('plugins/singlepane/desktop/plugin.js').read_text()
     start = js.index('function CapacityTab(')
     end = js.index('\n// cards the harness never takes', start)
     code = '''

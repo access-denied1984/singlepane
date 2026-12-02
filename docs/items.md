@@ -105,7 +105,7 @@ them (the reviewer checks it).
 - Evidence check (the reviewer's job, written into the reviewer's brief): an entry is `confirmed: true` only when
   its evidence shows the current text of the item (the brief shows `text_sha` and the text) is done — the commit or
   file:line contains the change asked, the URL is the created record.
-- Owner and his sessions: `harness item mark` (§6). These closes need no reviewer: the owner's word is the
+- Owner and his sessions: `singlepane item mark` (§6). These closes need no reviewer: the owner's word is the
   evidence (owner decision: done by anyone). Action closes carry the result the harness itself received (§8).
 - The brief lists the open items of the run's subjects (id, source, author, ref, text) and the two shapes above.
 
@@ -128,19 +128,19 @@ tick collects it as an item.
 
 ## 6. CLI
 ```
-harness item list [<subject>] [--open] [--waiting] [--json]
-harness item mark <subject> <id> done "<evidence>" [--by session:<name>]   # default by = "owner"
-harness item mark <subject> <id> not-doing "<reason>" [--by session:<name>]
-harness item answer <subject> <id> [<qid>] "<text>"   # qid needed only when the item has several open questions
+singlepane item list [<subject>] [--open] [--waiting] [--json]
+singlepane item mark <subject> <id> done "<evidence>" [--by session:<name>]   # default by = "owner"
+singlepane item mark <subject> <id> not-doing "<reason>" [--by session:<name>]
+singlepane item answer <subject> <id> [<qid>] "<text>"   # qid needed only when the item has several open questions
 ```
 Exit 0; 2 on an unknown subject/id or a missing evidence/reason, reason on stderr. `answer` fills `answer`; for
 `waiting.kind = action` and for a refusal waiting for the owner, the text `yes` (exactly, after trimming, any case)
 accepts, `no` (exactly) rejects (action: only that action counts as `off` and the item closes by the §8 outcome
 rule once every action has an outcome; refusal: the item opens again for the worker), and anything else is kept as
 the answer and the question stays unsettled.
-Where the owner sees questions: `harness notify` with one line per new waiting item
-(`waiting for you: <subject> <id>: <question> — reply: harness item answer …`, in the owner language, §9) and
-`harness item list --waiting`.
+Where the owner sees questions: `singlepane notify` with one line per new waiting item
+(`waiting for you: <subject> <id>: <question> — reply: singlepane item answer …`, in the owner language, §9) and
+`singlepane item list --waiting`.
 Existing approvals (`approvals.gate`: open_pr, merge, publish_fixes, post_review) are unchanged by items.
 
 ## 7. Replies
@@ -151,7 +151,7 @@ behaviour (fixed_differently and disagree replies go out at publish), `ask` make
 `off` posts none (the item still closes by its verdict). The default of `pr_reply` is `auto`, so a project that does not set it sees no change.
 
 ## 8. Actions outside the code
-- Registry `agent_harness/core/actions.py`: `ACTIONS = {name: {params: JSON Schema, default_mode: str,
+- Registry `singlepane/core/actions.py`: `ACTIONS = {name: {params: JSON Schema, default_mode: str,
   find(project, key, params) -> {result: str} | None, perform(project, params, key) -> {result: str}}}`; a new action is a
   new entry, no change elsewhere. `key = <item id>:<text_sha first 12>:<name>:<index in the item's actions>`, so a
   new version of a reopened item gets new keys. Every built-in writes both markers, `<!-- harness -->` (§1, so it is never

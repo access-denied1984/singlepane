@@ -1,7 +1,7 @@
 """Installing the harness without pip: a wrapper and a .pth file in an active site-packages directory.
 
 The wrapper (named as the command that installed: ``singlepane`` or ``harness``) puts the clone on ``PYTHONPATH`` and
-runs ``python -P -m singlepane``; the ``.pth`` file makes ``import singlepane`` (and the ``agent_harness`` alias) work
+runs ``python -P -m singlepane``; the ``.pth`` file makes ``import singlepane`` work
 from any directory. Both are rewritten only when their text differs; the ``.pth`` of the old name is removed.
 """
 import importlib.metadata
@@ -22,7 +22,7 @@ PTH_NAME = "singlepane.pth"
 OLD_PTH_NAME = "agent-harness.pth"
 DISTRIBUTION = "singlepane"
 OLD_DISTRIBUTION = "agent-harness"
-CONSOLE_SCRIPTS = ("singlepane", "harness")
+CONSOLE_SCRIPTS = ("singlepane",)
 
 
 def have_pip(python):
@@ -60,8 +60,8 @@ def user_scripts_dir():
 
 
 def console_scripts_present(scripts_dir):
-    """True when both console scripts exist as files in `scripts_dir` (they are checked as files because the old and
-    the new distribution share `harness`: removing the old one deletes it while the new one's metadata remains)."""
+    """True when the console script exists as a file in `scripts_dir` (checked as a file: removing the old distribution
+    can delete a script the new one's metadata still lists)."""
     return all((Path(scripts_dir) / name).exists() for name in CONSOLE_SCRIPTS)
 
 

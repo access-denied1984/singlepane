@@ -1,4 +1,4 @@
-"""What `harness tick` plans from: a neutral port and the one planner over it.
+"""What `singlepane tick` plans from: a neutral port and the one planner over it.
 
 The harness owns this contract. A tracker adapter implements it for its own data (`forgejo_plan.py`,
 the plan module of a tracker plugin), independently of the others, and is handed out by the project's tracker client; the

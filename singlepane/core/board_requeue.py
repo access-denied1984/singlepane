@@ -1,4 +1,4 @@
-"""`harness board-requeue <task id>`: put a board task the unblock-loop breaker parked in `triage` back in the work
+"""`singlepane board-requeue <task id>`: put a board task the unblock-loop breaker parked in `triage` back in the work
 pool (triage -> todo -> ready when its parents are done), unchanged.
 
 The Hermes CLI has no such move: `promote` takes only todo/blocked and `specify` rewrites the task with a model; this
@@ -38,7 +38,7 @@ def hermes_python(home):
 
 def run(args):
     if len(args) != 1:
-        print("usage: harness board-requeue <task id>", file=sys.stderr)
+        print("usage: singlepane board-requeue <task id>", file=sys.stderr)
         return 2
     task = args[0]
     if not TASK_ID.match(task):

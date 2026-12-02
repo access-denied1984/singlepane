@@ -53,18 +53,17 @@ class Install(unittest.TestCase):
         return subprocess.run([sys.executable, "-c", LINK, str(tmp / "plugins"), str(tmp / "profiles"), str(plugins)],
                               env=env, capture_output=True, text=True, cwd=tmp, timeout=60)
 
-    def test_install_links_singlepane_and_keeps_the_old_links(self):
+    def test_install_links_singlepane_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             hermes, profiles = tmp / "plugins", tmp / "profiles"
             (profiles / "p").mkdir(parents=True)
             hermes.mkdir()
-            (hermes / "agent-harness").symlink_to(ROOT / "plugins" / "agent-harness")
             done = self.link(tmp)
             self.assertEqual(done.returncode, 0, done.stderr)
-            for name in ("singlepane", "agent-harness", "agent-limits"):
-                self.assertEqual((hermes / name).resolve(), (ROOT / "plugins" / name).resolve())
-                self.assertEqual((profiles / "p" / "plugins" / name).resolve(), (ROOT / "plugins" / name).resolve())
+            self.assertEqual((hermes / "singlepane").resolve(), (ROOT / "plugins" / "singlepane").resolve())
+            self.assertEqual((profiles / "p" / "plugins" / "singlepane").resolve(), (ROOT / "plugins" / "singlepane").resolve())
+            self.assertEqual(sorted(p.name for p in hermes.iterdir()), ["singlepane"])
             self.assertTrue((hermes / "singlepane" / "plugin.yaml").is_file())
             self.assertIn("linked: singlepane", done.stdout)
 
@@ -75,7 +74,7 @@ class Install(unittest.TestCase):
             self.assertEqual(self.link(tmp).returncode, 0)
             self.assertEqual(self.link(tmp).returncode, 0)
             self.assertTrue((tmp / "plugins" / "singlepane").is_symlink())
-            self.assertEqual(sorted(p.name for p in (tmp / "plugins").iterdir()), ["agent-harness", "agent-limits", "singlepane"])
+            self.assertEqual(sorted(p.name for p in (tmp / "plugins").iterdir()), ["singlepane"])
 
     def test_the_default_plugins_dir_of_install_is_the_clones_plugins(self):
         code = "from singlepane import cli; print(cli.PLUGINS_DIR)"

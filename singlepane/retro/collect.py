@@ -1,7 +1,7 @@
-"""`harness retro collect|status`: collects human review comments and reports what the ledger has not assessed yet.
+"""`singlepane retro collect|status`: collects human review comments and reports what the ledger has not assessed yet.
 
-    harness retro collect [--repo OWNER/NAME] [--project P]   fetch what is new for every source
-    harness retro status [--project P] [--json]               what waits for the retro; one GitHub search per repository
+    singlepane retro collect [--repo OWNER/NAME] [--project P]   fetch what is new for every source
+    singlepane retro status [--project P] [--json]               what waits for the retro; one GitHub search per repository
 
 The sources are the machine's projects that have a GitHub repository (so a collect needs nothing from the store and
 survives it being away) plus the `sources` ledger of the `retro_store`: one entry per GitHub repository
@@ -261,7 +261,7 @@ def print_status(items, as_json=False, out=print):
 
 
 def run(args, machine=None):
-    """`harness retro collect|status`; returns the exit code. With the store away (configured but not reachable) a
+    """`singlepane retro collect|status`; returns the exit code. With the store away (configured but not reachable) a
     collect still runs from the machine's projects and leaves its rows in the outbox."""
     if not (machine and machine.retro):
         print("harness: no retro store: set `retro` (type and path) in the machine file", file=sys.stderr)

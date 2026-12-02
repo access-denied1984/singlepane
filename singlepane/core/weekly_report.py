@@ -1,4 +1,4 @@
-"""`harness weekly-report`: the weekly snapshot of the spend report (tokens per 1% of the 5h/week windows), for later
+"""`singlepane weekly-report`: the weekly snapshot of the spend report (tokens per 1% of the 5h/week windows), for later
 analysis: three groupings of the last 7 days, written to `~/.hermes/harness-reports/<date>-<host>.txt`."""
 import contextlib
 import io

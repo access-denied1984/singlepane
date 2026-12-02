@@ -107,7 +107,7 @@ def check(language):
 
 RU = {
     "item_gate_question": "❓ {ref} «{title}»: пункты ждут твоего ответа ({names}); работа стоит. "
-                          "Что сделать: harness item list --waiting, ответ: harness item answer …",
+                          "Что сделать: singlepane item list --waiting, ответ: singlepane item answer …",
     "ask_hermes": "{text}{error}\nЧто сделать: скажи Hermes в чате «разберись с {id}».",
     "cycle": "⚠️ Эпик «{epic}»: связи «блокирует» образуют цикл, эти карточки не стартуют: {cards}.\n"
              "Что сделать: скажи architect, какую связь убрать.",
@@ -121,10 +121,10 @@ RU = {
     "sync_check_fails": "проверка падает",
     "sync_done": "ℹ️ PR #{number} «{title}»: подтянут {target}, конфликт разрешён.",
     "doctor_fixed": "✅ harness: исправлено: {name}",
-    "item_waiting": "ждёт тебя: {subject} {item}: {question} — ответ: harness item answer …",
+    "item_waiting": "ждёт тебя: {subject} {item}: {question} — ответ: singlepane item answer …",
     "fix_started": "ℹ️ PR #{number}: новые комментарии, запущена правка; {worker} пишет, {reviewer} проверяет.",
     "health_stop": "проверка нашла поломку: {names}",
-    "waiter_ready": "ℹ️ {ref} ждала {waits}; у неё открыт PR {prs}. Перезапуск: harness kanban start {project} "
+    "waiter_ready": "ℹ️ {ref} ждала {waits}; у неё открыт PR {prs}. Перезапуск: singlepane kanban start {project} "
                     "{number} --on-pr {pr_list} (сначала убрать старый run)",
     "approval_message": "{head}\nОтвет: /corkboard answer {pin} yes  или  no",
     "split_ready": "{ref}: черновик разбиения готов — скажи «ок», чтобы записать в трекер",
@@ -233,7 +233,7 @@ RU = {
 
 EN = {
     "item_gate_question": "❓ {ref} “{title}”: items await your answer ({names}); work is stopped. "
-                          "What to do: harness item list --waiting, answer: harness item answer …",
+                          "What to do: singlepane item list --waiting, answer: singlepane item answer …",
     "ask_hermes": "{text}{error}\nWhat to do: tell Hermes in the chat “sort out {id}”.",
     "cycle": "⚠️ Epic “{epic}”: the “blocks” relations form a cycle, these cards will not start: {cards}.\n"
              "What to do: tell the architect which relation to remove.",
@@ -247,10 +247,10 @@ EN = {
     "sync_check_fails": "the check fails",
     "sync_done": "ℹ️ PR #{number} “{title}”: {target} pulled in, the conflict is resolved.",
     "doctor_fixed": "✅ harness: fixed: {name}",
-    "item_waiting": "waiting for you: {subject} {item}: {question} — answer: harness item answer …",
+    "item_waiting": "waiting for you: {subject} {item}: {question} — answer: singlepane item answer …",
     "fix_started": "ℹ️ PR #{number}: new comments, a fix is started; {worker} writes, {reviewer} reviews.",
     "health_stop": "the check found a fault: {names}",
-    "waiter_ready": "ℹ️ {ref} was waiting for {waits}; its PR {prs} is open. Restart: harness kanban start "
+    "waiter_ready": "ℹ️ {ref} was waiting for {waits}; its PR {prs} is open. Restart: singlepane kanban start "
                     "{project} {number} --on-pr {pr_list} (remove the old run first)",
     "approval_message": "{head}\nAnswer: /corkboard answer {pin} yes  or  no",
     "split_ready": "{ref}: the split draft is ready — say “ok” to write it to the tracker",
