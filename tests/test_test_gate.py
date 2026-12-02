@@ -2,16 +2,16 @@
 """The test gate: a worker runs only the tests of its files, a reviewer runs none; the harness runs the project
 check once before the merge."""
 import json
-import os
 import shutil
-import subprocess
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import board_requeue, test_gate  # noqa: E402
+from singlepane.core import test_gate  # noqa: E402
 
 VERIFY = "/srv/app/.venv/bin/python -m pytest -q tests"
 NX = "corepack pnpm nx affected -t lint typecheck test"
@@ -88,56 +88,62 @@ class OutOfScope(unittest.TestCase):
         self.assertEqual(answer(VERIFY, board=lambda task_id: None), {})
 
 
-@unittest.skipUnless(shutil.which("hermes"), "needs the hermes CLI")
-class RealBoard(unittest.TestCase):
-    """The board as the hook reads it: a real board database written by the hermes CLI."""
+# the columns of the board database the hook reads, as the Hermes board creates them (tests/live/test_contracts.py
+# checks them against the real board)
+BOARD_SCHEMA = """
+CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL, idempotency_key TEXT);
+CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, run_id INTEGER,
+                          kind TEXT NOT NULL, payload TEXT, created_at INTEGER NOT NULL);
+"""
+
+
+class BoardFile(unittest.TestCase):
+    """The board as the hook reads it: a board database file, written here with the rows the Hermes board writes."""
 
     def setUp(self):
         self.db = Path(tempfile.mkdtemp()) / "kanban.db"
-        self.env = {**os.environ, "HERMES_KANBAN_DB": str(self.db), "HERMES_SAFE_MODE": "1"}
-        for k in ("HERMES_KANBAN_BOARD", "HERMES_KANBAN_TASK", "HERMES_DELEGATED_CHILD_CONTEXT"):
-            self.env.pop(k, None)
-        self.hermes("init")
+        self.addCleanup(shutil.rmtree, self.db.parent, True)
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.executescript(BOARD_SCHEMA)
 
-    def hermes(self, *args):
-        done = subprocess.run(["hermes", "kanban", *args], capture_output=True, text=True, env=self.env, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr or done.stdout)
-        return done.stdout
+    def task(self, key, task_id="t_1"):
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("INSERT INTO tasks VALUES (?, 't', 'ready', ?)", (task_id, key))
+        return task_id
 
-    def task(self, key):
-        out = self.hermes("create", "t", "--assignee", "codex", *(["--idempotency-key", key] if key else []))
-        return next(w for w in out.split() if w.startswith("t_")).strip(".,:")
+    def claim(self, task_id, run_id, **payload):
+        # a claim writes {"lock", "expires", "run_id"}; a claim of the review column adds "source_status": "review"
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
+                         "VALUES (?, ?, 'claimed', ?, 0)",
+                         (task_id, run_id, json.dumps({"lock": "host:1", "expires": 1, "run_id": run_id, **payload})))
 
     def read(self, task_id):
         return test_gate.board(task_id, db=self.db)
 
     def test_a_harness_task_claimed_for_work_is_a_worker(self):
         task_id = self.task("harness:HAR-1")
-        self.hermes("claim", task_id)
+        self.claim(task_id, 1)
         self.assertEqual(test_gate.role_of(self.read(task_id)), "worker")
 
     def test_a_task_claimed_from_review_is_a_reviewer(self):
         task_id = self.task("harness:HAR-1:fix1")
-        self.hermes("claim", task_id)
-        self.hermes("request-review", task_id, "--summary", "done")
-        python = board_requeue.hermes_python(Path.home() / ".hermes")
-        if not python:
-            self.skipTest("the Hermes python is not found")
-        claim = ("import sys; sys.path.insert(0, sys.argv[1]); import hermes_bootstrap; "
-                 "from hermes_cli import kanban_db as kb, kanban_db_connect as kbc; "
-                 "conn = kbc.connect(); assert kb.claim_review_task(conn, sys.argv[2]) is not None")
-        done = subprocess.run([python, "-c", claim, str(Path.home() / ".hermes" / "hermes-agent"), task_id],
-                              capture_output=True, text=True, env=self.env, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)      # the dispatcher's own review claim
+        self.claim(task_id, 1)
+        self.claim(task_id, 2, source_status="review")
         self.assertEqual(test_gate.role_of(self.read(task_id)), "reviewer")
 
     def test_a_task_without_the_harness_key_is_not_gated(self):
         task_id = self.task(None)
-        self.hermes("claim", task_id)
+        self.claim(task_id, 1)
         self.assertIsNone(test_gate.role_of(self.read(task_id)))
 
     def test_an_unknown_task_reads_as_nothing(self):
         self.assertIsNone(self.read("t_missing"))
+
+    def test_a_missing_or_unreadable_database_reads_as_nothing(self):
+        self.assertIsNone(test_gate.board("t_1", db=self.db.parent / "none.db"))
+        self.db.write_text("not a database")
+        self.assertIsNone(self.read("t_1"))
 
 
 if __name__ == "__main__":

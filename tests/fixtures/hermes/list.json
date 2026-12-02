@@ -1,0 +1,8 @@
+[
+  {"id": "t_aaaa0001", "title": "Sample card", "body": "Sample body", "assignee": "worker", "status": "review",
+   "priority": 0, "tenant": null, "workspace_kind": "dir", "workspace_path": "/work/sample", "branch_name": null,
+   "project_id": null, "created_by": "user", "created_at": 1700000000, "started_at": 1700000010, "completed_at": null,
+   "result": null, "skills": [], "max_runtime_seconds": 7200, "max_retries": 1, "model_override": null,
+   "provider_override": null, "session_id": null, "workflow_template_id": null, "current_step_key": null,
+   "completion_contract": "local-only", "last_failure_error": null}
+]

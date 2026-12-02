@@ -1,0 +1,21 @@
+{
+  "task": {"id": "t_aaaa0001", "title": "Sample card", "body": "Sample body", "assignee": "worker", "status": "review",
+           "priority": 0, "tenant": null, "workspace_kind": "dir", "workspace_path": "/work/sample", "branch_name": null,
+           "project_id": null, "created_by": "user", "created_at": 1700000000, "started_at": 1700000010,
+           "completed_at": null, "result": null, "skills": [], "max_runtime_seconds": 7200, "max_retries": 1,
+           "model_override": null, "provider_override": null, "session_id": null, "workflow_template_id": null,
+           "current_step_key": null, "completion_contract": "local-only", "last_failure_error": null},
+  "latest_summary": "Done",
+  "parents": [],
+  "children": [],
+  "comments": [],
+  "events": [
+    {"kind": "created", "payload": {"assignee": "worker", "status": "ready"}, "created_at": 1700000000, "run_id": null},
+    {"kind": "claimed", "payload": {"lock": "host:1", "expires": 1700000900, "run_id": 1}, "created_at": 1700000010, "run_id": 1},
+    {"kind": "review_requested", "payload": {}, "created_at": 1700000100, "run_id": 1}
+  ],
+  "runs": [
+    {"id": 1, "profile": "worker", "step_key": null, "status": "review", "outcome": "review_requested", "summary": "Done",
+     "error": null, "metadata": {}, "started_at": 1700000010, "ended_at": 1700000100, "worker_pid": 1}
+  ]
+}

@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""A stand-in for the `hermes` command in the tests; every test finds it first on PATH (conftest.py).
+
+Answers what the code under test reads from the board, with the output shapes of the real command
+(`hermes kanban show <id> --json`, `hermes kanban list --json`; samples in tests/fixtures/hermes):
+  FAKE_HERMES_BOARD  a folder: `<task id>.json` is the answer of `kanban show <id>`, `list.json` that of `kanban list`;
+                     a task with no file is "no such task" (stderr, exit 1, as the real command); an empty board lists [].
+  FAKE_HERMES_LOG    when set, every call appends its argv as one JSON line.
+Any other call is refused with exit 97, so a test that needs more says so instead of reaching the real board.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+log = os.environ.get("FAKE_HERMES_LOG")
+if log:
+    with open(log, "a") as out:
+        out.write(json.dumps(args) + "\n")
+board = Path(os.environ["FAKE_HERMES_BOARD"]) if os.environ.get("FAKE_HERMES_BOARD") else None
+
+if args[:2] == ["kanban", "show"] and len(args) >= 3:
+    answer = board / f"{args[2]}.json" if board else None
+    if answer is None or not answer.is_file():
+        print(f"no such task: {args[2]}", file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.write(answer.read_text())
+elif args[:2] == ["kanban", "list"]:
+    answer = board / "list.json" if board else None
+    sys.stdout.write(answer.read_text() if answer and answer.is_file() else "[]\n")
+else:
+    print(f"fake hermes: not supported by the test stand-in: {' '.join(args)}", file=sys.stderr)
+    sys.exit(97)

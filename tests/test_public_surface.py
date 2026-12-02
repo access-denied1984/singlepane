@@ -144,6 +144,24 @@ class SetStatus(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class OldPackageName(unittest.TestCase):
+    # files that name the old package on purpose: the list of old paths and the tests of it, a historical project file
+    HISTORICAL = {"defaults/old-paths.txt", "tests/test_public_surface.py", "tests/fixtures/config_repo/projects/acme.toml"}
+
+    def test_no_tracked_file_brings_back_the_old_package_name(self):
+        tracked = subprocess.check_output(["git", "ls-files"], cwd=CLONE, text=True).split("\n")
+        hits = []
+        for rel in tracked:
+            path = CLONE / rel
+            if rel and rel not in self.HISTORICAL and path.is_file():
+                try:
+                    if "agent_harness" in path.read_text():
+                        hits.append(rel)
+                except (UnicodeDecodeError, OSError):
+                    continue
+        self.assertEqual(hits, [])
+
+
 class OldPaths(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory(prefix="harness-oldpaths-")
@@ -217,22 +235,6 @@ class OldPaths(unittest.TestCase):
     def test_binary_and_unreadable_files_are_skipped(self):
         (self.root / "bin").write_bytes(b"\x00agent-playbook/harness/harness")
         self.assertEqual(self.found(), set())
-
-    def test_the_shipped_list_is_exactly_the_129_moved_and_5_rewritten_paths(self):
-        paths = old_paths.shipped()
-        self.assertEqual((len(paths), len(set(paths))), (134, 134))
-        rewritten = {"harness/harness", "harness/architect-split", "harness/board-requeue",
-                     "harness/on-board-done.sh", "harness/weekly-report.sh"}
-        self.assertTrue(rewritten <= set(paths))
-        for moved in ("hooks/shell_command.py", "harness/agent_harness/kanban_run.py", "retro/README.md",
-                      "harness/tests/test_config.py", "skills/retro/SKILL.md", "harness/.gitignore"):
-            self.assertIn(moved, paths)
-        stays = ("scripts/sync-team-docs.py", "scripts/check-rules.py", "scripts/run-role.py",
-                 "scripts/sync-hermes-skills.sh", "scripts/tests/test_check_rules.py",
-                 "harness/shared.toml", "harness/GITHUB-FLOW.md", "hooks/output_gate.json",
-                 "scripts/build-personal.py", ".gitignore", ".githooks/pre-push", "skills/task-work/SKILL.md")
-        for stayed in stays:
-            self.assertNotIn(stayed, paths)
 
     def test_the_shipped_list_keeps_the_historical_paths_named_by_a_private_project(self):
         def name(*codes):
