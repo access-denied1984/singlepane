@@ -64,10 +64,10 @@ def text_of(entry, key):
     return value.strip() if isinstance(value, str) else ""
 
 
-def close(store, subjects, entries, by, requested=()):
+def close(store, subjects, entries, by, requested=(), ignore=()):
     """Applies the worker's `ItemClose` entries (§4) to the items of `subjects`; returns the problems that send the
     run back to the worker: an open item without an entry, an unknown id, `done` without evidence, `not_doing`
-    without a reason. The valid entries close their items anyway."""
+    without a reason. The valid entries close their items anyway. `ignore` lists item ids the caller handles itself."""
     data = read_all(store, subjects)
     where = {item["id"]: subject for subject, record in data.items() for item in record["items"]}
     listed = last_by_id(entries)
@@ -105,7 +105,8 @@ def close(store, subjects, entries, by, requested=()):
             store.mark(where[ident], ident, status, detail, by)
     for record in data.values():
         for item in record["items"]:
-            if item["status"] == "open" and item["id"] not in listed and not unsettled(item):
+            if item["status"] == "open" and item["id"] not in listed and item["id"] not in ignore \
+                    and not unsettled(item):
                 problems.append(f"{item['id']}: open item without an entry")
     return problems
 
@@ -414,7 +415,8 @@ def enforce(project, state_dir, s, notify, shown=None):
     if shown is not None:
         worker, reviewer = entries_of(shown)
         requests = requests_of(shown)
-        problems = close(store, subjects, worker, s["worker"], {r.get("item") for r in requests})
+        problems = close(store, subjects, worker, s["worker"], {r.get("item") for r in requests},
+                         ignore=event_items(store, subjects))
         problems += register_requests(store, subjects, requests)
         confirm(store, subjects, reviewer, refusals=project.items["refusal_accepted_by"])
         action_run.review(store, subjects, {ident: entry.get("confirmed") is True for ident, entry in last_by_id(reviewer).items()})
