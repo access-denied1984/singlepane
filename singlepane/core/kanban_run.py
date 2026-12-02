@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import action_run, alarms, item_collection, item_gate, language, pr_rules, projection
+from . import action_run, alarms, item_collection, item_gate, language, pr_rules, projection, regenerate
 from .language import say
 from . import items
 from .items import marked
@@ -352,7 +352,10 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
             git(worktree, "-c", "user.name=anon", "-c", "user.email=anon@localhost", "merge", "-q", "--no-edit",
                 f"origin/{other}")
         except subprocess.CalledProcessError:
-            merging.append((number_, other))
+            resolved, _ = regenerate.resolve(worktree, getattr(project, "regenerate_on_conflict", ()),
+                                             identity=("-c", "user.name=anon", "-c", "user.email=anon@localhost"))
+            if not resolved:
+                merging.append((number_, other))
     if (repo / "AGENTS.md").is_file() and not (worktree / "AGENTS.md").exists():
         (worktree / "AGENTS.md").write_text((repo / "AGENTS.md").read_text())
     agents = repo / "docs" / "agents"
@@ -823,10 +826,12 @@ def take_in_remote_branch(project, s, worktree, base):
     merged = subprocess.run(["git", "-C", str(worktree), "merge", "-q", "--no-edit", f"origin/{s['branch']}"],
                             capture_output=True, text=True)
     if merged.returncode:
-        files = git(worktree, "diff", "--name-only", "--diff-filter=U").replace("\n", ", ")
-        subprocess.run(["git", "-C", str(worktree), "merge", "--abort"], capture_output=True)
-        return (f"The PR branch got new commits while you worked and they conflict with the merge ({files}). Run "
-                f"`git merge origin/{s['branch']}`, resolve, commit, then request review again.")
+        resolved, files = regenerate.resolve(worktree, getattr(project, "regenerate_on_conflict", ()))
+        if not resolved:
+            subprocess.run(["git", "-C", str(worktree), "merge", "--abort"], capture_output=True)
+            return (f"The PR branch got new commits while you worked and they conflict with the merge "
+                    f"({', '.join(files)}). Run `git merge origin/{s['branch']}`, resolve, commit, then request "
+                    f"review again.")
     if project.verify:
         code, tail = shell(project.verify.replace("{base}", base), worktree)
         if code:

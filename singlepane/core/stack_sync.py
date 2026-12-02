@@ -1,9 +1,9 @@
 """Keeping our PR stacks up to date (the owner's job switch `stack_sync`): a PR of ours whose base branch moved on gets
 its base merged in when it matters (needs: a conflict, an update GitHub requires, or new commits of the PR below), lowest PRs first, so the PR above
 sees the new head in the same pass. An ordinary merge commit, the project check, a fast-forward push; no
-rebase, no force. A conflict or a failed check goes to a worker once (`kanban_run.sync_pr`). An approved PR is
-left alone unless GitHub needs it updated (behind a base that requires it, or in conflict): a push would ask
-its reviewers again for nothing.
+rebase, no force. A conflict or a failed check goes to a worker once (`kanban_run.sync_pr`); a conflict only in
+generated files is finished by the project's `regenerate_on_conflict` commands first (regenerate.py). A PR on the
+release is left alone unless GitHub needs it updated (behind a base that requires it, or in conflict).
 
 `git` is the work on the repository (RealGit; a fake in the tests); the state file remembers which PRs a worker
 has, so a conflict is handed over once.
@@ -14,7 +14,7 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import kanban_run
+from . import kanban_run, regenerate
 from .language import say
 from ..adapters.github.git_tools import git as run_git
 
@@ -37,13 +37,14 @@ def bottom_up(prs):
 
 def needs(pr, behind, stacked=False):
     """Whether to merge the base in now: GitHub needs it (a conflict, or behind a base that requires being up to
-    date), or the base is a PR of ours that moved on and this PR is not approved yet. A release that moved on does
-    not touch every PR of ours: that would push to all of them for nothing."""
+    date), or the base is a PR of ours that moved on, approved or not: the approved code is not what would be
+    merged otherwise, and the project check fails at delivery. A release that moved on does not touch every PR of
+    ours: that would push to all of them for nothing."""
     if not behind or pr.get("isDraft"):
         return False
     if pr.get("mergeStateStatus") in ("BEHIND", "DIRTY"):
         return True
-    return stacked and pr.get("reviewDecision") != "APPROVED"
+    return stacked
 
 
 @contextmanager
@@ -119,9 +120,10 @@ class RealGit:
         merged = subprocess.run(["git", "-C", str(self.tree), "merge", "-q", "--no-edit", f"origin/{pr['baseRefName']}"],
                                 capture_output=True, text=True)
         if merged.returncode:
-            files = run_git(self.tree, "diff", "--name-only", "--diff-filter=U")
-            subprocess.run(["git", "-C", str(self.tree), "merge", "--abort"], capture_output=True)
-            return "conflict", files.replace("\n", ", ") or merged.stderr.strip()[-300:]
+            resolved, files = regenerate.resolve(self.tree, getattr(self.project, "regenerate_on_conflict", ()))
+            if not resolved:
+                subprocess.run(["git", "-C", str(self.tree), "merge", "--abort"], capture_output=True)
+                return "conflict", ", ".join(files) or merged.stderr.strip()[-300:]
         for command in (self.project.prepare,
                         (self.project.verify or "").replace("{base}", f"origin/{pr['baseRefName']}")):
             if command:

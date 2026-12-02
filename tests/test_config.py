@@ -71,6 +71,31 @@ server = ["server/", "package.json"]
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load_project(project_toml=text if not text.startswith("[") else text)
 
+    def test_regenerate_on_conflict_is_empty_by_default_and_comes_from_the_project_file(self):
+        self.assertEqual(self.load_project().regenerate_on_conflict, ())
+        project = self.load_project(project_toml='''[[regenerate_on_conflict]]
+paths = ["pnpm-lock.yaml", "**/yarn.lock"]
+command = "pnpm install --lockfile-only"
+''')
+        self.assertEqual(project.regenerate_on_conflict,
+                         ({"paths": ("pnpm-lock.yaml", "**/yarn.lock"), "command": "pnpm install --lockfile-only"},))
+
+    def test_the_machine_file_overrides_regenerate_on_conflict(self):
+        project = self.load_project(extra='regenerate_on_conflict = []\n', project_toml='''[[regenerate_on_conflict]]
+paths = ["x.lock"]
+command = "true"
+''')
+        self.assertEqual(project.regenerate_on_conflict, ())
+
+    def test_a_malformed_regenerate_on_conflict_is_refused(self):
+        for text in ('regenerate_on_conflict = "x"', 'regenerate_on_conflict = [1]',
+                     '[[regenerate_on_conflict]]\ncommand = "x"', '[[regenerate_on_conflict]]\npaths = []\ncommand = "x"',
+                     '[[regenerate_on_conflict]]\npaths = ["a"]', '[[regenerate_on_conflict]]\npaths = "a"\ncommand = "x"',
+                     '[[regenerate_on_conflict]]\npaths = ["a"]\ncommand = ""',
+                     '[[regenerate_on_conflict]]\npaths = ["a"]\ncommand = "x"\nextra = 1'):
+            with self.subTest(text=text), self.assertRaises(config.ConfigError):
+                self.load_project(project_toml=text)
+
     def test_a_server_for_the_step_needs_a_policy_and_a_scope_at_load_not_at_the_first_check(self):
         full = {"allocations": '"https://stand:9000"',
                 "allocation_policy": '"11111111-1111-4111-8111-111111111111"',

@@ -35,8 +35,11 @@ class Needs(unittest.TestCase):
         self.assertTrue(stack_sync.needs(pr(1, "a", "release", state="DIRTY"), behind=True))
         self.assertTrue(stack_sync.needs(pr(1, "a", "release", state="BEHIND"), behind=True))
 
-    def test_an_approved_pr_is_synced_only_when_github_needs_it(self):
-        self.assertFalse(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="CLEAN"), behind=True, stacked=True))
+    def test_an_approved_pr_on_a_moved_lower_pr_of_ours_is_synced(self):
+        self.assertTrue(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="CLEAN"), behind=True, stacked=True))
+
+    def test_an_approved_pr_on_a_moved_release_is_synced_only_when_github_needs_it(self):
+        self.assertFalse(stack_sync.needs(pr(1, "a", "release", decision="APPROVED", state="CLEAN"), behind=True))
         self.assertTrue(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="BEHIND"), behind=True))
         self.assertTrue(stack_sync.needs(pr(1, "a", "b", decision="APPROVED", state="DIRTY"), behind=True))
 
@@ -84,6 +87,17 @@ class Run(unittest.TestCase):
         prs = [pr(2, "b", "a"), pr(1, "a", "release", state="DIRTY")]
         self.assertEqual(self.run_once(prs, git), {1: "synced", 2: "synced"})
         self.assertEqual(git.pushed, [1, 2])
+
+    def test_an_approved_upper_pr_follows_a_lower_pr_that_moved(self):
+        git = Git(behind={"a", "b"})
+        prs = [pr(2, "b", "a", decision="APPROVED", state="CLEAN"), pr(1, "a", "release", state="DIRTY")]
+        self.assertEqual(self.run_once(prs, git), {1: "synced", 2: "synced"})
+        self.assertEqual(git.pushed, [1, 2])
+
+    def test_an_approved_pr_on_a_moved_release_is_left_alone(self):
+        git = Git(behind={"a"})
+        self.assertEqual(self.run_once([pr(1, "a", "release", decision="APPROVED", state="CLEAN")], git), {})
+        self.assertEqual(git.pushed, [])
 
     def test_a_conflict_goes_to_a_worker_once(self):
         git = Git(behind={"a"}, conflicts={"a"})
@@ -191,6 +205,50 @@ class RealGitOnARepo(unittest.TestCase):
         self.assertEqual(self.git.merge_and_check(self.pr), ("conflict", "a.txt"))
         self.assertEqual(sh(self.git.tree, "status", "--porcelain"), "")
 
+
+class RealGitRegenerates(RealGitOnARepo):
+    """A conflict only in a generated file is finished by its command; anything else goes to the worker."""
+
+    def setUp(self):
+        super().setUp()
+        self.project.regenerate_on_conflict = ({"paths": ("pnpm-lock.yaml",), "command": "echo regenerated > pnpm-lock.yaml"},)
+        sh(self.repo, "checkout", "-q", "feat")
+        (self.repo / "pnpm-lock.yaml").write_text("feat lock\n")
+        (self.repo / "src.py").write_text("feat src\n")
+        sh(self.repo, "add", "pnpm-lock.yaml", "src.py")
+        sh(self.repo, "commit", "-qm", "feat adds lock and source")
+        sh(self.repo, "push", "-q", "origin", "feat")
+        sh(self.repo, "checkout", "-q", "release")
+
+    def release_adds(self, *names):
+        for name in names:
+            (self.repo / name).write_text("release side\n")
+        sh(self.repo, "add", *names)
+        sh(self.repo, "commit", "-qm", "release adds")
+        sh(self.repo, "push", "-q", "origin", "release")
+
+    def test_a_lock_only_conflict_is_regenerated_checked_and_pushed(self):
+        self.release_adds("pnpm-lock.yaml")
+        self.assertEqual(self.git.merge_and_check(self.pr), ("ok", ""))
+        self.git.push(self.pr)
+        self.assertFalse(self.git.is_behind(self.pr))
+        self.assertEqual(sh(self.origin, "show", "feat:pnpm-lock.yaml"), "regenerated")
+
+    def test_a_lock_and_a_source_conflict_goes_to_the_worker(self):
+        self.release_adds("pnpm-lock.yaml", "src.py")
+        self.assertEqual(self.git.merge_and_check(self.pr), ("conflict", "pnpm-lock.yaml, src.py"))
+        self.assertEqual(sh(self.git.tree, "status", "--porcelain"), "")
+
+    def test_a_failing_command_goes_to_the_worker(self):
+        self.project.regenerate_on_conflict = ({"paths": ("pnpm-lock.yaml",), "command": "exit 1"},)
+        self.release_adds("pnpm-lock.yaml")
+        self.assertEqual(self.git.merge_and_check(self.pr), ("conflict", "pnpm-lock.yaml"))
+        self.assertEqual(sh(self.git.tree, "status", "--porcelain"), "")
+
+    def test_a_failing_check_after_the_regeneration_goes_to_the_worker_and_nothing_is_pushed(self):
+        self.project.verify = "false"
+        self.release_adds("pnpm-lock.yaml")
+        self.assertEqual(self.git.merge_and_check(self.pr)[0], "check")
 
 
 class Projects(unittest.TestCase):

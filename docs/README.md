@@ -278,6 +278,12 @@ Per project:
   the harness's own network. A worker's sandbox may have none.
 - `verify`: a shell command run on the task's HEAD before the PR is opened. A failure goes back to the worker
   (at most twice, then the owner). `{base}` in either command is replaced by the task's base branch.
+- `regenerate_on_conflict`: a list of `{paths = [glob, ...], command = "..."}` (default empty). A merge of a base into a
+  PR branch (stack sync, a fix run's moved branch, the stacked PRs of a new card) whose conflicting paths all match
+  an entry is finished without a worker: one side of those paths is taken, the entry's command runs in the worktree
+  (for example `pnpm install --lockfile-only`), no conflict marker may remain, the merge is committed and the
+  project check runs before the push. Another conflicting path, a failing command or a failing check goes to the
+  worker as before.
 - `areas`, `labels`: PR reviewers and labels by the touched paths (`singlepane/core/pr_rules.py`).
 - `notes`: appended to every worker brief (how to run the tests, local quirks).
 
