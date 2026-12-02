@@ -54,8 +54,21 @@ class Recorder:
     def workflow(self):
         self.calls.append(("workflow", (), {}))
 
+    stored = {}
+
     def issue(self, number):
-        return {"number": number}
+        if number == "unreadable":
+            raise OSError("down")
+        return {"number": number, **self.stored.get(number, {})}
+
+    def claim(self, number, executor):
+        self.calls.append(("claim", (number, executor), {}))
+
+    def close(self, number):
+        self.calls.append(("close", (number,), {}))
+
+    def block(self, blocker, blocked):
+        self.calls.append(("block", (blocker, blocked), {}))
 
 
 @pytest.fixture
@@ -301,3 +314,48 @@ def test_github_client_sends_no_request_for_a_blocked_write(listed):
     with pytest.raises(public_guard.Blocked):
         built.comment(3, "acme-secret")
     assert requests == []
+
+
+# ---- text the adapter renders from the stored card
+
+@pytest.mark.parametrize("call", [
+    lambda c: c.set_status(5, "Done"), lambda c: c.claim(5, "me"), lambda c: c.close(5),
+    lambda c: c.block(5, 6), lambda c: c.block(6, 5)])
+def test_stored_card_text_is_checked_before_a_rendering_write(client, listed, call):
+    client.stored = {5: {"title": "clean", "body": "line\nsee ACME-secret here"}}
+    built = tracker.build(project(tracker_public=True))
+    with pytest.raises(public_guard.Blocked) as stopped:
+        call(built)
+    assert client.calls == []
+    assert "stored" in str(stopped.value) and "acme-secret" not in str(stopped.value).lower()
+
+
+def test_clean_stored_card_proceeds(client, listed):
+    client.stored = {5: {"title": "clean", "body": "fine"}}
+    built = tracker.build(project(tracker_public=True))
+    built.set_status(5, "Done")
+    assert [c[0] for c in client.calls] == ["set_status"]
+
+
+def test_unreadable_stored_card_blocks(client, listed):
+    built = tracker.build(project(tracker_public=True))
+    with pytest.raises(public_guard.Blocked, match="cannot be read"):
+        built.set_status("unreadable", "Done")
+    assert client.calls == []
+
+
+def test_bulk_publish_checks_stored_card_before_the_first_write(client, listed):
+    client.stored = {5: {"body": "acme-secret"}}
+    with pytest.raises(public_guard.Blocked):
+        public_guard.publish_all(project(tracker_public=True), [("create", ("a", "clean")), ("set_status", (5, "Done"))])
+    assert client.calls == []
+
+
+def test_nested_key_is_not_echoed(client, listed):
+    built = tracker.build(project(tracker_public=True))
+    for payload in ({"PRIVATE-INPUT": "acme-secret"}, {"acme-secret": "x"}):
+        with pytest.raises(public_guard.Blocked) as stopped:
+            built.create("clean", "clean", epic=payload)
+        text = str(stopped.value).lower() + repr(stopped.value.fields).lower()
+        assert "private-input" not in text and "acme-secret" not in text
+    assert client.calls == []

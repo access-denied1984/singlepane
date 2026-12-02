@@ -6,6 +6,9 @@ path, its loading and the case-insensitive substring match are those of `deny_te
 
 - every string of a write's arguments (title, body, comment, label and status names, nested values) is checked;
 - an absent, unreadable or empty list blocks every write, clean text included;
+- a write whose adapter renders the outgoing body from the stored card (status change, claim, release, finish,
+  settle, close, block) has the stored card's title and body read and checked first; a card that cannot be read
+  blocks the write;
 - a payload that is not text (bytes, a file) and a method the guard does not know are refused.
 
 A refusal (`Blocked`, a `TrackerError`) names the field and the reason only: neither the text nor a term leaves
@@ -24,6 +27,9 @@ READS = frozenset({
 WRITES = frozenset({
     "create", "create_group", "edit", "rename", "close", "comment", "set_status", "block", "label", "claim",
     "release", "finish", "settle"})
+# Writes whose adapter builds the outgoing body from the stored card: the card's number is the named argument.
+RENDERED = {"set_status": ("number",), "claim": ("number",), "release": ("number",), "finish": ("number",),
+            "settle": ("number",), "close": ("number",), "block": ("blocker", "blocked")}
 
 
 class Blocked(TrackerError):
@@ -59,9 +65,9 @@ def leaves(value, name):
         for index, inner in enumerate(value):
             yield from leaves(inner, f"{name}[{index}]")
     elif isinstance(value, dict):
-        for key, inner in value.items():
-            yield from leaves(key, f"{name}.key")
-            yield from leaves(inner, f"{name}.{key}")
+        for index, (key, inner) in enumerate(value.items()):      # named by position: a key is input text
+            yield from leaves(key, f"{name}.key[{index}]")
+            yield from leaves(inner, f"{name}.value[{index}]")
     elif value is None or isinstance(value, (bool, int, float)):
         return
     else:
@@ -85,6 +91,26 @@ def check(project, fields, env=os.environ, home=None):
                 bad.append((field, f"matches term {hit} of the private-name list"))
     if bad:
         raise Blocked("tracker_public: refused before sending: " + "; ".join(f"{f} {why}" for f, why in bad), bad)
+
+
+def stored(client, named, method):
+    """The stored title and body of the cards a rendering write will resend, by field; unreadable ones block."""
+    found = {}
+    for key in RENDERED[method]:
+        if key not in named:
+            raise Blocked(f"tracker_public: {method} is called without {key}, so the text it sends cannot be "
+                          "checked; it is not covered by the check, nothing is sent")
+        try:
+            card = client.issue(named[key])
+        except Exception:
+            raise Blocked(f"tracker_public: the stored card of {key} cannot be read, so the text {method} would "
+                          "send cannot be checked, nothing is sent", [(f"stored {key}", "unreadable")]) from None
+        if not isinstance(card, dict):
+            raise Blocked(f"tracker_public: the stored card of {key} is not readable as text, nothing is sent",
+                          [(f"stored {key}", "unreadable")])
+        for field in ("title", "body"):
+            found[f"stored {key} {field}"] = card.get(field) or ""
+    return found
 
 
 def arguments(function, args, kwargs):
@@ -120,6 +146,8 @@ class Guarded:
             named = arguments(member, args, kwargs)
             if named is None:
                 refuse("called with arguments the guard cannot read")
+            if name in RENDERED:
+                named = {**named, **stored(self._client, named, name)}
             check(self._project, named)
             return member(*args, **kwargs)
         return guarded
@@ -148,6 +176,8 @@ def publish_all(project, writes, client=None):
                 if named is None:
                     raise Blocked(f"tracker_public: {method} is called with arguments the guard cannot read, "
                                   "nothing is sent")
+                if method in RENDERED:
+                    named = {**named, **stored(inner, named, method)}
                 check(project, named)
             except Blocked as stopped:
                 raise Blocked(f"write {index}: {stopped}", stopped.fields) from None
