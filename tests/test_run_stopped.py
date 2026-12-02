@@ -11,7 +11,7 @@ def run(tasks=None):
 
 
 def project(**messages):
-    return SimpleNamespace(name="p", messages=messages, language={"owner": "en"})
+    return SimpleNamespace(name="p", messages=messages, language={"owner": "en"}, tracker="forgejo")
 
 
 def test_wake_payload(monkeypatch):

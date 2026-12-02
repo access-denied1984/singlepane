@@ -28,7 +28,7 @@ def runs_in(tmp_path, count):
 
 
 def project_in(tmp_path):
-    return SimpleNamespace(name='p', repo=str(tmp_path), delivery='local', key='P')
+    return SimpleNamespace(name='p', repo=str(tmp_path), delivery='local', key='P', tracker='forgejo')
 
 
 def sweep_of(tmp_path, project, **kw):
