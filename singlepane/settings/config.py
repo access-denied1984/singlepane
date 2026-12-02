@@ -258,6 +258,19 @@ def message_settings(value):
 ISSUE_STATUSES = ("idea", "ready", "working", "review", "done", "not_planned")
 
 
+def issue_status_names(names):
+    """`{semantic: name}` of every semantic status: the configured name, else the default `status/<semantic>` label."""
+    return {semantic: names.get(semantic, f"status/{semantic}") for semantic in ISSUE_STATUSES}
+
+
+def ambiguous_issue_status(names):
+    """The first name (case-insensitive) that stands for two semantic statuses, with them, or None."""
+    seen = {}
+    for semantic, name in issue_status_names(names).items():
+        seen.setdefault(name.strip().casefold(), []).append(semantic)
+    return next(((key, found) for key, found in seen.items() if len(found) > 1), None)
+
+
 def check_issue_settings(name, spec):
     """The GitHub Issues settings of one project (docs/github-issues.md), validated."""
     for key, allowed in (("issue_readiness", ("assigned_ready", "ready")), ("issue_status_mode", ("labels", "native"))):
@@ -275,6 +288,10 @@ def check_issue_settings(name, spec):
     if not (isinstance(names, dict) and set(names) <= set(ISSUE_STATUSES)
             and all(isinstance(v, str) and v.strip() for v in names.values())):
         raise ConfigError(f"project {name}: issue_statuses maps {', '.join(ISSUE_STATUSES)} to a name, not {names!r}")
+    clash = ambiguous_issue_status(names)
+    if clash:
+        raise ConfigError(f"project {name}: issue_statuses: the name {clash[0]!r} stands for {' and '.join(clash[1])} "
+                          "(an unset status keeps `status/<name>`), so a status cannot be read unambiguously")
 
 
 def checked_settings(name, spec):

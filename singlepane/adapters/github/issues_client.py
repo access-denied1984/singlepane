@@ -9,14 +9,12 @@ import subprocess
 
 from ...ports.errors import PortError
 from ...ports.tracker import TrackerError, register
-from ...settings.config import ISSUE_STATUSES
+from ...settings.config import ambiguous_issue_status, issue_status_names
 from .issues_transport import API, GitHubError, Transport
 from .watch import repo_slug as _repo_slug
 
 STATUS_QUERY = """query($owner:String!,$name:String!,$after:String,$size:Int!){repository(owner:$owner,name:$name){
-issues(states:OPEN,first:$size,after:$after){pageInfo{hasNextPage endCursor} nodes{number
-projectItems(first:20){pageInfo{hasNextPage} nodes{project{id} fieldValueByName(name:"Status"){
-... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}}"""
+issues(states:OPEN,first:$size,after:$after){pageInfo{hasNextPage endCursor} nodes{number status{id name}}}}}"""
 STATUS_PREFIX = "status/"
 UNSUPPORTED = ("create create_group edit rename close comment set_status block label look claim release finish batch "
                "scenario settle checkpoint_dependencies checkpoint_blockers checkpoint team_docs notifications").split()
@@ -43,6 +41,25 @@ def port_error(error):
     return PortError(error.reason, str(error), error.write, {"status": error.status}, kind="GitHubError")
 
 
+def incomplete(what):
+    return GitHubError(f"GitHub Issues: {what} is incomplete; the read is not trusted", reason="transient")
+
+
+def complete(row, what):
+    """`row` when it holds everything a card is built from, else a failed read: a partial payload is never read as
+    an empty or a settled one."""
+    ok = (isinstance(row, dict) and isinstance(row.get("number"), int) and not isinstance(row["number"], bool)
+          and isinstance(row.get("title"), str) and row.get("state") in ("open", "closed")
+          and isinstance(row.get("labels"), list) and all(isinstance(x, dict) and isinstance(x.get("name"), str)
+                                                          for x in row["labels"])
+          and isinstance(row.get("assignees"), list) and all(isinstance(x, dict) and isinstance(x.get("login"), str)
+                                                             for x in row["assignees"])
+          and ("state_reason" in row or row["state"] == "open"))
+    if not ok:
+        raise incomplete(what)
+    return row
+
+
 def normalized(record):
     """The provider-shaped issue (`body` always a string)."""
     keys = ("number", "id", "node_id", "title", "state", "state_reason", "labels", "assignees", "html_url",
@@ -60,15 +77,16 @@ def unsupported(name):
 class GitHubIssues:
     def __init__(self, project, repo, token, fetch=None):
         self.project, self.repo = project, repo
-        self.names = {name: project.issue_statuses.get(name, STATUS_PREFIX + name) for name in ISSUE_STATUSES}
+        clash = ambiguous_issue_status(project.issue_statuses)
+        if clash:
+            raise GitHubError(f"GitHub Issues: the status name {clash[0]!r} stands for {' and '.join(clash[1])}",
+                              reason="invalid")
+        self.names = issue_status_names(project.issue_statuses)
         self.http = Transport(token, fetch, project.api or API, project.issue_graph_page_size)
         if project.issue_status_mode == "native":
-            if not project.project_id:
-                raise GitHubError("GitHub Issues: native status needs project_id (the Project's node ID)",
-                                  reason="invalid")
             if "ready" not in project.issue_statuses:
                 raise GitHubError("GitHub Issues: native status needs issue_statuses.ready", reason="invalid")
-        self.names_of = {name: semantic for semantic, name in self.names.items()}
+        self.names_of = {name.strip().casefold(): semantic for semantic, name in self.names.items()}
         self._repository = self._open = self._me = self._native = None
         self._deps, self._subs = {}, {}
 
@@ -113,6 +131,11 @@ class GitHubIssues:
     def own(self, record):
         return (record.get("repository_url") or "").lower().endswith(f"/repos/{self.repo}".lower())
 
+    def local(self, row):
+        """A row that is an issue of this repository: a number is unique only inside one repository, and a pull
+        request shares the numbers of the issues."""
+        return "pull_request" not in row and self.own(row)
+
     def record(self, number):
         """The issue `number` as a provider record; a pull request of that number is no issue (`missing`)."""
         if self._open is not None and number in self._open:
@@ -123,9 +146,11 @@ class GitHubIssues:
             if error.reason == "missing":
                 self.reachable()            # a 404 means "no such issue" only when the repository itself reads
             raise
-        if not isinstance(data, dict) or data.get("pull_request") or not isinstance(data.get("number"), int):
+        if not isinstance(data, dict) or "pull_request" in data or not isinstance(data.get("number"), int):
             raise GitHubError(f"GitHub Issues: #{number} is not an issue of {self.repo}", 404, "missing")
-        return normalized(data)
+        if data["number"] != number:
+            raise incomplete(f"the answer for #{number}")
+        return normalized(complete(data, f"issue #{number}"))
 
     def issue(self, number):
         return self.record(number)
@@ -135,25 +160,47 @@ class GitHubIssues:
         if self._open is None:
             self.reachable()
             rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open"})
-            self._open = {row["number"]: normalized(row) for row in rows
-                          if isinstance(row.get("number"), int) and not row.get("pull_request")}
+            self._open = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise incomplete("an issue list row")
+                if "pull_request" not in row and isinstance(row.get("number"), int):
+                    self._open[row["number"]] = normalized(complete(row, f"issue #{row['number']}"))
         return self._open
 
+    def graph_rows(self, path, what, keep_pulls):
+        """The rows of a dependency or sub-issue list; a row that is not even a numbered object fails the read."""
+        out = []
+        for row in self.http.pages(path):
+            if not (isinstance(row, dict) and isinstance(row.get("number"), int)):
+                raise incomplete(what)
+            if "pull_request" in row:
+                if keep_pulls:
+                    out.append(normalized(row))
+            else:
+                out.append(normalized(complete(row, f"{what} #{row['number']}")))
+        return out
+
     def deps(self, number):
-        """The issues that block `number`, as provider records."""
+        """The issues that block `number` as provider records; a pull request stays in the list, marked by its
+        `pull_request` key, so that the caller holds the card."""
         if number not in self._deps:
-            rows = self.http.pages(f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by")
-            self._deps[number] = [normalized(row) for row in rows if isinstance(row.get("number"), int)]
+            self._deps[number] = self.graph_rows(f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by",
+                                                 f"a blocker of #{number}", True)
         return self._deps[number]
 
     def subs(self, number):
         if number not in self._subs:
-            rows = self.http.pages(f"/repos/{self.repo}/issues/{number}/sub_issues")
-            self._subs[number] = [normalized(row) for row in rows if isinstance(row.get("number"), int)]
+            self._subs[number] = self.graph_rows(f"/repos/{self.repo}/issues/{number}/sub_issues",
+                                                 f"a sub-issue of #{number}", False)
         return self._subs[number]
 
     def blockers(self, number):
-        return [row["number"] for row in self.deps(number)]
+        rows = self.deps(number)
+        if not all(self.local(row) for row in rows):
+            raise GitHubError(f"GitHub Issues: #{number} has a blocker of another repository or a pull request, "
+                              "which cannot be told from a local number", reason="invalid")
+        return [row["number"] for row in rows]
 
     def relations(self):
         opened = self.open_records()
@@ -167,11 +214,12 @@ class GitHubIssues:
         if self.project.issue_status_mode == "native":
             return self.native_statuses().get(record["number"])
         found = [label["name"] for label in record["labels"] if label["name"].startswith(STATUS_PREFIX)]
-        return self.names_of.get(found[0]) if len(found) == 1 else None
+        return self.names_of.get(found[0].strip().casefold()) if len(found) == 1 else None
 
     def native_statuses(self):
-        """`{number: semantic}` of the open issues from the Project's Status field (one GraphQL read, by cursor);
-        an issue with no item, an item of another Project, several items or an unmapped value has no entry."""
+        """`{number: semantic}` of the open issues from the issue's own `status` (GraphQL `Issue.status`, one read
+        by cursor), never from a Project item; an issue without a status or with one that is not configured, or
+        configured by its name and its id as two meanings, has no entry."""
         if self._native is None:
             owner, name = self.repo.split("/", 1)
             found, after, cursors = {}, None, set()
@@ -179,14 +227,21 @@ class GitHubIssues:
                 data = self.http.graphql(STATUS_QUERY, {"owner": owner, "name": name, "after": after,
                                                         "size": self.http.size})
                 issues = (data.get("repository") or {}).get("issues")
-                if not isinstance(issues, dict):
+                if not (isinstance(issues, dict) and isinstance(issues.get("nodes"), list)
+                        and isinstance(issues.get("pageInfo"), dict)):
                     raise GitHubError("GitHub Issues: the status read has no issues", reason="transient")
                 for node in issues["nodes"]:
-                    items = node["projectItems"]
-                    mine = [i for i in items["nodes"] if (i.get("project") or {}).get("id") == self.project.project_id]
-                    value = ((mine[0].get("fieldValueByName") or {}).get("name")) if len(mine) == 1 else None
-                    if value in self.names_of and not items["pageInfo"]["hasNextPage"]:
-                        found[node["number"]] = self.names_of[value]
+                    if not (isinstance(node, dict) and isinstance(node.get("number"), int) and "status" in node):
+                        raise incomplete("a status row")
+                    status = node["status"]
+                    if status is None:
+                        continue
+                    if not (isinstance(status, dict) and isinstance(status.get("name"), str)):
+                        raise incomplete(f"the status of #{node['number']}")
+                    meanings = {self.names_of.get(str(status.get(key) or "").strip().casefold())
+                                for key in ("name", "id")} - {None}
+                    if len(meanings) == 1:
+                        found[node["number"]] = meanings.pop()
                 info = issues["pageInfo"]
                 if not info["hasNextPage"]:
                     break
@@ -228,7 +283,7 @@ class GitHubIssues:
         record = self.epic_record(epic)
         rows = self.subs(record["number"])
         for row in rows:
-            if not self.own(row):
+            if not self.local(row):
                 raise GitHubError(f"GitHub Issues: epic #{record['number']} has #{row['number']} of another "
                                   "repository", reason="invalid")
         watched = set(self.project.skip_labels)

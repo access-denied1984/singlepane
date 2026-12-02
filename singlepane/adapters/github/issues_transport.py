@@ -104,6 +104,8 @@ class Transport:
             chunk, headers = self.send("GET", url, query=query)
             if not isinstance(chunk, list):
                 raise self.failure(f"GET {path}: a list was expected")
+            if not all(isinstance(row, dict) for row in chunk):
+                raise self.failure(f"GET {path}: a row of the list is not an object")
             fresh = [row for row in chunk if (key := (row.get("repository_url"),
                                                      row.get("number", row.get("id", row.get("name"))))) not in seen
                      and not seen.add(key)]

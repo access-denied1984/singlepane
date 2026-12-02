@@ -13,15 +13,17 @@ the project's `repo`; the token is the existing `gh auth token` login, read once
 
 | Need | Call |
 | --- | --- |
-| issue list | `GET /repos/{r}/issues?state=open`, by `Link: rel="next"`; rows with `pull_request` are left out |
-| one issue | `GET /repos/{r}/issues/{n}`; a payload with `pull_request` is no issue (`missing`) |
+| issue list | `GET /repos/{r}/issues?state=open`, by `Link: rel="next"`; rows holding a `pull_request` key (any value) are left out |
+| one issue | `GET /repos/{r}/issues/{n}`; a payload holding a `pull_request` key is no issue (`missing`), and one of another number fails the read |
 | blockers | `GET /repos/{r}/issues/{n}/dependencies/blocked_by` |
 | sub-issues | `GET /repos/{r}/issues/{n}/sub_issues` |
-| native status | one GraphQL query over the open issues, by cursor |
+| native status | one GraphQL query over the open issues, by cursor: `Issue.status { id name }` (the issue's own status; no Project item is read) |
 
 A list is complete or the read fails: a page the server repeats, a next link to another host or more than 500
 pages raise. Rows seen twice are kept once (repository and number). Project drafts have no issue number and
-are never listed.
+are never listed. A row that lacks what a card is built from (number, title, state, labels, assignees, and the
+closure reason of a closed one), a blocker or sub-issue row that is not a numbered object, and a payload of another
+number fail the read; they are never dropped, so a partial answer cannot leave a card with no blockers.
 
 ## Cards
 
@@ -29,16 +31,22 @@ An epic is an open issue with sub-issues, named by its issue number (`name = "<n
 A card is takeable only when it is open, has exactly one known `ready` status, a non-empty title and body, and
 is assigned as `issue_readiness` asks (the authenticated login, case-insensitive; any other assignee means
 `owned`). In `native` status mode it also needs the dispatch label (`issue_ready_label`).
-Other answers: `closed`, `not-ready` (no status, an unknown or duplicate status, unassigned under
+Other answers: `closed`, `external-blocker`, `not-ready` (no status, an unknown or duplicate status, unassigned under
 `assigned_ready`), `invalid-form`, `owned`, `inaccessible` (a record the credential may not read).
 
 Status in `labels` mode is exactly one `status/*` label (names from `issue_statuses`, default `status/<name>`);
-open/closed state is checked separately and wins. In `native` mode it is the Status of the item in `project_id`.
+open/closed state is checked separately and wins. In `native` mode it is the issue's own `status` (matched by name or
+id against `issue_statuses`), not a Project's Status field: an issue whose status is Backlog is not ready even when a
+Project item shows Todo, and an issue with no Project item reads like any other. One name (case-insensitive) must stand
+for one semantic status; a mapping that gives two statuses the same name, or a name that collides with the default
+`status/<name>` of an unset one, is refused when the settings load and when the client is built.
 
 A blocker is settled only by a verified closure in this repository: closed as completed (or closed with no
 recorded reason). Closed as not planned or duplicate settles only with `not_planned_settles`. Blockers of another
-repository, pull requests and anything unreadable stay unsettled. A read that cannot be completed raises; it never
-yields a takeable card. `missing` (404) is reported only after the repository itself reads.
+repository, pull requests and anything unreadable stay unsettled. An issue number is unique only inside its
+repository, so a blocker of another repository, or a pull request, is not given a number: the card is held
+(`external-blocker`, no blocker list) and an epic whose member has one is refused (`invalid`). A read that cannot be
+completed raises; it never yields a takeable card. `missing` (404) is reported only after the repository itself reads.
 
 ## Settings inventory
 
@@ -46,10 +54,10 @@ yields a takeable card. `missing` (404) is reported only after the repository it
 | --- | --- | --- | --- |
 | `issue_readiness` | `assigned_ready` \| `ready` | `assigned_ready` | `GitHubPort.refusal` |
 | `issue_status_mode` | `labels` \| `native` | `labels` | `GitHubIssues.status_of` |
-| `issue_statuses` | table `idea/ready/working/review/done/not_planned` -> name | `status/<name>`; native needs `ready` | status mapping |
+| `issue_statuses` | table `idea/ready/working/review/done/not_planned` -> name (native: status name or id), one name per status | `status/<name>`; native needs `ready` | status mapping |
 | `issue_ready_label` | label name | `ready-for-work` | native readiness |
 | `not_planned_settles` | bool | `false` | `GitHubPort.settled` |
 | `issue_graph_page_size` | integer 1..100 | `100` | every list read |
 
 All are per-project keys of the machine file or `projects/<name>.toml`; the defaults above are the machine
-defaults. Existing settings used: `tracker`, `repo`, `key`, `skip_labels` (watched tags), `project_id`, `api`.
+defaults. Existing settings used: `tracker`, `repo`, `key`, `skip_labels` (watched tags), `api`.

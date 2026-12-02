@@ -24,14 +24,15 @@ def issue(number, title=None, state="open", labels=(), assignees=(), body="A bod
 
 
 def pull(number, **more):
-    return issue(number, pull_request={"url": f"{API}/repos/o/r/pulls/{number}"}, **more)
+    return issue(number, **{"pull_request": {"url": f"{API}/repos/o/r/pulls/{number}"}, **more})
 
 
 class Server:
     def __init__(self, page=2, me="Me"):
         self.issues, self.blocked_by, self.subs, self.log, self.page, self.me = {}, {}, {}, [], page, me
         self.fail = {}          # path -> (status, body, headers)
-        self.status_items = {}  # number -> list of GraphQL projectItems nodes
+        self.statuses = {}      # number -> native issue status name (GraphQL `Issue.status`)
+        self.status_items = {}  # number -> Project items, sent along but never the source of the status
         self.repo_readable = True
 
     def add(self, *records):
@@ -95,10 +96,11 @@ class Server:
         if tail is None:
             subs = self.subs.get(number, [])
             return self.reply(dict(record, sub_issues_summary={
-                "total": len(subs), "completed": sum(1 for n in subs if self.issues[n]["state"] == "closed"),
+                "total": len(subs), "completed": sum(1 for n in subs if isinstance(n, int) and self.issues[n]["state"] == "closed"),
                 "percent_completed": 0}))
         if tail == "sub_issues":
-            return self.paged(path, query, [self.issues[n] for n in self.subs.get(number, [])])
+            return self.paged(path, query, [self.issues[n] if isinstance(n, int) else n
+                                            for n in self.subs.get(number, [])])
         return self.paged(path, query, [self.issues[n] if isinstance(n, int) else n
                                         for n in self.blocked_by.get(number, [])])
 
@@ -109,8 +111,11 @@ class Server:
         start = int(variables.get("after") or 0)
         chunk = numbers[start:start + size]
         end = start + size
-        nodes = [{"number": n, "projectItems": {"pageInfo": {"hasNextPage": False},
-                                                 "nodes": self.status_items.get(n, [])}} for n in chunk]
+        assert "projectItems" not in request["query"] and "status{" in request["query"].replace(" ", ""), request
+        nodes = [{"number": n, "status": ({"id": f"PS_{self.statuses[n]}", "name": self.statuses[n]}
+                                          if n in self.statuses else None),
+                  "projectItems": {"pageInfo": {"hasNextPage": False}, "nodes": self.status_items.get(n, [])}}
+                 for n in chunk]
         data = {"data": {"repository": {"issues": {
             "pageInfo": {"hasNextPage": end < len(numbers), "endCursor": str(end)}, "nodes": nodes}}}}
         return 200, {}, json.dumps(data).encode()

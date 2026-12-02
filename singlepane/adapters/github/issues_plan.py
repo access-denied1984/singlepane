@@ -3,8 +3,9 @@ the issues of one repository (docs/github-issues.md). Read-only.
 
 A card is takeable only when every read behind it is certain: open, one known `ready` status, a valid form, assigned
 as the project's `issue_readiness` asks (and carrying the dispatch label in native status mode). A record that cannot
-be read is not takeable (`inaccessible`) or raises; a blocker is settled only by a verified closure, so an outside,
-foreign, pull-request or unreadable blocker holds the card.
+be read is not takeable (`inaccessible`) or raises. A blocker is settled only by a verified closure in this
+repository; a blocker of another repository or a pull request cannot be given a number here (it would be taken for the
+local issue or pull request of that number), so it holds the card (`external-blocker`) and refuses an epic's graph.
 """
 import re
 
@@ -33,7 +34,7 @@ class GitHubPort:
 
     def settled(self, blocker):
         """A blocker is settled by a closed issue of this repository whose closure counts (`not_planned_settles`)."""
-        if blocker.get("pull_request") or not self.client.own(blocker) or blocker["state"] != "closed":
+        if not self.client.local(blocker) or blocker["state"] != "closed":
             return False
         reason = blocker["state_reason"]
         return reason in SETTLING_REASONS or (reason in NOT_PLANNED_REASONS and self.project.not_planned_settles)
@@ -57,7 +58,10 @@ class GitHubPort:
         why = self.refusal(record)
         if why:
             return Card(number, False, why, (), frozenset(), title)
-        blockers = tuple(Blocker(dep["number"], self.settled(dep)) for dep in self.client.deps(number))
+        deps = self.client.deps(number)
+        if not all(self.client.local(dep) for dep in deps):
+            return Card(number, False, "external-blocker", (), frozenset(), title)     # its number means nothing here
+        blockers = tuple(Blocker(dep["number"], self.settled(dep)) for dep in deps)
         return Card(number, True, None, blockers, self.tags(record), title)
 
     def refusal(self, record):

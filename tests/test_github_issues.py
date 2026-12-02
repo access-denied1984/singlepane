@@ -86,6 +86,26 @@ def test_a_pull_request_with_the_number_is_not_an_issue():
         client.url(7)
 
 
+@pytest.mark.parametrize("marker", [{"url": "u"}, {}, None], ids=["object", "empty", "null"])
+def test_the_presence_of_the_pull_request_key_excludes_a_payload(marker):
+    server = Server(me="me").add(ready(1), ready(7, pull_request=marker), ready(8))
+    client, port = make(server)
+    with pytest.raises(GitHubError) as caught:
+        client.issue(7)
+    assert caught.value.reason == "missing"
+    assert sorted(client.open_records()) == [1, 8]
+    assert [r["number"] for r in port.open_cards()] == [1, 8]
+
+
+def test_a_payload_of_another_number_is_not_the_issue_asked_for():
+    server = Server().add(ready(1), ready(2))
+    original = server.route
+    server.route = lambda path, query: original(path.replace("/issues/3", "/issues/2"), query)
+    client, _ = make(server)
+    with pytest.raises(GitHubError):
+        client.record(3)
+
+
 def test_missing_issue_is_missing_only_when_the_repository_is_readable():
     server = Server()
     client, _ = make(server)
@@ -219,29 +239,55 @@ def test_readiness_ready_takes_an_unassigned_issue_but_not_one_held_by_another()
     assert port.card(1).takeable and port.card(2).why == "owned"
 
 
-def test_native_mode_needs_the_dispatch_label_and_the_project_status():
+def native(server, **more):
+    return make(server, issue_status_mode="native", issue_statuses={"ready": "Todo", **more})
+
+
+def test_native_mode_needs_the_dispatch_label_and_the_issue_status():
     server = Server(me="me").add(issue(1, labels=("ready-for-work",), assignees=("me",)),
-                                 issue(2, assignees=("me",)),                       # assigned, Todo, no label
-                                 issue(3, labels=("ready-for-work",), assignees=("me",)),   # other project's status
-                                 issue(4, labels=("ready-for-work",), assignees=("me",)))   # no status item
-    server.status_items = {1: [item("PVT_1", "Todo")], 2: [item("PVT_1", "Todo")], 3: [item("PVT_9", "Todo")]}
-    _, port = make(server, issue_status_mode="native", project_id="PVT_1", issue_statuses={"ready": "Todo"})
+                                 issue(2, assignees=("me",)),                           # assigned, Todo, no label
+                                 issue(3, labels=("ready-for-work",), assignees=("me",)),   # Backlog
+                                 issue(4, labels=("ready-for-work",), assignees=("me",)))   # no status
+    server.statuses = {1: "Todo", 2: "Todo", 3: "Backlog"}
+    _, port = native(server)
     assert [port.card(n).takeable for n in (1, 2, 3, 4)] == [True, False, False, False]
     assert port.card(2).why == "not-ready"
 
 
-def test_native_status_of_two_items_in_the_project_is_ambiguous():
+def test_native_status_is_the_issue_status_not_the_project_item():
+    server = Server(me="me").add(issue(1, labels=("ready-for-work",), assignees=("me",)),
+                                 issue(2, labels=("ready-for-work",), assignees=("me",)))
+    server.statuses = {1: "Backlog", 2: "Todo"}
+    server.status_items = {1: [item("PVT_1", "Todo")]}          # the Project says Todo, the issue says Backlog; 2 has no item
+    _, port = native(server)
+    assert [port.card(n).takeable for n in (1, 2)] == [False, True]
+    assert port.open_cards()[0]["status"] is None and port.open_cards()[1]["status"] == "ready"
+    assert not any("projectItems" in str(entry) for entry in server.log)
+
+
+def test_native_status_is_matched_by_name_or_id():
     server = Server(me="me").add(issue(1, labels=("ready-for-work",), assignees=("me",)))
-    server.status_items = {1: [item("PVT_1", "Todo"), item("PVT_1", "Done")]}
-    _, port = make(server, issue_status_mode="native", project_id="PVT_1", issue_statuses={"ready": "Todo"})
-    assert not port.card(1).takeable
+    server.statuses = {1: "Todo"}
+    _, port = native(server, working="PS_Todo")
+    assert port.card(1).why == "not-ready"      # the id of Todo is configured as `working`
+    _, port = make(server, issue_status_mode="native", issue_statuses={"ready": "PS_Todo"})
+    assert port.card(1).takeable
 
 
-def test_native_mode_without_a_project_or_a_ready_name_is_refused():
-    with pytest.raises(GitHubError, match="project_id"):
-        make(Server(), issue_status_mode="native", issue_statuses={"ready": "Todo"})
+def test_native_mode_without_a_ready_name_is_refused_and_needs_no_project():
+    make(Server(), issue_status_mode="native", issue_statuses={"ready": "Todo"})
     with pytest.raises(GitHubError, match="ready"):
-        make(Server(), issue_status_mode="native", project_id="PVT_1")
+        make(Server(), issue_status_mode="native")
+
+
+@pytest.mark.parametrize("names", [{"idea": "status/ready"}, {"idea": "Todo", "ready": "Todo"},
+                                   {"idea": "Ready", "ready": "ready"}])
+def test_a_status_name_for_two_meanings_is_refused(names):
+    with pytest.raises(config.ConfigError, match="project p"):
+        config.checked_settings("p", {"issue_statuses": names})
+    with pytest.raises(GitHubError) as caught:
+        make(Server(), issue_statuses=names)
+    assert caught.value.reason == "invalid"
 
 
 # ---- blockers
@@ -249,11 +295,39 @@ def test_native_mode_without_a_project_or_a_ready_name_is_refused():
 def test_blockers_settle_by_verified_closure_only():
     server = Server(me="me").add(
         ready(1), ready(2, state="closed", reason="completed"), ready(3), ready(4, state="closed", reason="not_planned"),
-        ready(5, state="closed", reason=None), pull(6), issue(8, repo="elsewhere/x"))
-    server.blocked_by[1] = [2, 3, 4, 5, 6, 8]
+        ready(5, state="closed", reason=None))
+    server.blocked_by[1] = [2, 3, 4, 5]
     _, port = make(server)
     got = {b.number: b.settled for b in port.card(1).blockers}
-    assert got == {2: True, 3: False, 4: False, 5: True, 6: False, 8: False}
+    assert got == {2: True, 3: False, 4: False, 5: True}
+
+
+def outside(number, **more):
+    return issue(number, repo="elsewhere/x", **more)
+
+
+@pytest.mark.parametrize("blocker", [outside(5), outside(5, state="closed", reason="completed"),
+                                     pull(5), pull(5, pull_request=None), pull(5, pull_request={}),
+                                     {k: v for k, v in issue(5).items() if k != "repository_url"}],
+                         ids=["outside open", "outside closed", "pull request", "pr null", "pr empty", "no repository"])
+def test_a_blocker_that_is_no_issue_of_this_repository_holds_the_card_by_name(blocker):
+    server = Server(me="me").add(ready(1), pull(5))      # a local pull request with the same number
+    server.blocked_by[1] = [blocker]
+    _, port = make(server)
+    card = port.card(1)
+    assert (card.takeable, card.why, card.blockers) == (False, "external-blocker", ())
+
+
+def test_partial_graph_rows_are_a_failed_read_not_an_empty_list():
+    for broken in ({}, {"number": 3}, {"number": "3", "state": "open"}, {**issue(3), "state": "weird"}, "x", None):
+        server = Server(me="me").add(ready(1))
+        server.blocked_by[1] = [broken]
+        client, port = make(server)
+        with pytest.raises(GitHubError) as caught:
+            port.card(1)
+        assert caught.value.reason == "transient"
+        with pytest.raises(GitHubError):
+            client.blockers(1)
 
 
 def test_not_planned_settles_by_setting():
@@ -288,10 +362,10 @@ def epic_server():
     server = Server(me="me", page=2).add(
         issue(10, title="Epic", labels=(), assignees=()), ready(11), ready(12, labels=(READY, "area/ui")),
         ready(13, state="closed", reason="completed"), ready(14), pull(20), issue(30, assignees=()),
-        issue(99, repo="elsewhere/x"))
+        issue(50, labels=(), assignees=()))
     server.subs[10] = [11, 12, 13, 14]
     server.blocked_by[12] = [11]
-    server.blocked_by[14] = [99]
+    server.blocked_by[14] = [50]
     return server
 
 
@@ -303,7 +377,7 @@ def test_epics_list_and_the_stable_selector():
 def test_epic_members_over_several_pages_with_edges_and_tags():
     _, port = make(epic_server(), issue_graph_page_size=2)
     assert port.epic("10") == [Member(11, (), frozenset()), Member(12, (11,), frozenset({"area/ui"})),
-                               Member(13, (), frozenset()), Member(14, (99,), frozenset())]
+                               Member(13, (), frozenset()), Member(14, (50,), frozenset())]
 
 
 def test_epic_is_resolved_by_issue_number_only():
@@ -311,6 +385,36 @@ def test_epic_is_resolved_by_issue_number_only():
     for ref in ("E-1", "20", "77"):
         with pytest.raises(planning.PortError):
             port.epic(ref)
+
+
+def test_epic_member_with_an_outside_blocker_refuses_the_graph_even_beside_a_local_number():
+    server = epic_server()
+    server.blocked_by[14] = [issue(11, repo="elsewhere/x")]        # same number as the local member 11
+    client, port = make(server)
+    with pytest.raises(planning.PortError, match="another repository"):
+        port.epic("10")
+    with pytest.raises(GitHubError):
+        client.plan_epic("10")
+
+
+def test_partial_sub_issue_rows_are_a_failed_read():
+    for broken in ({}, {"number": 15}, {**issue(15), "labels": None}, {**issue(15), "title": None}, "x", None):
+        server = epic_server()
+        server.subs[10] = [11, broken]
+        _, port = make(server)
+        with pytest.raises(GitHubError) as caught:
+            port.epic("10")
+        assert caught.value.reason == "transient"
+
+
+def test_a_pull_request_payload_is_never_an_epic_member_or_an_open_issue():
+    for marker in ({}, None, {"url": "u"}):
+        server = epic_server()
+        server.add(pull(41, pull_request=marker))
+        server.subs[10].append(41)
+        client, port = make(server)
+        assert [m.number for m in port.epic("10")] == [11, 12, 13, 14]
+        assert 41 not in client.open_records()
 
 
 def test_epic_with_a_sub_issue_of_another_repository_is_refused():
@@ -393,7 +497,7 @@ def test_planner_over_an_epic_orders_blocks_and_holds_outside_blockers():
     _, port = make(epic_server())
     plan = planning.plan(port, [{"kind": "epic", "project": "p", "name": "10"}])
     assert plan.ready == [11] and plan.order == [11, 12, 13, 14]
-    assert plan.waiting == {12: planning.Wait("blocked", (11,)), 14: planning.Wait("external-blocker", (99,))}
+    assert plan.waiting == {12: planning.Wait("blocked", (11,)), 14: planning.Wait("external-blocker", (50,))}
 
 
 def test_json_rows_match_the_cli_shape():
