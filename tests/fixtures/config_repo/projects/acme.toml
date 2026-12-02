@@ -18,8 +18,8 @@ commit_author = "anon <anon@localhost>"
 # `allocation_resources` (the request's `initialResources`). They go here, in this file, once their values exist (only the
 # token file's path is a machine fact, and it goes in the machine file's [projects.acme]); the harness refuses a project
 # that names `allocations` without the others. Until then the step `qa` of acme cannot run, and `delivery` stays
-# `preview` here: acting on acme is not enabled by this file. The cutover of acme is the owner's decision after the
-# rehearsal (`harness/tests/live/rehearse_cutover.py`, README "Cutover of a project").
+# `preview` here: acting on acme is not enabled by this file. The cutover of acme is the owner's decision
+# (README "Cutover of a project").
 
 # What a delivery is, for the live check (the runbook's table): a change that touches a path of it, a `*.md` file aside,
 # needs its live check before the merge; a change that touches none is checked after it. The harness core knows none.

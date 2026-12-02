@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from unittest import mock  # noqa: E402
@@ -22,6 +24,9 @@ from singlepane.settings import config  # noqa: E402
 from singlepane.core import board_requeue, stopping, workers  # noqa: E402
 from test_stop_workers import alive, start_worker, token  # noqa: E402
 
+# stop-all's board tests run the real command on a temporary board; they stay in the opt-in live run (HARNESS_LIVE=1)
+# until the card-state work replaces them, so the ordinary check never starts the real `hermes`
+pytestmark = pytest.mark.skipif(os.environ.get("HARNESS_LIVE") != "1", reason="runs the real hermes: set HARNESS_LIVE=1")
 ROOT = Path(__file__).resolve().parent.parent
 SCRUB = ("HERMES_DELEGATED_CHILD_CONTEXT", "HERMES_SUPERVISED_CHILD", "HERMES_KANBAN_BOARD",
          "HERMES_KANBAN_WORKSPACE", "HERMES_KANBAN_TASK", "HERMES_PROFILE", "HERMES_GATEWAY_SESSION")

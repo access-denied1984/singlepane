@@ -177,19 +177,10 @@ A project that does not deliver locally never sees it, and a production project 
 
 A project goes from its manual cycle to the harness in two separate acts: the code is laid out (every project file and
 machine file keeps `delivery = "preview"` or its old value, so nothing acts), and the owner enables it by his own
-decision after a rehearsal. The enabling is a machine-file change (`delivery = "local"` for an isolated test project;
+decision. The enabling is a machine-file change (`delivery = "local"` for an isolated test project;
 a production project's `projects/acme.toml` stays `preview`; the machine file replaces it with `local` only, config.py) together with the queue in
 `controls.json` and the work mode; nothing else changes.
 
-- Rehearsal: `harness/tests/live/rehearse_cutover.py <sandbox repo API> <token file> --reader-token F --blind-token F`
-  on a throwaway loopback Forgejo (the script refuses anything else): the order of the cards against the
-  tick's plan; an epic, a single card and a batch through `tick` alone; a repeated tick and a restart over a pending
-  run (no second claim, no second merge); `stop`, `stop-all`, `start`; a `403` on the read and on the write (mandatory: without both tokens the exit code is 2, and each scene needs
-  the tick's own request, seen by a loopback recording proxy, answered with exactly 403: its GET of the issues / its claim POST of a comment); a card held
-  by another executor; the return to `kanban start` / `kanban sweep`; a preview project beside; no `gh` on `PATH`.
-  Every call is a new process (the restart). `HOME` is temporary, the Hermes board is a stand-in. Run `singlepane doctor`
-  for real apart: the rehearsal replaces only the tick's own doctor pass. The step `qa` needs the project's server
-  and the QA role and is not played there.
 - Back to the manual path: take the project's queue entries out of `controls.json` (or `singlepane stop`) and wait for the
   active runs (`singlepane kanban list`) or stop them (`singlepane stop-all`, `singlepane start` to resume); the cards, the
   claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,

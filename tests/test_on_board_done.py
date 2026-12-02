@@ -4,7 +4,6 @@ once. The tick command is replaced by HARNESS_SWEEP in these tests."""
 import contextlib
 import json
 import os
-import signal
 import subprocess
 import sys
 import tempfile
@@ -15,154 +14,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-PR_SET_CHILD_SUBREAPER = 36
-PR_GET_CHILD_SUBREAPER = 37
-
-
-def _prctl(option, value):
-    """Calls prctl(option, value); returns False where the call is unavailable (not Linux, no libc)."""
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        return libc.prctl(option, value, 0, 0, 0) == 0
-    except (OSError, AttributeError):
-        return False
-
-
-def _subreaper():
-    """The process's current child-subreaper flag (0 or 1), or None where it cannot be read."""
-    try:
-        import ctypes
-        flag = ctypes.c_int(0)
-        libc = ctypes.CDLL(None, use_errno=True)
-        return flag.value if libc.prctl(PR_GET_CHILD_SUBREAPER, ctypes.byref(flag), 0, 0, 0) == 0 else None
-    except (OSError, AttributeError):
-        return None
-
-
-def _children():
-    """Pids whose parent is this process. With the process a child subreaper this is every live descendant whose
-    parent has exited, plus the direct children."""
-    me, found = os.getpid(), []
-    for entry in Path("/proc").iterdir():
-        if entry.name.isdigit():
-            try:
-                stat = (entry / "stat").read_text()
-                if int(stat[stat.rindex(")") + 2:].split()[1]) == me:
-                    found.append(int(entry.name))
-            except (OSError, ValueError):             # gone meanwhile
-                continue
-    return found
-
-
-def _reap(deadline):
-    """Waits for every child to exit and reaps it, until none is left or the deadline passes."""
-    while time.monotonic() < deadline:
-        try:
-            pid, _ = os.waitpid(-1, os.WNOHANG)
-        except ChildProcessError:
-            return True
-        if not pid:
-            time.sleep(0.02)
-    return False
-
-
 @contextlib.contextmanager
-def scratch_home(wait=15):
-    """A temp folder to use as HOME. The board-done hook leaves detached children (the sweep, `hook review-round`) running
-    with that HOME. For the length of the block this process is a child subreaper, so every descendant that outlives
-    its parent is reparented to it and cannot hide from the cleanup: on exit it waits `wait` seconds for them to finish
-    and reaps them, kills what remains, and only then removes the folder."""
-    saved = _subreaper()
-    if saved is None or not _prctl(PR_SET_CHILD_SUBREAPER, 1):
-        raise unittest.SkipTest("prctl(PR_SET_CHILD_SUBREAPER) is unavailable on this platform")
-    try:
-        with tempfile.TemporaryDirectory() as raw:
-            try:
-                yield raw
-            finally:
-                if not _reap(time.monotonic() + wait):
-                    while True:
-                        stragglers = _children()
-                        if not stragglers:
-                            break
-                        for pid in stragglers:
-                            with contextlib.suppress(ProcessLookupError):
-                                os.kill(pid, signal.SIGKILL)
-                        _reap(time.monotonic() + 5)
-    finally:
-        _prctl(PR_SET_CHILD_SUBREAPER, saved)
-
-
-def _detached(code, home, *args):
-    """Starts `code` the way the hook starts its children: in its own session, not waited for."""
-    return subprocess.Popen([sys.executable, "-c", code, *args], env={**os.environ, "HOME": home},
-                            start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-
-
-LATE_WRITE = ("import os,sys,time,pathlib;time.sleep(1);d=pathlib.Path(os.environ['HOME'])/'.hermes'/'installs'/'x';"
-              "d.mkdir(parents=True);(d/'f').write_text('1');"
-              "pathlib.Path(sys.argv[1]).write_text((d/'f').read_text())")
-# starts LATE_WRITE's work in a grandchild after a delay, then exits at once: the writer's parent is gone
-FORK_AND_EXIT = ("import subprocess,sys,time;time.sleep(0.3);"
-                 "subprocess.Popen([sys.executable,'-c',sys.argv[2],sys.argv[1]]);")
-
-
-class ScratchHome(unittest.TestCase):
-    def setUp(self):
-        self.out = tempfile.TemporaryDirectory()
-        self.addCleanup(self.out.cleanup)
-        self.marker = Path(self.out.name) / "done"          # outside the scratch HOME
-
-    def test_a_process_that_is_already_a_subreaper_still_is_afterwards(self):
-        self.assertTrue(_prctl(PR_SET_CHILD_SUBREAPER, 1))
-        self.addCleanup(_prctl, PR_SET_CHILD_SUBREAPER, 0)
-        with scratch_home():
-            self.assertEqual(_subreaper(), 1)
-        self.assertEqual(_subreaper(), 1)
-
-    def test_nested_contexts_restore_their_own_saved_value(self):
-        self.assertEqual(_subreaper(), 0)
-        with scratch_home():
-            with scratch_home():
-                self.assertEqual(_subreaper(), 1)
-            self.assertEqual(_subreaper(), 1)
-        self.assertEqual(_subreaper(), 0)
-
-    def test_a_detached_child_still_writing_is_finished_before_the_folder_is_removed(self):
-        with scratch_home() as raw:
-            _detached(LATE_WRITE, raw, str(self.marker))
-            self.assertFalse(self.marker.exists())
-        self.assertFalse(Path(raw).exists())
-        self.assertEqual(self.marker.read_text(), "1")          # the child ran to its end, was not killed
-
-    def test_a_grandchild_forked_while_the_cleanup_waits_is_finished_too(self):
-        with scratch_home() as raw:
-            _detached(FORK_AND_EXIT, raw, str(self.marker), LATE_WRITE)
-        self.assertFalse(Path(raw).exists())
-        self.assertEqual(self.marker.read_text(), "1")
-
-    def test_a_child_that_outlasts_the_wait_is_killed(self):
-        with scratch_home(wait=0.2) as raw:
-            child = _detached("import time;time.sleep(60)", raw)
-        self.assertFalse(Path(raw).exists())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child.pid, 0)
-
-    def test_a_grandchild_that_outlasts_the_wait_is_killed_after_its_parent(self):
-        pidfile = Path(self.out.name) / "pid"
-        code = ("import subprocess,sys,time;p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
-                "open(sys.argv[1],'w').write(str(p.pid));time.sleep(60)")
-        with scratch_home(wait=0.5) as raw:
-            _detached(code, raw, str(pidfile))
-            for _ in range(100):
-                if pidfile.exists() and pidfile.read_text():
-                    break
-                time.sleep(0.05)
-        self.assertFalse(Path(raw).exists())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int(pidfile.read_text()), 0)
+def scratch_home():
+    """A temp folder to use as HOME. The hook's children (the sweep, `hook review-round`) run with it; every test waits
+    for the marker of its own sweep before it leaves the block, and the review-round child reads the board through the
+    fake `hermes` of tests/fakes and writes nothing."""
+    with tempfile.TemporaryDirectory() as raw:
+        yield raw
 
 
 class OnBoardDone(unittest.TestCase):
@@ -192,6 +50,48 @@ class OnBoardDone(unittest.TestCase):
             self.assertEqual(json.loads(done.stdout), {})
             self.assertLess(took, 1.5)                    # the sweep (verify can take minutes) is not awaited
             self.assertTrue(self.wait_for(marker.parent / "ran"))
+
+    def wait_for_line(self, path, count=1):
+        """True once `path` holds `count` finished lines (a file that exists may still be empty)."""
+        for _ in range(80):
+            if path.exists() and path.read_text().count("\n") >= count:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_the_review_round_child_records_the_recorded_board_answer(self):
+        # the detached child asks the board for t_1 (the recorded answer of tests/fixtures/hermes/show.json: one
+        # review_requested event) and puts one review_round row into the outbox under its HOME
+        with scratch_home() as raw:
+            tmp = Path(raw)
+            board = tmp / "board"
+            board.mkdir()
+            shown = json.loads((ROOT / "tests" / "fixtures" / "hermes" / "show.json").read_text())
+            shown["task"]["id"] = "t_1"
+            (board / "t_1.json").write_text(json.dumps(shown))
+            log, marker = tmp / "hermes.log", tmp / "ran"
+            done, _ = self.run_hook(tmp, f"touch {marker}", extra_env={
+                "FAKE_HERMES_BOARD": str(board), "FAKE_HERMES_LOG": str(log)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(self.wait_for(marker))
+            outbox = tmp / ".local" / "state" / "harness" / "outbox.jsonl"
+            self.assertTrue(self.wait_for_line(outbox), "the review_round row was not written")
+            row = json.loads(outbox.read_text().splitlines()[0])
+            self.assertEqual((row["kind"], row["url"]), ("review_round", "board:t_1"))
+            self.assertEqual((row["payload"]["task"], row["payload"]["title"], row["payload"]["rounds"]),
+                             ("t_1", "Sample card", 1))
+            self.assertEqual(json.loads(log.read_text().splitlines()[0]), ["kanban", "show", "t_1", "--json"])
+
+    def test_a_task_the_board_does_not_know_records_nothing(self):
+        with scratch_home() as raw:
+            tmp = Path(raw)
+            log, marker = tmp / "hermes.log", tmp / "ran"
+            done, _ = self.run_hook(tmp, f"touch {marker}", extra_env={"FAKE_HERMES_LOG": str(log)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(self.wait_for(marker))
+            self.assertTrue(self.wait_for_line(log), "the child never asked the board")   # no outbox row to wait for
+            self.assertEqual(json.loads(log.read_text().splitlines()[0]), ["kanban", "show", "t_1", "--json"])
+            self.assertFalse((tmp / ".local").exists())
 
     def test_the_default_job_is_the_tick(self):
         with scratch_home() as raw:
@@ -269,11 +169,13 @@ class OnBoardDone(unittest.TestCase):
     def test_it_reads_the_hook_payload_to_the_end(self):
         with scratch_home() as raw:
             tmp = Path(raw)
-            env = {**os.environ, "HOME": raw, "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": "true",
+            marker = tmp / "ran"
+            env = {**os.environ, "HOME": raw, "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": f"touch {marker}",
                    "HARNESS_SWEEP_LOG": str(tmp / "l"), "HARNESS_SWEEP_LOCK": str(tmp / "k")}
             done = subprocess.run([sys.executable, "-m", "singlepane", "hook", "board-done"], input="x" * 2_000_000,
                                   capture_output=True, text=True, env=env, timeout=20)
             self.assertEqual((done.returncode, done.stdout.strip()), (0, "{}"), done.stderr[-300:])
+            self.assertTrue(self.wait_for(marker))        # the detached sweep ends before HOME is removed
 
 
 if __name__ == "__main__":

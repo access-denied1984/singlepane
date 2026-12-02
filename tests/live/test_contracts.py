@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-from singlepane.core import approvals, blocked_hook, doctor  # noqa: E402
+from singlepane.core import approvals, blocked_hook, doctor, test_gate  # noqa: E402
 from singlepane.settings import config  # noqa: E402
 
 LIVE = os.environ.get("HARNESS_LIVE") == "1"
@@ -85,6 +85,16 @@ class Hermes(unittest.TestCase):
         if shown["events"]:
             self.assertTrue({"kind", "created_at"} <= set(shown["events"][0]))
             self.assertIsInstance(shown["events"][0]["created_at"], (int, float))
+
+    def test_the_board_database_has_the_columns_the_test_gate_reads(self):
+        # tests/test_test_gate.py writes a board file with these columns; the gate reads the real one the same way
+        from contextlib import closing
+        import sqlite3
+        with closing(sqlite3.connect(f"file:{test_gate.board_db()}?mode=ro", uri=True, timeout=5)) as conn:
+            tasks = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
+            events = {row[1] for row in conn.execute("PRAGMA table_info(task_events)")}
+        self.assertTrue({"id", "title", "status", "idempotency_key"} <= tasks)
+        self.assertTrue({"id", "task_id", "run_id", "kind", "payload", "created_at"} <= events)
 
     def test_the_webhook_route_takes_a_signed_probe_without_running_an_agent(self):
         body = json.dumps({"event_type": "harness_doctor_probe"}).encode()
