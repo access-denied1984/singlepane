@@ -58,6 +58,26 @@ completed raises; it never yields a takeable card. `missing` (404) is reported o
 | `issue_ready_label` | label name | `ready-for-work` | native readiness |
 | `not_planned_settles` | bool | `false` | `GitHubPort.settled` |
 | `issue_graph_page_size` | integer 1..100 | `100` | every list read |
+| `tracker_public` | bool | `false` | `ports.tracker.build` wraps the client in `core/public_guard.Guarded`; `actions.perform_reply` |
 
 All are per-project keys of the machine file or `projects/<name>.toml`; the defaults above are the machine
 defaults. Existing settings used: `tracker`, `repo`, `key`, `skip_labels` (watched tags), `api`.
+
+## Public tracker guard (`tracker_public`)
+
+A project whose tracker is public sets `tracker_public = true` (the production GitHub project opts in; the machine
+default is `false`, which changes nothing). `ports.tracker.build` then wraps the client in `core/public_guard.Guarded`,
+so every adapter, plugin and import route that writes through a built client goes through one check, and the
+`pr_reply` action checks its text too. The list is the private-name list of `core/deny_terms.py`: same file, same
+loading, case-insensitive substrings (the text is also folded to NFKC and stripped of invisible format characters).
+
+- Checked before any request: every string of a write's arguments, i.e. the rendered title, body and comment, label
+  and status names, and any embedded metadata (an HTML comment in a body is part of the body). A bulk entry point,
+  `public_guard.publish_all(project, writes)`, checks every write of a batch before sending the first.
+- Fail closed: with the setting on, an absent, unreadable or empty list blocks every write, clean text included.
+- Refused as not covered: a payload that is not text (bytes, a file, so attachments), and any method the guard does
+  not know (for Forgejo `workflow`, `handoff_port`, `attach`).
+- A refusal is `Blocked` (a `TrackerError`) and names the field and which numbered term of the list matched;
+  neither the text nor a term is in it, and nothing is sent to GitHub.
+- Outside the guard: a write made in the GitHub web UI or with another client, and pull request text sent through
+  `gh` by the delivery code (it is covered by the code-scanning policy, which this setting does not change).
