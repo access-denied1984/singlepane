@@ -31,7 +31,9 @@ TRACKERS = ("github",)      # the trackers whose issues this module moves; the o
 ACTION = "tracker_move"
 TERMINAL = "done"
 PENDING, DONE, REFUSED, SKIPPED = "pending", "done", "refused", "skipped"
-CLOSING = re.compile(r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(?=\s*:?\s+(?:[\w.-]+/[\w.-]+)?#\d)", re.IGNORECASE)
+# GitHub's closing keywords before an issue reference: `#7`, `owner/repo#7`, `GH-7` or the issue's URL
+CLOSING = re.compile(r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(?=\s*:?\s+(?:[\w.-]+/[\w.-]+#\d|#\d|GH-\d|"
+                     r"https?://[^\s)]*/issues/\d))", re.IGNORECASE)
 
 
 def applies(project):
@@ -80,10 +82,17 @@ def pr_number(url):
 
 
 def verified_merge(info, s, targets):
-    """Whether `info` (the PR as the forge shows it now) is the run's own PR, merged into a final target. A merge
-    into another PR's branch is an intermediate one of a stack: it closes nothing."""
-    return (info.get("state") == "MERGED" and pr_number(s.get("pr")) is not None
+    """Whether `info` (the PR as the forge shows it now) is the run's own PR, merged into a final target with a head
+    the forge names. A merge into another PR's branch is an intermediate one of a stack: it closes nothing."""
+    return (info.get("state") == "MERGED" and bool(info.get("headRefOid")) and pr_number(s.get("pr")) is not None
             and info.get("number") == pr_number(s.get("pr")) and info.get("baseRefName") in {t for t in targets if t})
+
+
+def final_target(s):
+    """The branch the run's work is meant to reach, as against the base its PR has now: a fix run of a stacked PR
+    has the parent's branch as its base, and keeps what the run it fixes aimed at in `final_target` (None when that
+    run is unknown)."""
+    return s.get("final_target") if s.get("kind") in ("fix", "sync") else s.get("target")
 
 
 def mention(text):
@@ -92,23 +101,36 @@ def mention(text):
     return CLOSING.sub("Refs", text)
 
 
+class UnconfirmedClose(Exception):
+    """The issue is closed, but not shown to be closed as completed; read again before the next try."""
+
+
 def apply(tracker, record):
     """Writes what the issue still lacks. Returns the state it ends in; a failure raises with `.step` named."""
     number, status = record["issue"], record["status"]
     step = "read"
     try:
         issue = tracker.issue(number)
-        closed = issue.get("state") == "closed"
-        if closed:
+        if issue.get("state") == "closed":
             reason = issue.get("state_reason")
-            return DONE if status == TERMINAL and reason in (None, "completed") else SKIPPED
+            if status != TERMINAL:
+                return SKIPPED                  # a late move never reopens
+            if reason == "completed":
+                return DONE
+            if reason is None:
+                raise UnconfirmedClose(f"#{number} is closed with no reason read; only a close as completed confirms "
+                                       "the terminal status")
+            return SKIPPED                      # closed as not planned or a duplicate: not this projection's close
         step = "status"
         if tracker.status(number) != status:
             tracker.set_status(number, status)
         if status == TERMINAL:
             step = "close"
-            if tracker.issue(number).get("state") != "closed":
+            after = tracker.issue(number)
+            if after.get("state") != "closed":
                 tracker.close(number)
+            elif after.get("state_reason") != "completed":
+                raise UnconfirmedClose(f"#{number} is closed, but not read as closed as completed")
     except Exception as error:
         error.step = step
         raise

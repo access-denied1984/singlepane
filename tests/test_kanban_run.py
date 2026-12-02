@@ -702,6 +702,28 @@ class FixPr(KanbanRun):
         self.fix_id = s['id']
         return s
 
+    def github_project(self):
+        return Project(**{**self.project.__dict__, "tracker": "github"})
+
+    def test_a_fix_run_keeps_the_issue_and_the_final_target_of_the_run_it_fixes(self):
+        project = self.github_project()
+        kanban_run.save(self.state_dir, {"id": "nt-7", "number": 7, "ref": "NT-7", "pr": "https://pr/9",
+                                         "target": "master", "phase": "PUBLISHED"})
+        stacked = lambda repo, number: {**self.feedback(repo, number), "baseRefName": "feat/nt-6/parent"}
+        s = kanban_run.fix_pr(project, 9, self.state_dir, worker="worker", reviewer="reviewer", feedback=stacked,
+                              tracker=self.tracker)
+        self.assertEqual((s["number"], s["target"], s["final_target"]), (7, "feat/nt-6/parent", "master"))
+
+    def test_a_fix_run_of_a_pr_with_no_run_behind_it_names_no_issue(self):
+        project = self.github_project()
+        anonymous = lambda repo, number: {**self.feedback(repo, number), "title": "feat: x five"}
+        s = kanban_run.fix_pr(project, 9, self.state_dir, worker="worker", reviewer="reviewer", feedback=anonymous,
+                              tracker=self.tracker)
+        self.assertEqual(s["ref"], "PR-9")
+        self.assertNotIn("number", s)
+        self.assertIsNone(s.get("final_target"))
+        self.assertFalse((self.state_dir / "projections").exists())
+
     def test_a_sync_run_whose_board_task_was_never_created_is_started_again(self):
         pr = {"number": 9, "title": "feat: x five [NT-7]", "headRefName": "feat/nt-7/x", "baseRefName": "master"}
         kanban_run.save(self.state_dir, {"id": "nt-sync9", "phase": "PREPARE", "tasks": []})

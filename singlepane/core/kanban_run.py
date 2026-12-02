@@ -138,17 +138,27 @@ def card_number(s):
     return int(found.group(1)) if found else None
 
 
-def move(project, tracker, s, event, *, state_dir=None, gate=None, head=None, verified=False):
+def move(project, tracker, s, event, *, state_dir=None, gate=None, head=None, verified=False, strict=False):
     """Moves the run's card to the column the project names for `event`; a tracker that cannot, or a failure, is
     skipped: the run goes on. The issue of a GitHub project goes through its stored projection instead
-    (projection.py): asked on `tracker_move` with `gate`, written at once when there is one, else left pending for
-    the next sweep; `head` is the verified head of the event, `verified` a merge verified into the target."""
+    (projection.py), and only through the issue number the run itself holds (`s["number"]`, never one read off a
+    `PR-N` ref): asked on `tracker_move` with `gate`, written at once when there is one, else left pending for the
+    next sweep; `head` is the verified head of the event, `verified` a merge verified into the target. With
+    `strict` a projection that cannot be stored raises, so that the caller does not go on as if it were."""
     slug, number = config.status_event(project.statuses, event), card_number(s)
     if projection.applies(project):
+        number = s.get("number")
         if state_dir is None or tracker is None or number is None:
             return
         try:
-            if projection.propose(project, state_dir, s, event, number=number, head=head, verified=verified) and gate:
+            record = projection.propose(project, state_dir, s, event, number=number, head=head, verified=verified)
+        except Exception as error:
+            if strict:
+                raise
+            alarms.report(f"card {number} not projected for {event} ({error})")
+            return
+        try:
+            if record and gate:
                 projection.process(project, state_dir, tracker, number, gate)
         except Exception as error:      # the tracker is not the run's to stop
             alarms.report(f"card {number} not projected for {event} ({error})")
@@ -686,6 +696,10 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
     number_for_link = original.get('number') or (int(ref.group(1).split('-')[-1]) if ref else None)
     s['pr_link'] = original.get('pr_link') or (getattr(tracker, 'url', lambda number: '')(number_for_link)
                                                 if number_for_link else '')
+    if projection.applies(project):     # only the run this PR came from names its issue and where its work lands
+        if original.get('number'):
+            s['number'] = int(original['number'])
+        s['final_target'] = original.get('target')
     s['pr_stacked'] = original.get('pr_stacked')
     if 'pr_stacked' not in original:
         if original.get('stacked_prs'):
@@ -1061,7 +1075,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
             posted += 1
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
     body = pr_body(s['ref'], s.get('pr_link'), s['pr_text'], verify, s.get('pr_stacked'),
-                   number=card_number(s) if projection.applies(project) else None)
+                   number=s.get('number') if projection.applies(project) else None)
     post("api", "-X", "PATCH", f"repos/{s['slug']}/pulls/{s['pr_number']}",
          "-f", f"body={body}", cwd=worktree)
     for login in s["reviewers"]:
@@ -1477,16 +1491,16 @@ def pr_title(subject, ref):
 
 def pr_body(ref, link, summary, verify, stacked, number=None):
     """The reviewed PR text with the harness's verified project check and stack notes. `number`: the issue the PR
-    names by a plain mention, with no closing keyword left in the text (projection.mention)."""
-    lines = [f"[{ref}]({link})" if link else f"[{ref}]", *([f"Issue #{number}"] if number else []), "",
-             (projection.mention(summary) if number else summary).strip()]
+    names by a plain mention, with no closing keyword left anywhere in the text (projection.mention)."""
+    lines = [f"[{ref}]({link})" if link else f"[{ref}]", *([f"Issue #{number}"] if number else []), "", summary.strip()]
     if verify:
         lines += ["", f"- `{verify}` — passed (exit 0)."]
     else:
         lines += ["", "- No project check is configured."]
     if stacked:
         lines += ["", "## Notes", f"- Stacked on {stacked}: merge that PR first."]
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    return projection.mention(body) if number else body
 
 
 def verify_failed(project, state_dir, s, reason, notify):
@@ -1604,13 +1618,20 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                     notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
                 return True
             if info.get("state") == "MERGED":
-                s["phase"] = "MERGED"
-                save(state_dir, s)
                 if not projection.applies(project):
+                    s["phase"] = "MERGED"
+                    save(state_dir, s)
                     move(project, tracker_for(project), s, "merged")
-                elif projection.verified_merge(info, s, (s.get("target"), latest)):
-                    move(project, tracker_for(project), s, "merged", state_dir=state_dir, gate=gate,
-                         head=s.get("pushed"), verified=True)      # an intermediate stacked merge moves and closes nothing
+                else:
+                    try:        # stored before the run leaves PR_OPEN, so an interruption is found again by the next sweep
+                        if projection.verified_merge(info, s, (projection.final_target(s), latest)):
+                            move(project, tracker_for(project), s, "merged", state_dir=state_dir, gate=gate,
+                                 head=info["headRefOid"], verified=True, strict=True)
+                    except Exception as error:
+                        alarms.report(f"{s['id']}: the merge was not projected, the run stays open for the next sweep ({error})")
+                        return True
+                    s["phase"] = "MERGED"       # an intermediate stacked merge moves and closes nothing
+                    save(state_dir, s)
                 changed[s["id"]] = "MERGED"
             return True
         if s["phase"] == "WAITING_OWNER" and s.get("items_waiting"):

@@ -239,10 +239,10 @@ class Tracked:
         self.tracker, self.moves = tracker, []
 
 
-def sweep(tmp_path, proj, tracker, info, gate=go, latest="master"):
+def sweep(tmp_path, proj, tracker, info, gate=go, latest="master", **more):
     state = tmp_path / "state"
     run = {**RUN, "phase": "PR_OPEN", "pushed": "abc", "title": "t", "reviewers": [], "tasks": [], "worker": "w",
-           "reviewer": "r", "branch": "feat/sp-7"}
+           "reviewer": "r", "branch": "feat/sp-7", **more}
     kanban_run.save(state, run)
     return kanban_run.sweep([proj], lambda repo: state, lambda p: tracker, lambda *a, **k: None,
                             pr_view=lambda repo, url: info, gate=gate, latest_release=lambda p: latest)
@@ -270,7 +270,7 @@ def test_a_failed_closing_move_is_retried_by_the_next_sweep(tmp_path):
     server, proj, tracker, _ = world(tmp_path, labels=("status/review",))
     real = server.write
     server.write = lambda *a: (_ for _ in ()).throw(OSError("down"))
-    info = {"state": "MERGED", "number": 50, "baseRefName": "master"}
+    info = {"state": "MERGED", "number": 50, "baseRefName": "master", "headRefOid": "abc"}
     sweep(tmp_path, proj, tracker, info)
     assert server.issues[7]["state"] == "open"
     server.write = real
@@ -314,3 +314,104 @@ def test_the_pr_mentions_the_issue_by_number_and_no_closing_keyword_survives():
 def test_the_pr_text_of_another_tracker_is_unchanged():
     assert kanban_run.pr_body("NT-7", "https://x/7", "Fixes #7", None, None) \
         == "[NT-7](https://x/7)\n\nFixes #7\n\n- No project check is configured."
+
+
+# ---- review findings: what the merge, the head and the issue of the run are
+
+def test_a_fix_run_of_a_stacked_pr_closes_nothing_when_its_pr_lands_in_the_parent_branch(tmp_path):
+    server, proj, tracker, _ = world(tmp_path, labels=("status/review",))
+    fix = dict(kind="fix", target="feat/sp-6", final_target="master")          # the PR's base is the parent's branch
+    sweep(tmp_path, proj, tracker, {"state": "MERGED", "number": 50, "baseRefName": "feat/sp-6", "headRefOid": "abc"},
+          **fix)
+    assert server.sent == [] and server.issues[7]["state"] == "open"
+
+
+def test_a_fix_run_closes_when_its_pr_lands_in_the_final_target(tmp_path):
+    server, proj, tracker, _ = world(tmp_path, labels=("status/review",))
+    sweep(tmp_path, proj, tracker, {"state": "MERGED", "number": 50, "baseRefName": "master", "headRefOid": "abc"},
+          kind="fix", target="feat/sp-6", final_target="master")
+    assert server.issues[7]["state"] == "closed"
+
+
+def test_a_fix_run_with_no_known_final_target_closes_nothing(tmp_path):
+    server, proj, tracker, _ = world(tmp_path, labels=("status/review",))
+    sweep(tmp_path, proj, tracker, {"state": "MERGED", "number": 50, "baseRefName": "feat/sp-6", "headRefOid": "abc"},
+          kind="fix", target="feat/sp-6")
+    assert server.sent == []
+
+
+def test_the_closing_question_is_tied_to_the_head_the_merged_pr_has_not_the_one_last_published(tmp_path):
+    server, proj, tracker, _ = world(tmp_path, labels=("status/review",))
+    gate = Asked()
+    sweep(tmp_path, proj, tracker, {"state": "MERGED", "number": 50, "baseRefName": "master",
+                                    "headRefOid": "def456789abc0"}, gate=gate)       # pushed was "abc"
+    assert gate.asked == ["p/SP-7/merged@def456789abc"]
+
+
+def test_a_merge_whose_head_is_not_read_closes_nothing(tmp_path):
+    server, proj, tracker, _ = world(tmp_path, labels=("status/review",))
+    sweep(tmp_path, proj, tracker, {"state": "MERGED", "number": 50, "baseRefName": "master"})
+    assert server.sent == []
+
+
+def test_a_run_without_a_reliable_issue_number_is_not_projected(tmp_path):
+    server, proj, tracker, state = world(tmp_path, labels=("status/review",))
+    run = {"id": "SP-pr50", "kind": "fix", "ref": "PR-7", "pr": "https://github.com/o/r/pull/50"}   # ref fell back to PR-N
+    kanban_run.move(proj, tracker, run, "fix", state_dir=state, gate=go)
+    sweep(tmp_path, proj, tracker, {"state": "MERGED", "number": 50, "baseRefName": "master", "headRefOid": "abc"},
+          id="SP-pr50", kind="fix", ref="PR-7", number=None, final_target="master")
+    assert server.sent == [] and not (state / "projections").exists()
+
+
+def test_a_save_that_fails_between_the_merge_and_the_projection_is_found_again(tmp_path, monkeypatch):
+    server, proj, tracker, state = world(tmp_path, labels=("status/review",))
+    info = {"state": "MERGED", "number": 50, "baseRefName": "master", "headRefOid": "abc"}
+    real = projection.save
+
+    def broken(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(projection, "save", broken)
+    sweep(tmp_path, proj, tracker, info)
+    assert kanban_run.load(state, "SP-7")["phase"] == "PR_OPEN"      # the run was not marked merged without a projection
+    assert server.sent == [] and server.issues[7]["state"] == "open"
+    monkeypatch.setattr(projection, "save", real)
+    kanban_run.sweep([proj], lambda repo: state, lambda p: tracker, lambda *a, **k: None,
+                     pr_view=lambda repo, url: info, gate=go, latest_release=lambda p: "master")
+    assert server.issues[7]["state"] == "closed"
+
+
+def test_a_closed_issue_with_no_reason_does_not_confirm_a_closing_projection(tmp_path):
+    server, proj, tracker, state = world(tmp_path, labels=("status/done",))
+    server.issues[7].update(state="closed", state_reason=None)
+    assert project_event(proj, state, tracker, "merged", head="abc", verified=True) == "pending"
+    stored = json.loads((state / "projections" / "7.json").read_text())
+    assert stored["attempts"] == 1 and "completed" in stored["diagnostic"]
+
+
+def test_an_issue_closed_as_not_planned_is_not_confirmed_either(tmp_path):
+    server, proj, tracker, state = world(tmp_path, labels=("status/review",))
+    server.issues[7].update(state="closed", state_reason="not_planned")
+    assert project_event(proj, state, tracker, "merged", head="abc", verified=True) == "skipped"
+    assert server.sent == []
+
+
+def test_an_issue_closed_as_completed_confirms_the_closing_projection(tmp_path):
+    server, proj, tracker, state = world(tmp_path, labels=("status/done",))
+    server.issues[7].update(state="closed", state_reason="completed")
+    assert project_event(proj, state, tracker, "merged", head="abc", verified=True) == "done"
+    assert server.sent == []
+
+
+@pytest.mark.parametrize("text", [
+    "Fixes https://github.com/o/r/issues/7", "closes: https://github.com/o/r/issues/7", "Resolved o/r#7",
+    "fix GH-7", "Close #7", "RESOLVES   #7"])
+def test_every_closing_form_of_github_is_taken_out_of_the_pr_text(text):
+    body = kanban_run.pr_body("SP-7", None, text, None, None, number=7)
+    assert body.lower().startswith("[sp-7]\nissue #7")
+    assert not projection.CLOSING.search(body), body
+    assert "Refs" in body
+
+
+def test_a_plain_mention_and_a_pull_request_url_are_left_alone():
+    assert projection.mention("See #7, o/r#8 and https://github.com/o/r/pull/9; fixed point") \
+        == "See #7, o/r#8 and https://github.com/o/r/pull/9; fixed point"

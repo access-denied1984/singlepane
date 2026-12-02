@@ -164,11 +164,15 @@ merged = "done"
 - Before a write the issue is read: a status already held is not written again, and a closed issue is not reopened by
   a non-closing event. A failed or unknown write leaves the projection `pending` with a diagnostic; the next sweep
   reads the issue and writes what is still missing (status first, then the close).
-- `done` is written only for the run's own PR, read as merged into the target (`baseRefName` is the project's target or
-  the newest release). A merge into another PR's branch (an intermediate merge of a stack) moves and closes nothing; the
+- `done` is written only for the run's own PR, read as merged into the run's final target or the newest release
+  (`baseRefName`; a fix run of a stacked PR keeps the final target of the run it fixes, not its PR's current base), with
+  the head the forge reports for the merged PR as the verified head. A merge into another PR's branch (an intermediate
+  merge of a stack) moves and closes nothing; a run whose issue number is not its own (a `PR-<n>` ref) is not projected; the
   issue of a stacked card is settled by its own merge or by reconciliation, which is not part of this delivery. In native
   mode one status write selects `done` and GitHub closes the issue; in `labels` mode the label and the close are two
-  checked writes of the same projection, both behind the same gate.
-- The PR names its issue by a plain `Issue #<n>` line; a closing keyword in the PR text (`Fixes #n`) is rewritten to
-  `Refs`, so no Development link and no automatic close bypass the gate. Ordinary writes never assign, and a person's
+  checked writes of the same projection, both behind the same gate. A closed issue confirms the terminal projection
+  only when it is read as closed as completed; closed with no reason stays `pending` with a diagnostic, closed as not
+  planned or a duplicate is skipped. The run leaves `PR_OPEN` only after its merge projection is stored.
+- The PR names its issue by a plain `Issue #<n>` line; a closing keyword in the PR text (`Fixes #n`) (also `closes: <issue URL>`, `Resolves owner/repo#n`, `fix GH-n`) is rewritten to
+  `Refs`, in the text of a new PR and of an update, so no Development link and no automatic close bypass the gate. Ordinary writes never assign, and a person's
   assignment in the GitHub UI does not make a native-mode issue takeable (it needs `issue_ready_label`).
