@@ -24,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import action_run, alarms, clone_sync, item_collection, item_gate, language, pr_rules, projection, regenerate
+from . import action_run, alarms, clone_sync, item_collection, item_gate, language, pr_rules, projection, regenerate, status_journal
 from .language import say
 from . import items
 from .items import marked
@@ -350,7 +350,10 @@ def move(project, tracker, s, event, *, state_dir=None, gate=None, head=None, ve
     if not slug or number is None or tracker is None or not getattr(tracker, "set_status", None):
         return
     try:
-        tracker.set_status(number, slug)
+        if state_dir is None:
+            tracker.set_status(number, slug)
+        else:
+            status_journal.write_status(project, state_dir, tracker, s, event, slug)
     except Exception as error:      # the tracker is not the run's to stop
         alarms.report(f"card {number} not moved to {slug} ({error})")
 
@@ -578,6 +581,8 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
                                 "--idempotency-key", f"harness:{run_id}", "--json"))
     s["tasks"].append(created["id"])
     write(state_dir, s, phase="RUNNING", attempt={"role": "worker", "board_task": created["id"]})
+    if tracker is not None and config.status_event(project.statuses, "started"):
+        status_journal.claim(state_dir, s, tracker)
     move(project, tracker, s, "started", state_dir=state_dir)
     return s
 

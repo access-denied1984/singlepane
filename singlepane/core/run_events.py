@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from . import alarms, events, item_gate, kanban_run, language, projection
+from . import alarms, events, item_gate, kanban_run, language, projection, status_journal
 from .handoff import HandoffError
 from .items import Store
 from .language import say
@@ -63,8 +63,28 @@ class Handlers:
                 "fast_forward": lambda: kanban_run.clone_sync.fast_forward}[name]()
 
     def table(self):
-        return {"board.task_done": self.board_task_done, "run.resume": self.run_resume,
-                "reconcile.subject": self.reconcile_subject}
+        return {kind: self.then_hand_back(handler) for kind, handler in
+                {"board.task_done": self.board_task_done, "run.resume": self.run_resume,
+                 "reconcile.subject": self.reconcile_subject}.items()}
+
+    def then_hand_back(self, handler):
+        """`handler`, then the card of the event's run that ended without a merge gets its status of the claim back."""
+        def handled(record):
+            handler(record)
+            found = self.start(record)
+            if found is not None:
+                self.hand_back(*found[:2], found[3])
+        return handled
+
+    def hand_back(self, project, state_dir, s):
+        if s["phase"] not in ENDED or s.get("status_restored"):
+            return
+        try:
+            tracker = self.tracker_for(project)
+            if tracker is not None:
+                status_journal.restore(project, state_dir, tracker, s)
+        except Exception as error:      # the tracker is not the run's to stop; the next event tries again
+            alarms.report(f"{s['id']}: the card's status was not given back ({error})")
 
     # ---- what every handler starts with
 
@@ -211,7 +231,7 @@ class Handlers:
             return
         if not projection.applies(project):
             write(state_dir, s, phase="MERGED", step="run_end")
-            move(project, self.tracker_for(project), s, "merged")
+            move(project, self.tracker_for(project), s, "merged", state_dir=state_dir)
             self.follow_clone(project, s, info, notify)
         else:
             try:        # stored before the run leaves PR_OPEN, so an interruption is found again by the next sweep

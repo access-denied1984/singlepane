@@ -14,7 +14,7 @@ from pathlib import Path
 
 import singlepane
 from .core import alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
-from .core import item_collection, language, run_events, test_gate
+from .core import item_collection, language, run_events, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -50,6 +50,19 @@ def pool_status(machine, now):
                      "week_resets": week.resets_at and week.resets_at.isoformat(),
                      "open": is_open, "reason": reason})
     return rows
+
+
+def card_status_lines(machine):
+    """What `status` says about the tracker statuses of the runs: the changes a human made to a card during a run and
+    the writes that raced one (core/status_journal.py), with the owner's question where the run's writes are held."""
+    out = []
+    for project in machine.projects.values():
+        try:
+            rows = status_journal.summary(state_dir_of(project.repo))
+        except OSError:
+            continue
+        out += [f"{project.name}/{line}" if not line.startswith(" ") else line for line in status_journal.lines(rows)]
+    return out
 
 
 def print_table(rows):
@@ -1500,4 +1513,6 @@ def main(argv=None):
         print()
     else:
         print_table(rows)
+        for line in card_status_lines(machine):
+            print(line)
     return 0
