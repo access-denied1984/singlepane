@@ -180,7 +180,7 @@ class InstallCommand(unittest.TestCase):
         # Fake plugins dir
         self.plugins_dir = self.tmp / "plugins"
         self.plugins_dir.mkdir()
-        for name in ("agent-harness", "agent-limits"):
+        for name in ("singlepane", "extra-plugin"):
             p = self.plugins_dir / name
             p.mkdir()
             (p / "plugin.yaml").write_text(f"name: {name}\n")
@@ -216,7 +216,7 @@ class InstallCommand(unittest.TestCase):
         result = self._with_mock(do_link)
         self.assertEqual(result, 0)
         # Global links point to plugin root (has plugin.yaml)
-        for name in ("agent-harness", "agent-limits"):
+        for name in ("singlepane", "extra-plugin"):
             g = self.hermes_plugins / name
             self.assertTrue(g.is_symlink())
             self.assertIn(name, str(g.resolve()))
@@ -237,7 +237,7 @@ class InstallCommand(unittest.TestCase):
         marker = deleted.parent / "sentinel"
         marker.write_text("untouched")
         self.assertEqual(self._with_mock(lambda: link_plugins(str(self.plugins_dir))), 0)
-        for name in ("agent-harness", "agent-limits"):
+        for name in ("singlepane", "extra-plugin"):
             self.assertTrue((ordinary / name).is_symlink())
             self.assertTrue((normal_b / name).is_symlink())
             self.assertEqual(marker.read_text(), "untouched")
@@ -265,7 +265,7 @@ class InstallCommand(unittest.TestCase):
 
     def test_existing_real_dir_is_renamed(self):
         """A real directory at the link target is renamed to *.pre-split."""
-        existing = self.hermes_plugins / "agent-harness"
+        existing = self.hermes_plugins / "singlepane"
         existing.mkdir(parents=True)
         (existing / "old-content.txt").write_text("old")
 
@@ -275,10 +275,10 @@ class InstallCommand(unittest.TestCase):
 
         self._with_mock(do_link)
         # Original moved, new link created
-        renamed = self.hermes_plugins / "agent-harness.pre-split"
+        renamed = self.hermes_plugins / "singlepane.pre-split"
         self.assertTrue(renamed.is_dir())
         self.assertEqual((renamed / "old-content.txt").read_text(), "old")
-        link_target = self.hermes_plugins / "agent-harness"
+        link_target = self.hermes_plugins / "singlepane"
         self.assertTrue(link_target.is_symlink())
 
     def test_link_target_is_plugin_root_not_dashboard(self):
@@ -289,7 +289,7 @@ class InstallCommand(unittest.TestCase):
             link_plugins(str(self.plugins_dir))
 
         self._with_mock(do_link)
-        target = self.hermes_plugins / "agent-harness"
+        target = self.hermes_plugins / "singlepane"
         self.assertTrue(target.is_symlink())
         resolved = target.resolve()
         # The resolved path should contain plugin.yaml (plugin root), not just
@@ -330,7 +330,7 @@ class InstallCommand(unittest.TestCase):
 
     def test_existing_symlink_is_relinked(self):
         """An existing symlink at the link target is replaced in-place."""
-        existing = self.hermes_plugins / "agent-harness"
+        existing = self.hermes_plugins / "singlepane"
         os.symlink("/old/target", str(existing))
 
         def do_link():
@@ -341,4 +341,4 @@ class InstallCommand(unittest.TestCase):
         # Symlink replaced; now points to the plugin path, not /old/target
         self.assertTrue(existing.is_symlink())
         self.assertNotEqual(str(existing.resolve()), "/old/target")
-        self.assertIn("agent-harness", str(existing.resolve()))
+        self.assertIn("singlepane", str(existing.resolve()))

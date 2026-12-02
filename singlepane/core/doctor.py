@@ -181,8 +181,8 @@ def tick_timer():
 
 
 def desktop_copy():
-    source = HOME / "plugins" / "agent-harness" / "desktop" / "plugin.js"
-    copy = HOME / "desktop-plugins" / "agent-harness" / "plugin.js"
+    source = HOME / "plugins" / "singlepane" / "desktop" / "plugin.js"
+    copy = HOME / "desktop-plugins" / "singlepane" / "plugin.js"
     if not source.exists() or not copy.exists():
         return True, ""
     same = source.read_bytes() == copy.read_bytes()
@@ -255,10 +255,10 @@ def orchestrator_answers():
 
 
 def harness_command():
-    """`harness` found on PATH runs: the timer and the hooks call it by that name."""
-    path = shutil.which("harness")
+    """`singlepane` found on PATH runs: the timer and the hooks call it by that name."""
+    path = shutil.which("singlepane")
     if not path:
-        return False, "harness is not on PATH: run `harness install`"
+        return False, "singlepane is not on PATH: run `singlepane install`"
     code, out = sh(path, "--help")
     return code == 0, "" if code == 0 else f"{path} does not run: {out[-200:]}"
 

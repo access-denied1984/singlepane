@@ -28,10 +28,8 @@ class PathTest(unittest.TestCase):
         self.assertEqual(deny_terms.path({"SINGLEPANE_DENY_TERMS": "/x/list.txt"}, home="/h"), Path("/x/list.txt"))
 
     def test_unset_uses_the_machine_folder(self):
-        for folder in ("singlepane", "agent-harness"):
-            with self.subTest(folder=folder), tempfile.TemporaryDirectory() as home:
-                write(home, f".config/{folder}/machine.toml", "")
-                self.assertEqual(deny_terms.path({}, home=home), Path(home) / ".config" / folder / "deny_terms.txt")
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(deny_terms.path({}, home=home), Path(home) / ".config" / "singlepane" / "deny_terms.txt")
 
     def test_empty_env_counts_as_unset(self):
         with tempfile.TemporaryDirectory() as home:

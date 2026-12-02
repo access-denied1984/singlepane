@@ -10,7 +10,7 @@ Turns review findings into proposed rule changes. Findings, the ledger and repor
    (also `owner_correction`, `role_report`, `review_round`; `--project P` narrows) and keep the ledger with
    `harness retro ledger get|put|add findings` (a JSON list on stdin). Sources: every project of the machine
    file with a GitHub repository is one already; `harness retro ledger put sources` adds a stack to it or a
-   `sessions` source (format: `agent_harness/retro/workflow.py`). A finding names what it assesses by `url`
+   `sessions` source (format: `singlepane/retro/workflow.py`). A finding names what it assesses by `url`
    (a comment) or `run` (a review round, `board:<task>`). Record each unassessed human comment
    (with its thread replies as context, not as records) and each unassessed agent round in the ledger,
    then take those records plus all records still unresolved.

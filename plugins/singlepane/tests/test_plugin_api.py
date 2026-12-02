@@ -48,14 +48,16 @@ def load(which=None):
 
 
 class Command(unittest.TestCase):
-    def test_singlepane_is_called_when_it_is_on_path(self):
-        self.assertEqual(load(lambda name: f"/bin/{name}").HARNESS, "singlepane")
+    def test_the_command_is_singlepane_whatever_is_on_path(self):
+        for which in (lambda name: f"/bin/{name}", lambda name: "/bin/harness" if name == "harness" else None, lambda name: None):
+            self.assertEqual(load(which).HARNESS, "singlepane")
 
-    def test_harness_is_the_fallback_when_singlepane_is_not_on_path(self):
-        self.assertEqual(load(lambda name: "/bin/harness" if name == "harness" else None).HARNESS, "harness")
-
-    def test_neither_on_path_still_names_harness(self):
-        self.assertEqual(load(lambda name: None).HARNESS, "harness")
+    def test_the_old_command_is_not_a_name_of_the_plugin(self):
+        core = importlib.util.spec_from_file_location("singlepane_core_names", DASHBOARD / "singlepane_core.py")
+        module = importlib.util.module_from_spec(core)
+        core.loader.exec_module(module)
+        self.assertEqual(module.COMMAND, "singlepane")
+        self.assertFalse(hasattr(module, "COMMANDS") or hasattr(module, "resolve_command"))
 
     def test_every_cache_and_job_uses_that_command(self):
         api = load(lambda name: "/bin/singlepane" if name == "singlepane" else None)
@@ -127,7 +129,7 @@ class Routes(unittest.TestCase):
             asyncio.run(api.get_controls())
             asyncio.run(api.mode())
         self.assertEqual([c.args for c in query.call_args_list],
-                         [("harness", "controls", "show"), ("harness", "mode", "show")])
+                         [("singlepane", "controls", "show"), ("singlepane", "mode", "show")])
 
     def test_publish_refuses_a_run_that_is_not_a_pr_fix(self):
         api = load(lambda name: None)
@@ -147,7 +149,7 @@ class Routes(unittest.TestCase):
         with mock.patch.object(api, "_tick_now") as tick, \
                 mock.patch.object(api.core, "command", return_value=(True, "done")) as cmd:
             result = asyncio.run(api.switch("stop-all"))
-            self.assertEqual(cmd.call_args.args, ("harness", ["stop-all"], 180))
+            self.assertEqual(cmd.call_args.args, ("singlepane", ["stop-all"], 180))
             tick.assert_called_once()
             self.assertEqual(result, {"ok": True, "output": "done"})
             tick.reset_mock()
@@ -165,7 +167,7 @@ class Routes(unittest.TestCase):
             asyncio.run(api.tracker_list("acme-cc", "epics", fresh=True))
             self.assertEqual(query.call_count, 2)
         self.assertEqual(first, {"ok": True, "items": [{"name": "1"}]})
-        self.assertEqual(query.call_args.args, ("harness", "tracker", "epics", "acme-cc"))
+        self.assertEqual(query.call_args.args, ("singlepane", "tracker", "epics", "acme-cc"))
         self.assertFalse(asyncio.run(api.tracker_list("x; rm", "epics"))["ok"])
 
     def test_limits_answer_with_the_command_name(self):
@@ -178,7 +180,7 @@ class Routes(unittest.TestCase):
     def test_epics_and_refresh_answer_with_the_command_name(self):
         api = load(lambda name: None)
         with mock.patch.object(api.cache, "snapshot", return_value={"epics": []}) as snap:
-            self.assertEqual(asyncio.run(api.epics()), {"epics": [], "harness": "harness"})
+            self.assertEqual(asyncio.run(api.epics()), {"epics": [], "harness": "singlepane"})
             asyncio.run(api.refresh())
         self.assertEqual([c.args for c in snap.call_args_list], [(), (True,)])
 

@@ -1,8 +1,0 @@
-name: agent-harness
-kind: standalone
-version: 0.1.0
-manifest_version: 2
-description: Agent harness epics in the desktop app - a status chip, a page and a live card in the chat; no limits (see agent-limits)
-author: anon
-license: MIT
-tags: [desktop, harness]

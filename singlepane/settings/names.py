@@ -3,7 +3,8 @@ import os
 import sys
 from pathlib import Path
 
-COMMANDS = ("singlepane", "harness")   # console scripts and hook command names; the first is the product's own
+COMMANDS = ("singlepane",)             # console scripts and hook command names
+REPLACED_COMMANDS = ("harness",)       # the command's old name: hook lines that name it are replaced, never written
 ENV_PROG = "SINGLEPANE_PROG"           # set by a wrapper that runs `python -m singlepane` on behalf of a command name
 
 

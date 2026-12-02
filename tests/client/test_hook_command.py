@@ -1,4 +1,4 @@
-"""`harness hook <name>` runs every client hook; `harness connect` writes those lines into the clients' settings."""
+"""`singlepane hook <name>` runs every client hook; `singlepane connect` writes those lines into the clients' settings."""
 import json
 import os
 import shutil
@@ -20,7 +20,7 @@ BARE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin"}   # no HARNESS_CONFIG, no ma
 
 def harness(*args, stdin="", env=None, **kw):
     return subprocess.run([*HARNESS, *args], input=stdin, capture_output=True, text=True, timeout=30, cwd=ROOT,
-                          env={**(BARE_ENV if env is None else env), "SINGLEPANE_PROG": "harness"}, **kw)
+                          env={**(BARE_ENV if env is None else env), "SINGLEPANE_PROG": "singlepane"}, **kw)
 
 
 def bash(command):
@@ -99,9 +99,9 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         bindir = base / "bin"
         bindir.mkdir()
-        shim = bindir / "harness"
-        # the console script `harness = singlepane.cli:main`, run from the caller's own directory
-        shim.write_text(f'#!/bin/sh\nSINGLEPANE_PROG=harness PYTHONPATH="{ROOT}" exec "{sys.executable}" -c '
+        shim = bindir / "singlepane"
+        # the console script `singlepane = singlepane.cli:main`, run from the caller's own directory
+        shim.write_text(f'#!/bin/sh\nSINGLEPANE_PROG=singlepane PYTHONPATH="{ROOT}" exec "{sys.executable}" -c '
                         "'import sys; from singlepane.cli import main; sys.exit(main())' \"$@\"\n")
         shim.chmod(0o755)
         self.env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(base), "HARNESS_CONFIG": str(CONFIG_REPO)}
@@ -144,9 +144,9 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         root = self.project("p")
         self.connect(root)
         self.assertEqual(sorted(self.commands(root)), sorted([
-            "harness hook command-gate git-add wait", "harness hook output-gate claude",
-            "harness hook output-gate claude", "harness hook question-first", "harness hook rebuild-agents-md"]))
-        self.assertIn("harness hook output-gate codex", self.commands(root, "hooks.json", ".codex"))
+            "singlepane hook command-gate git-add wait", "singlepane hook output-gate claude",
+            "singlepane hook output-gate claude", "singlepane hook question-first", "singlepane hook rebuild-agents-md"]))
+        self.assertIn("singlepane hook output-gate codex", self.commands(root, "hooks.json", ".codex"))
 
     def test_claude_gate_failure_blocks(self):
         root = self.project("p")
@@ -174,8 +174,8 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
     def test_committed_mode_writes_the_settings_files_a_project_keeps_in_git(self):
         root = self.project("p", hooks="committed")
         self.connect(root)
-        self.assertIn("harness hook command-gate git-add wait", self.commands(root, "settings.json"))
-        self.assertIn("harness hook command-gate git-add wait", self.commands(root, "hooks.json", ".codex"))
+        self.assertIn("singlepane hook command-gate git-add wait", self.commands(root, "settings.json"))
+        self.assertIn("singlepane hook command-gate git-add wait", self.commands(root, "hooks.json", ".codex"))
         self.assertFalse((root / ".claude" / "settings.local.json").exists())
 
     def test_acceptance_8_guards_refuse_git_add_dot_in_a_connected_project(self):
@@ -279,7 +279,7 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         root = self.project("p")
         path = root / ".claude" / "settings.local.json"
         path.parent.mkdir()
-        foreign = {"type": "command", "command": "harness hook notify-done Claude"}
+        foreign = {"type": "command", "command": "singlepane hook notify-done Claude"}
         path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [foreign]}]}}))
         self.connect(root)
         self.connect(root)
@@ -290,7 +290,7 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         path = root / ".claude" / "settings.local.json"
         path.parent.mkdir()
         mine = {"type": "command", "command": "mine.sh", "timeout": 3}
-        old = {"type": "command", "command": "harness hook question-first", "timeout": 10}
+        old = {"type": "command", "command": "singlepane hook question-first", "timeout": 10}
         legacy = {"type": "command", "command": "python3 -I /x/playbook/hooks/rebuild_agents_md.py"}
         path.write_text(json.dumps({"hooks": {
             "UserPromptSubmit": [{"matcher": "x", "hooks": [old, mine]}],
@@ -301,8 +301,8 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         self.assertIn({"matcher": "x", "hooks": [mine]}, hooks["UserPromptSubmit"])
         self.assertIn({"hooks": [mine]}, hooks["SessionStart"])
         commands = self.commands(root)
-        self.assertEqual(commands.count("harness hook question-first"), 1)
-        self.assertEqual(commands.count("harness hook rebuild-agents-md"), 1)
+        self.assertEqual(commands.count("singlepane hook question-first"), 1)
+        self.assertEqual(commands.count("singlepane hook rebuild-agents-md"), 1)
         self.assertFalse([c for c in commands if "playbook/hooks" in c])
         self.assertEqual(commands.count("mine.sh"), 2)
 

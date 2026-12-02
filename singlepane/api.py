@@ -10,7 +10,7 @@ project's own command-gate hook.
 repository below it) and returns the machine; `path` defaults to the machine file of this user. `build_tracker(project)`
 returns the tracker client of one of that machine's projects (`machine.projects[name]`). Operator snippets use these two
 instead of the modules behind them. `load_config` also imports the tracker modules the machine file lists under
-`trackers`, so `build_tracker` finds their trackers. `agent_harness.api` is the same module under the old name.
+`trackers`, so `build_tracker` finds their trackers.
 
 The tracker-plugin API, for a package that registers a tracker (an external package): `register_tracker(name)`
 decorates the factory `factory(project) -> tracker`; `TrackerError` is what a tracker raises; `Access`, `Blocker`,

@@ -30,10 +30,10 @@ def modules(skip=()):
 def test_pyproject_names_the_package_and_the_console_script():
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert meta["project"]["name"] == "singlepane"
-    assert meta["project"]["scripts"] == {"singlepane": "singlepane.cli:main", "harness": "singlepane.cli:main"}
+    assert meta["project"]["scripts"] == {"singlepane": "singlepane.cli:main"}
     entry_module, _, entry_function = meta["project"]["scripts"]["singlepane"].partition(":")
     assert callable(getattr(importlib.import_module(entry_module), entry_function))
-    assert set(meta["tool"]["setuptools"]["packages"]["find"]["include"]) == {"singlepane*", "agent_harness*"}
+    assert set(meta["tool"]["setuptools"]["packages"]["find"]["include"]) == {"singlepane*"}
     assert meta["tool"]["setuptools"]["package-data"].keys() == {"singlepane"}
 
 
@@ -100,7 +100,7 @@ def test_the_package_finder_walks_no_namespace_folders():
     """The PEP 420 finder walks every folder, symlinks included; a task worktree links its agent folder back into the
     tree, so discovery never finishes. Regular packages only."""
     find = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]["packages"]["find"]
-    assert find["include"] == ["singlepane*", "agent_harness*"] and find["namespaces"] is False
+    assert find["include"] == ["singlepane*"] and find["namespaces"] is False
 
 
 @pytest.mark.skipif(uv_binary() is None, reason="needs uv to make the isolated environment")
@@ -108,7 +108,7 @@ def test_an_isolated_install_of_the_real_source_provides_the_console_script_and_
     """Installs this very tree (no copy: a worktree's linked folders are part of what must not hang the build) into a
     fresh environment and runs the installed `harness` from another folder with its own HOME."""
     uv, venv, home = uv_binary(), tmp_path / "venv", tmp_path / "home"
-    machine = home / ".config" / "agent-harness" / "machine.toml"
+    machine = home / ".config" / "singlepane" / "machine.toml"
     machine.parent.mkdir(parents=True)
     machine.write_text('[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "/r"\nkey = "ACME"\n')   # valid, names no repository
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "HARNESS_CONFIG", "SINGLEPANE_CONFIG")}
@@ -122,14 +122,14 @@ def test_an_isolated_install_of_the_real_source_provides_the_console_script_and_
         pytest.skip(f"no build tool reachable: {tool.stderr.strip()[-200:]}")
     done = run(uv, "pip", "install", "-q", "--no-build-isolation", "--python", python, str(ROOT))
     assert done.returncode == 0, done.stderr
-    script = run(str(venv / "bin" / "harness"), "--help")
-    assert script.returncode == 0 and "usage: harness" in script.stdout, script.stderr
+    script = run(str(venv / "bin" / "singlepane"), "--help")
+    assert script.returncode == 0 and "usage: singlepane" in script.stdout, script.stderr
     where = run(python, "-I", "-c", "import singlepane.client as c, pathlib; p = pathlib.Path(c.__file__).parent; "
                 "print(p, (p / 'output_gate.json').is_file())")
     assert where.returncode == 0, where.stderr
     folder, has_data = where.stdout.split()
     assert str(venv) in folder and has_data == "True"
     # a valid machine file that names no repository: the installed command stops with what to set, not with a traceback
-    bare = run(str(venv / "bin" / "harness"), "status")
+    bare = run(str(venv / "bin" / "singlepane"), "status")
     assert bare.returncode != 0 and "Traceback" not in bare.stderr
     assert f"no config repository: set SINGLEPANE_CONFIG (or HARNESS_CONFIG) or `config_repo` in {machine}" in bare.stderr, bare.stderr

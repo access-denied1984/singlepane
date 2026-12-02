@@ -46,9 +46,9 @@ class Base(unittest.TestCase):
         self.base = Path(tempfile.mkdtemp(prefix="retro-triggers-")).resolve()
         self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
         self.home = self.base / "home"
-        (self.home / ".config" / "agent-harness").mkdir(parents=True)
+        (self.home / ".config" / "singlepane").mkdir(parents=True)
         self.data = self.base / "data"
-        self.machine_file = self.home / ".config" / "agent-harness" / "machine.toml"
+        self.machine_file = self.home / ".config" / "singlepane" / "machine.toml"
         self.env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home),
                     "HARNESS_CONFIG": str(SHARED_REPO), "HERMES_HOME": str(self.base / "hermes"),
                     "HARNESS_SWEEP": "true", "HARNESS_SWEEP_LOCK": str(self.base / "sweep.lock"),

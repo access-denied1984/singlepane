@@ -1,5 +1,4 @@
-"""The machine configuration: subscription pools, tiers and limits (`~/.config/singlepane/machine.toml`, or the
-older `~/.config/agent-harness/machine.toml`)."""
+"""The machine configuration: subscription pools, tiers and limits (`~/.config/singlepane/machine.toml`)."""
 import os
 import re
 import tomllib
@@ -12,15 +11,12 @@ from ..accounts.governor import Limits
 from ..core import actions, language as texts
 
 MACHINE_DIR = "singlepane"
-OLD_MACHINE_DIR = "agent-harness"
 MACHINE_FILE = "machine.toml"
 
 
 def machine_dir(home=None):
-    """`~/.config/singlepane` when it holds `machine.toml`, else `~/.config/agent-harness`. The machine file and every
-    sibling file (controls, mode, host lists, backups) live in this one directory, never in both."""
-    base = (Path.home() if home is None else Path(home)) / ".config"
-    return base / MACHINE_DIR if (base / MACHINE_DIR / MACHINE_FILE).is_file() else base / OLD_MACHINE_DIR
+    """`~/.config/singlepane`: the machine file and every sibling file (controls, mode, host lists, backups) live in it."""
+    return (Path.home() if home is None else Path(home)) / ".config" / MACHINE_DIR
 
 
 def default_path(home=None):

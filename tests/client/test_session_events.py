@@ -25,14 +25,14 @@ class SessionEvents(unittest.TestCase):
         self.base = Path(tempfile.mkdtemp(prefix="session-events-")).resolve()
         self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
         self.home = self.base / "home"
-        (self.home / ".config" / "agent-harness").mkdir(parents=True)
+        (self.home / ".config" / "singlepane").mkdir(parents=True)
         self.data = self.base / "data"
         self.env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home),
                     "HARNESS_CONFIG": str(SHARED_REPO), "HERMES_HOME": str(self.base / "hermes")}
         self.bind_store()
 
     def bind_store(self):
-        (self.home / ".config" / "agent-harness" / "machine.toml").write_text(
+        (self.home / ".config" / "singlepane" / "machine.toml").write_text(
             f'[retro]\ntype = "dir"\npath = "{self.data}"\n')
 
     def hook(self, *args, payload):
@@ -104,7 +104,7 @@ class SessionEvents(unittest.TestCase):
         self.assertEqual((done.returncode, self.stored()), (0, []))
 
     def test_event_waits_in_the_outbox_when_the_store_is_unbound(self):
-        (self.home / ".config" / "agent-harness" / "machine.toml").write_text("")
+        (self.home / ".config" / "singlepane" / "machine.toml").write_text("")
         done = self.hook("notify-done", "Claude", payload={"transcript_path": str(self.claude_journal())})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([r["url"] for r in self.outbox()], ["session:claude:u1"])
@@ -114,7 +114,7 @@ class SessionEvents(unittest.TestCase):
         self.assertEqual(self.outbox(), [])
 
     def test_event_waits_in_the_outbox_when_there_is_no_machine_file(self):
-        (self.home / ".config" / "agent-harness" / "machine.toml").unlink()
+        (self.home / ".config" / "singlepane" / "machine.toml").unlink()
         done = self.hook("notify-done", "Claude", payload={"transcript_path": str(self.claude_journal())})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([r["url"] for r in self.outbox()], ["session:claude:u1"])

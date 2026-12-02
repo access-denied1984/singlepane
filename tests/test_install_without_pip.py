@@ -195,13 +195,13 @@ class DoctorChecks(unittest.TestCase):
         self.assertIn("PATH", detail)
 
     def test_harness_command_that_runs_passes(self):
-        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/harness"), \
+        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/singlepane"), \
                 mock.patch("singlepane.core.doctor.sh", return_value=(0, "usage")) as sh:
             self.assertEqual(doctor.harness_command(), (True, ""))
-        self.assertEqual(sh.call_args.args[0], "/x/harness")
+        self.assertEqual(sh.call_args.args[0], "/x/singlepane")
 
     def test_harness_command_that_fails_reports_its_output(self):
-        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/harness"), \
+        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/singlepane"), \
                 mock.patch("singlepane.core.doctor.sh", return_value=(1, "No module named singlepane")):
             ok, detail = doctor.harness_command()
         self.assertFalse(ok)

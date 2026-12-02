@@ -14,10 +14,9 @@ test = ["pytest", "jsonschema>=4"]
 
 [project.scripts]
 singlepane = "singlepane.cli:main"
-harness = "singlepane.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["singlepane*", "agent_harness*"]
+include = ["singlepane*"]
 exclude = ["extras*"]
 # regular packages only: the PEP 420 finder walks every folder, symlinks included, and a task worktree's docs/agents
 # link loops back into the tree

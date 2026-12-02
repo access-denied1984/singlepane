@@ -218,8 +218,8 @@ def playbook_hooks(client, name=None):
 
 
 # Every line a connect writes, for either client: only these (and the scripts they replaced) are connect's to replace.
-# Either command name's line counts as connect's own, so a connect under the other name replaces it.
-GENERATED = {name + HOOK_VERB + command.format(client=client) for name in names.COMMANDS for _, _, command in HOOKS
+# A line under the command's old name counts as connect's own too, so a connect replaces it.
+GENERATED = {name + HOOK_VERB + command.format(client=client) for name in (*names.COMMANDS, *names.REPLACED_COMMANDS) for _, _, command in HOOKS
              for client in ("claude", "codex")}
 
 

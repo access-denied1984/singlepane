@@ -320,7 +320,7 @@ class CliFixture(Fixture):
     def setUp(self):
         super().setUp()
         registry._store_registry.clear()
-        self.machine = self.tmp / ".config" / "agent-harness" / "machine.toml"      # where HOME=tmp finds it
+        self.machine = self.tmp / ".config" / "singlepane" / "machine.toml"      # where HOME=tmp finds it
         self.machine.parent.mkdir(parents=True)
         self.machine.write_text('[pools.c]\nclient = "claude"\n[retro]\ntype = "dir"\npath = "%s"\n'
                                 '[projects.proj]\nrepo = "%s"\nkey = "P"\ndelivery = "push"\n' % (self.tmp / "data", self.tmp))

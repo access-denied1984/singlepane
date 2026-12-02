@@ -1,5 +1,5 @@
 """Every view of the window, rendered under node with the Hermes SDK stubbed: the chips, the page and its five tabs,
-the epic card of the chat, the controls. The scope checks are the two scope checks of the old agent-harness window
+the epic card of the chat, the controls. The scope checks are the two scope checks of the old harness window
 (project controls, capacity) run on this plugin's file."""
 import re
 import subprocess
