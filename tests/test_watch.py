@@ -72,5 +72,12 @@ class Fire(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].args[0], [sys.executable, "-m", "singlepane", "hook", "board-done"])
 
 
+class Observe(unittest.TestCase):
+    def test_the_events_are_appended_before_the_tick_runs(self):
+        order = []
+        watch.observe(None, poll=lambda machine: order.append("events"), tick=lambda config: order.append("tick"))
+        self.assertEqual(order, ["events", "tick"])
+
+
 if __name__ == "__main__":
     unittest.main()

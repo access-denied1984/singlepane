@@ -60,6 +60,17 @@ any other torn line: the inbox is read as bytes.
 - Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
   not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
 
+## GitHub as a source (`singlepane watch`)
+After a feed's ETag changes (and once at start) the watch reads, per GitHub repository, `gh pr list --state all
+--author @me --search "updated:>=<cursor>"` plus every PR a live run holds (a merged PR is not in an open list), and
+appends `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed` and `pr.review_activity` events with ids taken from
+the facts (PR number, head or merge commit, newest unanswered comment). No cursor: every open PR of the owner. The
+cursor and the last head of each open PR are kept in `events/github-state.json` and move only after the events were
+appended, so a crash re-reads the same window and repeats the same ids. `pr.review_activity` counts unresolved review
+threads (GraphQL, paginated) whose last comment is not the owner's. A GitHub that does not answer, an answer that is
+not JSON, or a list that reaches the limit (1000) leaves the cursor and appends `reconcile.subject` for the live
+runs of the project. The events of these kinds have no handler yet: they are recorded as handled.
+
 ## Commands
 `singlepane events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
 `retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. The tick and

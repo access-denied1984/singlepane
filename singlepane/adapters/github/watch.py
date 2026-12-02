@@ -1,6 +1,7 @@
 """GitHub watch (`singlepane watch`, a user service): instead of a public webhook, conditional requests to the owner's
 notifications and to each project repository's events. GitHub answers 304 to an unchanged ETag without counting
-it against the rate limit; a new ETag means something happened (a comment, a review, a push, a merge), and one
+it against the rate limit; a new ETag means something happened (a comment, a review, a push, a merge): the pull
+requests it concerns become `pr.*` events first (`pr_events.py`), then one
 `singlepane tick` runs for the pass (`singlepane hook board-done`, under its lock) and so does an incremental
 `singlepane retro collect` (it takes the pull requests updated since its last run itself, so nothing here names the
 pull request that changed). The first look only learns the ETags. The
@@ -11,6 +12,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+from . import pr_events
 
 MIN_INTERVAL = 60
 API = "https://api.github.com"
@@ -96,8 +99,16 @@ def fire(config=None):
         print(f"singlepane watch: retro collect: {error}", file=sys.stderr)
 
 
+def observe(machine, config=None, poll=None, tick=None):
+    """What a changed feed does: the pull requests it concerns become `pr.*` events (appended before the cursor
+    moves), then the tick runs; a repository that cannot be read leaves its cursor and asks for a reconcile."""
+    (poll or pr_events.poll_all)(machine)
+    (tick or fire)(config)
+
+
 def run(machine, sleep=time.sleep, config=None):
     feeds = Feeds(urls(machine))
     get = github_get(gh_token)
+    pr_events.poll_all(machine)          # no cursor yet: every open PR of the owner is an event
     while True:
-        sleep(feeds.check(get, lambda: fire(config)))
+        sleep(feeds.check(get, lambda: observe(machine, config)))
