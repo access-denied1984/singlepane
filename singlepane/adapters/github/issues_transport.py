@@ -61,6 +61,11 @@ def classify(status, headers, detail):
     return "transient"
 
 
+def unsure(method, reads=False):
+    """The effect of a write that got no usable answer: unknown (a read, a GET or a GraphQL query, changes nothing)."""
+    return "none" if reads or method == "GET" else "unknown"
+
+
 class Transport:
     def __init__(self, token, fetch=None, api=API, size=100):
         self.token, self.fetch, self.api, self.size = token, fetch or urlopen_fetch, api.rstrip("/"), size
@@ -69,10 +74,10 @@ class Transport:
         token = self.token()
         return text.replace(token, "<token>") if token else text
 
-    def failure(self, text, status=None, reason="transient"):
-        return GitHubError(self.redact(text), status, reason)
+    def failure(self, text, status=None, reason="transient", write="none"):
+        return GitHubError(self.redact(text), status, reason, write)
 
-    def send(self, method, path, body=None, query=None):
+    def send(self, method, path, body=None, query=None, reads=False):
         url = path if path.startswith("https://") else self.api + path
         if query:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(query)
@@ -84,15 +89,16 @@ class Transport:
         try:
             status, reply, raw = self.fetch(method, url, headers, data)
         except (OSError, ValueError) as error:
-            raise self.failure(f"{method} {path}: the server is not reachable ({type(error).__name__})") from None
+            raise self.failure(f"{method} {path}: the server is not reachable ({type(error).__name__})",
+                               write=unsure(method, reads)) from None
         if not 200 <= status < 300:
             detail = message_of(raw)
             raise self.failure(f"{method} {path}: HTTP {status}{': ' + detail if detail else ''}", status,
-                               classify(status, reply, detail))
+                               classify(status, reply, detail), unsure(method, reads) if status >= 500 else "none")
         try:
             return (json.loads(raw) if raw else None), reply
         except ValueError:
-            raise self.failure(f"{method} {path}: the answer is not JSON") from None
+            raise self.failure(f"{method} {path}: the answer is not JSON", write=unsure(method, reads)) from None
 
     def get(self, path, query=None):
         return self.send("GET", path, query=query)[0]
@@ -118,8 +124,9 @@ class Transport:
             url, query = found.group(1), None
         raise self.failure(f"GET {path}: more than {MAX_PAGES} pages")
 
-    def graphql(self, query, variables):
-        data, _ = self.send("POST", "/graphql", {"query": query, "variables": variables})
+    def graphql(self, query, variables, write=False):
+        """The `data` of a GraphQL answer; for a mutation (`write`) every failure has an unknown effect."""
+        data, _ = self.send("POST", "/graphql", {"query": query, "variables": variables}, reads=not write)
         if not isinstance(data, dict) or data.get("errors") or not isinstance(data.get("data"), dict):
-            raise self.failure("POST /graphql: the answer has errors or no data")
+            raise self.failure("POST /graphql: the answer has errors or no data", write="unknown" if write else "none")
         return data["data"]

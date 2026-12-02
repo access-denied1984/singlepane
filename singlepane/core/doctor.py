@@ -209,6 +209,20 @@ def tracker_reachable(project, attempts=3, sleep=time.sleep):
     return check
 
 
+def tracker_capabilities(project):
+    """The project's selected tracker inputs against what its client offers: a selected one the client cannot serve
+    is a failure; a method the project does not use is not."""
+    def check():
+        from ..ports import tracker
+        client = tracker.build(project)
+        if project.tracker_notifications == "provider" and not tracker.capability(client, "notifications"):
+            return False, (f"tracker {project.tracker} offers no notifications input, but {project.name} selects it "
+                           "(tracker_notifications = \"provider\"): set tracker_notifications = \"none\"; "
+                           "GitHub's own comments are still read")
+        return True, ""
+    return check
+
+
 def worker_hooks(profiles):
     def check():
         missing = []
@@ -287,4 +301,5 @@ def checks(machine):
     if any(p.delivery == "pr" for p in machine.projects.values()):
         out.append(("GitHub login", True, github))
     out += [(f"tracker of {p.name}", True, tracker_reachable(p)) for p in machine.projects.values()]
+    out += [(f"tracker inputs of {p.name}", False, tracker_capabilities(p)) for p in machine.projects.values()]
     return out

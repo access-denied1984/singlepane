@@ -1,11 +1,12 @@
-# GitHub Issues as a tracker (read side)
+# GitHub Issues as a tracker
 
 `tracker = "github"` reads a project's queue from the issues of its GitHub repository and hands it to the planner
 through `planning_port(project)`; `singlepane tracker epics|cards <project>` and `tick --dry-run` show it without
-starting work. Nothing is written: every write method answers `unsupported` (`write=none`) before a request.
+starting work. Issue writes (create, edit, rename, close, comment, existing labels, status) are listed under
+"Writes"; every other write method answers `unsupported` (`write=none`) before a request.
 
-Code: `singlepane/adapters/github/issues_client.py` (tracker client, factory), `issues_plan.py` (planning port),
-`issues_transport.py` (HTTP, Link pagination, error classes). The repository is the one `gh repo view` names in
+Code: `singlepane/adapters/github/issues_client.py` (tracker client, factory), `issues_writes.py` (writes),
+`issues_plan.py` (planning port), `issues_transport.py` (HTTP, Link pagination, error classes). The repository is the one `gh repo view` names in
 the project's `repo`; the token is the existing `gh auth token` login, read once and never stored or printed.
 `api` overrides the API host.
 
@@ -48,16 +49,66 @@ repository, so a blocker of another repository, or a pull request, is not given 
 (`external-blocker`, no blocker list) and an epic whose member has one is refused (`invalid`). A read that cannot be
 completed raises; it never yields a takeable card. `missing` (404) is reported only after the repository itself reads.
 
+## Writes
+
+| Method | Request | Read-back |
+| --- | --- | --- |
+| `create(title, body)` -> number | `POST /repos/{r}/issues` with `title` and `body` only: no assignees, no labels | the issue is read: title, body, open, unassigned; else `partial` and no number is returned |
+| `create_group(title, body)` -> `"<n>"` | the same | the same |
+| `edit(n, body)`, `rename(n, title)` | `PATCH /issues/{n}` with that one field | the field is read back |
+| `close(n, reason="completed")` | `PATCH /issues/{n}` `state=closed`, `state_reason` `completed` or `not_planned` | state and closure kind |
+| `comment(n, text)` -> `{id, body, url}` | `POST /issues/{n}/comments` | `GET /issues/comments/{id}`: id and body |
+| `label(n, name)` | `POST /issues/{n}/labels` for a label that already exists; `status/*` names are refused | the label is on the issue |
+| `set_status(n, status)`, `labels` mode | `PUT /issues/{n}/labels` with the unrelated labels plus the one mapped label (every other status label leaves) | the exact label set |
+| `set_status(n, status)`, `native` mode | GraphQL `setIssueStatus(input:{issueId,statusId})`; the id is looked up in `Repository.planningStatuses` by the configured name or id | `node(id){... on Issue{status{id name}}}` |
+
+A `set_status` value outside `idea/ready/working/review/done/not_planned`, a status or label the repository does not
+have, an edit that changes assignees and a `create` into an epic are refused before any request. A person assigns issues in
+GitHub; `is_mine` reads the assignment from the issue itself, never from a cached list. `block`, parent edits,
+`look`, `claim`, `release`, `finish`, `batch`, `scenario`, `settle`, `checkpoint*` and `team_docs` stay `unsupported`.
+
+The GraphQL names `planningStatuses` (`PlanningStatus{id name category}`), `setIssueStatus` and `Issue.status` were read
+from the schema of github.com (introspection, no write). No mutation was sent to GitHub: write behaviour is tested on
+the in-memory server, which answers with the documented shapes.
+
+**Uncertain effects.** A write with no usable answer (dropped connection, 5xx, an answer that is not JSON) is `unknown`.
+An idempotent write (edit, rename, close, label, status) is then read back: applied counts as done, not applied is a
+failure with `write=none`, an unreadable state stays `unknown`. A `create` or `comment` is never sent again: the new
+issue is looked up (one new issue of the authenticated login with this exact title and body, number above the newest
+one read before the write) and the new comment (one comment of the login with this exact text after the comments read
+before), and anything else is `unknown`.
+
+**Errors.** `GitHubError` (a `TrackerError`) carries `reason` and `write`; `port_error` turns it into the port record
+(`PartialWrite` for `partial`).
+
+| Reason | Source | `write` |
+| --- | --- | --- |
+| `missing` | 404/410, after the repository itself reads | `none` |
+| `scope` | 401/403, or a 404 while the repository does not read | `none` |
+| `invalid` | 400/422, a refused argument | `none` |
+| `rate_limited` | 429, 403 with an exhausted limit | `none` |
+| `conflict` | 409, a read-back that differs from what was accepted | `none` / `partial` |
+| `unsupported` | a method this adapter does not do | `none` |
+| `transient` | other 5xx, a dropped connection, an unreadable answer | `none` for a read, `unknown` for a write |
+
+**Capability `notifications`.** The client advertises `capabilities = {"notifications": False}`; `notifications()` itself
+raises `unsupported`. The owner's comment job takes the tracker's notifications through
+`ports.tracker.notification_events`, which gives none for a client without the capability or a project with
+`tracker_notifications = "none"`, so it never fails on every pass and GitHub's own comments are still read. `doctor`
+(`tracker inputs of <project>`) fails when a project selects `provider` and the client cannot serve it; methods the
+project does not use are not reported.
+
 ## Settings inventory
 
 | Setting | Type / variants | Default | Consumer |
 | --- | --- | --- | --- |
 | `issue_readiness` | `assigned_ready` \| `ready` | `assigned_ready` | `GitHubPort.refusal` |
-| `issue_status_mode` | `labels` \| `native` | `labels` | `GitHubIssues.status_of` |
+| `issue_status_mode` | `labels` \| `native` | `labels` | `GitHubIssues.status_of`, `Writes.set_status` |
 | `issue_statuses` | table `idea/ready/working/review/done/not_planned` -> name (native: status name or id), one name per status | `status/<name>`; native needs `ready` | status mapping |
 | `issue_ready_label` | label name | `ready-for-work` | native readiness |
 | `not_planned_settles` | bool | `false` | `GitHubPort.settled` |
 | `issue_graph_page_size` | integer 1..100 | `100` | every list read |
+| `tracker_notifications` | `provider` \| `none` | `provider` | `ports.tracker.notification_events`, `doctor.tracker_capabilities` |
 | `tracker_public` | bool | `false` | `ports.tracker.build` wraps the client in `core/public_guard.Guarded`; `actions.perform_reply` |
 
 All are per-project keys of the machine file or `projects/<name>.toml`; the defaults above are the machine
