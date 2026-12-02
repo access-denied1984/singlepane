@@ -10,6 +10,8 @@ from .forgejo_transport import ConfigurationError, Transport, read_token
 
 
 class Forgejo(Transport):
+    vets_rendered_text = False
+
     def __init__(self, api, token, cafile=None):
         super().__init__(api, token, ca_file=cafile)
         self.api = self.base
@@ -95,6 +97,9 @@ class WorkflowForgejo(Forgejo):
     `rename`) are refused, a comment cannot forge the journal markers, and `set_status(number, status)` (the move of
     a run's card) goes through the workflow's guards."""
 
+    vets_rendered_text = True       # its workflow hands every text it renders to `vet` before its first request
+    vet = None                      # set by the guard of a public tracker: `vet(fields)` raises to stop the write
+
     def __init__(self, api, token, cafile, statuses, repo_path=None):
         super().__init__(api, token, cafile)
         try:
@@ -111,7 +116,8 @@ class WorkflowForgejo(Forgejo):
             raise TrackerError(f"Forgejo: {self.base} is not <server>/api/v1/repos/<owner>/<repo>")
         template = Path(self.repo_path) / self.statuses.form.template if self.repo_path else None
         return Workflow(Issues(self, found.group("server"), found.group("repo"), cache=cache), self.statuses,
-                        modules=modules, template=template, batch_probe=batch_probe)
+                        modules=modules, template=template, batch_probe=batch_probe,
+                        vet=self.vet)
 
     def around(self, what):
         raise TrackerError(f"{what} would go around the card process of this project; use workflow() "

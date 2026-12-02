@@ -170,8 +170,10 @@ class Workflow:
     the module scope). `template`: the path of the card template that lists the placeholder lines."""
 
     def __init__(self, issues: Issues, statuses: data.Statuses, *, modules: dict[str, str] | None = None,
-                 template: Path | str | None = None, batch_probe: Callable[..., bool] | None = None):
+                 template: Path | str | None = None, batch_probe: Callable[..., bool] | None = None,
+                 vet: Callable[[dict[str, str]], None] | None = None):
         self.batch_probe = batch_probe
+        self.vet = vet          # checks the text a write is about to send; raises to stop it (a public tracker)
         self.issues, self.statuses, self.form = issues, statuses, statuses.form
         self.transport = issues.transport
         self.relations = Relations(issues, ParentLine(self.form.parent_pattern, self.form.parent_template))
@@ -635,6 +637,12 @@ class Workflow:
 
     # -- writing ----------------------------------------------------------------------------------------------
 
+    def vetted(self, **fields: str) -> None:
+        """Hands the text a write will send, as rendered, to the check of the workflow; called before the write's
+        first request, so a refusal leaves the tracker as it was."""
+        if self.vet is not None:
+            self.vet(fields)
+
     def set_status(self, reference: Task | int | str, status: str) -> Task:
         self.check_status(status)
         task = self.resolve(reference)
@@ -644,6 +652,7 @@ class Workflow:
         labels = self.issues.labels()
         self.label_id(labels, self.form.status_scope + status)
         body = self.execution_body(task.body, status)
+        self.vetted(body=body, label=self.form.status_scope + status)
         steps = Steps(self, f"#{task.number}", f"set_status(#{task.number}, {status!r})")
         if status in self.statuses.restart:
             task = self.patch_body(task, body, steps, "restart")
@@ -667,6 +676,8 @@ class Workflow:
         self.check_body(task.label, task.body, self.working)
         labels = self.issues.labels()
         self.label_id(labels, self.form.status_scope + self.working)
+        self.vetted(body=self.execution_body(self.with_executor(task.body, executor), self.working),
+                    journal=self.form.claim_prefix + executor, label=self.form.status_scope + self.working)
         steps = Steps(self, f"#{task.number}", f"claim(#{task.number}, {executor!r})")
         try:
             steps("claim", executor, lambda: self.claims.claim(task.number, executor))
@@ -711,6 +722,8 @@ class Workflow:
         labels = self.issues.labels()
         self.label_id(labels, self.form.status_scope + status)
         body = self.execution_body(task.body, status)
+        self.vetted(restart_body=body, body=self.execution_body(self.with_executor(task.body, None), status),
+                    journal=self.form.release_prefix + executor, label=self.form.status_scope + status)
         steps = Steps(self, f"#{task.number}", f"release(#{task.number}, {executor!r}, {status!r})")
         if status in self.statuses.restart:
             task = self.patch_body(task, body, steps, "restart")
@@ -730,6 +743,7 @@ class Workflow:
             self.check_readiness(task.label, text)
         restart = any(status in self.statuses.restart for status in task.statuses)
         text = self.with_execution(text, False if restart else self.execution_started(task.body))
+        self.vetted(body=text)
         return self.task_of(self.issues.set_body(task.number, text))
 
     def set_modules(self, reference: Task | int | str, modules: Sequence[str]) -> Task:
@@ -737,6 +751,7 @@ class Workflow:
         names = self.check_modules(modules)
         labels, scope = self.issues.labels(), self.form.module_scope
         wanted = [self.label_id(labels, scope + name) for name in names]
+        self.vetted(labels="\n".join(scope + name for name in names))
         return self.task_of(self.issues.replace_labels(
             task.number, lambda label: label.get("name", "").startswith(scope), wanted))
 
@@ -745,6 +760,7 @@ class Workflow:
         if task.task_id is None:
             raise self.refuse(f"#{task.number}: the title has no ID", "no_title_id", task=task)
         title = f"{task.task_id}{self.form.title_separator}{self.check_name(name)}"
+        self.vetted(title=title)
         return self.task_of(self.issues.set_title(task.number, title))
 
     def create(self, task_id: str, name: str, status: str, body: str, modules: Sequence[str],
@@ -770,6 +786,9 @@ class Workflow:
         self.check_transition(pending, status, blockers)
         self.check_body(task_id, body, status)
         text = self.relations.line.render(self.execution_body(body, status), parent_task.number if parent_task else None)
+        self.vetted(title=f"{task_id}{self.form.title_separator}{name}", body=text,
+                    journal=self.form.owner_word_prefix + " ".join(owner_word.split()),
+                    labels="\n".join([self.form.status_scope + status, *(self.form.module_scope + m for m in modules)]))
         issue = self.issues.create(f"{task_id}{self.form.title_separator}{name}", text, label_ids)
         task = self.task_of(issue)
         steps = Steps(self, f"#{task.number}", f"by hand: finish the card #{task.number} (links, state, owner word)")

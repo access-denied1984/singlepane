@@ -316,39 +316,40 @@ def test_github_client_sends_no_request_for_a_blocked_write(listed):
     assert requests == []
 
 
-# ---- text the adapter renders from the stored card
+# ---- text the adapter renders itself
 
-@pytest.mark.parametrize("call", [
+RENDERING = [
     lambda c: c.set_status(5, "Done"), lambda c: c.claim(5, "me"), lambda c: c.close(5),
-    lambda c: c.block(5, 6), lambda c: c.block(6, 5)])
-def test_stored_card_text_is_checked_before_a_rendering_write(client, listed, call):
-    client.stored = {5: {"title": "clean", "body": "line\nsee ACME-secret here"}}
+    lambda c: c.block(5, 6), lambda c: c.release(5, "me"), lambda c: c.finish(5, "me")]
+
+
+@pytest.mark.parametrize("call", RENDERING)
+def test_a_rendering_write_of_a_client_that_cannot_check_its_text_is_refused(client, listed, call):
     built = tracker.build(project(tracker_public=True))
-    with pytest.raises(public_guard.Blocked) as stopped:
+    with pytest.raises(public_guard.Blocked, match="cannot be checked"):
         call(built)
     assert client.calls == []
-    assert "stored" in str(stopped.value) and "acme-secret" not in str(stopped.value).lower()
 
 
-def test_clean_stored_card_proceeds(client, listed):
-    client.stored = {5: {"title": "clean", "body": "fine"}}
-    built = tracker.build(project(tracker_public=True))
-    built.set_status(5, "Done")
-    assert [c[0] for c in client.calls] == ["set_status"]
-
-
-def test_unreadable_stored_card_blocks(client, listed):
-    built = tracker.build(project(tracker_public=True))
-    with pytest.raises(public_guard.Blocked, match="cannot be read"):
-        built.set_status("unreadable", "Done")
-    assert client.calls == []
-
-
-def test_bulk_publish_checks_stored_card_before_the_first_write(client, listed):
-    client.stored = {5: {"body": "acme-secret"}}
-    with pytest.raises(public_guard.Blocked):
+def test_bulk_publish_refuses_a_rendering_write_before_the_first_write(client, listed):
+    with pytest.raises(public_guard.Blocked, match="cannot be checked"):
         public_guard.publish_all(project(tracker_public=True), [("create", ("a", "clean")), ("set_status", (5, "Done"))])
     assert client.calls == []
+
+
+def test_a_client_that_checks_its_rendered_text_is_given_the_check_and_proceeds(listed):
+    class Checking(Recorder):
+        vets_rendered_text = True
+        vet = None
+
+    inner = Checking()
+    built = public_guard.Guarded(inner, project(tracker_public=True))
+    assert callable(inner.vet)
+    with pytest.raises(public_guard.Blocked):
+        inner.vet({"body": "ACME-secret"})
+    inner.vet({"body": "fine"})
+    built.set_status(5, "Done")
+    assert [c[0] for c in inner.calls] == ["set_status"]
 
 
 def test_nested_key_is_not_echoed(client, listed):

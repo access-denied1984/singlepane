@@ -74,6 +74,11 @@ loading, case-insensitive substrings (the text is also folded to NFKC and stripp
 - Checked before any request: every string of a write's arguments, i.e. the rendered title, body and comment, label
   and status names, and any embedded metadata (an HTML comment in a body is part of the body). A bulk entry point,
   `public_guard.publish_all(project, writes)`, checks every write of a batch before sending the first.
+- Text an adapter renders itself (status change, claim, release, finish, settle, close, block; for Forgejo also the
+  execution marker, the executor line, the journal comments and the labels): the guard installs its check on the
+  client (`vet`), and the card process hands it the final strings before its first request, label changes
+  included, so the check sees what is sent. A client that cannot do this is refused for these writes, and so is
+  `publish_all` (the final text exists only when the write runs, after the earlier ones).
 - Fail closed: with the setting on, an absent, unreadable or empty list blocks every write, clean text included.
 - Refused as not covered: a payload that is not text (bytes, a file, so attachments), and any method the guard does
   not know (for Forgejo `workflow`, `handoff_port`, `attach`).
