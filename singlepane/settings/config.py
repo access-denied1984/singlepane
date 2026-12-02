@@ -9,6 +9,7 @@ from ..adapters.forgejo import workflow_data
 from ..accounts import assign
 from ..accounts.governor import Limits
 from ..core import actions, language as texts
+from . import roles as role_data
 
 MACHINE_DIR = "singlepane"
 MACHINE_FILE = "machine.toml"
@@ -157,6 +158,9 @@ class Project:
     tracker_notifications: str = "provider"     # "provider": the tracker's own notifications are an input | "none": not an input
     tracker_public: bool = False                # the tracker is public: outgoing text is checked against the private-name list
     merge_approval: str = "github"              # "github": a PR counts as approved by GitHub's reviews | "run_review": by the run's last GO on its head
+    role_preset: str = role_data.DEFAULT_PRESET   # the preset of roles the project runs (`role_presets`, machine file or harness.toml)
+    roles: role_data.Graph = field(default_factory=lambda: role_data.shipped()[role_data.DEFAULT_PRESET])   # its graph; a
+    #                                 project's own `[roles.<role>]` table replaces the preset (settings/roles.py)
 
 
 @dataclass(frozen=True)
@@ -170,6 +174,7 @@ class Machine:
     retro: dict = field(default_factory=dict)
     review_other_account: str = assign.OTHER_ACCOUNT_DEFAULT   # `[review] other_account`: "prefer" | "require"
     language: dict = field(default_factory=lambda: language_settings({}))   # `[language]` of the machine and harness.toml
+    role_presets: dict = field(default_factory=role_data.shipped)   # preset name -> role graph: the shipped ones, then `[role_presets]`
 
 
 def status_event(statuses, event):
@@ -380,6 +385,23 @@ def pool_of(name, spec):
     return Pool(name, client, spec.get("binary", client), dict(spec.get("env", {})), **extra)
 
 
+def project_roles(name, spec, presets, repo):
+    """`role_preset` and `roles` of one project: its own `[roles.<role>]` table, else the preset it names (`default`
+    when it names none); every brief must be found."""
+    try:
+        if "roles" in spec:
+            graph = role_data.parse_graph(name, spec["roles"])
+        else:
+            graph = presets.get(spec.get("role_preset", role_data.DEFAULT_PRESET))
+            if graph is None:
+                raise role_data.RoleError(f"role_preset {spec['role_preset']!r} is not a preset; "
+                                          f"the presets are {', '.join(sorted(presets))}")
+        role_data.check_briefs(graph, repo)
+    except role_data.RoleError as error:
+        raise ConfigError(f"project {name}: {error}") from None
+    return {"role_preset": graph.name, "roles": graph}
+
+
 def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
     """The machine, with the shared settings of the config repository below it. `shared=None` reads no shared file."""
     global _active
@@ -412,6 +434,10 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
     try:
         other_account = assign.check_other_account(raw.get("review", {}).get("other_account", assign.OTHER_ACCOUNT_DEFAULT))
     except ValueError as error:
+        raise ConfigError(str(error)) from None
+    try:
+        role_presets = {**role_data.shipped(), **role_data.parse_presets(raw.get("role_presets", {}))}
+    except role_data.RoleError as error:
         raise ConfigError(str(error)) from None
     projects = {}
     for name, spec in raw.get("projects", {}).items():
@@ -459,6 +485,7 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
                 workflow_data.parse_statuses(spec["statuses"])
             except workflow_data.StatusesError as error:
                 raise ConfigError(f"project {name}: {error}") from None
+        spec = dict(spec, **project_roles(name, spec, role_presets, root))
         spec.pop("team_docs", None)   # read by scripts/sync-team-docs.py, not by the harness
         known = {f.name for f in fields(Project)} - {"name"}
         unknown = sorted(set(spec) - known)
@@ -468,4 +495,4 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         projects[name] = Project(name=name, **spec)
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"),
                    tuple(raw.get("trackers", ())), dict(raw.get("retro", {})), other_account,
-                   language_settings(raw.get("language", {})))
+                   language_settings(raw.get("language", {})), role_presets)

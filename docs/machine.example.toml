@@ -51,6 +51,19 @@ tracker = "en"        # cards and tracker comments
 code = "en"           # code, comments in code, commits
 colleagues = "en"     # PR texts and replies
 
+# Roles as data (settings/roles.py). A preset is a chain of roles; the shipped `default` is worker -> reviewer
+# (singlepane/defaults/role_presets.toml). A table here, or in harness.toml, replaces the preset of the same name or adds
+# one; a project picks it with `role_preset = "<name>"` or holds its own `[roles.<role>]` tables; with neither it runs
+# `default`. `brief`: a path in the config repository, else the shipped file of that name (defaults/roles/).
+# [role_presets.lean.worker]
+# brief = "roles/worker.md"
+# pool_rule = "least_busy"          # least_busy | other_account (a pool other than the writer's)
+# verdicts = ["done"]               # go, no_go, pass, fail, done, escalate
+# on = { done = "next" }            # next | a role; no_go and fail need a role; escalate has no route
+# round_limit = 3                   # failed or negative results routed on before `on_limit`
+# on_limit = "owner_item"
+# # also: model, effort, enabled (false: skipped to the successor), after (the one role before it)
+
 # One table per project whose cards this machine runs (`singlepane kanban start <project> <number>`).
 [projects.study-app]
 repo = "~/work/study-app"
