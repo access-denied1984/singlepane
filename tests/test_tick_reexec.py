@@ -117,6 +117,7 @@ class Tick:
             self.execs.append((path, argv, list(self.inheritable_now())))
             raise Exec
         patches = [(cli, 'controls_path_of_mode', lambda mode: self.controls_file),
+                   (cli, 'REVIEW_DRAFTS', self.tmp_path / 'pending.json'),   # never the real home's draft file
                    (cli, 'state_dir_of', lambda repo: self.tmp_path / 'state' / Path(repo).name),
                    (cli, 'active_runs', lambda machine, project=None: 0),
                    (cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}),
