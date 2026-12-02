@@ -806,10 +806,20 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
     return s
 
 
-def pull_moved_branch(project, s, worktree):
-    """After a rejected push of a sync run: merge the PR branch's new remote commits into the worktree, run the
-    check and push. Returns None when pushed, else the message for the worker (a conflict, a failed check)."""
-    git(worktree, "fetch", "-q", "origin", s["branch"])
+def take_in_remote_branch(project, s, worktree, base):
+    """Before a push: when `origin/<branch>` has commits the worktree lacks (the stack sync, a colleague), merge it with
+    an ordinary merge commit, never a rebase or a force, and run the check on the result. Returns None when the
+    worktree is ready to push, else the message for the worker (a conflict, a failed check). `base`: what `{base}` of
+    the project check stands for."""
+    fetched = subprocess.run(["git", "-C", str(worktree), "fetch", "-q", "origin", s["branch"]],
+                             capture_output=True, text=True)
+    if fetched.returncode:
+        if git(worktree, "ls-remote", "--heads", "origin", s["branch"]):
+            raise KanbanError(f"{s['id']}: fetch of {s['branch']} failed: {fetched.stderr.strip()[-300:]}")
+        return None      # the branch is not on the remote yet: nothing to take in
+    if not subprocess.run(["git", "-C", str(worktree), "merge-base", "--is-ancestor", f"origin/{s['branch']}", "HEAD"],
+                          capture_output=True).returncode:
+        return None
     merged = subprocess.run(["git", "-C", str(worktree), "merge", "-q", "--no-edit", f"origin/{s['branch']}"],
                             capture_output=True, text=True)
     if merged.returncode:
@@ -818,11 +828,19 @@ def pull_moved_branch(project, s, worktree):
         return (f"The PR branch got new commits while you worked and they conflict with the merge ({files}). Run "
                 f"`git merge origin/{s['branch']}`, resolve, commit, then request review again.")
     if project.verify:
-        code, tail = shell(project.verify.replace("{base}", f"origin/{s['target']}"), worktree)
+        code, tail = shell(project.verify.replace("{base}", base), worktree)
         if code:
             return f"The check failed after taking in the new commits of the PR branch:\n\n```\n{tail[-800:]}\n```"
-    git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
     return None
+
+
+def pull_moved_branch(project, s, worktree):
+    """After a rejected push of a sync run: merge the PR branch's new remote commits into the worktree, run the
+    check and push. Returns None when pushed, else the message for the worker (a conflict, a failed check)."""
+    problem = take_in_remote_branch(project, s, worktree, f"origin/{s['target']}")
+    if problem is None:
+        git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
+    return problem
 
 
 def sync_ready(project, state_dir, s, notify):
@@ -948,7 +966,7 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
                              'or infrastructure, set its "verdict" to "owner" (the orchestrator then settles it). '
                              "Rewrite the assessment file and the owner question file, commit, and request review again.",
                              notify)
-    text = handoff(shown or {}, s['worker'])
+    text = run_pr_text(s, shown)
     problem = pr_text_problem(text, language.settings_of(project)['colleagues'])
     if problem:
         return verify_failed(project, state_dir, s, problem, notify)
@@ -1048,6 +1066,9 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
         return verify_failed(project, state_dir, s, problem, notify)
     s.pop("awaiting", None)
     worktree = Path(s["worktree"])
+    problem = take_in_remote_branch(project, s, worktree, s["base_sha"])
+    if problem:
+        return verify_failed(project, state_dir, s, problem, notify)
     git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
     posted = 0
     for item in assessment:
@@ -1203,11 +1224,27 @@ def board_tasks(task_ids):
 
 
 def handoff(shown, profile):
-    """The most recent worker review handoff's PR text, never the owner summary."""
-    for run in reversed(shown.get("runs", [])):
-        if run.get("profile") == profile and run.get("outcome") == "review_requested":
-            return (run.get("metadata") or {}).get("pr_text")
+    """The newest worker review handoff's PR text, never the owner summary. `shown`: one board task or a list of them
+    (the tasks of a run); the newest run is by start time, then by position."""
+    tasks = [shown] if isinstance(shown, dict) else list(shown)
+    runs = [run for task in tasks for run in task.get("runs", [])]
+    runs.sort(key=lambda run: int(run.get("started_at") or 0))
+    for run in reversed(runs):
+        text = (run.get("metadata") or {}).get("pr_text") if run.get("profile") == profile \
+            and run.get("outcome") == "review_requested" else None
+        if text:
+            return text
     return None
+
+
+def run_pr_text(s, shown):
+    """The PR text written anywhere in the run: the newest worker handoff over the last board task and the earlier
+    tasks of the run (a service task such as the open items one comes last and has none)."""
+    shown = shown or {}
+    shown_id = (shown.get("task") or {}).get("id")
+    earlier = board_tasks([task_id for task_id in s.get("tasks", []) if task_id != shown_id])
+    tasks = [*earlier, shown] if shown else earlier
+    return handoff(tasks, s["worker"])
 
 
 SCRIPT_LANGUAGES = {
@@ -1430,7 +1467,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     save(state_dir, s)
     if local:                  # the merge into the local target, not a push and a pull request
         return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
-    text = handoff(shown, s["worker"])
+    text = run_pr_text(s, shown)
     problem = pr_text_problem(text, language.settings_of(project)["colleagues"])
     if problem:
         return verify_failed(project, state_dir, s, problem, notify)
@@ -1445,6 +1482,10 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         save(state_dir, s)
         notify(say("declined", ref=s["ref"], title=s["title"], branch=s["branch"]))
         return s["phase"]
+    problem = take_in_remote_branch(project, s, worktree, s["base_sha"])
+    if problem:
+        return verify_failed(project, state_dir, s, problem, notify)
+    head = git(worktree, "rev-parse", "HEAD")
     git(worktree, "push", "-q", "-u", "origin", f"HEAD:refs/heads/{s['branch']}")
     # a PR on the release goes to the newest release branch, never to an older one the card was cut from; an
     # older one the newest does not contain needs a person (its changes would be lost or doubled)
@@ -1495,7 +1536,10 @@ def pr_body(ref, link, summary, verify, stacked, number=None, github=False):
     """The reviewed PR text with the harness's verified project check and stack notes. `number`: the issue the PR
     names by a plain mention. `github`: no closing keyword is left anywhere in the text (projection.mention),
     whether or not the issue number is known."""
-    lines = [f"[{ref}]({link})" if link else f"[{ref}]", *([f"Issue #{number}"] if number else []), "", summary.strip()]
+    summary = re.sub(r"\A\s*Title:[^\n]*\n", "", summary.strip() + "\n", count=1).strip()
+    own = re.match(r"\[[^\]]*\]\(" + re.escape(link) + r"\)", summary) if link else None
+    lines = [*([] if own else [f"[{ref}]({link})" if link else f"[{ref}]"]), *([f"Issue #{number}"] if number else []),
+             *([""] if not own or number else []), summary]
     if verify:
         lines += ["", f"- `{verify}` — passed (exit 0)."]
     else:
