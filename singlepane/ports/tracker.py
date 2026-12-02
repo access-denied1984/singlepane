@@ -65,6 +65,20 @@ class TrackerError(Exception):
         self.status = status
 
 
+def capability(client, name):
+    """Whether the client offers an optional input (`capabilities[name]`); a client with no record offers all of them."""
+    return getattr(client, "capabilities", {}).get(name, True)
+
+
+def notification_events(project, client):
+    """The tracker's notifications for the owner's comment job, or none when the project does not use them
+    (`tracker_notifications = "none"`) or the client does not offer them: `doctor` names that choice, and the
+    job goes on with GitHub's own comments instead of failing on every pass."""
+    if project.tracker_notifications == "none" or not capability(client, "notifications"):
+        return []
+    return client.notifications()
+
+
 FACTORIES = {}
 BUILTIN = {"forgejo": "singlepane.adapters.forgejo.client", "github": "singlepane.adapters.github.issues_client"}
 

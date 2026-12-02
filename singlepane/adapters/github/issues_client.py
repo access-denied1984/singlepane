@@ -1,23 +1,23 @@
 """The GitHub Issues tracker client, and the factory that registers it under `github` (contract: docs/github-issues.md).
 
-Read-only: the issues of one repository, their `status/*` labels (or Project status), assignees, dependencies and
-sub-issues, over the REST API and one GraphQL query. Every method that would write answers `unsupported` before any
-request. The planning port (`issues_plan.py`) turns these reads into cards.
+The issues of one repository, their `status/*` labels (or native status), assignees, dependencies and sub-issues,
+over the REST API and GraphQL. Reads are here, issue writes in `issues_writes.py`; every other method answers
+`unsupported` before any request. The planning port (`issues_plan.py`) turns the reads into cards.
 """
 import re
 import subprocess
 
-from ...ports.errors import PortError
+from ...ports.errors import PartialWrite, PortError
 from ...ports.tracker import TrackerError, register
 from ...settings.config import ambiguous_issue_status, issue_status_names
 from .issues_transport import API, GitHubError, Transport
+from .issues_writes import STATUS_PREFIX, Writes
 from .watch import repo_slug as _repo_slug
 
 STATUS_QUERY = """query($owner:String!,$name:String!,$after:String,$size:Int!){repository(owner:$owner,name:$name){
 issues(states:OPEN,first:$size,after:$after){pageInfo{hasNextPage endCursor} nodes{number status{id name}}}}}"""
-STATUS_PREFIX = "status/"
-UNSUPPORTED = ("create create_group edit rename close comment set_status block label look claim release finish batch "
-               "scenario settle checkpoint_dependencies checkpoint_blockers checkpoint team_docs notifications").split()
+UNSUPPORTED = ("block look claim release finish batch scenario settle checkpoint_dependencies checkpoint_blockers "
+               "checkpoint team_docs notifications").split()
 
 
 def repo_slug(repo):
@@ -38,7 +38,8 @@ def gh_token(repo):
 
 def port_error(error):
     """The port error record of a provider failure (ports/errors.py): its class is the code, the effect `write`."""
-    return PortError(error.reason, str(error), error.write, {"status": error.status}, kind="GitHubError")
+    record = PartialWrite if error.write == "partial" else PortError
+    return record(error.reason, str(error), error.write, {"status": error.status}, kind="GitHubError")
 
 
 def incomplete(what):
@@ -74,7 +75,9 @@ def unsupported(name):
     return refuse
 
 
-class GitHubIssues:
+class GitHubIssues(Writes):
+    capabilities = {"notifications": False}     # the tracker's own notifications are not an input of this adapter
+
     def __init__(self, project, repo, token, fetch=None):
         self.project, self.repo = project, repo
         clash = ambiguous_issue_status(project.issue_statuses)
@@ -120,8 +123,10 @@ class GitHubIssues:
         return self._me
 
     def is_mine(self, number):
+        """Whether the authenticated login is assigned: read from the issue itself, never from a cached list, so an
+        assignment a person made in GitHub is seen."""
         mine = self.me()["login"].lower()
-        return mine in {a["login"].lower() for a in self.record(number)["assignees"]}
+        return mine in {a["login"].lower() for a in self.read(number)["assignees"]}
 
     def url(self, number):
         return self.record(number)["html_url"]
@@ -137,9 +142,14 @@ class GitHubIssues:
         return "pull_request" not in row and self.own(row)
 
     def record(self, number):
-        """The issue `number` as a provider record; a pull request of that number is no issue (`missing`)."""
+        """The issue `number` as a provider record, from the open list when that is read; a pull request of that
+        number is no issue (`missing`)."""
         if self._open is not None and number in self._open:
             return self._open[number]
+        return self.read(number)
+
+    def read(self, number, raw=False):
+        """The issue `number` as GitHub answers now (`raw`: the payload as sent, with its `comments` count)."""
         try:
             data = self.http.get(f"/repos/{self.repo}/issues/{number}")
         except GitHubError as error:
@@ -150,7 +160,7 @@ class GitHubIssues:
             raise GitHubError(f"GitHub Issues: #{number} is not an issue of {self.repo}", 404, "missing")
         if data["number"] != number:
             raise incomplete(f"the answer for #{number}")
-        return normalized(complete(data, f"issue #{number}"))
+        return complete(data, f"issue #{number}") if raw else normalized(complete(data, f"issue #{number}"))
 
     def issue(self, number):
         return self.record(number)
@@ -214,7 +224,8 @@ class GitHubIssues:
         """The semantic status of an open issue, or None when it has none, an unknown one or several."""
         if self.project.issue_status_mode == "native":
             return self.native_statuses().get(record["number"])
-        found = [label["name"] for label in record["labels"] if label["name"].startswith(STATUS_PREFIX)]
+        found = [label["name"] for label in record["labels"]
+                 if label["name"].startswith(STATUS_PREFIX) or label["name"].strip().casefold() in self.names_of]
         return self.names_of.get(found[0].strip().casefold()) if len(found) == 1 else None
 
     def native_statuses(self):

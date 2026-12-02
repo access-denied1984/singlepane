@@ -1,5 +1,5 @@
-"""The GitHub Issues tracker client and its planning port: read-only, over the in-memory server of
-`fakes/github_server.py` (shapes read from the real API)."""
+"""The GitHub Issues tracker client and its planning port: the reads (the writes: test_github_writes.py), over the
+in-memory server of `fakes/github_server.py` (shapes read from the real API)."""
 import dataclasses
 import json
 
@@ -128,17 +128,15 @@ def test_reachable_me_and_is_mine_ignore_case():
     assert client.is_mine(1) and not client.is_mine(2)
 
 
-def test_no_method_writes_to_github():
+def test_a_method_without_a_write_makes_no_request():
     server = Server().add(ready(1))
     client, _ = make(server)
-    for call in (lambda: client.create("t", "b"), lambda: client.close(1), lambda: client.comment(1, "x"),
-                 lambda: client.edit(1, "b"), lambda: client.rename(1, "t"), lambda: client.set_status(1, "ready"),
-                 lambda: client.block(1, 2), lambda: client.label("1", "x"), lambda: client.claim(1, "e"),
-                 lambda: client.create_group("t", "b")):
+    for call in (lambda: client.block(1, 2), lambda: client.claim(1, "e"), lambda: client.finish(1, "e"),
+                 lambda: client.settle(1, "done", "e")):
         with pytest.raises(GitHubError) as caught:
             call()
         assert caught.value.reason == "unsupported" and caught.value.write == "none"
-    assert server.writes() == [] and not [m for m, _ in server.log if m != "GET"]
+    assert server.log == []
 
 
 def test_notifications_are_unsupported_not_empty():

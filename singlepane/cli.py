@@ -289,7 +289,8 @@ def pin_comments(project, pr_fixes):
     """The owner's job `comments_to_me` (comments_to_me.py) for one project: GitHub and the tracker's notifications."""
     me = subprocess.run(["gh", "api", "user", "--jq", ".login"], cwd=project.repo, check=True, capture_output=True,
                         text=True).stdout.strip()
-    return comments_to_me.run(comments_to_me.GhApi(project.repo), me, tracker.build(project).notifications(),
+    return comments_to_me.run(comments_to_me.GhApi(project.repo), me,
+                              tracker.notification_events(project, tracker.build(project)),
                               state_dir_of(project.repo) / "comments-to-me.json", comments_to_me.corkboard_pin,
                               pr_fixes=pr_fixes, now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                               tracker=project.tracker)
