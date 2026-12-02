@@ -151,6 +151,17 @@ class MovedBranch(unittest.TestCase):
         self.assertIn("a.txt", message)
         self.assertEqual(self.run_git(self.mine, "status", "--porcelain"), "")      # the merge was aborted
 
+    def test_a_lock_only_conflict_with_the_new_commits_is_regenerated_and_pushed(self):
+        from singlepane.core import kanban_run
+        self.project = type("P", (), {"verify": None, "regenerate_on_conflict": (
+            {"paths": ("a.txt",), "command": "echo regenerated > a.txt"},)})()
+        (self.theirs / "a.txt").write_text("theirs\n")
+        self.run_git(self.theirs, "commit", "-qam", "t"); self.run_git(self.theirs, "push", "-q", "origin", "HEAD:feat")
+        (self.mine / "a.txt").write_text("mine\n")
+        self.run_git(self.mine, "commit", "-qam", "m")
+        self.assertIsNone(kanban_run.pull_moved_branch(self.project, self.s, self.mine))
+        self.assertEqual(self.run_git(self.remote, "show", "feat:a.txt"), "regenerated")
+
 
 class FixCountsForTheInterval(unittest.TestCase):
     def test_a_started_fix_sets_the_last_start_of_the_work_mode(self):

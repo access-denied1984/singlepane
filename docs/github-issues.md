@@ -111,6 +111,7 @@ project does not use are not reported.
 | `tracker_notifications` | `provider` \| `none` | `provider` | `ports.tracker.notification_events`, `doctor.tracker_capabilities` |
 | `tracker_public` | bool | `false` | `ports.tracker.build` wraps the client in `core/public_guard.Guarded`; `actions.perform_reply` |
 | `statuses.events` (for GitHub) | table `started`, `fix`, `published`, `pr_open`, `merged` -> semantic status | none: an event with no entry moves nothing | `core/projection.propose` |
+| `regenerate_on_conflict` | array of tables `{paths = [glob, ...], command = "..."}` | `[]` (every conflict goes to a worker) | `core/regenerate.resolve`, used by `core/stack_sync.RealGit.merge_and_check`, `kanban_run.pull_moved_branch` and the stacked merges of `kanban_run.start`; the machine file's `[projects.<name>]` key replaces the whole list |
 | `approvals.tracker_move` (controls) | `ask` \| `auto` | `auto` | `core/projection.process` through `approvals.gate` |
 
 All are per-project keys of the machine file or `projects/<name>.toml`; the defaults above are the machine

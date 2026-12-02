@@ -131,6 +131,8 @@ class Project:
     allocation_resources: list = field(default_factory=list)   # `initialResources` of that request: what the server hands out
     skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
+    regenerate_on_conflict: tuple = ()   # [{paths: (glob, ...), command}]: a merge conflicting only in these generated files is
+    #                                      finished by the command, without a worker (core/regenerate.py)
     comments: bool | list = True    # True: every kind; False: none; a list of kinds: design, decision, accepted, delivered
     branch_type: str = "feat"       # PR branch `<branch_type>/<key>-<n>/<slug>` (delivery = "pr")
     areas: tuple = ()               # PR reviewers by changed path: [{name, paths, reviewers}] (pr_rules.py)
@@ -300,6 +302,23 @@ def check_issue_settings(name, spec):
                           "(an unset status keeps `status/<name>`), so a status cannot be read unambiguously")
 
 
+def regenerate_rules(name, value):
+    """`regenerate_on_conflict` of one project: a list of `{paths: [glob, ...], command}`, as a tuple of such tables."""
+    bad = f"project {name}: regenerate_on_conflict is a list of {{paths = [globs], command = \"...\"}}, not {value!r}"
+    if not isinstance(value, (list, tuple)):
+        raise ConfigError(bad)
+    rules = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise ConfigError(bad)
+        paths, command = entry.get("paths"), entry.get("command")
+        if not (set(entry) == {"paths", "command"} and isinstance(paths, (list, tuple)) and paths
+                and all(isinstance(p, str) and p for p in paths) and isinstance(command, str) and command.strip()):
+            raise ConfigError(bad)
+        rules.append({"paths": tuple(paths), "command": command})
+    return tuple(rules)
+
+
 def checked_settings(name, spec):
     """`remote`, `commit_author` and `deliveries` of one project, validated; the table's lists become tuples."""
     if not isinstance(spec.get("remote", ""), str):
@@ -325,6 +344,7 @@ def checked_settings(name, spec):
             raise ConfigError(f"project {name}: `allocations` names a server for the step `qa`, so it needs "
                               + ", ".join(lacking))
     check_issue_settings(name, spec)
+    spec = dict(spec, regenerate_on_conflict=regenerate_rules(name, spec.get("regenerate_on_conflict", ())))
     table = spec.get("deliveries", {})
     if not isinstance(table, dict) or any(
             not isinstance(prefixes, list) or not prefixes or not all(isinstance(p, str) and p for p in prefixes)
