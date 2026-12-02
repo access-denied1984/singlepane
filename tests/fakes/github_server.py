@@ -176,7 +176,7 @@ class Server:
         variables = request["variables"]
         text = request["query"].replace(" ", "")
         if "planningStatuses" in text:
-            nodes = [{"id": i, "name": n, "category": "TODO"} for i, n in self.status_names]
+            nodes = [{"id": i, "name": n} for i, n in self.status_names]
             data = {"data": {"repository": {"planningStatuses": {"pageInfo": {"hasNextPage": False, "endCursor": None},
                                                                   "nodes": nodes}}}}
             return 200, {}, json.dumps(data).encode()
