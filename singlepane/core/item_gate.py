@@ -308,7 +308,7 @@ def to_owner(state_dir, s, notify, found, why):
     from . import kanban_run
     s.update(phase="WAITING_OWNER", items_waiting=True, error=why)
     s.pop("awaiting", None)
-    kanban_run.save(state_dir, s)
+    kanban_run.write(state_dir, s)
     names = ", ".join(sorted({i["id"] for i in found["waiting"]}))
     notify(language.say("item_gate_question", ref=s["ref"], title=s["title"], names=names))
     return s["phase"]
@@ -324,20 +324,20 @@ def refuse(project, state_dir, s, notify, found, problems=(), shown=None):
         if s.get("item_returns") or s.get("items_unreadable"):
             s.pop("item_returns", None)
             s.pop("items_unreadable", None)
-            kanban_run.save(state_dir, s)
+            kanban_run.write(state_dir, s)
         return None
     if found["waiting"]:
         return to_owner(state_dir, s, notify, found, "items wait for the owner")
     if found["unreadable"] and not (found["open"] or found["unconfirmed"] or problems):
         if s.get("items_unreadable") != found["unreadable"]:
             s["items_unreadable"] = list(found["unreadable"])
-            kanban_run.save(state_dir, s)
+            kanban_run.write(state_dir, s)
             alarms.report(f"{s['id']}: items of {', '.join(found['unreadable'])} unreadable, the run stays")
         return s["phase"]
     if found.get("acting") and not (found["open"] or found["unconfirmed"] or problems):
         s.update(phase="WAITING_OWNER", items_waiting=True, error="actions are retried on the next pass")
         s.pop("awaiting", None)     # no worker task and no return counted: the next tick performs or retries them
-        kanban_run.save(state_dir, s)
+        kanban_run.write(state_dir, s)
         return s["phase"]
     store = Store(state_dir)
     ids = sorted({i["id"] for i in found["open"] + found["unconfirmed"]}) + sorted(problems)
@@ -355,7 +355,7 @@ def refuse(project, state_dir, s, notify, found, problems=(), shown=None):
                 store.write(item["subject"], data)
         return to_owner(state_dir, s, notify, {**found, "waiting": stuck}, f"items returned {count} times")
     open_task(project, state_dir, s, found, list(problems))
-    kanban_run.save(state_dir, s)
+    kanban_run.write(state_dir, s)
     return s["phase"]
 
 
@@ -456,5 +456,5 @@ def resume(project, state_dir, s, notify):
         s.update(phase="RUNNING")
     for key in ("items_waiting", "error", "item_returns", "items_unreadable"):
         s.pop(key, None)
-    kanban_run.save(state_dir, s)
+    kanban_run.write(state_dir, s)
     return s["phase"]

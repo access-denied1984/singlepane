@@ -5,6 +5,7 @@ worked on the board and, after the project check, merged `--no-ff` into the loca
 next pass without a second merge; nothing turns a failure into READY or DONE.
 
 Real Git repositories in a temporary directory, the Hermes board and the tracker's handoff port are fakes."""
+import dataclasses
 import fcntl
 import io
 import json
@@ -858,6 +859,25 @@ class LiveSingle(LocalCase):
         server.down = False
         self.assertEqual(self.deliver(), "MERGED")
         self.assertEqual((server.alive, len(self.merges())), (set(), 1))
+
+    def test_the_real_check_is_an_attempt_of_the_qa_and_its_step_until_it_answers(self):
+        head = self.work("server/app.py", "app = 1\n")
+        board, server = QaBoard(), AllocationServer()
+        self.project = dataclasses.replace(self.project, allocations="https://stand:9000",
+                                           allocation_policy=POLICY, allocation_scope=SCOPE, allocation_resources=RESOURCES)
+        self.check_for = lambda project, state_dir, s: qa_step.BoardQa(
+            project, state_dir, s, scenario="## Сценарий\n1. Зайти.", kanban=board.kanban, board_task=board.board_task,
+            http=server, save=lambda r: kanban_run.write(state_dir, r), qa=lambda taken: "qa-profile")
+        self.assertEqual(self.deliver(), "RUNNING")
+        run = self.run_state()
+        qa = run["attempts"][-1]
+        self.assertEqual((qa["role"], qa["board_task"], qa["state"], run["step"]["name"]), ("qa", "t_1", "running", "agent:qa"))
+        board.finish("t_1", verdict="pass", sha=head, evidence="seen")
+        self.assertEqual(self.deliver(), "MERGED")
+        run = self.run_state()
+        qa = run["attempts"][-1]
+        self.assertEqual((qa["role"], qa["state"], qa["outcome"], bool(qa["ended_at"])), ("qa", "done", "pass", True))
+        self.assertEqual(run["step"]["name"], "run_end")
 
     def test_a_result_for_another_head_merges_nothing(self):
         head = self.work("server/app.py", "app = 1\n")

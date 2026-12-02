@@ -68,9 +68,10 @@ def collect_and_start(store, collect, start, budget, recover=None):
 
 def subjects(run):
     number = run.get('pr_number')
-    if not number and run.get('pr'):
+    from .projection import pr_url
+    if not number and pr_url(run):
         from urllib.parse import urlparse
-        path = urlparse(run['pr']).path.rstrip('/').split('/')
+        path = urlparse(pr_url(run)).path.rstrip('/').split('/')
         if len(path) >= 2 and path[-2] in ('pull', 'pulls') and path[-1].isdigit():
             number = int(path[-1])
     return [f"run:{run['id']}"] + ([f"pr:{number}"] if number else [])

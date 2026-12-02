@@ -13,12 +13,14 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import qa_step, handoff, kanban_run  # noqa: E402
+from singlepane.core import batch_delivery, qa_step, handoff, kanban_run  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
+from test_qa_step import Board as QaBoard  # noqa: E402
 
 BRANCH = "batch/q-1"
 NAMES = {7: ("B.1", "First"), 8: ("B.2", "Second"), 9: ("B.3", "Check")}
@@ -176,6 +178,23 @@ class Members(BatchCase):
         self.assertEqual(self.sweep(), {"acme-8": "IN_BATCH"})
         self.assertEqual(self.port.status[8], "in-progress")
 
+    def test_a_member_writes_merging_before_the_merge_into_the_batch_and_ends_with_its_attempt_done(self):
+        s = self.work(7)
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        seen = []
+        real = batch_delivery.integrate_member
+
+        def spy(*args, **kw):
+            seen.append(self.run_of(7)["step"]["name"])
+            return real(*args, **kw)
+        with mock.patch.object(batch_delivery, "integrate_member", spy):
+            self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
+        self.assertEqual(seen, ["merging"])
+        run = self.run_of(7)
+        self.assertEqual(run["step"]["name"], "run_end")
+        [attempt] = run["attempts"]
+        self.assertEqual((attempt["state"], attempt["pr_head"], bool(attempt["ended_at"])), ("done", head, True))
+
     def last_body_index(self):
         return json.loads(self.log.read_text().splitlines()[-1]).index("--body") + 1
 
@@ -225,6 +244,52 @@ class Checker(BatchCase):
         self.assertEqual(self.port.dropped, 1)
         self.assertEqual(self.run_of(9)["merged"], merge)
         self.assert_remote_untouched()
+
+    def test_the_final_check_writes_verify_and_the_batch_ends_with_the_attempt_of_the_check_task_done(self):
+        self.members_in()
+        s = self.checker()
+        head = self.ref()
+        seen = []
+        real = kanban_run.shell
+
+        def spy(command, cwd, timeout=1800):
+            seen.append(self.run_of(9)["step"]["name"])
+            return real(command, cwd, timeout)
+        with mock.patch.object(kanban_run, "shell", spy):
+            self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual(seen, ["verify"])
+        run = self.run_of(9)
+        self.assertEqual(run["step"]["name"], "run_end")
+        [attempt] = run["attempts"]
+        self.assertEqual((attempt["state"], attempt["pr_head"]), ("done", head))
+
+    def test_a_failing_final_check_settles_the_attempt_and_asks_the_worker_again(self):
+        self.members_in()
+        s = self.checker()
+        (Path(s["worktree"]) / "ok.flag").unlink()
+        self.assertEqual(self.sweep(), {"acme-9": "VERIFY_FIX"})
+        first, second = self.run_of(9)["attempts"]
+        self.assertEqual((first["state"], second["state"]), ("changes", "running"))
+
+    def merge_steps(self):
+        """The step the run has at the moment the batch is merged into the target."""
+        seen = []
+        real = batch_delivery.merge_into_target
+
+        def spy(*args, **kw):
+            seen.append(self.run_of(9)["step"]["name"])
+            return real(*args, **kw)
+        return seen, mock.patch.object(batch_delivery, "merge_into_target", spy)
+
+    def test_a_project_with_no_check_still_writes_merging_just_before_the_merge(self):
+        self.project = dataclasses.replace(self.project, verify=None)
+        self.members_in()
+        self.checker()
+        seen, spy = self.merge_steps()
+        with spy:
+            self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual(seen, ["merging"])
+        self.assertEqual(self.run_of(9)["step"]["name"], "run_end")
 
     def test_a_crash_after_the_batch_line_went_is_settled_from_git_without_a_second_merge_or_check(self):
         self.members_in()
@@ -298,6 +363,33 @@ class Live(BatchCase):
         self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
         self.assertEqual(self.statuses(), ["merged"] * 3)
         self.assertEqual((len(self.merges()), self.port.dropped), (1, 1))
+
+    def test_the_real_qa_then_the_merge_writes_agent_qa_then_merging_then_run_end_with_the_check_cached(self):
+        board = QaBoard()
+        self.check_for = lambda project, state_dir, s: qa_step.BoardQa(
+            project, state_dir, s, scenario="## Scenario\n1. Go.", kanban=board.kanban, board_task=board.board_task,
+            save=lambda r: kanban_run.write(state_dir, r), qa=lambda taken: "qa-profile")
+        self.server_batch()
+        head = self.ref()
+        self.assertEqual(self.sweep(), {})
+        run = self.run_of(9)
+        self.assertEqual((run["step"]["name"], run["attempts"][-1]["role"], run["attempts"][-1]["state"],
+                          run["verified"]), ("agent:qa", "qa", "running", head))
+        board.finish("t_1", verdict="pass", sha=head, evidence="seen")
+        seen, tests = [], []
+        real, shell = batch_delivery.merge_into_target, kanban_run.shell
+
+        def spy(*args, **kw):
+            seen.append(self.run_of(9)["step"]["name"])
+            return real(*args, **kw)
+        with mock.patch.object(batch_delivery, "merge_into_target", spy), \
+                mock.patch.object(kanban_run, "shell", lambda *a, **k: tests.append(a) or shell(*a, **k)):
+            self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual((seen, tests), (["merging"], []))                   # the check of this head is not run again
+        run = self.run_of(9)
+        qa = [a for a in run["attempts"] if a["role"] == "qa"][-1]
+        self.assertEqual((qa["state"], qa["outcome"], bool(qa["ended_at"]), run["step"]["name"]),
+                         ("done", "pass", True, "run_end"))
 
     def test_a_failed_check_goes_back_to_the_worker_with_the_evidence_and_merges_nothing(self):
         self.server_batch()

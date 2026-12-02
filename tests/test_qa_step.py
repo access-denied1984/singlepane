@@ -481,6 +481,30 @@ class Voided(StepCase):
         self.assertEqual(self.state["qa"]["sha"], OTHER)
         self.assertEqual(self.server.alive, {"a-2"})
 
+    def test_the_step_of_the_run_leaves_the_qa_when_it_has_answered_or_is_void(self):
+        step = self.step()
+        step(HEAD, "before")
+        self.assertEqual(self.state["step"]["name"], "agent:qa")
+        self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
+        step(HEAD, "before")
+        self.assertEqual((self.state["step"]["name"], self.state["attempts"][-1]["state"]), ("merging", "done"))
+        run = {k: v for k, v in self.state.items() if k not in ("qa", "attempts", "step")}
+        failing = self.step(run=run)
+        failing(OTHER, "before")
+        self.assertEqual(run["step"]["name"], "agent:qa")
+        self.board.finish(run["qa"]["task"], verdict="fail", sha=OTHER, evidence="x")
+        failing(OTHER, "before")
+        self.assertEqual((run["step"]["name"], run["attempts"][-1]["state"]), ("verify", "changes"))
+
+    def test_a_voided_step_does_not_leave_the_run_pointing_at_a_working_qa(self):
+        step = self.step()
+        step(HEAD, "before")
+        self.server.alive.clear()
+        with self.assertRaises(qa_step.LeaseLost):
+            step(HEAD, "before")
+        self.assertNotEqual(self.state["step"]["name"], "agent:qa")
+        self.assertEqual(self.state["attempts"][-1]["state"], "failed")
+
     def test_the_other_stage_is_another_step(self):
         step = self.step()
         step(HEAD, "before")
