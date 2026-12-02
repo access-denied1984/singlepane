@@ -237,6 +237,17 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("Newer text.", self.opened[0]["body"])
         self.assertNotIn("Old text.", self.opened[0]["body"])
 
+    def test_the_newest_handoff_wins_even_when_an_earlier_task_has_it(self):
+        def timed(text, started):
+            return [{"profile": "worker", "outcome": "review_requested", "started_at": started, "metadata": {"pr_text": text}}]
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done", runs=timed("## What changed\n- Later text.\n\n## Checks\n- Passed.", 1100))
+        self.second_task(s, timed("## What changed\n- Earlier text.\n\n## Checks\n- Passed.", 1000))
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertIn("Later text.", self.opened[0]["body"])
+        self.assertNotIn("Earlier text.", self.opened[0]["body"])
+
     def test_no_pr_text_in_any_task_still_goes_back_to_the_worker(self):
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s)

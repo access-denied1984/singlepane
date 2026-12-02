@@ -1238,13 +1238,13 @@ def handoff(shown, profile):
 
 
 def run_pr_text(s, shown):
-    """The PR text written anywhere in the run: the last board task's first, the earlier tasks (a service task such
-    as the open items one comes last) only when it has none."""
-    text = handoff(shown or {}, s["worker"])
-    if text:
-        return text
-    earlier = [task_id for task_id in s.get("tasks", []) if task_id != ((shown or {}).get("task") or {}).get("id")]
-    return handoff(board_tasks(earlier), s["worker"]) if earlier else None
+    """The PR text written anywhere in the run: the newest worker handoff over the last board task and the earlier
+    tasks of the run (a service task such as the open items one comes last and has none)."""
+    shown = shown or {}
+    shown_id = (shown.get("task") or {}).get("id")
+    earlier = board_tasks([task_id for task_id in s.get("tasks", []) if task_id != shown_id])
+    tasks = [*earlier, shown] if shown else earlier
+    return handoff(tasks, s["worker"])
 
 
 SCRIPT_LANGUAGES = {
