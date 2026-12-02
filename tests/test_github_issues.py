@@ -318,6 +318,18 @@ def test_a_blocker_that_is_no_issue_of_this_repository_holds_the_card_by_name(bl
     assert (card.takeable, card.why, card.blockers) == (False, "external-blocker", ())
 
 
+def test_a_failed_open_list_read_leaves_no_partial_cache():
+    broken = {**issue(2), "title": None}
+    server = Server(me="me").add(ready(1), broken)
+    client, port = make(server)
+    for _ in range(2):
+        with pytest.raises(GitHubError):
+            client.open_records()
+    assert client._open is None
+    with pytest.raises(GitHubError):
+        port.open_cards()
+
+
 def test_partial_graph_rows_are_a_failed_read_not_an_empty_list():
     for broken in ({}, {"number": 3}, {"number": "3", "state": "open"}, {**issue(3), "state": "weird"}, "x", None):
         server = Server(me="me").add(ready(1))

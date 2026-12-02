@@ -160,12 +160,13 @@ class GitHubIssues:
         if self._open is None:
             self.reachable()
             rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open"})
-            self._open = {}
+            found = {}
             for row in rows:
                 if not isinstance(row, dict):
                     raise incomplete("an issue list row")
                 if "pull_request" not in row and isinstance(row.get("number"), int):
-                    self._open[row["number"]] = normalized(complete(row, f"issue #{row['number']}"))
+                    found[row["number"]] = normalized(complete(row, f"issue #{row['number']}"))
+            self._open = found
         return self._open
 
     def graph_rows(self, path, what, keep_pulls):
