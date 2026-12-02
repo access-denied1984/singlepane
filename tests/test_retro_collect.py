@@ -516,10 +516,10 @@ class NoBypass(unittest.TestCase):
 
     def test_the_procedure_and_the_skill_name_the_commands_and_places(self):
         procedure = (ROOT / "defaults/retro/procedure.md").read_text()
-        self.assertIn("harness retro collect", procedure)
-        self.assertIn("harness retro status", procedure)
+        self.assertIn("singlepane retro collect", procedure)
+        self.assertIn("singlepane retro status", procedure)
         skill = (ROOT / "skills/retro/SKILL.md").read_text()
-        for needle in ("$(harness path defaults)/retro/", "config_repo", "retro_store", "core/", "stacks/", "projects/"):
+        for needle in ("$(singlepane path defaults)/retro/", "config_repo", "retro_store", "core/", "stacks/", "projects/"):
             self.assertIn(needle, skill)
 
 
