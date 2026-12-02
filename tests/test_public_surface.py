@@ -330,16 +330,25 @@ class OldPaths(unittest.TestCase):
         self.assertEqual(found, {("real/a.sh", "harness/harness")})
 
     def test_a_wrapper_naming_its_own_clone_is_not_a_finding(self):
-        wrapper = ("#!/bin/sh\nPYTHONPATH=/home/x/harness${PYTHONPATH:+:$PYTHONPATH} export PYTHONPATH\n"
+        own = self.root / "harness"
+        wrapper = (f"#!/bin/sh\nPYTHONPATH={own}${{PYTHONPATH:+:$PYTHONPATH}} export PYTHONPATH\n"
                    "exec python3 -P -m singlepane \"$@\"\n")
-        self.write("bin/harness", wrapper)
-        self.write("bin/other.sh", "PYTHONPATH=/home/x/harness python3 -m x\n")
+        self.write("harness/bin/harness", wrapper)
+        self.write("bin/other.sh", f"PYTHONPATH={own} python3 -m x\n")
         self.assertEqual(self.found(), {("bin/other.sh", "harness")})
+
+    def test_a_wrapper_line_naming_another_clone_is_still_a_finding(self):
+        wrapper = ("#!/bin/sh\nPYTHONPATH=/home/x/harness export PYTHONPATH\n"
+                   f"PYTHONPATH={self.root}/harness export PYTHONPATH\n"
+                   "PYTHONPATH=/home/y/harness export PYTHONPATH\nexec python3 -m singlepane\n")
+        self.write("harness/bin/harness", wrapper)
+        found = [f for f in self.find() if f.file.endswith("bin/harness")]
+        self.assertEqual([f.line for f in found], [2, 4])
 
     def test_a_wrapper_line_naming_the_old_playbook_copy_is_still_a_finding(self):
         wrapper = ("#!/bin/sh\nPYTHONPATH=/home/x/agent-playbook/harness python3 -m singlepane \"$@\"\n"
-                   "PYTHONPATH=/home/x/harness export PYTHONPATH\n")
-        self.write("bin/harness", wrapper)
+                   f"PYTHONPATH={self.root}/harness export PYTHONPATH\n")
+        self.write("harness/bin/harness", wrapper)
         found = [f for f in self.find() if f.file.endswith("bin/harness")]
         self.assertEqual([f.line for f in found], [2])
 

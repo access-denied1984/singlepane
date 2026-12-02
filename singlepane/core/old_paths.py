@@ -92,17 +92,19 @@ def _patterns(paths, playbook):
             re.compile(rf"{BEFORE}({alternation}){AFTER}"))
 
 
-def _is_wrapper(path, text):
-    return path.name in WRAPPER_NAMES and WRAPPER_MARK in text
+def _wrapper_clone(path, text):
+    """The clone a wrapper `<clone>/bin/harness` belongs to (its real location), or None for any other file."""
+    if path.name in WRAPPER_NAMES and WRAPPER_MARK in text:
+        return Path(os.path.realpath(path)).parent.parent
+    return None
 
 
-def _own_clone(target, playbook):
-    """A wrapper's `PYTHONPATH` target is its own clone unless it points into the playbook (the old copy)."""
-    front = re.compile(r"playbook>?/harness(?![\w-])")
-    return not (front.search(target) or (playbook and str(playbook).rstrip("/") in target))
+def _names_clone(target, clone):
+    """Whether a `PYTHONPATH` target is the wrapper's own clone."""
+    return os.path.realpath(os.path.expanduser(target)) == str(clone)
 
 
-def _lines(name, text, prefixed, relative, wrapper=False, playbook=None):
+def _lines(name, text, prefixed, relative, clone=None):
     enters = bool(ENTERS.search(text))
     for number, line in enumerate(text.splitlines(), 1):
         seen = {m.group(1) for m in prefixed.finditer(line)}
@@ -111,7 +113,7 @@ def _lines(name, text, prefixed, relative, wrapper=False, playbook=None):
         for old in sorted(seen):
             yield Finding(name, number, old, line.strip()[:200])
         match = PYTHONPATH.search(line)
-        if match and not (wrapper and _own_clone(match.group(0), playbook)):
+        if match and not (clone and _names_clone(match.group(0).split("=", 1)[1], clone)):
             yield Finding(name, number, "harness", line.strip()[:200])
 
 
@@ -200,7 +202,7 @@ def find(roots, paths, playbook=None, exclude=(), extra=None, problems=None, ski
         for path in _files(root, exclude, problems, skipped, worktrees, skip_dirs):
             text = _read(path, problems, skipped)
             if text is not None:
-                found.extend(_lines(str(path), text, prefixed, relative, _is_wrapper(path, text), playbook))
+                found.extend(_lines(str(path), text, prefixed, relative, _wrapper_clone(path, text)))
     for name, text in (extra or {}).items():
         found.extend(_lines(name, text, prefixed, relative))
     return found
