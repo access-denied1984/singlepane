@@ -293,6 +293,15 @@ def test_native_status_with_a_lost_answer_is_read_back():
     assert server.statuses[1] == "In Progress" and server.mutated == ["setIssueStatus"]
 
 
+def test_native_status_with_a_lost_answer_and_an_unchanged_read_back_stays_unknown():
+    server = Server().add(issue(1))
+    server.statuses[1] = "Todo"
+    server.gdrop.add("setIssueStatus")
+    error = failure(lambda: make(server, **NATIVE).set_status(1, "working"))
+    assert (error.write, error.reason) == ("unknown", "transient")
+    assert server.statuses[1] == "Todo" and server.mutated == ["setIssueStatus"]
+
+
 def test_native_status_accepts_a_configured_status_id():
     server = Server().add(issue(1))
     make(server, **{**NATIVE, "issue_statuses": {**NATIVE["issue_statuses"], "working": "PS_In Progress"}}).set_status(

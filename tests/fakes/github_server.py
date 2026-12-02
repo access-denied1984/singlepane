@@ -38,6 +38,7 @@ class Server:
         self.extra_labels = set()   # repository labels that no issue carries
         self.lose = set()       # (method, path): the write is applied, the answer never arrives (connection dropped)
         self.glose = set()      # GraphQL mutation names applied with the answer dropped
+        self.gdrop = set()      # GraphQL mutation names whose answer is dropped and whose effect is not (yet) visible
         self.status_names = [(f"PS_{n}", n) for n in ("Backlog", "Todo", "In Progress", "In Review", "Done")]   # `Repository.planningStatuses` (read from the real schema)
         self.sent = []          # (method, path, payload) of every REST write
         self.mutated = []       # GraphQL mutations received, by name
@@ -182,6 +183,8 @@ class Server:
         if "setIssueStatus" in text:
             record = next(r for r in self.issues.values() if r["node_id"] == variables["issue"])
             self.mutated.append("setIssueStatus")
+            if "setIssueStatus" in self.gdrop:
+                raise OSError("connection dropped")
             name = dict(self.status_names)[variables["status"]]
             self.statuses[record["number"]] = name
             if name == "Done":
