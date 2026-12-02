@@ -596,8 +596,7 @@ def final_check(project, state_dir, s, box):
             kanban_run.write(state_dir, s)
             return False
         s["verified"] = head
-        kanban_run.write(state_dir, s, step="merging", expect="the live check or the owner's Yes, then the merge of the "
-                         f"batch into {s['target']}", settle={"role": "worker", "pr_head": head})
+        kanban_run.write(state_dir, s, settle={"role": "worker", "pr_head": head})
         return True
     return run
 
@@ -749,7 +748,10 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
             result = batch_delivery.deliver(project.repo, port, s["number"], branch=batch["branch"],
                                             target=s["target"], worktree=Path(s["worktree"]), executor=executor,
                                             run_tests=final_check(project, state_dir, s, box),
-                                            qa=step, gate=ask, finalize=finalize, deliveries=project.deliveries, **given)
+                                            qa=step, gate=ask, finalize=finalize, deliveries=project.deliveries,
+                                            on_merge=lambda at: kanban_run.write(
+                                                state_dir, s, step="merging",
+                                                expect=f"the merge of the batch into {s['target']}"), **given)
             merge = result.merged
     except batch_delivery.StatusPending as error:
         s.update(phase=PENDING, merged=error.merge, merged_head=head)

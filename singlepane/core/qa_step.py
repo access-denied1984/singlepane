@@ -252,6 +252,8 @@ class BoardQa:
         self.run.setdefault("qa_history", []).append({**record, "voided": why})
         self.run.pop("qa", None)
         self.settle(record, "failed", why)
+        from . import kanban_run
+        kanban_run.set_step(self.run, "merge_wait", "a new check of the head")     # not the QA that has ended
         self.save(self.run)
 
     def __call__(self, head, stage):
@@ -323,5 +325,12 @@ class BoardQa:
         record["verdict"] = {"sha": str(meta.get("sha") or ""), "stage": stage, "outcome": meta["verdict"],
                              "evidence": evidence or (runs[-1].get("summary") or "").strip() or "no evidence given"}
         self.settle(record, "done" if meta["verdict"] == "pass" else "changes", meta["verdict"], head)
+        from . import kanban_run
+        if meta["verdict"] != "pass":
+            kanban_run.set_step(self.run, "verify", "the fix and a new check")
+        elif stage == "before":
+            kanban_run.set_step(self.run, "merging", "the merge of the checked head")
+        else:
+            kanban_run.set_step(self.run, "merge_wait", "the end of the run")
         self.save(self.run)
         return Verdict(**record["verdict"])

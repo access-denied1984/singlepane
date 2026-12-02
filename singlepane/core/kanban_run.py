@@ -199,6 +199,11 @@ def begin_attempt(s, role, board_task, now=None):
     s["step"] = {"name": f"agent:{role}", "since": now, "expect": "the board task's review"}
 
 
+def set_step(s, name, expect=None, now=None):
+    """Sets the current step of the record `s` in place (the caller stores it)."""
+    s["step"] = {"name": name, "since": now or stamp(), "expect": expect}
+
+
 def role_of(s, profile):
     """The role a board run's profile has in this run; a profile that is neither its worker nor its reviewer has none
     the file can name."""

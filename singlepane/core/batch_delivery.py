@@ -306,11 +306,11 @@ def add_checker(repo, branch, path):
 
 
 def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests, qa, gate, deliveries,
-            identity=None, utc=False, wait=LOCK_WAIT, finalize=None):
+            identity=None, utc=False, wait=LOCK_WAIT, finalize=None, on_merge=None):
     """The check task's delivery of the batch. `run_tests(worktree)` is the final run on the batch head (True on a
     pass). `qa(head, stage)` is the step `qa` (qa_step.py): a `Verdict`, or None while the QA works.
     `gate(head)` is the owner's Yes/No for the merge of this head (`approvals.gate`): `go`, `wait` or `stop`.
-    `deliveries` is the project's table of paths. None of them is a flag the caller sets: a verdict counts only for the
+    `on_merge(head)` is called just before the merge into the target. `deliveries` is the project's table of paths. None of them is a flag the caller sets: a verdict counts only for the
     head it names. Returns `Delivered`; raises a `BatchError`."""
     head = ref_of(repo, branch)
     if port.batch(number) is None and merged_in(repo, target, head):     # the epic closed: all of it was done
@@ -326,7 +326,7 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     mode = classify(view, touches)
     if not merged:
         merged = pre_merge(repo, port, view, branch, target, worktree, run_tests, qa, gate, mode, executor, identity,
-                           utc, wait, head, deliveries)
+                           utc, wait, head, deliveries, on_merge)
         if merged is None:
             return Delivered("PAUSED" if mode == "after" else "CHECKING", mode)
     if mode == "after":     # merged, the step `qa` follows: the members stay as they are until it has passed
@@ -370,7 +370,7 @@ def qa_of(repo, branch, head, qa, stage, merged=None):
 
 
 def pre_merge(repo, port, view, branch, target, worktree, run_tests, qa, gate, mode, executor, identity, utc, wait,
-              head, deliveries):
+              head, deliveries, on_merge=None):
     if worktrees(repo).get(os.path.realpath(worktree)) != branch:
         raise Foreign(f"{worktree} is not a worktree on the batch branch {branch}: the check runs on the branch itself")
     if not clean(worktree) or git(worktree, "rev-parse", "HEAD") != head:
@@ -393,8 +393,12 @@ def pre_merge(repo, port, view, branch, target, worktree, run_tests, qa, gate, m
             raise Declined(f"the owner said No to the merge of {branch} at {head[:9]}")
         if answer != "go":
             return None
-    return locked(repo, wait, lambda: merge_into_target(repo, branch, target, head, view.members[-1], identity, utc,
-                                                        deliveries if mode == "before" else None))
+    def merge():
+        if on_merge is not None:
+            on_merge(head)      # the step `merging` is stored just before the merge, whatever ran before it
+        return merge_into_target(repo, branch, target, head, view.members[-1], identity, utc,
+                                 deliveries if mode == "before" else None)
+    return locked(repo, wait, merge)
 
 
 def commit_problems(worktree, target, head, members):
