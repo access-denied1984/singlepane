@@ -391,6 +391,37 @@ class ReapBoundToItsRun(RealBoard):
         self.assertFalse(alive(old.pid) or alive(old_grandchild), "the blocked run's worker tree is gone")
         self.assertTrue(alive(new.pid) and alive(new_grandchild), "the resumed run's worker survives")
         self.assertTrue(any("newer run" in line and "not touched" in line for line in said), said)
+        self.assertEqual(said[-1], f"{task_id}: no run {run_id} worker process alive")
+        self.assertFalse(any(line.endswith(": no worker process alive") for line in said), said)
+
+    def test_the_detached_reap_started_by_the_hook_ends_the_old_tree_when_the_task_resumed_inside_its_grace(self):
+        task_id = self.task("self-blocking, resumed")
+        self.setup_board("claim", task_id)
+        reason = "which contract?"
+        payload = json.dumps({"hook_event_name": "kanban_task_blocked", "profile": "claude-personal",
+                              "extra": {"task_id": task_id, "board": None, "assignee": "claude-personal",
+                                        "run_id": 1, "reason": reason}})
+        env = {**self.env, "HOME": str(self.tmp), "HARNESS_REAP_GRACE": "8", "HARNESS_HOOK_GRACE": "0.2"}
+        old = subprocess.Popen([sys.executable, "-c", SELF_BLOCK, task_id, reason, payload, str(ROOT)],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        old_grandchild = int(old.stdout.readline())
+        self.procs.append((old, old_grandchild))
+        with sqlite3.connect(self.db) as conn:
+            run_id = conn.execute("SELECT MAX(id) FROM task_runs WHERE task_id = ?", (task_id,)).fetchone()[0]
+            conn.execute("INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
+                         "VALUES (?, ?, 'worker_bound', ?, 1)",
+                         (task_id, run_id, json.dumps({"pid": old.pid, "started_at": token(old.pid)})))
+        old.stdin.write("go\n")
+        old.stdin.flush()
+        json.loads(old.stdout.readline())                     # the hook ran inside the old worker's tree and spawned the reap
+        self.assertTrue(alive(old.pid), "the caller is left for the delayed reap")
+        self.setup_board("unblock", task_id)
+        _, new, new_grandchild = self.running_with_worker("resumed", task_id=task_id)   # inside the reap's grace
+        self.assertNotEqual(workers.latest_run(self.board("show", task_id))["id"], run_id)
+        self.assertTrue(alive(old.pid), "the reap has not fired yet: the resume happened inside its grace")
+        old.wait(timeout=30)                                  # the delayed reap fires after the resume
+        self.assertFalse(alive(old.pid) or alive(old_grandchild), "the old worker tree is gone")
+        self.assertTrue(alive(new.pid) and alive(new_grandchild), "the resumed run's worker survives")
 
     def test_a_reap_with_no_resume_ends_the_blocked_runs_worker(self):
         task_id, proc, grandchild, (run_id, pids) = self.blocked_run("ignore")

@@ -142,16 +142,17 @@ def describe(task_id, reports, grace=GRACE):
                      for r in reports)
 
 
-def end_task(shown, task_id, say, grace=GRACE, spare=None, pids=None):
+def end_task(shown, task_id, say, grace=GRACE, spare=None, pids=None, of=""):
     """Ends the worker processes of the task's latest run (`shown` is `hermes kanban show --json`), prints what
     happened and the check; returns the pids not known to be gone (`survivors`). \"no worker process alive\" is said
-    only when no process of the trees is running. `pids` [(pid, token)] replaces the latest run's own."""
+    only when no process of the trees is running. `pids` [(pid, token)] replaces the latest run's own; `of` names
+    the run they belong to when that is not the latest, so the check does not speak for another run."""
     reports = end(task_pids(shown or {}) if pids is None else pids, grace=grace, spare=spare)
     if reports:
         say(describe(task_id, reports, grace))
     alive = survivors(reports)
-    say(f"{task_id}: worker process NOT known to be gone: {' '.join(map(str, alive))}" if alive
-        else f"{task_id}: no worker process alive")
+    say(f"{task_id}: {of}worker process NOT known to be gone: {' '.join(map(str, alive))}" if alive
+        else f"{task_id}: no {of}worker process alive")
     return alive
 
 
@@ -180,6 +181,8 @@ def reap(kanban, task_id, say, wait, grace=GRACE, run_id=None, pids=()):
     time.sleep(wait)
     shown = kanban("show", task_id)
     latest = latest_run(shown or {})
-    if latest is not None and latest["id"] != run_id:
+    newer = latest is not None and latest["id"] != run_id
+    if newer:
         say(f"{task_id}: run {run_id} is over, the newer run {latest['id']} is not touched")
-    return end_task(shown, task_id, say, grace, spare={os.getpid()}, pids=[(p, t) for p, t in pids])
+    return end_task(shown, task_id, say, grace, spare={os.getpid()}, pids=[(p, t) for p, t in pids],
+                    of=f"run {run_id} " if newer else "")
