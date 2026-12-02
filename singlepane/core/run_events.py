@@ -14,11 +14,13 @@ Triggers (the tick, `kanban sweep`, `kanban deliver`, the board hook) append eve
 """
 import json
 import subprocess
+import time
 import uuid
 from datetime import datetime, timezone
 
 from . import alarms, events, item_gate, kanban_run, language, projection
 from .handoff import HandoffError
+from .items import Store
 from .language import say
 from ..adapters.github.git_tools import TargetError
 
@@ -39,14 +41,14 @@ class Handlers:
 
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
-                 wake_stopped=None, fast_forward=None, strict=False):
+                 wake_stopped=None, fast_forward=None, manual=False):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
                                   latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
                                   fast_forward=fast_forward)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
-        self.strict = strict       # a failed delivery raises (the event is retried) instead of telling the owner
+        self.manual = manual       # a manual delivery: `kanban_run.deliver` asks for the release itself
         self.changed = {}
         self.releases = {}
 
@@ -80,8 +82,9 @@ class Handlers:
 
     def latest(self, project, notify):
         """The release a PR goes to now, resolved once per pass for the project; `TargetError` (told to the owner
-        once) when there is none. A manual delivery (`strict`) leaves it to `kanban_run.deliver`, which asks itself."""
-        if self.strict:
+        once, raised for every event, so each one is retried) when there is none. A manual delivery leaves it to
+        `kanban_run.deliver`, which asks itself."""
+        if self.manual:
             return None
         if project.name not in self.releases:
             try:
@@ -119,24 +122,14 @@ class Handlers:
         if s["phase"] not in DELIVER_PHASES:
             self.ignore(state_dir, s, record)
             return
-        try:
-            latest = self.latest(project, notify)
-        except TargetError:
-            return
-        self.deliver(project, state_dir, s, latest, notify)
+        self.deliver(project, state_dir, s, self.latest(project, notify), notify)
 
     def deliver(self, project, state_dir, s, latest, notify):
-        try:
-            phase = kanban_run.deliver(project, state_dir, s["id"], self.tracker_for(project), notify,
-                                       open_pr=self.use("open_pr"), post=self.use("post"), gate=self.use("gate"),
-                                       latest=latest, is_ancestor=self.use("is_ancestor"), qa=self.qa,
-                                       wake_stopped=self.wake_stopped)
-        except (kanban_run.KanbanError, subprocess.CalledProcessError, HandoffError) as error:
-            if self.strict:
-                raise
-            what = say("what_local" if project.delivery == "local" else "what_pr")
-            notify(say("deliver_failed", ref=s["ref"], title=s["title"], what=what, error=error, id=s["id"]))
-            return
+        """The run's delivery. Its errors are the event's: they leave it for the retry (backoff, then the owner's item)."""
+        phase = kanban_run.deliver(project, state_dir, s["id"], self.tracker_for(project), notify,
+                                   open_pr=self.use("open_pr"), post=self.use("post"), gate=self.use("gate"),
+                                   latest=latest, is_ancestor=self.use("is_ancestor"), qa=self.qa,
+                                   wake_stopped=self.wake_stopped)
         if phase != s["phase"]:
             self.changed[s["id"]] = phase
 
@@ -147,10 +140,7 @@ class Handlers:
         if found is None:
             return
         project, state_dir, notify, s = found
-        try:
-            latest = self.latest(project, notify)
-        except TargetError:
-            return
+        latest = self.latest(project, notify)
         if projection.applies(project):
             with events.locked(state_dir / "locks" / f"projection-{project.name}.lock"):
                 try:        # a projection that waited for an answer or failed is tried again
@@ -319,9 +309,44 @@ def enqueue_reconcile(projects, state_dir_of, generation=None):
     return appended
 
 
-def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop=None, schedule=None, only=None):
+def event_item_id(record):
+    return f"event:{record['id']}"
+
+
+def open_owner_item(project, state_dir, record, error, attempts):
+    """The owner's item of an event that was given up: an open item of its run naming the event, the error and what to
+    do. An event of no run has no item (the owner is told by message). True when the item was written."""
+    run = record.get("run")
+    if not run or not (kanban_run.runs_dir(state_dir) / f"{run}.json").exists():
+        return False
+    subject = f"run:{run}"
+    text = language.render(say("event_item", id=record["id"], kind=record["kind"], error=error, attempts=attempts),
+                           language.settings_of(project)["owner"])
+    Store(state_dir).collect(subject, [dict(id=event_item_id(record), subject=subject, source="event",
+                                            ref=f"event:{record['id']}", thread=None, author="singlepane", text=str(text),
+                                            created_at=now_text())])
+    return True
+
+
+def close_owner_item(state_dir, record):
+    """A given-up event that `events run` handled closes its item; the harness's own word is the evidence."""
+    run = record.get("run")
+    store = Store(state_dir)
+    try:
+        data = store.read(f"run:{run}")
+    except (KeyError, ValueError):
+        return
+    if any(i["id"] == event_item_id(record) and i["status"] == "open" for i in data["items"]):
+        store.mark(f"run:{run}", event_item_id(record), "done",
+                   f"event {record['id']} handled by `events run` after the cause was fixed", by="action:events")
+
+
+def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop=None, schedule=None, only=None,
+             retry_given_up=False):
     """Dispatches the inbox of the projects' state dirs until a pass handles nothing (the events a handler emits are
-    handled by the next pass). `only(key)`: whether the lock key may run (the others are left for their own dispatcher)."""
+    handled by the next pass). `only(key)`: whether the lock key may run (the others are left for their own dispatcher).
+    An event that fails five times is told to the owner and gets an open item on its run; `retry_given_up` (the
+    explicit `events run`) tries such events again and closes the item of one that works."""
     dirs = [state_dir_of(project.repo) for project in projects]
     by_name = {project.name: project for project in projects}
 
@@ -330,6 +355,13 @@ def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop
         speak = language.localized(notify, language.settings_of(project)["owner"], project) if project else notify
         speak(say("event_given_up", project=record["project"], id=record["id"], kind=record["kind"], error=error,
                   attempts=attempts))
+        if project:
+            open_owner_item(project, state_dir_of(project.repo), record, error, attempts)
+
+    def recovered(record):
+        project = by_name.get(record["project"])
+        if project:
+            close_owner_item(state_dir_of(project.repo), record)
     handled = []
     stopped = []
 
@@ -340,26 +372,34 @@ def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop
             return True
         return False
     for _ in range(5):
-        done = events.dispatch(dirs, table, workers=workers, now=now, stop=asked if stop is not None else None, give_up=give_up, schedule=schedule,
-                               report=alarms.report, only=only)
+        done = events.dispatch(dirs, table, workers=workers, now=now, stop=asked if stop is not None else None, give_up=give_up,
+                               schedule=schedule, report=alarms.report, only=only, retry_given_up=retry_given_up,
+                               recovered=recovered)
         handled += done
         if not done or stopped:
             break
     return handled
 
 
-def deliver(project, state_dir_of, tracker_for, notify, run_id, *, workers=1, **collaborators):
+def deliver(project, state_dir_of, tracker_for, notify, run_id, *, workers=1, now=None, schedule=None, **collaborators):
     """A manual `kanban deliver`: its own `board.task_done` event, dispatched for the run's lock key only. Returns the
-    run's phase; a delivery that failed raises `KanbanError` (the event stays for a retry)."""
+    run's phase. A delivery that failed, or that waits behind an earlier event of the run that waits for its retry,
+    raises `KanbanError`: the event stays in the inbox and a retry is asked for at the earliest time (`schedule`)."""
     state_dir = state_dir_of(project.repo)
     record = deliver_event(project, kanban_run.load(state_dir, run_id))
     events.append(state_dir, record)
     key = events.route(events.rebuild_index(state_dir), record)[0]
-    handlers = Handlers([project], state_dir_of, tracker_for, notify, strict=True, **collaborators)
-    dispatch([project], state_dir_of, handlers.table(), notify, workers=workers, only=lambda found: found == key)
+    handlers = Handlers([project], state_dir_of, tracker_for, notify, manual=True, **collaborators)
+    dispatch([project], state_dir_of, handlers.table(), notify, workers=workers, now=now, schedule=schedule,
+             only=lambda found: found == key)
     row = events.retries(state_dir).get(record["id"])
     if row:
         raise kanban_run.KanbanError(row["error"])
+    if not events.is_done(state_dir, record["id"]):
+        waiting = sorted((row["next_at"], waited) for waited, row in events.retries(state_dir).items()
+                         if not row.get("given_up") and row["next_at"] > (now or time.time)())
+        raise kanban_run.KanbanError(f"the delivery waits behind event {waiting[0][1] if waiting else '?'}, which waits for "
+                                     f"its retry; the event {record['id']} stays in the inbox")
     return kanban_run.load(state_dir, run_id)["phase"]
 
 

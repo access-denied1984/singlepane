@@ -32,11 +32,19 @@ key run in inbox order; different keys run in parallel up to the machine setting
 machine file only).
 
 ## Retry
-A handler that raises leaves its event unprocessed. Next tries after 1, 5, 15 and 60 minutes; later events of the
-key wait. After the 5th failure the owner is told which event failed (`singlepane events show <id>`), the event is
-not tried again and the next event of its key runs. A dispatcher that ends with retries pending asks for one
-`singlepane events run` at the earliest time (`systemd-run --user --on-active`); the next tick's dispatch also
-finds due retries.
+A handler that raises leaves its event unprocessed; every error of a handler (a failed delivery, a missing release, a
+forge that does not answer) is the event's, nothing is swallowed into a message. Next tries after 1, 5, 15 and 60
+minutes; later events of the key wait. After the 5th failure the owner is told which event failed and the run of the
+event gets an open item `event:<id>` (`source: event`, subject `run:<id>`; an event of no run only the message); the
+event is not tried again by the tick and the next event of its key runs. The owner fixes the cause and runs
+`singlepane events run`: that run tries every given-up event again from its first attempt and closes the item of one
+that works. A dispatcher that ends with retries pending asks for one `singlepane events run` at the earliest time
+(`systemd-run --user --on-active`, with the `--config` of the command that asked); the next tick's dispatch also finds
+due retries. A manual `kanban deliver` that cannot run because an earlier event of its run waits for its retry fails
+with that event named, leaves its own event in the inbox and asks for the retry time.
+
+A line of the inbox that no text decoding survives (a writer died inside a multibyte character) is one rejected line like
+any other torn line: the inbox is read as bytes.
 
 ## Handlers (Annex T)
 - `board.task_done`: the run's delivery in the phases `RUNNING`, `VERIFY_FIX`, `ITEMS_OPEN`, `STATUS_PENDING`; in any
@@ -45,9 +53,13 @@ finds due retries.
   checkpoint, the watch of an open PR) and the delivery of a run whose board task is done.
 - `reconcile.subject`: reads the run's board task and emits `board.task_done` (done) or `run.resume`; it acts on
   nothing itself. An unreachable board emits nothing.
+- The effects a delivery repeats are checked first: `gh_open_pr` reuses the open PR of the branch, so a crash after the
+  PR was opened and before the run stored it opens no second one.
+- Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
+  not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
 
 ## Commands
-`singlepane events run` handles the inbox; `events list [--json]` shows each event with its state (`pending`, `done`,
+`singlepane events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
 `retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. The tick and
 `kanban sweep` append a `reconcile.subject` for each run that is not over and dispatch; `kanban deliver` appends its
 own `board.task_done` and dispatches the run's key only; the board hook appends the finished task's event and

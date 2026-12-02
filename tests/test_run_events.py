@@ -14,6 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_kanban_run as base  # noqa: E402
 from singlepane import cli  # noqa: E402
+from singlepane.adapters.github import git_tools  # noqa: E402
+from singlepane.adapters.github.git_tools import TargetError  # noqa: E402
+from singlepane.core.handoff import HandoffError  # noqa: E402
+from singlepane.core.items import Store  # noqa: E402
+import subprocess  # noqa: E402
 from singlepane.core import events, kanban_run, run_events  # noqa: E402
 
 
@@ -358,6 +363,224 @@ class GiveUp(Setup):
         self.assertIn(record["id"], text)
         self.assertIn("run.resume", text)
         self.assertIn("forge down", text)
+
+T0 = 1_800_000_000.0
+
+
+class Crashed(BaseException):
+    """A process that dies: nothing in the handler or the dispatcher catches it."""
+
+
+class FakeGitHub:
+    """The calls of `gh_open_pr` as GitHub answers them: `pr list --head` prints the URL of the open PR or nothing."""
+    def __init__(self):
+        self.prs = []
+
+    def __call__(self, repo, *args):
+        if args[:2] == ("pr", "create"):
+            self.prs.append((args[args.index("--head") + 1], f"https://github.com/o/r/pull/{len(self.prs) + 1}"))
+            return self.prs[-1][1]
+        if args[:2] == ("pr", "list"):
+            head = args[args.index("--head") + 1]
+            return next((url for branch, url in self.prs if branch == head), "")
+        if args[:2] == ("api", "user"):
+            return "me"
+        if args[:3] == ("api", "-X", "POST") and args[3].endswith("/requested_reviewers"):
+            return ""
+        raise AssertionError(f"unexpected gh call: {args}")
+
+
+class DeliveryErrors(Setup):
+    def table(self, **kw):
+        handlers = run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                       self.sent.append, **kw)
+        return handlers.table()
+
+    def failing(self, error):
+        def open_pr(**kw):
+            raise error
+        return open_pr
+
+    def test_a_failed_delivery_stays_for_a_retry_whatever_the_error_is(self):
+        for error in (kanban_run.KanbanError("gh pr create: boom"), subprocess.CalledProcessError(1, "git push"),
+                      HandoffError("no handoff")):
+            with self.subTest(error=type(error).__name__):
+                self.setUp()
+                self.start()
+                self.board_set("t_1", "done")
+                record = self.event("board.task_done", task="t_1")
+                events.append(self.state_dir, record)
+                self.dispatch(self.table(open_pr=self.failing(error), latest_release=lambda project: None), now=lambda: T0)
+                row = events.retries(self.state_dir)[record["id"]]
+                self.assertEqual((row["attempts"], row["next_at"]), (1, T0 + 60))
+                self.assertFalse(events.is_done(self.state_dir, record["id"]))
+                self.assertEqual(self.run_phase(), "RUNNING")
+
+    def test_a_delivery_that_works_on_the_retry_marks_the_event(self):
+        self.start()
+        self.board_set("t_1", "done")
+        record = self.event("board.task_done", task="t_1")
+        events.append(self.state_dir, record)
+        self.dispatch(self.table(open_pr=self.failing(kanban_run.KanbanError("boom")), latest_release=lambda project: None),
+                      now=lambda: T0)
+        self.dispatch(self.table(open_pr=self.open_pr, latest_release=lambda project: None), now=lambda: T0 + 61)
+        self.assertTrue(events.is_done(self.state_dir, record["id"]))
+        self.assertEqual((self.run_phase(), len(self.opened)), ("PR_OPEN", 1))
+
+    def test_a_missing_release_stays_for_a_retry_and_the_owner_is_told_once(self):
+        self.start()
+        self.board_set("t_1", "done")
+        record = self.event("run.resume", "nt-7", generation="1")
+        events.append(self.state_dir, record)
+
+        def no_release(project):
+            raise TargetError("no origin/release-* branches")
+        self.dispatch(self.table(open_pr=self.open_pr, latest_release=no_release), now=lambda: T0)
+        self.assertEqual(events.retries(self.state_dir)[record["id"]]["attempts"], 1)
+        self.assertEqual((len(self.opened), len(self.sent)), (0, 1))
+
+
+class OwnerItem(Setup):
+    def give_up(self, record, table, now=T0):
+        for wait in (0, 60, 300, 900, 3600):
+            now += wait
+            run_events.dispatch([self.project], lambda repo: self.state_dir, table, self.sent.append, workers=1,
+                                now=lambda n=now: n, schedule=lambda at: None)
+        return now
+
+    def test_after_five_failures_the_run_gets_an_open_owner_item_naming_the_event(self):
+        self.start()
+        record = self.event("run.resume", "nt-7", generation="1")
+        events.append(self.state_dir, record)
+        self.give_up(record, {"run.resume": mock.Mock(side_effect=RuntimeError("forge down"))})
+        items = Store(self.state_dir).read("run:nt-7")["items"]
+        self.assertEqual([(i["id"], i["status"], i["source"]) for i in items], [(f"event:{record['id']}", "open", "event")])
+        for text in (record["id"], "run.resume", "forge down", "events run"):
+            self.assertIn(text, items[0]["text"])
+
+    def test_an_event_of_no_run_has_no_item_but_the_owner_is_told(self):
+        record = events.event("test", "run.resume", "p", "project", {"generation": "1"})
+        events.append(self.state_dir, record)
+        self.give_up(record, {"run.resume": mock.Mock(side_effect=RuntimeError("forge down"))})
+        self.assertFalse((self.state_dir / "items").exists())
+        self.assertEqual(len(self.sent), 1)
+
+    def test_events_run_after_the_cause_is_fixed_handles_the_event_and_closes_its_item(self):
+        self.start()
+        record = self.event("run.resume", "nt-7", generation="1")
+        events.append(self.state_dir, record)
+        now = self.give_up(record, {"run.resume": mock.Mock(side_effect=RuntimeError("forge down"))})
+        handled = []
+        table = {"run.resume": handled.append}
+        run_events.dispatch([self.project], lambda repo: self.state_dir, table, self.sent.append, workers=1,
+                            now=lambda: now + 5, schedule=lambda at: None)
+        self.assertEqual(handled, [])                                       # the tick leaves it alone
+        run_events.dispatch([self.project], lambda repo: self.state_dir, table, self.sent.append, workers=1,
+                            now=lambda: now + 10, schedule=lambda at: None, retry_given_up=True)
+        self.assertEqual([r["id"] for r in handled], [record["id"]])
+        item = Store(self.state_dir).read("run:nt-7")["items"][0]
+        self.assertEqual((item["status"], item["by"]), ("done", "action:events"))
+        self.assertIn(record["id"], item["evidence"])
+
+
+class Recovery(Setup):
+    def test_a_crash_between_open_pr_and_the_run_write_reuses_the_open_pr(self):
+        self.start()
+        self.board_set("t_1", "done")
+        github = FakeGitHub()
+        table = run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                    self.sent.append, open_pr=git_tools.gh_open_pr,
+                                    latest_release=lambda project: None).table()
+        record = self.event("board.task_done", task="t_1")
+        events.append(self.state_dir, record)
+        real_write = kanban_run.write
+
+        def write(state_dir, s, **fields):
+            if fields.get("phase") == "PR_OPEN":
+                raise Crashed()                                           # the PR exists, the run does not know yet
+            return real_write(state_dir, s, **fields)
+        with mock.patch.object(git_tools, "gh", github), mock.patch.object(kanban_run, "write", write):
+            with self.assertRaises(Crashed):
+                self.dispatch(table)
+        self.assertEqual((len(github.prs), self.run_phase()), (1, "RUNNING"))
+        with mock.patch.object(git_tools, "gh", github):
+            self.dispatch(table)
+        self.assertEqual(len(github.prs), 1)                              # the open PR was found, not opened again
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], kanban_run.pr_url(s)), ("PR_OPEN", github.prs[0][1]))
+
+    def test_gh_open_pr_reuses_the_open_pr_of_the_branch(self):
+        github = FakeGitHub()
+        github.prs.append(("feat/x", "https://github.com/o/r/pull/9"))
+        with mock.patch.object(git_tools, "gh", github):
+            url = git_tools.gh_open_pr("/r", "master", "feat/x", "title", "body")
+        self.assertEqual((url, len(github.prs)), ("https://github.com/o/r/pull/9", 1))
+
+    def test_gh_open_pr_opens_one_when_the_branch_has_none(self):
+        github = FakeGitHub()
+        with mock.patch.object(git_tools, "gh", github):
+            url = git_tools.gh_open_pr("/r", "master", "feat/x", "title", "body")
+        self.assertEqual((url, len(github.prs)), ("https://github.com/o/r/pull/1", 1))
+
+
+class ManualDeliverBehindARetry(Setup):
+    def test_a_deliver_behind_an_event_that_waits_for_a_retry_fails_and_asks_for_the_retry_time(self):
+        self.start()
+        self.board_set("t_1", "done")
+        earlier = self.event("run.resume", "nt-7", generation="1")
+        events.append(self.state_dir, earlier)
+        run_events.dispatch([self.project], lambda repo: self.state_dir,
+                            {"run.resume": mock.Mock(side_effect=RuntimeError("forge down"))}, self.sent.append,
+                            now=lambda: T0, schedule=lambda at: None)
+        scheduled = []
+        with self.assertRaises(kanban_run.KanbanError) as raised:
+            run_events.deliver(self.project, lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                               "nt-7", now=lambda: T0 + 1, schedule=scheduled.append, open_pr=self.open_pr,
+                               latest_release=lambda project: None)
+        self.assertIn(earlier["id"], str(raised.exception))
+        self.assertEqual((scheduled, len(self.opened), self.run_phase()), ([T0 + 60], 0, "RUNNING"))
+        pending = [e for e in events.read(self.state_dir)[0] if e["source"] == "cli"]
+        self.assertEqual(len(pending), 1)
+        self.assertFalse(events.is_done(self.state_dir, pending[0]["id"]))
+
+    def test_a_failed_manual_delivery_asks_for_its_retry_too(self):
+        self.start()
+        self.board_set("t_1", "done")
+        scheduled = []
+
+        def open_pr(**kw):
+            raise kanban_run.KanbanError("boom")
+        with self.assertRaises(kanban_run.KanbanError):
+            run_events.deliver(self.project, lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                               "nt-7", now=lambda: T0, schedule=scheduled.append, open_pr=open_pr,
+                               latest_release=lambda project: None)
+        self.assertEqual(scheduled, [T0 + 60])
+
+
+class Config(Setup):
+    def machine(self):
+        return SimpleNamespace(projects={"p": self.project}, event_workers=1, owner_channel=None, language={})
+
+    def test_the_detached_events_run_reads_the_config_the_hook_was_given(self):
+        self.start()
+        payload = json.dumps({"extra": {"task_id": "t_1"}})
+        started = []
+        with mock.patch.multiple(cli, state_dir_of=lambda repo: self.state_dir, tracker_for=lambda project: self.tracker), \
+                mock.patch.dict(os.environ, {"HOME": str(self.dir / "home"), "HARNESS_SWEEP_LOCK": str(self.dir / "l")}), \
+                mock.patch.object(cli.config, "load", return_value=self.machine()) as loaded, \
+                mock.patch.object(cli.sys, "stdin", SimpleNamespace(read=lambda: payload)), \
+                mock.patch.object(cli.subprocess, "Popen", side_effect=lambda argv, **kw: (started.append(argv), mock.MagicMock())[1]), \
+                mock.patch("builtins.print"):
+            os.environ.pop("HARNESS_SWEEP", None)
+            cli.run_board_done("/etc/other/machine.toml")
+        loaded.assert_called_with("/etc/other/machine.toml")
+        self.assertIn([sys.executable, "-m", "singlepane", "--config", "/etc/other/machine.toml", "events", "run"], started)
+
+    def test_the_scheduled_retry_runs_with_the_config_of_the_command_that_asked(self):
+        with mock.patch.object(cli.event_inbox, "schedule_run") as scheduled:
+            cli.event_scheduler("/etc/other/machine.toml")(T0)
+        scheduled.assert_called_once_with(T0, argv=[sys.executable, "-m", "singlepane", "--config", "/etc/other/machine.toml",
+                                                    "events", "run"])
 
 
 class Settings(unittest.TestCase):

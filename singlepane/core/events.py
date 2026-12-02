@@ -77,10 +77,11 @@ def hold(state_dir, key):
 
 
 def write_atomic(path, text):
+    """Writes `text` (str or bytes) to `path` through a temp file, fsync and rename."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    with tmp.open("w") as handle:
+    with tmp.open("wb" if isinstance(text, bytes) else "w") as handle:
         handle.write(text)
         handle.flush()
         os.fsync(handle.fileno())
@@ -106,13 +107,15 @@ def mark_done(state_dir, event_id, now=None):
 
 
 def _lines(state_dir):
+    """The lines of the inbox as bytes: a writer that died inside a multibyte character leaves bytes no text decoding
+    survives, and that must cost one line, not the inbox."""
     inbox = folder(state_dir) / "inbox.jsonl"
-    return inbox.read_text().split("\n") if inbox.exists() else []
+    return inbox.read_bytes().split(b"\n") if inbox.exists() else []
 
 
 def _parsed(line):
     try:
-        record = json.loads(line)
+        record = json.loads(line.decode("utf-8"))      # a UnicodeDecodeError is a ValueError
     except ValueError:
         return None
     return record if valid(record) else None
@@ -124,7 +127,7 @@ def read(state_dir):
     for line in _lines(state_dir):
         if line.strip():
             record = _parsed(line)
-            (good if record else bad).append(record or line)
+            (good if record else bad).append(record or line.decode("utf-8", "replace"))
     return good, bad
 
 
@@ -160,11 +163,11 @@ def repair(state_dir):
             if line.strip():
                 (keep if _parsed(line) else moved).append(line)
         if moved:
-            with (where / "inbox.rejected").open("a") as handle:
-                handle.write("".join(line + "\n" for line in moved))
+            with (where / "inbox.rejected").open("ab") as handle:
+                handle.write(b"".join(line + b"\n" for line in moved))
                 handle.flush()
                 os.fsync(handle.fileno())
-            write_atomic(where / "inbox.jsonl", "".join(line + "\n" for line in keep))
+            write_atomic(where / "inbox.jsonl", b"".join(line + b"\n" for line in keep))
         return moved
 
 
@@ -191,7 +194,7 @@ def compact(state_dir, now=None):
             else:
                 keep.append(line)
         if dropped:
-            write_atomic(where / "inbox.jsonl", "".join(line + "\n" for line in keep))
+            write_atomic(where / "inbox.jsonl", b"".join(line + b"\n" for line in keep))
         return dropped
 
 
@@ -305,14 +308,17 @@ def schedule_run(at, now=None, argv=None):
 
 # ─── dispatch ────────────────────────────────────────────────────────────────
 
-def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=None, schedule=None, report=None, only=None):
+def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=None, schedule=None, report=None, only=None,
+             retry_given_up=False, recovered=None):
     """Handles every pending event of `state_dirs`: `handlers[kind](event)` under the lock of the event's key.
 
     A handler that raises leaves its event unprocessed with a backoff (1, 5, 15, 60 min); the events after it in its
     key wait; after 5 failures `give_up(event, error, attempts)` is called once and the next event of the key runs.
     `schedule(at)` is called with the earliest retry time when retries are pending; `report(text)` says what the
     inbox needs the owner to know (a rejected line, a kind nobody knows), once. `stop(event)` is asked after each handled
-    event; when true no more events start. `only(key)` limits the pass to the keys it accepts. Returns the ids of the
+    event; when true no more events start. `only(key)` limits the pass to the keys it accepts. `retry_given_up`: an
+    event given up is tried again from its first attempt (the owner fixed the cause and ran `events run`; the tick
+    leaves it alone); `recovered(event)` is called for such an event once its handler returned. Returns the ids of the
     events handled."""
     clock = now or (lambda: datetime.now(timezone.utc).timestamp())
     report = report or (lambda text: None)
@@ -352,8 +358,12 @@ def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=No
                 if is_done(state_dir, record["id"]):          # another dispatcher handled it while this one waited
                     continue
                 row = retries(state_dir).get(record["id"], {})
-                if row.get("given_up"):
+                again = bool(row.get("given_up"))
+                if again and not retry_given_up:
                     continue
+                if again:
+                    _succeeded(state_dir, record)                # the backoff starts over
+                    row = {}
                 if row and row["next_at"] > clock():
                     return                                      # the events after it wait their turn
                 handler = handlers.get(record["kind"])
@@ -363,6 +373,8 @@ def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=No
                 except Exception as error:
                     text = f"{type(error).__name__}: {error}"
                     row = _failed(state_dir, record, text, clock())
+                    if stop is not None and stop(record):       # a failed handler may have moved what the process runs from
+                        halt.set()
                     if row["given_up"]:
                         if give_up:
                             give_up(record, text, row["attempts"])
@@ -370,6 +382,8 @@ def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=No
                     return
                 mark_done(state_dir, record["id"], clock())
                 _succeeded(state_dir, record)
+                if again and recovered is not None:
+                    recovered(record)
                 with guard:
                     done_ids.append(record["id"])
                 if stop is not None and stop(record):

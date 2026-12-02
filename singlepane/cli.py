@@ -529,13 +529,13 @@ def repo_head(repo):
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
-def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None):
+def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, config_path=None):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
     publish, merged cards), then, as far as the work mode allows (modes.py), the ready cards of each project's
     `epics` start (see next_cards.py). A delivery that merged into the checkout this process runs from leaves the
     pass to a new process (`os.execv`): the modules loaded here may be gone or changed. `lock_fd` is the tick's lock
-    (`--lock-fd`), kept across that exec."""
+    (`--lock-fd`), kept across that exec. `config_path`: the machine file a retry scheduled by the pass reads."""
     if not dry_run:
         try:                                   # a task blocked by hand keeps no worker (no hook runs for that block)
             workers.reconcile(owner_kanban, print)
@@ -549,7 +549,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None):
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                 stop=moved if head_before is not None else None,
-                                                workers=machine.event_workers, schedule=event_inbox.schedule_run).items()
+                                                workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
         except Exception as error:
@@ -762,6 +762,17 @@ def retry_outbox(machine):
         print(f"harness: retro outbox not delivered: {error}", file=sys.stderr)
 
 
+def events_argv(config_path=None):
+    """The command that runs the inbox: `singlepane [--config <path>] events run`, so a detached or scheduled dispatcher reads
+    the machine file of the trigger that started it."""
+    return [sys.executable, "-m", "singlepane", *(["--config", str(config_path)] if config_path else []), "events", "run"]
+
+
+def event_scheduler(config_path=None):
+    """`schedule(at)` for a dispatcher: one `events run` at `at`, with the trigger's machine file."""
+    return lambda at: event_inbox.schedule_run(at, argv=events_argv(config_path))
+
+
 def event_state(state_dir, record, retried):
     if record["kind"] not in event_inbox.KINDS:
         return "unknown"
@@ -785,7 +796,7 @@ def run_events_command(args, machine):
         handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
                                        wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
-                                   schedule=event_inbox.schedule_run)
+                                   schedule=event_scheduler(args.config), retry_given_up=True)
         for run, phase in handlers.changed.items():
             print(f"{run} {phase}")
         print(f"{len(done)} event(s) handled")
@@ -822,7 +833,7 @@ def run_kanban_command(args, machine):
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                                workers=machine.event_workers, schedule=event_inbox.schedule_run).items()
+                                                workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
             # Clean up the lock file if one was passed (set by ``run_board_done``).
@@ -889,7 +900,7 @@ def run_kanban_command(args, machine):
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
-                                 gate=gate, wake_stopped=blocked_hook.wake_stopped))
+                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
@@ -1002,7 +1013,7 @@ def run_board_done(config_path=None):
     log.parent.mkdir(parents=True, exist_ok=True)
     if appended is not None:
         with open(log, "a") as out:
-            subprocess.Popen([sys.executable, "-m", "singlepane", "events", "run"], stdin=subprocess.DEVNULL,
+            subprocess.Popen(events_argv(config_path), stdin=subprocess.DEVNULL,
                              stdout=out, stderr=subprocess.STDOUT, start_new_session=True, env=env)
     lock = _sweep_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -1424,7 +1435,7 @@ def main(argv=None):
                 fcntl.flock(args.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config),
-                                as_json=args.json and args.dry_run, lock_fd=args.lock_fd)
+                                as_json=args.json and args.dry_run, lock_fd=args.lock_fd, config_path=args.config)
             except Exception as error:
                 alarms.report(f"tick crashed: {type(error).__name__}: {error}")
                 return 1

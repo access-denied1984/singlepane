@@ -273,6 +273,19 @@ class Dispatch(EventCase):
         self.dispatch()
         self.assertEqual(len(self.seen), 3)
 
+    def test_stop_is_asked_after_a_failed_handler_too(self):
+        run_file(self.state, "p-1", card=1, tasks=["t_1"])
+        run_file(self.state, "p-2", card=2, tasks=["t_2"])
+        for task in ("t_1", "t_2"):
+            events.append(self.state, self.ev("board.task_done", f"board:{task}", task=task))
+        asked = []
+
+        def boom(event):
+            raise RuntimeError("the merge failed after moving HEAD")
+        self.dispatch(self.handlers(**{"board.task_done": boom}), stop=lambda e: asked.append(e["id"]) or True)
+        self.assertEqual(len(asked), 1)                       # no event starts after it
+        self.assertEqual(len(events.retries(self.state)), 1)
+
     def test_the_event_handed_to_the_handler_knows_its_run(self):
         run_file(self.state, "p-1", card=1, tasks=["t_1"])
         events.append(self.state, self.ev("board.task_done", "board:t_1", task="t_1"))
@@ -371,6 +384,81 @@ class Retry(EventCase):
             self.dispatch(handlers, now=now)
         self.assertEqual(self.seen, [second["id"]])        # the pass that gave up goes on to the next event
         self.assertEqual(len(self.gave_up), 1)
+
+class BrokenBytes(EventCase):
+    def torn_in_a_multibyte_character(self):
+        events.append(self.state, self.ev(generation="1"))
+        with (self.state / "events" / "inbox.jsonl").open("ab") as handle:
+            handle.write('{"v": 1, "id": "€'.encode()[:-1])        # the writer died inside the three bytes of a euro sign
+        events.append(self.state, self.ev(generation="2"))
+
+    def test_a_line_cut_inside_a_utf8_character_is_rejected_and_the_lines_after_it_are_handled(self):
+        self.torn_in_a_multibyte_character()
+        self.dispatch()
+        self.assertEqual(len(self.seen), 2)
+        rejected = (self.state / "events" / "inbox.rejected").read_bytes()
+        self.assertTrue(rejected.startswith(b'{"v": 1, "id": "\xe2\x82'))     # the bytes are kept as they were
+        self.assertEqual(len(self.reported), 1)
+
+    def test_reading_and_appending_survive_a_line_cut_inside_a_character(self):
+        self.torn_in_a_multibyte_character()
+        good, bad = events.read(self.state)
+        self.assertEqual((len(good), len(bad)), (2, 1))
+        self.assertTrue(events.append(self.state, self.ev(generation="3")))
+
+    def test_compact_keeps_a_line_it_cannot_decode_for_repair(self):
+        self.torn_in_a_multibyte_character()
+        events.compact(self.state, T0)
+        self.assertEqual(len(events.read(self.state)[0]), 2)
+
+
+class GivenUp(EventCase):
+    def give_up(self, handlers):
+        e = self.ev()
+        events.append(self.state, e)
+        now = T0
+        for wait in (0, 60, 300, 900, 3600):
+            now += wait
+            self.dispatch(handlers, now=now)
+        self.assertTrue(events.retries(self.state)[e["id"]]["given_up"])
+        return e, now
+
+    def test_an_explicit_run_tries_a_given_up_event_again_from_the_first_attempt(self):
+        fixed = []
+        broken = {"on": True}
+
+        def handler(event):
+            if broken["on"]:
+                raise RuntimeError("forge down")
+            fixed.append(event["id"])
+        handlers = self.handlers(**{"run.resume": handler})
+        e, now = self.give_up(handlers)
+        broken["on"] = False
+        self.dispatch(handlers, now=now + 10)                       # the tick's dispatch leaves a given-up event alone
+        self.assertEqual(fixed, [])
+        self.dispatch(handlers, now=now + 20, retry_given_up=True)
+        self.assertEqual(fixed, [e["id"]])
+        self.assertTrue(events.is_done(self.state, e["id"]))
+        self.assertNotIn(e["id"], events.retries(self.state))
+
+    def test_a_given_up_event_that_fails_again_starts_the_backoff_over(self):
+        handler = Retry.failing(self, times=99)
+        handlers = self.handlers(**{"run.resume": handler})
+        e, now = self.give_up(handlers)
+        before = len(handler.calls)
+        self.dispatch(handlers, now=now + 20, retry_given_up=True)
+        row = events.retries(self.state)[e["id"]]
+        self.assertEqual((len(handler.calls), row["attempts"], row["given_up"], row["next_at"]),
+                         (before + 1, 1, False, now + 20 + 60))
+        self.assertEqual(len(self.gave_up), 1)
+
+    def test_a_recovered_event_is_reported_to_the_caller_so_its_owner_item_can_be_closed(self):
+        recovered = []
+        handlers = self.handlers()
+        e, now = self.give_up(self.handlers(**{"run.resume": Retry.failing(self, times=99)}))
+        events.dispatch([self.state], handlers, workers=1, now=lambda: now + 20, retry_given_up=True,
+                        report=self.reported.append, recovered=lambda event: recovered.append(event["id"]))
+        self.assertEqual(recovered, [e["id"]])
 
 
 if __name__ == "__main__":
