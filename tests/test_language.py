@@ -194,4 +194,4 @@ def test_a_waiting_item_announcement_uses_the_project_owner_language(tmp_path, m
     project = SimpleNamespace(repo="repo", items={"announce": "notify"}, language={**language.DEFAULTS, "owner": "en"})
     sent = []
     cli.notify_items(SimpleNamespace(projects={"x": project}), sent.append)
-    assert sent == ["waiting for you: pr:7 comment:1: Proceed? — answer: harness item answer …"]
+    assert sent == ["waiting for you: pr:7 comment:1: Proceed? — answer: singlepane item answer …"]

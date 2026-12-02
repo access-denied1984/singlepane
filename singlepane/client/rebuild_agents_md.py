@@ -6,7 +6,7 @@ checkout's file; that one is rebuilt where it lives, so a link is left alone. Th
 session: any problem leaves the file as it was. Clients read AGENTS.md before this hook runs, so a
 rebuilt file applies from the next session.
 
-    harness hook rebuild-agents-md   (reads the hook's JSON on stdin; Claude Code and Codex use the same fields)
+    singlepane hook rebuild-agents-md   (reads the hook's JSON on stdin; Claude Code and Codex use the same fields)
 """
 
 import contextlib

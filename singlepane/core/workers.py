@@ -157,7 +157,7 @@ def end_task(shown, task_id, say, grace=GRACE, spare=None, pids=None):
 
 def reconcile(kanban, say, grace=GRACE, spare=None):
     """The idempotent pass over the board: every `blocked` task whose latest run still has a live worker loses it
-    (`hermes kanban block` by hand or by the worker runs no harness hook). Says nothing for a task that has none.
+    (`hermes kanban block` by hand or by the worker runs no singlepane hook). Says nothing for a task that has none.
     Returns the pids not known to be gone."""
     left = []
     for task in kanban("list") or []:

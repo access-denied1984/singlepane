@@ -1,6 +1,6 @@
 """Connects a project, or a task worktree of it, to the playbook the same way for Claude Code and Codex.
 
-    harness connect [--canonical PATH] [project root]      default root: the current directory
+    singlepane connect [--canonical PATH] [project root]      default root: the current directory
 
 The project keeps its own agent files in its agent directory, `docs/agents` or `.agents` (the one holding
 `project.json`): `project.json`, `project-rules.md`, its guides and skills, and a `playbook` link to this
@@ -47,7 +47,7 @@ def playbook():
 # A role names a tier; Claude agent files need a model. The harness maps tiers per machine, these are for
 # interactive use.
 TIER_MODELS = {"strong": "opus", "standard": "sonnet", "cheap": "haiku"}
-# event, matcher, `harness hook` name and arguments; {client} is "claude" or "codex".
+# event, matcher, `singlepane hook` name and arguments; {client} is "claude" or "codex".
 HOOKS = [
     ("PreToolUse", "Bash", "command-gate git-add wait"),
     ("PreToolUse", "Read", "output-gate {client}"),
@@ -56,7 +56,7 @@ HOOKS = [
     ("SessionStart", None, "rebuild-agents-md"),
 ]
 HOOK_VERB = " hook "
-LEGACY_HOOKS = "playbook/hooks/"   # the scripts these lines ran before they became `harness hook`
+LEGACY_HOOKS = "playbook/hooks/"   # the scripts these lines ran before they became `singlepane hook`
 
 find_agents_dir = build_agents_md.find_agents_dir
 

@@ -1,4 +1,4 @@
-"""`harness architect-split <task id> <card ref> <why>`: hand a card that is too big to the architect and leave.
+"""`singlepane architect-split <task id> <card ref> <why>`: hand a card that is too big to the architect and leave.
 
 Writes the board task with its comments and a brief into a scratch folder, runs the architect (read-only, on Sonnet)
 detached from the caller, so a webhook session that calls it can end at once; when the draft is written it pins a note
@@ -21,7 +21,7 @@ Inputs: the card as briefed on the board with its decisions, {dir}/card.md; the 
 worktree named in its first line (git log there). Card language, layout and wording rules are the project's own:
 the AGENTS.md of that worktree and its task template (for example .forgejo/issue_template/task.md), then the
 project's team standard if the worktree has one; card_max_lines and card_forbidden words come from
-`harness project-setting <project> card_max_lines` and `harness project-setting <project> card_forbidden` when set.
+`singlepane project-setting <project> card_max_lines` and `singlepane project-setting <project> card_forbidden` when set.
 Where none of them names a limit, say so in one line and keep each card to about 35 lines. Keep every contract detail
 of the card to the part that needs it; a detail that fits no part is a gap to report, not to drop.
 
@@ -84,7 +84,7 @@ def finish(folder, ref, task, environ=None):
 
 def run(args):
     if len(args) != 3:
-        print("usage: harness architect-split <task id> <card ref> <why>", file=sys.stderr)
+        print("usage: singlepane architect-split <task id> <card ref> <why>", file=sys.stderr)
         return 2
     task, ref, why = args
     if not TASK_ID.match(task):

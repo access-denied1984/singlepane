@@ -266,7 +266,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
              made=None, batch=None):
     run_id = f"{project.key}-{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
-        raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
+        raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
     issue = tracker.issue(number)
     if issue.get("state") == "closed":
         raise KanbanError(f"{run_id} is closed in the tracker")
@@ -646,7 +646,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
         open_items = None
     run_id = f"{project.key}-pr{number}-{uuid4().hex}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
-        raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
+        raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
     repo = Path(project.repo)
     pr = feedback(repo, number)
     if not pr["threads"] and not open_items:
@@ -744,7 +744,7 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
     run_id = f"{project.key}-sync{pr['number']}"
     old = load(state_dir, run_id) if (runs_dir(state_dir) / f"{run_id}.json").exists() else None
     if old and old["phase"] != "SYNCED" and old["tasks"]:      # one without a board task never started: redo it
-        raise KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
+        raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
     repo = Path(project.repo)
     git(repo, "fetch", "-q", "origin", pr["headRefName"], pr["baseRefName"])
     worktree = worktree_path(repo, run_id)
@@ -1090,7 +1090,7 @@ OUTCOMES = {"review_requested": "handed to review", "changes_requested": "change
 
 
 def view(s, board, steps=()):
-    """One run as the desktop card shows it (the shape of `harness epics --json`): phase, who works now and
+    """One run as the desktop card shows it (the shape of `singlepane epics --json`): phase, who works now and
     since when, one line per board run (worker and reviewer rounds), and the owner's question with buttons.
     `steps` are the board tasks the board split this one into: their runs are the work that happens now, and a
     block there is the orchestrator's to settle, not a question to the owner."""
@@ -1238,7 +1238,7 @@ def agent_blocks(state_dir, board=None, crashes_too=False):
 def ready_waiters(state_dir, board=None):
     """Runs whose board task is blocked and is linked to parent tasks (the orchestrator links a card that waits for
     another), when every parent's run now has an open or merged PR: the wait is over, the card can restart stacked
-    on those PRs (`harness kanban start --on-pr`). Nothing restarts it by itself, so the tick tells the owner."""
+    on those PRs (`singlepane kanban start --on-pr`). Nothing restarts it by itself, so the tick tells the owner."""
     board = board or board_task
     runs = [json.loads(path.read_text()) for path in run_files(state_dir)]
     by_task = {t: r for r in runs for t in r.get("tasks", [])}

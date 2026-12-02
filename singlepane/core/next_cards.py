@@ -1,4 +1,4 @@
-"""Which cards `harness tick` starts by themselves: the owner's queue (controls.py), epics and single cards.
+"""Which cards `singlepane tick` starts by themselves: the owner's queue (controls.py), epics and single cards.
 
 The order is the queue's; inside an epic every card comes after the cards that block it (ties by number), from the
 tracker's planning port (planning.py), which also tells why a card waits. A cycle in an epic's relations leaves its

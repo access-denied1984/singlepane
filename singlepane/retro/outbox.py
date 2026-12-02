@@ -4,7 +4,7 @@
 ``flush()`` to try delivering it to the store.  When ``append`` rejects
 the event it stays on disk for the next ``flush`` (which happens on the
 next ``events.record`` or from any external trigger such as gateway
-start, card start, or ``harness hook network-up``).
+start, card start, or ``singlepane hook network-up``).
 
 Public API
 ----------

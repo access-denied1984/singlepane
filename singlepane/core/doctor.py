@@ -1,8 +1,8 @@
-"""harness doctor: the integrations checked against the live system, not against fakes.
+"""singlepane doctor: the integrations checked against the live system, not against fakes.
 
 Each check is `(name, blocking, fn)`; `fn()` returns `(ok, detail)`. A failed blocking check stops new cards (the
 work cannot reach the owner or cannot run); a failed warning is reported and work goes on. The tick runs the
-doctor on every pass and reports each problem through the owner channel (alarms.report); `harness doctor` prints
+doctor on every pass and reports each problem through the owner channel (alarms.report); `singlepane doctor` prints
 them. The model check calls the model, so it is cached for an hour while it passes and not repeated for 10 minutes after a failure.
 """
 import json
@@ -273,8 +273,8 @@ def harness_import():
 
 def checks(machine):
     profiles = sorted({pool.profile for pool in machine.pools.values() if pool.profile})
-    out = [("harness command", True, harness_command),
-           ("harness import", True, harness_import),
+    out = [("singlepane command", True, harness_command),
+           ("singlepane import", True, harness_import),
            ("owner channel", True, owner_channel(machine.owner_channel)),
            ("model pool", True, lambda: pool_model(machine, datetime.now(timezone.utc))),
            ("webhook route", True, webhook_route),

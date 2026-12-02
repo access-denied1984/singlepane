@@ -5,7 +5,7 @@ edits and the harness reads on every pass.
   `blocks` order) or `{"kind": "card", "project", "number"}`.
 - `jobs`: what the agents do by themselves, each on or off (JOBS).
 - `approvals`: per action, `ask` (a question with buttons on the corkboard, the action waits) or `auto` (APPROVALS).
-- `stopped`: the board tasks `harness stop-all` stopped, so `harness start` resumes exactly those.
+- `stopped`: the board tasks `singlepane stop-all` stopped, so `singlepane start` resumes exactly those.
 - `skip`: cards the harness never takes from an epic, such as frontend cards (another team's area).
 
 When to take new cards and how many at once stay in the work mode (modes.py).

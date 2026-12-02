@@ -845,14 +845,14 @@ def run_kanban_command(args, machine):
 
 # ─── hooks ────────────────────────────────────────────────────────────────────
 # Each hook is a module `singlepane.core.<name>` that reads JSON from stdin
-# and writes JSON to stdout.  `harness hook board-done` runs a delivery sweep in
+# and writes JSON to stdout.  `singlepane hook board-done` runs a delivery sweep in
 # the background (the sweep may take minutes, the hook must return at once).
 
 HOOK_MODULES = ("board-done", *client_hooks.HOOKS)   # review-round is board-done's detached recorder
 
 
 def run_hook(args):
-    """Fire a board hook. `harness hook board-done` runs a delivery sweep in the
+    """Fire a board hook. `singlepane hook board-done` runs a delivery sweep in the
     background and returns immediately."""
     name = args.name
     if name not in HOOK_MODULES:
@@ -883,7 +883,7 @@ def _node_first(env):
 
 
 def _record_review_round(text):
-    """Hands the completion payload to a detached `harness hook review-round`: reading the board and flushing a store
+    """Hands the completion payload to a detached `singlepane hook review-round`: reading the board and flushing a store
     can stall, and the board-done hook must answer at once (Hermes kills a shell hook after 60 s)."""
     if not text.strip():
         return
@@ -899,7 +899,7 @@ def _record_review_round(text):
 
 def run_board_done():
     """Fire the board-done hook: a board task finished, so act at once instead of waiting for a timer. Starts
-    `harness tick` in the background (verify can take minutes, a hook gets at most 300 s) and answers `{}` right away.
+    `singlepane tick` in the background (verify can take minutes, a hook gets at most 300 s) and answers `{}` right away.
     The tick is idempotent and finds the work itself: a new card's verify, push and PR, a fix run's push, replies and
     re-review request, then the epic cards that became ready. `HARNESS_SWEEP` replaces the tick command (tests).
 
@@ -944,7 +944,7 @@ def run_board_done():
 
 
 CLONE_DIR = Path(__file__).resolve().parent.parent
-CLONE_PATHS = ("skills", "defaults", "plugins", "schemas", "docs")   # what `harness path <name>` prints
+CLONE_PATHS = ("skills", "defaults", "plugins", "schemas", "docs")   # what `singlepane path <name>` prints
 
 
 def run_path(name):
@@ -958,7 +958,7 @@ def run_path(name):
 
 
 def run_old_paths(args):
-    """`harness doctor --old-paths`: the live files that still name a place the harness files left."""
+    """`singlepane doctor --old-paths`: the live files that still name a place the harness files left."""
     try:
         playbook = config.resolve_repo(machine_path=args.config)
     except config.ConfigError:
@@ -1368,7 +1368,7 @@ def main(argv=None):
                 for host in args.also:
                     remote = subprocess.run(
                         ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
-                         f"harness report --days {args.days} --by {args.by} --json"],
+                         f"singlepane report --days {args.days} --by {args.by} --json"],
                         capture_output=True, text=True, timeout=90)
                     if remote.returncode:
                         raise config.ConfigError(f"{host}: {(remote.stderr or remote.stdout).strip()[-300:]}")

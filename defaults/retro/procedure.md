@@ -1,15 +1,15 @@
 # Retro
 
 Turns review findings into proposed rule changes. Findings, the ledger and reports live in the `retro_store`
-(read and written through the `harness retro` commands and the store port, never through a path); this folder holds only the procedure. Runs on request (the `retro` skill); the owner approves every change.
+(read and written through the `singlepane retro` commands and the store port, never through a path); this folder holds only the procedure. Runs on request (the `retro` skill); the owner approves every change.
 
 ## Steps
 
-1. Run `harness retro collect` to fetch new human comments, then
-   `harness retro status` for what is unassessed. Read the rows with `harness retro read pr_comment --unassessed`
+1. Run `singlepane retro collect` to fetch new human comments, then
+   `singlepane retro status` for what is unassessed. Read the rows with `singlepane retro read pr_comment --unassessed`
    (also `owner_correction`, `role_report`, `review_round`; `--project P` narrows) and keep the ledger with
-   `harness retro ledger get|put|add findings` (a JSON list on stdin). Sources: every project of the machine
-   file with a GitHub repository is one already; `harness retro ledger put sources` adds a stack to it or a
+   `singlepane retro ledger get|put|add findings` (a JSON list on stdin). Sources: every project of the machine
+   file with a GitHub repository is one already; `singlepane retro ledger put sources` adds a stack to it or a
    `sessions` source (format: `singlepane/retro/workflow.py`). A finding names what it assesses by `url`
    (a comment) or `run` (a review round, `board:<task>`). Record each unassessed human comment
    (with its thread replies as context, not as records) and each unassessed agent round in the ledger,
@@ -34,7 +34,7 @@ Turns review findings into proposed rule changes. Findings, the ledger and repor
    one stack → `stacks/<stack>/`; in one project only → that project's own guides.
 7. Where possible, check a proposal by replay: an independent reviewer with the old and with the new
    rules on three to five commits whose human findings are in the ledger; report what each caught.
-8. Write the report with `harness retro report retro/<date>.md` (the text on stdin) into the `retro_store`: counts, proposals as diffs, replay results, and what was
+8. Write the report with `singlepane retro report retro/<date>.md` (the text on stdin) into the `retro_store`: counts, proposals as diffs, replay results, and what was
    left and why. Apply only the changes the owner approves.
 
 ## Budget

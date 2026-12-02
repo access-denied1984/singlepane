@@ -21,7 +21,7 @@ class WaitGate(unittest.TestCase):
     def assert_refused(self, command):
         result = run(command)
         self.assertEqual(result.returncode, 2, f"{command!r} passed: {result.stderr}")
-        self.assertIn("harness run-until", result.stderr, command)
+        self.assertIn("singlepane run-until", result.stderr, command)
 
     def assert_passes(self, command):
         result = run(command)

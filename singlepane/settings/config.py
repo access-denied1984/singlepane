@@ -120,7 +120,7 @@ class Project:
     prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
     card_forbidden: tuple = ()      # words a card must not contain (the project's tracker rules), checked before the critic
     card_max_lines: int | None = 40  # a card longer than this goes back to the architect (None: no limit)
-    remote: str = ""                # the Git remote a push goes to (a hook reads it with `harness project-setting`): empty = none; a local
+    remote: str = ""                # the Git remote a push goes to (a hook reads it with `singlepane project-setting`): empty = none; a local
     #                                 delivery never touches one
     commit_author: str | None = None  # `Name <email>` the harness commits and merges as (falls back to `identity`)
     deliveries: dict = field(default_factory=dict)   # name -> path prefixes: what a live check is for (batch_delivery.py)

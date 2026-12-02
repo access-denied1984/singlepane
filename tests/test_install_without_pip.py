@@ -185,8 +185,8 @@ class InstallIntegration(unittest.TestCase):
 class DoctorChecks(unittest.TestCase):
     def test_both_checks_are_in_the_doctor_list(self):
         names = [name for name, _, _ in doctor.checks(mock.Mock(pools={}, projects={}, owner_channel=None))]
-        self.assertIn("harness command", names)
-        self.assertIn("harness import", names)
+        self.assertIn("singlepane command", names)
+        self.assertIn("singlepane import", names)
 
     def test_harness_missing_from_path_fails(self):
         with mock.patch("singlepane.core.doctor.shutil.which", return_value=None):

@@ -1,4 +1,4 @@
-"""Work modes: when `harness tick` may start new cards. The owner switches them with buttons in the desktop tab
+"""Work modes: when `singlepane tick` may start new cards. The owner switches them with buttons in the desktop tab
 (the singlepane plugin calls `singlepane mode set`) or by asking in a chat.
 
 - `nonstop`: every free slot (up to `max_active` runs at once) is filled at once.

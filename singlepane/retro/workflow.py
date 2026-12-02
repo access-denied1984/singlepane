@@ -1,15 +1,15 @@
-"""`harness retro read|ledger|report`: what the retro procedure does with the collected data, through the store port.
+"""`singlepane retro read|ledger|report`: what the retro procedure does with the collected data, through the store port.
 
-    harness retro read KIND [--project P] [--unassessed]    the rows of an event kind, one JSON object per line
-    harness retro ledger get KEY                             the ledger KEY (`sources`, `findings`) as a JSON list
-    harness retro ledger put KEY                             replace it with the JSON list on stdin
-    harness retro ledger add KEY                             append the JSON list on stdin to it
-    harness retro report NAME                                store the text on stdin as the report NAME
+    singlepane retro read KIND [--project P] [--unassessed]    the rows of an event kind, one JSON object per line
+    singlepane retro ledger get KEY                             the ledger KEY (`sources`, `findings`) as a JSON list
+    singlepane retro ledger put KEY                             replace it with the JSON list on stdin
+    singlepane retro ledger add KEY                             append the JSON list on stdin to it
+    singlepane retro report NAME                                store the text on stdin as the report NAME
 
 `sources` entries: `{repo, project, stack}` (a GitHub repository; the machine's projects are sources already, an
 entry adds the stack) and `{sessions, stack, claude_projects, claude_prefix, codex_sessions, codex_cwd}` (a project
 reviewed in agent sessions). `findings` entries cite what they assess by `url` (a comment) or `run` (a review round).
-New event rows are written by `harness retro collect` through `events.record`; these commands only read them and keep
+New event rows are written by `singlepane retro collect` through `events.record`; these commands only read them and keep
 the ledger and the reports.
 """
 import json

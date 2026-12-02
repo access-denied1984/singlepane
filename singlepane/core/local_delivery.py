@@ -158,7 +158,7 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
         raise kanban_run.KanbanError(str(error)) from error
     with exclusive(kanban_run.runs_dir(state_dir) / f"{run_id}.start.lock", LOCK_WAIT):
         if (kanban_run.runs_dir(state_dir) / f"{run_id}.json").exists():
-            raise kanban_run.KanbanError(f"{run_id} already has a kanban run; see `harness kanban show {run_id}`")
+            raise kanban_run.KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
         look, batch = take(project, number, run_id, port)
         made = {}              # filled by `worktree add` itself, once it succeeded: the only proof of ownership
         try:

@@ -1,7 +1,7 @@
 """Reviews of colleagues' PRs wait for the owner (job `review_colleagues`, approval `post_review`).
 
 The review agent (cron `pr-review-colleagues`) posts nothing: it writes the draft and registers it with
-`harness review-draft`, which keeps it in a pending file. Each tick asks the owner through approvals.gate (a Yes/No
+`singlepane review-draft`, which keeps it in a pending file. Each tick asks the owner through approvals.gate (a Yes/No
 question on the corkboard, or at once when he set `auto`): a Yes posts exactly the drafted review, at the head it
 was written for; a No or a dismissed question drops it; a PR whose head moved drops the stale draft unposted (the
 agent reviews the new head on its next run).

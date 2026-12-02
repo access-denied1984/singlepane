@@ -128,10 +128,10 @@ tick collects it as an item.
 
 ## 6. CLI
 ```
-harness item list [<subject>] [--open] [--waiting] [--json]
-harness item mark <subject> <id> done "<evidence>" [--by session:<name>]   # default by = "owner"
-harness item mark <subject> <id> not-doing "<reason>" [--by session:<name>]
-harness item answer <subject> <id> [<qid>] "<text>"   # qid needed only when the item has several open questions
+singlepane item list [<subject>] [--open] [--waiting] [--json]
+singlepane item mark <subject> <id> done "<evidence>" [--by session:<name>]   # default by = "owner"
+singlepane item mark <subject> <id> not-doing "<reason>" [--by session:<name>]
+singlepane item answer <subject> <id> [<qid>] "<text>"   # qid needed only when the item has several open questions
 ```
 Exit 0; 2 on an unknown subject/id or a missing evidence/reason, reason on stderr. `answer` fills `answer`; for
 `waiting.kind = action` and for a refusal waiting for the owner, the text `yes` (exactly, after trimming, any case)
@@ -139,7 +139,7 @@ accepts, `no` (exactly) rejects (action: only that action counts as `off` and th
 rule once every action has an outcome; refusal: the item opens again for the worker), and anything else is kept as
 the answer and the question stays unsettled.
 Where the owner sees questions: `singlepane notify` with one line per new waiting item
-(`waiting for you: <subject> <id>: <question> — reply: harness item answer …`, in the owner language, §9) and
+(`waiting for you: <subject> <id>: <question> — reply: singlepane item answer …`, in the owner language, §9) and
 `singlepane item list --waiting`.
 Existing approvals (`approvals.gate`: open_pr, merge, publish_fixes, post_review) are unchanged by items.
 

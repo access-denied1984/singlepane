@@ -1,4 +1,4 @@
-"""The client and board hooks behind `harness hook <name>`: name -> callable(args) -> exit code.
+"""The client and board hooks behind `singlepane hook <name>`: name -> callable(args) -> exit code.
 
 Each reads the hook's JSON on stdin and writes its answer to stdout, as the scripts they replace did. `args` are
 the words after the name (`command-gate git-add wait`, `output-gate claude`, `notify-done Claude`).

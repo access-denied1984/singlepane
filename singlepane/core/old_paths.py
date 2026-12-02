@@ -1,4 +1,4 @@
-"""`harness doctor --old-paths`: finds what still points at the places the harness files left.
+"""`singlepane doctor --old-paths`: finds what still points at the places the harness files left.
 
 The list of old places is `defaults/old-paths.txt`: playbook-relative paths of the files that moved into this
 repository or became subcommands (a `hex:` line holds the path as hex of its UTF-8 bytes). A text refers to one by a form of the playbook's name in front of it

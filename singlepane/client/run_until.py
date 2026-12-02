@@ -1,6 +1,6 @@
 """Runs a long action until its first decisive outcome, so the agent waits once: in one call or in the background.
 
-  harness run-until [--fail RE]... [--ok RE]... [--silence S] [--deadline S] [--log FILE] -- command ...
+  singlepane run-until [--fail RE]... [--ok RE]... [--silence S] [--deadline S] [--log FILE] -- command ...
 
 The command runs in its own process group; its stdout and stderr go as one stream to the screen and to --log.
 Outcomes:

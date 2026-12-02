@@ -340,7 +340,7 @@ the approval `post_review` (`singlepane/adapters/github/colleague_reviews.py`). 
 was written for; a No drops it; a moved head drops it unposted until the next review.
 GitHub events without a webhook: `singlepane watch` (`singlepane/adapters/github/watch.py`) runs as the user service
 `harness-watch` (`~/.config/systemd/user/harness-watch.service`, `ExecStart=env -u PYTHONPATH
-harness watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
+singlepane watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
 project repository's events with `If-None-Match`; an unchanged feed answers 304, which does not count against the
 rate limit, and a changed one runs `singlepane hook board-done` (one tick under its lock). The interval is GitHub's
 `X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and
