@@ -350,8 +350,27 @@ def test_the_closing_question_is_tied_to_the_head_the_merged_pr_has_not_the_one_
 
 def test_a_merge_whose_head_is_not_read_closes_nothing(tmp_path):
     server, proj, tracker, _ = world(tmp_path, labels=("status/review",))
-    sweep(tmp_path, proj, tracker, {"state": "MERGED", "number": 50, "baseRefName": "master"})
-    assert server.sent == []
+    info = {"state": "MERGED", "number": 50, "baseRefName": "master"}
+    sweep(tmp_path, proj, tracker, info)
+    state = tmp_path / "state"
+    assert server.sent == [] and not (state / "projections").exists()
+    assert kanban_run.load(state, "SP-7")["phase"] == "PR_OPEN"             # still re-read by the next sweep
+    info["headRefOid"] = "abc"
+    kanban_run.sweep([proj], lambda repo: state, lambda p: tracker, lambda *a, **k: None,
+                     pr_view=lambda repo, url: info, gate=go, latest_release=lambda p: "master")
+    assert server.issues[7]["state"] == "closed"
+    assert kanban_run.load(state, "SP-7")["phase"] == "MERGED"
+
+
+def test_a_merge_into_another_branch_without_a_head_still_ends_the_run(tmp_path):
+    server, proj, tracker, _ = world(tmp_path, labels=("status/review",))
+    sweep(tmp_path, proj, tracker, {"state": "MERGED", "number": 50, "baseRefName": "feat/sp-6"})
+    assert server.sent == [] and kanban_run.load(tmp_path / "state", "SP-7")["phase"] == "MERGED"
+
+
+def test_the_closing_rewrite_needs_no_issue_number():
+    body = kanban_run.pr_body("PR-9", None, "Fixes https://github.com/o/r/issues/7", None, None, github=True)
+    assert "Fixes" not in body and "Refs https://github.com/o/r/issues/7" in body and "Issue #" not in body
 
 
 def test_a_run_without_a_reliable_issue_number_is_not_projected(tmp_path):

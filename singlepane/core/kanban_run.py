@@ -1075,7 +1075,8 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
             posted += 1
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
     body = pr_body(s['ref'], s.get('pr_link'), s['pr_text'], verify, s.get('pr_stacked'),
-                   number=s.get('number') if projection.applies(project) else None)
+                   number=s.get('number') if projection.applies(project) else None,
+                   github=projection.applies(project))
     post("api", "-X", "PATCH", f"repos/{s['slug']}/pulls/{s['pr_number']}",
          "-f", f"body={body}", cwd=worktree)
     for login in s["reviewers"]:
@@ -1469,7 +1470,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
                else load(state_dir, s["parent"]).get("pr") if s.get("parent") and base != latest_base else None)
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
     body = pr_body(s["ref"], link, text, verify, stacked,
-                   number=s["number"] if projection.applies(project) else None)
+                   number=s["number"] if projection.applies(project) else None,
+                   github=projection.applies(project))
     changed = git(worktree, "diff", "--name-only", f"{s['base']}...HEAD").splitlines()
     areas = pr_rules.touched(changed, project.areas)
     url = open_pr(repo=worktree, base=base, head=s["branch"], title=title, body=body,
@@ -1489,9 +1491,10 @@ def pr_title(subject, ref):
     return f"{subject} [{ref}]"
 
 
-def pr_body(ref, link, summary, verify, stacked, number=None):
+def pr_body(ref, link, summary, verify, stacked, number=None, github=False):
     """The reviewed PR text with the harness's verified project check and stack notes. `number`: the issue the PR
-    names by a plain mention, with no closing keyword left anywhere in the text (projection.mention)."""
+    names by a plain mention. `github`: no closing keyword is left anywhere in the text (projection.mention),
+    whether or not the issue number is known."""
     lines = [f"[{ref}]({link})" if link else f"[{ref}]", *([f"Issue #{number}"] if number else []), "", summary.strip()]
     if verify:
         lines += ["", f"- `{verify}` — passed (exit 0)."]
@@ -1500,7 +1503,7 @@ def pr_body(ref, link, summary, verify, stacked, number=None):
     if stacked:
         lines += ["", "## Notes", f"- Stacked on {stacked}: merge that PR first."]
     body = "\n".join(lines)
-    return projection.mention(body) if number else body
+    return projection.mention(body) if github or number else body
 
 
 def verify_failed(project, state_dir, s, reason, notify):
@@ -1618,6 +1621,10 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                     notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
                 return True
             if info.get("state") == "MERGED":
+                if projection.applies(project) and not info.get("headRefOid") \
+                        and projection.verified_merge({**info, "headRefOid": "-"}, s, (projection.final_target(s), latest)):
+                    alarms.report(f"{s['id']}: the merged PR shows no head yet, read again by the next sweep")
+                    return True
                 if not projection.applies(project):
                     s["phase"] = "MERGED"
                     save(state_dir, s)

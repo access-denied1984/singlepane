@@ -932,6 +932,29 @@ class FixPr(KanbanRun):
                 item = next(i for i in store.read('pr:9')['items'] if i['id'] == ident)
                 self.assertEqual(item['status'], 'done' if verdict == 'fixed' else 'not_doing')
 
+    def test_a_fix_run_with_no_issue_number_still_loses_every_closing_link_on_update(self):
+        from singlepane.core.items import Store
+        for tracker, want in (("github", "Refs https://github.com/o/r/issues/7"),
+                              ("forgejo", "Fixes https://github.com/o/r/issues/7")):
+            with self.subTest(tracker=tracker):
+                self.project = Project(**{**self.project.__dict__, "tracker": tracker})
+                ident = "comment:" + tracker
+                store = Store(self.state_dir)
+                store.collect("pr:9", [dict(id=ident, subject="pr:9", source="conversation", ref="url", thread=None,
+                                            author="me", text="fix", created_at="now")], complete=True)
+                for old in store.read("pr:9")["items"]:
+                    if old["id"] != ident and old["status"] == "open":
+                        store.mark("pr:9", old["id"], "done", "previous")
+                s = self.start_fix()
+                (Path(s["worktree"]) / "ok.flag").write_text("")
+                Path(s["assessment"]).write_text(json.dumps([{"item": ident, "verdict": "fixed", "why": "done"}]))
+                self.board_set(s["tasks"][0], "done")
+                self.assertEqual(self.deliver_fix(s["id"]), "PUBLISHED")
+                self.assertNotIn("number", kanban_run.load(self.state_dir, s["id"]))
+                patch = [a for a in self.posted if "PATCH" in a][-1]
+                body = next(x for x in patch if str(x).startswith("body="))
+                self.assertNotIn("Fixes", body) if tracker == "github" else self.assertIn("Fixes", body)
+
     def test_owner_decision_cannot_change_reviewed_entries_or_publish_invalid_verdict(self):
         from singlepane.core.items import Store
         store = Store(self.state_dir)
