@@ -1621,6 +1621,18 @@ def follow_release(project, state_dir, s, info, latest, notify, is_ancestor, ret
     return False
 
 
+def github_rejected(info):
+    """Whether GitHub holds a rejection of the PR: the decision, or (with no decision, a base branch without a review
+    rule) the latest approving or rejecting review of some reviewer."""
+    if info.get("reviewDecision"):
+        return info["reviewDecision"] == "CHANGES_REQUESTED"
+    latest = {}
+    for review in info.get("reviews") or []:
+        if review.get("author") and review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[review["author"]["login"]] = review
+    return any(r["state"] == "CHANGES_REQUESTED" for r in latest.values())
+
+
 def approved(info):
     """Whether the reviews approve this PR's head. GitHub's `reviewDecision` is empty on a base branch without a
     review rule (the release branch), approved or not; then the latest approving or rejecting review of each
@@ -1641,8 +1653,11 @@ def run_approved(s, info, board=None):
     run's board tasks completed with `approved_commit` equal to `headRefOid`. A later push, a later refusal or no
     review at all is not approved."""
     head = info.get("headRefOid")
-    board = board or board_tasks
-    runs = [run for shown in board(s.get("tasks", [])) for run in shown.get("runs", [])
+    ids = s.get("tasks", [])
+    shown_tasks = (board or board_tasks)(ids)
+    if len(shown_tasks) != len(ids):
+        return False        # a task that could not be read may hold a later refusal: the review is not confirmed
+    runs = [run for shown in shown_tasks for run in shown.get("runs", [])
             if run.get("profile") == s.get("reviewer") and run.get("outcome")]
     if not head or not runs:
         return False
@@ -1652,11 +1667,11 @@ def run_approved(s, info, board=None):
 
 def pr_approved(project, s, info):
     """`approved` by the project's `merge_approval`: GitHub's reviews, or the run's own review for a PR opened from
-    the owner's account (its author cannot approve it on GitHub). GitHub's rejection holds in both."""
-    if approved(info):
-        return True
-    return project.merge_approval == "run_review" and info.get("reviewDecision") != "CHANGES_REQUESTED" \
-        and run_approved(s, info)
+    the owner's account (its author cannot approve it on GitHub). Only the chosen source approves; GitHub's rejection
+    holds in both."""
+    if project.merge_approval == "run_review":
+        return not github_rejected(info) and run_approved(s, info)
+    return approved(info)
 
 
 def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):

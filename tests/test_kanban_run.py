@@ -844,6 +844,25 @@ class KanbanRun(unittest.TestCase):
         view = {"reviewDecision": "CHANGES_REQUESTED"}
         self.assertEqual(self.run_review_sweep([self.go()], view), [])
 
+    def test_run_review_ignores_a_github_approval_of_the_head_without_a_go_for_it(self):
+        view = {"reviewDecision": "APPROVED"}
+        for runs in ([], [self.go("oldhead")]):
+            with self.subTest(runs=runs):
+                self.assertEqual(self.run_review_sweep(runs, view), [])
+        self.assertEqual(self.merged, [])
+
+    def test_run_review_keeps_a_github_rejection_when_the_review_decision_is_empty(self):
+        view = {"reviewDecision": "", "reviews": [self.review("a", "CHANGES_REQUESTED")]}
+        self.assertEqual(self.run_review_sweep([self.go()], view), [])
+        self.assertEqual(self.merged, [])
+
+    def test_run_review_is_not_confirmed_when_a_task_of_the_run_cannot_be_read(self):
+        s = {"tasks": ["t_1", "t_2"], "reviewer": "reviewer"}
+        board = lambda ids: [{"runs": [self.go()]}]      # t_2, which may hold a later refusal, is missing
+        self.assertFalse(kanban_run.run_approved(s, {"headRefOid": "abc123def456"}, board))
+        board = lambda ids: [{"runs": [self.go()]}, {"runs": []}]
+        self.assertTrue(kanban_run.run_approved(s, {"headRefOid": "abc123def456"}, board))
+
     def test_the_brief_asks_the_reviewer_for_the_approved_commit_only_under_run_review(self):
         for mode, number, expected in (("run_review", 8, True), ("github", 7, False)):
             project = Project(**{**self.project.__dict__, "merge_approval": mode})
