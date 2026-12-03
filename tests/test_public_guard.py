@@ -147,16 +147,21 @@ def port_methods(protocol):
     return {name for name, member in vars(protocol).items() if callable(member) and not name.startswith("_")}
 
 
-def test_every_port_method_is_a_read_or_a_checked_write():
-    unclassified = port_methods(tracker.Tracker) - public_guard.READS - public_guard.WRITES
+def check_port_is_classified(protocol):
+    unclassified = port_methods(protocol) - public_guard.READS - public_guard.WRITES
     assert not unclassified, f"tracker port methods the guard does not know: {sorted(unclassified)}"
+
+
+def test_every_port_method_is_a_read_or_a_checked_write():
+    check_port_is_classified(tracker.Tracker)
 
 
 def test_the_port_walk_catches_a_new_method():
     class Grown(tracker.Tracker, Protocol):
         def brand_new(self, number: int) -> None: ...
 
-    assert port_methods(Grown) - public_guard.READS - public_guard.WRITES == {"brand_new"}
+    with pytest.raises(AssertionError, match="brand_new"):
+        check_port_is_classified(Grown)
 
 
 # ---- blocked text: zero calls
