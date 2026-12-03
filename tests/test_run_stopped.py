@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from singlepane.settings import workflow
 
 import pytest
 
@@ -11,7 +12,7 @@ def run(tasks=None):
 
 
 def project(**messages):
-    return SimpleNamespace(name="p", messages=messages, language={"owner": "en"}, tracker="forgejo")
+    return SimpleNamespace(name="p", messages=messages, language={"owner": "en"}, tracker="forgejo", workflow=workflow.build())
 
 
 def test_wake_payload(monkeypatch):
