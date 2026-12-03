@@ -548,6 +548,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                       wake_review_limit=blocked_hook.wake_review_limit,
                                                 stop=moved if head_before is not None else None,
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
@@ -794,7 +795,8 @@ def run_events_command(args, machine):
         gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
         acting = [p for p in projects if delivery.acts(p)]
         handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
-                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
+                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                       wake_review_limit=blocked_hook.wake_review_limit)
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
                                    schedule=event_scheduler(args.config), retry_given_up=True)
         for run, phase in handlers.changed.items():
@@ -833,6 +835,7 @@ def run_kanban_command(args, machine):
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                       wake_review_limit=blocked_hook.wake_review_limit,
                                                 workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
@@ -896,11 +899,19 @@ def run_kanban_command(args, machine):
         if args.action == "publish":
             print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project), gate=gate))
             return 0
+        if args.action == "decide":
+            numbers = {name: [int(n) for n in getattr(args, name).split(",") if n.strip()]
+                       for name in ("fix", "accepted", "separate")}
+            s = kanban_run.decide_review_limit(project, state_dir, args.run, **numbers)
+            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, "
+                  f"{len(s.get('limitations') or [])} limitation(s) for the PR Notes")
+            return 0
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
-                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped))
+                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped,
+                                 wake_review_limit=blocked_hook.wake_review_limit))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
@@ -1337,6 +1348,13 @@ def main(argv=None):
                         help="the reviewer's profile (default: the least busy pool of another family)")
     kb_actions.add_parser("publish", help="a verified fix run whose open threads the orchestrator decided: push the "
                           "fixes, post replies, ask reviewers again").add_argument("run")
+    kb_decide = kb_actions.add_parser("decide", help="the orchestrator's decision on the findings a reviewer left at the "
+                                      "review limit: every finding is --fix, --accepted or --separate")
+    kb_decide.add_argument("run")
+    for name, what in (("fix", "fix now: one new worker task with these findings"),
+                       ("accepted", "an accepted limitation: goes to the PR Notes"),
+                       ("separate", "a separate card: goes to the PR Notes")):
+        kb_decide.add_argument(f"--{name}", default="", metavar="N[,N]", help=f"finding numbers (from 1): {what}")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
     sweep = kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")

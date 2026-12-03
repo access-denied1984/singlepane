@@ -44,9 +44,13 @@ Rules that answer observed failures:
 - A reviewer reports every finding in one pass. Round 2 sees only the fix diff and its own previous findings; a
   new `must` there is allowed only where the fix broke something that worked.
 - The round limit is code: the shell hook `singlepane/core/review_cap.py` (`pre_tool_call`, matcher
-  `kanban_request_changes`, in every worker profile) allows one round of changes per task and then tells the
-  reviewer to complete or block with `Review limit: ...`. `blocked_hook.py` wakes the orchestrator with that kind;
-  it decides each open finding, and a comment `Decision: one more round` grants one more round, once per task.
+  `kanban_request_changes`, in every worker profile) allows the task's rounds of changes (the project's reviewer role
+  `round_limit`, written into the task body as `Review round limit: N`) and then tells the reviewer to complete the
+  task: GO, or `metadata.verdict = "escalate"` with its open findings. No role blocks its board task to reach the
+  orchestrator. `kanban_run.deliver` sees the escalation on the done task and wakes the orchestrator once (kind
+  `review_limit`); it decides each finding with `singlepane kanban decide <run> --fix N --accepted N --separate N`:
+  fix now is one new worker task with those findings (once per run), accepted and separate-card findings go on to
+  the PR Notes. The done task is never unblocked or reopened.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves
@@ -202,7 +206,8 @@ printed and never stops a run; a tracker without `set_status` is skipped.
 
 A blocked board task fires the shell hook `kanban_task_blocked` (`singlepane/core/blocked_hook.py`), which wakes an
 agent with the skill `harness-orchestrator` through the gateway's webhook route `kanban-blocked`, with the kind of
-block (`question`, `review_limit`, `repeat`). The agent answers the technical questions of writers, decides open
+block (`question`, `repeat`); a reviewer's escalation at the review limit wakes it through the same route with the
+kind `review_limit`, from the completed task, not from a block. The agent answers the technical questions of writers, decides open
 review findings, gives a card it cannot finish to another account and unblocks it; splitting a card is the
 architect's; the owner gets a message only for product meaning, money, keys or infrastructure. A run that crashed (a gateway restart) is
 restarted by `deliver` up to 3 times without any agent. `deliver` never forwards an agent's own question to the owner.
