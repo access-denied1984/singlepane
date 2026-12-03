@@ -282,6 +282,11 @@ class OldQaStep(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("acme-3", detail)
 
+    def test_a_run_the_role_routed_to_its_stand_before_records_named_roles_is_not_old(self):
+        self.run_file("acme-5", qa={"task": "t_7", "sha": "a" * 40, "stage": "before"},
+                      route_wait={"role": "qa", "task": "t_7", "stand": {"head": "a" * 40, "stage": "before"}})
+        self.assertEqual(self.check()[0], True)
+
     def test_a_run_that_is_over_is_not_listed(self):
         self.run_file("acme-4", phase="MERGED", qa={"task": "t_6"})
         self.assertEqual(self.check()[0], True)

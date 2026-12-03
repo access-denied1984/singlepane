@@ -266,7 +266,8 @@ def deprecated_merge_keys(projects, controls_file):
 
 def old_qa_step(projects, state_dir_of=None):
     """The runs still inside the old step `qa`: a run whose `qa` record the role `qa` did not make (no `role` in it)
-    and that is not over: its check has no verdict yet, or its lease is not released. The old code path stays until
+    and that is not over: its check has no verdict yet, or its lease is not released. A run waiting in a role's stand
+    route (`route_wait.stand`) was made by the role, whether or not its record names it. The old code path stays until
     this is green."""
     from . import kanban_run, run_steps
 
@@ -287,7 +288,8 @@ def old_qa_step(projects, state_dir_of=None):
                     run = json.loads(path.read_text())
                 except (OSError, ValueError):
                     continue
-                if isinstance(run, dict) and run.get("phase") not in run_steps.OVER and old(run.get("qa")):
+                if (isinstance(run, dict) and run.get("phase") not in run_steps.OVER and old(run.get("qa"))
+                        and not (run.get("route_wait") or {}).get("stand")):
                     found.append(f"{project.name}: {run.get('id') or path.stem}")
         return not found, "runs still in the old QA step: " + "; ".join(found)
     return check
