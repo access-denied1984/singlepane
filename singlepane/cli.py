@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_store, report
+from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, status_journal, test_gate, orchestrator_skill
 from .core import events as event_inbox
 from .core.language import say
@@ -511,6 +511,40 @@ def pr_fix_projects(machine, project=None):
     return [p for p in projects if project is None or p.name == project]
 
 
+def queue_store_of_mode(mode_file):
+    return queue_store.Store(Path(mode_file).parent / "queue.json")
+
+
+def feed_pr_fixes(machine, mode_file, project=None, seen=None):
+    """The queue source of the pull requests that need a fix: reads the items of each PR project (every project, also
+    one whose `pr_fixes` job is off) and adds a `pr_fix` entry per PR. A project that cannot be read is reported and
+    the others go on. Returns the entries that were new; `seen`, when given, receives per project the PR numbers
+    detected on this pass (a project that could not be read gets none, so nothing of it starts)."""
+    from .core.items import Store
+    queue, added = queue_store_of_mode(mode_file), []
+    for each in pr_fix_projects(machine, project):
+        store = Store(state_dir_of(each.repo))
+        found = []
+
+        def detect(each=each, store=store, found=found):
+            found[:] = item_collection.detect_fixes(store, lambda: collect_project_items(each, store))
+            return found
+        source = queue_sources.PrFixSource(each.name, detect)
+        try:
+            added += queue_sources.feed(queue, [source], now=time.time())
+            if seen is not None:
+                seen[each.name] = list(found)
+        except FIX_ERRORS as error:
+            alarms.report(f"PR fixes of {each.name} not started: {error}")
+    return added
+
+
+def feed_controls_queue(mode_file):
+    """The queue source of the owner's queue in `controls.json`: its cards and epics become entries."""
+    source = queue_sources.ControlsSource(controls.load(controls_path_of_mode(mode_file))["queue"])
+    return queue_sources.feed(queue_store_of_mode(mode_file), [source], now=time.time())
+
+
 def collect_pr_fixes(machine, project, mode_file):
     """Collects the open PR items of a project under its collection lock and returns the PRs a fix run may start for,
     none when the job `pr_fixes` is off or another process is collecting for the project."""
@@ -532,15 +566,29 @@ def start_pr_fix(machine, project, number, notify, mode_file):
     owner_in(notify, project)(say("fix_started", number=number, worker=worker, reviewer=reviewer))
 
 
-def start_pr_fixes(machine, budget, notify, mode_file, project=None):
-    """Collects the open PR items and starts up to `budget` fix runs at once, outside the queue (the tick starts them
-    through the queue rule, `start_queued`)."""
+def start_pr_fixes(machine, budget, notify, mode_file, project=None, detected=None):
+    """Start the fix of the queued `pr_fix` entries of the PR projects, at most `budget`. It detects nothing (the queue
+    source does, `feed_pr_fixes`) and starts nothing that is not an entry. `detected` maps a project to the PR numbers
+    its source found on this pass: an entry of a PR not in it (closed or merged since, or its project could not be
+    read) is not started. The tick starts its fixes through the queue rule (`start_queued`), not through this."""
+    detected = detected or {}
+    from .core.items import Store
     started = 0
+    entries = queue_store_of_mode(mode_file).entries()
     for each in pr_fix_projects(machine, project):
+        if each.name not in detected:
+            continue
+        state_dir = state_dir_of(each.repo)
+        store = Store(state_dir)
+        numbers = [e["ref"] for e in entries if e["kind"] == "pr_fix" and e["project"] == each.name
+                   and e["state"] == "queued" and e["ref"] in detected[each.name]]
         try:
-            for number in collect_pr_fixes(machine, each, mode_file)[:max(0, budget - started)]:
-                start_pr_fix(machine, each, number, notify, mode_file)
-                started += 1
+            enabled = controls.load(controls_path_of_mode(mode_file), each.name)['jobs']['pr_fixes']
+            available = budget - started if enabled else 0
+            started += item_collection.start_fixes(
+                store, numbers, lambda number, each=each: start_pr_fix(machine, each, number, notify, mode_file),
+                max(0, available),
+                recover=(lambda s, each=each, state_dir=state_dir: kanban_run.recover_fix(each, state_dir, s, tracker=tracker_for(each))) if enabled else None)
         except FIX_ERRORS as error:
             alarms.report(f"PR fixes of {each.name} not started: {error}")
     return started

@@ -45,3 +45,7 @@ approver = "run"                 # github: GitHub's reviews | run: the run's rol
 requires = [["reviewer:go"], ["orchestrator:accept"]]   # OR of AND-groups of role:verdict
 after_push = "keep_if_clean_base_merge"                 # reset | keep_if_clean_base_merge
 on_reset = "reviewer:delta"                             # owner | <role>:delta | <role>:full
+
+# What happens to a stand lease whose status or release the stand does not confirm (ports/stand_leases.py).
+[presets.default.stand]
+on_unknown = "owner"             # owner: an owner item with the lease evidence (role targets come with the role routes)
