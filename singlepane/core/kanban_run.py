@@ -1889,130 +1889,17 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
-          qa=None, wake=None, wake_stopped=None, stop=None, fast_forward=clone_sync.fast_forward):
+          qa=None, wake=None, wake_stopped=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1, schedule=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
-    `{run: phase}` of what changed. `wake(run)` calls the orchestrator for a fix run with threads left to the owner,
-    once per verified head (a failed call is tried again by the next sweep). `stop()` is asked after each run that was
-    handled, however its handling ended; when true the sweep returns at once with what it changed so far (the tick
-    stops delivering with code a merge has replaced). `fast_forward(repo, branch)` brings the project's clone level
-    with the remote after a verified merge into the target (`clone_sync.fast_forward`)."""
-    changed = {}
-    told = notify
-    def follow_clone(project, s, info, notify):
-        """After a merge into the target: the clone follows the remote, or the owner hears once why it did not."""
-        base = info.get("baseRefName") or ""
-        if not base or not fnmatch.fnmatchcase(base, project.target):
-            return
-        try:
-            state, why = fast_forward(project.repo, base)
-        except (OSError, subprocess.SubprocessError) as error:
-            state, why = "left", str(error)
-        if state == "left":
-            notify(say("clone_left", ref=s["ref"], title=s["title"], base=base, why=why))
-
-    def handle(project, state_dir, path, latest, notify):
-        """Handles one run file; False when the run needed nothing (no tracker, git or forge was touched)."""
-        s = load(state_dir, path.stem)
-        if s["phase"] in ("PR_OPEN", "PUBLISHED") and pr_url(s):
-            try:
-                info = pr_view(project.repo, pr_url(s))
-            except (subprocess.CalledProcessError, OSError, ValueError):
-                return True
-            if info.get("state") == "OPEN":
-                if info.get("headRefOid") and (s.get("pr") or {}).get("head") != info["headRefOid"]:
-                    write(state_dir, s, pr=with_head(s, info["headRefOid"]))        # a push the run did not make
-                if (s.get("step") or {}).get("name") != "merge_wait":
-                    write(state_dir, s, step="merge_wait", expect="approval, green checks and the owner's Yes")
-                try:
-                    if follow_release(project, state_dir, s, info, latest, notify, is_ancestor, retarget):
-                        offer_merge(project, state_dir, s, info, notify, gate, merge, latest)
-                except (subprocess.CalledProcessError, OSError) as error:
-                    notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
-                return True
-            if info.get("state") == "MERGED":
-                if projection.applies(project) and not info.get("headRefOid") \
-                        and projection.verified_merge({**info, "headRefOid": "-"}, s, (projection.final_target(s), latest)):
-                    alarms.report(f"{s['id']}: the merged PR shows no head yet, read again by the next sweep")
-                    return True
-                if not projection.applies(project):
-                    write(state_dir, s, phase="MERGED", step="run_end")
-                    move(project, tracker_for(project), s, "merged")
-                    follow_clone(project, s, info, notify)
-                else:
-                    try:        # stored before the run leaves PR_OPEN, so an interruption is found again by the next sweep
-                        if projection.verified_merge(info, s, (projection.final_target(s), latest)):
-                            move(project, tracker_for(project), s, "merged", state_dir=state_dir, gate=gate,
-                                 head=info["headRefOid"], verified=True, strict=True)
-                            follow_clone(project, s, info, notify)
-                    except Exception as error:
-                        alarms.report(f"{s['id']}: the merge was not projected, the run stays open for the next sweep ({error})")
-                        return True
-                    # an intermediate stacked merge moves and closes nothing
-                    write(state_dir, s, phase="MERGED", step="run_end")
-                changed[s["id"]] = "MERGED"
-            return True
-        if s["phase"] == "WAITING_OWNER" and s.get("items_waiting"):
-            waiting = s["phase"]
-            try:
-                phase = item_gate.resume(project, state_dir, s, notify)
-            except (KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
-                alarms.report(f"{s['id']}: items not resumed: {error}")
-                return True
-            if phase and phase != waiting:
-                changed[s["id"]] = phase
-            return True
-        if wake and s["phase"] == "WAITING_DECISION" and s.get("kind") == "fix" and s.get("ready") \
-                and s.get("woken") != s["ready"] and owner_thread_ids(s):
-            try:
-                wake(s)
-            except (OSError, ValueError, KeyError) as error:
-                alarms.report(f"orchestrator not woken for {s['id']}: {error}")
-            else:
-                s["woken"] = s["ready"]
-                write(state_dir, s)
-            return True
-        if s["phase"] == "WAITING_DECISION" and s.get("awaiting") == "publish_fixes":
-            phase = publish(project, state_dir, s["id"], notify, post=post or gh, tracker=tracker_for(project),
-                            gate=gate)
-            if phase != s["phase"]:
-                changed[s["id"]] = phase
-            return True
-        if project.delivery == "local" and s["phase"] == "IN_BATCH" and s.get("checkpoint_proof"):
-            from . import local_delivery
-            try:
-                local_delivery.refresh_checkpoint(project, state_dir, s, tracker_for(project),
-                                                  language.run_notifier(notify, project, s, wake_stopped), qa)
-            except (KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
-                notify(say("checkpoint_failed", ref=s["ref"], title=s["title"], error=error))
-            return True
-        if s["phase"] not in ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING"):
-            return False
-        try:
-            phase = deliver(project, state_dir, s["id"], tracker_for(project), notify, open_pr=open_pr,
-                            post=post, gate=gate, latest=latest, is_ancestor=is_ancestor, qa=qa,
-                            wake_stopped=wake_stopped)
-        except (KanbanError, subprocess.CalledProcessError, HandoffError) as error:
-            what = say("what_local" if project.delivery == "local" else "what_pr")
-            notify(say("deliver_failed", ref=s["ref"], title=s["title"], what=what, error=error, id=s["id"]))
-            return True
-        if phase != s["phase"]:
-            changed[s["id"]] = phase
-        return True
-    for project in projects:
-        notify = language.localized(told, language.settings_of(project)["owner"], project)
-        state_dir = state_dir_of(project.repo)
-        try:
-            latest = None if project.delivery == "local" else latest_release(project)   # a local base is no release
-        except TargetError as error:
-            notify(say("no_release", project=project.name, error=error))
-            continue
-        if projection.applies(project):
-            try:        # a projection that waited for an answer or failed is tried again, before newer events
-                projection.resume(project, state_dir, tracker_for(project), gate)
-            except Exception as error:
-                alarms.report(f"{project.name}: pending tracker moves not resumed: {error}")
-        for path in run_files(state_dir):
-            handle(project, state_dir, path, latest, notify)
-            if stop is not None and stop():
-                return changed
-    return changed
+    `{run: phase}` of what changed. Appends a `reconcile.subject` event for each run and dispatches the inbox
+    (run_events.py): each run is handled by one dispatcher at a time, `workers` runs at once. `wake(run)` calls the
+    orchestrator for a fix run with threads left to the owner, once per verified head (a failed call is tried again
+    by the next sweep). `stop()` is asked after each event that was handled; when true the sweep returns at once with
+    what it changed so far (the tick stops delivering with code a merge has replaced). `fast_forward(repo, branch)`
+    brings the project's clone level with the remote after a verified merge into the target
+    (`clone_sync.fast_forward`)."""
+    from . import run_events
+    return run_events.sweep(projects, state_dir_of, tracker_for, notify, workers=workers, stop=stop, schedule=schedule, open_pr=open_pr,
+                            pr_view=pr_view, gate=gate, post=post, merge=merge, latest_release=latest_release,
+                            is_ancestor=is_ancestor, retarget=retarget, qa=qa, wake=wake, wake_stopped=wake_stopped,
+                            fast_forward=fast_forward)

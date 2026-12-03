@@ -1,6 +1,9 @@
 # Machine configuration for the harness: copy to ~/.config/singlepane/machine.toml and adjust.
 # Every pool is one subscription account; both machines list the same accounts, the provider counts usage.
 
+# Events of different cards handled at once (1-8, default 2); a fact of this machine, never set in a shared file.
+# event_workers = 2
+
 [pools.claude-personal]
 client = "claude"
 env = { CLAUDE_CONFIG_DIR = "~/.claude" }

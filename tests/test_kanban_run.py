@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import kanban_run  # noqa: E402
+from singlepane.core import events, kanban_run  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
@@ -912,7 +912,7 @@ class KanbanRun(unittest.TestCase):
                                    self.sent.append, open_pr=self.open_pr)
         self.assertEqual(changed, {"nt-7": "PR_OPEN"})
 
-    def test_sweep_reports_a_failed_delivery_and_goes_on(self):
+    def test_sweep_leaves_a_failed_delivery_for_its_retry_and_goes_on(self):
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.work(s)
         self.board_set("t_1", "done")
@@ -922,7 +922,9 @@ class KanbanRun(unittest.TestCase):
         changed = kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
                                    self.sent.append, open_pr=broken)
         self.assertEqual(changed, {})
-        self.assertIn("⛔ NT-7", self.sent[-1])
+        row = events.retries(self.state_dir)                  # the failure is the event's: it waits for its retry, the
+        self.assertEqual([(r["attempts"], "CalledProcessError" in r["error"]) for r in row.values()], [(1, True)])   # owner hears after five
+        self.assertEqual([text for text in self.sent if "⛔ NT-7" in str(text)], [])
 
 
 class FixPr(KanbanRun):

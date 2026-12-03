@@ -8,12 +8,14 @@ import re
 import socket
 import subprocess
 import sys
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import singlepane
 from .core import alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
-from .core import item_collection, language, test_gate
+from .core import item_collection, language, run_events, test_gate
+from .core import events as event_inbox
 from .core.language import say
 from .accounts import assign, endpoint, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
@@ -527,13 +529,13 @@ def repo_head(repo):
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
-def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None):
+def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, config_path=None):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
     publish, merged cards), then, as far as the work mode allows (modes.py), the ready cards of each project's
     `epics` start (see next_cards.py). A delivery that merged into the checkout this process runs from leaves the
     pass to a new process (`os.execv`): the modules loaded here may be gone or changed. `lock_fd` is the tick's lock
-    (`--lock-fd`), kept across that exec."""
+    (`--lock-fd`), kept across that exec. `config_path`: the machine file a retry scheduled by the pass reads."""
     if not dry_run:
         try:                                   # a task blocked by hand keeps no worker (no hook runs for that block)
             workers.reconcile(owner_kanban, print)
@@ -546,7 +548,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None):
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                                stop=moved if head_before is not None else None).items()
+                                                stop=moved if head_before is not None else None,
+                                                workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
         except Exception as error:
@@ -759,6 +762,65 @@ def retry_outbox(machine):
         print(f"harness: retro outbox not delivered: {error}", file=sys.stderr)
 
 
+def events_argv(config_path=None):
+    """The command that runs the inbox: `singlepane [--config <path>] events run`, so a detached or scheduled dispatcher reads
+    the machine file of the trigger that started it."""
+    return [sys.executable, "-m", "singlepane", *(["--config", str(config_path)] if config_path else []), "events", "run"]
+
+
+def event_scheduler(config_path=None):
+    """`schedule(at)` for a dispatcher: one `events run` at `at`, with the trigger's machine file."""
+    return lambda at: event_inbox.schedule_run(at, argv=events_argv(config_path))
+
+
+def event_state(state_dir, record, retried):
+    if record["kind"] not in event_inbox.KINDS:
+        return "unknown"
+    if event_inbox.is_done(state_dir, record["id"]):
+        return "done"
+    row = retried.get(record["id"])
+    return "pending" if row is None else "given_up" if row.get("given_up") else "retry"
+
+
+def run_events_command(args, machine):
+    """`singlepane events run|list|show`: dispatch the inbox of every project, list its events with their state, show
+    one event with its retry row."""
+    projects = list(machine.projects.values())
+    directories = {}
+    for project in projects:
+        directories.setdefault(str(state_dir_of(project.repo)), Path(state_dir_of(project.repo)))
+    if args.action == "run":
+        notify = notifier(machine)
+        gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
+        acting = [p for p in projects if delivery.acts(p)]
+        handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
+                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
+        done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
+                                   schedule=event_scheduler(args.config), retry_given_up=True)
+        for run, phase in handlers.changed.items():
+            print(f"{run} {phase}")
+        print(f"{len(done)} event(s) handled")
+        return 0
+    rows = []
+    for state_dir in directories.values():
+        retried = event_inbox.retries(state_dir)
+        rows += [(state_dir, record, event_state(state_dir, record, retried), retried.get(record["id"]))
+                 for record in event_inbox.read(state_dir)[0]]
+    if args.action == "list":
+        if args.json:
+            print(json.dumps([{**record, "state": state, "retry": row} for _, record, state, row in rows], ensure_ascii=False))
+        for _, record, state, row in ([] if args.json else rows):
+            print(f"{record['id']}  {record['kind']}  {state}  {record['project']}  {record['subject']}"
+                  + (f"  attempts={row['attempts']}" if row else ""))
+        return 0
+    found = next((row for row in rows if row[1]["id"] == args.id), None)
+    if found is None:
+        print(f"harness: no event {args.id} in the inbox", file=sys.stderr)
+        return 2
+    print(json.dumps({"event": found[1], "state": found[2], "retry": found[3]}, indent=2, ensure_ascii=False))
+    return 0
+
+
 def run_kanban_command(args, machine):
     notify = notifier(machine)
     gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
@@ -770,7 +832,8 @@ def run_kanban_command(args, machine):
                 import fcntl
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
-            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped).items()
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                                workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
             # Clean up the lock file if one was passed (set by ``run_board_done``).
@@ -836,8 +899,8 @@ def run_kanban_command(args, machine):
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
-        print(kanban_run.deliver(project, state_dir, args.run, tracker_for(project), owner_in(notify, project),
-                                 gate=gate, wake_stopped=blocked_hook.wake_stopped))
+        print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
+                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
@@ -860,7 +923,7 @@ def run_hook(args):
         print(f"harness: unknown hook {name!r}; known: {', '.join(HOOK_MODULES)}", file=sys.stderr)
         return 2
     if name == "board-done":
-        return run_board_done()
+        return run_board_done(args.config)
     return client_hooks.HOOKS[name](args.hook_args)
 
 
@@ -898,23 +961,60 @@ def _record_review_round(text):
         print(f"harness: review_round not recorded: {error}", file=sys.stderr)
 
 
-def run_board_done():
-    """Fire the board-done hook: a board task finished, so act at once instead of waiting for a timer. Starts
-    `singlepane tick` in the background (verify can take minutes, a hook gets at most 300 s) and answers `{}` right away.
-    The tick is idempotent and finds the work itself: a new card's verify, push and PR, a fix run's push, replies and
-    re-review request, then the epic cards that became ready. `HARNESS_SWEEP` replaces the tick command (tests).
+def append_board_done(text, machine):
+    """The `board.task_done` event of a hook payload, appended to the inbox of the project whose run owns the board
+    task; None when the payload names no task or no run of this machine has it (nothing to deliver). A payload that
+    names the board's run makes the event deterministic (the same finish is one event); otherwise each hook is one."""
+    try:
+        extra = (json.loads(text) or {}).get("extra") or {}
+        task = extra.get("task_id")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(task, str) or not task:
+        return None
+    for project in machine.projects.values():
+        state_dir = state_dir_of(project.repo)
+        run = event_inbox.rebuild_index(state_dir)["task_run"].get(task)
+        if run is None:
+            continue
+        which = {"board_run": extra["run_id"]} if extra.get("run_id") else {"nonce": uuid.uuid4().hex}
+        record = event_inbox.event("board-hook", "board.task_done", project.name, f"board:{task}", {"task": task, **which},
+                                   run=run)
+        event_inbox.append(state_dir, record)
+        return record
+    return None
 
-    The tick acts as the machine, like the timer's: the firing worker's profile (its HERMES_HOME has no corkboard)
-    and board fence (a worker's environment may not create board tasks) are dropped. A lock file at
-    ``_sweep_lock_path()`` guarantees one tick at a time: the parent locks it and passes the descriptor to the child,
-    so the kernel releases it when the child exits (no stale file on crash, no unlink needed). A hook that finds it
-    locked starts nothing: the running tick sees the finished task."""
+
+def run_board_done(config_path=None):
+    """Fire the board-done hook: a board task finished, so act at once instead of waiting for a timer. Appends the
+    task's `board.task_done` event to the inbox of its project and starts `singlepane events run` detached (the
+    delivery can take minutes, a hook gets at most 300 s); answers `{}` right away.
+
+    Also starts `singlepane tick` in the background as before (the cards that became ready start, the colleague
+    reviews are asked: `review-draft` fires this hook with no payload for that). The jobs act as the machine, like
+    the timer's: the firing worker's profile (its HERMES_HOME has no corkboard) and board fence (a worker's
+    environment may not create board tasks) are dropped. A lock file at ``_sweep_lock_path()`` guarantees one tick at
+    a time: the parent locks it and passes the descriptor to the child, so the kernel releases it when the child
+    exits (no stale file on crash, no unlink needed). A hook that finds it locked starts no tick: the event is in the
+    inbox and `events run` handles it. `HARNESS_SWEEP` replaces the tick command (tests)."""
     import fcntl
 
     try:
-        text = sys.stdin.read()                # the tick finds the work itself; the payload says what finished
+        text = sys.stdin.read()                # the payload names the task that finished
     except (OSError, ValueError):
         text = ""
+    appended = None
+    try:                                       # the event is the work; a machine that cannot be read starts the tick alone
+        appended = append_board_done(text, config.load(config_path or str(config.default_path())))
+    except Exception as error:
+        print(f"harness: board event not appended: {error}", file=sys.stderr)
+    env = _node_first({k: v for k, v in os.environ.items() if not k.startswith("HERMES_")})
+    log = _sweep_log_path()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    if appended is not None:
+        with open(log, "a") as out:
+            subprocess.Popen(events_argv(config_path), stdin=subprocess.DEVNULL,
+                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True, env=env)
     lock = _sweep_lock_path()
     lock.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT, 0o600)
@@ -925,15 +1025,12 @@ def run_board_done():
             _record_review_round(text)
             print("{}")
             return 0
-        env = _node_first({k: v for k, v in os.environ.items() if not k.startswith("HERMES_")})
         job = os.environ.get("HARNESS_SWEEP")
         argv = (["bash", "-c", f'echo "--- $(date -Is)"; {job}'] if job
                 else [sys.executable, "-m", "singlepane", "tick", "--lock-fd", str(fd)])
-        log = _sweep_log_path()
-        log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a") as out:
             if not job:
-                out.write(f"--- {datetime.now().astimezone().isoformat(timespec='seconds')}\n")
+                out.write(f"--- {datetime.now().astimezone().isoformat(timespec='seconds')}\\n")
                 out.flush()
             subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                              start_new_session=True, pass_fds=(fd,), env=env)
@@ -1249,6 +1346,10 @@ def main(argv=None):
     kb_list = kb_actions.add_parser("list", help="every kanban run of every project")
     kb_list.add_argument("--json", action="store_true", help="the runs as the desktop card shows them")
     kb_list.add_argument("--all", action="store_true", help="with --json: published runs too")
+    inbox = commands.add_parser("events", help="the event inbox: run (handle what is in it), list, show")
+    inbox.add_argument("action", choices=("run", "list", "show"))
+    inbox.add_argument("id", nargs="?", help="show: the event id")
+    inbox.add_argument("--json", action="store_true", help="list: the events as JSON")
     split = commands.add_parser("architect-split", help="hand a too-big card to the architect, detached; the owner "
                                 "hears when the draft is written")
     split.add_argument("args", nargs="*", metavar="task-id card-ref why")
@@ -1304,6 +1405,8 @@ def main(argv=None):
             return run_item_command(args, machine)
         if args.command == "kanban":
             return run_kanban_command(args, machine)
+        if args.command == "events":
+            return run_events_command(args, machine)
         if args.command == "review-draft":
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary)
@@ -1332,7 +1435,7 @@ def main(argv=None):
                 fcntl.flock(args.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 return run_tick(machine, notifier(machine), args.dry_run, mode_path(args.config),
-                                as_json=args.json and args.dry_run, lock_fd=args.lock_fd)
+                                as_json=args.json and args.dry_run, lock_fd=args.lock_fd, config_path=args.config)
             except Exception as error:
                 alarms.report(f"tick crashed: {type(error).__name__}: {error}")
                 return 1

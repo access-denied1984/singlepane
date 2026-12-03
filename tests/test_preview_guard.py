@@ -85,12 +85,15 @@ class Guard(unittest.TestCase):
     def test_an_acting_project_is_unchanged(self):
         with mock.patch.object(cli, "tracker_for", return_value="tracker"), \
                 mock.patch.object(cli, "pick_pair", return_value=("w", "r")):
-            for action, effect in (("start", "start"), ("fix-pr", "fix_pr"), ("publish", "publish"),
-                                   ("deliver", "deliver")):
+            for action, effect in (("start", "start"), ("fix-pr", "fix_pr"), ("publish", "publish")):
                 with self.subTest(action=action):
                     code, _, err = self.run_command(action, "acts", worker=None, reviewer=None)
                     self.assertEqual((code, err), (0, ""))
                     self.effects[effect].assert_called_once()
+            with self.subTest(action="deliver"), mock.patch.object(cli.run_events, "deliver", return_value="done") as deliver:
+                code, _, err = self.run_command("deliver", "acts")
+                self.assertEqual((code, err), (0, ""))
+                deliver.assert_called_once()
 
 
 class Override(unittest.TestCase):

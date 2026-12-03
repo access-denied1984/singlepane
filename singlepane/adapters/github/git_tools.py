@@ -73,7 +73,13 @@ def gh_open_pr(repo, base, head, title, body, labels=(), reviewers=()):
     """Opens the pull request with `gh` and returns its URL; the text goes through a body file.
 
     Reviewers are requested through the REST endpoint (`gh pr edit --add-reviewer` can fail on a deprecated
-    GraphQL field without applying anything); the author is never requested; a refusal is reported, not fatal."""
+    GraphQL field without applying anything); the author is never requested; a refusal is reported, not fatal.
+
+    An open pull request of the branch is reused, not opened again: a run that died after the PR was opened and before
+    it stored the link finds it here (the effect is checked before it is repeated)."""
+    existing = gh(repo, "pr", "list", "--head", head, "--state", "open", "--json", "url", "--jq", ".[0].url // empty")
+    if existing:
+        return existing.splitlines()[-1]
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
         handle.write(body)
     try:
