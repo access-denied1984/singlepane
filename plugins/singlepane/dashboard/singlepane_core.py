@@ -215,7 +215,7 @@ class LimitsCache:
 
     def refresh(self):
         try:
-            self.pools, self.pools_at = self.run("status"), time.time()
+            self.pools, self.pools_at = self.run("status")["pools"], time.time()
             self.error = None
         except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
             self.error = f"status: {error}"
