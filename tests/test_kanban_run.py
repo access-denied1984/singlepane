@@ -1427,6 +1427,44 @@ class FixPr(KanbanRun):
         [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
         self.assertEqual((record["conflicts"], record["regenerated"]), (True, False))
 
+    def run_regeneration(self, s):
+        """What the sync worker does: run the project's regeneration command in the tree, then the mark command its
+        brief gives (the line is read from the brief, so the test follows the instruction the worker gets)."""
+        tree = s["worktree"]
+        subprocess.run(self.project.regenerate_on_conflict[0]["command"], shell=True, cwd=tree, check=True)
+        pr = {"number": 9, "title": "t", "headRefName": "feat/nt-7/x", "baseRefName": "master"}
+        brief = kanban_run.sync_brief(self.project, pr, s, "conflict", "x.py")
+        [line] = [l for l in brief.splitlines() if "committing the merge:" in l]
+        subprocess.run(line.split("committing the merge: ")[1].split("`")[1], shell=True, cwd=tree, check=True)
+
+    def regenerating_project(self):
+        self.project = replace(self.project, regenerate_on_conflict=(
+            {"paths": ("x.py",), "command": "echo 'x = 5' > x.py"},))
+
+    def test_a_sync_merge_marked_by_the_worker_after_running_the_regeneration_is_recorded_as_regenerated(self):
+        self.regenerating_project()
+        self.pr_run()
+        s = self.sync_run()
+        self.run_regeneration(s)
+        kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append)
+        [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
+        self.assertEqual((record["conflicts"], record["regenerated"]), (True, True))
+
+    def test_a_regeneration_mark_of_a_merge_the_worker_redid_by_hand_is_stale_and_not_recorded(self):
+        self.regenerating_project()
+        self.pr_run()
+        s = self.sync_run()
+        self.run_regeneration(s)
+        tree = Path(s["worktree"])
+        git(tree, "reset", "-q", "--hard", "HEAD^1")
+        subprocess.run(["git", "-C", str(tree), *ID, "merge", "-q", "origin/master"], capture_output=True)
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, "add", "x.py")
+        git(tree, *ID, "commit", "-q", "--no-edit")
+        kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append)
+        [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
+        self.assertEqual((record["conflicts"], record["regenerated"]), (True, False))
+
     def test_the_pull_after_a_rejected_push_is_recorded_on_the_run_of_the_pr(self):
         self.pr_run()
         s = self.sync_run()
