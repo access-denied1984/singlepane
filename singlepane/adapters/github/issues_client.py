@@ -194,28 +194,26 @@ class GitHubIssues(Writes, Graph):
         """Every open issue, by number: pull requests and rows without a number are left out."""
         if self._open is None:
             self.reachable()
-            rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open"})
+            def check(row):
+                if "pull_request" not in row and isinstance(row.get("number"), int):
+                    complete(row, f"issue #{row['number']}")
+            rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open"}, check)
             found = {}
             for row in rows:
-                if not isinstance(row, dict):
-                    raise incomplete("an issue list row")
                 if "pull_request" not in row and isinstance(row.get("number"), int):
-                    found[row["number"]] = normalized(complete(row, f"issue #{row['number']}"))
+                    found[row["number"]] = normalized(row)
             self._open = found
         return self._open
 
     def graph_rows(self, path, what, keep_pulls):
         """The rows of a dependency or sub-issue list; a row that is not even a numbered object fails the read."""
-        out = []
-        for row in self.http.pages(path):
-            if not (isinstance(row, dict) and isinstance(row.get("number"), int)):
+        def check(row):
+            if not isinstance(row.get("number"), int):
                 raise incomplete(what)
-            if "pull_request" in row:
-                if keep_pulls:
-                    out.append(normalized(row))
-            else:
-                out.append(normalized(complete(row, f"{what} #{row['number']}")))
-        return out
+            if "pull_request" not in row:
+                complete(row, f"{what} #{row['number']}")
+        return [normalized(row) for row in self.http.pages(path, None, check)
+                if keep_pulls or "pull_request" not in row]
 
     def deps(self, number):
         """The issues that block `number` as provider records; a pull request stays in the list, marked by its
@@ -237,20 +235,29 @@ class GitHubIssues(Writes, Graph):
         try:
             row = self.http.get(f"/repos/{self.repo}/issues/{number}/parent")
         except GitHubError as error:
-            if error.reason == "missing":
-                return None
-            raise
+            if error.reason != "missing":
+                raise
+            self.read(number)           # "no parent" only when the issue itself reads; else it is unreachable
+            return None
         if not (isinstance(row, dict) and isinstance(row.get("number"), int)) or not self.local(row):
             raise GitHubError(f"GitHub Issues: the parent of #{number} is a pull request or an issue of another repository, which "
                           "cannot be told from a local number", reason="invalid")
-        return normalized(complete(row, f"the parent of #{number}"))
+        found = normalized(complete(row, f"the parent of #{number}"))
+        if not isinstance(found.get("id"), int):
+            raise incomplete(f"the parent of #{number}")
+        return found
 
-    def blockers(self, number):
+    def local_deps(self, number):
+        """The blockers of `number`, every one an issue of this repository; a list with a foreign or pull request
+        row is refused whole, so no decision rests on a part of it."""
         rows = self.deps(number)
         if not all(self.local(row) for row in rows):
             raise GitHubError(f"GitHub Issues: #{number} has a blocker of another repository or a pull request, "
                               "which cannot be told from a local number", reason="invalid")
-        return [row["number"] for row in rows]
+        return rows
+
+    def blockers(self, number):
+        return [row["number"] for row in self.local_deps(number)]
 
     def relations(self):
         opened = self.open_records()

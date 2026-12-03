@@ -42,26 +42,46 @@ class Graph:
         self._repository = None             # a repository read made earlier proves nothing about it now
         return self.reachable()["repository"]["id"]
 
-    def edge(self, what, method, path, payload, present, repository):
-        """One edge write through `send`, then the edge read back: `present()` says whether it holds now."""
+    def identified(self, number):
+        """The issue `number` with its id: the identity every later check of the write compares against."""
+        record = self.read(number)
+        if not isinstance(record.get("id"), int) or isinstance(record["id"], bool):
+            raise refusal(f"#{number} has no stable id, so an edge to it cannot be confirmed", "transient")
+        return record
+
+    def stable(self, sides, repository, text, write):
+        """Raise unless the repository and every issue of `sides` (read before the write) are still the ones read."""
+        if self.repository_id() != repository:
+            raise GitHubError(f"GitHub Issues: {text}: the repository is not the one the write was validated in",
+                              reason="conflict", write=write)
+        for side in sides:
+            if self.identified(side["number"])["id"] != side["id"]:
+                raise GitHubError(f"GitHub Issues: {text}: #{side['number']} is no longer the issue it was read as",
+                                  reason="conflict", write=write)
+
+    def edge(self, what, method, path, payload, present, repository, sides):
+        """One edge write through `send` between the issues `sides`, whose repository and ids are re-read before the
+        request and after it. After a failed write the edge is read back and never sent again: it shows ->
+        `partial`; it does not and the effect is not ruled out -> `unknown`; a refused write (`none`) stays `none`."""
         def holds():
-            if self.repository_id() != repository:
-                raise mismatch(f"{what}: the repository is not the one the write was validated in", "unknown")
+            self.stable(sides, repository, what, "unknown")
             return present()
+        self.stable(sides, repository, what, "none")
         try:
             self.send(method, path, payload)
         except GitHubError as error:
-            if error.write != "unknown":
-                raise
             try:
                 found = holds()
             except GitHubError:
                 raise error from None
-            if not found:
-                raise GitHubError(f"GitHub Issues: {what} has an unknown effect (the read-back does not show it, "
-                                  "and a late or repeated change is not ruled out)", error.status, error.reason,
-                                  "unknown") from None
-            return
+            if found:
+                raise GitHubError(f"GitHub Issues: {what} failed ({error}) but the read-back shows it", error.status,
+                                  error.reason, "partial") from None
+            if error.write != "unknown":
+                raise
+            raise GitHubError(f"GitHub Issues: {what} has an unknown effect (the read-back does not show it, "
+                              "and a late or repeated change is not ruled out)", error.status, error.reason,
+                              "unknown") from None
         try:
             found = holds()
         except GitHubError as error:
@@ -73,27 +93,29 @@ class Graph:
     # ---- dependencies
 
     def blocks(self, blocking, blocked):
-        """Whether the dependency list of `blocked` holds the exact issue `blocking` (number and id)."""
+        """Whether the dependency list of `blocked` holds the exact issue `blocking` (number and id); a list with a
+        foreign or pull request row is refused whole."""
         return any(row["number"] == blocking["number"] and row.get("id") == blocking["id"]
-                   for row in self.deps(blocked) if self.local(row))
+                   for row in self.local_deps(blocked))
 
     def block(self, blocker, blocked):
         """`blocker` blocks `blocked` (GitHub issue dependencies); repeating the call writes nothing. Refused before
-        any write: a self link, a missing issue or pull request, and a blocker that `blocked` already leads to
-        through the blockers of the blocker (a cycle, found by walking the dependency lists only)."""
+        any write: a self link, a missing issue or pull request, an issue without an id, a dependency list that holds a
+        foreign or pull request row, and a blocker that `blocked` already leads to through the blockers of the
+        blocker (a cycle, found by walking the dependency lists only)."""
         blocker, blocked = self.number_of(blocker), self.number_of(blocked)
         if blocker == blocked:
             raise refusal(f"#{blocked} cannot block itself")
         repository = self.repository_id()
-        blocking = self.read(blocker)
-        self.read(blocked)
+        blocking, target = self.identified(blocker), self.identified(blocked)
         self.forget()
         if self.blocks(blocking, blocked):
             return
         if self.reaches(blocker, blocked, self.blockers):
             raise cycle(f"the dependency of #{blocked} on #{blocker}")
         self.edge(f"the dependency of #{blocked} on #{blocker}", "POST", f"/issues/{blocked}/dependencies/blocked_by",
-                  {"issue_id": blocking["id"]}, lambda: self.blocks(blocking, blocked), repository)
+                  {"issue_id": blocking["id"]}, lambda: self.blocks(blocking, blocked), repository,
+                  [blocking, target])
 
     # ---- sub-issues
 
@@ -110,15 +132,15 @@ class Graph:
         if child == parent:
             raise refusal(f"#{child} cannot be its own parent")
         repository = self.repository_id()
-        sub = self.read(child)
-        above = None if parent is None else self.read(parent)
+        sub = self.identified(child)
+        above = None if parent is None else self.identified(parent)
         current = self.parent_row(child)
         if above is None:
             if current is None:
                 return
             self.edge(f"the removal of the parent #{current['number']} of #{child}", "DELETE",
                       f"/issues/{current['number']}/sub_issue", {"sub_issue_id": sub["id"]},
-                      lambda: self.parent_row(child) is None, repository)
+                      lambda: self.parent_row(child) is None, repository, [sub, current])
             return
         if current is not None and (current["number"], current["id"]) == (above["number"], above["id"]):
             return
@@ -133,4 +155,4 @@ class Graph:
             row = self.parent_row(child)
             return row is not None and (row["number"], row["id"]) == (above["number"], above["id"])
         self.edge(f"the parent #{parent} of #{child}", "POST", f"/issues/{parent}/sub_issues", payload, holds,
-                  repository)
+                  repository, [sub, above])

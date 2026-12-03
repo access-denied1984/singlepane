@@ -103,8 +103,10 @@ class Transport:
     def get(self, path, query=None):
         return self.send("GET", path, query=query)[0]
 
-    def pages(self, path, query=None):
-        """Every row of a list, following `Link: rel="next"`; rows seen twice (repository and number) are kept once."""
+    def pages(self, path, query=None, check=None):
+        """Every row of a list, following `Link: rel="next"`; rows seen twice (repository and number) are kept once.
+        `check(row)` judges every row received, before the rows are deduplicated, so a partial row never hides
+        behind a complete one of the same number."""
         items, seen, url, query = [], set(), path, {**(query or {}), "per_page": self.size}
         for _ in range(MAX_PAGES):
             chunk, headers = self.send("GET", url, query=query)
@@ -112,6 +114,9 @@ class Transport:
                 raise self.failure(f"GET {path}: a list was expected")
             if not all(isinstance(row, dict) for row in chunk):
                 raise self.failure(f"GET {path}: a row of the list is not an object")
+            if check:
+                for row in chunk:
+                    check(row)
             fresh = [row for row in chunk if (key := (row.get("repository_url"),
                                                      row.get("number", row.get("id", row.get("name"))))) not in seen
                      and not seen.add(key)]

@@ -160,8 +160,8 @@ def test_block_with_a_lost_answer_and_no_effect_is_unknown_and_not_replayed():
 def test_block_with_a_lost_answer_that_was_applied_is_read_back_and_not_replayed():
     server = graph(1, 2)
     server.lose.add(("POST", f"{ISSUES}/1{DEPS}"))
-    make(server).block(2, 1)
-    assert server.blocked_by[1] == [2] and len(server.sent) == 1
+    error = failure(lambda: make(server).block(2, 1))
+    assert (error.write, server.blocked_by[1], len(server.sent)) == ("partial", [2], 1)
 
 
 def test_block_with_a_read_back_that_fails_after_the_write_is_unknown():
@@ -324,8 +324,8 @@ def test_set_parent_accepted_but_not_shown_on_read_back_is_partial():
 def test_set_parent_with_a_lost_answer_that_was_applied_is_read_back_and_not_replayed():
     server = graph(1, 2)
     server.lose.add(("POST", f"{ISSUES}/2/sub_issues"))
-    make(server).set_parent(1, 2)
-    assert server.subs[2] == [1] and len(server.sent) == 1
+    error = failure(lambda: make(server).set_parent(1, 2))
+    assert (error.write, server.subs[2], len(server.sent)) == ("partial", [1], 1)
 
 
 def test_set_parent_with_a_lost_answer_and_no_effect_is_unknown_and_not_replayed():
@@ -339,8 +339,8 @@ def test_set_parent_removal_with_a_lost_answer_is_read_back():
     server = graph(1, 3)
     server.subs[3] = [1]
     server.lose.add(("DELETE", f"{ISSUES}/3/sub_issue"))
-    make(server).set_parent(1, None)
-    assert server.subs[3] == [] and len(server.sent) == 1
+    error = failure(lambda: make(server).set_parent(1, None))
+    assert (error.write, server.subs[3], len(server.sent)) == ("partial", [], 1)
 
 
 def test_a_rejected_replace_changes_nothing():
@@ -350,6 +350,7 @@ def test_a_rejected_replace_changes_nothing():
                                                   or (422, {}, b'{"message": "Validation Failed"}'))
     error = failure(lambda: make(server).set_parent(1, 2, replace=True))
     assert (error.reason, error.write) == ("invalid", "none") and server.subs[3] == [1]
+    assert server.log[-1][0] == "GET" and server.log[-1][1].endswith(f"{ISSUES}/1/parent")    # read back, not replayed
 
 
 # ---- the two graphs stay apart
@@ -382,3 +383,159 @@ def test_a_dependency_that_holds_does_not_stand_for_the_parent_edge():
     make(server).set_parent(1, 2)
     assert server.subs[2] == [1] and server.blocked_by[1] == [2]
 
+
+
+# ---- identity of both sides, before and after the write
+
+def renumbered(server, number, after):
+    """GET issue `number` answers its true record `after` times, then another issue's id under the same number."""
+    count = {"n": 0}
+    base = server.route
+    path = f"{ISSUES}/{number}"
+
+    def route(requested, query):
+        if requested == path:
+            count["n"] += 1
+            if count["n"] > after:
+                return server.reply({**server.issues[number], "id": 7777})
+        return base(requested, query)
+    server.route = route
+
+
+def changes_after_write(server, number):
+    base = server.write
+
+    def write(method, path, payload):
+        out = base(method, path, payload)
+        renumbered(server, number, after=0)
+        return out
+    server.write = write
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_block_refuses_when_either_side_changes_identity_before_the_write(number):
+    server = graph(1, 2)
+    renumbered(server, number, after=1)
+    refused(server, lambda: make(server).block(2, 1), "conflict")
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_block_whose_side_changes_identity_after_the_write_is_not_trusted(number):
+    server = graph(1, 2)
+    changes_after_write(server, number)
+    error = failure(lambda: make(server).block(2, 1))
+    assert error.write in ("partial", "unknown") and len(server.sent) == 1
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_set_parent_refuses_when_either_side_changes_identity_before_the_write(number):
+    server = graph(1, 2)
+    renumbered(server, number, after=1)
+    refused(server, lambda: make(server).set_parent(1, 2), "conflict")
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_set_parent_whose_side_changes_identity_after_the_write_is_not_trusted(number):
+    server = graph(1, 2)
+    changes_after_write(server, number)
+    error = failure(lambda: make(server).set_parent(1, 2))
+    assert error.write in ("partial", "unknown") and len(server.sent) == 1
+
+
+def test_set_parent_removal_refuses_when_the_child_changes_identity_before_the_write():
+    server = graph(1, 3)
+    server.subs[3] = [1]
+    renumbered(server, 1, after=1)
+    refused(server, lambda: make(server).set_parent(1, None), "conflict")
+
+
+def test_removal_whose_child_changes_identity_after_the_write_is_not_trusted():
+    server = graph(1, 3)
+    server.subs[3] = [1]
+    changes_after_write(server, 1)
+    error = failure(lambda: make(server).set_parent(1, None))
+    assert error.write in ("partial", "unknown") and len(server.sent) == 1
+
+
+def test_block_refuses_an_issue_without_an_id_before_the_write():
+    server = graph(1, 2)
+    reroute(server, f"{ISSUES}/1", lambda s: s.reply({k: v for k, v in s.issues[1].items() if k != "id"}))
+    error = failure(lambda: make(server).block(2, 1))
+    assert (error.write, server.sent) == ("none", [])
+
+
+def test_set_parent_refuses_an_issue_without_an_id_before_the_write():
+    server = graph(1, 2)
+    reroute(server, f"{ISSUES}/1", lambda s: s.reply({k: v for k, v in s.issues[1].items() if k != "id"}))
+    error = failure(lambda: make(server).set_parent(1, 2))
+    assert (error.write, server.sent) == ("none", [])
+
+
+# ---- an unreadable ancestor is not "no parent"
+
+def test_set_parent_refuses_when_an_ancestor_on_the_way_cannot_be_read():
+    server = graph(1, 2, 3)
+    server.subs[2] = [3]                        # 2 is the parent of 3; 2 reads neither itself nor its parent
+    server.fail[f"{ISSUES}/2/parent"] = (404, "Not Found", {})
+    server.fail[f"{ISSUES}/2"] = (404, "Not Found", {})
+    refused(server, lambda: make(server).set_parent(1, 3), "missing")
+
+
+def test_a_root_without_a_parent_still_ends_the_ascent():
+    server = graph(1, 2, 3)
+    server.subs[3] = [2]                        # 2 has no parent: a 404 of /parent on an issue that reads
+    make(server).set_parent(1, 2)
+    assert server.subs[2] == [1]
+
+
+# ---- a failed write is read back and reported, never replayed
+
+def test_a_rejected_write_that_shows_in_the_read_back_is_partial():
+    server = graph(1, 2)
+    base = server.write
+
+    def apply_then_reject(method, path, payload):
+        base(method, path, payload)
+        return 422, {}, b'{"message": "Validation Failed"}'
+    server.write = apply_then_reject
+    error = failure(lambda: make(server).block(2, 1))
+    assert (error.write, server.blocked_by[1], len(server.sent)) == ("partial", [2], 1)
+
+
+def test_a_rejected_block_is_read_back_and_stays_none():
+    server = graph(1, 2)
+    server.write = lambda method, path, payload: (server.sent.append((method, path, payload))
+                                                  or (422, {}, b'{"message": "Validation Failed"}'))
+    error = failure(lambda: make(server).block(2, 1))
+    assert (error.reason, error.write, len(server.sent)) == ("invalid", "none", 1)
+    assert server.log[-1][0] == "GET" and f"{ISSUES}/1{DEPS}" in server.log[-1][1]
+
+
+# ---- partial rows are caught before the pages are deduplicated
+
+def test_a_partial_row_on_a_later_page_that_repeats_an_earlier_row_is_refused():
+    server = graph(1, 2, 3, 4)
+    server.blocked_by[2] = [3, 4, {"number": 3, "repository_url": "https://api.github.com/repos/o/r"}]
+    error = failure(lambda: make(server, issue_graph_page_size=2).block(2, 1))
+    assert (error.write, server.sent) == ("none", [])
+
+
+def test_a_row_repeated_across_pages_is_kept_once():
+    server = graph(1, 2, 3, 4)
+    server.blocked_by[2] = [3, 4, 3]
+    make(server, issue_graph_page_size=2).block(2, 1)
+    assert server.blocked_by[1] == [2]
+
+
+# ---- the whole dependency list is judged
+
+def test_block_refuses_when_the_blocked_issue_lists_a_blocker_of_another_repository():
+    server = graph(1, 2)
+    server.blocked_by[1] = [issue(9, repo="elsewhere/x")]
+    refused(server, lambda: make(server).block(2, 1))
+
+
+def test_block_refuses_when_the_blocked_issue_lists_a_pull_request():
+    server = graph(1, 2).add(pull(7))
+    server.blocked_by[1] = [7]
+    refused(server, lambda: make(server).block(2, 1))
