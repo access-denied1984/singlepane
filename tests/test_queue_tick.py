@@ -402,3 +402,60 @@ def test_a_handler_stays_registered_until_the_start_it_guards_ends(tmp_path):
     assert finishes(start) == (True, [(True, False)])
     thread.join(10)
     assert left.is_set()
+
+
+def test_a_handler_cannot_register_between_the_check_of_the_handlers_and_the_take_of_the_lock(tmp_path):
+    state = tmp_path / 'b'
+    taking, go, registered = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def take(name):
+        outer = inbox.hold(state, f'project:{name}', wait=False)
+        if calls:
+            return outer          # the handler's own attempt
+        calls.append(name)
+
+        class Slow:
+            def __enter__(self):
+                taking.set()      # protect checked the handlers and is about to take the lock
+                go.wait(10)
+                return outer.__enter__()
+
+            def __exit__(self, *exc):
+                return outer.__exit__(*exc)
+        return Slow()
+    holders = queue_dispatch.Holders(take)
+    answers = []
+
+    def start():
+        with holders.protect('b') as owned:
+            answers.append(owned)
+
+    def handler():
+        with holders.holding('b'):
+            registered.set()
+    starter = threading.Thread(target=start)
+    starter.start()
+    assert taking.wait(10)
+    late = threading.Thread(target=handler)
+    late.start()
+    assert not registered.wait(0.3)       # the handler cannot begin to register while the start decides about the lock
+    go.set()
+    starter.join(10)
+    late.join(10)
+    assert answers == [True]
+
+
+def test_the_first_kind_is_picked_when_a_handler_arrives_while_the_start_takes_the_lock(tmp_path):
+    tick = Tick(tmp_path)
+    tick.machine = dataclasses.replace(tick.machine, event_workers=2)
+    queue(tick, {'kind': 'card', 'number': 1, 'project': 'a'})
+    tick.fix_numbers['b'] = [7]
+    protect = queue_dispatch.Holders.protect
+
+    def delayed(self, project):
+        time.sleep(0.2)          # the other handler reaches its project's lock while this one decides
+        return protect(self, project)
+    with patch.object(queue_dispatch.Holders, 'protect', delayed):
+        got = tick.run(budget=1, real_sweep=True)
+    assert got == [('fix', 'b', 7)]

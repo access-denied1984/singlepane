@@ -65,21 +65,23 @@ class Holders:
 
     @contextlib.contextmanager
     def protect(self, project):
-        with self.changed:
-            self.changed.wait_for(lambda: project not in self.pending)
-            guarded = project in self.inside
+        with contextlib.ExitStack() as stack:
+            with self.changed:     # the check of the handlers and the take of the lock are one step: no handler registers between
+                self.changed.wait_for(lambda: project not in self.pending)
+                guarded = project in self.inside
+                if guarded:
+                    self.starting[project] = self.starting.get(project, 0) + 1
+                    owned = True
+                else:
+                    owned = stack.enter_context(self.take(project))     # never waits, so the condition is held only briefly
             if guarded:
-                self.starting[project] = self.starting.get(project, 0) + 1
-        if guarded:
-            try:
-                yield True
-            finally:
-                with self.changed:
-                    self.starting[project] -= 1
-                    self.changed.notify_all()
-            return
-        with self.take(project) as owned:
+                stack.callback(self.finished, project)
             yield owned
+
+    def finished(self, project):
+        with self.changed:
+            self.starting[project] -= 1
+            self.changed.notify_all()
 
 
 class LaunchFailed(Exception):
