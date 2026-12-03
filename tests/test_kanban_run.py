@@ -1493,6 +1493,9 @@ class KanbanRun(unittest.TestCase):
         self.push_elsewhere(branch, "pushed.py", "y = 1\n")
         return git(self.dir / "origin.git", "rev-parse", f"refs/heads/{branch}")
 
+    def qa_task_id(self):
+        return kanban_run.load(self.state_dir, "nt-7")["qa"]["task"]
+
     def checked_tree(self):
         """The directory the last QA board task was made to work in."""
         created = self.qa_tasks()[-1]
@@ -1527,6 +1530,26 @@ class KanbanRun(unittest.TestCase):
         self.qa_done(None, "pass", newer)
         self.assertEqual(self.condition_sweep(head=newer), [("merge", f"1@{newer}")])
         self.assertEqual(self.stand.released, ["s-1", "s-2"])
+
+    def test_a_retry_of_the_check_of_a_replaced_head_works_in_the_tree_on_that_head(self):
+        from singlepane.ports import stand as stand_port
+        newer = self.push_during_check()
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        kanban_run.accept_head(self.state_dir, "nt-7", newer)
+        self.condition_sweep(head=newer)
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)
+        self.qa_done(None, "pass", "01d123def456")                          # a result for another head: voided, again
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        self.assertEqual(len(self.qa_tasks()), 3)
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)
+        self.stand.extend = lambda id: (_ for _ in ()).throw(stand_port.StandError("refused", "gone"))
+        self.stand.status = lambda id: "gone"                              # the lease is lost while the check works
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        self.stand.extend = lambda id: self.stand.calls.append(("extend", id))
+        self.stand.status = lambda id: "active"
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        self.assertEqual(len(self.qa_tasks()), 4)
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)
 
     def test_a_check_whose_board_task_was_archived_releases_the_stand_and_is_a_failed_attempt(self):
         self.opened_run()

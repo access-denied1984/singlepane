@@ -2053,6 +2053,9 @@ def stand_tree(project, s, head):
     in a tree on the old commit. A head that cannot be fetched is an error."""
     if Path(s["worktree"]).exists() and git(s["worktree"], "rev-parse", "HEAD") == head:
         return None
+    own = worktree_path(project.repo, f"{s['id']}-qa")
+    if own.exists() and git(own, "rev-parse", "HEAD") == head:
+        return own
     fetched = subprocess.run(["git", "-C", str(project.repo), "fetch", "--quiet", "origin", s["branch"]],
                              capture_output=True, text=True)
     if fetched.returncode:
@@ -2082,7 +2085,12 @@ def follow_stand_role(project, state_dir, s, waiting, pick, notify, tracker=None
             return True
         write(state_dir, s, route_wait=None, step="merge_wait", expect="approval, green checks and the owner's Yes")
         return False
-    found = qa_role.advance(project, state_dir, s, tracker, role, stand["head"], stand["stage"], pick)
+    try:
+        tree = stand_tree(project, s, stand["head"]) if stand["stage"] == "before" else None
+    except KanbanError as error:
+        alarms.report(f"{s['id']}: no tree for the check by {role.name} of {stand['head'][:9]} ({error})")
+        return True
+    found = qa_role.advance(project, state_dir, s, tracker, role, stand["head"], stand["stage"], pick, workspace=tree)
     if found is None:
         return True
     run, task = found
