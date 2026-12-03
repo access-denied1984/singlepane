@@ -1828,7 +1828,7 @@ def follow_up_task(project, s, title, lead, key):
         "",
         f"The card is {s['ref']} {s['title']}: its full brief is the body of the board task {first} "
         f"(`hermes kanban show {first}`).",
-        *([f"The change under review is `git diff {s['base']}...HEAD` in the worktree."] if s.get("base") else []),
+        *([f"The change under review is `git diff {s['base_sha']}...HEAD` in the worktree."] if s.get("base_sha") else []),
         "",
         *roles(project, s),
         *language_lines(project),

@@ -18,7 +18,7 @@ from pathlib import Path
 from ..accounts.endpoint import Reading
 from ..accounts.governor import pressure, verdict
 from ..accounts.usage import UsageError, read_pool
-from . import approvals
+from . import approvals, orchestrator_skill
 
 OWNER_MADE = ("Stopped by the owner", "Paused by the owner")
 SILENCE = timedelta(minutes=15)
@@ -273,15 +273,16 @@ DECIDE_COMMAND = "kanban decide"
 
 
 def orchestrator_review_limit(skill=None):
-    """The orchestrator's instructions know the review limit's answer: `singlepane kanban decide`. An escalation is a
-    done task, so an instruction that unblocks or completes the task (the old block) carries no decision. The wake
-    text names the command itself, so this is a warning, not a stop; the skill is the owner's to update."""
+    """The orchestrator's instructions carry the review limit's answer, `singlepane kanban decide` (an escalation is a
+    done task: an instruction that unblocks or completes it carries no decision). The shipped entry is installed over
+    the old one on every pass (`orchestrator_skill.sync`, the old file kept beside it); a skill that cannot be written
+    is a problem."""
     path = Path(skill or ORCHESTRATOR_SKILL)
-    if not path.is_file():
-        return True, ""
-    ok = DECIDE_COMMAND in path.read_text()
-    return ok, "" if ok else (f"{path} still describes the review limit as a board block: its `review_limit` entry must "
-                              f"answer with `singlepane {DECIDE_COMMAND} <run> --fix N --accepted N --separate N`")
+    try:
+        orchestrator_skill.sync(path)
+    except OSError as error:
+        return False, f"{path} cannot be updated to the `review_limit` answer `singlepane {DECIDE_COMMAND}`: {error}"
+    return True, ""
 
 
 def harness_command():

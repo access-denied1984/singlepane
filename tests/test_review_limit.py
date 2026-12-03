@@ -3,6 +3,7 @@ orchestrator from that completion and applies its decision; no task is blocked, 
 roles from the project's preset (the helpers of test_kanban_run)."""
 import dataclasses
 import json
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -135,11 +136,23 @@ class ReviewLimit(unittest.TestCase):
         self.assertIn(f"- reviewer: reviewer, follow {repo / 'roles' / 'reviewer.md'}", body)
         self.assertIn(f"- worker: worker, follow {repo / 'roles' / 'worker.md'}", body)
         self.assertIn("## Languages", body)
-        self.assertIn(f"git diff {s['base']}...HEAD", body)
+        self.assertIn(f"git diff {s['base_sha']}...HEAD", body)
         self.assertIn(s["ref"], body)
         self.assertIn(s["title"], body)
         self.assertIn(s["worktree"], body)
         self.assertIn("t_1", body)                              # the card's full brief is the first board task
+
+    def test_the_diff_of_a_new_task_starts_at_the_fixed_base_commit_when_the_base_branch_moved(self):
+        s = self.start()
+        (self.repo / "y.py").write_text("y = 1\\n")
+        base.git(self.repo, "add", "y.py")
+        base.git(self.repo, *base.ID, "commit", "-q", "-m", "another merge")
+        self.escalate()
+        self.decide(fix=[1], accepted=[2, 3])
+        create = self.calls()[-1]
+        body = create[create.index("--body") + 1]
+        self.assertIn(f"git diff {s['base_sha']}...HEAD", body)
+        self.assertNotIn(f"git diff {s['base']}...HEAD", body)
 
     def test_a_follow_up_of_the_project_check_carries_the_same_context(self):
         self.start()
@@ -222,6 +235,41 @@ class ReviewLimit(unittest.TestCase):
                 mock.patch.object(cli, "run_kanban_command", lambda args, machine: seen.update(vars(args)) or 0):
             self.assertEqual(cli.main(argv), 0)
         self.assertEqual((seen["run"], seen["fix"], seen["accepted"], seen["separate"]), ("nt-7", "1", "3", "2"))
+
+    def test_the_orchestrator_that_follows_its_installed_instruction_reaches_decide(self):
+        """Event -> receiver -> decide: the wake is posted by the real wake function, the receiver's instruction is the
+        orchestrator skill after the install step (from the old block text), and the command they name runs through
+        the real command line against the run's state."""
+        import shlex
+        import tempfile
+        from singlepane import cli
+        from singlepane.core import blocked_hook, orchestrator_skill
+        self.start()
+        self.board_set("t_1", "done", runs=escalation())
+        posted = []
+        with mock.patch.object(blocked_hook, "post_wake", posted.append):
+            kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
+                               open_pr=self.open_pr, wake_review_limit=blocked_hook.wake_review_limit)
+        self.assertEqual(len(posted), 1)
+        skill = Path(tempfile.mkdtemp(prefix="harness-skill-")) / "SKILL.md"
+        skill.write_text("By `extra.kind`:\n- `review_limit`: the reviewer stopped; grant a round and unblock.\n"
+                         "- `repeat`: the same block came back.\n")
+        orchestrator_skill.sync(skill)
+        instruction = skill.read_text()
+        self.assertNotIn("grant a round and unblock", instruction)
+        self.assertIn("singlepane kanban decide <run> --fix N --accepted N --separate N", instruction)
+        wake = posted[0]["extra"]["reason"]
+        self.assertIn("singlepane kanban decide nt-7 --fix N --accepted N --separate N", wake)
+        argv = shlex.split("kanban decide nt-7 --fix 1 --accepted 2,3")
+        machine = mock.Mock(retro=None, tracker_plugins=(), projects={"p": self.project})
+        with mock.patch.object(cli.config, "load", return_value=machine), mock.patch.object(cli.tracker, "load_plugins"), \
+                mock.patch.object(cli, "notifier", return_value=self.sent.append), \
+                mock.patch.object(cli, "state_dir_of", return_value=self.state_dir), \
+                mock.patch.object(cli, "tracker_for", return_value=self.tracker):
+            self.assertEqual(cli.main(argv), 0)
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual(s["tasks"], ["t_1", "t_2"])
+        self.assertTrue(s["review_limit"]["decided"])
 
     def test_a_task_that_reaches_the_limit_twice_is_never_blocked_or_in_triage(self):
         self.start()

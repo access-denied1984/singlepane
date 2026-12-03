@@ -3,6 +3,8 @@
 failures stop new cards, the slow model check cached for an hour, and the orchestrator-silence rule."""
 import sys
 import tempfile
+import os
+import shutil
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -214,19 +216,59 @@ class TickPass(unittest.TestCase):
 
 
 class OrchestratorReviewLimit(unittest.TestCase):
-    def test_instructions_that_still_unblock_at_the_limit_are_reported(self):
+    OLD = ("By `extra.kind`:\n- `review_limit`: the reviewer stopped at the round limit.\n  Grant a round and unblock.\n"
+           "- `repeat`: the same block came back.\n")
+
+    def skill(self, text):
         import tempfile
-        with tempfile.TemporaryDirectory() as folder:
-            skill = Path(folder) / "SKILL.md"
-            skill.write_text("- `review_limit`: grant a round and unblock the task.\n")
-            ok, why = doctor.orchestrator_review_limit(skill)
-            self.assertFalse(ok)
-            self.assertIn("singlepane kanban decide", why)
-            skill.write_text("- `review_limit`: run `singlepane kanban decide <run> --fix N`.\n")
-            self.assertEqual(doctor.orchestrator_review_limit(skill), (True, ""))
+        folder = tempfile.mkdtemp(prefix="harness-skill-")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = Path(folder) / "SKILL.md"
+        path.write_text(text)
+        return path
+
+    def test_the_check_installs_the_shipped_entry_over_the_old_block_instruction(self):
+        skill = self.skill(self.OLD)
+        self.assertEqual(doctor.orchestrator_review_limit(skill), (True, ""))
+        text = skill.read_text()
+        self.assertIn("singlepane kanban decide <run> --fix N --accepted N --separate N", text)
+        self.assertNotIn("Grant a round and unblock", text)
+        self.assertIn("- `repeat`: the same block came back.", text)       # the neighbours stay
+        self.assertTrue(skill.with_name("SKILL.md.before-review-limit").is_file())
+        self.assertEqual(skill.with_name("SKILL.md.before-review-limit").read_text(), self.OLD)
+
+    def test_a_second_pass_changes_nothing(self):
+        skill = self.skill(self.OLD)
+        doctor.orchestrator_review_limit(skill)
+        once = skill.read_text()
+        self.assertEqual(doctor.orchestrator_review_limit(skill), (True, ""))
+        self.assertEqual(skill.read_text(), once)
+
+    def test_a_skill_with_no_review_limit_entry_gets_it_appended(self):
+        skill = self.skill("# Orchestrator\n\nSome text.\n")
+        self.assertEqual(doctor.orchestrator_review_limit(skill), (True, ""))
+        self.assertTrue(skill.read_text().startswith("# Orchestrator\n\nSome text.\n"))
+        self.assertIn("singlepane kanban decide", skill.read_text())
+
+    def test_install_puts_the_shipped_entry_into_the_skill(self):
+        from singlepane import cli
+        skill = self.skill(self.OLD)
+        self.assertEqual(cli.install_orchestrator_skill(skill), 0)
+        self.assertIn("singlepane kanban decide <run>", skill.read_text())
+        self.assertEqual(cli.install_orchestrator_skill("/nonexistent/SKILL.md"), 0)
 
     def test_no_orchestrator_skill_on_this_machine_is_not_a_problem(self):
         self.assertEqual(doctor.orchestrator_review_limit("/nonexistent/SKILL.md"), (True, ""))
+
+    def test_a_skill_that_cannot_be_written_is_reported(self):
+        skill = self.skill(self.OLD)
+        skill.parent.chmod(0o500)
+        self.addCleanup(skill.parent.chmod, 0o700)
+        if os.access(skill.parent, os.W_OK):
+            self.skipTest("the directory stays writable (root)")
+        ok, why = doctor.orchestrator_review_limit(skill)
+        self.assertFalse(ok)
+        self.assertIn("SKILL.md", why)
 
 
 if __name__ == "__main__":

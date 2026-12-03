@@ -14,7 +14,7 @@ from pathlib import Path
 
 import singlepane
 from .core import alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
-from .core import item_collection, language, run_events, test_gate
+from .core import item_collection, language, run_events, test_gate, orchestrator_skill
 from .core import events as event_inbox
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -1144,7 +1144,21 @@ def run_install(args):
         print("harness: skipping plugins (--no-plugins)")
         return 0
     # link plugins
-    return link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR))
+    return (link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR))
+            or install_orchestrator_skill())
+
+
+def install_orchestrator_skill(skill=None):
+    """Installs the shipped `review_limit` entry into the orchestrator skill of this machine (doctor repeats it)."""
+    path = Path(skill or doctor.ORCHESTRATOR_SKILL)
+    try:
+        changed = orchestrator_skill.sync(path)
+    except OSError as error:
+        print(f"harness: {path} not updated: {error}", file=sys.stderr)
+        return 1
+    if changed:
+        print(f"updated: the review_limit entry of {path}")
+    return 0
 
 
 def link_gateway_hooks(hooks_dir):

@@ -50,10 +50,12 @@ Rules that answer observed failures:
   task: GO, or `metadata.verdict = "escalate"` with its open findings. No role blocks its board task to reach the
   orchestrator. `kanban_run.deliver` sees the escalation on the done task and wakes the orchestrator once (kind
   `review_limit`); it decides each finding with `singlepane kanban decide <run> --fix N --accepted N --separate N`:
-  fix now is a new worker task with those findings (as often as the reviewer escalates; the new task carries the roles, the diff and the languages), accepted and separate-card findings go on to
+  fix now is a new worker task with those findings (as often as the reviewer escalates; the new task carries the roles, the diff from the run's base commit and the languages), accepted and separate-card findings go on to
   the PR Notes. The done task is never unblocked or reopened. The wake text is self-contained (the command and
-  the rule that the task is done); `singlepane doctor` reports an orchestrator skill that does not name
-  `singlepane kanban decide`.
+  the rule that the task is done); the entry for `review_limit` is owned by this repository
+  (`defaults/orchestrator/review_limit.md`) and `singlepane install` and every `singlepane doctor` pass install it into the
+  orchestrator skill in place of the old block-based entry (the previous file stays beside it as
+  `SKILL.md.before-review-limit`).
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves
