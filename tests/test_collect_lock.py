@@ -34,3 +34,19 @@ def test_a_free_lock_collects_as_before(tmp_path):
     called = []
     item_collection.collect_and_start(store, lambda: called.append('collect') or [], lambda n: None, 1)
     assert called == ['collect']
+
+
+def test_collect_ready_gives_the_numbers_with_open_items_and_no_fix_run(tmp_path):
+    store = Store(tmp_path / 'a')
+    store.collect('pr:7', [dict(id='comment:1', subject='pr:7', source='conversation', ref='url', thread=None,
+                                author='o', text='fix', created_at='now')])
+    store.collect('pr:8', [])
+    assert item_collection.collect_ready(store, lambda: [7, 8], None) == [7]
+
+
+def test_collect_ready_gives_nothing_while_another_process_collects(tmp_path):
+    store = Store(tmp_path / 'a')
+    store.directory.mkdir(parents=True)
+    with (store.directory / '.collect.lock').open('a') as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert item_collection.collect_ready(store, lambda: 1 / 0, None) == []

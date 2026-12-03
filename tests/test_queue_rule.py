@@ -43,10 +43,16 @@ class Settings(unittest.TestCase):
     def test_bad_values_are_refused_with_their_key(self):
         for key, value in (("rule", "nope"), ("kinds", ["card", "card"]), ("kinds", []), ("kinds", ["card", "bogus"]),
                            ("kinds", "card"), ("tiebreak", "newest"), ("intake", True), ("intake", "maybe"),
-                           ("sources", ["comment", "card"]), ("sources", []), ("sources", "card")):
+                           ("sources", ["comment", "card"]), ("sources", "card"),
+                           ("sources", [["card"]]), ("kinds", [["card"]]), ("sources", ["card", "card"])):
             with self.subTest(key=key, value=value), self.assertRaises(workflow.WorkflowError) as caught:
                 workflow.build(project={"queue": {key: value}}, project_name="p")
             self.assertIn(f"queue.{key}", str(caught.exception))
+
+    def test_an_empty_sources_set_is_allowed_for_a_project_that_detects_nothing(self):
+        got = queue_rule.settings_of(workflow.build(project={"queue": {"sources": []}}, project_name="p").queue)
+        self.assertEqual(got.sources, frozenset())
+        self.assertFalse(any(queue_rule.accepts(got, kind) for kind in queue_rule.KIND_NAMES))
 
     def test_workflow_show_lists_the_queue_keys(self):
         self.assertTrue({"queue.rule", "queue.kinds", "queue.tiebreak", "queue.intake", "queue.sources"}
@@ -162,6 +168,62 @@ class Limits(unittest.TestCase):
     def test_a_project_below_its_limit_starts(self):
         running = [entry("card", ref=9, state="running")]
         self.assertIsNotNone(queue_rule.next([entry("card")], running, facts({}, project_limits={"p": 2})))
+
+
+class LegacyPriority(unittest.TestCase):
+    """`policy.priority` of controls.json (work kinds) stays in force until a layer sets `[queue] kinds` (#65 moves it)."""
+
+    def test_a_default_kinds_value_follows_the_controls_priority(self):
+        got = queue_rule.settings_for(workflow.build(), ["cards", "pr_fixes"])
+        self.assertEqual(got.kinds[:3], ("card", "epic", "pr_fix"))
+        self.assertEqual(set(got.kinds), set(queue_rule.KIND_NAMES))
+
+    def test_the_default_controls_priority_is_the_default_kinds(self):
+        doc = workflow.build()
+        self.assertEqual(queue_rule.settings_for(doc, ["pr_fixes", "cards"]).kinds, queue_rule.settings_of(doc.queue).kinds)
+
+    def test_a_layer_that_sets_kinds_wins_over_the_controls(self):
+        doc = workflow.build(project={"queue": {"kinds": ["pr_fix", "card"]}}, project_name="p")
+        self.assertEqual(queue_rule.settings_for(doc, ["cards", "pr_fixes"]).kinds, ("pr_fix", "card"))
+
+
+class Sync(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = queue_store.Store(Path(self.tmp.name) / "queue.json")
+
+    def sync(self, wanted, own=None, project="p", now=1.0):
+        queue_rule.sync(self.store, own or settings(), project, wanted, now=now)
+        return [(e["id"], e["state"]) for e in self.store.entries()]
+
+    def test_wanted_entries_are_stored_in_the_given_order_and_sources_filter_the_kinds(self):
+        got = self.sync([("card", 2, {}), ("pr_fix", 7, {}), ("card", 1, {})], settings(sources=frozenset({"card"})))
+        self.assertEqual(got, [("card:p:2", "queued"), ("card:p:1", "queued")])
+
+    def test_an_entry_the_source_no_longer_lists_leaves_and_a_kept_one_keeps_its_time(self):
+        self.sync([("card", 1, {}), ("card", 2, {})], now=1.0)
+        got = self.sync([("card", 2, {})], now=9.0)
+        self.assertEqual(got, [("card:p:2", "queued")])
+        self.assertEqual(self.store.entries()[0]["added_at"], 1.0)
+
+    def test_a_started_entry_is_forgotten_so_the_card_can_be_wanted_again(self):
+        self.sync([("card", 1, {})])
+        reserved = queue_rule.reserve_next(self.store, facts({"p": settings()}), now=2.0)
+        self.store.finish(reserved["id"], ok=True, token=reserved["token"])
+        self.assertEqual(self.sync([("card", 1, {})], now=3.0), [("card:p:1", "queued")])
+
+    def test_a_reservation_and_another_project_s_entries_are_left_alone(self):
+        self.sync([("card", 1, {})])
+        self.sync([("card", 5, {})], project="q")
+        queue_rule.reserve_next(self.store, facts({}), now=2.0)
+        got = self.sync([], project="p")
+        self.assertEqual(got, [("card:p:1", "running"), ("card:q:5", "queued")])
+
+    def test_an_ignored_entry_stays_ignored(self):
+        self.sync([("card", 1, {})])
+        self.store.ignore("card:p:1")
+        self.assertEqual(self.sync([("card", 1, {})]), [("card:p:1", "ignored")])
 
 
 class Reserve(unittest.TestCase):

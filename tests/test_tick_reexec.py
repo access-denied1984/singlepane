@@ -125,7 +125,7 @@ class Tick:
                    (cli, 'state_dir_of', lambda repo: self.tmp_path / 'state' / Path(repo).name),
                    (cli, 'active_runs', lambda machine, project=None: 0),
                    (cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}),
-                   (cli, 'start_pr_fixes', lambda *a, **kw: 0), (cli, 'tracker_for', lambda p: None),
+                   (cli, 'collect_pr_fixes', lambda *a, **kw: []), (cli, 'tracker_for', lambda p: None),
                    (cli, 'pick_pair', lambda *a: ('w', 'r')),
                    (cli, 'repo_head', lambda repo: self.heads.get(str(Path(repo).resolve()))),
                    (cli.planning, 'build_port', build_port), (cli.planning, 'plan', lambda *a, **k: planned),
@@ -292,7 +292,8 @@ def test_a_card_that_started_and_then_an_escaping_error_starts_no_further_card_o
         args[4](1, [])                      # `start` of the first card succeeds
         raise RuntimeError('after the start')
     with patch.object(cli.next_cards, 'run', next_run), \
-         patch.object(cli, 'start_pr_fixes', lambda *a, **kw: fixes.append(kw.get('project')) or 0):
+         patch.object(cli, 'collect_pr_fixes', lambda machine, project, mode: [7]), \
+         patch.object(cli, 'start_pr_fix', lambda machine, project, number, *a: fixes.append(project.name)):
         tick.run(lambda *a, **kw: {})
     assert len(tick.alarms) == 1
     assert [e for e in tick.events if e[0] == 'card'] == [('card', 'a')]

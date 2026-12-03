@@ -64,7 +64,12 @@ What starts first when a slot frees is the project's `[queue]` workflow table (`
 `singlepane workflow show`): `rule` (`kinds_then_order`), `kinds` (the order of the kinds, default `pr_fix,
 comment_reply, colleague_review, card, epic`; a kind left out never starts), `tiebreak` (`queue_order` | `oldest`),
 `intake` (`off` starts nothing new for the project) and `sources` (the kinds the detections may add entries for).
-A project whose pass cannot start (a lock another process holds, a limit reached) leaves the others starting.
+The tick reads each project's sources (PRs to fix, ready cards of the queue's card and epic entries), syncs them into
+the machine's queue store (`queue.json` beside `controls.json`) and sends `queue.changed` / `slot.free` events; their
+handler starts what `queue_rule.next` picks, reserving through the store's lock, within the machine's and each
+project's `max_active`. Until a layer sets `[queue] kinds`, the owner's `policy.priority` of `controls.json` is the kind
+order. A project whose events wait on a lock another process holds, or that has reached its limit, leaves the others
+starting.
 
 `singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the

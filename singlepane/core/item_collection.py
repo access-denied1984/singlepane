@@ -4,7 +4,7 @@ import functools
 import json
 import sqlite3
 import subprocess
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -36,39 +36,62 @@ def gh_query(repo, document, **variables):
     return graphql_data(gh(*args, cwd=repo))
 
 
-def collect_and_start(store, collect, start, budget, recover=None):
-    """Collects the project's PR items and starts fixes under its collection lock. A lock another process holds means
-    that process is collecting for this project already: nothing starts here now, and the caller goes on with the other
-    projects instead of waiting for it."""
-    from .kanban_run import run_files
-    state_dir = store.directory.parent
+@contextmanager
+def collection(store):
+    """The project's collection lock. A lock another process holds means that process is collecting for this project
+    already: it yields False at once, and the caller goes on with the other projects instead of waiting for it."""
     store.directory.mkdir(parents=True, exist_ok=True)
     with (store.directory / '.collect.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def fixable(store, collect, recover=None):
+    """Collects the project's PR items (the caller holds `collection`) and yields, in the order `collect` gives them, the
+    PR numbers that have open items and no fix run; a number is read only when the caller asks for it."""
+    from .kanban_run import run_files
+    state_dir = store.directory.parent
+    old = state_dir / 'pr-fixes-seen.json'
+    if old.exists():
+        old.replace(state_dir / 'pr-fixes-seen.json.retired')
+    runs = [json.loads(path.read_text()) for path in run_files(state_dir)]
+    if recover is not None:
+        for run in runs:
+            if run.get('kind') == 'fix' and run.get('phase') == 'PREPARE' and not run.get('tasks') and 'brief_pr' in run:
+                recover(run)
+    numbers = collect()
+    live = {r.get('pr_number') for r in runs if r.get('kind') == 'fix' and r.get('phase') not in FINISHED}
+    for number in numbers:
+        data = store.read(f'pr:{number}')
+        if number not in live and not data.get('unreadable') and any(
+                i['status'] == 'open' and i['source'] in ('thread_comment', 'conversation', 'review')
+                for i in data['items']):
+            live.add(number)
+            yield number
+
+
+def collect_ready(store, collect, recover=None):
+    """The PR numbers to fix now (`fixable`), collected under the project's collection lock; none when another process
+    holds the lock."""
+    with collection(store) as held:
+        return list(fixable(store, collect, recover)) if held else []
+
+
+def collect_and_start(store, collect, start, budget, recover=None):
+    """`collect_ready` and starting up to `budget` of them while the collection lock is held."""
+    with collection(store) as held:
+        if not held:
             return 0
-        old = state_dir / 'pr-fixes-seen.json'
-        if old.exists():
-            old.replace(state_dir / 'pr-fixes-seen.json.retired')
-        runs = [json.loads(path.read_text()) for path in run_files(state_dir)]
-        if recover is not None:
-            for run in runs:
-                if run.get('kind') == 'fix' and run.get('phase') == 'PREPARE' and not run.get('tasks') and 'brief_pr' in run:
-                    recover(run)
-        numbers = collect()
-        live = {r.get('pr_number') for r in runs if r.get('kind') == 'fix' and r.get('phase') not in FINISHED}
         count = 0
-        for number in numbers:
+        for number in fixable(store, collect, recover):
             if count >= budget:
                 break
-            data = store.read(f'pr:{number}')
-            if number not in live and not data.get('unreadable') and any(
-                    i['status'] == 'open' and i['source'] in ('thread_comment', 'conversation', 'review')
-                    for i in data['items']):
-                start(number)
-                live.add(number)
-                count += 1
+            start(number)
+            count += 1
         return count
 
 

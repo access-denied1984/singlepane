@@ -95,12 +95,12 @@ def on_reset(value):
     return value
 
 
-def name_list(names, what):
-    """A non-empty list of distinct names out of `names`."""
+def name_list(names, what, empty=False):
+    """A list of distinct names out of `names` (non-empty unless `empty`)."""
     def check(value):
-        if not isinstance(value, (list, tuple)) or not value or len(set(value)) != len(value) \
-                or any(item not in names for item in value):
-            raise ValueError(f"a non-empty list of distinct {what} from {', '.join(names)}, not {value!r}")
+        if not isinstance(value, (list, tuple)) or (not value and not empty) \
+                or any(not isinstance(item, str) or item not in names for item in value) or len(set(value)) != len(value):
+            raise ValueError(f"a {'' if empty else 'non-empty '}list of distinct {what} from {', '.join(names)}, not {value!r}")
         return tuple(value)
     return check
 
@@ -122,7 +122,7 @@ SCHEMA = {
     "queue.kinds": name_list(queue_rule.KIND_NAMES, "kinds"),
     "queue.tiebreak": choice(*queue_rule.TIEBREAKS),
     "queue.intake": choice(*queue_rule.INTAKES),
-    "queue.sources": name_list(queue_rule.KIND_NAMES, "kinds"),
+    "queue.sources": name_list(queue_rule.KIND_NAMES, "kinds", empty=True),
     "merge.mode": choice("ask", "auto"),
     "merge.approver": choice("github", "run"),
     "merge.requires": requires,

@@ -1,0 +1,182 @@
+"""The tick starts work through the queue rule: kinds, tiebreak, sources, the owner's old priority, the events that carry
+it, and one project's lock that no other project waits for."""
+import json
+import threading
+import time
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from singlepane import cli
+from singlepane.core import controls, events as inbox, queue_store, run_events
+from singlepane.settings import config, workflow
+
+OLD_PRIORITY = ['pr_fix', 'comment_reply', 'colleague_review', 'card', 'epic']
+
+
+class Tick:
+    def __init__(self, tmp_path, tables=None, names=('a', 'b')):
+        self.tmp_path, self.events, self.alarms = tmp_path, [], []
+        self.controls_file = tmp_path / 'controls.json'
+        self.projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(), tracker='acme',
+                                              delivery='local', workflow=workflow.build(
+                                                  project={'queue': (tables or {}).get(name, {})}, project_name=name))
+                         for name in names}
+        self.machine = config.Machine({}, {}, None, self.projects)
+        self.fix_numbers = {name: [] for name in names}
+        self.ready = {}
+
+    def state(self, name):
+        return self.tmp_path / 'state' / name
+
+    def plan(self, port, entries, ways, **kwargs):
+        numbers = [n for e in entries for n in self.ready.get(e.get('name', e.get('number')), [e.get('number')])]
+        return SimpleNamespace(denied=False, ready=numbers, prepared={}, titles={n: f'T{n}' for n in numbers},
+                               finished=[], waiting={}, cycles={})
+
+    def run(self, budget=5, real_sweep=False, **more):
+        def start(project, number, state, tracker, **kwargs):
+            self.events.append(('card', project.name, number))
+            (state / 'kanban').mkdir(parents=True, exist_ok=True)
+            (state / 'kanban' / f'run-{number}.json').write_text(json.dumps({'phase': 'RUNNING', 'number': number}))
+
+        def fix(project, number, state, **kwargs):
+            self.events.append(('fix', project.name, number))
+        port = SimpleNamespace(card=lambda number: SimpleNamespace(takeable=True, why=None))
+        patches = [(cli.reconcile, 'record', lambda *a: None), (cli, 'poll_cards', lambda *a, **k: None),
+                   (cli, 'controls_path_of_mode', lambda mode: self.controls_file),
+                   (cli, 'REVIEW_DRAFTS', self.tmp_path / 'pending.json'),
+                   (cli, 'state_dir_of', lambda repo: self.state(Path(repo).name)),
+                   (cli, 'active_runs', lambda machine, project=None: 0),
+                   (cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}),
+                   (cli, 'collect_pr_fixes', lambda machine, project, mode: list(self.fix_numbers[project.name])),
+                   (cli, 'tracker_for', lambda p: None), (cli, 'pick_pair', lambda *a: ('w', 'r')),
+                   (cli.planning, 'build_port', lambda project: port), (cli.planning, 'plan', self.plan),
+                   (cli.delivery, 'for_project', lambda *a: SimpleNamespace(busy=lambda: set())),
+                   (cli.workers, 'reconcile', lambda *a: None), (cli.alarms, 'report', self.alarms.append),
+                   (cli.kanban_run, 'start', start), (cli.kanban_run, 'fix_pr', fix),
+                   (cli.kanban_run, 'ready_waiters', lambda *a: []),
+                   (cli.modes, 'allowed', lambda *a: (budget, '')), (cli.modes, 'started', lambda *a: None)]
+        if real_sweep:
+            patches.append((run_events.Handlers, 'preflight', lambda self, project: True))
+        else:
+            patches.append((cli.kanban_run, 'sweep', lambda *a, **kw: {}))
+        with ExitStack() as stack:
+            for obj, name, value in patches:
+                stack.enter_context(patch.object(obj, name, value))
+            cli.run_tick(self.machine, lambda text: None, False, self.tmp_path / 'mode.json')
+        return [event for event in self.events]
+
+
+def queue(tick, *entries):
+    controls.update(tick.controls_file, queue=[{**e, 'project': e.get('project', 'a')} for e in entries], jobs={'pr_fixes': True})
+
+
+def test_the_epic_kind_is_a_kind_of_its_own_and_one_the_list_leaves_out_never_starts(tmp_path):
+    tick = Tick(tmp_path, {'a': {'kinds': ['card']}}, names=('a',))
+    queue(tick, {'kind': 'epic', 'name': 'E'}, {'kind': 'card', 'number': 1})
+    tick.ready = {'E': [2]}
+    assert tick.run() == [('card', 'a', 1)]
+
+
+def test_a_reversed_pair_of_kinds_starts_the_epic_card_first(tmp_path):
+    tick = Tick(tmp_path, {'a': {'kinds': ['epic', 'card']}}, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1}, {'kind': 'epic', 'name': 'E'})
+    tick.ready = {'E': [2]}
+    assert tick.run(budget=1) == [('card', 'a', 2)]
+
+
+def test_the_default_kinds_start_the_card_before_the_epic_cards_in_queue_order(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'epic', 'name': 'E'}, {'kind': 'card', 'number': 1})
+    tick.ready = {'E': [2]}
+    assert tick.run(budget=1) == [('card', 'a', 1)]
+
+
+@pytest.mark.parametrize('tiebreak,first', [('queue_order', 1), ('oldest', 2)])
+def test_the_tiebreak_decides_between_cards_of_one_kind(tmp_path, tiebreak, first):
+    tick = Tick(tmp_path, {'a': {'tiebreak': tiebreak}}, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1}, {'kind': 'card', 'number': 2})
+    store = queue_store.Store(queue_store.path_of(tick.controls_file))
+    store.add('card', 'a', 1, {'number': 1, 'on_prs': [], 'title': 'T1'}, now=500.0)      # the queue remembers when each card came
+    store.add('card', 'a', 2, {'number': 2, 'on_prs': [], 'title': 'T2'}, now=100.0)
+    assert tick.run(budget=1) == [('card', 'a', first)]
+
+
+def test_intake_off_starts_nothing_and_reads_no_source(tmp_path):
+    tick = Tick(tmp_path, {'a': {'intake': 'off'}}, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1})
+    tick.fix_numbers['a'] = [7]
+    assert tick.run() == []
+
+
+def test_sources_decide_which_kinds_enter_the_queue(tmp_path):
+    tick = Tick(tmp_path, {'a': {'sources': ['card']}}, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1}, {'kind': 'epic', 'name': 'E'})
+    tick.ready, tick.fix_numbers['a'] = {'E': [2]}, [7]
+    assert tick.run() == [('card', 'a', 1)]
+
+
+def test_the_owner_s_old_priority_orders_the_kinds_until_a_layer_sets_them(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1})
+    controls.update(tick.controls_file, policy={'priority': ['cards', 'pr_fixes']})
+    tick.fix_numbers['a'] = [7]
+    assert tick.run(budget=1) == [('card', 'a', 1)]
+    other = Tick(tmp_path / 'again', {'a': {'kinds': ['pr_fix', 'card', 'epic']}}, names=('a',))
+    (tmp_path / 'again').mkdir()
+    queue(other, {'kind': 'card', 'number': 1})
+    controls.update(other.controls_file, policy={'priority': ['cards', 'pr_fixes']})
+    other.fix_numbers['a'] = [7]
+    assert other.run(budget=1) == [('fix', 'a', 7)]          # the project's own `[queue] kinds` wins
+
+
+def test_the_machine_and_the_project_limits_bound_the_starts(tmp_path):
+    tick = Tick(tmp_path)
+    queue(tick, {'kind': 'card', 'number': 1}, {'kind': 'card', 'number': 1, 'project': 'b'},
+          {'kind': 'card', 'number': 2, 'project': 'b'})
+    controls.update(tick.controls_file, project='b', max_active=1)
+    assert tick.run(budget=5) == [('card', 'a', 1), ('card', 'b', 1)]       # b is at its limit of 1 after one start
+
+
+def test_the_events_carry_the_start_and_are_handled(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1})
+    tick.run()
+    sent, _ = inbox.read(tick.state('a'))
+    assert {e['kind'] for e in sent} == {'queue.changed', 'slot.free'}
+    assert all(inbox.is_done(tick.state('a'), e['id']) for e in sent)
+
+
+def test_a_tick_with_nothing_to_start_sends_no_event(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick)
+    tick.run()
+    assert inbox.read(tick.state('a'))[0] == []
+
+
+def test_a_project_s_held_lock_does_not_keep_another_project_from_starting_a_card(tmp_path):
+    tick = Tick(tmp_path)
+    queue(tick, {'kind': 'card', 'number': 1}, {'kind': 'card', 'number': 1, 'project': 'b'})
+    held, free = threading.Event(), threading.Event()
+
+    def holder():                                          # another process is in the middle of a handler of project a
+        with inbox.hold(tick.state('a'), 'project:a'):
+            held.set()
+            free.wait(20)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    held.wait(5)
+    began = time.monotonic()
+    try:
+        found = tick.run(real_sweep=True)
+        took = time.monotonic() - began
+    finally:
+        free.set()
+        thread.join()
+    assert ('card', 'b', 1) in found
+    assert took < 5
+    assert not tick.alarms

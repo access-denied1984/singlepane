@@ -17,7 +17,7 @@ def test_tick_discards_pending_reviews_even_when_all_projects_are_off(tmp_path):
     with patch.object(cli, 'REVIEW_DRAFTS', drafts), patch.object(cli.workers, 'reconcile'), patch.object(cli, 'poll_cards'), \
          patch.object(cli.kanban_run, 'sweep', return_value={}), patch.object(cli, 'active_runs', return_value=0), \
          patch.object(cli, 'doctor_pass', return_value={'stop': False, 'problems': []}), \
-         patch.object(cli.modes, 'allowed', return_value=(0, '')), patch.object(cli, 'start_pr_fixes', return_value=0), \
+         patch.object(cli.modes, 'allowed', return_value=(0, '')), patch.object(cli, 'collect_pr_fixes', return_value=[]), \
          patch.object(cli.colleague_reviews, 'gh_head') as head:
         cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json')
     assert json.loads(drafts.read_text()) == []
@@ -32,7 +32,7 @@ def test_tick_runs_colleague_reviews_when_any_project_enables_it(tmp_path):
     with patch.object(cli.workers, 'reconcile'), patch.object(cli, 'poll_cards'), patch.object(cli.kanban_run, 'sweep', return_value={}), \
          patch.object(cli, 'active_runs', return_value=0), patch.object(cli, 'doctor_pass', return_value={'stop': False, 'problems': []}), \
          patch.object(cli.modes, 'allowed', return_value=(0, '')), \
-         patch.object(cli, 'start_pr_fixes', return_value=0), \
+         patch.object(cli, 'collect_pr_fixes', return_value=[]), \
          patch.object(cli.colleague_reviews, 'run') as run:
         cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json')
     run.assert_called_once()
@@ -50,7 +50,7 @@ def test_tick_reads_background_jobs_for_each_project(tmp_path):
          patch.object(cli, 'active_runs', return_value=0), patch.object(cli, 'doctor_pass', return_value={'stop': False, 'problems': []}), \
          patch.object(cli.modes, 'allowed', return_value=(0, '')), \
          patch.object(cli.modes, 'effective', return_value={'kind': 'nonstop', 'max_active': 2}), \
-         patch.object(cli, 'start_pr_fixes', return_value=0), \
+         patch.object(cli, 'collect_pr_fixes', return_value=[]), \
          patch.object(cli, 'pin_comments', return_value=[]) as pin, \
          patch.object(cli, 'sync_stacks', return_value={}) as sync:
         cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json')
@@ -89,13 +89,13 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
         controls.update(controls_file, project='a', max_active=1)
     events = []
     counts = {'a': initial, 'b': 0}
-    def fixes(machine, budget, notify, mode, project=None):
-        events.append(('collect', project))
-        if budget:
-            events.append(('fix', project))
-            counts[project] += 1
-            return 1
-        return 0
+    def collect(machine, project, mode):
+        events.append(('collect', project.name))
+        return [1]
+
+    def fix(project, number, state, **kwargs):
+        events.append(('fix', project.name))
+        counts[project.name] += 1
     def start(project, number, state, tracker, **kwargs):
         events.append(('card', project.name))
         counts[project.name] += 1
@@ -109,14 +109,14 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
                (cli, 'state_dir_of', lambda repo: __import__('pathlib').Path(repo)),
                (cli, 'active_runs', lambda machine, project=None: sum(counts.values()) if project is None else counts[project]),
                (cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}),
-               (cli, 'start_pr_fixes', fixes), (cli, 'tracker_for', lambda p: None),
+               (cli, 'collect_pr_fixes', collect), (cli, 'tracker_for', lambda p: None),
                (cli, 'pick_pair', lambda *a: ('w', 'r')),
                (cli.planning, 'build_port', lambda p: object()),
                (cli.planning, 'plan', lambda *a, **kw: planned),
                (cli.delivery, 'for_project', lambda *a: SimpleNamespace(busy=lambda: set())),
                (cli.workers, 'reconcile', lambda *a: None),
                (cli.kanban_run, 'sweep', lambda *a, **kw: {}),
-               (cli.kanban_run, 'start', start), (cli.kanban_run, 'ready_waiters', lambda *a: []),
+               (cli.kanban_run, 'start', start), (cli.kanban_run, 'fix_pr', fix), (cli.kanban_run, 'ready_waiters', lambda *a: []),
                (cli.modes, 'allowed', lambda *a: (budget, '')),
                (cli.modes, 'started', lambda *a: None)]
     with ExitStack() as stack:

@@ -11,10 +11,16 @@ cannot start anything leaves the others starting. `reserve_next` reserves the pi
 the next candidate when another dispatcher took it first. `[queue] sources` says which kinds the detections may add for a
 project (`accepts`, `add`); the detections themselves only call `add`.
 
-The rule is the machine's (`Facts.rule`); kinds, tiebreak, intake and sources are each project's own.
+The rule is the machine's (`Facts.rule`); kinds, tiebreak, intake and sources are each project's own. `sync` makes the
+store's entries of a project what its sources list now. While no layer sets `[queue] kinds`, the owner's
+`policy.priority` of controls.json is the kind order (`settings_for`), until that setting moves into the document.
+The tick fills the slots through core/queue_dispatch.py.
 """
+import dataclasses
 from dataclasses import dataclass, field
 from typing import Mapping
+
+from . import queue_store
 
 KIND_NAMES = ("pr_fix", "comment_reply", "colleague_review", "card", "epic")   # the kinds `kinds` and `sources` name
 TIEBREAKS = ("queue_order", "oldest")
@@ -125,12 +131,26 @@ def add(store, settings, kind, project, ref, payload=None, *, now):
     return store.add(kind, project, ref, payload, now=now) if accepts(settings, kind) else None
 
 
-def work_order(settings):
-    """The kinds of work the tick runs, in the order of `kinds`: `pr_fixes` for `pr_fix`, `cards` for `card` and `epic`
-    (the other kinds have no pass of their own yet)."""
-    order = []
-    for kind in settings.kinds:
-        work = {"pr_fix": "pr_fixes", "card": "cards", "epic": "cards"}.get(kind)
-        if work and work not in order:
-            order.append(work)
-    return order
+def sync(store, settings, project, wanted, *, now):
+    """Makes the store's entries of `project` what the sources list now (`store.sync`), the kinds `settings.sources`
+    leave out dropped. `wanted`: `[(kind, ref, payload)]` in the source's order."""
+    return store.sync(project, tuple(queue_store.KINDS), [item for item in wanted if accepts(settings, item[0])], now=now)
+
+
+WORK_KINDS = {"pr_fixes": ("pr_fix", "comment_reply", "colleague_review"), "cards": ("card", "epic")}   # the kinds of a `controls.WORKS` entry
+
+
+def legacy_kinds(priority):
+    """The kind order of the owner's `policy.priority` (controls.json: `pr_fixes`, `cards`): the default priority is the
+    default `kinds`."""
+    order = [kind for work in priority for kind in WORK_KINDS.get(work, ())]
+    return tuple(order + [kind for kind in KIND_NAMES if kind not in order])
+
+
+def settings_for(document, priority=None):
+    """The settings of a workflow document. While no layer sets `[queue] kinds`, the owner's `policy.priority` of
+    controls.json is the kind order (until it moves into the document)."""
+    own = settings_of(document.queue)
+    if priority and document.layer("queue.kinds").startswith("preset"):
+        own = dataclasses.replace(own, kinds=legacy_kinds(priority))
+    return own
