@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from . import alarms, events, item_gate, kanban_run, language, projection, status_journal
+from . import alarms, events, item_gate, kanban_run, language, projection, run_steps, status_journal
 from .handoff import HandoffError
 from .items import Store
 from ..settings import config
@@ -26,7 +26,7 @@ from .language import say
 from ..adapters.github.git_tools import TargetError
 
 DELIVER_PHASES = ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING")
-ENDED = ("DECLINED", "SYNCED", "NO_CHANGES", "PREPARE_FAILED")      # nothing left to do, nothing to reconcile
+ENDED = run_steps.ENDED
 UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, kanban_run.KanbanError)
 
 
@@ -75,6 +75,7 @@ class Handlers:
             handler(record)
             found = self.start(record)
             if found is not None:
+                run_steps.sync_title(found[1], found[3])
                 self.hand_back(*found[:2], found[3])
         return handled
 

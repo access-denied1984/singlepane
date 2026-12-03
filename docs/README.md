@@ -233,7 +233,10 @@ base = the parent's PR branch and the line `Stacked on <parent PR url>` in its t
 ## Limits
 
 `singlepane status [--json]` reads every pool's windows from the provider and says whether it is open (an endpoint pool shows `up` or `down` instead of percents), without
-spending a model turn:
+spending a model turn. `--json` is `{"pools": [...], "runs": [...]}`: `runs` has one row per live run
+`{run, project, card, step, since, expect, attempt}` (the step the run's record holds, what it waits for, its last
+attempt), and `status` prints a line for each. While no agent works on a run, its last board task's title starts with
+`[<step>]` (for example `[merge_wait] SP-21 ...`); the prefix goes when an agent starts or the run ends.
 
 - Claude Code: `CLAUDE_CONFIG_DIR=<account> claude -p "/usage" --output-format json`; parse "Current session:
   N% used" (5 hours) and "Current week (all models): N% used".
