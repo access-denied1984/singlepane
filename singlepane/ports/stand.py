@@ -23,7 +23,8 @@ class StandError(Exception):
 
 
 FACTORIES = {}
-BUILTIN = {"none": "singlepane.adapters.stand_none"}
+BUILTIN = {"none": "singlepane.adapters.stand_none",
+           "allocation_server": "singlepane.adapters.allocation_server"}
 
 
 def register(name):
