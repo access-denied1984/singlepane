@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
 
+from conftest import node_binary
+
 
 def test_capacity_project_selection_and_writes():
     js = Path('plugins/singlepane/desktop/plugin.js').read_text()
@@ -30,5 +32,5 @@ assert(reset); reset.props.onClick();
 assert.deepEqual(calls,[{project:'a',max_active:3},{project:'a',reset:['max_active']},
  {project:'a',policy:{priority:['pr_fixes','cards']}},{project:'a',reset:['policy.priority']}]);
 '''
-    result = subprocess.run(['node', '-e', code], text=True, capture_output=True)
+    result = subprocess.run([node_binary(), '-e', code], text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
