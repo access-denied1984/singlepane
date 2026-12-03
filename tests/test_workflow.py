@@ -99,6 +99,15 @@ class Loaded(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, r"limits\.queue\.order_fallback"):
             self.load(a='[workflow.limits.queue]\norder_fallback = "random"\n')
 
+    def test_a_wrong_value_is_refused_even_when_another_layer_overrides_it(self):
+        bad = '[workflow.limits.events]\nmax_failures = "many"\n'
+        with self.assertRaisesRegex(config.ConfigError, r"project a.*limits\.events\.max_failures"):
+            self.load('[projects.a.workflow.limits.events]\nmax_failures = 2\n', a=bad)
+        with self.assertRaisesRegex(config.ConfigError, r"limits\.nothing"):
+            self.load('[projects.a.workflow.limits.nothing]\nx = 1\n', a='[workflow.limits.events]\nmax_failures = 2\n')
+        with self.assertRaisesRegex(config.ConfigError, r"machine defaults.*limits\.events\.max_failures"):
+            self.load('[defaults.workflow.limits.events]\nmax_failures = "many"\n', a='[workflow.limits.events]\nmax_failures = 2\n')
+
     def test_the_merge_table_is_validated_too(self):
         with self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.requires"):
             self.load(a='[workflow.merge]\nrequires = ["reviewer:go"]\n')

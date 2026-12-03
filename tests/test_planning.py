@@ -181,6 +181,15 @@ class Order(unittest.TestCase):
                  {"number": 5, "deps": []}]
         self.assertEqual(planning.order(cards), ([1, 2, 3, 5], []))
 
+    def test_ties_go_by_the_order_the_project_asks_for(self):
+        cards = [{"number": 1, "deps": [], "order": "2026-02-01"}, {"number": 2, "deps": [], "order": "2026-01-01"},
+                 {"number": 3, "deps": [2], "order": "2025-01-01"}]
+        self.assertEqual(planning.order(cards), ([2, 3, 1], []))
+
+    def test_a_card_with_no_order_is_placed_by_its_number(self):
+        self.assertEqual(planning.order([{"number": 2, "deps": []}, {"number": 1, "deps": [], "order": None}]),
+                         ([1, 2], []))
+
     def test_a_cycle_is_reported_and_its_cards_are_left_out(self):
         cards = [{"number": 1, "deps": [2]}, {"number": 2, "deps": [1]}, {"number": 3, "deps": []}]
         self.assertEqual(planning.order(cards), ([3], [1, 2]))

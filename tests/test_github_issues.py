@@ -386,8 +386,8 @@ def test_epics_list_and_the_stable_selector():
 
 def test_epic_members_over_several_pages_with_edges_and_tags():
     _, port = make(epic_server(), issue_graph_page_size=2)
-    assert port.epic("10") == [Member(11, (), frozenset()), Member(12, (11,), frozenset({"area/ui"})),
-                               Member(13, (), frozenset()), Member(14, (50,), frozenset())]
+    assert port.epic("10") == [Member(11, (), frozenset(), 11), Member(12, (11,), frozenset({"area/ui"}), 12),
+                               Member(13, (), frozenset(), 13), Member(14, (50,), frozenset(), 14)]
 
 
 def test_epic_is_resolved_by_issue_number_only():
@@ -441,7 +441,7 @@ def test_tracker_members_container_epic_cards_and_plan_epic():
     assert client.container("10")["title"] == "Epic" and client.container("10")["body"] == "A body"
     assert [m["number"] for m in client.members("10")] == [11, 12, 13, 14]
     assert client.members("10")[1] == {"number": 12, "title": "Card 12", "status": "ready", "deps": [11],
-                                       "tags": ["area/ui"]}
+                                       "tags": ["area/ui"], "order": 12}
     assert client.epic_cards("10") == [{"number": n, "title": f"Card {n}"} for n in (11, 12, 13, 14)]
     assert {"number": 12, "deps": [11], "title": "Card 12"} in client.plan_epic("10")
     assert client.epics() == [{"name": "10", "title": "#10 Epic", "total": 4, "completed": 1}]

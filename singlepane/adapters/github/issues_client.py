@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from ...ports.errors import PartialWrite, PortError
-from ...ports.tracker import Found, NotFound, TrackerError, Unknown, card_record, register
+from ...ports.tracker import Found, NotFound, TrackerError, Unknown, card_record, fallback_order, register
 from ...settings.config import ambiguous_issue_status, issue_status_names
 from .issues_transport import API, GitHubError, Transport
 from .issues_writes import STATUS_PREFIX, Writes
@@ -325,7 +325,10 @@ class GitHubIssues(Writes):
         watched = set(self.project.skip_labels)
         return [{"number": row["number"], "title": row["title"], "status": self.status_of(row) if row["state"] == "open"
                  else None, "deps": self.blockers(row["number"]),
-                 "tags": sorted(watched & {x["name"] for x in row["labels"]})} for row in rows]
+                 "tags": sorted(watched & {x["name"] for x in row["labels"]}),
+                 "order": fallback_order(row["number"], row.get("created_at"),
+                                                 self.project.workflow.limits.queue.order_fallback)}
+                for row in rows]
 
     def epic_cards(self, epic):
         return [{"number": m["number"], "title": m["title"]} for m in self.members(epic)]

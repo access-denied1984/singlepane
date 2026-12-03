@@ -183,6 +183,12 @@ def _preset_name(table, layer):
     return name
 
 
+def check(table, layer):
+    """Refuse one layer's table with a wrong key or value, before another layer can overlay it."""
+    _preset_name(table, layer)
+    flatten({key: value for key, value in table.items() if key != "preset"}, layer)
+
+
 def build(machine=None, project=None, project_name=None, presets=None):
     """The document of one project (`project_name`), or of the machine alone (no `project`): the preset the project's
     table names, else the machine's, else `default`; then the machine's layer; then the project's."""

@@ -59,7 +59,8 @@ class ForgejoPort:
             number = ids[0]
         if number not in self.tasks():
             raise PortError(f"no epic {ref!r}")
-        return [Member(task.number, tuple(self.deps(task.number)), self.tags(task.number))
+        return [Member(task.number, tuple(self.deps(task.number)), self.tags(task.number),
+                       self.record(task.number).get("order"))
                 for task in self.tasks().values() if task.parent == number]
 
     def card(self, number):

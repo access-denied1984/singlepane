@@ -18,13 +18,18 @@ from ..ports import tracker
 
 
 def order(cards):
-    """`([numbers in dependency order], [numbers caught in a cycle])` for `[{number, deps}]`: a card after the cards
-    that block it, ties by number; deps outside the list are the port's to check later, not an order constraint."""
+    """`([numbers in dependency order], [numbers caught in a cycle])` for `[{number, deps, order?}]`: a card after the
+    cards that block it, ties by `order` (a creation time or a number; absent: the number), then by number; deps outside the list are the port's to check later, not an order constraint."""
     numbers = {c["number"] for c in cards}
     deps = {c["number"]: {d for d in c["deps"] if d in numbers} for c in cards}
+    place = {}
+    for c in cards:
+        value = c.get("order")
+        value = c["number"] if value is None else value
+        place[c["number"]] = (0, value) if isinstance(value, str) else (1, value)
     done, out = set(), []
     while True:
-        free = sorted(n for n in numbers - done if deps[n] <= done)
+        free = sorted((n for n in numbers - done if deps[n] <= done), key=lambda n: (place[n], n))
         if not free:
             break
         out.append(free[0])
@@ -57,6 +62,7 @@ class Member:
     number: int
     blockers: tuple = ()
     tags: frozenset = frozenset()
+    order: object = None            # the place among equals under the project's `queue.order_fallback`; None: the number
 
 
 @dataclass(frozen=True)
@@ -138,7 +144,7 @@ def plan(port, entries, delivery=Free(), skip=frozenset(), busy=frozenset(), fai
             numbers, cycle = [card.number], []
         else:
             found = list(port.epic(entry["name"]))
-            numbers, cycle = order([{"number": m.number, "deps": list(m.blockers)} for m in found])
+            numbers, cycle = order([{"number": m.number, "deps": list(m.blockers), "order": m.order} for m in found])
             if cycle:
                 cycles[entry["name"]] = cycle
         for member in found:

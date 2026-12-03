@@ -420,9 +420,13 @@ def machine_workflow(raw, presets):
 def project_workflow(name, raw, shared_spec, spec, presets):
     """The document of one project: the preset, `[defaults.workflow]`, then the project file's `[workflow]` overlaid key
     by key by the machine file's `[projects.<name>.workflow]`."""
-    table = merged(workflow_table(f"project {name}: workflow", shared_spec.get("workflow", {})),
-                   workflow_table(f"project {name}: workflow", spec.get("workflow", {})))
+    own = workflow_table(f"project {name}: workflow", shared_spec.get("workflow", {}))
+    machine_own = workflow_table(f"project {name}: workflow", spec.get("workflow", {}))
     try:
+        layer = workflow_doc.PROJECT_LAYER.format(name=name)
+        workflow_doc.check(own, layer)
+        workflow_doc.check(machine_own, f"{layer} (machine file)")
+        table = merged(own, machine_own)
         return workflow_doc.build(raw.get("defaults", {}).get("workflow", {}), table, name, presets)
     except workflow_doc.WorkflowError as error:
         raise ConfigError(f"project {name}: {error}") from None
