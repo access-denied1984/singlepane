@@ -322,3 +322,40 @@ def test_the_owner_is_told_again_when_the_item_was_not_written_the_first_time():
     assert again.release(restarted) == "unconfirmed"
     assert [kind for kind, *_ in route.opened] == ["release"]
     assert restarted["lease"]["routed"]
+
+
+def test_a_restart_between_saving_the_found_id_and_the_release_still_releases_the_lease():
+    adapter = Down()
+    restarted = lost_answer(adapter)
+    store, _ = leases(adapter, restarted)
+    store.release(restarted, RUN, ["x"])
+    adapter.up = True
+    disk = Disk(restarted)
+    before_release = []
+    original = adapter.release
+
+    def release(id):
+        before_release.append(json.loads(disk.snapshots[-1]))      # what a restart reads just before the release
+        raise Crash("the process died before the release")
+    adapter.release = release
+    store, _ = leases(adapter, restarted, disk=disk)
+    with pytest.raises(Crash):
+        store.recover(restarted, RUN, HEAD, ["x"])
+    stored = before_release[0]
+    assert stored["lease"]["lease_id"] == "s-1" and stored["lease"]["state"] == "unconfirmed"
+    adapter.release = original
+    again, _ = leases(adapter, stored)
+    assert again.recover(stored, RUN, HEAD, ["x"]) == ("new", None)
+    assert ("release", "s-1") in adapter.calls and stored["lease"]["state"] == "released"
+
+
+def test_a_requested_lease_is_marked_for_release_before_its_id_is_found():
+    adapter = Down()
+    restarted = lost_answer(adapter)
+    adapter.up = True
+    disk = Disk(restarted)
+    store, _ = leases(adapter, restarted, disk=disk)
+    adapter.release = lambda id: (_ for _ in ()).throw(Crash("died"))
+    with pytest.raises(Crash):
+        store.release(restarted, RUN, ["x"])
+    assert json.loads(disk.snapshots[-1])["lease"]["state"] == "unconfirmed"

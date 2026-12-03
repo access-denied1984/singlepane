@@ -74,7 +74,8 @@ class Leases:
             holder.pop("lease")
             self.save()
             return None
-        lease.update(state=ALLOCATED, lease_id=offer["id"], lease_until=offer.get("lease_until"),
+        lease.update(state=lease["state"] if lease["state"] == UNCONFIRMED else ALLOCATED,    # a release in progress stays one
+                     lease_id=offer["id"], lease_until=offer.get("lease_until"),
                      offer={"allocation": offer.get("allocation") or {"id": offer["id"]},
                             "resources": offer.get("resources", [])})
         self.save()
@@ -126,6 +127,9 @@ class Leases:
             if "lease_id" not in lease:                 # the answer was never recorded: the key finds the lease
                 if run is None:
                     raise StandError("unknown", "the request of the lease cannot be repeated")
+                if lease["state"] != UNCONFIRMED:       # the intent to release is saved before the id is found
+                    lease["state"] = UNCONFIRMED
+                    self.save()
                 self.request(holder, run, lease["head"], list(resources))
                 if "lease" not in holder:               # the stand has nothing under the key
                     return RELEASED
