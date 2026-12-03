@@ -301,7 +301,9 @@ def test_the_merge_writes_the_merged_status_even_over_a_human_close(world):
     write(world, tracker, "started")
     tracker.human("working", state="closed")
     assert write(world, tracker, "merged") == "written"
-    assert tracker.cards[7]["status"] == "done" and items(world[1]) == []
+    assert tracker.cards[7]["status"] == "done"
+    assert ("merged:human", "working", "closed", "human") in history(world[1])      # the close is recorded, not hidden by the merge
+    assert [i["id"] for i in items(world[1])] == ["status:closed:1"]
 
 
 def test_a_tracker_with_no_status_read_is_written_without_a_journal_of_what_it_showed(world):
@@ -617,4 +619,52 @@ def test_a_merge_whose_card_cannot_be_read_stays_owed_until_it_can(world):
     assert reload(state)["status_owed"] and tracker.writes == ["working"]
     tracker.unread = False
     sweep(world, tracker)
+    assert tracker.cards[7]["status"] == "done" and reload(state).get("status_owed") is None
+
+
+# ---- the merge: a human change before it, and a stop between its two stored facts
+
+def test_a_human_move_before_the_merge_is_recorded_and_asked_about_and_the_merge_is_still_written(world):
+    project, state, s = world
+    tracker = Tracker("ready")
+    claimed(world, tracker)
+    tracker.human("idea")
+    kanban_run.move(project, tracker, reload(state), "merged", state_dir=state)
+    assert tracker.cards[7]["status"] == "done"
+    kinds = [h["event"] for h in reload(state)["history"]]
+    assert kinds.index("merged:human") < kinds.index("merged")
+    assert ("merged:human", "working", "idea", "human") in history(state)
+    assert [i["id"] for i in items(state)] == ["status:idea:1"]
+    assert not reload(state).get("status_held")             # the run is over: nothing is held by it
+
+
+def test_a_human_move_to_another_status_before_the_merge_is_recorded_without_a_question(world):
+    project, state, s = world
+    tracker = Tracker("ready")
+    claimed(world, tracker)
+    tracker.human("blocked")
+    kanban_run.move(project, tracker, reload(state), "merged", state_dir=state)
+    assert ("merged:human", "working", "blocked", "human") in history(state)
+    assert tracker.cards[7]["status"] == "done" and items(state) == []
+
+
+def test_a_stop_between_the_merged_phase_and_the_merge_write_is_found_by_the_sweep(world, monkeypatch):
+    project, state, s = world
+    tracker = Tracker("ready")
+    claimed(world, tracker)
+    kanban_run.write(state, reload(state), phase="PR_OPEN", pr={"number": 9, "head": "h", "url": "https://x/pull/9"})
+    handlers = run_events.Handlers([project], lambda repo: state, lambda p: tracker, lambda *a, **k: None,
+                                   pr_view=lambda repo, url: {"state": "MERGED", "headRefOid": "h"})
+
+    def killed(*a, **k):
+        raise KeyboardInterrupt                      # the process stops after the phase is stored, before the write
+
+    monkeypatch.setattr(kanban_run, "move", killed)
+    with pytest.raises(KeyboardInterrupt):
+        handlers.watch_pr(project, state, reload(state), None, lambda *a, **k: None)
+    monkeypatch.undo()
+    stopped = reload(state)
+    assert stopped["phase"] == "MERGED" and stopped["status_owed"] == {"event": "merged", "slug": "done"}
+    assert tracker.writes == ["working"]
+    assert len(sweep(world, tracker)) == 1                  # a restart: the run is swept again
     assert tracker.cards[7]["status"] == "done" and reload(state).get("status_owed") is None

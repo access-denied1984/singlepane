@@ -95,14 +95,81 @@ def claim(state_dir, s, tracker, status=ABSENT):
         save(state_dir, s, intent_at_claim=status)
 
 
+def claim_file(state_dir, run_id):
+    from . import kanban_run
+    return kanban_run.runs_dir(state_dir) / f"{run_id}.claim.json"
+
+
+def claim_marker(state_dir, run_id):
+    try:
+        return json.loads(claim_file(state_dir, run_id).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def drop_claim_marker(state_dir, run_id):
+    try:
+        claim_file(state_dir, run_id).unlink()
+    except OSError:
+        pass
+
+
+def before_claim(project, state_dir, run_id, tracker, number):
+    """What a local delivery's start does before the executor's claim (the claim writes the card's status, and the run
+    does not exist yet): returns the status the card had before any claim of this run, and stores the marker
+    `{pending_status, previous_status, event}` in `runs/<id>.claim.json`. A marker left by a stopped start is judged by
+    the tracker as any interrupted write: `pending_status` -> the claim landed (confirmed, the run takes it over),
+    `previous_status` -> it did not (cleared, made again), another status -> a human change (the marker is dropped and
+    the card is read as it is). Returns the intent, and a function that stores the marker just before `port.claim`."""
+    current = read(tracker, number)
+    marker = claim_marker(state_dir, run_id)
+    if marker and current is not UNREAD and current is not NOREAD and not marker.get("resolved"):
+        if current == marker.get("pending_status"):
+            marker = {**marker, "resolved": "confirmed"}
+        elif current == marker.get("previous_status"):
+            marker = {**marker, "resolved": "lost"}
+        else:
+            marker = None
+            drop_claim_marker(state_dir, run_id)
+        if marker:
+            write_json(claim_file(state_dir, run_id), marker)
+    if marker and marker.get("resolved"):
+        return marker["previous_status"], (lambda: None)
+    pending = config_event(project, "working") or config_event(project, "started")
+
+    def store():
+        if pending and current is not UNREAD and current is not NOREAD:
+            write_json(claim_file(state_dir, run_id), {"pending_status": pending, "previous_status": current,
+                                                       "event": "claimed"})
+
+    return current, store
+
+
+def write_json(path, data):
+    import os
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data))
+    os.replace(temporary, path)
+
+
 def claimed(state_dir, s, tracker, intent):
     """The run of a card the delivery took before the run existed: `intent` is what the card showed before the claim,
-    and what it shows now is the claim's own write."""
+    and what it shows now is the claim's own write (or the claim marker's settled decision)."""
     claim(state_dir, s, tracker, intent)
+    marker = claim_marker(state_dir, s["id"]) or {}
+    resolved = marker.get("resolved")
+    if resolved and not wrote(s):
+        before, pending = marker["previous_status"], marker["pending_status"]
+        if resolved == "confirmed":
+            record(state_dir, s, "claimed:confirmed", before, pending, SINGLEPANE, last_written_status=pending)
+        else:
+            record(state_dir, s, "claimed:lost", before, before, SINGLEPANE)
     shown = read(tracker, card_number(s))
     if shown is not UNREAD and shown is not NOREAD and not wrote(s):
         before = None if intent is UNREAD or intent is NOREAD else intent
         record(state_dir, s, "claimed", before, shown, SINGLEPANE, last_written_status=shown)
+    drop_claim_marker(state_dir, s["id"])
 
 
 # -- the owner's items --------------------------------------------------------------------------------------
@@ -135,15 +202,16 @@ def human_change(project, state_dir, tracker, s, event, expected, current, *, ma
     number = card_number(s)
     shut = closed(tracker, number)
     shown = "closed" if shut else current
-    hold = may_hold and (shut or is_intent(project, current))
+    ask = shut or is_intent(project, current)
+    hold = may_hold and ask
     seen = sum(1 for h in s.get("history") or [] if str(h.get("event")).endswith(":human")) + 1
     ident = f"status:{shown}:{seen}"
     record(state_dir, s, f"{event}:human", expected, shown, HUMAN,
-           **({"status_held": shown, "status_held_item": ident} if hold else {}))
-    if hold:
+           **({"status_held": shown, "status_held_item": ident} if hold
+              else {"last_written_status": current, "closed_ok": True} if shut else {"last_written_status": current}))
+    if ask:
         open_item(project, state_dir, s, ident, "status_item_stop", status=shown)
-        return shown
-    return None
+    return shown if hold else None
 
 
 def settle_marker(project, state_dir, tracker, s, event, current):
@@ -201,8 +269,8 @@ def check(project, state_dir, tracker, s, event, current):
         shut = s["status_held"] == "closed"
         save(state_dir, s, status_held=None, status_held_item=None,
              **({"last_written_status": current, "closed_ok": shut} if over == "decided" else {}))
-    if held is None and not merging and changed(tracker, s, current):
-        held = human_change(project, state_dir, tracker, s, event, expected_status(s), current, may_hold=True)
+    if held is None and changed(tracker, s, current):
+        held = human_change(project, state_dir, tracker, s, event, expected_status(s), current, may_hold=not merging)
     return held
 
 
@@ -276,6 +344,11 @@ def owe(state_dir, s, event, slug):
     """A terminal write that must land even when the tracker is down now: kept in the run until it is done."""
     if (s.get("status_owed") or {}).get("event") != event:
         save(state_dir, s, status_owed={"event": event, "slug": slug})
+
+
+def owed_fields(project, event, slug):
+    """The `status_owed` field to store in the same write as a terminal phase, so a stop between the two leaves the debt."""
+    return {"status_owed": {"event": event, "slug": slug}} if slug else {}
 
 
 def owed(s):

@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from . import alarms, events, item_gate, kanban_run, language, projection, status_journal
 from .handoff import HandoffError
 from .items import Store
+from ..settings import config
 from .language import say
 from ..adapters.github.git_tools import TargetError
 
@@ -250,8 +251,11 @@ class Handlers:
             alarms.report(f"{s['id']}: the merged PR shows no head yet, read again by the next sweep")
             return
         if not projection.applies(project):
-            write(state_dir, s, phase="MERGED", step="run_end")
-            move(project, self.tracker_for(project), s, "merged", state_dir=state_dir)
+            tracker = self.tracker_for(project)
+            slug = config.status_event(project.statuses, "merged") if getattr(tracker, "set_status", None) else None
+            write(state_dir, s, phase="MERGED", step="run_end",       # the debt with the phase: one write
+                  **status_journal.owed_fields(project, "merged", slug))
+            move(project, tracker, s, "merged", state_dir=state_dir)
             self.follow_clone(project, s, info, notify)
         else:
             try:        # stored before the run leaves PR_OPEN, so an interruption is found again by the next sweep

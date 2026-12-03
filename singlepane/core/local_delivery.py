@@ -123,7 +123,7 @@ def require_checkpoints(port, number, run_id, *, head=None):
             raise kanban_run.KanbanError(f"{run_id}: no verified QA checkpoint for {refs}: not taken")
 
 
-def take(project, number, run_id, port):
+def take(project, number, run_id, port, before_claim=None):
     """Reads the card and claims it for the run's executor; returns the `Look` and its batch (None for a single
     card). Every refusal is a `KanbanError` raised before anything exists: no worktree, no branch, no board task."""
     executor = executor_of(run_id)
@@ -140,6 +140,8 @@ def take(project, number, run_id, port):
     require_checkpoints(port, number, run_id)
     batch = batch_of(project, number, run_id, port)
     try:
+        if before_claim is not None:
+            before_claim()          # the marker of the write, stored before the claim writes
         port.claim(number, executor)
     except handoff.HandoffError as error:
         raise kanban_run.KanbanError(f"{run_id}: not claimed: {error}") from error
@@ -160,13 +162,15 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
     with exclusive(kanban_run.runs_dir(state_dir) / f"{run_id}.start.lock", LOCK_WAIT):
         if (kanban_run.runs_dir(state_dir) / f"{run_id}.json").exists():
             raise kanban_run.KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
-        intent = status_journal.read(tracker, number)       # before the claim moves the card: the status to give back
-        look, batch = take(project, number, run_id, port)
+        # before the claim moves the card: the status to give back, and the marker of the claim's write
+        intent, store_marker = status_journal.before_claim(project, state_dir, run_id, tracker, number)
+        look, batch = take(project, number, run_id, port, store_marker)
         made = {}              # filled by `worktree add` itself, once it succeeded: the only proof of ownership
         try:
             return make(trailer=look.reference, executor=executor_of(run_id), made=made, batch=batch, intent=intent)
         except BaseException as failure:
             give_back(project, state_dir, run_id, number, port, made, failure)
+            status_journal.drop_claim_marker(state_dir, run_id)
             raise
 
 

@@ -183,6 +183,70 @@ class ForgejoPaths(FlowCase):
         self.assertEqual(self.status_of(number), ["status/in-progress"])
         self.assertEqual(len(Store(self.state).read("run:C-1")["items"]), 1)
 
+    def claim_stopped(self, number, how, run_id="C-1"):
+        """A start that stops inside the executor's claim: `landed` (the claim is written, the process dies before it
+        returns) or `lost` (it dies before anything is written)."""
+        port = handoff.build(self.client, self.project)
+        real = port.claim
+
+        def claim(n, who):
+            if how == "landed":
+                real(n, who)
+            raise KeyboardInterrupt
+
+        port.claim = claim
+        self.client.handoff_port = lambda project: port
+        with self.assertRaises(KeyboardInterrupt):
+            local_delivery.start(self.project, number, self.state, self.client, make=lambda **kw: {})
+        del self.client.handoff_port
+
+    def restart(self, number):
+        seen = {}
+
+        def make(**kw):
+            seen.update(kw)
+            run = self.run_of(number)
+            status_journal.claimed(self.state, run, self.client, kw["intent"])
+            return run
+
+        local_delivery.start(self.project, number, self.state, self.client, make=make)
+        return seen
+
+    def claim_file(self):
+        return kanban_run.runs_dir(self.state) / "C-1.claim.json"
+
+    def test_a_claim_stopped_after_it_landed_keeps_the_intent_the_card_had_and_confirms_the_write(self):
+        number = self.add("C-1", "ready")
+        self.claim_stopped(number, "landed")
+        self.assertEqual(self.status_of(number), ["status/in-progress"])
+        self.assertEqual(json.loads(self.claim_file().read_text())["pending_status"], "in-progress")
+        seen = self.restart(number)
+        self.assertEqual(seen["intent"], "ready")                # not the status the claim itself wrote
+        self.assertEqual(kanban_run.load(self.state, "C-1")["intent_at_claim"], "ready")
+        self.assertIn(("claimed:confirmed", "ready", "in-progress", "singlepane"), self.history("C-1"))
+        self.assertFalse(self.claim_file().exists())
+
+    def test_a_claim_stopped_before_it_landed_is_cleared_and_made_again_by_the_restart(self):
+        number = self.add("C-1", "ready")
+        self.claim_stopped(number, "lost")
+        self.assertEqual(self.status_of(number), ["status/ready"])
+        self.assertTrue(self.claim_file().exists())              # the marker was stored before the claim
+        seen = self.restart(number)
+        self.assertEqual(seen["intent"], "ready")
+        self.assertEqual(self.status_of(number), ["status/in-progress"])
+        self.assertIn(("claimed:lost", "ready", "ready", "singlepane"), self.history("C-1"))
+        self.assertFalse(self.claim_file().exists())
+
+    def test_a_claim_stopped_and_a_card_a_human_moved_meanwhile_is_a_human_change_not_the_claims(self):
+        number = self.add("C-1", "ready")
+        self.claim_stopped(number, "lost")
+        self.server.issues[number]["labels"] = [{"id": 8, "name": "status/idea"}]
+        with self.assertRaises(kanban_run.KanbanError):          # an idea is not taken
+            self.restart(number)
+        self.assertFalse(self.claim_file().exists())             # the marker is settled, not left to mislead
+        self.server.issues[number]["labels"] = [{"id": 9, "name": "status/ready"}]
+        self.assertEqual(self.restart(number)["intent"], "ready")
+
 
 # ---- the GitHub issue client behind the stored projection
 

@@ -80,6 +80,10 @@ apart from changes made by people during the run:
   tracker: it shows `pending_status` (the write landed: confirmed), `previous_status` (it did not: cleared, the status is
   recomputed) or another status (a human change). A card that cannot be read at that moment is not written and its
   marker is not replaced (`deferred`): the write waits until the tracker can be read.
+  A local delivery's claim has no run file yet, so its marker is `runs/<id>.claim.json`, stored before the executor's
+  claim and judged the same way by the next start (confirmed, lost, or a human change); the run takes the decision into
+  its history. The merge write is owed (`status_owed`) in the same write as `phase=MERGED`, and a human change that
+  came before the merge is recorded and asked about too, without holding the merge.
 - A human move to the intent (`ready`, `idea`, To Do, or the project's `takeable`/`idea` events) or a close opens an
   owner item `status:<status>:<n>` ("stop run X?"; `n` counts the run's human changes, so each one is a question of its
   own) and holds the run's status writes; the run never stops itself. The hold ends when the item is closed, or the
