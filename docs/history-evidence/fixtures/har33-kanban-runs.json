@@ -1,0 +1,787 @@
+{
+ "source": "~/.hermes/kanban.db (task_runs, task_events) + profiles/<profile>/state.db (sessions), read-only",
+ "case": "HAR-33",
+ "tasks": [
+  {
+   "task_id": "t_34a54d7e",
+   "assignee": "claude-personal",
+   "status": "done",
+   "idempotency_key": "harness:HAR-33",
+   "created_at": 1795699263,
+   "completed_at": 1795702274,
+   "runs": [
+    {
+     "run_id": 452,
+     "profile": "codex",
+     "status": "blocked",
+     "outcome": "blocked",
+     "started_at": 1795699311,
+     "ended_at": 1795699338,
+     "summary": "<redacted text, 306 chars>",
+     "events": [
+      {
+       "event_id": 4740,
+       "kind": "claimed",
+       "created_at": 1795699311
+      },
+      {
+       "event_id": 4741,
+       "kind": "spawned",
+       "created_at": 1795699311
+      },
+      {
+       "event_id": 4746,
+       "kind": "owner_admitted",
+       "created_at": 1795699312
+      },
+      {
+       "event_id": 4749,
+       "kind": "worker_bound",
+       "created_at": 1795699314
+      },
+      {
+       "event_id": 4755,
+       "kind": "blocked",
+       "created_at": 1795699338
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4746,
+      "payload_key": "session_id",
+      "session_id": "local-90c1579af183fa5a0a4dbb02ad8c56c1926b2c8e6d95a63b34dd96c47b4a8a65",
+      "store": "profiles/codex/state.db#sessions"
+     },
+     "metadata_keys": [],
+     "metadata_worker_session_id": null,
+     "session_row": {
+      "id": "local-90c1579af183fa5a0a4dbb02ad8c56c1926b2c8e6d95a63b34dd96c47b4a8a65",
+      "source": "kanban",
+      "started_at": 1795699312.707544,
+      "ended_at": 1795699639.8622327,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 11,
+      "parent_session_id": null
+     }
+    },
+    {
+     "run_id": 455,
+     "profile": "codex",
+     "status": "blocked",
+     "outcome": "blocked",
+     "started_at": 1795699438,
+     "ended_at": 1795699564,
+     "summary": "<redacted text, 296 chars>",
+     "events": [
+      {
+       "event_id": 4761,
+       "kind": "claimed",
+       "created_at": 1795699438
+      },
+      {
+       "event_id": 4762,
+       "kind": "spawned",
+       "created_at": 1795699438
+      },
+      {
+       "event_id": 4763,
+       "kind": "owner_admitted",
+       "created_at": 1795699439
+      },
+      {
+       "event_id": 4764,
+       "kind": "worker_bound",
+       "created_at": 1795699440
+      },
+      {
+       "event_id": 4782,
+       "kind": "block_loop_detected",
+       "created_at": 1795699564
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4763,
+      "payload_key": "session_id",
+      "session_id": "local-3a4debae64a9136e6de49cea926f3f1145e16577755b23b0e7925f21babed2e8",
+      "store": "profiles/codex/state.db#sessions"
+     },
+     "metadata_keys": [],
+     "metadata_worker_session_id": null,
+     "session_row": {
+      "id": "local-3a4debae64a9136e6de49cea926f3f1145e16577755b23b0e7925f21babed2e8",
+      "source": "kanban",
+      "started_at": 1795699439.643041,
+      "ended_at": 1795699866.2219684,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 48,
+      "parent_session_id": null
+     }
+    },
+    {
+     "run_id": 457,
+     "profile": "codex",
+     "status": "blocked",
+     "outcome": "blocked",
+     "started_at": 1795699628,
+     "ended_at": 1795700549,
+     "summary": "<redacted text, 329 chars>",
+     "events": [
+      {
+       "event_id": 4790,
+       "kind": "claimed",
+       "created_at": 1795699628
+      },
+      {
+       "event_id": 4791,
+       "kind": "spawned",
+       "created_at": 1795699628
+      },
+      {
+       "event_id": 4794,
+       "kind": "owner_admitted",
+       "created_at": 1795699629
+      },
+      {
+       "event_id": 4796,
+       "kind": "worker_bound",
+       "created_at": 1795699630
+      },
+      {
+       "event_id": 4832,
+       "kind": "block_loop_detected",
+       "created_at": 1795700549
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4794,
+      "payload_key": "session_id",
+      "session_id": "local-c4a07cf2a0a0d812c2367188c679af6a8ef14e31f31104d14959a36969d6f8af",
+      "store": "profiles/codex/state.db#sessions"
+     },
+     "metadata_keys": [],
+     "metadata_worker_session_id": null,
+     "session_row": {
+      "id": "local-c4a07cf2a0a0d812c2367188c679af6a8ef14e31f31104d14959a36969d6f8af",
+      "source": "kanban",
+      "started_at": 1795699629.072976,
+      "ended_at": 1795700850.5900433,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 259,
+      "parent_session_id": null
+     }
+    },
+    {
+     "run_id": 459,
+     "profile": "codex",
+     "status": "review",
+     "outcome": "review_requested",
+     "started_at": 1795700628,
+     "ended_at": 1795701908,
+     "summary": "<redacted text, 280 chars>",
+     "events": [
+      {
+       "event_id": 4840,
+       "kind": "claimed",
+       "created_at": 1795700628
+      },
+      {
+       "event_id": 4841,
+       "kind": "spawned",
+       "created_at": 1795700628
+      },
+      {
+       "event_id": 4844,
+       "kind": "owner_admitted",
+       "created_at": 1795700628
+      },
+      {
+       "event_id": 4846,
+       "kind": "worker_bound",
+       "created_at": 1795700629
+      },
+      {
+       "event_id": 4890,
+       "kind": "review_requested",
+       "created_at": 1795701908
+      },
+      {
+       "event_id": 4891,
+       "kind": "worker_result",
+       "created_at": 1795701911
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4844,
+      "payload_key": "session_id",
+      "session_id": "local-b9771dd3e511dd8ec043d3bc48873d79113f1f7c652f3c64a8578acfa56d3c1e",
+      "store": "profiles/codex/state.db#sessions"
+     },
+     "metadata_keys": [
+      "base",
+      "branch",
+      "head",
+      "live_qa",
+      "red_examples",
+      "tests",
+      "worker_session_id"
+     ],
+     "metadata_worker_session_id": "local-b9771dd3e511dd8ec043d3bc48873d79113f1f7c652f3c64a8578acfa56d3c1e",
+     "session_row": {
+      "id": "local-b9771dd3e511dd8ec043d3bc48873d79113f1f7c652f3c64a8578acfa56d3c1e",
+      "source": "kanban",
+      "started_at": 1795700628.710794,
+      "ended_at": 1795702213.429303,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 347,
+      "parent_session_id": null
+     }
+    },
+    {
+     "run_id": 463,
+     "profile": "claude-personal",
+     "status": "ready",
+     "outcome": "changes_requested",
+     "started_at": 1795701940,
+     "ended_at": 1795702058,
+     "summary": "<redacted text, 349 chars>",
+     "events": [
+      {
+       "event_id": 4892,
+       "kind": "claimed",
+       "created_at": 1795701940
+      },
+      {
+       "event_id": 4893,
+       "kind": "spawned",
+       "created_at": 1795701940
+      },
+      {
+       "event_id": 4894,
+       "kind": "owner_admitted",
+       "created_at": 1795701940
+      },
+      {
+       "event_id": 4895,
+       "kind": "worker_bound",
+       "created_at": 1795701941
+      },
+      {
+       "event_id": 4899,
+       "kind": "changes_requested",
+       "created_at": 1795702058
+      },
+      {
+       "event_id": 4900,
+       "kind": "worker_result",
+       "created_at": 1795702063
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4894,
+      "payload_key": "session_id",
+      "session_id": "local-917b14e636b8a20f1ce5a7154ca23b86621f492ba6e6ad648985f830a201a121",
+      "store": "profiles/claude-personal/state.db#sessions"
+     },
+     "metadata_keys": [],
+     "metadata_worker_session_id": null,
+     "session_row": {
+      "id": "local-917b14e636b8a20f1ce5a7154ca23b86621f492ba6e6ad648985f830a201a121",
+      "source": "kanban",
+      "started_at": 1795701940.769251,
+      "ended_at": 1795702365.176928,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 32,
+      "parent_session_id": null
+     }
+    },
+    {
+     "run_id": 464,
+     "profile": "codex",
+     "status": "review",
+     "outcome": "review_requested",
+     "started_at": 1795702065,
+     "ended_at": 1795702245,
+     "summary": "<redacted text, 283 chars>",
+     "events": [
+      {
+       "event_id": 4901,
+       "kind": "claimed",
+       "created_at": 1795702065
+      },
+      {
+       "event_id": 4902,
+       "kind": "spawned",
+       "created_at": 1795702065
+      },
+      {
+       "event_id": 4903,
+       "kind": "owner_admitted",
+       "created_at": 1795702065
+      },
+      {
+       "event_id": 4904,
+       "kind": "worker_bound",
+       "created_at": 1795702066
+      },
+      {
+       "event_id": 4908,
+       "kind": "review_requested",
+       "created_at": 1795702245
+      },
+      {
+       "event_id": 4909,
+       "kind": "worker_result",
+       "created_at": 1795702250
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4903,
+      "payload_key": "session_id",
+      "session_id": "local-b727a2245e12e62781b691787371d8eb684a9dd22719311cefe93fef976717f3",
+      "store": "profiles/codex/state.db#sessions"
+     },
+     "metadata_keys": [
+      "head",
+      "red",
+      "remaining",
+      "tests",
+      "worker_session_id"
+     ],
+     "metadata_worker_session_id": "local-b727a2245e12e62781b691787371d8eb684a9dd22719311cefe93fef976717f3",
+     "session_row": {
+      "id": "local-b727a2245e12e62781b691787371d8eb684a9dd22719311cefe93fef976717f3",
+      "source": "kanban",
+      "started_at": 1795702065.827119,
+      "ended_at": 1795702552.30891,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 54,
+      "parent_session_id": null
+     }
+    },
+    {
+     "run_id": 465,
+     "profile": "claude-personal",
+     "status": "done",
+     "outcome": "completed",
+     "started_at": 1795702252,
+     "ended_at": 1795702274,
+     "summary": "<redacted text, 1062 chars>",
+     "events": [
+      {
+       "event_id": 4910,
+       "kind": "claimed",
+       "created_at": 1795702252
+      },
+      {
+       "event_id": 4911,
+       "kind": "spawned",
+       "created_at": 1795702252
+      },
+      {
+       "event_id": 4912,
+       "kind": "owner_admitted",
+       "created_at": 1795702253
+      },
+      {
+       "event_id": 4913,
+       "kind": "worker_bound",
+       "created_at": 1795702254
+      },
+      {
+       "event_id": 4915,
+       "kind": "completed",
+       "created_at": 1795702274
+      },
+      {
+       "event_id": 4916,
+       "kind": "worker_result",
+       "created_at": 1795702279
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4912,
+      "payload_key": "session_id",
+      "session_id": "local-680d6d9496b8074085e28518c303a207c8b182d1999253cb551fc64b65626d9a",
+      "store": "profiles/claude-personal/state.db#sessions"
+     },
+     "metadata_keys": [
+      "approved_commit",
+      "review_outcome",
+      "reviewer_checks",
+      "worker_session_id"
+     ],
+     "metadata_worker_session_id": "local-680d6d9496b8074085e28518c303a207c8b182d1999253cb551fc64b65626d9a",
+     "session_row": {
+      "id": "local-680d6d9496b8074085e28518c303a207c8b182d1999253cb551fc64b65626d9a",
+      "source": "kanban",
+      "started_at": 1795702253.104933,
+      "ended_at": 1795702580.3375854,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 11,
+      "parent_session_id": null
+     }
+    }
+   ]
+  },
+  {
+   "task_id": "t_28b6f3a2",
+   "assignee": "claude-personal",
+   "status": "done",
+   "idempotency_key": "harness:HAR-33:fix1",
+   "created_at": 1795702734,
+   "completed_at": 1795702898,
+   "runs": [
+    {
+     "run_id": 466,
+     "profile": "codex",
+     "status": "review",
+     "outcome": "review_requested",
+     "started_at": 1795702752,
+     "ended_at": 1795702838,
+     "summary": "<redacted text, 223 chars>",
+     "events": [
+      {
+       "event_id": 4918,
+       "kind": "claimed",
+       "created_at": 1795702752
+      },
+      {
+       "event_id": 4919,
+       "kind": "spawned",
+       "created_at": 1795702752
+      },
+      {
+       "event_id": 4920,
+       "kind": "owner_admitted",
+       "created_at": 1795702753
+      },
+      {
+       "event_id": 4921,
+       "kind": "worker_bound",
+       "created_at": 1795702754
+      },
+      {
+       "event_id": 4924,
+       "kind": "review_requested",
+       "created_at": 1795702838
+      },
+      {
+       "event_id": 4925,
+       "kind": "worker_result",
+       "created_at": 1795702841
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4920,
+      "payload_key": "session_id",
+      "session_id": "local-385a19a150818466bcd56223256cac767d05798fd955b8119d3aae6dfb988693",
+      "store": "profiles/codex/state.db#sessions"
+     },
+     "metadata_keys": [
+      "base_commit",
+      "changed_files",
+      "commit",
+      "mutation_check",
+      "tests",
+      "worker_session_id"
+     ],
+     "metadata_worker_session_id": "local-385a19a150818466bcd56223256cac767d05798fd955b8119d3aae6dfb988693",
+     "session_row": {
+      "id": "local-385a19a150818466bcd56223256cac767d05798fd955b8119d3aae6dfb988693",
+      "source": "kanban",
+      "started_at": 1795702753.519612,
+      "ended_at": 1795703143.54163,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 43,
+      "parent_session_id": null
+     }
+    },
+    {
+     "run_id": 467,
+     "profile": "claude-personal",
+     "status": "done",
+     "outcome": "completed",
+     "started_at": 1795702877,
+     "ended_at": 1795702898,
+     "summary": "<redacted text, 592 chars>",
+     "events": [
+      {
+       "event_id": 4926,
+       "kind": "claimed",
+       "created_at": 1795702877
+      },
+      {
+       "event_id": 4927,
+       "kind": "spawned",
+       "created_at": 1795702877
+      },
+      {
+       "event_id": 4928,
+       "kind": "owner_admitted",
+       "created_at": 1795702878
+      },
+      {
+       "event_id": 4929,
+       "kind": "worker_bound",
+       "created_at": 1795702879
+      },
+      {
+       "event_id": 4931,
+       "kind": "completed",
+       "created_at": 1795702898
+      },
+      {
+       "event_id": 4932,
+       "kind": "worker_result",
+       "created_at": 1795702901
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4928,
+      "payload_key": "session_id",
+      "session_id": "local-1c75f5d8752c5a779e719adceed9ed7ea70732ef3e49f23aee570ee001085852",
+      "store": "profiles/claude-personal/state.db#sessions"
+     },
+     "metadata_keys": [
+      "approved_commit",
+      "review_outcome",
+      "reviewer_checks",
+      "worker_session_id"
+     ],
+     "metadata_worker_session_id": "local-1c75f5d8752c5a779e719adceed9ed7ea70732ef3e49f23aee570ee001085852",
+     "session_row": {
+      "id": "local-1c75f5d8752c5a779e719adceed9ed7ea70732ef3e49f23aee570ee001085852",
+      "source": "kanban",
+      "started_at": 1795702878.428052,
+      "ended_at": 1795703202.8276327,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 11,
+      "parent_session_id": null
+     }
+    }
+   ]
+  },
+  {
+   "task_id": "t_1e6d9333",
+   "assignee": "claude-personal",
+   "status": "done",
+   "idempotency_key": "harness:HAR-33:fix2",
+   "created_at": 1795702906,
+   "completed_at": 1795703086,
+   "runs": [
+    {
+     "run_id": 468,
+     "profile": "codex",
+     "status": "review",
+     "outcome": "review_requested",
+     "started_at": 1795702940,
+     "ended_at": 1795703014,
+     "summary": "<redacted text, 229 chars>",
+     "events": [
+      {
+       "event_id": 4934,
+       "kind": "claimed",
+       "created_at": 1795702940
+      },
+      {
+       "event_id": 4935,
+       "kind": "spawned",
+       "created_at": 1795702940
+      },
+      {
+       "event_id": 4936,
+       "kind": "owner_admitted",
+       "created_at": 1795702940
+      },
+      {
+       "event_id": 4937,
+       "kind": "worker_bound",
+       "created_at": 1795702941
+      },
+      {
+       "event_id": 4940,
+       "kind": "review_requested",
+       "created_at": 1795703014
+      },
+      {
+       "event_id": 4941,
+       "kind": "worker_result",
+       "created_at": 1795703018
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4936,
+      "payload_key": "session_id",
+      "session_id": "local-6bebef0c8c28b0a8f85db84e7d2cc9268936e98c46e652335f3656398ff21353",
+      "store": "profiles/codex/state.db#sessions"
+     },
+     "metadata_keys": [
+      "commit",
+      "hook",
+      "message_check",
+      "previous_commit",
+      "tests",
+      "tree_unchanged",
+      "worker_session_id"
+     ],
+     "metadata_worker_session_id": "local-6bebef0c8c28b0a8f85db84e7d2cc9268936e98c46e652335f3656398ff21353",
+     "session_row": {
+      "id": "local-6bebef0c8c28b0a8f85db84e7d2cc9268936e98c46e652335f3656398ff21353",
+      "source": "kanban",
+      "started_at": 1795702940.912197,
+      "ended_at": 1795703320.0008411,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 28,
+      "parent_session_id": null
+     }
+    },
+    {
+     "run_id": 469,
+     "profile": "claude-personal",
+     "status": "done",
+     "outcome": "completed",
+     "started_at": 1795703065,
+     "ended_at": 1795703086,
+     "summary": "<redacted text, 253 chars>",
+     "events": [
+      {
+       "event_id": 4942,
+       "kind": "claimed",
+       "created_at": 1795703065
+      },
+      {
+       "event_id": 4943,
+       "kind": "spawned",
+       "created_at": 1795703065
+      },
+      {
+       "event_id": 4944,
+       "kind": "owner_admitted",
+       "created_at": 1795703065
+      },
+      {
+       "event_id": 4945,
+       "kind": "worker_bound",
+       "created_at": 1795703066
+      },
+      {
+       "event_id": 4947,
+       "kind": "completed",
+       "created_at": 1795703086
+      },
+      {
+       "event_id": 4948,
+       "kind": "worker_result",
+       "created_at": 1795703089
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4944,
+      "payload_key": "session_id",
+      "session_id": "local-fb099b3fa3c4bfab01120d5b2fad3231f184e5839aee160fb26657002d59a9db",
+      "store": "profiles/claude-personal/state.db#sessions"
+     },
+     "metadata_keys": [
+      "review_outcome",
+      "reviewer_checks",
+      "worker_session_id"
+     ],
+     "metadata_worker_session_id": "local-fb099b3fa3c4bfab01120d5b2fad3231f184e5839aee160fb26657002d59a9db",
+     "session_row": {
+      "id": "local-fb099b3fa3c4bfab01120d5b2fad3231f184e5839aee160fb26657002d59a9db",
+      "source": "kanban",
+      "started_at": 1795703065.698001,
+      "ended_at": 1795703391.10221,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 11,
+      "parent_session_id": null
+     }
+    }
+   ]
+  },
+  {
+   "task_id": "t_504f600d",
+   "assignee": "claude-personal",
+   "status": "done",
+   "idempotency_key": "harness:HAR-33:qa:after:3193b88759c4ba43c437075126453884e7032b75:-",
+   "created_at": 1795707730,
+   "completed_at": 1795707823,
+   "runs": [
+    {
+     "run_id": 470,
+     "profile": "claude-personal",
+     "status": "done",
+     "outcome": "completed",
+     "started_at": 1795707744,
+     "ended_at": 1795707823,
+     "summary": "<redacted text, 557 chars>",
+     "events": [
+      {
+       "event_id": 4950,
+       "kind": "claimed",
+       "created_at": 1795707744
+      },
+      {
+       "event_id": 4951,
+       "kind": "spawned",
+       "created_at": 1795707744
+      },
+      {
+       "event_id": 4952,
+       "kind": "owner_admitted",
+       "created_at": 1795707745
+      },
+      {
+       "event_id": 4953,
+       "kind": "worker_bound",
+       "created_at": 1795707746
+      },
+      {
+       "event_id": 4956,
+       "kind": "completed",
+       "created_at": 1795707823
+      },
+      {
+       "event_id": 4957,
+       "kind": "worker_result",
+       "created_at": 1795707828
+      }
+     ],
+     "session_source": {
+      "event": "owner_admitted",
+      "event_id": 4952,
+      "payload_key": "session_id",
+      "session_id": "local-fa95977d9607e982857fff6ca1c2775e6f8bc35ba429fb6db780d438e2543727",
+      "store": "profiles/claude-personal/state.db#sessions"
+     },
+     "metadata_keys": [
+      "evidence",
+      "sha",
+      "verdict",
+      "worker_session_id"
+     ],
+     "metadata_worker_session_id": "local-fa95977d9607e982857fff6ca1c2775e6f8bc35ba429fb6db780d438e2543727",
+     "session_row": {
+      "id": "local-fa95977d9607e982857fff6ca1c2775e6f8bc35ba429fb6db780d438e2543727",
+      "source": "kanban",
+      "started_at": 1795707745.532275,
+      "ended_at": 1795708130.4399369,
+      "end_reason": "ws_orphan_reap",
+      "message_count": 31,
+      "parent_session_id": null
+     }
+    }
+   ]
+  }
+ ]
+}
