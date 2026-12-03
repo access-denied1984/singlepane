@@ -1,5 +1,7 @@
 """`tracker_public`: text bound for a public tracker is checked against the machine's private-name list before any
 write. The list is synthetic here; a blocked write reaches the (recording) client zero times."""
+from typing import Protocol
+
 import pytest
 
 from singlepane.core import actions, deny_terms, public_guard
@@ -131,6 +133,30 @@ def test_reads_pass_untouched_and_unchecked(client, listed):
     built = tracker.build(project(tracker_public=True))
     assert built.issue(5) == {"number": 5}
     assert built.repo == "o/r"
+
+
+# ---- every method of the tracker port is classified
+
+def test_a_public_client_answers_read_card(client, listed):
+    built = tracker.build(project(tracker_public=True))
+    assert built.read_card(5) == {"id": 1}
+    assert client.calls == [("read_card", (5,), {})]
+
+
+def port_methods(protocol):
+    return {name for name, member in vars(protocol).items() if callable(member) and not name.startswith("_")}
+
+
+def test_every_port_method_is_a_read_or_a_checked_write():
+    unclassified = port_methods(tracker.Tracker) - public_guard.READS - public_guard.WRITES
+    assert not unclassified, f"tracker port methods the guard does not know: {sorted(unclassified)}"
+
+
+def test_the_port_walk_catches_a_new_method():
+    class Grown(tracker.Tracker, Protocol):
+        def brand_new(self, number: int) -> None: ...
+
+    assert port_methods(Grown) - public_guard.READS - public_guard.WRITES == {"brand_new"}
 
 
 # ---- blocked text: zero calls
