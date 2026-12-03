@@ -2090,7 +2090,7 @@ def start_stand_role(project, state_dir, s, role, source, findings, pick, tracke
     waiting = {"role": role.name, "task": (s.get("qa") or {}).get("task") or f"stand:{role.name}:{head}",
                "source": source, "origin": s["tasks"][-1], "findings": findings, "stand": {"head": head, "stage": stage}}
     write(state_dir, s, route_wait=waiting, step=f"route:{role.name}",
-          expect=f"the {role.name}'s verdict on {head[:9]}")
+          expect="board.task_done")
     return True
 
 
@@ -2130,7 +2130,7 @@ def follow_stand_role(project, state_dir, s, waiting, pick, notify, tracker=None
         except qa_step.QaError as error:        # the release is read back again by the next pass
             alarms.report(f"{s['id']}: the check by {role.name} of {stand['head'][:9]} is not given up yet: {error}")
             return True
-        write(state_dir, s, route_wait=None, step="merge_wait", expect="approval, green checks and the owner's Yes")
+        write(state_dir, s, route_wait=None, step="merge_wait", expect="pr.merged")
         return False
     try:
         tree = stand_tree(project, s, stand["head"]) if stand["stage"] == "before" else None
@@ -2520,7 +2520,7 @@ def chase_stand_role(project, state_dir, s, flow, results, merges, info, pick, t
         if start_stand_role(project, state_dir, s, found[0], source, [], pick, tracker, head=head):
             return True
         item = owner_item(project, state_dir, s, source, found[0].name, "no verdict", "no profile or stand to run the check", [])
-        write(state_dir, s, step="owner", expect=f"the owner's decision on the check by {found[0].name}")
+        write(state_dir, s, step="owner", expect="pr.merged")
         item_gate.to_owner(state_dir, s, lambda *a, **k: None, {"waiting": [item]},
                            f"the check by {found[0].name} of {head[:9]} cannot be started")
         return False

@@ -146,19 +146,28 @@ class BoardQa:
                                "offer": record.get("answer") or {}}
         return record
 
+    def mark(self, record, **fields):
+        """Sets `fields` on the step. The lease store saves the run while a release is confirmed, and a save may replace
+        the run's own copy of the step: the flags go on that copy too, or the saved step would stay open."""
+        record.update(fields)
+        live = self.run.get("qa")
+        if live is not None and live is not record and (live.get("sha"), live.get("stage"), live.get("task")) == (
+                record.get("sha"), record.get("stage"), record.get("task")):
+            live.update(fields)
+
     def close(self, record):
         """Releases the lease of a step (once). `closed` is written only after the stand confirmed the release; an
         unconfirmed one is `AllocationOpen` and the step stays open, so the next pass releases again."""
         if self.upgrade(record).get("lease") and not record.get("closed"):
             self.confirm(record)
-            record["closed"] = True
+            self.mark(record, closed=True)
             self.save(self.run)
 
     def finalize(self, record):
         if not self.upgrade(record).get("lease") or record.get("cleanup_verified"):
             return
         self.confirm(record)
-        record["closed"] = record["cleanup_verified"] = True
+        self.mark(record, closed=True, cleanup_verified=True)
         self.save(self.run)
 
     # -- the QA
