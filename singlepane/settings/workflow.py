@@ -14,12 +14,16 @@ and the key in the message. Each effective value remembers the layer it came fro
     `limits.run_events.*`  core/run_events.py: the ignored events a run remembers
     `limits.reconcile.*`   the sleep gap of the reconcile pass
     `limits.queue.*`       the order of a card the tracker gives no rank
+    `queue.*`              core/queue_rule.py: the rule that picks what starts when a slot frees, and its kinds, tiebreak,
+                           intake and sources
     `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
 """
 import re
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
+
+from ..core import queue_rule
 
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 PRESETS_FILE = DEFAULTS / "workflow.toml"
@@ -91,6 +95,16 @@ def on_reset(value):
     return value
 
 
+def name_list(names, what):
+    """A non-empty list of distinct names out of `names`."""
+    def check(value):
+        if not isinstance(value, (list, tuple)) or not value or len(set(value)) != len(value) \
+                or any(item not in names for item in value):
+            raise ValueError(f"a non-empty list of distinct {what} from {', '.join(names)}, not {value!r}")
+        return tuple(value)
+    return check
+
+
 # path -> check; the order is the order `workflow show` prints
 SCHEMA = {
     "limits.events.backoff": backoff,
@@ -104,6 +118,11 @@ SCHEMA = {
     "limits.run_events.ignored_kept": integer(1),
     "limits.reconcile.gap_factor": seconds(0, positive=True),
     "limits.queue.order_fallback": choice("number", "created"),
+    "queue.rule": choice(*queue_rule.RULES),
+    "queue.kinds": name_list(queue_rule.KIND_NAMES, "kinds"),
+    "queue.tiebreak": choice(*queue_rule.TIEBREAKS),
+    "queue.intake": choice(*queue_rule.INTAKES),
+    "queue.sources": name_list(queue_rule.KIND_NAMES, "kinds"),
     "merge.mode": choice("ask", "auto"),
     "merge.approver": choice("github", "run"),
     "merge.requires": requires,
@@ -139,7 +158,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "merge"):
+        for root in ("limits", "queue", "merge"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):

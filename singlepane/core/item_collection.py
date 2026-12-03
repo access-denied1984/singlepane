@@ -37,11 +37,17 @@ def gh_query(repo, document, **variables):
 
 
 def collect_and_start(store, collect, start, budget, recover=None):
+    """Collects the project's PR items and starts fixes under its collection lock. A lock another process holds means
+    that process is collecting for this project already: nothing starts here now, and the caller goes on with the other
+    projects instead of waiting for it."""
     from .kanban_run import run_files
     state_dir = store.directory.parent
     store.directory.mkdir(parents=True, exist_ok=True)
     with (store.directory / '.collect.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
         old = state_dir / 'pr-fixes-seen.json'
         if old.exists():
             old.replace(state_dir / 'pr-fixes-seen.json.retired')

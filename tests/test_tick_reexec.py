@@ -1,4 +1,5 @@
 """A tick that merges its own code finishes on the new code, and a tick that crashes alarms (HAR.62)."""
+import dataclasses
 import json
 import os
 import subprocess
@@ -281,7 +282,10 @@ def test_an_error_escaping_the_start_of_a_card_stops_every_later_start(tmp_path)
 
 def test_a_card_that_started_and_then_an_escaping_error_starts_no_further_card_or_fix(tmp_path):
     tick = Tick(tmp_path)
-    controls.update(tick.controls_file, jobs={'pr_fixes': True}, policy={'priority': ['cards', 'pr_fixes']})
+    controls.update(tick.controls_file, jobs={'pr_fixes': True})
+    for name, project in tick.projects.items():
+        tick.projects[name] = dataclasses.replace(project, workflow=workflow.build(
+            project={'queue': {'kinds': ['card', 'epic', 'pr_fix']}}, project_name=name))
     fixes = []
 
     def next_run(*args, **kw):

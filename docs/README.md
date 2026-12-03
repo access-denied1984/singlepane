@@ -60,6 +60,12 @@ Rules that answer observed failures:
 
 ## Cards that start by themselves
 
+What starts first when a slot frees is the project's `[queue]` workflow table (`singlepane/core/queue_rule.py`,
+`singlepane workflow show`): `rule` (`kinds_then_order`), `kinds` (the order of the kinds, default `pr_fix,
+comment_reply, colleague_review, card, epic`; a kind left out never starts), `tiebreak` (`queue_order` | `oldest`),
+`intake` (`off` starts nothing new for the project) and `sources` (the kinds the detections may add entries for).
+A project whose pass cannot start (a lock another process holds, a limit reached) leaves the others starting.
+
 `singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
 owner set them in the desktop tab (`controls.json` beside the machine config, `singlepane/core/controls.py`;

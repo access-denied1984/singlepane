@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
+from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_rule, report
 from .core import item_collection, language, reconcile, run_events, status_journal, test_gate, orchestrator_skill
 from .core import events as event_inbox
 from .core.language import say
@@ -704,7 +704,9 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
                 alarms.report(f"stack sync of {project.name} stopped: {error}")
     project_limits = {name: controls.load(controls_path_of_mode(mode_file), name)['max_active'] for name in machine.projects}
     project_active = {name: active_runs(machine, name) for name in machine.projects}
-    capacity = {name: budget if limit is None else max(0, min(budget, limit - project_active[name]))
+    queue_settings = {name: queue_rule.settings_of(project.workflow.queue) for name, project in machine.projects.items()}
+    capacity = {name: 0 if queue_settings[name].intake == "off" else
+                budget if limit is None else max(0, min(budget, limit - project_active[name]))
                 for name, limit in project_limits.items()}
     queue, waiting, titles = [], [], []
     if not as_json:
@@ -714,8 +716,15 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     try:
         for pass_index in range(1 if dry_run else 2):
             for project in machine.projects.values():
-                priority = controls.load(controls_path_of_mode(mode_file), project.name)['policy']['priority']
-                work = 'cards' if dry_run else priority[pass_index]
+                if not dry_run:         # a project's `[queue] kinds` order the passes, `intake = off` starts nothing new
+                    order = queue_rule.work_order(queue_settings[project.name])
+                    if queue_settings[project.name].intake == 'off':
+                        if pass_index == 0:
+                            print(f"{project.name}: intake off, nothing new starts")
+                        continue
+                    if pass_index >= len(order):
+                        continue
+                work = 'cards' if dry_run else order[pass_index]
                 if work == 'pr_fixes':
                     limit = project_limits[project.name]
                     available = budget if limit is None else max(0, min(budget, limit - project_active[project.name]))

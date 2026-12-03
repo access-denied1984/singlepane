@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from singlepane import cli
-from singlepane.settings import config
+from singlepane.settings import config, workflow
 from singlepane.core import controls
 
 
@@ -58,25 +58,35 @@ def test_tick_reads_background_jobs_for_each_project(tmp_path):
     assert [call.args[1].name for call in sync.call_args_list] == ['b']
 
 
+CARDS_FIRST = {'kinds': ['card', 'epic', 'pr_fix', 'comment_reply', 'colleague_review']}
+
+
+def queue_of(name, **table):
+    return workflow.build(project={'queue': table}, project_name=name)
+
+
 @pytest.mark.parametrize('mixed,initial,budget,expected', [
     ('mixed', 0, 3, [('fix', 'a'), ('card', 'b'), ('fix', 'b')]),
     ('mixed', 1, 3, [('card', 'b'), ('fix', 'b')]),
     ('mixed', 0, 1, [('fix', 'a')]),
     ('default', 0, 4, [('fix', 'a'), ('fix', 'b'), ('card', 'a'), ('card', 'b')]),
     ('reverse', 0, 4, [('card', 'a'), ('card', 'b'), ('fix', 'a'), ('fix', 'b')]),
+    ('intake_off', 0, 4, [('fix', 'a'), ('card', 'a')]),
+    ('no_fixes', 0, 4, [('card', 'a'), ('card', 'b')]),
 ])
 def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, initial, budget, expected):
+    cards_first = {'mixed': ('b',), 'reverse': ('a', 'b')}.get(mixed, ())
+    tables = {'intake_off': {'b': {'intake': 'off'}}, 'no_fixes': {n: {'kinds': ['card', 'epic']} for n in 'ab'}}.get(mixed, {})
     projects = {name: config.Project(name=name, repo=str(tmp_path / name), key=name.upper(),
-                                     tracker='acme', delivery='local') for name in ('a', 'b')}
+                                     tracker='acme', delivery='local',
+                                     workflow=queue_of(name, **(CARDS_FIRST if name in cards_first else tables.get(name, {}))))
+                for name in ('a', 'b')}
     machine = config.Machine({}, {}, None, projects)
     controls_file = tmp_path / 'controls.json'
     controls.update(controls_file, queue=[{'kind': 'card', 'project': n, 'number': 1} for n in projects],
                     jobs={'pr_fixes': True})
     if mixed == 'mixed':
         controls.update(controls_file, project='a', max_active=1)
-        controls.update(controls_file, project='b', policy={'priority': ['cards', 'pr_fixes']})
-    elif mixed == 'reverse':
-        controls.update(controls_file, policy={'priority': ['cards', 'pr_fixes']})
     events = []
     counts = {'a': initial, 'b': 0}
     def fixes(machine, budget, notify, mode, project=None):
@@ -114,4 +124,5 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
             stack.enter_context(patch.object(obj, name, value))
         cli.run_tick(machine, lambda text: None, False, tmp_path / 'mode.json')
     assert [event for event in events if event[0] != 'collect'] == expected
-    assert {name for kind, name in events if kind == 'collect'} == {'a', 'b'}
+    assert {name for kind, name in events if kind == 'collect'} == \
+        ({'a'} if mixed == 'intake_off' else set() if mixed == 'no_fixes' else {'a', 'b'})
