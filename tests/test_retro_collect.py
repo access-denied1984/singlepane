@@ -433,12 +433,23 @@ class WatchFire(unittest.TestCase):
 
     def test_run_hands_its_configuration_to_the_collect(self):
         machine = mock.Mock(projects={})
-        with mock.patch.object(watch, "gh_token"), mock.patch.object(watch.subprocess, "run", return_value=self.done()) as run, \
-                mock.patch.object(watch.Feeds, "check", side_effect=lambda get, fire: fire() or 60):
+        now, naps = [1000.0], []
+
+        def sleep(seconds):                 # the clock moves past the feed's interval, so the next pass finds it due
+            naps.append(seconds)
+            if len(naps) > 1:
+                raise StopIteration
+            now[0] += 100
+
+        with mock.patch.object(watch, "gh_token"), mock.patch.object(watch, "scheduled_poll"), \
+                mock.patch.object(watch.pr_events, "poll_all", return_value=True), \
+                mock.patch.object(watch.subprocess, "run", return_value=self.done()) as run, \
+                mock.patch.object(watch.Feeds, "check", side_effect=[60, 60]) as check:
+            check.side_effect = lambda get, fire: fire() or 60
             with self.assertRaises(StopIteration):
-                watch.run(machine, sleep=mock.Mock(side_effect=[None, StopIteration]),
-                          config="/etc/m.toml")
-        self.assertIn("/etc/m.toml", run.call_args_list[-1].args[0])
+                watch.run(machine, sleep=sleep, config="/etc/m.toml", clock=lambda: now[0])
+        self.assertEqual(run.call_args_list[-1].args[0],
+                         [sys.executable, "-m", "singlepane", "--config", "/etc/m.toml", "retro", "collect"])
 
     def test_a_failing_collect_is_reported_with_its_error_and_the_watch_goes_on(self):
         with mock.patch.object(watch.subprocess, "run", side_effect=[self.done(), self.done(), self.done(1, b"harness: gh failed: boom")]), \
