@@ -52,7 +52,8 @@ class AllocationServer:
         if status not in (200, 201) or not isinstance(found, dict) or not found.get("id"):
             kind = "refused" if 400 <= status < 500 else "unknown"
             raise stand.StandError(kind, f"the server gave no allocation ({status}): {json.dumps(answer, ensure_ascii=False)[:300]}")
-        return {"id": found["id"], "lease_until": found.get("leaseUntil"), "resources": answer.get("resources", []),
+        lease_until = found.get("leaseUntil")
+        return {"id": found["id"], "lease_until": lease_until if isinstance(lease_until, str) else None, "resources": answer.get("resources", []),
                 "allocation": found}
 
     def extend(self, id):

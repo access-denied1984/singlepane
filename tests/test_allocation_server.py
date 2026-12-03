@@ -30,6 +30,11 @@ def test_create_without_lease_until():
     assert adapter.allocate(RUN, "head", ["x"])["lease_until"] is None
 
 
+def test_create_rejects_non_string_lease_until():
+    adapter = stand.build("allocation_server", {**OPTIONS, "http": lambda *a: (200, {"allocation": {"id": "a", "leaseUntil": 123}})})
+    assert adapter.allocate(RUN, "head", ["x"])["lease_until"] is None
+
+
 def test_release_requires_confirmed_closed_readback():
     state = {"id": "a", "state": "active", "pendingOperationIds": [], "cleanupBlockers": []}
     calls = []
