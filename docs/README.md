@@ -63,7 +63,7 @@ Rules that answer observed failures:
   a verdict or an event names them (the merge condition's `on_reset` is an event today). `core/blocked_hook.py` reacts
   only to blocks made outside the process.
 - The role `qa` of `default` (worker → reviewer → qa; `stand = true`, `qa_role.py`): the reviewer's `go` and the
-  orchestrator's `accept` lead to it. Its check takes a lease from port `stand` through `qa_step.BoardQa` (the lease store
+  orchestrator's `accept` lead to it. Its check takes a lease from port `stand` through `qa_role.RoleQa` (the lease store
   and the recovery after a restart, unchanged), makes the board task with the scenario, and releases the lease when the
   task ends with a `pass`, a `fail` or no verdict; it completes with `metadata={"verdict": "pass"|"fail", "head": <head>,
   "evidence": [...]}`. The result counts for that head: one for another head is dropped and the check starts again on the
@@ -157,10 +157,11 @@ replaced by it, which is how a production project is enabled (a machine-file cha
   `commit_author` (`Name <email>`; the harness commits and merges as it, else as the machine's `identity`) and `remote`
   (a remote's name or empty, the default: none; the local delivery never touches one). A hook reads both with
   `singlepane project-setting <project> remote|commit_author`; wiring a repository's own `.githooks/pre-push` to it is a change in
-  that repository. A server for the step needs `allocations`, `allocation_policy`, `allocation_scope` and `allocation_resources` (the create request's `initialResources`)
-  in the machine file (all five or none). These keys are the old form: the stand of the step is a `stand` table with the
+  that repository. The stand of the step is a `stand` table with the
   adapter's name (`adapter = "none"` or `"allocation_server"`) and its options (`url`, `token_file`, `policy`, `scope`,
-  `resources`); when it is present the old keys are ignored.
+  `resources`, the create request's `initialResources`). The old `allocations*` and `allocation_*` keys are gone: a
+  project that still sets one is refused at load (unknown key). `singlepane doctor` lists the runs still inside the
+  old step `qa` (a step the role did not make; it is finished by the same code) and is green when none remains.
   The lease of the stand is kept by the port layer (`ports/stand_leases.py`), not by the step: it is stored on the run
   attempt as `{idempotency_key, state: requested | allocated | released | unconfirmed, lease_id?, lease_until?, head}`, the
   key and `requested` before the allocation request and the answer after it, so a restart repeats an unanswered request
@@ -227,10 +228,10 @@ A project that does not deliver locally never sees it, and a production project 
 - Partial failures. A stop after the merge is `STATUS_PENDING`; the next sweep finds the head merged in Git, computes the
   mode from what the merge brought and writes only the missing statuses: no second merge, no second test run, no second
   step before the merge.
-- The step `qa` (`qa_step.py`) is the same for every project; the core knows no game or server. The scenario is the `## QA` block of the card: the epic's block first, then its members' in the batch's order (a card in no batch: its own). The harness asks the project's server for an
-  Allocation for the time of the step (`allocations` base URL, `allocations_token_file`: `POST /allocations`, a
+- The step `qa` (`qa_role.py`, the check of the role `qa`; local, batch and checkpoint deliveries use it too) is the same for every project; the core knows no game or server. The scenario is the `## QA` block of the card: the epic's block first, then its members' in the batch's order (a card in no batch: its own). The harness asks the project's server for an
+  Allocation for the time of the step (the `stand` table's `url` and `token_file`: `POST /allocations`, a
   heartbeat `POST /allocations/<id>/heartbeat` on every pass, `DELETE /allocations/<id>` when the step ends; a project
-  with no `allocations` asks none), creates a board task for the role `qa` (`roles/qa.md`), run by the least busy open pool's profile,
+  with no `stand` asks none), creates a board task for the role `qa` (`roles/qa.md`), run by the least busy open pool's profile,
   one that is not the run's or the batch's author or reviewer when another is open, with the scenario, the head and the Allocation, and takes
   `kanban_complete(metadata={"verdict": "pass"|"fail", "sha": <head>, "evidence": [...]})` from it. The result is bound to
   the head and the stage it was asked for: another head, another stage, a head that moved while it ran or a lease the
@@ -241,7 +242,7 @@ A project that does not deliver locally never sees it, and a production project 
   loopback Forgejo and a temporary Git repository with a bare `origin`, through the public commands only (`tick
   --dry-run --json`, `kanban start`, `kanban sweep`, `kanban show`): a preview project that never starts, and a plain
   batch with a status that fails after the merge (it refuses a non-loopback API). The live-check modes are covered by the
-  unit tests (`test_local_batch_delivery.py`, `test_batch_strategy.py`, `test_qa_step.py`) on fakes of the board and
+  unit tests (`test_local_batch_delivery.py`, `test_batch_strategy.py`, `test_qa_role.py`) on fakes of the board and
   the server.
 
 ## Cutover of a project to the queue

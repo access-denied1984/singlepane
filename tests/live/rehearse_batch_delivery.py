@@ -16,7 +16,7 @@ not the subject), and the worker is played by this script: a commit in the run's
 Two scenes: a `preview` project that never starts; `plain` (no live step; a status write fails after the merge and the
 next sweep finishes it without a second merge). The live-check modes need a QA on the board and an allocation
 server; they are covered by the unit tests on fakes (test_local_batch_delivery.py, test_batch_strategy.py,
-test_qa_step.py), not here. Nothing plays the game, talks to a stand server or takes a lease.
+test_qa_role.py), not here. Nothing plays the game, talks to a stand server or takes a lease.
 Exit code 0 only when every check held.
 """
 import json

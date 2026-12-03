@@ -96,26 +96,10 @@ command = "true"
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load_project(project_toml=text)
 
-    def test_a_server_for_the_step_needs_a_policy_and_a_scope_at_load_not_at_the_first_check(self):
-        full = {"allocations": '"https://stand:9000"',
-                "allocation_policy": '"11111111-1111-4111-8111-111111111111"',
-                "allocation_scope": '{resourceSelectors = [{kind = "world", ids = ["22222222-2222-4222-8222-222222222222"]}], '
-                                    'actions = ["game.read"]}',
-                "allocation_resources": '[{requestKey = "world", type = "world", source = {kind = "template", version = 1}, spec = {}}]'}
-        render = lambda keep: "".join(f"{k} = {v}\n" for k, v in full.items() if k in keep)       # noqa: E731
-        project = self.load_project(extra=render(full))
-        self.assertEqual((project.allocation_policy, project.allocation_scope["actions"]),
-                         ("11111111-1111-4111-8111-111111111111", ["game.read"]))
-        for missing in ("allocation_policy", "allocation_scope", "allocation_resources"):
-            with self.subTest(missing=missing), self.assertRaisesRegex(config.ConfigError, missing):
-                self.load_project(extra=render(set(full) - {missing}))
-        for bad in ('allocation_scope = {actions = []}', 'allocation_scope = "x"', 'allocation_policy = 5',
-                    'allocation_resources = "x"', 'allocation_resources = [1]'):
-            with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
-                self.load_project(extra=render({"allocations"} | ({"allocation_resources"} if "resources" not in bad else set()))
-                                  + bad + "\n"
-                                  + ("" if "policy" in bad else 'allocation_policy = "p"\n')
-                                  + ("" if "scope" in bad else 'allocation_scope = {resourceSelectors = [], actions = []}\n'))
+    def test_the_old_allocation_keys_are_unknown_keys_at_load(self):
+        for key in ("allocations", "allocations_token_file", "allocation_policy", "allocation_scope", "allocation_resources"):
+            with self.subTest(key=key), self.assertRaisesRegex(config.ConfigError, f"unknown key.*{key}"):
+                self.load_project(extra=f'{key} = "x"\n')
 
     def test_the_stand_table_is_read_with_its_adapter_and_its_token_file_expanded(self):
         project = self.load_project(extra='[projects.a.stand]\nadapter = "allocation_server"\nurl = "https://stand:9000"\n'
@@ -130,7 +114,7 @@ command = "true"
 
     def test_a_project_without_a_server_needs_none_of_them(self):
         project = self.load_project()
-        self.assertEqual((project.allocations, project.allocation_policy, project.allocation_scope), (None, None, {}))
+        self.assertEqual(config.stand_settings(project), ("none", {}, []))
 
     def test_the_owner_s_word_has_no_login_list_any_more(self):
         with self.assertRaisesRegex(config.ConfigError, "owner_logins"):

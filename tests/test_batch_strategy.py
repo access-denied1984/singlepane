@@ -16,12 +16,12 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import batch_delivery, group_delivery, local_delivery, qa_step, handoff, kanban_run  # noqa: E402
+from singlepane.core import batch_delivery, group_delivery, local_delivery, qa_role, handoff, kanban_run  # noqa: E402
 from singlepane.settings import workflow  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
-from test_qa_step import Board as QaBoard  # noqa: E402
+from test_qa_role import Board as QaBoard  # noqa: E402
 
 BRANCH = "batch/q-1"
 NAMES = {7: ("B.1", "First"), 8: ("B.2", "Second"), 9: ("B.3", "Check")}
@@ -82,7 +82,7 @@ class Step:
         return self.answers.get((head, stage))
 
     def says(self, head, stage, outcome="pass", evidence="screens"):
-        self.answers[(head, stage)] = qa_step.Verdict(head, stage, outcome, evidence)
+        self.answers[(head, stage)] = qa_role.Verdict(head, stage, outcome, evidence)
 
 
 class BatchCase(LocalCase):
@@ -425,8 +425,8 @@ class Live(BatchCase):
 
     def test_the_real_qa_then_the_merge_writes_agent_qa_then_merging_then_run_end_with_the_check_cached(self):
         board = QaBoard()
-        self.check_for = lambda project, state_dir, s: qa_step.BoardQa(
-            project, state_dir, s, scenario="## Scenario\n1. Go.", kanban=board.kanban, board_task=board.board_task,
+        self.check_for = lambda project, state_dir, s: qa_role.RoleQa(
+            project, state_dir, s, role=local_delivery.qa_role_of(project), scenario="## Scenario\n1. Go.", kanban=board.kanban, board_task=board.board_task,
             save=lambda r: kanban_run.write(state_dir, r), qa=lambda taken: "qa-profile")
         self.server_batch()
         head = self.ref()
@@ -460,7 +460,7 @@ class Live(BatchCase):
 
     def test_a_check_that_was_made_for_another_head_is_not_taken(self):
         self.server_batch()
-        self.step.answers[(self.ref(), "before")] = qa_step.Verdict("0" * 40, "before", "pass", "old")
+        self.step.answers[(self.ref(), "before")] = qa_role.Verdict("0" * 40, "before", "pass", "old")
         self.sweep()
         self.assertEqual((self.merges(), self.statuses()), ([], ["in-progress", "in-progress", "in-progress"]))
 
@@ -468,7 +468,7 @@ class Live(BatchCase):
         self.server_batch()
         head = self.ref()
 
-        self.step.raises.append(qa_step.LeaseLost("allocation a-1 expired"))
+        self.step.raises.append(qa_role.LeaseLost("allocation a-1 expired"))
         self.assertEqual(self.sweep(), {})
         self.assertEqual(self.merges(), [])
         self.assertIn("аренд", self.run_of(9)["waiting"])
@@ -492,7 +492,7 @@ class Live(BatchCase):
     def test_an_allocation_that_is_not_closed_is_deleted_again_by_the_next_sweep_and_the_batch_goes_on(self):
         self.server_batch()
         head = self.ref()
-        self.step.raises.append(qa_step.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
+        self.step.raises.append(qa_role.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
         self.assertEqual(self.sweep(), {})
         s = self.run_of(9)
         self.assertEqual(s["phase"], "RUNNING")                          # not WAITING_OWNER: the sweep takes it again
@@ -504,7 +504,7 @@ class Live(BatchCase):
 
     def test_a_step_that_cannot_answer_for_another_reason_still_stops_with_the_owner(self):
         self.server_batch()
-        self.step.raises.append(qa_step.QaError("no qa profile"))
+        self.step.raises.append(qa_role.QaError("no qa profile"))
         self.sweep()
         self.assertEqual(self.run_of(9)["phase"], "WAITING_OWNER")
 

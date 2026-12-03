@@ -2,7 +2,7 @@
 """The library under the batch strategy (batch_delivery.py), tested on its own: the merge of a task into the batch
 branch under `integration.lock` with a fence on the head, the check task taken last on the branch itself, the final
 tests, the merge into the target, the statuses read back and a stop after the merge finished from Git without a second
-merge. The live check is the harness step `qa` (qa_step.py): before the merge where the table says so, after the
+merge. The live check is the harness step `qa` (qa_role.py): before the merge where the table says so, after the
 owner's Yes (`approvals.gate`) otherwise; a result counts only for the head it was made on. The strategy that calls it (start, sweep, planner) is tested in test_batch_strategy.py.
 
 Real Git repositories in a temporary directory; the tracker's batch port is a fake. No game, no stand server, no lease.
@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import batch_delivery, qa_step, handoff, local_delivery  # noqa: E402
+from singlepane.core import batch_delivery, qa_role, handoff, local_delivery  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 
 BRANCH = "batch/q-1"
@@ -41,7 +41,7 @@ class FakeCheck:
         return self.answers.get((head, stage))
 
     def says(self, head, stage, outcome="pass", evidence="screens 1-3", sha=None):
-        self.answers[(head, stage)] = qa_step.Verdict(sha or head, stage, outcome, evidence)
+        self.answers[(head, stage)] = qa_role.Verdict(sha or head, stage, outcome, evidence)
 
 
 class FakeGate:
@@ -171,7 +171,7 @@ class RetirementCheckpoint(BatchCase):
         self.both_in_batch()
         tree = self.repo / ".worktrees" / "two"
         state_dir = batch_delivery.common_dir(self.repo) / "harness"
-        project = SimpleNamespace(repo=self.repo, key="acme", allocations="https://allocation.test")
+        project = SimpleNamespace(repo=self.repo, key="acme", stand={"adapter": "allocation_server", "url": "https://allocation.test"})
         scenario = "Восстановить данные до удаления."
         port = SimpleNamespace(checkpoint=lambda number: scenario)
         run = {"id": "acme-2", "ref": "ACME-2", "title": "Proof", "phase": "RUNNING", "number": 2,
@@ -248,7 +248,7 @@ class RetirementCheckpoint(BatchCase):
         def finalize(sha):
             calls.append(sha)
             if len(calls) == 1:
-                raise qa_step.AllocationOpen("closing")
+                raise qa_role.AllocationOpen("closing")
 
         with self.assertRaisesRegex(batch_delivery.CheckPending, "closing"):
             self.deliver(tree, finalize=finalize)
@@ -644,7 +644,7 @@ class Deliver(BatchCase):
     def test_a_result_of_the_other_stage_is_not_the_result_of_this_one(self):
         tree = self.before_the_merge()
         head = self.ref()
-        self.check.answers[(head, "before")] = qa_step.Verdict(head, "after", "pass", "x")
+        self.check.answers[(head, "before")] = qa_role.Verdict(head, "after", "pass", "x")
         with self.assertRaises(batch_delivery.Stale):
             self.deliver(tree)
         self.assertEqual(self.merges("master"), [])
@@ -670,7 +670,7 @@ class Deliver(BatchCase):
     def test_a_lease_that_ran_out_voids_the_result_and_the_next_call_asks_again(self):
         tree = self.before_the_merge()
         head = self.ref()
-        self.check.raises.append(qa_step.LeaseLost("allocation a-1 expired"))
+        self.check.raises.append(qa_role.LeaseLost("allocation a-1 expired"))
         with self.assertRaises(batch_delivery.QaLeaseLost):
             self.deliver(tree)
         self.assertEqual(self.merges("master"), [])
@@ -680,7 +680,7 @@ class Deliver(BatchCase):
 
     def test_a_step_that_cannot_answer_stops_the_delivery_with_its_reason(self):
         tree = self.before_the_merge()
-        self.check.raises.append(qa_step.QaError("no qa profile"))
+        self.check.raises.append(qa_role.QaError("no qa profile"))
         with self.assertRaises(batch_delivery.QaBroken) as stopped:
             self.deliver(tree)
         self.assertIn("no qa profile", str(stopped.exception))
@@ -833,7 +833,7 @@ class Deliver(BatchCase):
 
 
 class StandStub:
-    """The stand adapter behind the real `BoardQa`: `release` answers from `answers`, one per call (the last repeats)."""
+    """The stand adapter behind the real check: `release` answers from `answers`, one per call (the last repeats)."""
 
     def __init__(self, *answers):
         self.answers, self.released = list(answers), []
@@ -843,11 +843,11 @@ class StandStub:
         return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
 
 
-class PassedQa(qa_step.BoardQa):
-    """The real BoardQa, its finalize and its stand included; only the live check itself answers `pass` at once."""
+class PassedQa(qa_role.RoleQa):
+    """The real check, its finalize and its stand included; only the live check itself answers `pass` at once."""
 
     def __call__(self, head, stage):
-        return qa_step.Verdict(head, stage, "pass", "screens 1-3")
+        return qa_role.Verdict(head, stage, "pass", "screens 1-3")
 
 
 class FinalizeThroughTheCaller(BatchCase):
@@ -879,7 +879,7 @@ class FinalizeThroughTheCaller(BatchCase):
 
     def pass_(self, stand):
         def qa(project, state_dir, s):
-            return PassedQa(project, state_dir, s, scenario="", qa=None, stand=stand)
+            return PassedQa(project, state_dir, s, role=local_delivery.qa_role_of(project), scenario="", qa=None, stand=stand)
 
         with (patch.object(local_delivery.handoff, "build", return_value=self.port),
               patch.object(local_delivery.item_gate, "enforce", return_value=None)):

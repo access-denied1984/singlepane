@@ -12,14 +12,13 @@ delivery = "preview"
 remote = ""
 # Who the harness commits and merges as; `harness project-setting acme commit_author` gives the same name to a hook.
 commit_author = "anon <anon@localhost>"
-# The step `qa` (a live check) needs, besides the statuses below, keys that nobody can invent: `allocations` (the server's base
-# URL), `allocations_token_file`, `allocation_policy` (the policy's UUID, read by the owner with `GET /allocation-policies`)
-# and `allocation_scope` ({resourceSelectors, actions}, the create request's `requestedScope`), with
-# `allocation_resources` (the request's `initialResources`). They go here, in this file, once their values exist (only the
-# token file's path is a machine fact, and it goes in the machine file's [projects.acme]); the harness refuses a project
-# that names `allocations` without the others. Until then the step `qa` of acme cannot run, and `delivery` stays
-# `preview` here: acting on acme is not enabled by this file. The cutover of acme is the owner's decision
-# (README "Cutover of a project").
+# The step `qa` (a live check) takes its resources from the project's stand: a `[stand]` table with the `adapter`
+# (a name of port `stand`) and the adapter's own options. For the `allocation_server` adapter: `url`, `token_file`
+# (a machine fact: its path goes in the machine file's [projects.acme]), `policy` (the policy's UUID, read by the owner
+# with `GET /allocation-policies`), `scope` ({resourceSelectors, actions}, the create request's `requestedScope`) and
+# `resources` (the request's `initialResources`). They go here once their values exist. Until then the step `qa` of
+# acme has no stand, and `delivery` stays `preview` here: acting on acme is not enabled by this file. The cutover of
+# acme is the owner's decision (README "Cutover of a project").
 
 # What a delivery is, for the live check (the runbook's table): a change that touches a path of it, a `*.md` file aside,
 # needs its live check before the merge; a change that touches none is checked after it. The harness core knows none.
