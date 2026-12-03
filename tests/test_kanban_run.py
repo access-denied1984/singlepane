@@ -297,6 +297,32 @@ class KanbanRun(unittest.TestCase):
         body = kanban_run.pr_body("NT-7", "https://tracker/t/7", "## What changed\n- X.", None, None)
         self.assertTrue(body.startswith("[NT-7](https://tracker/t/7)\n"))
 
+    def test_the_clone_path_in_a_pr_text_becomes_relative(self):
+        text = f"- `{self.repo}/.venv/bin/python -m pytest` passed in {self.repo}."
+        body = kanban_run.pr_body("NT-7", "", text, None, None, repo=str(self.repo))
+        self.assertIn("`.venv/bin/python -m pytest` passed in .", body)
+        self.assertNotIn(str(self.repo), body)
+
+    def test_the_home_directory_becomes_a_tilde(self):
+        home = str(Path.home())
+        body = kanban_run.pr_body("NT-7", "", "- X.", f"cd {home} && pytest", None, repo=str(self.repo))
+        self.assertIn("cd ~ && pytest", body)
+
+    def test_another_home_path_in_a_pr_text_is_refused(self):
+        for path in (f"{Path.home()}/projects/other/.venv/bin/python", "/home/someone/x/y"):
+            with self.subTest(path=path):
+                with self.assertRaises(kanban_run.KanbanError):
+                    kanban_run.pr_body("NT-7", "", f"- ran {path}", None, None, repo=str(self.repo))
+
+    def test_a_pr_text_with_another_home_path_sends_the_run_back_to_the_worker(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        text = f"## What changed\n- ran {Path.home()}/projects/other/x"
+        self.board_set("t_1", "done", runs=[{"profile": "worker", "outcome": "review_requested",
+                                             "summary": "Done", "metadata": {"pr_text": text}}])
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        self.assertEqual(self.opened, [])
+
     # ---- the branch moved on the remote before the push
 
     def push_elsewhere(self, branch, name, content):
@@ -709,7 +735,7 @@ class KanbanRun(unittest.TestCase):
         self.deliver()
         self.merged = []
 
-    def sweep_with(self, view, gate):
+    def sweep_with(self, view, gate, fast_forward=None):
         info = {"state": "OPEN", "isDraft": False, "reviewDecision": "APPROVED", "mergeStateStatus": "CLEAN",
                 "baseRefName": "master", "headRefOid": "abc123def456", "number": 1}
         info.update(view)
@@ -719,8 +745,20 @@ class KanbanRun(unittest.TestCase):
             return gate
         kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
                          open_pr=self.open_pr, pr_view=lambda repo, url: info, gate=ask,
-                         merge=lambda repo, number, sha: self.merged.append((number, sha)))
+                         merge=lambda repo, number, sha: self.merged.append((number, sha)),
+                         fast_forward=fast_forward or (lambda repo, branch: ("current", "")))
         return asked
+
+    def test_an_own_merge_is_followed_by_the_clone_in_the_same_pass(self):
+        self.opened_run()
+        followed = []
+        follow = lambda repo, branch: followed.append((repo, branch)) or ("updated", "")
+        self.sweep_with({}, "go", follow)
+        self.assertEqual(self.merged, [(1, "abc123def456")])
+        self.assertEqual(followed, [(str(self.repo), "master")])
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["phase"], "MERGED")
+        self.sweep_with({"state": "MERGED"}, "go", follow)
+        self.assertEqual(followed, [(str(self.repo), "master")])
 
     def test_an_approved_green_pr_on_the_release_asks_to_merge_and_merges_its_reviewed_head(self):
         self.opened_run()
