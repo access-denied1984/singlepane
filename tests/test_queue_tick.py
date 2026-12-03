@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from singlepane import cli
-from singlepane.core import controls, events as inbox, queue_store, run_events
+from singlepane.core import controls, events as inbox, queue_dispatch, queue_store, run_events
 from singlepane.settings import config, workflow
 
 OLD_PRIORITY = ['pr_fix', 'comment_reply', 'colleague_review', 'card', 'epic']
@@ -257,3 +257,19 @@ def test_the_events_left_for_a_held_lock_are_handled_after_it_is_released(tmp_pa
     got = tick.run(budget=1, real_sweep=True)
     assert got == [('card', 'b', 1), ('card', 'a', 1)]
     assert all(inbox.is_done(state, e['id']) for e in inbox.read(state)[0])
+
+
+@pytest.mark.parametrize('cards,fixes', [('a', 'b'), ('b', 'a')])
+def test_one_free_slot_goes_to_the_first_kind_while_both_handlers_hold_their_locks(tmp_path, cards, fixes):
+    tick = Tick(tmp_path)
+    tick.machine = dataclasses.replace(tick.machine, event_workers=2)
+    queue(tick, {'kind': 'card', 'number': 1, 'project': cards})
+    tick.fix_numbers[fixes] = [7]
+    both_hold = threading.Barrier(2, timeout=10)
+    fill = queue_dispatch.Filler.fill
+
+    def after_both_hold(self, skip=()):
+        both_hold.wait()          # each handler holds its own project's lock before either one picks
+        return fill(self, skip)
+    with patch.object(queue_dispatch.Filler, 'fill', after_both_hold):
+        assert tick.run(budget=1, real_sweep=True) == [('fix', fixes, 7)]

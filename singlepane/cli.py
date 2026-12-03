@@ -1,5 +1,4 @@
 """The harness command line."""
-from contextlib import ExitStack
 import argparse
 import dataclasses
 import functools
@@ -804,13 +803,16 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
                         for name, limit in project_limits.items()})
     filler = queue_dispatch.Filler(store, facts, launch_entry(machine, notify, mode_file), clock=clock)
     handled = []
+    foreign = set()     # the projects whose lock another process holds when the dispatch starts: before it, no handler of this one holds any
+
+    for other in acting:
+        with event_inbox.hold(state_dir_of(other.repo), f"project:{other.name}", wait=False) as owned:
+            if not owned:
+                foreign.add(other.name)
 
     def fill(record):
-        try:
-            with ExitStack() as held:     # the lock of each other project is taken without waiting: a project another process works in is left out
-                busy = {other.name for other in acting if other.name != record["project"]
-                        and not held.enter_context(event_inbox.hold(state_dir_of(other.repo), f"project:{other.name}", wait=False))}
-                handled.extend(filler.fill(busy))
+        try:     # the lock a parallel handler of this dispatch holds is no one else's work: only the projects found held above are left out
+            handled.extend(filler.fill(foreign))
         except Exception as error:     # the filler is halted: nothing more starts in this pass
             alarms.report(f"{record['project']}: planning or starting stopped: {type(error).__name__}: {error}")
     run_events.dispatch(acting, state_dir_of, run_events.queue_table(fill), notify, workers=machine.event_workers,
