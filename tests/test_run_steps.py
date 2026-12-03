@@ -3,6 +3,7 @@
 the last board task of a run that no agent works on carries the step as a title prefix."""
 import json
 import os
+import pickle
 import shutil
 import stat
 import subprocess
@@ -70,7 +71,12 @@ class Rows(unittest.TestCase):
                   "the owner's Yes or the live check, then the merge into master": "merge.done",
                   "the forge to show the PR merged": "pr.merged",
                   "approval, green checks and the owner's Yes": "pr.merged",
-                  "the orchestrator's decision on the open findings": "board.task_done"}
+                  "the orchestrator's decision on the open findings": "board.task_done",
+                  "the owner's Yes, then the push": "pr.opened",
+                  "the merge into master": "merge.done",
+                  "the merge into the batch branch batch/ac-1": "merge.done",
+                  "the merge of the batch into master": "merge.done",
+                  "the live check after the merge into master": "check.finished"}
         for n, text in enumerate(before):
             run_file(self.dir, f"acme-{n}", step=step("pr_open", expect=text))
         by_run = {r["run"]: r["expect"] for r in self.rows()}
@@ -369,10 +375,27 @@ class RealPaths(unittest.TestCase):
         kanban_run.write(self.state_dir, s, phase="NO_CHANGES", step="run_end")
         os.environ["HARNESS_HERMES"] = good
         self.assertEqual(self.title(), f"[verify] {self.bare}")           # the run is over and shows a step
-        kanban_run.STEP_HOOK = None                                        # a new process: nothing in memory
-        self.sweep()
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["titled"]["step"], "verify")
+        # a new process: its own interpreter reads the run file and the board, no hook and no state of ours in memory
+        code = ("import sys\n"
+                "from pathlib import Path\n"
+                "from types import SimpleNamespace\n"
+                "from singlepane.core import kanban_run, run_events\n"
+                "assert kanban_run.STEP_HOOK is None\n"
+                "state = Path(sys.argv[1])\n"
+                "import pickle\n"
+                "project = pickle.loads(Path(sys.argv[2]).read_bytes())\n"
+                "queued = run_events.enqueue_reconcile([project], lambda repo: state)\n"
+                "assert len(queued) == 1, queued\n"
+                "run_events.sweep([project], lambda repo: state, lambda p: None, print, latest_release=lambda p: None)\n")
+        saved = self.dir / "project.pickle"
+        saved.write_bytes(pickle.dumps(self.project))
+        done = subprocess.run([sys.executable, "-c", code, str(self.state_dir), str(saved)],
+                              capture_output=True, text=True, cwd=ROOT, env=os.environ)
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.title(), self.bare)
         self.assertIsNone(kanban_run.load(self.state_dir, "nt-7")["titled"]["step"])
+        self.assertFalse(run_steps.owes_title(kanban_run.load(self.state_dir, "nt-7")))      # the cleanup is kept
 
 
 class Expects(unittest.TestCase):

@@ -268,8 +268,16 @@ LEGACY_EXPECTS = {
     "the PR's review and merge": "pr.merged",
     "approval, green checks and the owner's Yes": "pr.merged",
     "the forge to show the PR merged": "pr.merged",
+    "the owner's Yes, then the push": "pr.opened",
 }
-LEGACY_EXPECT_PREFIXES = {"the owner's Yes or the live check, then the merge into ": "merge.done"}
+# Texts that ended in a target or a batch branch.
+LEGACY_EXPECT_PREFIXES = {
+    "the owner's Yes or the live check, then the merge into ": "merge.done",
+    "the merge into the batch branch ": "merge.done",
+    "the merge of the batch into ": "merge.done",
+    "the merge into ": "merge.done",
+    "the live check after the merge into ": "check.finished",
+}
 
 
 def expect_name(expect):
