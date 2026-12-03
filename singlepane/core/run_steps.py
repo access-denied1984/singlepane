@@ -83,6 +83,11 @@ def retitle(task, step):
     return True
 
 
+def owes_title(s):
+    """Whether the run's board task still shows a step the run no longer has (a prefix that could not be taken off)."""
+    return (s.get("titled") or {}).get("step") != shown_step(s) and bool((s.get("titled") or {}).get("step"))
+
+
 def sync_title(state_dir, s):
     """Makes the title of the run's last board task show the step of the run (see the module); a task that an
     earlier step prefixed and that is no longer the last one is cleaned too. The step shown is kept on the run

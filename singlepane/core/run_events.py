@@ -238,7 +238,7 @@ class Handlers:
             if info.get("headRefOid") and (s.get("pr") or {}).get("head") != info["headRefOid"]:
                 write(state_dir, s, pr=kanban_run.with_head(s, info["headRefOid"]))        # a push the run did not make
             if (s.get("step") or {}).get("name") != "merge_wait":
-                write(state_dir, s, step="merge_wait", expect="approval, green checks and the owner's Yes")
+                write(state_dir, s, step="merge_wait", expect="pr.merged")
             merged = False
             try:
                 merged = kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
@@ -404,7 +404,7 @@ def enqueue_reconcile(projects, state_dir_of, generation=None, queue=()):
                     appended.append(record)
         for path in kanban_run.run_files(state_dir):
             s = json.loads(path.read_text())
-            if s.get("phase") in ENDED and not owes(project, s):
+            if s.get("phase") in ENDED and not owes(project, s) and not run_steps.owes_title(s):
                 continue
             record = events.event("reconcile", "reconcile.subject", project.name, subject_of(s),
                                   {"generation": generation}, run=s.get("id") or path.stem)

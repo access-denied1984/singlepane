@@ -1408,6 +1408,15 @@ def run_workflow_show(machine, name, as_json):
 
 
 def main(argv=None):
+    """Runs the command with the board showing the steps of the runs it moves (`run_steps.sync_title`)."""
+    before, kanban_run.STEP_HOOK = kanban_run.STEP_HOOK, run_steps.sync_title
+    try:
+        return run(argv)
+    finally:
+        kanban_run.STEP_HOOK = before
+
+
+def run(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["run-until"]:
         return run_until.main(argv[1:])   # its own options, a command after `--`

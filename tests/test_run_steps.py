@@ -10,10 +10,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from singlepane.core import kanban_run, run_steps  # noqa: E402
+from singlepane.core import kanban_run, run_events, run_steps  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
 
@@ -44,23 +45,23 @@ class Rows(unittest.TestCase):
         return run_steps.rows("acme", self.dir)
 
     def test_each_delivery_step_is_a_row_with_what_it_waits_for(self):
-        for run_id, name, expect in (("acme-1", "verify", "the exit code of the project check"),
-                                     ("acme-2", "pr_open", "the PR's review and merge"),
-                                     ("acme-3", "merge_wait", "approval, green checks and the owner's Yes"),
+        for run_id, name, expect in (("acme-1", "verify", "check.finished"),
+                                     ("acme-2", "pr_open", "pr.merged"),
+                                     ("acme-3", "merge_wait", "approval, green checks and pr.merged"),
                                      ("acme-4", "merging", "the forge to show the PR merged")):
             run_file(self.dir, run_id, step=step(name, expect=expect), attempts=[attempt(1, "worker")])
         self.assertEqual({r["run"]: (r["step"], r["expect"]) for r in self.rows()},
-                         {"acme-1": ("verify", "the exit code of the project check"),
-                          "acme-2": ("pr_open", "the PR's review and merge"),
-                          "acme-3": ("merge_wait", "approval, green checks and the owner's Yes"),
+                         {"acme-1": ("verify", "check.finished"),
+                          "acme-2": ("pr_open", "pr.merged"),
+                          "acme-3": ("merge_wait", "approval, green checks and pr.merged"),
                           "acme-4": ("merging", "the forge to show the PR merged")})
 
     def test_a_row_has_the_run_project_card_since_and_the_last_attempt(self):
-        run_file(self.dir, "acme-3", step=step("merge_wait", "2026-12-03T11:30:00Z", "the owner's Yes"),
+        run_file(self.dir, "acme-3", step=step("merge_wait", "2026-12-03T11:30:00Z", "pr.merged"),
                  attempts=[attempt(1, "worker"), attempt(2, "reviewer", "t_2", "review")], tasks=["t_1", "t_2"])
         [row] = self.rows()
         self.assertEqual(row, {"run": "acme-3", "project": "acme", "card": 21, "step": "merge_wait",
-                               "since": "2026-12-03T11:30:00Z", "expect": "the owner's Yes",
+                               "since": "2026-12-03T11:30:00Z", "expect": "pr.merged",
                                "attempt": {"attempt": 2, "role": "reviewer", "state": "review", "board_task": "t_2"}})
 
     def test_a_run_with_no_attempt_has_a_null_attempt(self):
@@ -68,13 +69,13 @@ class Rows(unittest.TestCase):
         self.assertIsNone(self.rows()[0]["attempt"])
 
     def test_the_step_is_read_from_the_file_after_a_restart(self):
-        s = run_file(self.dir, "acme-1", phase="RUNNING", step=step("agent:worker", expect="the board task's review"))
-        kanban_run.write(self.dir, s, step="merging", expect="the merge into master")
+        s = run_file(self.dir, "acme-1", phase="RUNNING", step=step("agent:worker", expect="board.task_done"))
+        kanban_run.write(self.dir, s, step="merging", expect="merge.done")
         code = ("import sys, json; from singlepane.core import run_steps; "
                 "print(json.dumps(run_steps.rows('acme', sys.argv[1])))")
         done = subprocess.run([sys.executable, "-c", code, str(self.dir)], capture_output=True, text=True, cwd=ROOT)
         [row] = json.loads(done.stdout)
-        self.assertEqual((row["step"], row["expect"]), ("merging", "the merge into master"))
+        self.assertEqual((row["step"], row["expect"]), ("merging", "merge.done"))
         self.assertRegex(row["since"], r"^\d{4}-\d\d-\d\dT")
 
     def test_a_run_that_is_over_is_not_listed(self):
@@ -98,10 +99,10 @@ class Rows(unittest.TestCase):
         self.assertEqual(self.rows(), [])
 
     def test_a_line_names_the_run_the_step_and_what_it_waits_for(self):
-        run_file(self.dir, "acme-3", step=step("merge_wait", "2026-12-03T11:30:00Z", "the owner's Yes"),
+        run_file(self.dir, "acme-3", step=step("merge_wait", "2026-12-03T11:30:00Z", "pr.merged"),
                  attempts=[attempt(2, "reviewer", "t_2", "review")])
         [line] = [run_steps.line(r) for r in self.rows()]
-        for part in ("acme-3", "merge_wait", "12-03 11:30", "the owner's Yes", "#21"):
+        for part in ("acme-3", "merge_wait", "12-03 11:30", "pr.merged", "#21"):
             self.assertIn(part, line)
 
 
@@ -166,7 +167,7 @@ class Sync(unittest.TestCase):
         s = run_file(self.state, "acme-1", step=step("merge_wait"))
         run_steps.sync_title(self.state, s)
         self.assertEqual(self.title(), "[merge_wait] SP-21 Make X fast")
-        kanban_run.write(self.state, s, step="agent:reviewer", expect="the board task's review")
+        kanban_run.write(self.state, s, step="agent:reviewer", expect="board.task_done")
         run_steps.sync_title(self.state, s)
         self.assertEqual(self.title(), "SP-21 Make X fast")
 
@@ -187,7 +188,7 @@ class Sync(unittest.TestCase):
     def test_the_next_step_replaces_the_prefix(self):
         s = run_file(self.state, "acme-1", step=step("verify"))
         run_steps.sync_title(self.state, s)
-        kanban_run.write(self.state, s, step="pr_open", expect="the PR's review and merge")
+        kanban_run.write(self.state, s, step="pr_open", expect="pr.merged")
         run_steps.sync_title(self.state, s)
         self.assertEqual(self.title(), "[pr_open] SP-21 Make X fast")
 
@@ -214,6 +215,74 @@ class Sync(unittest.TestCase):
         s = run_file(self.state, "acme-1", step=step("verify"), tasks=[])
         run_steps.sync_title(self.state, s)
         self.assertFalse(self.log.exists())
+
+
+class HookedBoard(Sync):
+    """The command line's wiring: a write that changes a run's step shows it on the board, with no call of ours."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, kanban_run, "STEP_HOOK", kanban_run.STEP_HOOK)
+        kanban_run.STEP_HOOK = run_steps.sync_title
+
+    def test_a_long_step_is_on_the_board_while_it_runs(self):
+        s = run_file(self.state, "acme-1", step=step("agent:worker"))
+        seen = []
+        for name in ("verify", "merging"):
+            kanban_run.write(self.state, s, step=name, expect="check.finished")
+            seen.append(self.title())          # what the board shows as soon as the step is entered
+        self.assertEqual(seen, ["[verify] SP-21 Make X fast", "[merging] SP-21 Make X fast"])
+
+    def test_the_end_of_the_run_and_a_new_attempt_take_the_prefix_off(self):
+        s = run_file(self.state, "acme-1", step=step("agent:worker"))
+        kanban_run.write(self.state, s, step="pr_open", expect="pr.merged")
+        kanban_run.write(self.state, s, attempt={"role": "reviewer", "board_task": "t_1"})
+        self.assertEqual(self.title(), "SP-21 Make X fast")
+        kanban_run.write(self.state, s, step="merge_wait", expect="pr.merged")
+        kanban_run.write(self.state, s, phase="MERGED", step="run_end")
+        self.assertEqual(self.title(), "SP-21 Make X fast")
+
+    def test_a_failing_hook_does_not_stop_the_write(self):
+        kanban_run.STEP_HOOK = lambda *a: 1 / 0
+        s = run_file(self.state, "acme-1", step=step("agent:worker"))
+        kanban_run.write(self.state, s, step="verify", expect="check.finished")
+        self.assertEqual(kanban_run.load(self.state, "acme-1")["step"]["name"], "verify")
+
+    def test_a_prefix_that_could_not_be_taken_off_at_the_end_is_taken_off_by_a_later_pass(self):
+        s = run_file(self.state, "acme-1", step=step("agent:worker"))
+        kanban_run.write(self.state, s, step="verify", expect="check.finished")
+        good = os.environ["HARNESS_HERMES"]
+        os.environ["HARNESS_HERMES"] = "/nonexistent/hermes"
+        kanban_run.write(self.state, s, phase="NO_CHANGES", step="run_end")
+        self.assertEqual(self.title(), "[verify] SP-21 Make X fast")
+        project = SimpleNamespace(name="acme", repo=self.dir / "repo", statuses={}, delivery="pr")
+        again = run_events.enqueue_reconcile([project], lambda repo: self.state)      # the run is over, the prefix is not
+        self.assertEqual(len(again), 1)
+        os.environ["HARNESS_HERMES"] = good
+        run_steps.sync_title(self.state, kanban_run.load(self.state, "acme-1"))       # a new process reads the file
+        self.assertEqual(self.title(), "SP-21 Make X fast")
+        self.assertEqual(run_events.enqueue_reconcile([project], lambda repo: self.state, generation="2"), [])
+
+    def test_a_run_over_with_a_clean_title_is_not_swept(self):
+        run_file(self.state, "acme-1", phase="NO_CHANGES", step=step("run_end"))
+        project = SimpleNamespace(name="acme", repo=self.dir / "repo", statuses={}, delivery="pr")
+        self.assertEqual(run_events.enqueue_reconcile([project], lambda repo: self.state), [])
+
+
+class Expects(unittest.TestCase):
+    def test_every_step_the_code_writes_expects_an_event_name(self):
+        import re
+        found = set()
+        for name in ("kanban_run.py", "local_delivery.py", "run_events.py"):
+            found |= set(re.findall(r'expect=(f?"[^"]*")', (ROOT / "singlepane" / "core" / name).read_text()))
+        names = {f.lstrip("f").strip('"') for f in found}
+        self.assertTrue(names)
+        self.assertEqual(names - set(kanban_run.EXPECTS), set())
+
+    def test_an_agent_step_expects_the_board_task_to_finish(self):
+        s = {"attempts": []}
+        kanban_run.begin_attempt(s, "worker", "t_1")
+        self.assertEqual(s["step"]["expect"], "board.task_done")
 
 
 class Status(unittest.TestCase):
@@ -246,7 +315,7 @@ key = "AC"
                               capture_output=True, text=True, timeout=60, cwd=ROOT)
 
     def test_json_has_the_pools_and_the_runs(self):
-        run_file(self.state, "acme-3", step=step("merge_wait", expect="the owner's Yes"),
+        run_file(self.state, "acme-3", step=step("merge_wait", expect="pr.merged"),
                  attempts=[attempt(1, "worker")])
         done = self.cli("status", "--json")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -255,15 +324,15 @@ key = "AC"
         self.assertIn("open", out["pools"][0])
         [row] = out["runs"]
         self.assertEqual((row["run"], row["project"], row["card"], row["step"], row["expect"]),
-                         ("acme-3", "acme", 21, "merge_wait", "the owner's Yes"))
+                         ("acme-3", "acme", 21, "merge_wait", "pr.merged"))
         self.assertEqual(row["attempt"]["role"], "worker")
 
     def test_json_without_runs_has_an_empty_list(self):
         self.assertEqual(json.loads(self.cli("status", "--json").stdout)["runs"], [])
 
     def test_the_table_has_a_line_per_live_run(self):
-        run_file(self.state, "acme-3", step=step("merge_wait", expect="the owner's Yes"))
-        run_file(self.state, "acme-4", step=step("verify", expect="the exit code"), card=22)
+        run_file(self.state, "acme-3", step=step("merge_wait", expect="pr.merged"))
+        run_file(self.state, "acme-4", step=step("verify", expect="check.finished"), card=22)
         run_file(self.state, "acme-5", phase="MERGED", step=step("run_end"), card=23)
         done = self.cli("status")
         self.assertEqual(done.returncode, 0, done.stderr)
