@@ -15,6 +15,8 @@ and the key in the message. Each effective value remembers the layer it came fro
     `limits.reconcile.*`   the sleep gap of the reconcile pass
     `limits.queue.*`       the order of a card the tracker gives no rank
     `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
+    `stand.*`              core/stand_route.py: who hears of a stand lease the stand cannot confirm (`on_unknown`: a
+                           workflow target; `owner` today, role targets come with the role routes)
 """
 import re
 import tomllib
@@ -109,6 +111,7 @@ SCHEMA = {
     "merge.requires": requires,
     "merge.after_push": choice("reset", "keep_if_clean_base_merge"),
     "merge.on_reset": on_reset,
+    "stand.on_unknown": choice("owner"),
 }
 PATHS = tuple(SCHEMA)
 SECTIONS = {".".join(path.split(".")[:n]) for path in PATHS for n in range(1, len(path.split(".")))}
@@ -139,7 +142,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "merge"):
+        for root in ("limits", "merge", "stand"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):

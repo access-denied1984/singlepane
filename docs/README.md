@@ -129,6 +129,13 @@ replaced by it, which is how a production project is enabled (a machine-file cha
   in the machine file (all five or none). These keys are the old form: the stand of the step is a `stand` table with the
   adapter's name (`adapter = "none"` or `"allocation_server"`) and its options (`url`, `token_file`, `policy`, `scope`,
   `resources`); when it is present the old keys are ignored.
+  The lease of the stand is kept by the port layer (`ports/stand_leases.py`), not by the step: it is stored on the run
+  attempt as `{idempotency_key, state: requested | allocated | released | unconfirmed, lease_id?, lease_until?, head}`, the
+  key and `requested` before the allocation request and the answer after it, so a restart repeats an unanswered request
+  under the same key and asks the stand for the status of a stored lease (active: used again; gone: released, then a new
+  key; unknown: routed). A release is `released` only on the stand's read-back; an unconfirmed one stays recorded and is
+  routed once. Both go to the workflow target `[workflow.stand] on_unknown` (`owner`, the default and only value now:
+  an open owner item of the run with the lease evidence, closed when the stand confirms the release).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
   journal and the remote's refs (it refuses a non-loopback API).

@@ -7,13 +7,18 @@ was asked for; a head or a stage that changed voids the earlier step. The board 
 """
 import json
 import re
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane.adapters import allocation_server  # noqa: E402
 from singlepane.core import qa_step  # noqa: E402
+from singlepane.ports import stand  # noqa: E402
+from fakes.allocation_api import (  # noqa: E402,F401
+    ACTIONS, CREATE_KEYS, KINDS, POLICY, REQUEST_KEY, RESOURCES, SCOPE, SLUG, UUID, WORLD, Server, accepted, create_refusal)
 from singlepane.settings.config import Project  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
@@ -45,138 +50,11 @@ class Board:
         return args[args.index("--body") + 1]
 
 
-POLICY = "11111111-1111-4111-8111-111111111111"
-WORLD = "22222222-2222-4222-8222-222222222222"
-SCOPE = {"resourceSelectors": [{"kind": "world", "ids": [WORLD]}], "actions": ["game.read", "game.operate"]}
-RESOURCES = [{"requestKey": "world", "type": "world", "source": {"kind": "template", "version": 1, "selector": "grant-default"},
-              "spec": {"name": "check-world"}}]
-CREATE_KEYS = {"schemaVersion", "purpose", "externalRef", "policyId", "requestedScope", "initialResources"}
-UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
-SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-REQUEST_KEY = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
-KINDS = {"world", "game", "server", "service", "workspace", "gateway", "farm", "template", "artifact"}
-ACTIONS = {"game.read", "game.operate", "results.read", "events.read"}
-
-
-def create_refusal(headers, body):
-    """`(status, code)` the real `POST /allocations` gives, or None when it accepts: the `Idempotency-Key` check of
-    allocations.service.create, then `createAllocationSchema` (contract/src/allocations.ts, strict) with the
-    resource registry of contract/src/resource-requests.ts (`world`/`template` takes a `grant-default` or a
-    `templateId` source and a copy spec: a required slug `name`), then the selector a pool cannot satisfy."""
-    key = (headers or {}).get("Idempotency-Key")
-    if not key or not key.strip() or len(key) > 200:
-        return 400, "idempotency_key_required"
-    bad = (400, "invalid_allocation")
-    if not isinstance(body, dict) or not body.keys() <= CREATE_KEYS or not {"schemaVersion", "purpose", "policyId", "requestedScope"} <= body.keys():
-        return bad
-    if body["schemaVersion"] != 1 or not isinstance(body["purpose"], str) or not 1 <= len(body["purpose"]) <= 200:
-        return bad
-    ref = body.get("externalRef", {"namespace": "x", "key": "x"})
-    if not isinstance(ref, dict) or not ref.keys() <= {"namespace", "key", "url"} or not all(
-            isinstance(ref.get(k), str) and 1 <= len(ref[k]) <= 200 for k in ("namespace", "key")):
-        return bad
-    if not isinstance(body["policyId"], str) or not UUID.match(body["policyId"]):
-        return bad
-    scope = body["requestedScope"]
-    if not isinstance(scope, dict) or set(scope) != {"resourceSelectors", "actions"} or not isinstance(scope["actions"], list) \
-            or not set(scope["actions"]) <= ACTIONS or len(set(scope["actions"])) != len(scope["actions"]):
-        return bad
-    for selector in scope["resourceSelectors"]:
-        if not isinstance(selector, dict) or not selector.keys() <= {"kind", "ids", "poolId"} or selector.get("kind") not in KINDS \
-                or ("ids" not in selector and "poolId" not in selector):
-            return bad
-        if "ids" in selector and (not isinstance(selector["ids"], list) or not selector["ids"]
-                                  or not all(isinstance(i, str) and UUID.match(i) for i in selector["ids"])):
-            return bad
-        if "poolId" in selector and not (isinstance(selector["poolId"], str) and UUID.match(selector["poolId"])):
-            return bad
-    requests = body.get("initialResources", [])
-    if not isinstance(requests, list) or len(requests) > 100:
-        return bad
-    for request in requests:
-        if not isinstance(request, dict) or not request.keys() <= {"requestKey", "type", "source", "spec", "placement", "dependsOn", "references"} \
-                or not isinstance(request.get("requestKey"), str) or not REQUEST_KEY.match(request["requestKey"]):
-            return bad
-        source, spec = request.get("source"), request.get("spec")
-        if request.get("type") != "world" or not isinstance(source, dict) or source.get("kind") != "template" or source.get("version") != 1:
-            return bad                                   # only world/template is registered here
-        if source.keys() not in ({"kind", "version", "selector"}, {"kind", "version", "templateId"}) \
-                or source.get("selector", "grant-default") != "grant-default" or not UUID.match(source.get("templateId", WORLD)):
-            return bad
-        if not isinstance(spec, dict) or not spec.keys() <= {"name", "worldName", "realm", "snapshotOf"} \
-                or not isinstance(spec.get("name"), str) or not 1 <= len(spec["name"]) <= 64 or not SLUG.match(spec["name"]):
-            return bad
-    if len({r["requestKey"] for r in requests}) != len(requests):
-        return bad
-    if any("poolId" in s for s in scope["resourceSelectors"]):
-        return 409, "capability_unavailable"
-    return None
-
-
-def accepted(body, count):
-    """`resources`: one `ContainerMutationAccepted` per `initialResources`, in order (allocations.service.create)."""
-    return [{"requestKey": r["requestKey"], "containerId": f"c-{r['requestKey']}", "operationId": f"op-{count}-{i}",
-             "state": "waiting_executor"} for i, r in enumerate(body.get("initialResources") or [])]
-
-
-class Server:
-    """The real allocation API of acme (contract/src/allocations.ts, allocations.controller.ts): the strict create body
-    (`schemaVersion`, `purpose`, `policyId`, `requestedScope`, `externalRef`), the answer `{allocation: {id, ...},
-    resources}`, a heartbeat that takes `{}` and nothing else, DELETE of the id. `down` makes a DELETE fail."""
-
-    def __init__(self):
-        self.calls, self.headers, self.alive, self.count, self.delete_status = [], [], set(), 0, 200
-        self.closed = set()                         # what a DELETE has closed: the read-back says `closed` for it
-        self.keys, self.down = {}, False            # Idempotency-Key -> (digest, id), like the server's allocation rows
-
-    def __call__(self, method, url, body=None, token=None, headers=None):
-        self.calls.append((method, url.split("//", 1)[1].split("/", 1)[1], body, token))
-        self.headers.append(dict(headers or {}))
-        if self.down:
-            raise qa_step.QaError(f"{method} {url}: connection refused")
-        path = url.rsplit("/allocations", 1)[1]
-        if method == "POST" and path == "":
-            refusal = create_refusal(headers, body)
-            if refusal:
-                return refusal[0], {"code": refusal[1]}
-            key, digest = headers["Idempotency-Key"], json.dumps(body, sort_keys=True)
-            if key in self.keys:                    # a repeat of the key: the earlier Allocation, open or not
-                prior, known = self.keys[key]
-                return (200, {"allocation": {"id": known, "state": "active"}, "resources": accepted(body, 0)}) if prior == digest \
-                    else (409, {"code": "idempotency_conflict"})
-            self.count += 1
-            self.alive.add(f"a-{self.count}")
-            self.keys[key] = (digest, f"a-{self.count}")
-            return 201, {"allocation": {"id": f"a-{self.count}", "state": "active"}, "resources": accepted(body, self.count)}
-        alloc = path.split("/")[1]
-        if method == "GET":
-            if alloc in self.alive or alloc in self.closed:
-                return 200, {"allocation": {"id": alloc, "state": "active" if alloc in self.alive else "closed",
-                                            "pendingOperationIds": [], "cleanupBlockers": []}}
-            return 404, {}
-        if method == "POST":
-            if body != {}:
-                return 400, {"code": "invalid_allocation_heartbeat"}
-            return (200, {}) if alloc in self.alive else (404, {})
-        if self.delete_status >= 400:
-            return self.delete_status, {}
-        if alloc in self.alive:
-            self.alive.discard(alloc)
-            self.closed.add(alloc)
-        return 200, {}
-
-    def expire(self):
-        """The server ran the lease out: it reads back `closed` with its cleanup done, as after a DELETE."""
-        self.closed |= self.alive
-        self.alive.clear()
-
-    def verbs(self):
-        return [(m, p) for m, p, *_ in self.calls]
-
-
 class StepCase(unittest.TestCase):
     def setUp(self):
         self.board, self.server, self.saved = Board(), Server(), []
+        self.state_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.state_dir, True)
         self.state = {"id": "acme-9", "ref": "ACME-9", "number": 9, "title": "Check", "worktree": "/w/acme-9",
                     "worker": "claude-a", "reviewer": "codex-r", "target": "master", "tasks": ["t_0"]}
         self.project = Project(name="p", repo="/r", key="acme", allocations="https://stand:9000",
@@ -184,9 +62,9 @@ class StepCase(unittest.TestCase):
 
     def step(self, project=None, run=None, **kw):
         kw.setdefault("http", self.server)
-        return qa_step.BoardQa(project or self.project, "/state", run if run is not None else self.state,
+        kw.setdefault("save", lambda s: self.saved.append(json.dumps(s)))
+        return qa_step.BoardQa(project or self.project, self.state_dir, run if run is not None else self.state,
                                      scenario=CARD, kanban=self.board.kanban, board_task=self.board.board_task,
-                                     save=lambda s: self.saved.append(json.dumps(s)),
                                      taken=kw.pop("taken", ()), qa=kw.pop("qa", self.chosen), **kw)
 
     def chosen(self, taken):
@@ -211,41 +89,6 @@ class Start(StepCase):
         self.assertEqual(self.state["qa"]["allocation"], "a-1")
         self.assertEqual(self.state["qa"]["profile"], "qa-profile")     # what holds an endpoint pool's cap
 
-    def test_the_create_request_carries_the_idempotency_key_and_the_resources_the_server_is_to_hand_out(self):
-        step = self.step()
-        step(HEAD, "before")
-        (headers,), (body,) = self.server.headers[:1], [self.server.calls[0][2]]
-        self.assertTrue(headers["Idempotency-Key"].strip())
-        self.assertIn(HEAD, headers["Idempotency-Key"])
-        self.assertEqual(body["initialResources"], RESOURCES)
-        self.assertIn("c-world", self.board.body())             # what the server accepted, not an empty list
-
-    def test_a_server_that_wants_the_key_refuses_a_request_without_it_and_the_step_sends_it_again_the_same(self):
-        self.step()(HEAD, "before")
-        again = {k: v for k, v in self.state.items() if k != "qa"}
-        self.step(run=again)(HEAD, "before")
-        self.assertEqual(self.server.headers[0], self.server.headers[1])   # a retry is the same request to the server
-
-    def test_the_project_settings_of_the_tests_are_a_request_the_real_contract_accepts(self):
-        headers = {"Idempotency-Key": "k"}
-        body = {"schemaVersion": 1, "purpose": "p", "policyId": POLICY, "requestedScope": SCOPE, "initialResources": RESOURCES}
-        self.assertIsNone(create_refusal(headers, body))
-        for name, broken in (("a spec without the name", [{**RESOURCES[0], "spec": {}}]),
-                             ("a pool selector", None), ("no key", None), ("no resources key slug", [{**RESOURCES[0], "requestKey": "World"}])):
-            with self.subTest(name):
-                if name == "a pool selector":
-                    refused = create_refusal(headers, {**body, "requestedScope": {**SCOPE, "resourceSelectors": [{"kind": "world", "poolId": WORLD}]}})
-                    self.assertEqual(refused, (409, "capability_unavailable"))
-                elif name == "no key":
-                    self.assertEqual(create_refusal({}, body), (400, "idempotency_key_required"))
-                else:
-                    self.assertEqual(create_refusal(headers, {**body, "initialResources": broken}), (400, "invalid_allocation"))
-
-    def test_a_server_without_the_key_header_is_refused_by_the_fake_like_the_real_one(self):
-        status, answer = self.server("POST", "https://stand:9000/allocations",
-                                     {"schemaVersion": 1, "purpose": "x", "policyId": POLICY, "requestedScope": SCOPE})
-        self.assertEqual((status, answer), (400, {"code": "idempotency_key_required"}))
-
     def test_a_second_pass_while_the_qa_works_heartbeats_and_creates_nothing_more(self):
         step = self.step()
         step(HEAD, "before")
@@ -265,7 +108,7 @@ class Start(StepCase):
         self.assertEqual(self.server.calls[0][3], "s3cret")
         bare = Project(name="p", repo="/r", key="acme")
         run = {k: v for k, v in self.state.items() if k != "qa"}
-        qa_step.BoardQa(bare, "/state", run, scenario=CARD, kanban=self.board.kanban,
+        qa_step.BoardQa(bare, self.state_dir, run, scenario=CARD, kanban=self.board.kanban,
                               board_task=self.board.board_task, http=self.server, save=lambda s: None, qa=self.chosen)(HEAD, "after")
         self.assertEqual(len(self.server.calls), 1)                 # the second project has nothing to allocate
         self.assertNotIn("allocation", run["qa"])
@@ -407,7 +250,7 @@ class Refused(StepCase):
         def gone(method, url, body=None, token=None, headers=None):
             calls.append(method)
             if method == "DELETE":
-                raise qa_step.QaError("DELETE: connection refused")
+                raise stand.StandError("unreachable", "DELETE: connection refused")
             return self.server(method, url, body, token, headers)
         step = self.step(http=gone)
         step(HEAD, "before")
@@ -436,25 +279,6 @@ class Refused(StepCase):
         self.assertEqual(self.state["qa"]["task"], "t_2")
         self.assertNotIn("verdict", self.state["qa"])
         self.assertEqual(self.server.alive, {"a-2"})
-
-    def test_a_project_with_a_server_and_no_policy_or_scope_asks_nothing(self):
-        for kw in ({"allocation_policy": None}, {"allocation_scope": {}}, {"allocation_resources": []}):
-            with self.subTest(kw=kw):
-                self.setUp()
-                project = Project(name="p", repo="/r", key="acme", allocations="https://stand:9000",
-                                  **{"allocation_policy": POLICY, "allocation_scope": SCOPE,
-                                     "allocation_resources": RESOURCES, **kw})
-                with self.assertRaises(qa_step.QaError) as stopped:
-                    self.step(project)(HEAD, "before")
-                self.assertIn("allocation_", str(stopped.exception))
-                self.assertEqual((self.server.calls, self.board.created), ([], []))
-
-    def test_the_answer_of_the_real_server_nests_the_allocation_and_a_refusal_is_quoted(self):
-        def refusing(method, url, body=None, token=None, headers=None):
-            return 400, {"code": "invalid_allocation", "errors": [{"path": ["policyId"]}]}
-        with self.assertRaises(qa_step.QaError) as stopped:
-            self.step(http=refusing)(HEAD, "before")
-        self.assertIn("invalid_allocation", str(stopped.exception))
 
 
 class Voided(StepCase):
@@ -575,7 +399,7 @@ class Voided(StepCase):
             if broken["on"]:
                 raise RuntimeError("hermes kanban create failed")
             return real(*args)
-        step = qa_step.BoardQa(self.project, "/state", self.state, scenario=CARD, kanban=kanban,
+        step = qa_step.BoardQa(self.project, self.state_dir, self.state, scenario=CARD, kanban=kanban,
                                      board_task=self.board.board_task, save=lambda s: self.saved.append(json.dumps(s)),
                                      taken=(), http=self.server, qa=self.chosen)
         with self.assertRaises(RuntimeError):
