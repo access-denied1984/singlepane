@@ -71,6 +71,21 @@ read back from `hermes cron list`). The time of each reconcile is kept in `recon
 `singlepane watch` runs one reconcile at once when that time is more than twice `reconcile_every` ago (the machine
 slept through the timer).
 
+## GitHub as a source (`singlepane watch`)
+After a feed's ETag changes (and once at start) the watch reads, per GitHub repository, `gh pr list --state all
+--author @me --search "updated:>=<cursor>"` plus every PR a live run holds (a merged PR is not in an open list), and
+appends `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed` and `pr.review_activity` events with ids taken from
+the facts (PR number, head or merge commit, newest unanswered comment). No cursor: every open PR of the owner. The
+cursor and the last head of each open PR are kept in `events/github-state.json` and move only after the events were
+appended, so a crash re-reads the same window and repeats the same ids. `pr.review_activity` counts unresolved review
+threads (GraphQL, paginated) whose last comment is not the owner's. The list is read in order of update; a page that
+fills the limit moves the cursor to its newest update and the next page starts there, so a long list is read to the end.
+A GitHub that does not answer, an answer that is not JSON, a GraphQL answer with `errors` or missing parts, or a page
+that cannot be completed leaves the cursor where the last complete page put it and appends `reconcile.subject` for the
+live runs of the project (the same generation for the whole outage). A read that failed is made again on the next
+pass though GitHub then answers 304, and the ETags are learned before the initial read, so a change in between is not
+lost. A repository that cannot be named at start is asked again and reconciled meanwhile. The events of these kinds have no handler yet: they are recorded as handled.
+
 ## Commands
 `singlepane events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
 `retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. `singlepane reconcile`, the tick and

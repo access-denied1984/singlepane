@@ -284,7 +284,7 @@ class Timer(base.Setup):
 
     def test_the_timer_command_shows_the_schedule_it_reads_back(self):
         with mock.patch.object(reconcile, "current_schedule", return_value="every 15m"), mock.patch("builtins.print") as shown:
-            self.assertEqual(cli.run_timer(SimpleNamespace(reconcile_every=15), show=True), 0)
+            self.assertEqual(cli.run_timer(SimpleNamespace(reconcile_every=15, projects={}), show=True), 0)
         shown.assert_called_with("harness-tick: every 15m (wanted every 15m)")
 
     def test_the_script_the_job_runs_calls_reconcile(self):
@@ -331,7 +331,7 @@ class Sleep(base.Setup):
                 clock[0] += 3 * 15 * 60 if len(slept) == 1 else seconds       # the machine slept through the first one
                 if len(slept) == 3:
                     raise StopIteration
-            machine = SimpleNamespace(reconcile_every=15)
+            machine = SimpleNamespace(reconcile_every=15, projects={})
             with pytest.raises(StopIteration):
                 watch.run(machine, sleep=sleep, config="/c/machine.toml", now=lambda: clock[0],
                           last=lambda path: fired[-1] if fired else 10_000.0,
@@ -348,6 +348,6 @@ class Sleep(base.Setup):
                 if clock[0] > 10_300:
                     raise StopIteration
             with pytest.raises(StopIteration):
-                watch.run(SimpleNamespace(reconcile_every=15), sleep=sleep, config="/c/machine.toml",
+                watch.run(SimpleNamespace(reconcile_every=15, projects={}), sleep=sleep, config="/c/machine.toml",
                           now=lambda: clock[0], last=lambda path: 10_000.0, reconcile_now=lambda: fired.append(1))
         assert fired == []

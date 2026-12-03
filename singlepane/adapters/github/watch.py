@@ -1,6 +1,7 @@
 """GitHub watch (`singlepane watch`, a user service): instead of a public webhook, conditional requests to the owner's
 notifications and to each project repository's events. GitHub answers 304 to an unchanged ETag without counting
-it against the rate limit; a new ETag means something happened (a comment, a review, a push, a merge), and one
+it against the rate limit; a new ETag means something happened (a comment, a review, a push, a merge): the pull
+requests it concerns become `pr.*` events first (`pr_events.py`), then one
 `singlepane tick` runs for the pass (`singlepane hook board-done`, under its lock) and so does an incremental
 `singlepane retro collect` (it takes the pull requests updated since its last run itself, so nothing here names the
 pull request that changed). The first look only learns the ETags. The
@@ -15,20 +16,31 @@ import urllib.error
 import urllib.request
 
 from ...settings.config import default_path
+from . import pr_events
 
 MIN_INTERVAL = 60
 API = "https://api.github.com"
 
 
 class Feeds:
-    def __init__(self, urls):
+    """The ETags of the feeds. A change is only seen to once the events of it were read: `fire()` answering False
+    says the read failed, and `repoll()` (without the tick) is made on every following pass until it answers True,
+    though GitHub then answers 304. `armed` is set once the initial read was made: a feed that gives its first ETag
+    after that (it was unreachable before) is news, not a first look."""
+
+    def __init__(self, urls, repoll=None):
         self.etags = {url: None for url in urls}
+        self.repoll, self.pending, self.armed = repoll, False, False
+
+    def add(self, urls):
+        for url in urls:
+            self.etags.setdefault(url, None)
 
     def check(self, get, fire):
         """One pass: `get(url, etag) -> (status, etag, poll)`; fires once when any known feed changed. Returns the
         seconds to wait."""
         changed, interval = False, MIN_INTERVAL
-        for url, etag in self.etags.items():
+        for url, etag in list(self.etags.items()):
             try:
                 status, new, poll = get(url, etag)
             except (OSError, ValueError) as error:
@@ -36,10 +48,12 @@ class Feeds:
                 continue
             interval = max(interval, int(poll or 0))
             if status == 200 and new and new != etag:
-                changed = changed or etag is not None
+                changed = changed or self.armed or etag is not None
                 self.etags[url] = new
         if changed:
-            fire()
+            self.pending = fire() is False
+        elif self.pending and self.repoll:
+            self.pending = self.repoll() is False
         return interval
 
 
@@ -68,9 +82,20 @@ def repo_slug(repo):
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
-def urls(machine):
-    # a local delivery has no GitHub repository to watch: it is not asked about
-    slugs = sorted({repo_slug(project.repo) for project in machine.projects.values() if project.delivery != "local"})
+def urls(machine, missing=None):
+    """The feeds of the projects' repositories. A project whose repository cannot be named (GitHub is away) is left
+    out and its name appended to `missing`: the watch asks again, and `pr_events.poll_all` reconciles its runs."""
+    slugs = set()
+    for project in machine.projects.values():
+        if project.delivery == "local":      # a local delivery has no GitHub repository to watch: it is not asked about
+            continue
+        try:
+            slugs.add(repo_slug(project.repo))
+        except (subprocess.SubprocessError, OSError) as error:
+            print(f"singlepane watch: {project.name}: no repository: {error}", file=sys.stderr, flush=True)
+            if missing is not None:
+                missing.append(project.name)
+    slugs = sorted(slugs)
     return [f"{API}/notifications"] + [f"{API}/repos/{slug}/events?per_page=1" for slug in slugs]
 
 
@@ -111,16 +136,34 @@ def run_reconcile(config=None):
         print(f"singlepane watch: reconcile: {error}", file=sys.stderr)
 
 
+def observe(machine, config=None, poll=None, tick=None):
+    """What a changed feed does: the pull requests it concerns become `pr.*` events (appended before the cursor
+    moves), then the tick runs, also when a repository could not be read (it asks for a reconcile). Returns False
+    when some repository was not read completely."""
+    done = (poll or pr_events.poll_all)(machine)
+    (tick or fire)(config)
+    return done
+
+
 def run(machine, sleep=time.sleep, config=None, now=time.time, last=None, reconcile_now=None):
     """Polls the feeds; before each poll, a gap of more than twice `reconcile_every` since the last reconcile (the
     machine slept, the timer did not fire) runs one reconcile at once."""
     from ...core import reconcile
-    feeds = Feeds(urls(machine))
+    outages, missing = {}, []
+    feeds = Feeds(urls(machine, missing))
     get = github_get(gh_token)
     machine_file = config or default_path()
     last = last or reconcile.last
     reconcile_now = reconcile_now or functools.partial(run_reconcile, config)
+    interval = feeds.check(get, lambda: None)      # the ETags first: a change during the initial read is seen on the next pass
+    feeds.armed = True
+    feeds.repoll = lambda: pr_events.poll_all(machine, outages=outages)
+    feeds.pending = not feeds.repoll()             # no cursor yet: every open PR of the owner is an event
     while True:
         if reconcile.overdue(last(machine_file), now(), machine.reconcile_every):
             reconcile_now()
-        sleep(feeds.check(get, lambda: fire(config)))
+        sleep(interval)
+        if missing:
+            missing.clear()
+            feeds.add(urls(machine, missing))
+        interval = feeds.check(get, lambda: observe(machine, config, poll=lambda m: pr_events.poll_all(m, outages=outages)))

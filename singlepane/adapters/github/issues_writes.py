@@ -12,7 +12,7 @@ from .issues_transport import GitHubError
 
 STATUS_PREFIX = "status/"
 STATUSES_QUERY = """query($owner:String!,$name:String!,$after:String,$size:Int!){repository(owner:$owner,name:$name){
-planningStatuses(first:$size,after:$after){pageInfo{hasNextPage endCursor} nodes{id name category}}}}"""
+planningStatuses(first:$size,after:$after){pageInfo{hasNextPage endCursor} nodes{id name}}}}"""
 SET_STATUS = """mutation($issue:ID!,$status:ID!){setIssueStatus(input:{issueId:$issue,statusId:$status}){
 issue{number status{id name}}}}"""
 STATUS_OF = "query($id:ID!){node(id:$id){... on Issue{number status{id name}}}}"
