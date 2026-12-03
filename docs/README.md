@@ -141,6 +141,26 @@ replaced by it, which is how a production project is enabled (a machine-file cha
 - A tracker plugs in by `handoff_port(project)` (`look`, `claim`, `release`, `finish`; `forgejo_local.py` is the Forgejo
   adapter, independent of the planning adapter); a tracker without it cannot run a local delivery.
 
+## Delivery grouping
+
+Whether the cards of an epic are delivered as a group is a workflow setting (`singlepane workflow show`; layers as for the
+other workflow keys: the shipped preset, `[defaults.workflow]`, the project's `[workflow]`):
+
+- `[workflow.delivery] grouping = "epic" | "none"` (default `epic`). `epic`: a member attempt is merged into the epic's
+  group branch. `none`: one card per delivery; no group, no group branch (`local_delivery.batch_of` returns no batch).
+- `[workflow.grouping] order = "epic" | "number"` (default `epic`): the order members merge into the group branch, the
+  epic's order (its blockers, ties by number) or the card number. A member whose earlier open member is not in the group
+  yet waits; a closed member does not hold the next. With `number`, blockers that contradict the card numbers make the
+  members wait for each other: keep the two in agreement.
+
+The member merge (`group_delivery.merge_member`, run by `local_delivery.merge_into_group`) takes the group's own lock
+(`<git-common-dir>/group-locks/group-<branch>.lock`), then: the group head must be an ancestor of the member's head and
+equal to the expected head when the caller names one; the ref moves by `update-ref <ref> <new> <old>`, so a head that moved
+meanwhile moves nothing; membership is read back from the ref (`in_group`); no status is written. A member of another group
+and a group whose branch is checked out in a worktree are refused. A group head that went ahead of the member goes back to
+the member's worker as a merge of the group branch into the member's branch. Delivering the group head and finishing its
+members are separate steps; the batch path below stays until its own change removes it.
+
 ## Local delivery of a batch
 
 An epic is a card that has subtasks, not a status: its own status follows them (`idea` before any is started, `in-progress` once one is started or closed, `done` and closed when everything it waits for is closed; `Workflow.settle`). A batch is an epic: its subtasks are the members, and the order is the Forgejo `blocks` relations (ties by number); the

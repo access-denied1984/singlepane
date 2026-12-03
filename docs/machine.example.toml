@@ -100,6 +100,10 @@ colleagues = "en"     # PR texts and replies
 # gap_factor = 2
 # [defaults.workflow.limits.queue]
 # order_fallback = "number"        # number | created
+# [defaults.workflow.delivery]
+# grouping = "epic"                # epic: a card merges into the group branch of its epic | none: one card per delivery
+# [defaults.workflow.grouping]
+# order = "epic"                   # the order members merge into the group branch: epic (the epic's blocker order) | number
 # [defaults.workflow.merge]        # shown only, until the merge condition reads it
 # mode = "ask"
 

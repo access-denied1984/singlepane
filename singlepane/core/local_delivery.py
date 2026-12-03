@@ -88,7 +88,9 @@ def batch_of(project, number, run_id, port):
     last card of the batch: it delivers it. The batch branch is made from the target when the first card of the batch is
     taken. The last card before every other card is in the batch or closed is a refusal: the run waits for the tick or
     the owner to start it later."""
-    from . import batch_delivery       # it builds on this module's lock and Git helpers
+    from . import batch_delivery, group_delivery       # they build on this module's lock and Git helpers
+    if group_delivery.settings(project)[0] == "none":      # one card per delivery: no group, no group branch
+        return None
     read = getattr(port, "batch", None)
     try:
         view = read(number) if read else None
@@ -711,6 +713,35 @@ def checkpoint_finalization(project, state_dir, s, port, step):
         return step(head, stage)
 
     return check, finalize
+
+
+def merge_into_group(project, state_dir, s, tracker, notify, head):
+    """The member merge of a delivery group (group_delivery.merge_member) for a run: returns the merge commit, or None
+    when the run is not merged and has been dealt with. A group that went ahead of the card (a conflict to resolve) goes
+    to the card's worker, as the project check's failure does; a condition that clears by itself (an earlier member not
+    in the group, a busy lock) keeps the run `RUNNING`; any other refusal stops the run for the owner. No status of a
+    card is written."""
+    from . import batch_delivery, group_delivery
+    grouping, order = group_delivery.settings(project)
+    batch = s["batch"]
+    try:
+        merge = group_delivery.merge_member(
+            project.repo, handoff.build(tracker, project), s["number"], Path(s["worktree"]), grouping=grouping,
+            order=order, target=s["target"], branch=batch["branch"], identity=author_of(project), utc=project.utc)
+    except batch_delivery.Stale as error:
+        kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge {batch['branch']}`, "
+                                 f"give the merge commit the line `Task: {s['trailer']}`, resolve conflicts if any, "
+                                 "run the project check again.", notify)
+        return None
+    except (batch_delivery.Waiting, batch_delivery.NotReady) as error:
+        wait(state_dir, s, notify, str(error))
+        return None
+    except batch_delivery.BatchError as error:
+        stop(state_dir, s, notify, str(error), say("ld_batch_refuses", error=error))
+        return None
+    if merge is not None:
+        s.pop("waiting", None)
+    return merge
 
 
 def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=None):

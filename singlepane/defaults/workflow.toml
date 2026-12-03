@@ -29,6 +29,14 @@ gap_factor = 2                   # a gap over this many intervals between two pa
 [presets.default.limits.queue]
 order_fallback = "number"        # a card the tracker gives no rank is ordered by: number | created
 
+# Delivery grouping (core/group_delivery.py): `epic` merges a card into the group branch of its epic, `none` keeps one card per delivery.
+[presets.default.delivery]
+grouping = "epic"                # epic | none
+
+# The order the members of a group merge into its branch: the epic's order (its blockers, ties by number) or the card number.
+[presets.default.grouping]
+order = "epic"                   # epic | number
+
 # The merge condition (core/merge_condition.py). `mode` and `approver` stay the project's old keys (`approvals.merge` of the
 # controls, `merge_approval`) until a layer sets them here; the preset's values below are only what `workflow show` prints.
 [presets.default.merge]
