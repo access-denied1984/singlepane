@@ -4,7 +4,7 @@ import subprocess
 import urllib.parse
 from pathlib import Path
 
-from ...ports.tracker import TrackerError, register
+from ...ports.tracker import Found, NotFound, TrackerError, Unknown, card_record, register
 from . import workflow_data
 from .forgejo_transport import ConfigurationError, Transport, read_token
 
@@ -42,6 +42,31 @@ class Forgejo(Transport):
     def issue(self, number):
         data = self.call("GET", f"/issues/{number}")
         return {k: data.get(k) for k in ("number", "title", "body", "state", "updated_at")}
+
+    def status_of(self, issue):
+        """The card process status of a raw issue; a flat project has none."""
+        return None
+
+    def read_card(self, number):
+        """The card as `Found(record)`; `NotFound` for a 404 (or a pull request's number) only after the repository
+        itself read; every other failure is `Unknown`."""
+        try:
+            issue = self.call("GET", f"/issues/{number}")
+            if not isinstance(issue, dict) or issue.get("pull_request"):
+                return self.absent(number)
+            deps = [int(item["number"]) for item in self.pages(f"/issues/{number}/dependencies")]
+        except TrackerError as error:
+            return self.absent(number) if error.status == 404 else Unknown(str(error))
+        return Found(card_record(number, issue.get("state") or "", issue.get("title"), issue.get("body"),
+                                 status=self.status_of(issue), updated=issue.get("updated_at"), depends_on=deps,
+                                 labels=[label.get("name", "") for label in issue.get("labels") or []]))
+
+    def absent(self, number):
+        try:
+            self.reachable()
+        except TrackerError as error:
+            return Unknown(f"#{number} is not there, but the repository does not read: {error}")
+        return NotFound()
 
     def container(self, number):
         raise TrackerError("Forgejo has no group of issues that holds cards; start a single issue")
@@ -118,6 +143,10 @@ class WorkflowForgejo(Forgejo):
         return Workflow(Issues(self, found.group("server"), found.group("repo"), cache=cache), self.statuses,
                         modules=modules, template=template, batch_probe=batch_probe,
                         vet=self.vet)
+
+    def status_of(self, issue):
+        statuses = self.workflow().task_of(issue).statuses
+        return ", ".join(statuses) or None
 
     def around(self, what):
         raise TrackerError(f"{what} would go around the card process of this project; use workflow() "

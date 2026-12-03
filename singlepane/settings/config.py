@@ -156,6 +156,7 @@ class Project:
     issue_graph_page_size: int = 100            # GitHub Issues: rows per page of a list read (1..100)
     tracker_notifications: str = "provider"     # "provider": the tracker's own notifications are an input | "none": not an input
     tracker_public: bool = False                # the tracker is public: outgoing text is checked against the private-name list
+    poll_every: int = 300                       # seconds between two polls of the cards of the queued epics and the runs (core/card_poll.py)
     merge_approval: str = "github"              # "github": a PR counts as approved by GitHub's reviews | "run_review": by the run's last GO on its head
 
 
@@ -355,6 +356,9 @@ def checked_settings(name, spec):
             raise ConfigError(f"project {name}: `allocations` names a server for the step `qa`, so it needs "
                               + ", ".join(lacking))
     check_issue_settings(name, spec)
+    every = spec.get("poll_every", 300)
+    if not (isinstance(every, int) and not isinstance(every, bool) and 1 <= every <= 86400):
+        raise ConfigError(f"project {name}: poll_every is a number of seconds from 1 to 86400, not {every!r}")
     spec = dict(spec, regenerate_on_conflict=regenerate_rules(name, spec.get("regenerate_on_conflict", ())))
     table = spec.get("deliveries", {})
     if not isinstance(table, dict) or any(

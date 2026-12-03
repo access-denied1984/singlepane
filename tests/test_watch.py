@@ -71,6 +71,15 @@ class Fire(unittest.TestCase):
             watch.fire()
         self.assertEqual(run.call_args_list[0].args[0], [sys.executable, "-m", "singlepane", "hook", "board-done"])
 
+    def test_fire_forces_a_card_poll_after_the_hook_and_survives_its_failure(self):
+        with mock.patch.object(watch.subprocess, "run") as run:
+            watch.fire()
+        self.assertEqual(run.call_args_list[1].args[0], [sys.executable, "-m", "singlepane", "poll", "--force"])
+        with mock.patch.object(watch.subprocess, "run", side_effect=[mock.MagicMock(returncode=0, stdout=b"", stderr=b""),
+                                                                     OSError("no"), mock.MagicMock(returncode=0, stdout=b"", stderr=b"")]) as run:
+            watch.fire()
+        self.assertEqual(run.call_count, 3)         # the collect still runs
+
 
 if __name__ == "__main__":
     unittest.main()

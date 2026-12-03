@@ -1,7 +1,7 @@
 """GitHub watch (`singlepane watch`, a user service): instead of a public webhook, conditional requests to the owner's
 notifications and to each project repository's events. GitHub answers 304 to an unchanged ETag without counting
 it against the rate limit; a new ETag means something happened (a comment, a review, a push, a merge), and one
-`singlepane tick` runs for the pass (`singlepane hook board-done`, under its lock) and so does an incremental
+`singlepane tick` runs for the pass (`singlepane hook board-done`, under its lock), a forced `singlepane poll` of the cards (core/card_poll.py) and so does an incremental
 `singlepane retro collect` (it takes the pull requests updated since its last run itself, so nothing here names the
 pull request that changed). The first look only learns the ETags. The
 interval is GitHub's X-Poll-Interval, never under a minute; the 15-minute tick timer stays as the reconcile.
@@ -74,6 +74,7 @@ HOOK = [sys.executable, "-m", "singlepane", "hook", "board-done"]
 COLLECT = [sys.executable, "-m", "singlepane"]
 COLLECT_ARGS = ["retro", "collect"]
 COLLECT_TIMEOUT = 900
+POLL_TIMEOUT = 300
 
 
 def report(name, done):
@@ -87,6 +88,11 @@ def report(name, done):
 def fire(config=None):
     print(f"singlepane watch: GitHub changed, tick at {time.strftime('%H:%M:%S')}", flush=True)
     report("board-done", subprocess.run(HOOK, stdin=subprocess.DEVNULL, capture_output=True, timeout=60))
+    try:        # the cards the change may have touched: their events wait in the inbox for the next dispatch
+        report("poll", subprocess.run([*COLLECT, *(["--config", str(config)] if config else []), "poll", "--force"],
+                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=POLL_TIMEOUT))
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"singlepane watch: poll: {error}", file=sys.stderr)
     collect = [*COLLECT, *(["--config", str(config)] if config else []), *COLLECT_ARGS]
     try:
         # the events it records wait in the outbox when the store is away; a failed collect is repeated on the next change

@@ -11,6 +11,16 @@ Design source: Annex E and Annex T of issue #23.
 `board.task_blocked`, `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed`, `pr.review_activity`, `card.changed`,
 `card.closed`, `card.deleted`, `queue.changed`, `slot.free`, `run.resume`, `reconcile.subject`.
 
+## Tracker poll (`core/card_poll.py`)
+`singlepane poll` (the tick every `poll_every` seconds of the project, default 300; the watch with `--force` after a
+change) reads the cards of the queued epics and of the runs that hold a card through the tracker's `read_card(n)`:
+`Found(record) | NotFound | Unknown(reason)`. `NotFound` only after the container (the repository) read right after the
+missing card; every other failure is `Unknown`, which gives no event and keeps the card's old snapshot entry. The
+snapshot `<state dir>/card-snapshot.json` holds `{number, state, state_reason, status, title_sha, body_sha, labels,
+depends_on, order, updated}` per card; the first poll only learns it. A new card of a queued epic is `card.changed` with
+`fields: ["new"]`; `card.changed.fields` names what differs; a close is `card.closed`; a confirmed absence is
+`card.deleted`. The events are appended before the snapshot is replaced.
+
 ## Files (`<state dir>/events/`)
 | file | content |
 |---|---|
