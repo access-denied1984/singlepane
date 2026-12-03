@@ -1,10 +1,11 @@
 """Shell hook for the worker event `kanban_task_blocked`: react to a blocked board task at once, with no timer.
 
 Hermes runs it in the worker's profile and pipes the event JSON to stdin. Every block wakes the orchestrator through
-the gateway's webhook route `kanban-blocked`, with a kind: `question` (a first block), `review_limit` (the reviewer
-stopped at the round limit, `review_cap.py`: the orchestrator decides each open finding), or `repeat` (the same
-block again: the orchestrator must not unblock it a second time; it decides itself or asks the owner one question
-in his language). A repeat wakes it once per recurrence count. The hook itself never sends text to the owner, and a
+the gateway's webhook route `kanban-blocked`, with a kind: `question` (a first block) or `repeat` (the same block
+again: the orchestrator must not unblock it a second time; it decides itself or asks the owner one question in his
+language). A repeat wakes it once per recurrence count. The review limit is not a block: the reviewer completes its
+task with `verdict = escalate` (`review_cap.py`) and `wake_review_limit` wakes the orchestrator from that completion
+with the kind `review_limit`. The hook itself never sends text to the owner, and a
 block the owner made (`Stopped by the owner`) wakes nobody. Stdlib only: it runs in a bare subprocess.
 
 Hook entry in each worker profile's config.yaml:
@@ -27,7 +28,6 @@ EVENT = "kanban_task_blocked"
 ROUTE = "kanban-blocked"
 URL = f"http://127.0.0.1:8644/webhooks/{ROUTE}"
 OWNER_MADE = "Stopped by the owner"
-REVIEW_LIMIT = "Review limit:"            # review_cap.LIMIT_REASON: the reviewer's block at the round limit
 DEFAULT_HOME = Path.home() / ".hermes"   # the route and its secret live in the default profile, not the worker's
 STATE = DEFAULT_HOME / "harness-blocked"
 REAP_LOG = DEFAULT_HOME / "logs" / "harness-reap.log"
@@ -49,7 +49,7 @@ def decide(payload, events, notified):
     if reason.startswith(OWNER_MADE):
         return {"do": "none"}
     recurrences = last_block(events).get("recurrences") or 1
-    kind = "review_limit" if reason.startswith(REVIEW_LIMIT) else "question"
+    kind = "question"
     if recurrences >= REPEAT_LIMIT:
         if recurrences <= notified:
             return {"do": "none"}
@@ -137,6 +137,30 @@ def wake_owner_threads(run):
                "extra": {"task_id": run["tasks"][-1], "kind": "owner_threads",
                          "reason": f"Fix run {run['id']} of PR #{run['pr_number']} left threads for the owner",
                          "assignee": run.get("worker"), "run_id": run["id"]}})
+
+
+def review_limit_reason(run, findings):
+    """The text the orchestrator is woken with. It stands alone: the instructions an orchestrator already has for a
+    `review_limit` may still describe the old block (unblock, one more round), so this says what is true now."""
+    listed = "\n".join(f"{number}. {finding}" for number, finding in enumerate(findings, 1))
+    return (f"Review limit on run {run['id']}: the reviewer completed board task {run['tasks'][-1]} with "
+            f"`verdict = escalate`. The task is done, not blocked: do not unblock, do not complete and do not triage "
+            f"it, and do not give a round by comment; nothing on the board carries your decision. This replaces any "
+            f"older instruction for this kind. Decide each open finding against the card and the reviewer role "
+            f"(fix now: a real defect in the card's Scope; accepted: a known limitation; separate: a need outside "
+            f"the card):\n{listed}\nThen run once `singlepane kanban decide {run['id']} --fix N --accepted N "
+            f"--separate N` (comma-separated finding numbers, every finding in exactly one list). Fix now starts a "
+            f"new worker task, the others go to the PR Notes and the delivery goes on.")
+
+
+def wake_review_limit(run, findings):
+    """The reviewer completed the run's last task with `verdict = escalate`: wakes the orchestrator through the same
+    route, kind `review_limit`, with the open findings; it answers with `singlepane kanban decide`. The task stays
+    done: nothing is blocked, unblocked or reopened."""
+    post_wake({"event_type": EVENT, "profile": run["reviewer"],
+               "extra": {"task_id": run["tasks"][-1], "kind": "review_limit",
+                         "reason": review_limit_reason(run, findings),
+                         "findings": list(findings), "assignee": run["reviewer"], "run_id": run["id"]}})
 
 
 def wake_stopped(run, reason):

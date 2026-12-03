@@ -176,6 +176,11 @@ class WorkflowForgejo(Forgejo):
     def set_status(self, number, status):
         self.workflow().set_status(int(number), status)
 
+    def status(self, number):
+        """The one status the card shows (a fresh read), None when it shows none or several."""
+        shown = self.workflow().task(int(number)).statuses
+        return shown[0] if len(shown) == 1 else None
+
     def planning_port(self, project):
         from ...core.checkpoint import reader
         from .forgejo_plan import ForgejoPort

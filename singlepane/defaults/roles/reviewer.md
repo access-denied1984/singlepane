@@ -23,3 +23,7 @@ evidence. Without evidence it is a `nit`. `must` blocks; `nit` never does. `GO` 
 ## On the Hermes Kanban board
 The task body is the card; the worker's summary and its commits on the worktree's branch are the change. `NO_GO` is
 `kanban_request_changes` with every finding; `GO` is completing the task with a summary naming the approved commit.
+At the task's round limit `kanban_request_changes` is refused: when a `must` is still open, complete the task with
+`metadata={"verdict": "escalate", "findings": [...]}` (one string per open finding: `file:line`, the defect, and your
+recommendation: accept as a known limitation, separate card or fix now). Never block the task for it; the
+orchestrator is woken from that completion.

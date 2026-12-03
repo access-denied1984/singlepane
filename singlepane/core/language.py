@@ -174,6 +174,10 @@ RU = {
                       "Что сделать: singlepane events show {id}, исправить причину и запустить singlepane events run.",
     "event_item": "Событие {id} ({kind}) не обработано после {attempts} попыток: {error}. Что сделать: singlepane events show {id}, "
                   "исправить причину и запустить singlepane events run; событие будет обработано, а этот пункт закроется сам.",
+    "status_item_stop": "Карточку {ref} «{title}» перевели в «{status}» во время прогона. Остановить прогон? Он сам не остановится "
+                        "и не пишет статус, пока пункт открыт: закрой пункт, чтобы прогон продолжил.",
+    "status_item_no_intent": "Прогон {ref} «{title}» закончился без слияния, но начат до журнала статусов: исходный статус "
+                             "карточки неизвестен, статус не тронут. Верни статус карточки вручную.",
     "merge_failed": "⛔ {ref} «{title}»: merge или перенос PR не прошёл ({error}).",
     "checkpoint_failed": "⛔ {ref} «{title}»: проверка до удаления не подтверждена ({error}).",
     "deliver_failed": "⛔ {ref} «{title}»: не получилось {what} ({error}). Что сделать: "
@@ -305,6 +309,10 @@ EN = {
                       "What to do: singlepane events show {id}, fix the cause, run singlepane events run.",
     "event_item": "Event {id} ({kind}) was not handled after {attempts} tries: {error}. What to do: singlepane events show {id}, "
                   "fix the cause, run singlepane events run; the event is then handled and this item closes by itself.",
+    "status_item_stop": "Card {ref} “{title}” was moved to “{status}” during the run. Stop the run? It does not stop by itself and "
+                        "writes no status while this item is open: close the item to let the run go on.",
+    "status_item_no_intent": "Run {ref} “{title}” ended without a merge but started before the status journal: the card's "
+                             "status at the claim is unknown and was left as it is. Put the card's status back by hand.",
     "merge_failed": "⛔ {ref} “{title}”: the merge or the PR move failed ({error}).",
     "checkpoint_failed": "⛔ {ref} “{title}”: the check before removal is not confirmed ({error}).",
     "deliver_failed": "⛔ {ref} “{title}”: could not {what} ({error}). What to do: "
@@ -384,7 +392,7 @@ AUDIENCE = {
     "q_remark": "owner", "q_owner_decides": "owner", "pr_replies": "info", "pr_asked_again": "info",
     "pr_published": "info", "no_commit": "owner", "declined": "info", "old_base": "owner", "pr_open": "info",
     "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "clone_left": "owner",
-    "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
+    "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "status_item_stop": "owner", "status_item_no_intent": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
     "what_local": "info", "what_pr": "info", "ld_stop": "orchestrator", "ld_wait": "info",
     "ld_held": "orchestrator", "ld_nobody": "info", "ld_dirty": "orchestrator", "ld_wrong_branch": "orchestrator",
     "ld_detached": "info", "ld_live_failed": "orchestrator", "ld_lease_expired": "orchestrator",

@@ -18,9 +18,10 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from . import alarms, events, item_gate, kanban_run, language, projection
+from . import alarms, events, item_gate, kanban_run, language, projection, status_journal
 from .handoff import HandoffError
 from .items import Store
+from ..settings import config
 from .language import say
 from ..adapters.github.git_tools import TargetError
 
@@ -41,13 +42,14 @@ class Handlers:
 
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
-                 wake_stopped=None, fast_forward=None, manual=False):
+                 wake_stopped=None, wake_review_limit=None, fast_forward=None, manual=False):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
                                   latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
                                   fast_forward=fast_forward)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
+        self.wake_review_limit = wake_review_limit
         self.manual = manual       # a manual delivery: `kanban_run.deliver` asks for the release itself
         self.changed = {}
         self.releases = {}
@@ -63,8 +65,48 @@ class Handlers:
                 "fast_forward": lambda: kanban_run.clone_sync.fast_forward}[name]()
 
     def table(self):
-        return {"board.task_done": self.board_task_done, "run.resume": self.run_resume,
-                "reconcile.subject": self.reconcile_subject}
+        return {kind: self.then_hand_back(handler) for kind, handler in
+                {"board.task_done": self.board_task_done, "run.resume": self.run_resume,
+                 "reconcile.subject": self.reconcile_subject}.items()}
+
+    def then_hand_back(self, handler):
+        """`handler`, then the card of the event's run that ended without a merge gets its status of the claim back."""
+        def handled(record):
+            handler(record)
+            found = self.start(record)
+            if found is not None:
+                self.hand_back(*found[:2], found[3])
+        return handled
+
+    def hand_back(self, project, state_dir, s):
+        """The writes a run still owes its card: the merge's, or the status of the claim of a run that ended without
+        a merge. A write that fails stays owed, and the next sweep of the run (`owes`) tries again."""
+        if not owes(project, s):
+            return
+        try:
+            tracker = self.tracker_for(project)
+            if tracker is None:
+                return
+            if s.get("status_owed"):
+                kanban_run.move(project, tracker, s, s["status_owed"]["event"], state_dir=state_dir)
+            else:
+                status_journal.restore(project, state_dir, tracker, s, restoring_setter(project, tracker, s),
+                                       self.restore_gate(project, tracker, s))
+        except Exception as error:      # the tracker is not the run's to stop; the next sweep tries again
+            alarms.report(f"{s['id']}: the card's status was not written ({error})")
+
+    def restore_gate(self, project, tracker, s):
+        """The owner's gate of a GitHub project's status writes (`tracker_move`) asks before the card is given back."""
+        if not projection.applies(project):
+            return None
+        gate, number = self.use("gate"), kanban_run.card_number(s)
+
+        def permit(status):
+            return gate(project.name, projection.ACTION, f"{project.name}/{s['id']}/restored@{status}",
+                        title=f"Move #{number} to {status}?",
+                        question=f"{s['id']}: the run ended without a merge; moving #{number} back to «{status}». "
+                                 "Yes writes it.", link=None)
+        return permit
 
     # ---- what every handler starts with
 
@@ -129,7 +171,7 @@ class Handlers:
         phase = kanban_run.deliver(project, state_dir, s["id"], self.tracker_for(project), notify,
                                    open_pr=self.use("open_pr"), post=self.use("post"), gate=self.use("gate"),
                                    latest=latest, is_ancestor=self.use("is_ancestor"), qa=self.qa,
-                                   wake_stopped=self.wake_stopped)
+                                   wake_stopped=self.wake_stopped, wake_review_limit=self.wake_review_limit)
         if phase != s["phase"]:
             self.changed[s["id"]] = phase
 
@@ -210,8 +252,11 @@ class Handlers:
             alarms.report(f"{s['id']}: the merged PR shows no head yet, read again by the next sweep")
             return
         if not projection.applies(project):
-            write(state_dir, s, phase="MERGED", step="run_end")
-            move(project, self.tracker_for(project), s, "merged")
+            tracker = self.tracker_for(project)
+            slug = config.status_event(project.statuses, "merged") if getattr(tracker, "set_status", None) else None
+            write(state_dir, s, phase="MERGED", step="run_end",       # the debt with the phase: one write
+                  **status_journal.owed_fields(project, "merged", slug))
+            move(project, tracker, s, "merged", state_dir=state_dir)
             self.follow_clone(project, s, info, notify)
         else:
             try:        # stored before the run leaves PR_OPEN, so an interruption is found again by the next sweep
@@ -249,7 +294,7 @@ class Handlers:
         emit = lambda kind, subject, **data: events.append(state_dir, events.event(
             "reconcile", kind, project.name, subject, {**data, "generation": generation}, run=s["id"]))
         if s["phase"] in ENDED:
-            return
+            return                      # a write it still owes is made by `hand_back`, after this handler
         if s["phase"] == "MERGED":      # a finished run: only a projection of its merge that still waits is resumed
             if pending_projection(project, state_dir, s):
                 emit("run.resume", subject_of(s))
@@ -267,6 +312,24 @@ class Handlers:
             emit("board.task_done", f"board:{task}", task=task)
             return
         emit("run.resume", subject_of(s))
+
+
+def owes(project, s):
+    """Whether the run still owes its card a status write (see `Handlers.hand_back`)."""
+    return bool(s.get("status_owed")) or status_journal.owes_restore(project, s, s.get("phase") in ENDED)
+
+
+def restoring_setter(project, tracker, s):
+    """How a local delivery gives the card back: the executor's claim is released into the status of the claim."""
+    if project.delivery != "local":
+        return None
+    from . import handoff, local_delivery
+    port = handoff.build(tracker, project)
+    settle = getattr(port, "settle", None)
+    if settle is None:
+        return None
+    number, executor = kanban_run.card_number(s), s.get("executor") or local_delivery.executor_of(s["id"])
+    return lambda status: settle(number, status, executor)
 
 
 def subject_of(s):
@@ -300,7 +363,7 @@ def enqueue_reconcile(projects, state_dir_of, generation=None):
         state_dir = state_dir_of(project.repo)
         for path in kanban_run.run_files(state_dir):
             s = json.loads(path.read_text())
-            if s.get("phase") in ENDED:
+            if s.get("phase") in ENDED and not owes(project, s):
                 continue
             record = events.event("reconcile", "reconcile.subject", project.name, subject_of(s),
                                   {"generation": generation}, run=s.get("id") or path.stem)
