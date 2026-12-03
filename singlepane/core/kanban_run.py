@@ -2149,8 +2149,7 @@ def start_route(project, state_dir, s, role, source, findings, pick):
     """Creates the board task of the role `role` for the result of `source`. False when no profile can run the role:
     the owner gets the item instead."""
     profile = role_profile(project, s, role, pick)
-    if profile is None:
-        write(state_dir, s, route_start=None)
+    if profile is None:     # the route stays owed until the owner holds the item (the caller clears it)
         return False
     attempt = (s.get("rounds") or {}).get(role, 0)
     created = json.loads(kanban(
@@ -2254,7 +2253,7 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
         write(state_dir, s, **base, phase="DECLINED", step="run_end")
         return True
     item = owner_item(project, state_dir, s, source, role.name, verdict or "no verdict", summary, go_on)
-    write(state_dir, s, **base, step="owner", expect="the owner's decision on the result of " + role.name,
+    write(state_dir, s, **base, route_start=None, step="owner", expect="the owner's decision on the result of " + role.name,
           **({"after_merge": {**after_merge, "owner": True}} if after_merge else {}))
     item_gate.to_owner(state_dir, s, notify, {"waiting": [item]},
                        f"{role.name} routed its result to the owner (board task {source})")
@@ -2272,7 +2271,8 @@ def follow_route(project, state_dir, s, shown, pick, notify):
         due = s.get("after_merge") if s["phase"] == "MERGED" else None
         item = owner_item(project, state_dir, s, owed["source"], was.get("role") or owed["role"],
                           was.get("verdict") or "no verdict", was.get("summary") or "", owed["findings"])
-        write(state_dir, s, step="owner", expect="the owner's decision on the result of " + (was.get("role") or owed["role"]),
+        write(state_dir, s, route_start=None, step="owner",
+              expect="the owner's decision on the result of " + (was.get("role") or owed["role"]),
               **({"after_merge": {**due, "owner": True}} if due else {}))
         item_gate.to_owner(state_dir, s, notify, {"waiting": [item]},
                            f"{owed['role']} has no profile to run the route of {owed['source']}")
