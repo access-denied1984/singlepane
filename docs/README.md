@@ -17,7 +17,8 @@ makes the worktree on the PR branch (from the target, from a parent run's PR bra
 `--on-pr`), runs `prepare`, copies `AGENTS.md` into it, chooses who writes and who reviews, and creates the board
 task for the writer's profile. Any account may do either role: the writer is the open pool under the least
 pressure (`governor.pressure`), the reviewer the least busy open pool of another client family (Claude writes,
-Codex reviews, and the other way round), else another pool of the same family. `--worker` and `--reviewer` name
+Codex reviews, and the other way round), else another pool of the same family (the project's reviewer role `pool_rule`: `other_account`, the default;
+`least_busy` lets each be the least busy open pool whatever the other's). `--worker` and `--reviewer` name
 profiles and override the choice. The card's body has a "Who does what" list with the role file of each profile.
 The writer hands off with `kanban_request_review` to the reviewer's profile, which answers with
 `kanban_request_changes` or completes the task. When the task is done, the shell hook `kanban_task_completed` (`singlepane hook board-done`, in every worker
@@ -44,9 +45,17 @@ Rules that answer observed failures:
 - A reviewer reports every finding in one pass. Round 2 sees only the fix diff and its own previous findings; a
   new `must` there is allowed only where the fix broke something that worked.
 - The round limit is code: the shell hook `singlepane/core/review_cap.py` (`pre_tool_call`, matcher
-  `kanban_request_changes`, in every worker profile) allows one round of changes per task and then tells the
-  reviewer to complete or block with `Review limit: ...`. `blocked_hook.py` wakes the orchestrator with that kind;
-  it decides each open finding, and a comment `Decision: one more round` grants one more round, once per task.
+  `kanban_request_changes`, in every worker profile) allows the task's rounds of changes (the project's reviewer role
+  `round_limit`, written into the task body as `Review round limit: N`) and then tells the reviewer to complete the
+  task: GO, or `metadata.verdict = "escalate"` with its open findings. No role blocks its board task to reach the
+  orchestrator. `kanban_run.deliver` sees the escalation on the done task and wakes the orchestrator once (kind
+  `review_limit`); it decides each finding with `singlepane kanban decide <run> --fix N --accepted N --separate N`:
+  fix now is a new worker task with those findings (as often as the reviewer escalates; the new task carries the roles, the diff from the run's base commit and the languages), accepted and separate-card findings go on to
+  the PR Notes. The done task is never unblocked or reopened. The wake text is self-contained (the command and
+  the rule that the task is done); the entry for `review_limit` is owned by this repository
+  (`defaults/orchestrator/review_limit.md`) and `singlepane install` and every `singlepane doctor` pass install it into the
+  orchestrator skill in place of the old block-based entry (the previous file stays beside it as
+  `SKILL.md.before-review-limit`).
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves
@@ -202,7 +211,8 @@ printed and never stops a run; a tracker without `set_status` is skipped.
 
 A blocked board task fires the shell hook `kanban_task_blocked` (`singlepane/core/blocked_hook.py`), which wakes an
 agent with the skill `harness-orchestrator` through the gateway's webhook route `kanban-blocked`, with the kind of
-block (`question`, `review_limit`, `repeat`). The agent answers the technical questions of writers, decides open
+block (`question`, `repeat`); a reviewer's escalation at the review limit wakes it through the same route with the
+kind `review_limit`, from the completed task, not from a block. The agent answers the technical questions of writers, decides open
 review findings, gives a card it cannot finish to another account and unblocks it; splitting a card is the
 architect's; the owner gets a message only for product meaning, money, keys or infrastructure. A run that crashed (a gateway restart) is
 restarted by `deliver` up to 3 times without any agent. `deliver` never forwards an agent's own question to the owner.
