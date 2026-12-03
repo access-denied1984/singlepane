@@ -3,6 +3,7 @@ it, and one project's lock that no other project waits for."""
 import dataclasses
 import functools
 import json
+import sys
 import threading
 import time
 from contextlib import ExitStack
@@ -446,16 +447,37 @@ def test_a_handler_cannot_register_between_the_check_of_the_handlers_and_the_tak
     assert answers == [True]
 
 
-def test_the_first_kind_is_picked_when_a_handler_arrives_while_the_start_takes_the_lock(tmp_path):
+def test_the_first_kind_is_picked_when_the_other_project_s_handler_arrives_in_the_window_of_the_start(tmp_path):
     tick = Tick(tmp_path)
     tick.machine = dataclasses.replace(tick.machine, event_workers=2)
     queue(tick, {'kind': 'card', 'number': 1, 'project': 'a'})
     tick.fix_numbers['b'] = [7]
-    protect = queue_dispatch.Holders.protect
+    window, locked = threading.Event(), threading.Event()
+    hold, holding = inbox.hold, queue_dispatch.Holders.holding
 
-    def delayed(self, project):
-        time.sleep(0.2)          # the other handler reaches its project's lock while this one decides
-        return protect(self, project)
-    with patch.object(queue_dispatch.Holders, 'protect', delayed):
-        got = tick.run(budget=1, real_sweep=True)
-    assert got == [('fix', 'b', 7)]
+    def late_holding(self, project):
+        if project == 'b':
+            window.wait(10)          # b's handler tries its lock only once the start of b's pick has looked at the handlers
+        return holding(self, project)
+
+    def watched_hold(state, key, wait=True):
+        taken = hold(state, key, wait=wait)
+        caller = sys._getframe(2).f_code.co_name      # frame 1 is the lambda `cli` hands to Holders
+        if key != 'project:b' or caller not in ('protect', 'holding'):
+            return taken
+
+        class Watched:
+            def __enter__(self):
+                if caller == 'protect':
+                    window.set()               # the start looked at the handlers and is about to take the lock
+                    locked.wait(1)             # a handler that could register now takes it first; none can once the step is one
+                owned = taken.__enter__()
+                if caller == 'holding':
+                    locked.set()
+                return owned
+
+            def __exit__(self, *exc):
+                return taken.__exit__(*exc)
+        return Watched()
+    with patch.object(inbox, 'hold', watched_hold), patch.object(queue_dispatch.Holders, 'holding', late_holding):
+        assert tick.run(budget=1, real_sweep=True) == [('fix', 'b', 7)]
