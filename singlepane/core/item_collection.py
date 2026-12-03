@@ -2,6 +2,7 @@
 import fcntl
 import functools
 import json
+import re
 import sqlite3
 import subprocess
 from collections import Counter
@@ -161,7 +162,7 @@ HANDOFFS = ('review_requested', 'completed')
 
 
 def _block_answer(task, body):
-    return f'harness:blocked:{task}' in body
+    return re.search(rf'harness:blocked:{re.escape(task)}(?![\w-])', body) is not None
 
 
 SERVICE_COMMENTS = {'Specified — updated ': 'specified', 'Invalidated: ancestor ': 'descendant_invalidated'}
@@ -188,37 +189,43 @@ def _placed(conn, task, comments):
     inserted without it and are recorded by a `specified` or `descendant_invalidated` event. A comment with the text of
     a service comment is one only when the events confirm it and the other comments then pair with the `commented`
     events; a plain comment may start with the same words. The readings are counted by walking the comments in order
-    against the `commented` events (a state is the comment, the event and the service comments of each kind taken so
-    far), so any number of comments is handled. When more than one reading fits, or none, no comment is placed."""
+    against the `commented` events without recursion (a state is the event and the service comments of each kind taken
+    so far), so any number of comments is handled. When more than one reading fits, or none, no comment is placed."""
     rows = conn.execute('SELECT id, kind, payload FROM task_events WHERE task_id = ? ORDER BY id', (task,)).fetchall()
     events = [(ident, kind) for ident, kind, _ in rows]
     posted = [(ident, payload) for ident, kind, payload in rows if kind == 'commented']
     confirmed = Counter(kind for _, kind, _ in rows)
     kinds = list(SERVICE_COMMENTS.values())
-    memo = {}
-
-    def readings(i, j, taken):
-        """Up to two readings of the comments from `i` (the event of each, None for a service comment) that fit."""
-        if i == len(comments):
-            return [[]] if j == len(posted) else []
-        key = (i, j, taken)
-        if key in memo:
-            return memo[key]
-        found = []
-        _, author, body, _ = comments[i]
-        if j < len(posted) and _fits(posted[j][1], author, body):
-            found += [[posted[j][0]] + rest for rest in readings(i + 1, j + 1, taken)]
+    # layer i maps a state (j, taken) to [number of readings capped at 2, previous state, event or None]
+    layer = {(0, (0,) * len(kinds)): [1, None, None]}
+    layers = [layer]
+    for _, author, body, _ in comments:
+        nxt = {}
         kind = _service_kind(body)
-        if kind and len(found) < 2 and taken[kinds.index(kind)] < confirmed[kind]:
-            more = tuple(n + (m == kinds.index(kind)) for m, n in enumerate(taken))
-            found += [[None] + rest for rest in readings(i + 1, j, more)]
-        memo[key] = found[:2]
-        return memo[key]
-
-    fits = readings(0, 0, (0,) * len(kinds))
-    if len(fits) != 1:
+        for state, (count, _, _) in layer.items():
+            j, taken = state
+            steps = []
+            if j < len(posted) and _fits(posted[j][1], author, body):
+                steps.append(((j + 1, taken), posted[j][0]))
+            if kind and taken[kinds.index(kind)] < confirmed[kind]:
+                at = kinds.index(kind)
+                steps.append(((j, taken[:at] + (taken[at] + 1,) + taken[at + 1:]), None))
+            for target, event in steps:
+                entry = nxt.setdefault(target, [0, state, event])
+                entry[0] = min(2, entry[0] + count)
+        layer = nxt
+        layers.append(layer)
+    ends = [state for state in layer if state[0] == len(posted)]
+    if sum(layer[state][0] for state in ends) != 1:
         return events, {}
-    return events, {c[0]: ident for c, ident in zip(comments, fits[0]) if ident is not None}
+    state = ends[0] if layer[ends[0]][0] == 1 else next(st for st in ends if layer[st][0] == 1)
+    placed = {}
+    for i in range(len(comments), 0, -1):
+        _, state_before, event = layers[i][state]
+        if event is not None:
+            placed[comments[i - 1][0]] = event
+        state = state_before
+    return events, placed
 
 
 def collect_runs(store, runs, db):

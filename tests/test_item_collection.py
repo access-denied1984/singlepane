@@ -334,3 +334,18 @@ def test_many_plain_look_alikes_among_many_real_service_comments_still_close_the
     events += [('t_1', 'commented', 100, '{"author": "owner", "len": 99}'), ('t_1', 'review_requested', 150)]
     assert sum(r[2] == 'board' for r in rows) == 5
     assert collected(tmp_path, board_with_events(tmp_path, rows, events))['decision:t_1:100']['status'] == 'done'
+
+
+def test_a_history_longer_than_the_recursion_limit_still_closes_the_answer(tmp_path):
+    count = 3000
+    rows = [(i, 't_1', 'agent', 'note %d' % i, 10 + i) for i in range(1, count)] + [(count + 1, 't_1', 'owner', ANSWER, 100000)]
+    events = [('t_1', 'commented', 10 + i) for i in range(1, count)] + [('t_1', 'commented', 100000), ('t_1', 'review_requested', 100001)]
+    assert collected(tmp_path, board_with_events(tmp_path, rows, events))[f'decision:t_1:{count + 1}']['status'] == 'done'
+
+
+def test_an_answer_that_names_a_task_with_the_same_prefix_is_not_closed(tmp_path):
+    other = ANSWER.replace('harness:blocked:t_1', 'harness:blocked:t_10')
+    assert other != ANSWER
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', other, 100)],
+                           [('t_1', 'commented', 100), ('t_1', 'review_requested', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'open'
