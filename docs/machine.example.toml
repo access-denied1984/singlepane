@@ -4,6 +4,10 @@
 # Events of different cards handled at once (1-8, default 2); a fact of this machine, never set in a shared file.
 # event_workers = 2
 
+# Minutes between two reconciles of the timer: the Hermes cron job `harness-tick` (`singlepane timer` sets it), 1-1440,
+# default 15. After a gap over twice this, `singlepane watch` reconciles at once. A fact of this machine.
+# reconcile_every = 15
+
 [pools.claude-personal]
 client = "claude"
 env = { CLAUDE_CONFIG_DIR = "~/.claude" }

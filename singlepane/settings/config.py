@@ -181,12 +181,20 @@ class Machine:
     event_workers: int = 2             # `event_workers`: events of different lock keys handled at once (machine only)
     workflow: workflow_doc.Workflow = field(default_factory=workflow_doc.build)   # the document where no project is in
     #                                    reach: the shipped preset under `[defaults.workflow]` (machine-wide stop, reconcile)
+    reconcile_every: int = 15          # `reconcile_every`: minutes between two reconciles of the timer (machine only)
 
 
 def check_event_workers(value):
     """`event_workers`: an int from 1 to 8; a fact of the machine (shared CPU), so only the machine file sets it."""
     if type(value) is not int or not 1 <= value <= 8:
         raise ConfigError(f"event_workers must be an int from 1 to 8, not {value!r}")
+    return value
+
+
+def check_reconcile_every(value):
+    """`reconcile_every`: minutes, an int from 1 to 1440; the timer of the machine, so only the machine file sets it."""
+    if type(value) is not int or not 1 <= value <= 1440:
+        raise ConfigError(f"reconcile_every must be an int from 1 to 1440 minutes, not {value!r}")
     return value
 
 
@@ -473,6 +481,8 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         language_settings(shared_raw.get('language', {}))
         if "event_workers" in shared_raw:
             raise ConfigError("event_workers is a fact of the machine: set it in the machine file, not in the shared one")
+        if "reconcile_every" in shared_raw:
+            raise ConfigError("reconcile_every is a fact of the machine: set it in the machine file, not in the shared one")
         presets = {**shared_raw.get("role_presets", {}), **raw.get("role_presets", {})}
         raw = merged(shared_raw, raw)
         if presets:
@@ -551,4 +561,5 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"),
                    tuple(raw.get("trackers", ())), dict(raw.get("retro", {})), other_account,
                    language_settings(raw.get("language", {})), role_presets,
-                   check_event_workers(raw.get("event_workers", 2)), machine_document)
+                   check_event_workers(raw.get("event_workers", 2)), machine_document,
+                   check_reconcile_every(raw.get("reconcile_every", 15)))

@@ -41,13 +41,14 @@ class Handlers:
 
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
-                 wake_stopped=None, wake_review_limit=None, fast_forward=None, manual=False):
+                 wake_stopped=None, wake_review_limit=None, fast_forward=None, manual=False, entry_closed=None, drop_entry=None):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
                                   latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
                                   fast_forward=fast_forward)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
+        self.entry_closed, self.drop_entry = entry_closed, drop_entry
         self.wake_review_limit = wake_review_limit
         self.manual = manual       # a manual delivery: `kanban_run.deliver` asks for the release itself
         self.changed = {}
@@ -294,7 +295,11 @@ class Handlers:
     # ---- reconcile.subject
 
     def reconcile_subject(self, record):
-        """Reads the run's board task and emits the events that differ; nothing else."""
+        """Reads the run's board task and emits the events that differ; nothing else. A queued entry has no run: the
+        reconcile reads its source: a card entry whose card is closed in the tracker leaves the queue (the planning pass
+        of the tick starts what is ready from the entries that stay)."""
+        if str(record.get("subject")).startswith("queue:"):
+            return self.queue_entry(record)
         found = self.start(record)
         if found is None:
             return
@@ -321,6 +326,19 @@ class Handlers:
             emit("board.task_done", f"board:{task}", task=task)
             return
         emit("run.resume", subject_of(s))
+
+    def queue_entry(self, record):
+        """A queued card entry is looked at in the tracker: when its card is closed, the entry leaves the queue."""
+        entry = record["data"].get("entry") or {}
+        project = self.projects.get(record["project"])
+        if project is None or entry.get("kind") != "card" or self.entry_closed is None:
+            return
+        try:
+            closed = self.entry_closed(project, entry)
+        except UNREACHABLE:
+            return              # an unreachable source changes nothing; the next reconcile reads it again
+        if closed and self.drop_entry is not None:
+            self.drop_entry(entry)
 
 
 def owes(project, s):
@@ -364,12 +382,24 @@ def deliver_event(project, s):
                         {"task": task, "by": "deliver", "nonce": uuid.uuid4().hex}, run=s["id"])
 
 
-def enqueue_reconcile(projects, state_dir_of, generation=None):
-    """A `reconcile.subject` for every run of `projects` that is not over; returns the ones appended."""
+def queue_subject(entry):
+    return f"queue:card:{entry['number']}" if entry["kind"] == "card" else f"queue:epic:{entry['name']}"
+
+
+def enqueue_reconcile(projects, state_dir_of, generation=None, queue=()):
+    """A `reconcile.subject` for every run of `projects` that is not over and for every `queue` entry (a controls queue
+    entry of one of the projects: it has no run); returns the ones appended. A new `generation` makes each of them a new
+    event, so a second reconcile checks the same subject again."""
     generation = generation or now_text()
     appended = []
     for project in projects:
         state_dir = state_dir_of(project.repo)
+        for entry in queue:
+            if entry["project"] == project.name:
+                record = events.event("reconcile", "reconcile.subject", project.name, queue_subject(entry),
+                                      {"generation": generation, "entry": entry})
+                if events.append(state_dir, record):
+                    appended.append(record)
         for path in kanban_run.run_files(state_dir):
             s = json.loads(path.read_text())
             if s.get("phase") in ENDED and not owes(project, s):
@@ -476,10 +506,10 @@ def deliver(project, state_dir_of, tracker_for, notify, run_id, *, workers=1, no
     return kanban_run.load(state_dir, run_id)["phase"]
 
 
-def sweep(projects, state_dir_of, tracker_for, notify, *, workers=1, stop=None, schedule=None, **collaborators):
-    """What `kanban_run.sweep` does: a `reconcile.subject` for each run of each project, then everything in the inbox
-    handled; `{run: phase}` of what changed."""
+def sweep(projects, state_dir_of, tracker_for, notify, *, workers=1, stop=None, schedule=None, queue=(), **collaborators):
+    """What `kanban_run.sweep` does: a `reconcile.subject` for each run of each project and each `queue` entry, then
+    everything in the inbox handled; `{run: phase}` of what changed."""
     handlers = Handlers(projects, state_dir_of, tracker_for, notify, **collaborators)
-    enqueue_reconcile([project for project in projects if handlers.preflight(project)], state_dir_of)
+    enqueue_reconcile([project for project in projects if handlers.preflight(project)], state_dir_of, queue=queue)
     dispatch(projects, state_dir_of, handlers.table(), notify, workers=workers, stop=stop, schedule=schedule)
     return handlers.changed
