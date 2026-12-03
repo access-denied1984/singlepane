@@ -175,7 +175,7 @@ def test_an_answer_to_a_block_is_closed_by_the_handoff_after_it(tmp_path):
                            [('t_1', 'review_requested', 90), ('t_1', 'unblocked', 100), ('t_1', 'review_requested', 150)])
     item = collected(tmp_path, db)['decision:t_1:5']
     assert item['status'] == 'done'
-    assert 'review_requested event 3' in item['evidence']
+    assert 'review_requested, событие 3' in item['evidence']
 
 
 def test_a_completed_handoff_closes_the_answer_too(tmp_path):
@@ -205,3 +205,17 @@ def test_a_closed_answer_stays_closed_on_the_next_collection(tmp_path):
     db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)], [('t_1', 'review_requested', 150)])
     collected(tmp_path, db)
     assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
+
+
+def test_a_handoff_in_the_same_second_as_the_answer_closes_it_only_after_the_block(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'review_requested', 100), ('t_1', 'blocked', 100), ('t_1', 'review_requested', 100)])
+    item = collected(tmp_path, db)['decision:t_1:5']
+    assert item['status'] == 'done'
+    assert 'review_requested, событие 3' in item['evidence']
+
+
+def test_a_handoff_in_the_same_second_before_the_block_does_not_close_the_answer(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'review_requested', 100), ('t_1', 'blocked', 100)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'open'

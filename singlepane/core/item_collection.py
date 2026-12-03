@@ -177,11 +177,15 @@ def collect_runs(store, runs, db):
                             "SELECT id, author, body, created_at FROM task_comments WHERE task_id = ? AND body LIKE 'Owner decision:%' ORDER BY id", (task,)):
                         if body.startswith('Owner decision:'):
                             if _block_answer(task, body):
+                                # Times have one-second resolution, so a handoff of the same second counts only after
+                                # the block the answer replies to (the latest `blocked` event up to the answer).
                                 handoff = conn.execute(
                                     f"SELECT id, kind FROM task_events WHERE task_id = ? AND kind IN ({','.join('?' * len(HANDOFFS))}) "
-                                    'AND created_at > ? ORDER BY id LIMIT 1', (task, *HANDOFFS, created)).fetchone()
+                                    'AND created_at >= ? AND id > COALESCE((SELECT MAX(id) FROM task_events WHERE task_id = ? '
+                                    "AND kind = 'blocked' AND created_at <= ?), 0) ORDER BY id LIMIT 1",
+                                    (task, *HANDOFFS, created, task, created)).fetchone()
                                 if handoff:
-                                    answered[f"decision:{task}:{ident}"] = f'{handoff[1]} event {handoff[0]} on board task {task}'
+                                    answered[f"decision:{task}:{ident}"] = f'{handoff[1]}, событие {handoff[0]} на задаче {task}'
                             records.append(dict(id=f"decision:{task}:{ident}", subject=subject, source='decision',
                                                 ref=f"board:{task}", thread=None, author=author, text=body,
                                                 created_at=datetime.fromtimestamp(created, timezone.utc).isoformat()))
@@ -190,7 +194,7 @@ def collect_runs(store, runs, db):
                 open_ids = {i['id'] for i in store.read(subject)['items'] if i['status'] == 'open'}
                 for ident, evidence in answered.items():
                     if ident in open_ids:
-                        store.mark(subject, ident, 'done', f'Answer to a block question; the task was handed off after it: {evidence}',
+                        store.mark(subject, ident, 'done', f'Ответ на вопрос о блокировке; после него задача сдана: {evidence}',
                                    by='action:block-answer')
         except (sqlite3.Error, OSError, ValueError) as error:
             store.set_unreadable(subject)
