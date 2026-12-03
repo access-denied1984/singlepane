@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """GitHub as an event source: a changed feed becomes `pr.*` events of the pull requests it concerns (Annex E of issue
 #23), read from `gh pr list --state all --search updated:>=<cursor>` plus every PR a live run holds; the events are
-appended first and the per-repository cursor moves after them. The answers below are recorded from the real `gh`
-(2.46.0, read-only calls, names and ids replaced): `gh pr list --json` returns keys in alphabetical order with nulls for
-what does not exist; `gh api graphql` takes only `-f`/`-F key=value` pairs after `graphql` (a bare `after=...` is refused
-with `accepts 1 arg(s), received 2`), and an answer that carries `errors` has `data` partly null."""
+appended first and the per-repository cursor moves after them. The `gh` doubles follow what the real `gh` (2.46.0) was
+seen to do in read-only calls: `gh pr list --json` returns keys in alphabetical order with nulls for what does not
+exist; `gh api graphql` takes only `-f`/`-F key=value` pairs after `graphql` (a bare `after=...` is refused with
+`accepts 1 arg(s), received 2`). Only the files in `tests/fixtures/github` are answers recorded from the real `gh`
+(names replaced); a second page, a list longer than the limit and an answer with `errors` cannot be recorded
+read-only, so those are simulated by the doubles below."""
 import json
 import subprocess
 import sys
@@ -208,14 +210,41 @@ class Poll(unittest.TestCase):
         self.assertEqual(self.cursor(), "2026-12-02T12:00:00Z")
         self.assertEqual(self.reconciled, [])
 
-    def test_the_cursor_follows_each_page_so_a_failure_later_keeps_what_was_read(self):
+    def test_a_failure_on_a_later_page_keeps_the_stored_cursor_and_the_next_pass_reads_it_again(self):
         self.seed_cursor()
         corpus = [pr(n, updatedAt=f"2026-12-02T10:0{n}:00Z") for n in range(1, 5)]
         gh = Gh(corpus=corpus, pages={(n, None): threads() for n in (1, 2)})      # the threads of PR 3 are not served
         self.assertFalse(self.poller(gh, limit=2).poll())
-        self.assertEqual(self.cursor(), "2026-12-02T10:02:00Z")
-        self.assertEqual(len(self.inbox("pr.head_moved")), 2)
+        self.assertEqual(self.cursor(), "2026-12-02T09:00:00Z")
         self.assertEqual(len(self.reconciled), 1)
+        ids = {e["id"] for e in self.inbox("pr.head_moved")}
+        gh = Gh(corpus=corpus, pages={(n, None): threads() for n in range(1, 5)})
+        self.assertTrue(self.poller(gh, limit=2).poll())
+        again = self.inbox("pr.head_moved")
+        self.assertEqual(len(again), 4)
+        self.assertTrue(ids <= {e["id"] for e in again})
+
+    def test_a_failure_on_a_later_page_of_the_first_pass_does_not_lose_pr_opened(self):
+        corpus = [pr(n, updatedAt=f"2026-12-02T10:0{n}:00Z") for n in range(1, 5)]
+        gh = Gh(corpus=corpus, pages={(n, None): threads() for n in (1, 2)})
+        self.assertFalse(self.poller(gh, limit=2).poll())
+        self.assertIsNone(self.cursor())
+        gh = Gh(corpus=corpus, pages={(n, None): threads() for n in range(1, 5)})
+        self.assertTrue(self.poller(gh, limit=2).poll())
+        self.assertEqual(sorted(e["subject"] for e in self.inbox("pr.opened")), [f"pr:{n}" for n in range(1, 5)])
+
+    def test_recorded_answers_of_the_real_gh_become_events(self):
+        fixtures = Path(__file__).resolve().parent / "fixtures" / "github"
+        listed = json.loads((fixtures / "pr_list.json").read_text())
+        merged = json.loads((fixtures / "pr_list_merged.json").read_text())
+        none = json.loads((fixtures / "review_threads_none.json").read_text())
+        self.seed_cursor("2026-12-02T00:00:00Z")
+        gh = Gh(lists=[listed + merged], pages={(n, None): none for n in (41, 42, 43)})
+        self.assertTrue(self.poller(gh).poll())
+        self.assertEqual(sorted(e["subject"] for e in self.inbox("pr.opened")), ["pr:41", "pr:42", "pr:43"])
+        found = self.inbox("pr.merged")
+        self.assertEqual([e["subject"] for e in found], ["pr:40"])
+        self.assertEqual(found[0]["data"]["merge_commit"], merged[0]["mergeCommit"]["oid"])
 
     def test_a_whole_page_in_one_second_cannot_be_split_and_does_not_move_the_cursor(self):
         self.seed_cursor("2026-12-02T10:00:00Z")

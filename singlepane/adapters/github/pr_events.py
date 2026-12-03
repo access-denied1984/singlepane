@@ -175,7 +175,7 @@ class Poller:
         """True when the pass read everything up to now and the cursor moved there."""
         everything, mine = self._state()
         began, heads = mine.get("cursor"), dict(mine.get("heads") or {})
-        cursor, started, first = began, self.now(), True
+        cursor, started, first, seen = began, self.now(), True, []
         for _ in range(MAX_PAGES):
             try:
                 listed, full = self._listed(cursor)
@@ -188,11 +188,11 @@ class Poller:
             first = False
             for record in found:                    # a failure of our own disk is not a GitHub failure: it is raised
                 events.append(self.state_dir, record)
-            if not full:
-                self._remember(everything, rows, heads, started)
+            seen += rows
+            if not full:                            # the state is written once, after the last page was read
+                self._remember(everything, seen, heads, started)
                 return True
             cursor = max(row["updatedAt"] for row in listed)
-            self._remember(everything, rows, heads, cursor)
         return self._not_read(Incomplete(f"more than {MAX_PAGES} pages of pull requests"))
 
     def _not_read(self, error):
