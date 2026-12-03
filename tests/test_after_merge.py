@@ -11,7 +11,7 @@ from unittest import mock
 import test_kanban_run as base
 import test_local_delivery as local
 import test_review_limit as limit
-from singlepane.core import events, items, kanban_run, run_events
+from singlepane.core import events, items, kanban_run, run_events, run_steps
 from singlepane.settings import config, workflow as workflow_doc
 
 git = base.git
@@ -194,6 +194,7 @@ class Merged(unittest.TestCase):
         self.resume()
         self.assertEqual(self.state()["route_wait"]["role"], "auditor")
         self.assertEqual(len(self.creates()), before + 1)
+        self.assertEqual(run_steps.row(self.state(), "p")["expect"], "board.task_done")      # status names the event awaited
         count = len(self.creates())
         self.resume()
         self.assertEqual(len(self.creates()), count)
@@ -250,6 +251,7 @@ class Merged(unittest.TestCase):
         self.resume()
         s = self.state()
         self.assertEqual((s["route_wait"]["role"], s.get("route_start")), ("lead", None))
+        self.assertEqual(run_steps.row(s, "p")["expect"], "board.task_done")
         self.assertEqual(len(self.creates()), count + 1)
         self.assertEqual(self.picked[-1][1], "lead")
         self.resume()
