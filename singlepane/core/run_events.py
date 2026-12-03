@@ -445,12 +445,29 @@ def close_owner_item(state_dir, record):
                    f"event {record['id']} handled by `events run` after the cause was fixed", by="action:events")
 
 
+QUEUE_KINDS = ("slot.free", "queue.changed")
+
+
+def queue_table(fill):
+    """The handlers of the queue's events: a freed slot (`slot.free`) and a changed queue (`queue.changed`) both ask the
+    queue rule what starts (`fill(record)`, queue_dispatch.Filler.fill)."""
+    return {kind: fill for kind in QUEUE_KINDS}
+
+
+def queue_event(kind, project, generation):
+    """A `slot.free` or `queue.changed` event of one project; a new `generation` makes it a new event."""
+    return events.event("queue", kind, project, "queue", {"generation": generation})
+
+
 def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop=None, schedule=None, only=None,
-             retry_given_up=False):
+             retry_given_up=False, wait=True, kinds=None, holding=None):
     """Dispatches the inbox of the projects' state dirs until a pass handles nothing (the events a handler emits are
     handled by the next pass). `only(key)`: whether the lock key may run (the others are left for their own dispatcher).
     An event that fails `max_failures` times (the project's) is told to the owner and gets an open item on its run; `retry_given_up` (the
-    explicit `events run`) tries such events again and closes the item of one that works."""
+    explicit `events run`) tries such events again and closes the item of one that works. `wait` false leaves the lock key
+    another process holds for a later pass instead of waiting for it, and `kinds` leaves the events of other kinds in the
+    inbox and `holding` locks a key (`events.dispatch`). The queue's events stay in the inbox unless `table` handles them: only a dispatch that
+    knows what to start may take them."""
     dirs = [state_dir_of(project.repo) for project in projects]
     by_name = {project.name: project for project in projects}
     events_limits = {str(state_dir_of(project.repo)): project.workflow.limits.events for project in projects}
@@ -479,7 +496,8 @@ def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop
     for _ in range(5):
         done = events.dispatch(dirs, table, limits_of=lambda state_dir: events_limits[str(state_dir)], workers=workers, now=now, stop=asked if stop is not None else None, give_up=give_up,
                                schedule=schedule, report=alarms.report, only=only, retry_given_up=retry_given_up,
-                               recovered=recovered)
+                               recovered=recovered, wait=wait, kinds=kinds, holding=holding,
+                               keep=tuple(kind for kind in QUEUE_KINDS if kind not in table))
         handled += done
         if not done or stopped:
             break
@@ -510,8 +528,9 @@ def deliver(project, state_dir_of, tracker_for, notify, run_id, *, workers=1, no
 
 def sweep(projects, state_dir_of, tracker_for, notify, *, workers=1, stop=None, schedule=None, queue=(), **collaborators):
     """What `kanban_run.sweep` does: a `reconcile.subject` for each run of each project and each `queue` entry, then
-    everything in the inbox handled; `{run: phase}` of what changed."""
+    everything in the inbox handled; `{run: phase}` of what changed. A lock key another process holds is not waited
+    for: its events stay for the next pass, and the other projects go on."""
     handlers = Handlers(projects, state_dir_of, tracker_for, notify, **collaborators)
     enqueue_reconcile([project for project in projects if handlers.preflight(project)], state_dir_of, queue=queue)
-    dispatch(projects, state_dir_of, handlers.table(), notify, workers=workers, stop=stop, schedule=schedule)
+    dispatch(projects, state_dir_of, handlers.table(), notify, workers=workers, stop=stop, schedule=schedule, wait=False)
     return handlers.changed

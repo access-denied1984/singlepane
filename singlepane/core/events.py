@@ -60,17 +60,23 @@ def digest(text):
 
 
 @contextmanager
-def locked(path):
+def locked(path, wait=True):
+    """The exclusive lock of `path`; yields True. With `wait` false a lock another process holds is not waited for:
+    it yields False and the caller does not own the lock."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
 
 
-def hold(state_dir, key):
-    """The exclusive lock of one lock key: `<state dir>/locks/<sha256(key)>.lock`."""
-    return locked(Path(state_dir) / "locks" / f"{digest(key)}.lock")
+def hold(state_dir, key, wait=True):
+    """The exclusive lock of one lock key: `<state dir>/locks/<sha256(key)>.lock` (`locked`)."""
+    return locked(Path(state_dir) / "locks" / f"{digest(key)}.lock", wait)
 
 
 def write_atomic(path, text):
@@ -308,7 +314,7 @@ def schedule_run(at, now=None, argv=None):
 # ─── dispatch ────────────────────────────────────────────────────────────────
 
 def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None, give_up=None, schedule=None, report=None, only=None,
-             retry_given_up=False, recovered=None):
+             retry_given_up=False, recovered=None, wait=True, kinds=None, keep=(), holding=None):
     """Handles every pending event of `state_dirs`: `handlers[kind](event)` under the lock of the event's key.
 
     `limits_of(state_dir)` is the `limits.events` of the project that owns the state dir. A handler that raises leaves
@@ -318,8 +324,10 @@ def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None,
     inbox needs the owner to know (a rejected line, a kind nobody knows), once. `stop(event)` is asked after each handled
     event; when true no more events start. `only(key)` limits the pass to the keys it accepts. `retry_given_up`: an
     event given up is tried again from its first attempt (the owner fixed the cause and ran `events run`; the tick
-    leaves it alone); `recovered(event)` is called for such an event once its handler returned. Returns the ids of the
-    events handled."""
+    leaves it alone); `recovered(event)` is called for such an event once its handler returned. A key another process
+    holds is waited for, or with `wait` false left for the next pass (its events stay pending), so one project's busy key
+    never holds up the others. Events of the kinds in `keep` stay in the inbox: their handler is another dispatch's. `holding(state_dir, key, wait)` replaces `hold` as the way a key is locked. Returns the ids of the events handled."""
+    holding = holding or hold
     clock = now or (lambda: datetime.now(timezone.utc).timestamp())
     report = report or (lambda text: None)
     halt, done_ids, guard = threading.Event(), [], threading.Lock()
@@ -335,6 +343,8 @@ def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None,
         said = load_json(folder(state_dir) / "reported.json", [])
         by_key = {}
         for record in read(state_dir)[0]:
+            if (kinds is not None and record["kind"] not in kinds) or record["kind"] in keep:
+                continue
             if record["kind"] not in KINDS:
                 if record["id"] not in said:
                     said.append(record["id"])
@@ -351,7 +361,9 @@ def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None,
         groups += [(state_dir, key, records) for key, records in by_key.items()]
 
     def work(state_dir, key, records):
-        with hold(state_dir, key):
+        with holding(state_dir, key, wait) as owned:
+            if not owned:
+                return
             for record in records:
                 if halt.is_set():
                     return
