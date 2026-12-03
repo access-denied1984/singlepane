@@ -1,5 +1,6 @@
 """The harness command line."""
 import argparse
+import dataclasses
 import functools
 import hashlib
 import json
@@ -795,8 +796,9 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
         for kind, new in (("queue.changed", {e["id"] for e in queued} != before), ("slot.free", bool(queued) and room)):
             if new:
                 event_inbox.append(state_dir_of(project.repo), run_events.queue_event(kind, project.name, generation))
+    taking = {project.name for project in acting}     # a project that takes no new work keeps its stored entries unstarted
     facts = queue_rule.Facts(
-        settings=queue_settings, machine_limit=budget, rule=machine.workflow.queue.rule,
+        settings={name: own if name in taking else dataclasses.replace(own, intake="off") for name, own in queue_settings.items()}, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
                         for name, limit in project_limits.items()})
     filler = queue_dispatch.Filler(store, facts, launch_entry(machine, notify, mode_file), clock=clock)
@@ -804,7 +806,7 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
 
     def fill(record):
         try:
-            handled.extend(filler.fill())
+            handled.extend(filler.fill(record["project"]))
         except Exception as error:     # the filler is halted: nothing more starts in this pass
             alarms.report(f"{record['project']}: planning or starting stopped: {type(error).__name__}: {error}")
     run_events.dispatch(acting, state_dir_of, run_events.queue_table(fill), notify, workers=machine.event_workers,

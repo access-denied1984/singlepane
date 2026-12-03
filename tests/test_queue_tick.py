@@ -1,5 +1,6 @@
 """The tick starts work through the queue rule: kinds, tiebreak, sources, the owner's old priority, the events that carry
 it, and one project's lock that no other project waits for."""
+import dataclasses
 import json
 import threading
 import time
@@ -180,3 +181,46 @@ def test_a_project_s_held_lock_does_not_keep_another_project_from_starting_a_car
     assert ('card', 'b', 1) in found
     assert took < 5
     assert not tick.alarms
+
+
+def test_the_event_of_one_project_never_starts_another_project_s_entry_while_its_lock_is_held(tmp_path):
+    tick = Tick(tmp_path)
+    queue(tick, {'kind': 'card', 'number': 1}, {'kind': 'card', 'number': 1, 'project': 'b'})
+    held, free = threading.Event(), threading.Event()
+
+    def holder():
+        with inbox.hold(tick.state('a'), 'project:a'):
+            held.set()
+            free.wait(20)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    held.wait(5)
+    try:
+        found = tick.run(budget=1, real_sweep=True)           # one free slot: a's entry comes first in the queue
+    finally:
+        free.set()
+        thread.join()
+    assert found == [('card', 'b', 1)]
+    pending = [e for e in inbox.read(tick.state('a'))[0] if not inbox.is_done(tick.state('a'), e['id'])]
+    assert {e['kind'] for e in pending} >= {'queue.changed', 'slot.free'}        # a's events wait for its lock
+
+
+def test_a_project_that_no_longer_acts_keeps_its_stored_entry_unstarted(tmp_path):
+    tick = Tick(tmp_path)
+    queue(tick, {'kind': 'card', 'number': 1}, {'kind': 'card', 'number': 1, 'project': 'b'})
+    store = queue_store.Store(queue_store.path_of(tick.controls_file))
+    store.add('card', 'a', 1, {'number': 1, 'on_prs': [], 'title': 'T1'}, now=1.0)      # stored while a still acted
+    tick.projects['a'] = dataclasses.replace(tick.projects['a'], delivery='preview')
+    tick.machine.projects['a'] = tick.projects['a']
+    assert tick.run(budget=1) == [('card', 'b', 1)]
+
+
+def test_the_queue_events_stay_in_the_inbox_of_a_sweep_that_cannot_handle_them(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    state = tick.state('a')
+    state.mkdir(parents=True)
+    records = [run_events.queue_event(kind, 'a', 'g1') for kind in run_events.QUEUE_KINDS]
+    for record in records:
+        inbox.append(state, record)
+    run_events.sweep([tick.projects['a']], lambda repo: state, lambda p: None, lambda text: None)
+    assert not any(inbox.is_done(state, record['id']) for record in records)

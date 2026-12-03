@@ -465,7 +465,8 @@ def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop
     An event that fails `max_failures` times (the project's) is told to the owner and gets an open item on its run; `retry_given_up` (the
     explicit `events run`) tries such events again and closes the item of one that works. `wait` false leaves the lock key
     another process holds for a later pass instead of waiting for it, and `kinds` leaves the events of other kinds in the
-    inbox (`events.dispatch`)."""
+    inbox (`events.dispatch`). The queue's events stay in the inbox unless `table` handles them: only a dispatch that
+    knows what to start may take them."""
     dirs = [state_dir_of(project.repo) for project in projects]
     by_name = {project.name: project for project in projects}
     events_limits = {str(state_dir_of(project.repo)): project.workflow.limits.events for project in projects}
@@ -494,7 +495,8 @@ def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop
     for _ in range(5):
         done = events.dispatch(dirs, table, limits_of=lambda state_dir: events_limits[str(state_dir)], workers=workers, now=now, stop=asked if stop is not None else None, give_up=give_up,
                                schedule=schedule, report=alarms.report, only=only, retry_given_up=retry_given_up,
-                               recovered=recovered, wait=wait, kinds=kinds)
+                               recovered=recovered, wait=wait, kinds=kinds,
+                               keep=tuple(kind for kind in QUEUE_KINDS if kind not in table))
         handled += done
         if not done or stopped:
             break
