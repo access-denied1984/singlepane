@@ -164,11 +164,13 @@ class Store:
     def start(self, entry_id, launch, *, token):
         """Creates the run and attaches it to the reservation `token` names. `launch(token)` makes the run (named by
         the token) and returns its id; it is called under the queue lock only after the reservation is checked, so a
+        repeated start with the same token returns the attached run without launching again, and a
         dispatcher whose reservation was released or re-taken, or that passes no token, creates no run."""
         def change(entries):
             entry = self._find(entries, entry_id)
             self._held(entry, token)
-            entry["run"] = launch(token)
+            if entry["run"] is None:
+                entry["run"] = launch(token)
             return dict(entry)
         return self._change(change)
 

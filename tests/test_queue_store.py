@@ -169,6 +169,18 @@ class Reservation(Base):
         self.assertEqual(self.store.start("card:p:1", lambda token: "run-9", token=self.token("card:p:1"))["run"], "run-9")
         self.assertEqual(self.store.finish("card:p:1", ok=True, token=self.token("card:p:1"))["state"], "done")
 
+    def test_a_repeated_start_with_the_same_token_launches_once(self):
+        self.add(1)
+        token = self.store.reserve("card:p:1", now=1.0, **LIMITS)["token"]
+        calls = []
+
+        def launch(t):
+            calls.append(t)
+            return f"run-{len(calls)}"
+        self.store.start("card:p:1", launch, token=token)
+        entry = self.store.start("card:p:1", launch, token=token)
+        self.assertEqual((calls, entry["run"]), ([token], "run-1"))
+
     def test_a_failed_run_is_failed(self):
         self.add(1)
         self.store.reserve("card:p:1", now=1.0, **LIMITS)
