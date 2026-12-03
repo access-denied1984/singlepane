@@ -546,8 +546,9 @@ def feed_controls_queue(mode_file):
 
 
 def collect_pr_fixes(machine, project, mode_file):
-    """Collects the open PR items of a project under its collection lock and returns the PRs a fix run may start for,
-    none when the job `pr_fixes` is off or another process is collecting for the project."""
+    """Collects the open PR items of a project under its collection lock and returns the PRs that need a fix, also
+    when the job `pr_fixes` is off (they are queued but not started, see `start_queued`); none when another process
+    is collecting for the project. A cut-short fix start is recovered only while the job is on."""
     from .core.items import Store
     state_dir = state_dir_of(project.repo)
     store = Store(state_dir)
@@ -555,7 +556,7 @@ def collect_pr_fixes(machine, project, mode_file):
     numbers = item_collection.collect_ready(
         store, lambda: collect_project_items(project, store),
         recover=(lambda s: kanban_run.recover_fix(project, state_dir, s, tracker=tracker_for(project))) if enabled else None)
-    return numbers if enabled else []
+    return numbers
 
 
 def start_pr_fix(machine, project, number, notify, mode_file):
@@ -845,8 +846,14 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
             if new:
                 event_inbox.append(state_dir_of(project.repo), run_events.queue_event(kind, project.name, generation))
     taking = {project.name for project in acting}     # a project that takes no new work keeps its stored entries unstarted
+    def startable(name, own):     # a project that takes no new work, or whose `pr_fixes` job is off, keeps those entries stored but unstarted
+        if name not in taking:
+            return dataclasses.replace(own, intake="off")
+        if not controls.load(controls_file, name)["jobs"]["pr_fixes"]:
+            return dataclasses.replace(own, kinds=tuple(k for k in own.kinds if k != "pr_fix"))
+        return own
     facts = queue_rule.Facts(
-        settings={name: own if name in taking else dataclasses.replace(own, intake="off") for name, own in queue_settings.items()}, machine_limit=budget, rule=machine.workflow.queue.rule,
+        settings={name: startable(name, own) for name, own in queue_settings.items()}, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
                         for name, limit in project_limits.items()})
     foreign = set()     # the projects whose lock another process holds when the dispatch starts: before it, no handler of this one holds any

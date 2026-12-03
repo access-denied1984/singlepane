@@ -529,3 +529,19 @@ def test_a_closed_pr_with_a_stored_open_item_is_not_fixed_on_a_later_tick(tmp_pa
     tick.fix_numbers['a'] = []      # the search no longer returns it
     assert tick.run() == []
     assert stored(tick) == []
+
+
+def test_a_pr_that_needs_a_fix_stays_queued_and_unstarted_while_the_fix_job_is_off(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    controls.update(tick.controls_file, jobs={'pr_fixes': False})
+
+    def collect_items(project, store):      # the real collection of the fixes runs on top of this read of the PR items
+        store.write('pr:7', {'items': [{'id': 'i1', 'status': 'open', 'source': 'review'}]})
+        return [7]
+    tick.collect_fixes = cli.collect_pr_fixes
+    with patch.object(cli, 'collect_project_items', collect_items):
+        assert tick.run() == []
+    assert stored(tick) == [('pr_fix:a:7', 'queued')]
+    controls.update(tick.controls_file, jobs={'pr_fixes': True})
+    with patch.object(cli, 'collect_project_items', collect_items):
+        assert tick.run() == [('fix', 'a', 7)]
