@@ -871,7 +871,9 @@ class FinalizeThroughTheCaller(BatchCase):
         self.run = {"id": "acme-3", "ref": "ACME-3", "title": "Check", "phase": "RUNNING", "number": 3,
                     "worktree": str(tree), "target": "master", "executor": EXECUTOR,
                     "batch": {"branch": BRANCH, "checker": True},
-                    "qa": {"sha": self.head, "stage": "after", "allocation": "a-1", "task": "t_qa"}}
+                    "qa": {"sha": self.head, "stage": "after", "allocation": "a-1", "task": "t_qa",
+                           "lease": {"idempotency_key": "harness:acme-3:after:k:0", "state": "allocated",
+                                     "lease_id": "a-1", "head": self.head}}}
         kanban_run.save(self.state_dir, self.run)
         self.notices = []
 

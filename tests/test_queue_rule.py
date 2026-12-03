@@ -95,6 +95,17 @@ class Kinds(unittest.TestCase):
             queue_rule.next([entry("card")], [], facts({"p": settings()}, rule="nope"))
 
 
+class Held(unittest.TestCase):
+    def test_a_held_kind_is_not_picked_and_does_not_move_the_ranking_of_the_other_kinds(self):
+        a, b = settings(), settings(kinds=("comment_reply", "card", "pr_fix"))
+        queue = [entry("card", "b", 1, added_at=100.0), entry("card", "a", 2, added_at=50.0), entry("pr_fix", "a", 7)]
+        both = facts({"a": a, "b": b})
+        self.assertEqual(queue_rule.next(queue, [], both)["id"], "pr_fix:a:7")
+        held = facts({"a": a, "b": b}, held={"a": frozenset({"pr_fix"})})
+        self.assertEqual(queue_rule.next(queue, [], held)["id"], "card:b:1")     # a's card still ranks after b's, as with the job on
+        self.assertEqual(queue_rule.next(queue[1:], [], held)["id"], "card:a:2")
+
+
 class Tiebreak(unittest.TestCase):
     QUEUE = [entry("card", ref=1, added_at=300.0), entry("card", ref=2, added_at=100.0), entry("card", ref=3, added_at=200.0)]
 

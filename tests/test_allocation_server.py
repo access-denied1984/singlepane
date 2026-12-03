@@ -1,6 +1,9 @@
 """Allocation server stand contract."""
 
+import tempfile
+
 import pytest
+from fakes.allocation_api import POLICY, RESOURCES, SCOPE, Server, accepted, create_refusal
 
 from singlepane.ports import stand
 
@@ -229,3 +232,136 @@ def test_a_server_that_is_not_there_is_an_unreachable_error():
     with pytest.raises(stand.StandError) as error:
         allocation_server.http_json("POST", f"{url}/allocations", {}, timeout=2)
     assert error.value.kind == "unreachable"
+
+
+REAL = {"url": "https://stand:9000", "policy": POLICY, "scope": SCOPE}
+WORLD_RUN = {"id": "acme-9", "ref": "ACME-9", "stage": "before", "idempotency_key": "harness:acme-9:before:" + "a" * 40 + ":0"}
+HEAD = "a" * 40
+
+
+def server_adapter(server=None, **options):
+    server = server or Server()
+    return server, stand.build("allocation_server", {**REAL, "http": server, **options})
+
+
+def test_the_create_request_is_one_the_real_contract_accepts_and_carries_the_key_and_the_resources():
+    server, adapter = server_adapter()
+    lease = adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    assert server.verbs() == [("POST", "allocations")]
+    body = server.calls[0][2]
+    assert (body["schemaVersion"], body["policyId"], body["requestedScope"]) == (1, POLICY, SCOPE)
+    assert body["initialResources"] == RESOURCES
+    assert HEAD in body["externalRef"]["key"]
+    assert server.headers[0]["Idempotency-Key"] == WORLD_RUN["idempotency_key"]
+    assert lease["id"] == "a-1"
+    assert [r["containerId"] for r in lease["resources"]] == ["c-world"]       # what the server accepted
+
+
+def test_a_repeat_of_the_key_is_the_same_request_and_the_same_lease():
+    server, adapter = server_adapter()
+    first = adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    again = adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    assert (first["id"], again["id"], server.count) == ("a-1", "a-1", 1)
+    assert server.headers[0] == server.headers[1]
+    assert server.calls[0][2] == server.calls[1][2]
+
+
+def test_a_key_reused_for_another_request_is_a_refusal():
+    server, adapter = server_adapter()
+    adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    other = [{**RESOURCES[0], "spec": {"name": "other-world"}}]
+    with pytest.raises(stand.StandError) as error:
+        adapter.allocate(WORLD_RUN, HEAD, other)
+    assert error.value.kind == "refused"
+
+
+def test_the_fake_refuses_what_the_real_contract_refuses():
+    headers = {"Idempotency-Key": "k"}
+    body = {"schemaVersion": 1, "purpose": "p", "policyId": POLICY, "requestedScope": SCOPE, "initialResources": RESOURCES}
+    assert create_refusal(headers, body) is None
+    assert create_refusal({}, body) == (400, "idempotency_key_required")
+    assert create_refusal(headers, {**body, "initialResources": [{**RESOURCES[0], "spec": {}}]}) == (400, "invalid_allocation")
+    assert create_refusal(headers, {**body, "initialResources": [{**RESOURCES[0], "requestKey": "World"}]}) == (
+        400, "invalid_allocation")
+    pool = {**SCOPE, "resourceSelectors": [{"kind": "world", "poolId": POLICY}]}
+    assert create_refusal(headers, {**body, "requestedScope": pool}) == (409, "capability_unavailable")
+    status, answer = Server()("POST", "https://stand:9000/allocations", {"schemaVersion": 1, "purpose": "x"})
+    assert (status, answer) == (400, {"code": "idempotency_key_required"})
+    assert accepted(body, 1)[0]["requestKey"] == "world"
+
+
+def test_the_token_file_is_sent_as_the_bearer_token():
+    server, adapter = server_adapter(token_file=None)
+    with tempfile.NamedTemporaryFile("w", suffix=".token") as token:
+        token.write("s3cret\n")
+        token.flush()
+        server, adapter = server_adapter(token_file=token.name)
+        adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    assert server.calls[0][3] == "s3cret"
+
+
+def test_an_unreadable_token_file_is_a_refusal_and_asks_nothing():
+    server, adapter = server_adapter(token_file="/nonexistent/token")
+    with pytest.raises(stand.StandError) as error:
+        adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    assert (error.value.kind, server.calls) == ("refused", [])
+
+
+@pytest.mark.parametrize("missing", [{"policy": None}, {"scope": {}}])
+def test_a_server_without_policy_or_scope_asks_nothing(missing):
+    server, adapter = server_adapter(**missing)
+    with pytest.raises(stand.StandError) as error:
+        adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    assert (error.value.kind, server.calls) == ("refused", [])
+    assert "allocation_" in str(error.value)
+
+
+def test_no_resources_asks_nothing():
+    server, adapter = server_adapter()
+    with pytest.raises(stand.StandError):
+        adapter.allocate(WORLD_RUN, HEAD, [])
+    assert server.calls == []
+
+
+def test_a_refusal_of_the_server_is_quoted_and_final():
+    _, adapter = server_adapter(http=lambda *a: (400, {"code": "invalid_allocation", "errors": [{"path": ["policyId"]}]}))
+    with pytest.raises(stand.StandError) as error:
+        adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    assert error.value.kind == "refused"
+    assert "invalid_allocation" in str(error.value)
+
+
+def test_a_server_error_is_an_unknown_outcome():
+    _, adapter = server_adapter(http=lambda *a: (502, {}))
+    with pytest.raises(stand.StandError) as error:
+        adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    assert error.value.kind == "unknown"
+
+
+def test_a_heartbeat_takes_an_empty_body_and_a_missing_allocation_is_refused():
+    server, adapter = server_adapter()
+    adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    adapter.extend("a-1")
+    assert server.verbs()[-1] == ("POST", "allocations/a-1/heartbeat")
+    with pytest.raises(stand.StandError) as error:
+        adapter.extend("a-9")
+    assert error.value.kind == "refused"
+
+
+def test_release_deletes_then_reads_back_and_a_404_delete_is_no_close_while_the_lease_is_active():
+    server, adapter = server_adapter()
+    adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    server.delete_status = 404
+    assert adapter.release("a-1") == "unconfirmed"
+    assert server.alive == {"a-1"}
+    server.delete_status = 200
+    assert adapter.release("a-1") == "released"
+    assert server.verbs()[-2:] == [("DELETE", "allocations/a-1"), ("GET", "allocations/a-1")]
+    assert adapter.release("a-1") == "released"           # closed on the read-back: nothing to delete again
+
+
+def test_a_server_that_is_down_at_the_delete_is_unconfirmed():
+    server, adapter = server_adapter()
+    adapter.allocate(WORLD_RUN, HEAD, RESOURCES)
+    server.down = True
+    assert adapter.release("a-1") == "unconfirmed"

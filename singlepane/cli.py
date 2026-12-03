@@ -16,8 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_intents, queue_rule, queue_store, report
-from .core import item_collection, language, reconcile, run_events, status_journal, test_gate, orchestrator_skill
+from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_intents, queue_rule, queue_sources, queue_store, report
+from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -65,6 +65,17 @@ def card_status_lines(machine):
         except OSError:
             continue
         out += [f"{project.name}/{line}" if not line.startswith(" ") else line for line in status_journal.lines(rows)]
+    return out
+
+
+def run_rows(machine):
+    """The current step of every live run of every project of the machine (core/run_steps.py)."""
+    out = []
+    for project in machine.projects.values():
+        try:
+            out += run_steps.rows(project.name, state_dir_of(project.repo))
+        except (OSError, subprocess.SubprocessError):
+            continue
     return out
 
 
@@ -150,8 +161,8 @@ def notifier(machine):
 def pick_pair(machine, args, project):
     """The writer and the reviewer profiles of a new run of `project`: named on the command line, else the least busy
     pools, related by the `pool_rule` of the project's reviewer role (settings/roles.py)."""
-    reviewer = kanban_run.graph_of(project).roles.get("reviewer")
-    rules = {"reviewer_rule": reviewer.pool_rule} if reviewer else {}
+    reviewer = kanban_run.run_roles(project)[1]
+    rules = {"reviewer_rule": reviewer.pool_rule}
     usage_of = {}
     if not (args.worker and args.reviewer):
         now = datetime.now(timezone.utc)
@@ -538,9 +549,38 @@ def pr_fix_projects(machine, project=None):
     return [p for p in projects if project is None or p.name == project]
 
 
+def queue_store_of_mode(mode_file):
+    return queue_store.Store(Path(mode_file).parent / "queue.json")
+
+
+def feed_pr_fixes(machine, mode_file, project=None, seen=None):
+    """The queue source of the pull requests that need a fix: reads the items of each PR project (every project, also
+    one whose `pr_fixes` job is off) and adds a `pr_fix` entry per PR. A project that cannot be read is reported and
+    the others go on. Returns the entries that were new; `seen`, when given, receives per project the PR numbers
+    detected on this pass (a project that could not be read gets none, so nothing of it starts)."""
+    from .core.items import Store
+    queue, added = queue_store_of_mode(mode_file), []
+    for each in pr_fix_projects(machine, project):
+        store = Store(state_dir_of(each.repo))
+        found = []
+
+        def detect(each=each, store=store, found=found):
+            found[:] = item_collection.detect_fixes(store, lambda: collect_project_items(each, store))
+            return found
+        source = queue_sources.PrFixSource(each.name, detect)
+        try:
+            added += queue_sources.feed(queue, [source], now=time.time())
+            if seen is not None:
+                seen[each.name] = list(found)
+        except FIX_ERRORS as error:
+            alarms.report(f"PR fixes of {each.name} not started: {error}")
+    return added
+
+
 def collect_pr_fixes(machine, project, mode_file):
-    """Collects the open PR items of a project under its collection lock and returns the PRs a fix run may start for,
-    none when the job `pr_fixes` is off or another process is collecting for the project."""
+    """Collects the open PR items of a project under its collection lock and returns the PRs that need a fix, also
+    when the job `pr_fixes` is off (they are queued but not started, see `start_queued`); none when another process
+    is collecting for the project. A cut-short fix start is recovered only while the job is on."""
     from .core.items import Store
     state_dir = state_dir_of(project.repo)
     store = Store(state_dir)
@@ -548,7 +588,7 @@ def collect_pr_fixes(machine, project, mode_file):
     numbers = item_collection.collect_ready(
         store, lambda: collect_project_items(project, store),
         recover=(lambda s: kanban_run.recover_fix(project, state_dir, s, tracker=tracker_for(project))) if enabled else None)
-    return numbers if enabled else []
+    return numbers
 
 
 def start_pr_fix(machine, project, number, notify, mode_file):
@@ -559,15 +599,29 @@ def start_pr_fix(machine, project, number, notify, mode_file):
     owner_in(notify, project)(say("fix_started", number=number, worker=worker, reviewer=reviewer))
 
 
-def start_pr_fixes(machine, budget, notify, mode_file, project=None):
-    """Collects the open PR items and starts up to `budget` fix runs at once, outside the queue (the tick starts them
-    through the queue rule, `start_queued`)."""
+def start_pr_fixes(machine, budget, notify, mode_file, project=None, detected=None):
+    """Start the fix of the queued `pr_fix` entries of the PR projects, at most `budget`. It detects nothing (the queue
+    source does, `feed_pr_fixes`) and starts nothing that is not an entry. `detected` maps a project to the PR numbers
+    its source found on this pass: an entry of a PR not in it (closed or merged since, or its project could not be
+    read) is not started. The tick starts its fixes through the queue rule (`start_queued`), not through this."""
+    detected = detected or {}
+    from .core.items import Store
     started = 0
+    entries = queue_store_of_mode(mode_file).entries()
     for each in pr_fix_projects(machine, project):
+        if each.name not in detected:
+            continue
+        state_dir = state_dir_of(each.repo)
+        store = Store(state_dir)
+        numbers = [e["ref"] for e in entries if e["kind"] == "pr_fix" and e["project"] == each.name
+                   and e["state"] == "queued" and e["ref"] in detected[each.name]]
         try:
-            for number in collect_pr_fixes(machine, each, mode_file)[:max(0, budget - started)]:
-                start_pr_fix(machine, each, number, notify, mode_file)
-                started += 1
+            enabled = controls.load(controls_path_of_mode(mode_file), each.name)['jobs']['pr_fixes']
+            available = budget - started if enabled else 0
+            started += item_collection.start_fixes(
+                store, numbers, lambda number, each=each: start_pr_fix(machine, each, number, notify, mode_file),
+                max(0, available),
+                recover=(lambda s, each=each, state_dir=state_dir: kanban_run.recover_fix(each, state_dir, s, tracker=tracker_for(each))) if enabled else None)
         except FIX_ERRORS as error:
             alarms.report(f"PR fixes of {each.name} not started: {error}")
     return started
@@ -821,8 +875,12 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
             if new:
                 event_inbox.append(state_dir_of(project.repo), run_events.queue_event(kind, project.name, generation))
     taking = {project.name for project in acting}     # a project that takes no new work keeps its stored entries unstarted
+    def startable(name, own):     # a project that takes no new work keeps its stored entries unstarted
+        return own if name in taking else dataclasses.replace(own, intake="off")
+    held = {name: frozenset({"pr_fix"}) for name in queue_settings      # `pr_fixes` off: the entries stay stored and unstarted, the ranking of the kinds is the same
+            if name in taking and not controls.load(controls_file, name)["jobs"]["pr_fixes"]}
     facts = queue_rule.Facts(
-        settings={name: own if name in taking else dataclasses.replace(own, intake="off") for name, own in queue_settings.items()}, machine_limit=budget, rule=machine.workflow.queue.rule,
+        settings={name: startable(name, own) for name, own in queue_settings.items()}, held=held, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
                         for name, limit in project_limits.items()})
     foreign = set()     # the projects whose lock another process holds when the dispatch starts: before it, no handler of this one holds any
@@ -866,8 +924,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                       wake_review_limit=blocked_hook.wake_review_limit,
-                                                stop=moved if head_before is not None else None,
+                                                                                       stop=moved if head_before is not None else None,
                                                 queue=queue_intents.load(queue_intents.of_machine(controls_path_of_mode(mode_file))),
                                                 entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
@@ -1044,8 +1101,7 @@ def run_events_command(args, machine):
         gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
         acting = [p for p in projects if delivery.acts(p)]
         handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
-                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                       wake_review_limit=blocked_hook.wake_review_limit)
+                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
                                    schedule=event_scheduler(args.config), retry_given_up=True)
         for run, phase in handlers.changed.items():
@@ -1084,8 +1140,7 @@ def run_kanban_command(args, machine):
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                       wake_review_limit=blocked_hook.wake_review_limit,
-                                                workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
+                                                                                       workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
             # Clean up the lock file if one was passed (set by ``run_board_done``).
@@ -1148,13 +1203,6 @@ def run_kanban_command(args, machine):
         if args.action == "publish":
             print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project), gate=gate))
             return 0
-        if args.action == "decide":
-            numbers = {name: [int(n) for n in getattr(args, name).split(",") if n.strip()]
-                       for name in ("fix", "accepted", "separate")}
-            s = kanban_run.decide_review_limit(project, state_dir, args.run, **numbers)
-            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, "
-                  f"{len(s.get('limitations') or [])} limitation(s) for the PR Notes")
-            return 0
         if args.action == "accept":
             if not re.fullmatch(r"[0-9a-f]{40}", args.head):
                 raise kanban_run.KanbanError(f"{args.head!r} is not a full commit SHA")
@@ -1165,8 +1213,7 @@ def run_kanban_command(args, machine):
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
-                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped,
-                                 wake_review_limit=blocked_hook.wake_review_limit))
+                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
@@ -1395,21 +1442,7 @@ def run_install(args):
         print("harness: skipping plugins (--no-plugins)")
         return 0
     # link plugins
-    return (link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR))
-            or install_orchestrator_skill())
-
-
-def install_orchestrator_skill(skill=None):
-    """Installs the shipped `review_limit` entry into the orchestrator skill of this machine (doctor repeats it)."""
-    path = Path(skill or doctor.ORCHESTRATOR_SKILL)
-    try:
-        changed = orchestrator_skill.sync(path)
-    except OSError as error:
-        print(f"harness: {path} not updated: {error}", file=sys.stderr)
-        return 1
-    if changed:
-        print(f"updated: the review_limit entry of {path}")
-    return 0
+    return (link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR)))
 
 
 def link_gateway_hooks(hooks_dir):
@@ -1489,6 +1522,15 @@ def run_workflow_show(machine, name, as_json):
 
 
 def main(argv=None):
+    """Runs the command with the board showing the steps of the runs it moves (`run_steps.sync_title`)."""
+    before, kanban_run.STEP_HOOK = kanban_run.STEP_HOOK, run_steps.sync_title
+    try:
+        return run(argv)
+    finally:
+        kanban_run.STEP_HOOK = before
+
+
+def run(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["run-until"]:
         return run_until.main(argv[1:])   # its own options, a command after `--`
@@ -1645,13 +1687,6 @@ def main(argv=None):
                         help="the reviewer's profile (default: the least busy pool of another family)")
     kb_actions.add_parser("publish", help="a verified fix run whose open threads the orchestrator decided: push the "
                           "fixes, post replies, ask reviewers again").add_argument("run")
-    kb_decide = kb_actions.add_parser("decide", help="the orchestrator's decision on the findings a reviewer left at the "
-                                      "review limit: every finding is --fix, --accepted or --separate")
-    kb_decide.add_argument("run")
-    for name, what in (("fix", "fix now: one new worker task with these findings"),
-                       ("accepted", "an accepted limitation: goes to the PR Notes"),
-                       ("separate", "a separate card: goes to the PR Notes")):
-        kb_decide.add_argument(f"--{name}", default="", metavar="N[,N]", help=f"finding numbers (from 1): {what}")
     kb_accept = kb_actions.add_parser("accept", help="the orchestrator's decision to accept a PR head: `orchestrator:accept` "
                                       "on that head, which `merge.requires` may list")
     kb_accept.add_argument("run")
@@ -1826,10 +1861,12 @@ def main(argv=None):
         parser.exit(2, f"harness: {error}\n")
     rows = pool_status(machine, datetime.now(timezone.utc))
     if args.json:
-        json.dump(rows, sys.stdout, indent=2)
+        json.dump({"pools": rows, "runs": run_rows(machine)}, sys.stdout, indent=2)
         print()
     else:
         print_table(rows)
+        for row in run_rows(machine):
+            print(run_steps.line(row))
         for line in card_status_lines(machine):
             print(line)
     return 0

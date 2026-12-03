@@ -47,15 +47,21 @@ Rules that answer observed failures:
 - The round limit is code: the shell hook `singlepane/core/review_cap.py` (`pre_tool_call`, matcher
   `kanban_request_changes`, in every worker profile) allows the task's rounds of changes (the project's reviewer role
   `round_limit`, written into the task body as `Review round limit: N`) and then tells the reviewer to complete the
-  task: GO, or `metadata.verdict = "escalate"` with its open findings. No role blocks its board task to reach the
-  orchestrator. `kanban_run.deliver` sees the escalation on the done task and wakes the orchestrator once (kind
-  `review_limit`); it decides each finding with `singlepane kanban decide <run> --fix N --accepted N --separate N`:
-  fix now is a new worker task with those findings (as often as the reviewer escalates; the new task carries the roles, the diff from the run's base commit and the languages), accepted and separate-card findings go on to
-  the PR Notes. The done task is never unblocked or reopened. The wake text is self-contained (the command and
-  the rule that the task is done); the entry for `review_limit` is owned by this repository
-  (`defaults/orchestrator/review_limit.md`) and `singlepane install` and every `singlepane doctor` pass install it into the
-  orchestrator skill in place of the old block-based entry (the previous file stays beside it as
-  `SKILL.md.before-review-limit`).
+  task: GO, or a verdict of the role's list with its open findings (`escalate` in the `default` preset). Where a
+  verdict leads is the workflow's `[roles]` table (`defaults/workflow.toml`): a role's `on.<verdict>` names a role,
+  `deliver`, `end` or `owner`. No step blocks a board task. A `route` role (the `orchestrator` of `default`) runs on a
+  board task of its own that `kanban_run.deliver` creates from the previous result: the run, the previous result and
+  its findings are in the body, and the role completes it with `metadata.verdict`. `owner` opens an owner item and
+  the run waits for the owner; `deliver` goes on to the PR with the findings in its Notes; a role target starts that
+  role's task (the writer gets a new task with the findings). A completion of the writer or the reviewer without a
+  verdict of its role (none, or one its list lacks) is a failed attempt: the role runs again until its `round_limit`,
+  then its `on_limit` target; a completion with only `approved_commit` is the reviewer's first positive verdict. The
+  owner's item carries a question: the answer resumes the run (`item_gate.resume`). A verdict is stored as a decision on
+  the head it was given for (`metadata.head`, else the worktree's HEAD), which is what `merge.requires` reads; a role's
+  `pool_rule` picks its profile (`least_busy` leaves nobody out, `other_account` leaves out the writer's pool). A card
+  run starts with the first two enabled chain roles; the roles after them, `route` roles and `event` roles start where
+  a verdict or an event names them (the merge condition's `on_reset` is an event today). `core/blocked_hook.py` reacts
+  only to blocks made outside the process.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves
@@ -140,6 +146,13 @@ replaced by it, which is how a production project is enabled (a machine-file cha
   in the machine file (all five or none). These keys are the old form: the stand of the step is a `stand` table with the
   adapter's name (`adapter = "none"` or `"allocation_server"`) and its options (`url`, `token_file`, `policy`, `scope`,
   `resources`); when it is present the old keys are ignored.
+  The lease of the stand is kept by the port layer (`ports/stand_leases.py`), not by the step: it is stored on the run
+  attempt as `{idempotency_key, state: requested | allocated | released | unconfirmed, lease_id?, lease_until?, head}`, the
+  key and `requested` before the allocation request and the answer after it, so a restart repeats an unanswered request
+  under the same key and asks the stand for the status of a stored lease (active: used again; gone: released, then a new
+  key; unknown: routed). A release is `released` only on the stand's read-back; an unconfirmed one stays recorded and is
+  routed once. Both go to the workflow target `[workflow.stand] on_unknown` (`owner`, the default and only value now:
+  an open owner item of the run with the lease evidence, closed when the stand confirms the release).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
   journal and the remote's refs (it refuses a non-loopback API).
@@ -224,9 +237,10 @@ printed and never stops a run; a tracker without `set_status` is skipped.
 
 A blocked board task fires the shell hook `kanban_task_blocked` (`singlepane/core/blocked_hook.py`), which wakes an
 agent with the skill `harness-orchestrator` through the gateway's webhook route `kanban-blocked`, with the kind of
-block (`question`, `repeat`); a reviewer's escalation at the review limit wakes it through the same route with the
-kind `review_limit`, from the completed task, not from a block. The agent answers the technical questions of writers, decides open
-review findings, gives a card it cannot finish to another account and unblocks it; splitting a card is the
+block (`question`, `repeat`): only blocks made outside the process reach it, since no role blocks its task. The open
+findings of a reviewer at the review limit go to the `orchestrator` role, a board task of its own that ends with a
+verdict. The agent answers the technical questions of writers, gives a card it cannot finish to another account and
+unblocks it; splitting a card is the
 architect's; the owner gets a message only for product meaning, money, keys or infrastructure. A run that crashed (a gateway restart) is
 restarted by `deliver` up to 3 times without any agent. `deliver` never forwards an agent's own question to the owner.
 
@@ -244,7 +258,10 @@ base = the parent's PR branch and the line `Stacked on <parent PR url>` in its t
 ## Limits
 
 `singlepane status [--json]` reads every pool's windows from the provider and says whether it is open (an endpoint pool shows `up` or `down` instead of percents), without
-spending a model turn:
+spending a model turn. `--json` is `{"pools": [...], "runs": [...]}`: `runs` has one row per live run
+`{run, project, card, step, since, expect, attempt}` (the step the run's record holds, what it waits for, its last
+attempt), and `status` prints a line for each. While no agent works on a run, its last board task's title starts with
+`[<step>]` (for example `[merge_wait] SP-21 ...`); the prefix goes when an agent starts or the run ends.
 
 - Claude Code: `CLAUDE_CONFIG_DIR=<account> claude -p "/usage" --output-format json`; parse "Current session:
   N% used" (5 hours) and "Current week (all models): N% used".
