@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from . import alarms, events, item_gate, kanban_run, language, projection, status_journal
+from . import alarms, events, item_gate, kanban_run, language, projection, run_steps, status_journal
 from .handoff import HandoffError
 from .items import Store
 from ..settings import config
@@ -26,7 +26,7 @@ from .language import say
 from ..adapters.github.git_tools import TargetError
 
 DELIVER_PHASES = ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING")
-ENDED = ("DECLINED", "SYNCED", "NO_CHANGES", "PREPARE_FAILED")      # nothing left to do, nothing to reconcile
+ENDED = run_steps.ENDED
 UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, kanban_run.KanbanError)
 
 
@@ -75,6 +75,7 @@ class Handlers:
             handler(record)
             found = self.start(record)
             if found is not None:
+                run_steps.sync_title(found[1], found[3])
                 self.hand_back(*found[:2], found[3])
         return handled
 
@@ -237,7 +238,7 @@ class Handlers:
             if info.get("headRefOid") and (s.get("pr") or {}).get("head") != info["headRefOid"]:
                 write(state_dir, s, pr=kanban_run.with_head(s, info["headRefOid"]))        # a push the run did not make
             if (s.get("step") or {}).get("name") != "merge_wait":
-                write(state_dir, s, step="merge_wait", expect="approval, green checks and the owner's Yes")
+                write(state_dir, s, step="merge_wait", expect="pr.merged")
             merged = False
             try:
                 merged = kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
@@ -403,7 +404,7 @@ def enqueue_reconcile(projects, state_dir_of, generation=None, queue=()):
                     appended.append(record)
         for path in kanban_run.run_files(state_dir):
             s = json.loads(path.read_text())
-            if s.get("phase") in ENDED and not owes(project, s):
+            if s.get("phase") in ENDED and not owes(project, s) and not run_steps.owes_title(s):
                 continue
             record = events.event("reconcile", "reconcile.subject", project.name, subject_of(s),
                                   {"generation": generation}, run=s.get("id") or path.stem)
