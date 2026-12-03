@@ -58,7 +58,7 @@ def locked(repo, branch, wait, action):
 
 def ordered(members, order):
     """The members in the merge order: the epic's own, or by card number."""
-    return tuple(sorted(members, key=lambda member: member.number)) if order == "number" else tuple(members)
+    return git_group.in_order(members, order)
 
 
 def view_of(port, number, grouping, branch=None):
@@ -118,9 +118,9 @@ def merge_into_group(repo, view, member, head, order, target, expected, identity
     exists = ref_exists(repo, branch)
     old = git_group.ref_of(repo, branch) if exists else git(repo, "rev-parse", f"{target}^{{commit}}")
     found = merged_in(repo, branch, head) if exists else None
-    if found:       # a repeat: the expected head is the one the merge was made on, or a head below it
-        if expected is not None and not git_group.is_ancestor(repo, expected, f"{found}^1"):
-            raise RefMoved(f"{branch} holds the merge of {member.reference} on a head that does not contain the expected "
+    if found:       # a repeat: the expected head is the one the merge was made on
+        if expected is not None and git(repo, "rev-parse", f"{found}^1") != expected:
+            raise RefMoved(f"{branch} holds the merge of {member.reference} on a head other than the expected "
                            f"{expected[:9]}")
         return found
     if expected is not None and old != expected:      # before anything changes, the branch not yet made included

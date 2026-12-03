@@ -69,6 +69,16 @@ class MemberOrder(GroupCase):
         self.merge(self.task("two", 2, path="y.py", text="y = 2\n"), 2, order="number")
         self.assertEqual(self.subjects(), ["Merge B.1 #1: First", "Merge B.2 #2: Second"])
 
+    def test_the_checker_is_the_last_card_of_the_merge_order(self):
+        self.port.order = [2, 1]
+        project = SimpleNamespace(repo=self.repo, target="master", workflow=workflow.build(
+            project={"grouping": {"order": "number"}}, project_name="a"))
+        self.assertEqual(local_delivery.batch_of(project, 1, "a-1", self.port), {"branch": BRANCH, "checker": False})
+        with self.assertRaises(kanban_run.KanbanError):       # 2 is the checker and waits for 1
+            local_delivery.batch_of(project, 2, "a-2", self.port)
+        self.merge(self.task("one", 1), 1, order="number")
+        self.assertEqual(local_delivery.batch_of(project, 2, "a-2", self.port), {"branch": BRANCH, "checker": True})
+
     def test_a_closed_earlier_member_does_not_hold_the_next(self):
         one, two = self.two()
         self.port.cards[1].update(status="merged", open=False, holder=None)
@@ -142,6 +152,18 @@ class MemberMerge(GroupCase):
         with self.assertRaises(batch_delivery.RefMoved):
             self.merge(one, 1, expected=git(two, "rev-parse", "HEAD"))
         self.assertEqual((self.ref(), len(self.subjects())), (merge, 1))
+
+    def test_a_repeat_with_an_earlier_ancestor_of_the_head_it_was_made_on_is_refused(self):
+        one = self.task("one", 1)
+        base = self.ref()
+        self.merge(one, 1, expected=base)
+        made_on = self.ref()
+        two = self.task("two", 2, path="y.py", text="y = 2\n")      # cut from the group branch with card 1 in it
+        merge = self.merge(two, 2, expected=made_on)
+        with self.assertRaises(batch_delivery.RefMoved):
+            self.merge(two, 2, expected=base)        # an ancestor of the head the merge was made on, not that head
+        self.assertEqual(self.merge(two, 2, expected=made_on), merge)
+        self.assertEqual((self.ref(), len(self.subjects())), (merge, 2))
 
     def test_the_expected_head_that_is_the_ref_merges(self):
         tree = self.task("one", 1)

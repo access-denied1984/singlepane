@@ -276,17 +276,28 @@ def merge_into_batch(repo, branch, head, expected, member, identity, utc):
 # -- the check task ------------------------------------------------------------------------------------------
 
 
-def waiting_members(repo, view, branch, target):
-    return [m for m in view.members[:-1] if m.open and not in_batch(repo, branch, target, m.reference)]
+def in_order(members, order="epic"):
+    """The members in the merge order: the epic's own, or by card number."""
+    return tuple(sorted(members, key=lambda member: member.number)) if order == "number" else tuple(members)
 
 
-def open_checker(repo, port, number, path, *, branch, target, wait=LOCK_WAIT):
+def checker_of(view, order="epic"):
+    """The last card in the merge order: it delivers the batch."""
+    return in_order(view.members, order)[-1]
+
+
+def waiting_members(repo, view, branch, target, order="epic"):
+    last = checker_of(view, order)
+    return [m for m in view.members if m is not last and m.open and not in_batch(repo, branch, target, m.reference)]
+
+
+def open_checker(repo, port, number, path, *, branch, target, order="epic", wait=LOCK_WAIT):
     """The worktree of the last card, on the batch branch itself (no `-b`), once every other member is in the batch or
     closed. Only one worktree can hold the branch; with it open the batch does not change."""
     view = batch_of(port, number, branch)
-    if view.members[-1].number != number:
+    if checker_of(view, order).number != number:
         raise Foreign(f"#{number} is not the last card of {branch}: the last card of the batch is")
-    waiting = waiting_members(repo, view, branch, target)
+    waiting = waiting_members(repo, view, branch, target, order)
     if waiting:
         raise NotReady(f"{branch}: not in the batch yet: " + ", ".join(m.task_id for m in waiting))
     locked(repo, wait, lambda: add_checker(repo, branch, path))
@@ -306,7 +317,7 @@ def add_checker(repo, branch, path):
 
 
 def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests, qa, gate, deliveries,
-            identity=None, utc=False, wait=LOCK_WAIT, finalize=None, on_merge=None):
+            identity=None, utc=False, wait=LOCK_WAIT, finalize=None, on_merge=None, order="epic"):
     """The check task's delivery of the batch. `run_tests(worktree)` is the final run on the batch head (True on a
     pass). `qa(head, stage)` is the step `qa` (qa_step.py): a `Verdict`, or None while the QA works.
     `gate(head)` is the owner's Yes/No for the merge of this head (`approvals.gate`): `go`, `wait` or `stop`.
@@ -316,7 +327,7 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     if port.batch(number) is None and merged_in(repo, target, head):     # the epic closed: all of it was done
         return Delivered("MERGED", "settled", merged_in(repo, target, head))
     view = batch_of(port, number, branch)
-    if view.members[-1].number != number:
+    if checker_of(view, order).number != number:
         raise Foreign(f"#{number} is not the check task of {branch}")
     merged = merged_in(repo, target, head)
     if merged:      # settled from Git: what the merge brought decides the mode
@@ -326,7 +337,7 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     mode = classify(view, touches)
     if not merged:
         merged = pre_merge(repo, port, view, branch, target, worktree, run_tests, qa, gate, mode, executor, identity,
-                           utc, wait, head, deliveries, on_merge)
+                           utc, wait, head, deliveries, on_merge, order)
         if merged is None:
             return Delivered("PAUSED" if mode == "after" else "CHECKING", mode)
     if mode == "after":     # merged, the step `qa` follows: the members stay as they are until it has passed
@@ -370,12 +381,12 @@ def qa_of(repo, branch, head, qa, stage, merged=None):
 
 
 def pre_merge(repo, port, view, branch, target, worktree, run_tests, qa, gate, mode, executor, identity, utc, wait,
-              head, deliveries, on_merge=None):
+              head, deliveries, on_merge=None, order="epic"):
     if worktrees(repo).get(os.path.realpath(worktree)) != branch:
         raise Foreign(f"{worktree} is not a worktree on the batch branch {branch}: the check runs on the branch itself")
     if not clean(worktree) or git(worktree, "rev-parse", "HEAD") != head:
         raise Stale(f"{worktree} is not clean at the batch head {head[:9]}")
-    waiting = waiting_members(repo, view, branch, target)
+    waiting = waiting_members(repo, view, branch, target, order)
     if waiting:
         raise NotReady(f"{branch}: not in the batch: " + ", ".join(m.task_id for m in waiting))
     problems = commit_problems(worktree, target, head, view.members)
@@ -396,7 +407,7 @@ def pre_merge(repo, port, view, branch, target, worktree, run_tests, qa, gate, m
     def merge():
         if on_merge is not None:
             on_merge(head)      # the step `merging` is stored just before the merge, whatever ran before it
-        return merge_into_target(repo, branch, target, head, view.members[-1], identity, utc,
+        return merge_into_target(repo, branch, target, head, checker_of(view, order), identity, utc,
                                  deliveries if mode == "before" else None)
     return locked(repo, wait, merge)
 

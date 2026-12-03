@@ -105,8 +105,9 @@ def batch_of(project, number, run_id, port):
         if made.returncode:
             raise kanban_run.KanbanError(f"{run_id}: the batch branch {view.branch} cannot be made from {project.target}: "
                                          f"{made.stderr.strip()[-200:]}")
-    checker = view.members[-1].number == number
-    waiting = batch_delivery.waiting_members(project.repo, view, view.branch, project.target) if checker else []
+    order = group_delivery.settings(project)[1]
+    checker = batch_delivery.checker_of(view, order).number == number      # the last card in the merge order
+    waiting = batch_delivery.waiting_members(project.repo, view, view.branch, project.target, order) if checker else []
     if waiting:
         raise kanban_run.KanbanError(f"{run_id} is the last card of {view.branch}: it is not taken before every other "
                                      "card is in the batch or closed: " + ", ".join(m.task_id for m in waiting))
@@ -753,7 +754,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     the step `qa` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. A refusal
     that clears by itself keeps the run `RUNNING` with `waiting`; a stop after the merge is `STATUS_PENDING` and the next
     pass finishes it from Git without a second merge (a merged batch whose check after the merge runs stays there)."""
-    from . import batch_delivery, qa_step
+    from . import batch_delivery, group_delivery, qa_step
     if s["phase"] != PENDING:
         stopped = item_gate.enforce(project, state_dir, s, notify)
         if stopped:
@@ -792,7 +793,8 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
         else:
             checkpoint_read = getattr(port, "checkpoint", lambda number: "")
             view = port.batch(s["number"])
-            retained = bool(view and any(checkpoint_read(member.number) for member in view.members[:-1]))
+            retained = bool(view and any(checkpoint_read(member.number) for member in view.members
+                                         if member.number != s["number"]))
             step = step_of(project, state_dir, s, tracker, qa, retain=retained)
             finalize = None
             if retained:
@@ -803,7 +805,8 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
                                             qa=step, gate=ask, finalize=finalize, deliveries=project.deliveries,
                                             on_merge=lambda at: kanban_run.write(
                                                 state_dir, s, step="merging",
-                                                expect=f"the merge of the batch into {s['target']}"), **given)
+                                                expect=f"the merge of the batch into {s['target']}"),
+                                            order=group_delivery.settings(project)[1], **given)
             merge = result.merged
     except batch_delivery.StatusPending as error:
         s.update(phase=PENDING, merged=error.merge, merged_head=head)
