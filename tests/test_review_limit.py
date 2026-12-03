@@ -677,11 +677,11 @@ class Routes(unittest.TestCase):
 
     # ---- the result of an event role follows the workflow in the real event path
 
-    def reset_run(self):
+    def reset_run(self, on_dirty="owner"):
         spec = self.lean()
         spec["auditor"] = {"brief": "roles/qa.md", "trigger": "event", "round_limit": 1,
                            "verdicts": [{"name": "clean", "effect": "positive"}, {"name": "dirty", "effect": "negative"}],
-                           "on": {"clean": "deliver", "dirty": "owner"}, "on_limit": "owner"}
+                           "on": {"clean": "deliver", "dirty": on_dirty}, "on_limit": "owner"}
         self.project = self.project_with(spec)
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w1", reviewer="c1")
         kanban_run.write(self.state_dir, s, phase="PR_OPEN", pr={"number": 9, "head": "b" * 40, "url": "https://x/pull/9"})
@@ -730,33 +730,46 @@ class Routes(unittest.TestCase):
         self.assertEqual((s["phase"], s["route_wait"]), ("PR_OPEN", None))
         self.assertEqual([r["verdict"] for r in s["role_results"]], ["clean"])
 
-    def hooked(self):
-        """The event the board-done hook appends for the task: its run comes from the routing index alone."""
+    def hook(self, task):
+        """The board-done hook for the task: the real `append_board_done` appends the event and the dispatcher handles
+        it; no `run.resume` is appended or delivered."""
+        from singlepane import cli
         from singlepane.core import events, run_events
-        index = events.rebuild_index(self.state_dir)
-        self.assertEqual(index["task_run"].get(self.task), "nt-7")
-        record = events.event("board-hook", "board.task_done", "p", f"board:{self.task}", {"task": self.task})
-        self.assertEqual(events.route(index, record)[1], "nt-7")
+        payload = json.dumps({"hook_event_name": "kanban_task_completed", "extra": {"task_id": task}})
+        machine = SimpleNamespace(projects={"p": self.project}, event_workers=1, owner_channel=None, language={})
+        with mock.patch.object(cli, "state_dir_of", lambda repo: self.state_dir):
+            record = cli.append_board_done(payload, machine)
+        self.assertIsNotNone(record)                                        # the index finds the run of the task
+        self.assertEqual((record["kind"], record["run"], record["data"]["task"]), ("board.task_done", "nt-7", task))
         info = {"state": "OPEN", "headRefOid": "b" * 40, "baseRefName": "master", "reviewDecision": "", "reviews": []}
         handlers = run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
                                        self.sent.append, pr_view=lambda repo, url: info, gate=lambda *a, **k: "no",
                                        latest_release=lambda project: "master", pick=self.pick)
-        handlers.board_task_done({**record, "run": events.route(index, record)[1]})
+        run_events.dispatch([self.project], lambda repo: self.state_dir, handlers.table(), self.sent.append)
+        self.assertEqual({e["kind"] for e in events.read(self.state_dir)[0]}, {"board.task_done"})
+        self.assertTrue(events.is_done(self.state_dir, record["id"]))
 
     def test_the_hook_event_of_a_reset_task_finds_its_run_and_follows_the_route(self):
         self.reset_run()
         self.board_set(self.task, "done", runs=[completed("boss", "dirty", ["x.py:1 leaks"], summary="Dirty.")])
-        self.hooked()
+        self.hook(self.task)
         s = self.state()
         self.assertEqual((s["phase"], s["route_wait"]), ("WAITING_OWNER", None))
         self.assertIn("route:" + self.task, [i["id"] for i in self.owner_items()["items"]])
 
-    def test_the_hook_event_of_a_route_task_started_for_an_event_role_finds_its_run(self):
-        from singlepane.core import events
-        self.reset_run()
-        kanban_run.write(self.state_dir, self.state(), route_wait={"role": "auditor", "task": "t_77", "source": self.task,
-                                                                   "origin": self.task, "findings": None})
-        self.assertEqual(events.rebuild_index(self.state_dir)["task_run"]["t_77"], "nt-7")
+    def test_the_hook_event_of_the_route_task_that_a_reset_task_started_continues_the_route(self):
+        self.reset_run(on_dirty="lead")
+        self.board_set(self.task, "done", runs=[completed("boss", "dirty", ["x.py:1 leaks"], summary="Dirty.")])
+        self.hook(self.task)
+        s = self.state()
+        route_task = s["route_wait"]["task"]
+        self.assertNotEqual(route_task, self.task)
+        self.assertEqual((s["phase"], s["route_wait"]["role"]), ("PR_OPEN", "lead"))
+        self.board_set(route_task, "done", runs=[completed("boss", "ship", summary="Ship it.")])
+        self.hook(route_task)                                               # the route task finishes through the hook too
+        s = self.state()
+        self.assertIsNone(s["route_wait"])
+        self.assertEqual([r["verdict"] for r in s["role_results"]], ["dirty", "ship"])
 
 
 if __name__ == "__main__":
