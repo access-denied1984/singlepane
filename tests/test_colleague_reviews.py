@@ -116,6 +116,151 @@ class Refused(Pending):
         self.assertIn("422", self.sent[0])
 
 
+class History(unittest.TestCase):
+    """Every registered draft stays inspectable in the history after it leaves the pending queue."""
+
+    def setUp(self):
+        d = Path(tempfile.mkdtemp())
+        self.dir = d
+        self.state = d / "pending.json"
+        self.history = d / "history.json"
+        self.controls = d / "controls.json"
+        controls.update(self.controls, jobs={"review_colleagues": True})
+        self.posted, self.sent = [], []
+
+    def draft(self, name="r1.json", review=REVIEW):
+        path = self.dir / name
+        path.write_text(json.dumps(review))
+        return path
+
+    def add(self, repo="/repo-a", pr=7, sha="abc", name="r1.json", origin=None):
+        return colleague_reviews.add(self.state, repo=repo, pr=pr, sha=sha, review_file=self.draft(name), author="x",
+                                     title="t", summary="s", origin=origin)
+
+    def run_pass(self, verdict="go", head="abc", post=None, confirm=None):
+        return colleague_reviews.run(self.state, lambda *a, **k: verdict, lambda repo, pr: head,
+                                     post or (lambda *a: self.posted.append(a)), self.sent.append, projects={},
+                                     controls_path=self.controls, confirm=confirm)
+
+    def records(self):
+        return colleague_reviews.load(self.history)
+
+    def test_registration_records_identity_and_the_trusted_origin(self):
+        attempt = self.add(origin={"session_id": "S1"})
+        [record] = self.records()
+        self.assertEqual((record["repo"], record["pr"], record["sha"], record["attempt"], record["origin"], record["state"]),
+                         (str(Path("/repo-a").resolve()), 7, "abc", attempt, {"session_id": "S1"}, "pending"))
+
+    def test_a_missing_origin_stays_missing(self):
+        self.add()
+        self.assertIsNone(self.records()[0]["origin"])
+
+    def test_origin_comes_only_from_the_launcher_environment(self):
+        self.assertEqual(colleague_reviews.origin_from_env({"HERMES_SESSION_ID": "S9"}), {"session_id": "S9"})
+        self.assertIsNone(colleague_reviews.origin_from_env({}))
+        self.assertIsNone(colleague_reviews.origin_from_env({"HERMES_SESSION_ID": " "}))
+
+    def test_registering_the_same_attempt_twice_changes_nothing(self):
+        first = self.add(origin={"session_id": "S1"})
+        second = self.add(origin={"session_id": "S2"})
+        self.assertEqual(first, second)
+        self.assertEqual((len(self.records()), len(colleague_reviews.load(self.state))), (1, 1))
+        self.assertEqual(self.records()[0]["origin"], {"session_id": "S1"})
+
+    def test_a_finished_attempt_is_not_queued_again_by_a_repeated_registration(self):
+        self.add()
+        self.run_pass("go")
+        self.add()
+        self.run_pass("go")
+        self.assertEqual((len(self.posted), colleague_reviews.load(self.state)), (1, []))
+
+    def test_two_attempts_on_the_same_head_both_stay_and_the_newer_one_is_posted(self):
+        first = self.add(name="r1.json", origin={"session_id": "S1"})
+        second = self.add(name="r2.json", origin={"session_id": "S2"})
+        self.assertNotEqual(first, second)
+        by_attempt = {r["attempt"]: r for r in self.records()}
+        self.assertEqual((by_attempt[first]["state"], by_attempt[first]["origin"]), ("superseded", {"session_id": "S1"}))
+        self.assertEqual((by_attempt[second]["state"], by_attempt[second]["origin"]), ("pending", {"session_id": "S2"}))
+        self.run_pass("go")
+        self.assertEqual(len(self.posted), 1)
+
+    def test_same_pr_number_in_two_repositories_does_not_interfere(self):
+        self.add(repo="/repo-a")
+        self.add(repo="/repo-b", name="r2.json")
+        self.assertEqual(len(colleague_reviews.load(self.state)), 2)
+        self.assertEqual({r["state"] for r in self.records()}, {"pending"})
+        self.run_pass("stop")
+        self.assertEqual({r["state"] for r in self.records()}, {"declined"})
+
+    def test_a_newer_head_supersedes_only_its_own_repository(self):
+        self.add(repo="/repo-a", sha="old")
+        self.add(repo="/repo-b", sha="old", name="r2.json")
+        self.add(repo="/repo-a", sha="new", name="r3.json")
+        states = {(Path(r["repo"]).name, r["sha"]): r["state"] for r in self.records()}
+        self.assertEqual(states, {("repo-a", "old"): "superseded", ("repo-b", "old"): "pending",
+                                  ("repo-a", "new"): "pending"})
+
+    def test_stale_head_is_kept_with_the_head_it_met(self):
+        self.add()
+        self.run_pass("go", head="def")
+        [record] = self.records()
+        self.assertEqual((record["state"], record["found_head"], self.posted), ("stale_head", "def", []))
+
+    def test_a_declined_review_is_kept(self):
+        self.add()
+        self.run_pass("stop")
+        self.assertEqual(self.records()[0]["state"], "declined")
+
+    def test_an_unreadable_draft_is_kept_as_such(self):
+        self.add()
+        (self.dir / "r1.json").write_text("nope")
+        self.run_pass("go")
+        self.assertEqual(self.records()[0]["state"], "unreadable")
+
+    def test_a_refused_post_is_kept_with_the_error(self):
+        self.add()
+
+        def refuse(*a):
+            raise colleague_reviews.PostError("HTTP 422")
+        self.run_pass("go", post=refuse)
+        [record] = self.records()
+        self.assertEqual((record["state"], record["error"]), ("refused", "HTTP 422"))
+
+    def test_an_accepted_post_is_not_a_confirmed_review(self):
+        self.add()
+        self.run_pass("go", post=lambda *a: {"id": 55, "state": "PENDING"})
+        [record] = self.records()
+        self.assertEqual((record["state"], record["review_id"], record["confirmed"]), ("accepted", 55, False))
+
+    def test_a_remote_confirmation_marks_the_review_confirmed_without_posting_again(self):
+        self.add()
+        asked = []
+
+        def confirm(repo, pr, sha, review_id):
+            asked.append((pr, sha, review_id))
+            return True
+        self.run_pass("go", post=lambda *a: self.posted.append(a) or {"id": 55}, confirm=confirm)
+        self.run_pass("go", post=lambda *a: self.posted.append(a) or {"id": 56}, confirm=confirm)
+        [record] = self.records()
+        self.assertEqual((record["state"], record["confirmed"], len(self.posted), asked), ("accepted", True, 1, [(7, "abc", 55)]))
+
+    def test_an_unconfirmed_review_is_checked_again_but_never_reposted(self):
+        self.add()
+        answers = iter([False, True])
+        self.run_pass("go", post=lambda *a: self.posted.append(a) or {"id": 55}, confirm=lambda *a: next(answers))
+        self.assertFalse(self.records()[0]["confirmed"])
+        self.run_pass("go", confirm=lambda *a: next(answers))
+        self.assertEqual((self.records()[0]["confirmed"], len(self.posted)), (True, 1))
+
+    def test_exactly_one_authorised_post_with_an_injected_double(self):
+        self.add()
+        self.run_pass("wait")
+        self.assertEqual(self.posted, [])
+        self.run_pass("go")
+        self.run_pass("go")
+        self.assertEqual(self.posted, [("/repo-a", 7, "abc", REVIEW)])
+
+
 class Payload(unittest.TestCase):
     def test_the_review_goes_to_github_at_the_reviewed_commit_on_the_new_side(self):
         body = colleague_reviews.payload("abc", REVIEW)
