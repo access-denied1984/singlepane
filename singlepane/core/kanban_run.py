@@ -14,7 +14,9 @@ approval (`kanban_request_review` / `kanban_request_changes`). The harness does 
 
 State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
 """
+import contextlib
 import copy
+import fcntl
 import fnmatch
 import json
 import os
@@ -36,7 +38,6 @@ from ..adapters.github.git_tools import TargetError, gh_open_pr, git, resolve_ta
 MAX_VERIFY_FIXES = 2
 MAX_CRASH_UNBLOCKS = 3
 MAX_BOARD_RETRIES = 3     # a gateway that dies kills every running worker: one retry is not enough
-MAX_LIMIT_FIXES = 1       # "fix now" at the review limit: one more worker task per run, so the limit is not reopened again and again
 LIMIT_DECISIONS = {"fix": "fix now", "accepted": "accepted", "separate": "separate card"}
 
 
@@ -372,6 +373,10 @@ def run_roles(project):
             raise KanbanError(f"project {getattr(project, 'name', '?')}: role preset {graph.name} has no enabled {name} "
                               "role; a card run needs a worker and a reviewer")
         found.append(role)
+    if role_data.ESCALATE not in found[1].verdicts:
+        raise KanbanError(f"project {getattr(project, 'name', '?')}: the reviewer role of preset {graph.name} cannot end "
+                          f"with `{role_data.ESCALATE}`: the review limit has no other way to reach the orchestrator, "
+                          f"add it to its verdicts")
     return tuple(found)
 
 
@@ -1812,14 +1817,27 @@ def verify_failed(project, state_dir, s, reason, notify):
 
 def follow_up_task(project, s, title, lead, key):
     """A new worker task of the run on its worktree, after the last task (its parent): `lead` says what to fix. The
-    worker hands it to the reviewer the way the first task was, with the project's review round limit."""
-    return json.loads(kanban("create", title, "--body",
-                             f"{lead}\n\nFix it in {s['worktree']} on {s['branch']}, commit, {RERUN}, "
-                             f"then call kanban_request_review with reviewer \"{s['reviewer']}\". "
-                             "Include the complete PR text in metadata.pr_text in the colleagues language, with change "
-                             "bullets and check results; the reviewer checks its language and accuracy. Never push. "
-                             + limit_line(project)
-                             + "".join(f" {line[2:]}" for line in approval_lines(project)),
+    body is the whole brief of a fresh worker and reviewer: the worktree and the card, the diff under review, the
+    roles with their briefs and the round limit, the languages, and how the worker hands the task to the reviewer."""
+    first = s["tasks"][0]
+    body = "\n".join([
+        f"Repository worktree: {s['worktree']} (branch {s['branch']}, {start_line(s) if s.get('base_sha') else 'the run branch'}). "
+        "Follow AGENTS.md in that directory and the guides its code guide table lists.",
+        "",
+        lead,
+        "",
+        f"The card is {s['ref']} {s['title']}: its full brief is the body of the board task {first} "
+        f"(`hermes kanban show {first}`).",
+        *([f"The change under review is `git diff {s['base']}...HEAD` in the worktree."] if s.get("base") else []),
+        "",
+        *roles(project, s),
+        *language_lines(project),
+        "## How to work",
+        f"- Fix it in {s['worktree']} on {s['branch']}, commit, {RERUN}, then call kanban_request_review with reviewer "
+        f"\"{s['reviewer']}\". Include the complete PR text in metadata.pr_text in the colleagues language, with change "
+        "bullets and check results; the reviewer checks its language and accuracy. Never push.",
+        *approval_lines(project)])
+    return json.loads(kanban("create", title, "--body", body,
                              "--assignee", s["worker"], "--workspace", f"dir:{s['worktree']}",
                              "--parent", s["tasks"][-1], "--completion-contract", "local-only",
                              "--max-runtime", "1h", "--max-retries", str(MAX_BOARD_RETRIES),
@@ -1844,9 +1862,22 @@ def escalation(project, s, shown):
     return findings or [(runs[-1].get("summary") or "see the board task").strip()]
 
 
+@contextlib.contextmanager
+def run_lock(state_dir, run_id):
+    """One writer of a run's review-limit state at a time: the pass that records the wait and the orchestrator's
+    `decide` meet here, and each reads the state afresh under the lock."""
+    path = runs_dir(state_dir) / f"{run_id}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def await_decision(project, state_dir, s, shown, wake):
-    """The run's task ended with an escalation: the orchestrator is woken once per escalation and the run waits for
-    its decision. True when the run waits (the delivery goes no further), False when the decision is made."""
+    """The run's task ended with an escalation: the wait is recorded first, then the orchestrator is woken once per
+    escalation, and the run waits for its decision. True when the run waits (the delivery goes no further), False when
+    the decision is made and the delivery goes on. The decision may arrive at any point after the record, even while
+    `wake` runs: `s` is refreshed from the record, never written over it."""
     task = s["tasks"][-1]
     asked = s.get("review_limit") or {}
     if asked.get("task") == task and asked.get("decided"):
@@ -1854,12 +1885,28 @@ def await_decision(project, state_dir, s, shown, wake):
     findings = escalation(project, s, shown)
     if findings is None:
         return False
-    woken = asked.get("task") == task and asked.get("woken")
-    if not woken and wake is not None:
+    with run_lock(state_dir, s["id"]):
+        fresh = load(state_dir, s["id"])
+        asked = fresh.get("review_limit") or {}
+        if fresh["tasks"][-1] != task:         # a fix-now decision moved the run on to a new task
+            s.update(fresh)
+            return True
+        if asked.get("task") == task and asked.get("decided"):
+            s.update(fresh)
+            return False
+        if asked.get("task") != task:
+            write(state_dir, fresh, step="review_limit", expect="the orchestrator's decision on the open findings",
+                  review_limit={"task": task, "findings": findings, "woken": False, "decided": False})
+            asked = fresh["review_limit"]
+        s.update(fresh)
+    if not asked.get("woken") and wake is not None:
         wake(s, findings)
-        woken = True
-    write(state_dir, s, step="review_limit", expect="the orchestrator's decision on the open findings",
-          review_limit={"task": task, "findings": findings, "woken": woken, "decided": False})
+        with run_lock(state_dir, s["id"]):
+            fresh = load(state_dir, s["id"])
+            now = fresh.get("review_limit") or {}
+            if now.get("task") == task and not now.get("decided"):
+                write(state_dir, fresh, review_limit=dict(now, woken=True))
+            s.update(fresh)
     return True
 
 
@@ -1883,35 +1930,34 @@ def parse_decisions(count, **groups):
 
 
 def decide_review_limit(project, state_dir, run_id, *, fix=(), accepted=(), separate=()):
-    """Applies the orchestrator's decision on the findings of an escalation: `fix now` is one new worker task with
-    those findings (once per run), `accepted` and `separate card` go on to the PR Notes when the delivery goes on.
-    The done task is not unblocked or reopened."""
-    s = load(state_dir, run_id)
-    asked = s.get("review_limit") or {}
-    if not asked or asked.get("decided") or asked.get("task") != (s.get("tasks") or [None])[-1]:
-        raise KanbanError(f"{run_id}: no review limit waits for a decision")
-    findings = asked["findings"]
-    chosen = parse_decisions(len(findings), fix=list(fix), accepted=list(accepted), separate=list(separate))
-    if "fix" in chosen.values() and s.get("limit_fixes", 0) >= MAX_LIMIT_FIXES:
-        raise KanbanError(f"{run_id}: fix now was granted once already; decide accepted or separate card, or ask the owner")
-    limitations = [*(s.get("limitations") or []),
-                   *({"finding": findings[n - 1], "decision": LIMIT_DECISIONS[chosen[n]]}
-                     for n in sorted(chosen) if chosen[n] != "fix")]
-    decided = dict(asked, decided=True, decision={str(n): chosen[n] for n in sorted(chosen)})
-    to_fix = [findings[n - 1] for n in sorted(chosen) if chosen[n] == "fix"]
-    if not to_fix:
-        write(state_dir, s, review_limit=decided, limitations=limitations)
+    """Applies the orchestrator's decision on the findings of an escalation: `fix now` is a new worker task with
+    those findings (as many times as the reviewer escalates), `accepted` and `separate card` go on to the PR Notes
+    when the delivery goes on. The done task is not unblocked or reopened."""
+    with run_lock(state_dir, run_id):
+        s = load(state_dir, run_id)
+        asked = s.get("review_limit") or {}
+        if not asked or asked.get("decided") or asked.get("task") != (s.get("tasks") or [None])[-1]:
+            raise KanbanError(f"{run_id}: no review limit waits for a decision")
+        findings = asked["findings"]
+        chosen = parse_decisions(len(findings), fix=list(fix), accepted=list(accepted), separate=list(separate))
+        limitations = [*(s.get("limitations") or []),
+                       *({"finding": findings[n - 1], "decision": LIMIT_DECISIONS[chosen[n]]}
+                         for n in sorted(chosen) if chosen[n] != "fix")]
+        decided = dict(asked, decided=True, decision={str(n): chosen[n] for n in sorted(chosen)})
+        to_fix = [findings[n - 1] for n in sorted(chosen) if chosen[n] == "fix"]
+        if not to_fix:
+            write(state_dir, s, review_limit=decided, limitations=limitations)
+            return s
+        fixes = s.get("limit_fixes", 0) + 1
+        created = follow_up_task(project, s, f"{s['ref']} fix: the reviewer's findings at the review limit",
+                                 "The reviewer reached the review limit with open findings; the orchestrator decided "
+                                 "to fix these now:\n" + "\n".join(f"- {finding}" for finding in to_fix),
+                                 f"limit{fixes}")
+        s["tasks"].append(created["id"])
+        write(state_dir, s, phase="RUNNING", review_limit=decided, limitations=limitations, limit_fixes=fixes,
+              settle={"role": "worker", "state": "changes", "outcome": "review limit: fix now"},
+              attempt={"role": "worker", "board_task": created["id"]})
         return s
-    created = follow_up_task(project, s, f"{s['ref']} fix: the reviewer's findings at the review limit",
-                             "The reviewer reached the review limit with open findings; the orchestrator decided "
-                             "to fix these now:\n" + "\n".join(f"- {finding}" for finding in to_fix),
-                             f"limit{s.get('limit_fixes', 0) + 1}")
-    s["tasks"].append(created["id"])
-    write(state_dir, s, phase="RUNNING", review_limit=decided, limitations=limitations,
-          limit_fixes=s.get("limit_fixes", 0) + 1,
-          settle={"role": "worker", "state": "changes", "outcome": "review limit: fix now"},
-          attempt={"role": "worker", "board_task": created["id"]})
-    return s
 
 
 PR_FIELDS = "state,isDraft,reviewDecision,reviews,mergeStateStatus,baseRefName,headRefOid,number"

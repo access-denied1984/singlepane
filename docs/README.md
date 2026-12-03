@@ -17,7 +17,8 @@ makes the worktree on the PR branch (from the target, from a parent run's PR bra
 `--on-pr`), runs `prepare`, copies `AGENTS.md` into it, chooses who writes and who reviews, and creates the board
 task for the writer's profile. Any account may do either role: the writer is the open pool under the least
 pressure (`governor.pressure`), the reviewer the least busy open pool of another client family (Claude writes,
-Codex reviews, and the other way round), else another pool of the same family. `--worker` and `--reviewer` name
+Codex reviews, and the other way round), else another pool of the same family (the project's reviewer role `pool_rule`: `other_account`, the default;
+`least_busy` lets each be the least busy open pool whatever the other's). `--worker` and `--reviewer` name
 profiles and override the choice. The card's body has a "Who does what" list with the role file of each profile.
 The writer hands off with `kanban_request_review` to the reviewer's profile, which answers with
 `kanban_request_changes` or completes the task. When the task is done, the shell hook `kanban_task_completed` (`singlepane hook board-done`, in every worker
@@ -49,8 +50,10 @@ Rules that answer observed failures:
   task: GO, or `metadata.verdict = "escalate"` with its open findings. No role blocks its board task to reach the
   orchestrator. `kanban_run.deliver` sees the escalation on the done task and wakes the orchestrator once (kind
   `review_limit`); it decides each finding with `singlepane kanban decide <run> --fix N --accepted N --separate N`:
-  fix now is one new worker task with those findings (once per run), accepted and separate-card findings go on to
-  the PR Notes. The done task is never unblocked or reopened.
+  fix now is a new worker task with those findings (as often as the reviewer escalates; the new task carries the roles, the diff and the languages), accepted and separate-card findings go on to
+  the PR Notes. The done task is never unblocked or reopened. The wake text is self-contained (the command and
+  the rule that the task is done); `singlepane doctor` reports an orchestrator skill that does not name
+  `singlepane kanban decide`.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves

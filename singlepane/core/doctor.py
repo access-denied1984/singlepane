@@ -268,6 +268,22 @@ def orchestrator_answers():
     return not silent, "tasks still blocked or in triage after 15 minutes: " + "; ".join(silent)
 
 
+ORCHESTRATOR_SKILL = HOME / "skills" / "autonomous-ai-agents" / "singlepane-orchestrator" / "SKILL.md"
+DECIDE_COMMAND = "kanban decide"
+
+
+def orchestrator_review_limit(skill=None):
+    """The orchestrator's instructions know the review limit's answer: `singlepane kanban decide`. An escalation is a
+    done task, so an instruction that unblocks or completes the task (the old block) carries no decision. The wake
+    text names the command itself, so this is a warning, not a stop; the skill is the owner's to update."""
+    path = Path(skill or ORCHESTRATOR_SKILL)
+    if not path.is_file():
+        return True, ""
+    ok = DECIDE_COMMAND in path.read_text()
+    return ok, "" if ok else (f"{path} still describes the review limit as a board block: its `review_limit` entry must "
+                              f"answer with `singlepane {DECIDE_COMMAND} <run> --fix N --accepted N --separate N`")
+
+
 def harness_command():
     """`singlepane` found on PATH runs: the timer and the hooks call it by that name."""
     path = shutil.which("singlepane")
@@ -297,7 +313,8 @@ def checks(machine):
            ("tick timer", False, tick_timer),
            ("GitHub watch", False, user_service("harness-watch")),
            ("desktop tab", False, desktop_copy),
-           ("orchestrator", False, orchestrator_answers)]
+           ("orchestrator", False, orchestrator_answers),
+           ("orchestrator instructions", False, orchestrator_review_limit)]
     if any(p.delivery == "pr" for p in machine.projects.values()):
         out.append(("GitHub login", True, github))
     out += [(f"tracker of {p.name}", True, tracker_reachable(p)) for p in machine.projects.values()]

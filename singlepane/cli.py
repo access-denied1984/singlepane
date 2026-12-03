@@ -131,8 +131,11 @@ def notifier(machine):
     return notify
 
 
-def pick_pair(machine, args):
-    """The writer and the reviewer profiles of a new run: named on the command line, else the least busy pools."""
+def pick_pair(machine, args, project):
+    """The writer and the reviewer profiles of a new run of `project`: named on the command line, else the least busy
+    pools, related by the `pool_rule` of the project's reviewer role (settings/roles.py)."""
+    reviewer = kanban_run.graph_of(project).roles.get("reviewer")
+    rules = {"reviewer_rule": reviewer.pool_rule} if reviewer else {}
     usage_of = {}
     if not (args.worker and args.reviewer):
         now = datetime.now(timezone.utc)
@@ -144,7 +147,8 @@ def pick_pair(machine, args):
                     alarms.report(f"limits of {name} not read, it is not chosen: {error}")
     return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
                             worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account,
-                            busy=busy_profiles(machine_run_files(machine)))
+                            busy=busy_profiles(machine_run_files(machine)),
+                            **rules)
 
 
 def machine_run_files(machine):
@@ -320,7 +324,7 @@ def sync_stacks(machine, project, notify):
                                     cwd=project.repo, check=True, capture_output=True, text=True).stdout)
 
     def start_task(pr, why, detail):
-        worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+        worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
         kanban_run.sync_pr(project, pr, state_dir, worker=worker, reviewer=reviewer, why=why, detail=detail)
         notify(say("sync_started", number=pr["number"], title=pr["title"], base=pr["baseRefName"],
                    why=say("sync_conflict" if why == "conflict" else "sync_check_fails")))
@@ -492,7 +496,7 @@ def start_pr_fixes(machine, budget, notify, mode_file, project=None):
         store = Store(state_dir)
 
         def start(number):
-            worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+            worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
             s = kanban_run.fix_pr(project, number, state_dir, worker=worker, reviewer=reviewer,
                                   tracker=tracker_for(project))
             modes.started(mode_file, datetime.now().astimezone())
@@ -681,7 +685,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
                         print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
                     if ready:
                         try:
-                            chosen = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+                            chosen = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
                             if chosen[0] == chosen[1]:
                                 print(f"{project.name}: reviewer on the writer's account: no other pool open")
                         except assign.AssignError as error:
@@ -693,7 +697,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
 
                 def start(number, stack):
                     args = argparse.Namespace(worker=None, reviewer=None)
-                    worker, reviewer = pick_pair(machine, args)
+                    worker, reviewer = pick_pair(machine, args, project)
                     try:
                         kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
                     except (kanban_run.KanbanError, handoff.HandoffError) as error:
@@ -874,7 +878,7 @@ def run_kanban_command(args, machine):
         if args.action == "start":
             project = acting_project(kanban_project(machine, args.project))
             retry_outbox(machine)
-            worker, reviewer = pick_pair(machine, args)
+            worker, reviewer = pick_pair(machine, args, project)
             s = kanban_run.start(project, args.number, state_dir_of(project.repo), tracker_for(project), on=args.on,
                                  worker=worker, reviewer=reviewer,
                                  on_prs=[int(n) for n in args.on_pr.split(",") if n.strip()])
@@ -886,7 +890,7 @@ def run_kanban_command(args, machine):
             if not controls.load(controls_path(args.config), project.name)["jobs"]["pr_fixes"]:
                 print("harness: review fixes on our PRs are switched off (Automation tab); nothing started")
                 return 0
-            worker, reviewer = pick_pair(machine, args)
+            worker, reviewer = pick_pair(machine, args, project)
             s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer,
                                   tracker=tracker_for(project))
             print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, writer {worker}, reviewer {reviewer}, "

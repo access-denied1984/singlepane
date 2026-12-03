@@ -3,7 +3,8 @@
 A pool is one subscription account with one Hermes profile (`profile` in `harness.toml`). A `by_name_only` pool
 is chosen only by its explicit profile name. The writer is the open
 pool under the least pressure; the reviewer is the least busy open pool of another client family, so the two
-never share a model family, or else of another pool of the same family. When no other pool is open, the setting
+never share a model family, or else of another pool of the same family (the role's `pool_rule` `other_account`; the rule
+`least_busy` takes the least busy open pool whatever the other role's). When no other pool is open, the setting
 `review.other_account` decides: "prefer" (the default) gives the reviewer the writer's own pool, "require" refuses.
 The limit gate holds for every pool, the writer's included.
 """
@@ -11,6 +12,7 @@ from collections import Counter
 
 from . import endpoint
 from .governor import pressure, verdict
+from ..settings.roles import POOL_RULES
 
 
 OTHER_ACCOUNT = ("prefer", "require")
@@ -50,12 +52,18 @@ def _may(pool, role):
     return pool.roles is None or role in pool.roles
 
 
-def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_account=OTHER_ACCOUNT_DEFAULT, busy=()):
+def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_account=OTHER_ACCOUNT_DEFAULT, busy=(),
+              reviewer_rule="other_account"):
     """(worker profile, reviewer profile). `usage` maps a pool to its (five_hour, week), or to an `endpoint.Reading`;
     a pool missing from it is unreadable and not chosen. A named profile is kept; the other is chosen around it.
     `busy` lists the profile of every running task: a pool at its `concurrency` is not chosen; a pool's `roles`
-    keep it from the roles it is not listed for."""
+    keep it from the roles it is not listed for. `reviewer_rule` is the `pool_rule` of the reviewer role
+    (settings/roles.py), which relates the pair: `other_account` puts the two on different pools, `least_busy` lets
+    each be the least busy open pool whatever the other is. The worker role is the first of its chain and has no
+    predecessor to differ from: its own rule has nothing to decide."""
     check_other_account(other_account)
+    if reviewer_rule not in POOL_RULES:
+        raise AssignError(f"pool_rule of the reviewer is one of {', '.join(POOL_RULES)}, not {reviewer_rule!r}")
     order = [name for name, pool in pools.items() if pool.profile and not pool.by_name_only]
     by_profile = {pool.profile: name for name, pool in pools.items() if pool.profile}
     for role, named in (("worker", worker), ("reviewer", reviewer)):
@@ -82,6 +90,11 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_accou
 
     def partner(role, fixed):
         """The least busy open pool for `role` next to the pool `fixed` (or none): another family first."""
+        if reviewer_rule == "least_busy":
+            anyone = [name for name in open_pools if _may(pools[name], role)]
+            if not anyone:
+                raise AssignError(f"no open pool for the {role} ({closed()})")
+            return least(anyone)
         others = [name for name in open_pools if name != fixed and _may(pools[name], role)]
         if fixed:
             others = [name for name in others if pools[name].client != pools[fixed].client] or others

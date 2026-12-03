@@ -213,5 +213,21 @@ class TickPass(unittest.TestCase):
         self.assertEqual(sent, ["⛔ harness: tick timer: missing", "✅ harness: исправлено: tick timer"])
 
 
+class OrchestratorReviewLimit(unittest.TestCase):
+    def test_instructions_that_still_unblock_at_the_limit_are_reported(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            skill = Path(folder) / "SKILL.md"
+            skill.write_text("- `review_limit`: grant a round and unblock the task.\n")
+            ok, why = doctor.orchestrator_review_limit(skill)
+            self.assertFalse(ok)
+            self.assertIn("singlepane kanban decide", why)
+            skill.write_text("- `review_limit`: run `singlepane kanban decide <run> --fix N`.\n")
+            self.assertEqual(doctor.orchestrator_review_limit(skill), (True, ""))
+
+    def test_no_orchestrator_skill_on_this_machine_is_not_a_problem(self):
+        self.assertEqual(doctor.orchestrator_review_limit("/nonexistent/SKILL.md"), (True, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

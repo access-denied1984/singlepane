@@ -5,6 +5,7 @@ import dataclasses
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import test_kanban_run as base
 from singlepane.core import kanban_run, review_cap
@@ -123,29 +124,104 @@ class ReviewLimit(unittest.TestCase):
         self.assertEqual([x["decision"] for x in s["limitations"]], ["separate card", "accepted"])
         self.assertTrue(s["review_limit"]["decided"])
 
-    def test_no_task_is_blocked_unblocked_or_reopened_to_carry_a_decision(self):
-        self.start()
+    def test_the_fix_task_carries_the_roles_the_diff_the_card_and_the_languages(self):
+        s = self.start()
         self.escalate()
         self.decide(fix=[1], accepted=[2, 3])
-        self.assertLessEqual(set(self.verbs()), {"create", "show"})   # no block, unblock or triage
+        create = self.calls()[-1]
+        body = create[create.index("--body") + 1]
+        repo = kanban_run.config.config_repo()
+        self.assertIn("## Who does what", body)
+        self.assertIn(f"- reviewer: reviewer, follow {repo / 'roles' / 'reviewer.md'}", body)
+        self.assertIn(f"- worker: worker, follow {repo / 'roles' / 'worker.md'}", body)
+        self.assertIn("## Languages", body)
+        self.assertIn(f"git diff {s['base']}...HEAD", body)
+        self.assertIn(s["ref"], body)
+        self.assertIn(s["title"], body)
+        self.assertIn(s["worktree"], body)
+        self.assertIn("t_1", body)                              # the card's full brief is the first board task
 
-    def test_an_accepted_limit_lets_delivery_go_on_with_the_limitations_in_the_pr_notes(self):
+    def test_a_follow_up_of_the_project_check_carries_the_same_context(self):
         self.start()
-        self.escalate()
-        s = self.decide(accepted=[1, 3], separate=[2])
-        self.assertEqual(s["tasks"], ["t_1"])
+        self.board_set("t_1", "done", runs=[{"profile": "worker", "outcome": "review_requested", "metadata": {}}])
+        self.assertEqual(self.deliver(), "VERIFY_FIX")
+        body = self.calls()[-1][self.calls()[-1].index("--body") + 1]
+        self.assertIn("## Who does what", body)
+        self.assertIn("## Languages", body)
+
+    # ---- the decision and the wake meet in either order
+
+    def test_the_wait_is_recorded_before_the_orchestrator_is_woken(self):
+        self.start()
+        self.board_set("t_1", "done", runs=escalation())
+        seen = []
+
+        def wake(run, findings):
+            seen.append(kanban_run.load(self.state_dir, "nt-7")["review_limit"])
+
+        kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append, open_pr=self.open_pr,
+                           wake_review_limit=wake)
+        self.assertEqual([(w["task"], w["decided"]) for w in seen], [("t_1", False)])
+
+    def test_an_orchestrator_that_answers_during_the_wake_is_not_lost(self):
+        self.start()
+        self.board_set("t_1", "done", runs=escalation())
+
+        def wake(run, findings):
+            self.decide(accepted=[1, 2, 3])                     # the reply comes before the wake returns
+
+        kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append, open_pr=self.open_pr,
+                           wake_review_limit=wake)
+        self.assertTrue(kanban_run.load(self.state_dir, "nt-7")["review_limit"]["decided"])
+        self.wake = self.woken()
         self.assertEqual(self.deliver_waking(), "PR_OPEN")
-        body = self.opened[0]["body"]
-        self.assertIn("## Notes", body)
-        self.assertIn("- Accepted: " + FINDINGS[0], body)
-        self.assertIn("- Separate card: " + FINDINGS[1], body)
-        self.assertEqual(self.wakes, [("nt-7", "t_1", FINDINGS)])        # not woken again by the same escalation
+        self.assertEqual(self.wakes, [])
+        self.assertIn("- Accepted: " + FINDINGS[0], self.opened[0]["body"])
 
-    def test_a_pr_without_limitations_has_no_notes(self):
+    def test_an_orchestrator_that_answers_during_the_wake_with_fix_now_keeps_its_new_task(self):
         self.start()
-        self.board_set("t_1", "done")
-        self.deliver()
-        self.assertNotIn("## Notes", self.opened[0]["body"])
+        self.board_set("t_1", "done", runs=escalation())
+
+        def wake(run, findings):
+            self.decide(fix=[1], accepted=[2, 3])
+
+        kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append, open_pr=self.open_pr,
+                           wake_review_limit=wake)
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["tasks"], s["phase"]), (["t_1", "t_2"], "RUNNING"))
+
+    # ---- the wake carries everything the recipient needs
+
+    def test_the_wake_names_the_command_and_says_the_task_is_done(self):
+        from singlepane.core import blocked_hook
+        sent = []
+        run = {"id": "nt-7", "reviewer": "reviewer", "tasks": ["t_1"]}
+        with mock.patch.object(blocked_hook, "post_wake", sent.append):
+            blocked_hook.wake_review_limit(run, FINDINGS)
+        extra = sent[0]["extra"]
+        self.assertEqual((extra["kind"], extra["task_id"], extra["findings"]), ("review_limit", "t_1", FINDINGS))
+        reason = extra["reason"]
+        self.assertIn("singlepane kanban decide nt-7 --fix N --accepted N --separate N", reason)
+        self.assertIn("done", reason)
+        for word in ("unblock", "complete", "triage"):
+            self.assertIn(f"do not {word}", reason.lower())
+        for number, finding in enumerate(FINDINGS, 1):
+            self.assertIn(f"{number}. {finding}", reason)
+
+    def test_the_command_of_the_wake_is_accepted_by_the_command_line(self):
+        from singlepane import cli
+        from singlepane.core import blocked_hook
+        sent = []
+        with mock.patch.object(blocked_hook, "post_wake", sent.append):
+            blocked_hook.wake_review_limit({"id": "nt-7", "reviewer": "r", "tasks": ["t_1"]}, FINDINGS)
+        argv = ["kanban", "decide", "nt-7", "--fix", "1", "--accepted", "3", "--separate", "2"]
+        self.assertIn("singlepane kanban decide nt-7", sent[0]["extra"]["reason"])
+        seen = {}
+        with mock.patch.object(cli.config, "load", return_value=mock.Mock(retro=None, tracker_plugins=())), \
+                mock.patch.object(cli.tracker, "load_plugins"), mock.patch.object(cli, "notifier"), \
+                mock.patch.object(cli, "run_kanban_command", lambda args, machine: seen.update(vars(args)) or 0):
+            self.assertEqual(cli.main(argv), 0)
+        self.assertEqual((seen["run"], seen["fix"], seen["accepted"], seen["separate"]), ("nt-7", "1", "3", "2"))
 
     def test_a_task_that_reaches_the_limit_twice_is_never_blocked_or_in_triage(self):
         self.start()
@@ -153,12 +229,16 @@ class ReviewLimit(unittest.TestCase):
         self.decide(fix=[1], accepted=[2, 3])
         self.escalate("t_2")                                    # the fix round hits the limit again, on its own task
         self.assertEqual(len(self.wakes), 2)
-        self.assertRaisesRegex(kanban_run.KanbanError, "fix now", self.decide, fix=[1], accepted=[2, 3])
+        s = self.decide(fix=[1, 2], accepted=[3])               # a new must defect: fix now again, a third task
+        self.assertEqual(s["tasks"], ["t_1", "t_2", "t_3"])
+        self.escalate("t_3")
         self.decide(accepted=[1, 2, 3])
         self.assertEqual(self.deliver_waking(), "PR_OPEN")
-        statuses = {t: json.loads(self.board.read_text())[t]["task"]["status"] for t in ("t_1", "t_2")}
-        self.assertEqual(statuses, {"t_1": "done", "t_2": "done"})
-        self.assertLessEqual(set(self.verbs()), {"create", "show"})   # no block, unblock or triage         # no block, no unblock, no triage
+        statuses = {t: json.loads(self.board.read_text())[t]["task"]["status"] for t in ("t_1", "t_2", "t_3")}
+        self.assertEqual(statuses, {"t_1": "done", "t_2": "done", "t_3": "done"})
+        self.assertLessEqual(set(self.verbs()), {"create", "show"})   # no block, unblock or triage
+        keys = [c[c.index("--idempotency-key") + 1] for c in self.calls() if c[:2] == ["kanban", "create"]]
+        self.assertEqual(len(set(keys)), len(keys))
         self.assertEqual(len(self.opened), 1)
 
     def test_every_finding_needs_a_decision(self):
@@ -183,6 +263,20 @@ class ReviewLimit(unittest.TestCase):
             self.decide(accepted=[1, 2, 3])
 
     # ---- the roles of the project
+
+    def test_the_pool_rules_of_the_projects_roles_reach_the_choice_of_profiles(self):
+        from singlepane import cli
+        project = self.project_with({
+            "worker": {"brief": "roles/worker.md", "verdicts": ["done"]},
+            "reviewer": {"brief": "roles/reviewer.md", "after": "worker", "verdicts": ["go", "no_go", "escalate"],
+                         "on": {"go": "next", "no_go": "worker"}, "pool_rule": "least_busy"}})
+        machine = mock.Mock(pools={}, limits=None, review_other_account="prefer", projects={})
+        args = mock.Mock(worker="w", reviewer="r")
+        with mock.patch.object(cli.assign, "pick_pair", return_value=("w", "r")) as pick:
+            cli.pick_pair(machine, args, project)
+            cli.pick_pair(machine, args, self.project)
+        self.assertEqual(pick.call_args_list[0].kwargs["reviewer_rule"], "least_busy")
+        self.assertEqual(pick.call_args_list[1].kwargs["reviewer_rule"], "other_account")     # the default preset
 
     def project_with(self, preset):
         graph = role_data.parse_presets({"lean": preset})["lean"]
@@ -216,7 +310,7 @@ class ReviewLimit(unittest.TestCase):
     def test_a_brief_the_config_repository_lacks_is_the_shipped_default_of_that_file_name(self):
         self.project = self.project_with({
             "worker": {"brief": "elsewhere/worker.md", "verdicts": ["done"]},
-            "reviewer": {"brief": "roles/reviewer.md", "after": "worker", "verdicts": ["go", "no_go"],
+            "reviewer": {"brief": "roles/reviewer.md", "after": "worker", "verdicts": ["go", "no_go", "escalate"],
                          "on": {"go": "next", "no_go": "worker"}}})
         worker = kanban_run.run_roles(self.project)[0]
         self.assertEqual(kanban_run.brief_file(worker), role_data.BRIEFS / "worker.md")
@@ -225,6 +319,15 @@ class ReviewLimit(unittest.TestCase):
         self.project = self.project_with({"worker": {"brief": "roles/worker.md", "verdicts": ["done"]}})
         with self.assertRaisesRegex(kanban_run.KanbanError, "reviewer"):
             kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w", reviewer="r")
+
+    def test_a_preset_whose_reviewer_cannot_escalate_is_refused_for_a_card_run(self):
+        self.project = self.project_with({
+            "worker": {"brief": "roles/worker.md", "verdicts": ["done"]},
+            "reviewer": {"brief": "roles/reviewer.md", "after": "worker", "verdicts": ["go", "no_go"],
+                         "on": {"go": "next", "no_go": "worker"}}})
+        with self.assertRaisesRegex(kanban_run.KanbanError, "escalate"):
+            kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w", reviewer="r")
+        self.assertFalse(self.log.exists())                     # nothing was created on the board
 
     def test_a_follow_up_task_of_the_project_check_carries_the_round_limit(self):
         self.start()

@@ -139,14 +139,27 @@ def wake_owner_threads(run):
                          "assignee": run.get("worker"), "run_id": run["id"]}})
 
 
+def review_limit_reason(run, findings):
+    """The text the orchestrator is woken with. It stands alone: the instructions an orchestrator already has for a
+    `review_limit` may still describe the old block (unblock, one more round), so this says what is true now."""
+    listed = "\n".join(f"{number}. {finding}" for number, finding in enumerate(findings, 1))
+    return (f"Review limit on run {run['id']}: the reviewer completed board task {run['tasks'][-1]} with "
+            f"`verdict = escalate`. The task is done, not blocked: do not unblock, do not complete and do not triage "
+            f"it, and do not give a round by comment; nothing on the board carries your decision. This replaces any "
+            f"older instruction for this kind. Decide each open finding against the card and the reviewer role "
+            f"(fix now: a real defect in the card's Scope; accepted: a known limitation; separate: a need outside "
+            f"the card):\n{listed}\nThen run once `singlepane kanban decide {run['id']} --fix N --accepted N "
+            f"--separate N` (comma-separated finding numbers, every finding in exactly one list). Fix now starts a "
+            f"new worker task, the others go to the PR Notes and the delivery goes on.")
+
+
 def wake_review_limit(run, findings):
     """The reviewer completed the run's last task with `verdict = escalate`: wakes the orchestrator through the same
     route, kind `review_limit`, with the open findings; it answers with `singlepane kanban decide`. The task stays
     done: nothing is blocked, unblocked or reopened."""
     post_wake({"event_type": EVENT, "profile": run["reviewer"],
                "extra": {"task_id": run["tasks"][-1], "kind": "review_limit",
-                         "reason": f"Review limit on run {run['id']}: {len(findings)} open finding(s); decide each with "
-                                   f"`singlepane kanban decide {run['id']} --fix N --accepted N --separate N`",
+                         "reason": review_limit_reason(run, findings),
                          "findings": list(findings), "assignee": run["reviewer"], "run_id": run["id"]}})
 
 
