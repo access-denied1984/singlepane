@@ -53,8 +53,11 @@ store of the profile that ran it (the 4 codex ids are absent from the claude-per
 Full ids are in the fixture.
 
 Gaps, not inferred:
-- A session id is found only by `(run profile, owner_admitted event)`. The id alone does not say which profile
-  store holds it; the history reader must carry the profile.
+- The `owner_admitted` event payload carries `db` (absolute path of the owning profile's `state.db`) next to
+  `session_id`, `request_id`, `pid`, `birth`; checked on all 12 events and equal to the run profile's store. The
+  fixture keeps it as `payload_db` with `/home/pc` shortened to `~`. Portability limit: `db` is an absolute path
+  on the machine that ran the worker, so on another machine or connection it is only a locator to be resolved by
+  `(connection, profile)`, not a path to open. The session id alone does not name the store.
 - The Harness run state and the board `tasks.session_id` column (null for all four tasks) carry no session.
 - The review return's reason text lives in the `changes_requested` event payload and in a task comment of the
   reviewer (`task_comments`); the finding list is not structured.
@@ -120,10 +123,15 @@ until one live run per route exists.
   did not read it from any store. No authenticated call was made, so it is not shown that the owner (Desktop) can
   read a plugin route, nor how the remote connection's token (`gateway-connections.json`, `ownerTokens`)
   applies to a plugin route on `dev`.
-- The history contract and execution plan are in the operator's private notes and were not available to this run;
-  the mapping below is therefore from source shapes to the fields a history needs, not to a named contract.
+- The history contract and execution plan are in the operator's private notes and were not available to this run
+  (searched the repository docs and the playbook: no contract text). **GATE 0: the contract is not available.**
 
-## 6. Source to contract mapping (what a history entry can be filled from)
+## 6. Source to contract mapping (provisional, not a completed mapping)
+
+The table maps sources to the fields a history entry plausibly needs. It is NOT a mapping to the named contract:
+without the contract (GATE 0) coverage and field semantics cannot be checked. Unmapped until the contract is read:
+every contract field name and type, required/optional status, id format, ordering and paging, how a missing
+session is represented, and the shape of the colleague-review part. Source-side facts above stay valid.
 
 | History field | Source | Status |
 | --- | --- | --- |
@@ -135,7 +143,7 @@ until one live run per route exists.
 | review round number | count of `changes_requested` events of the task | derived, not stored |
 | approved head | `task_runs.metadata.approved_commit` (completed runs) | present for completed reviews only |
 | session id | `owner_admitted` event `payload.session_id` | present for 12/12 runs |
-| session store | profile of the run (`task_runs.profile`) | derived; not in the event |
+| session store | `owner_admitted` event `payload.db` (absolute `state.db` path; same profile as `task_runs.profile`) | present for 12/12; absolute path, not portable across machines |
 | session transcript size and times | `sessions.message_count`, `started_at`, `ended_at` | present |
 | Harness run to task link | run state `tasks`, `qa.task` | present, no run ids |
 | colleague review session | none; time/title match of a `cron` session | GATE (section 3) |
@@ -146,6 +154,7 @@ until one live run per route exists.
 
 ## 7. Gates to close before the implementation relies on them
 
+0. The history contract is read and the table in section 6 is redone against its fields.
 1. `review-draft` records the reviewing session; the cron prompt names an existing command.
 2. A live run of each Desktop route (exact session local and remote, missing session, draft), with the owner route
    resolved by `(connection, profile)` rather than by id alone.

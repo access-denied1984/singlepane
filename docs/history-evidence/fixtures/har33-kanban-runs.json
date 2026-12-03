@@ -50,7 +50,8 @@
       "event_id": 4746,
       "payload_key": "session_id",
       "session_id": "local-90c1579af183fa5a0a4dbb02ad8c56c1926b2c8e6d95a63b34dd96c47b4a8a65",
-      "store": "profiles/codex/state.db#sessions"
+      "store": "profiles/codex/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/codex/state.db"
      },
      "metadata_keys": [],
      "metadata_worker_session_id": null,
@@ -104,7 +105,8 @@
       "event_id": 4763,
       "payload_key": "session_id",
       "session_id": "local-3a4debae64a9136e6de49cea926f3f1145e16577755b23b0e7925f21babed2e8",
-      "store": "profiles/codex/state.db#sessions"
+      "store": "profiles/codex/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/codex/state.db"
      },
      "metadata_keys": [],
      "metadata_worker_session_id": null,
@@ -158,7 +160,8 @@
       "event_id": 4794,
       "payload_key": "session_id",
       "session_id": "local-c4a07cf2a0a0d812c2367188c679af6a8ef14e31f31104d14959a36969d6f8af",
-      "store": "profiles/codex/state.db#sessions"
+      "store": "profiles/codex/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/codex/state.db"
      },
      "metadata_keys": [],
      "metadata_worker_session_id": null,
@@ -217,7 +220,8 @@
       "event_id": 4844,
       "payload_key": "session_id",
       "session_id": "local-b9771dd3e511dd8ec043d3bc48873d79113f1f7c652f3c64a8578acfa56d3c1e",
-      "store": "profiles/codex/state.db#sessions"
+      "store": "profiles/codex/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/codex/state.db"
      },
      "metadata_keys": [
       "base",
@@ -284,7 +288,8 @@
       "event_id": 4894,
       "payload_key": "session_id",
       "session_id": "local-917b14e636b8a20f1ce5a7154ca23b86621f492ba6e6ad648985f830a201a121",
-      "store": "profiles/claude-personal/state.db#sessions"
+      "store": "profiles/claude-personal/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/claude-personal/state.db"
      },
      "metadata_keys": [],
      "metadata_worker_session_id": null,
@@ -343,7 +348,8 @@
       "event_id": 4903,
       "payload_key": "session_id",
       "session_id": "local-b727a2245e12e62781b691787371d8eb684a9dd22719311cefe93fef976717f3",
-      "store": "profiles/codex/state.db#sessions"
+      "store": "profiles/codex/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/codex/state.db"
      },
      "metadata_keys": [
       "head",
@@ -408,7 +414,8 @@
       "event_id": 4912,
       "payload_key": "session_id",
       "session_id": "local-680d6d9496b8074085e28518c303a207c8b182d1999253cb551fc64b65626d9a",
-      "store": "profiles/claude-personal/state.db#sessions"
+      "store": "profiles/claude-personal/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/claude-personal/state.db"
      },
      "metadata_keys": [
       "approved_commit",
@@ -482,7 +489,8 @@
       "event_id": 4920,
       "payload_key": "session_id",
       "session_id": "local-385a19a150818466bcd56223256cac767d05798fd955b8119d3aae6dfb988693",
-      "store": "profiles/codex/state.db#sessions"
+      "store": "profiles/codex/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/codex/state.db"
      },
      "metadata_keys": [
       "base_commit",
@@ -548,7 +556,8 @@
       "event_id": 4928,
       "payload_key": "session_id",
       "session_id": "local-1c75f5d8752c5a779e719adceed9ed7ea70732ef3e49f23aee570ee001085852",
-      "store": "profiles/claude-personal/state.db#sessions"
+      "store": "profiles/claude-personal/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/claude-personal/state.db"
      },
      "metadata_keys": [
       "approved_commit",
@@ -622,7 +631,8 @@
       "event_id": 4936,
       "payload_key": "session_id",
       "session_id": "local-6bebef0c8c28b0a8f85db84e7d2cc9268936e98c46e652335f3656398ff21353",
-      "store": "profiles/codex/state.db#sessions"
+      "store": "profiles/codex/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/codex/state.db"
      },
      "metadata_keys": [
       "commit",
@@ -689,7 +699,8 @@
       "event_id": 4944,
       "payload_key": "session_id",
       "session_id": "local-fb099b3fa3c4bfab01120d5b2fad3231f184e5839aee160fb26657002d59a9db",
-      "store": "profiles/claude-personal/state.db#sessions"
+      "store": "profiles/claude-personal/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/claude-personal/state.db"
      },
      "metadata_keys": [
       "review_outcome",
@@ -762,7 +773,8 @@
       "event_id": 4952,
       "payload_key": "session_id",
       "session_id": "local-fa95977d9607e982857fff6ca1c2775e6f8bc35ba429fb6db780d438e2543727",
-      "store": "profiles/claude-personal/state.db#sessions"
+      "store": "profiles/claude-personal/state.db#sessions",
+      "payload_db": "~/.hermes/profiles/claude-personal/state.db"
      },
      "metadata_keys": [
       "evidence",
