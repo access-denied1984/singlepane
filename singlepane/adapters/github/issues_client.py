@@ -16,7 +16,7 @@ from .watch import repo_slug as _repo_slug
 
 STATUS_QUERY = """query($owner:String!,$name:String!,$after:String,$size:Int!){repository(owner:$owner,name:$name){
 issues(states:OPEN,first:$size,after:$after){pageInfo{hasNextPage endCursor} nodes{number status{id name}}}}}"""
-UNSUPPORTED = ("block look claim release finish batch scenario settle checkpoint_dependencies checkpoint_blockers "
+UNSUPPORTED = ("look claim release finish batch scenario settle checkpoint_dependencies checkpoint_blockers "
                "checkpoint team_docs notifications").split()
 
 

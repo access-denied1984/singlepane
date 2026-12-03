@@ -247,6 +247,44 @@ class Dispatch(EventCase):
         self.assertEqual(order, ids)
         self.assertFalse(overlap[0])
 
+    def test_a_key_another_dispatcher_holds_is_left_for_the_next_pass_when_not_waiting(self):
+        run_file(self.state, "p-1", card=1, tasks=["t_1"])
+        run_file(self.state, "p-2", card=2, tasks=["t_2"])
+        held = events.event("test", "board.task_done", "p", "board:t_1", {"task": "t_1"})
+        free = events.event("test", "board.task_done", "p", "board:t_2", {"task": "t_2"})
+        events.append(self.state, held)
+        events.append(self.state, free)
+        began = time.monotonic()
+        with events.hold(self.state, "card:p#1"):
+            self.dispatch(workers=2, wait=False)
+            elapsed = time.monotonic() - began
+        self.assertEqual(self.seen, [free["id"]])
+        self.assertLess(elapsed, 2)
+        self.assertFalse(events.is_done(self.state, held["id"]))
+        self.dispatch(wait=False)                          # the holder is gone: the left event is handled now
+        self.assertEqual(self.seen, [free["id"], held["id"]])
+
+    def test_only_the_asked_kinds_are_handled_and_the_others_stay_for_their_own_dispatcher(self):
+        kept, taken = self.ev("board.task_done", "board:t_1", task="t_1"), self.ev("slot.free", "queue", generation="g")
+        events.append(self.state, kept)
+        events.append(self.state, taken)
+        self.dispatch(kinds=("slot.free",))
+        self.assertEqual(self.seen, [taken["id"]])
+        self.assertFalse(events.is_done(self.state, kept["id"]))
+        self.dispatch()
+        self.assertEqual(self.seen, [taken["id"], kept["id"]])
+
+    def test_by_default_a_held_key_is_waited_for(self):
+        e = self.ev()
+        events.append(self.state, e)
+        release = threading.Event()
+        lock = events.hold(self.state, "project:p")
+        lock.__enter__()
+        threading.Timer(0.2, lambda: (lock.__exit__(None, None, None), release.set())).start()
+        self.dispatch()
+        self.assertTrue(release.is_set())
+        self.assertEqual(self.seen, [e["id"]])
+
     def test_runs_of_different_cards_are_handled_in_parallel(self):
         run_file(self.state, "p-1", card=1, tasks=["t_1"])
         run_file(self.state, "p-2", card=2, tasks=["t_2"])

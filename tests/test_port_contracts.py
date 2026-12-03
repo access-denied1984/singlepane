@@ -7,7 +7,7 @@ import pytest
 
 
 OPERATIONS = {
-    "tracker": "reachable access issue status open_cards labelled labels columns members container me relations blockers is_mine notifications url epics epic_cards plan_epic card tagged create create_group edit rename close comment set_status block label look claim release finish batch scenario settle checkpoint_dependencies checkpoint_blockers checkpoint team_docs",
+    "tracker": "reachable access issue status open_cards labelled labels columns members container me relations blockers is_mine notifications url epics epic_cards plan_epic card tagged create create_group edit rename close assign comment set_status block label look claim release finish batch scenario settle checkpoint_dependencies checkpoint_blockers checkpoint team_docs",
     "githost": "auth_status auth_token user repo_view pr_list pr_view pr_diff open_pr pr_edit pr_merge pr_unstack pr_request_reviewers review_threads pr_reply_thread post_review pr_reviews pr_comments comment_author prs_updated_since issue_timeline ci_runs ci_log ci_rerun ci_artifact notifications repo_events webhook_ensure webhook_test pr_comment_event",
     "board": "create show list block unblock complete request_review reclaim comment",
     "notify": "send pin list_pins ask",
