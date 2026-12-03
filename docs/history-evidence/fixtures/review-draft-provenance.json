@@ -1,0 +1,55 @@
+{
+ "pending_item_fields_written_by_review_draft": [
+  "repo",
+  "pr",
+  "sha",
+  "review_file",
+  "author",
+  "title",
+  "summary"
+ ],
+ "pending_file": "~/.hermes/state/pr-review/pending.json",
+ "pending_file_now": "[]",
+ "draft_example": {
+  "file": "~/.hermes/state/pr-review/531-35265a7b9b073c16f9b516a5eb547db86135ff27.json",
+  "mtime": 1796131110.240679,
+  "keys": [
+   "body",
+   "comments",
+   "event"
+  ]
+ },
+ "launcher": {
+  "kind": "hermes cron job",
+  "job_id": "8ef5cd60bdec",
+  "name": "pr-review-colleagues",
+  "command_in_prompt": "env -u PYTHONPATH harness review-draft ..."
+ },
+ "correlated_session_by_time_only": {
+  "id": "local-df641f051d0f0c28b1256aba58bc6d041da8c08eb2d7b05e2389439bf05f4aae",
+  "source": "cron",
+  "title": "pr-review-colleagues \u00b7 Dec 01 14:19",
+  "started_at": 1796130980.867141,
+  "ended_at": 1796131149.6503737,
+  "end_reason": "cron_complete",
+  "message_count": 50,
+  "profile_name": "default",
+  "session_key": "agent:main:local:dm:local-df641f051d0f0c28b1256aba58bc6d041da8c08eb2d7b05e2389439bf05f4aae"
+ },
+ "cron_execution_row_columns": [
+  "id",
+  "job_id",
+  "source",
+  "process_id",
+  "pid",
+  "process_started_at",
+  "status",
+  "claimed_at",
+  "started_at",
+  "finished_at",
+  "error",
+  "delivery_outcome",
+  "scheduled_instant",
+  "progress_at"
+ ]
+}
