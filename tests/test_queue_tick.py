@@ -42,7 +42,7 @@ class Tick:
         def start(project, number, state, tracker, **kwargs):
             self.events.append(('card', project.name, number))
             (state / 'kanban').mkdir(parents=True, exist_ok=True)
-            (state / 'kanban' / f'run-{number}.json').write_text(json.dumps({'phase': 'RUNNING', 'number': number}))
+            (state / 'kanban' / f'run-{number}.json').write_text(json.dumps({'id': f'run-{number}', 'phase': 'RUNNING', 'number': number}))
 
         def fix(project, number, state, **kwargs):
             self.events.append(('fix', project.name, number))
@@ -224,3 +224,36 @@ def test_the_queue_events_stay_in_the_inbox_of_a_sweep_that_cannot_handle_them(t
         inbox.append(state, record)
     run_events.sweep([tick.projects['a']], lambda repo: state, lambda p: None, lambda text: None)
     assert not any(inbox.is_done(state, record['id']) for record in records)
+
+
+@pytest.mark.parametrize('cards,fixes,expected', [('a', 'b', ('fix', 'b', 7)), ('b', 'a', ('fix', 'a', 7))])
+def test_one_free_slot_goes_to_the_first_kind_across_the_projects(tmp_path, cards, fixes, expected):
+    tick = Tick(tmp_path)
+    queue(tick, {'kind': 'card', 'number': 1, 'project': cards})
+    tick.fix_numbers[fixes] = [7]
+    assert tick.run(budget=1) == [expected]          # whichever project's event is handled first, the pick is the machine's
+
+
+def test_the_events_left_for_a_held_lock_are_handled_after_it_is_released(tmp_path):
+    tick = Tick(tmp_path)
+    queue(tick, {'kind': 'card', 'number': 1}, {'kind': 'card', 'number': 1, 'project': 'b'})
+    held, free = threading.Event(), threading.Event()
+
+    def holder():
+        with inbox.hold(tick.state('a'), 'project:a'):
+            held.set()
+            free.wait(20)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    held.wait(5)
+    try:
+        assert tick.run(budget=1, real_sweep=True) == [('card', 'b', 1)]
+    finally:
+        free.set()
+        thread.join()
+    state = tick.state('a')
+    pending = [e for e in inbox.read(state)[0] if not inbox.is_done(state, e['id'])]
+    assert {e['kind'] for e in pending} >= {'queue.changed', 'slot.free'}
+    got = tick.run(budget=1, real_sweep=True)
+    assert got == [('card', 'b', 1), ('card', 'a', 1)]
+    assert all(inbox.is_done(state, e['id']) for e in inbox.read(state)[0])
