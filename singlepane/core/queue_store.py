@@ -4,8 +4,9 @@ config, not git), and the atomic reservation of a slot for an entry.
 An entry is `{id, kind, project, ref, payload, state, added_at, attempts, run, reserved_at, token}`; `state` is one of STATES.
 A reservation is an entry in `running`: it holds a slot from `reserve` until `finish`, and `run` is set by `start` once
 the run exists. `reserve` gives the reservation a `token`: the dispatcher names the run it creates by that token, `start`
-and `finish` from a dispatcher whose reservation was released (and maybe taken by another) are refused, and `reconcile`
-releases a reservation only when no run exists under its token. Every change happens under the machine queue lock (`queue.lock`, an exclusive `flock`), so two
+creates the run (calling `launch(token)` under the lock) and `finish` ends it, both only with the matching token: a
+dispatcher whose reservation was released (and maybe taken by another), or that passes none, is refused and creates no
+run. `reconcile` releases a reservation only when no run exists under its token. Every change happens under the machine queue lock (`queue.lock`, an exclusive `flock`), so two
 dispatchers that see one free slot cannot both take it, and the same entry id is stored once.
 
 A new kind of work is one entry of KINDS; the store never branches on a kind. The slot limits come from the caller
@@ -157,19 +158,21 @@ class Store:
     def _held(entry, token):
         if entry["state"] != "running":
             raise QueueError(f"{entry['id']} holds no reservation")
-        if token is not None and entry["token"] != token:
+        if token is None or entry["token"] != token:
             raise QueueError(f"{entry['id']} is reserved by another dispatcher")
 
-    def start(self, entry_id, run, *, token):
-        """Attaches the run to the reservation `token` names; refused for a released or re-taken reservation."""
+    def start(self, entry_id, launch, *, token):
+        """Creates the run and attaches it to the reservation `token` names. `launch(token)` makes the run (named by
+        the token) and returns its id; it is called under the queue lock only after the reservation is checked, so a
+        dispatcher whose reservation was released or re-taken, or that passes no token, creates no run."""
         def change(entries):
             entry = self._find(entries, entry_id)
             self._held(entry, token)
-            entry["run"] = run
+            entry["run"] = launch(token)
             return dict(entry)
         return self._change(change)
 
-    def finish(self, entry_id, *, ok, token=None):
+    def finish(self, entry_id, *, ok, token):
         def change(entries):
             entry = self._find(entries, entry_id)
             self._held(entry, token)

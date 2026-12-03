@@ -129,7 +129,7 @@ class Reservation(Base):
             [t.join() for t in threads]
             self.assertEqual(len([g for g in got if g]), 1, f"round {round_}")
             running = [e for e in self.store.entries() if e["state"] == "running"]
-            self.store.finish(running[0]["id"], ok=True)
+            self.store.finish(running[0]["id"], ok=True, token=running[0]["token"])
             self.store.ignore(next(e["id"] for e in self.store.entries() if e["state"] == "queued"))
 
     def test_two_dispatchers_and_one_entry_start_it_once(self):
@@ -166,23 +166,25 @@ class Reservation(Base):
     def test_a_started_entry_keeps_its_run_and_finishes(self):
         self.add(1)
         self.store.reserve("card:p:1", now=1.0, **LIMITS)
-        self.assertEqual(self.store.start("card:p:1", "run-9", token=self.token("card:p:1"))["run"], "run-9")
-        self.assertEqual(self.store.finish("card:p:1", ok=True)["state"], "done")
+        self.assertEqual(self.store.start("card:p:1", lambda token: "run-9", token=self.token("card:p:1"))["run"], "run-9")
+        self.assertEqual(self.store.finish("card:p:1", ok=True, token=self.token("card:p:1"))["state"], "done")
 
     def test_a_failed_run_is_failed(self):
         self.add(1)
         self.store.reserve("card:p:1", now=1.0, **LIMITS)
-        self.assertEqual(self.store.finish("card:p:1", ok=False)["state"], "failed")
+        self.assertEqual(self.store.finish("card:p:1", ok=False, token=self.token("card:p:1"))["state"], "failed")
 
 
 def dispatcher(path, runs_dir, entry_id, gate):
-    """One dispatcher process: reserve, then really start (a run file named by the reservation token), then attach."""
+    """One dispatcher process: reserve, then start: the run file named by the reservation token is created inside `start`."""
     store = queue_store.Store(path)
     gate.wait()
     entry = store.reserve(entry_id, now=1.0, machine_limit=1, project_limit=None)
     if entry:
-        (Path(runs_dir) / entry["token"]).write_text(entry_id)
-        store.start(entry_id, entry["token"], token=entry["token"])
+        def launch(token):
+            (Path(runs_dir) / token).write_text(entry_id)
+            return token
+        store.start(entry_id, launch, token=entry["token"])
 
 
 class Dispatchers(Base):
@@ -202,7 +204,7 @@ class Dispatchers(Base):
             self.assertEqual(len(list(runs.iterdir())), round_ + 1, f"round {round_}")
             running = [e for e in self.store.entries() if e["state"] == "running"]
             self.assertEqual(len(running), 1)
-            self.store.finish(running[0]["id"], ok=True)
+            self.store.finish(running[0]["id"], ok=True, token=running[0]["token"])
             self.store.ignore(next(e["id"] for e in self.store.entries() if e["state"] == "queued"))
 
 
@@ -218,19 +220,43 @@ class StaleOwner(Base):
         self.assertEqual((entry["state"], entry["token"]), ("running", token))
         self.assertIsNone(self.store.reserve("card:p:1", now=5001.0, **LIMITS))
 
-    def test_a_late_start_cannot_attach_to_a_released_or_retaken_reservation(self):
+    def test_a_late_start_cannot_create_a_run_for_a_released_or_retaken_reservation(self):
         self.add(1)
+        made = []
+
+        def launch(token):
+            made.append(token)
+            return "run-" + token
         old = self.store.reserve("card:p:1", now=1000.0, **LIMITS)["token"]
         self.reconcile(2000.0, exists=lambda t, run: False)
         with self.assertRaises(queue_store.QueueError):
-            self.store.start("card:p:1", "run-a", token=old)
+            self.store.start("card:p:1", launch, token=old)
         new = self.store.reserve("card:p:1", now=2001.0, **LIMITS)["token"]
         self.assertNotEqual(old, new)
         with self.assertRaises(queue_store.QueueError):
-            self.store.start("card:p:1", "run-a", token=old)
+            self.store.start("card:p:1", launch, token=old)
         with self.assertRaises(queue_store.QueueError):
             self.store.finish("card:p:1", ok=True, token=old)
-        self.assertEqual(self.store.start("card:p:1", "run-b", token=new)["run"], "run-b")
+        self.assertEqual(made, [])
+        self.assertEqual(self.store.start("card:p:1", launch, token=new)["run"], "run-" + new)
+        self.assertEqual(made, [new])
+
+    def test_start_and_finish_refuse_a_missing_token_and_a_failed_launch_leaves_no_run(self):
+        self.add(1)
+        token = self.store.reserve("card:p:1", now=1000.0, **LIMITS)["token"]
+        with self.assertRaises(queue_store.QueueError):
+            self.store.start("card:p:1", lambda t: "run", token=None)
+        with self.assertRaises(queue_store.QueueError):
+            self.store.finish("card:p:1", ok=True, token=None)
+        with self.assertRaises(TypeError):
+            self.store.finish("card:p:1", ok=True)
+
+        def broken(t):
+            raise OSError("no run")
+        with self.assertRaises(OSError):
+            self.store.start("card:p:1", broken, token=token)
+        entry = self.store.entries()[0]
+        self.assertEqual((entry["state"], entry["run"]), ("running", None))
 
 
 class Reconcile(Base):
@@ -249,14 +275,14 @@ class Reconcile(Base):
     def test_a_reservation_whose_run_exists_is_kept(self):
         self.add(1)
         self.store.reserve("card:p:1", now=1000.0, **LIMITS)
-        self.store.start("card:p:1", "run-1", token=self.token("card:p:1"))
+        self.store.start("card:p:1", lambda token: "run-1", token=self.token("card:p:1"))
         self.reconcile(9999.0, exists=lambda token, run: run == "run-1")
         self.assertEqual(self.store.entries()[0]["state"], "running")
 
     def test_a_started_run_that_vanished_is_released_after_the_expiry(self):
         self.add(1)
         self.store.reserve("card:p:1", now=1000.0, **LIMITS)
-        self.store.start("card:p:1", "run-1", token=self.token("card:p:1"))
+        self.store.start("card:p:1", lambda token: "run-1", token=self.token("card:p:1"))
         self.reconcile(1601.0)
         self.assertEqual(self.store.entries()[0]["state"], "queued")
 
@@ -269,7 +295,7 @@ class Reconcile(Base):
     def test_a_failed_entry_stays_with_no_retries(self):
         self.add(1)
         self.store.reserve("card:p:1", now=1.0, **LIMITS)
-        self.store.finish("card:p:1", ok=False)
+        self.store.finish("card:p:1", ok=False, token=self.token("card:p:1"))
         self.reconcile(5000.0)
         self.assertEqual(self.store.entries()[0]["state"], "failed")
 
@@ -278,7 +304,7 @@ class Reconcile(Base):
         states = []
         for round_ in range(3):
             self.store.reserve("card:p:1", now=1.0 + round_, **LIMITS)
-            self.store.finish("card:p:1", ok=False)
+            self.store.finish("card:p:1", ok=False, token=self.token("card:p:1"))
             self.reconcile(5000.0 + round_, retries=2)
             states.append(self.store.entries()[0]["state"])
         self.assertEqual(states, ["queued", "queued", "failed"])
@@ -288,14 +314,14 @@ class Reconcile(Base):
         with self.assertRaises(queue_store.QueueError):
             self.store.retry("card:p:1")
         self.store.reserve("card:p:1", now=1.0, **LIMITS)
-        self.store.finish("card:p:1", ok=False)
+        self.store.finish("card:p:1", ok=False, token=self.token("card:p:1"))
         self.assertEqual(self.store.retry("card:p:1")["state"], "queued")
 
     def test_done_and_ignored_entries_are_left_alone(self):
         self.add(1)
         self.add(2)
         self.store.reserve("card:p:1", now=1.0, **LIMITS)
-        self.store.finish("card:p:1", ok=True)
+        self.store.finish("card:p:1", ok=True, token=self.token("card:p:1"))
         self.store.ignore("card:p:2")
         self.reconcile(99999.0, retries=5)
         self.assertEqual([e["state"] for e in self.store.entries()], ["done", "ignored"])
