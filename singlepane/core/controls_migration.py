@@ -167,6 +167,7 @@ def migrate(machine_path, *, now):
         report["problems"] = [f"{type(error).__name__}: {error}"]
     if report["problems"]:
         replace(machine_path, machine_before)
+        replace(controls_file, controls_before)
         with store.locked():
             if before_queue is None:
                 queue_file.unlink(missing_ok=True)

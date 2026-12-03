@@ -203,6 +203,20 @@ class ReadBack(Base):
         self.assertEqual({p.name: p.read_bytes() for p in (self.controls, self.machine, self.queue)}, before)
         self.assertFalse((self.dir / controls_migration.MARKER).exists())
 
+    def test_a_changed_controls_file_is_restored_with_the_fields_left_out(self):
+        before = self.controls.read_bytes()
+        real = queue_store.Store.adopt
+
+        def tamper(store, *args, **kwargs):
+            real(store, *args, **kwargs)
+            self.controls.write_text(json.dumps({"queue": []}))
+        with mock.patch.object(queue_store.Store, "adopt", tamper):
+            report = self.run_migration()
+        self.assertEqual(report["status"], "failed")
+        self.assertIn("controls.json changed", report["problems"])
+        self.assertEqual(self.controls.read_bytes(), before)
+        self.assertIn("jobs", self.stored())
+
     def test_a_queue_file_that_did_not_exist_is_removed_again(self):
         with self.break_settings():
             self.assertEqual(self.run_migration()["status"], "failed")
