@@ -151,6 +151,36 @@ class Store:
             return [dict(e) for e in queued]
         return self._change(change)
 
+    def adopt(self, wanted, ignored=(), *, now):
+        """Takes the owner's own list into the store, once. `wanted` is `[(kind, project, ref)]` in the owner's order,
+        `ignored` the `(kind, project, ref)` the owner never wants started. An entry the store holds keeps its fields;
+        a missing one is added as queued; a queued or failed one that `ignored` names becomes ignored (a reservation,
+        a done and an ignored entry keep their state). The adopted entries follow the entries the list does not name,
+        in the owner's order, the ignored ones last. Returns the adopted entries."""
+        def entry_id(kind, project, ref):
+            if kind not in KINDS or not isinstance(project, str) or not project or not KINDS[kind].valid_ref(ref):
+                raise QueueError(f"{ref!r} is not a reference of kind {kind} in project {project!r}")
+            return f"{kind}:{project}:{ref}"
+
+        order = [(entry_id(*item), item) for item in wanted]
+        order += [(entry_id(*item), item) for item in ignored if entry_id(*item) not in {i for i, _ in order}]
+        mute = {entry_id(*item) for item in ignored}
+
+        def change(entries):
+            held = {e["id"]: e for e in entries}
+            adopted = []
+            for key, (kind, project, ref) in order:
+                entry = held.get(key) or {"id": key, "kind": kind, "project": project, "ref": ref, "payload": {},
+                                          "state": "queued", "added_at": now, "attempts": 0, "run": None,
+                                          "reserved_at": None, "token": None}
+                if key in mute and entry["state"] in ("queued", "failed"):
+                    entry["state"] = "ignored"
+                adopted.append(entry)
+            named = {e["id"] for e in adopted}
+            entries[:] = [e for e in entries if e["id"] not in named] + adopted
+            return [dict(e) for e in adopted]
+        return self._change(change)
+
     def _move(self, entry_id, allowed, state):
         def change(entries):
             entry = self._find(entries, entry_id)

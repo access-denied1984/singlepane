@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_store, report
+from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_store, report
 from .core import item_collection, language, reconcile, run_events, status_journal, test_gate, orchestrator_skill
 from .core import events as event_inbox
 from .core.language import say
@@ -199,6 +199,18 @@ def controls_path(machine_path):
 
 
 CRON_JOBS = {"review_colleagues": "pr-review-colleagues"}   # a job that is a Hermes cron job, by its name
+
+
+def run_controls_migrate(config_path):
+    """`controls migrate`: prints the report; 0 for a migration or one done before, 1 when the read-back failed (the files
+    are put back), 2 for controls the file cannot hold."""
+    try:
+        report = controls_migration.migrate(config_path or config.default_path(), now=time.time())
+    except controls.ControlsError as error:
+        print(f"harness: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 1 if report["status"] == "failed" else 0
 
 
 def set_controls(path, change, projects=None):
@@ -1569,6 +1581,8 @@ def main(argv=None):
     ctl_actions.add_parser("show", help="the controls in force").add_argument("--json", action="store_true")
     ctl_actions.add_parser("set", help="apply a JSON change: {\"queue\": [...]} | {\"jobs\": {...}} | "
                            "{\"approvals\": {...}}").add_argument("change")
+    ctl_actions.add_parser("migrate", help="move the queue, skip, policy.priority and approvals.merge of controls.json into "
+                           "the queue store and the workflow settings, once (the rest stays in the file)")
     commands.add_parser("stop", help="take no new cards (the work mode becomes pause); started cards finish")
     commands.add_parser("stop-all", help="take no new cards and stop every board task that works or waits to work")
     commands.add_parser("start", help="take new cards again and resume what stop-all stopped")
@@ -1743,6 +1757,8 @@ def main(argv=None):
             return run_timer(machine, args.show)
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))
+        if args.command == "controls" and args.action == "migrate":
+            return run_controls_migrate(args.config)
         if args.command == "controls":
             path = controls_path(args.config)
             try:

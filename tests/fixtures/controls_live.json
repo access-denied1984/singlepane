@@ -1,0 +1,55 @@
+{
+  "queue": [
+    {
+      "kind": "card",
+      "project": "alpha",
+      "number": 57
+    },
+    {
+      "kind": "card",
+      "project": "alpha",
+      "number": 71
+    },
+    {
+      "kind": "card",
+      "project": "alpha",
+      "number": 63
+    },
+    {
+      "kind": "card",
+      "project": "alpha",
+      "number": 72
+    },
+    {
+      "kind": "epic",
+      "project": "alpha",
+      "name": "23"
+    }
+  ],
+  "jobs": {
+    "review_colleagues": true,
+    "pr_fixes": true,
+    "comments_to_me": true,
+    "stack_sync": true
+  },
+  "approvals": {
+    "merge": "ask",
+    "post_review": "ask",
+    "publish_fixes": "auto",
+    "open_pr": "auto",
+    "tracker_move": "auto"
+  },
+  "stopped": [],
+  "skip": [],
+  "max_active": null,
+  "policy": {
+    "priority": [
+      "pr_fixes",
+      "cards"
+    ],
+    "on_comment": "ask"
+  },
+  "per_project": {
+    "alpha": {}
+  }
+}
