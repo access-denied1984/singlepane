@@ -1,9 +1,11 @@
 """The work queue store: typed entries of any registered kind in one machine file (`queue.json` beside the machine
 config, not git), and the atomic reservation of a slot for an entry.
 
-An entry is `{id, kind, project, ref, payload, state, added_at, attempts, run, reserved_at}`; `state` is one of STATES.
+An entry is `{id, kind, project, ref, payload, state, added_at, attempts, run, reserved_at, token}`; `state` is one of STATES.
 A reservation is an entry in `running`: it holds a slot from `reserve` until `finish`, and `run` is set by `start` once
-the run exists. Every change happens under the machine queue lock (`queue.lock`, an exclusive `flock`), so two
+the run exists. `reserve` gives the reservation a `token`: the dispatcher names the run it creates by that token, `start`
+and `finish` from a dispatcher whose reservation was released (and maybe taken by another) are refused, and `reconcile`
+releases a reservation only when no run exists under its token. Every change happens under the machine queue lock (`queue.lock`, an exclusive `flock`), so two
 dispatchers that see one free slot cannot both take it, and the same entry id is stored once.
 
 A new kind of work is one entry of KINDS; the store never branches on a kind. The slot limits come from the caller
@@ -13,6 +15,7 @@ passed as `outside` / `project_outside`.
 import fcntl
 import json
 import os
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,7 +108,7 @@ class Store:
             raise QueueError(f"{ref!r} is not a reference of kind {kind}")
         entry = {"id": f"{kind}:{project}:{ref}", "kind": kind, "project": project, "ref": ref,
                  "payload": payload or {}, "state": "queued", "added_at": now, "attempts": 0, "run": None,
-                 "reserved_at": None}
+                 "reserved_at": None, "token": None}
 
         def change(entries):
             if any(e["id"] == entry["id"] for e in entries):
@@ -146,30 +149,43 @@ class Store:
             if project_limit is not None and \
                     sum(e["project"] == entry["project"] for e in taken) + project_outside >= project_limit:
                 return None
-            entry.update(state="running", attempts=entry["attempts"] + 1, reserved_at=now, run=None)
+            entry.update(state="running", attempts=entry["attempts"] + 1, reserved_at=now, run=None, token=uuid.uuid4().hex)
             return dict(entry)
         return self._change(change)
 
-    def start(self, entry_id, run):
+    @staticmethod
+    def _held(entry, token):
+        if entry["state"] != "running":
+            raise QueueError(f"{entry['id']} holds no reservation")
+        if token is not None and entry["token"] != token:
+            raise QueueError(f"{entry['id']} is reserved by another dispatcher")
+
+    def start(self, entry_id, run, *, token):
+        """Attaches the run to the reservation `token` names; refused for a released or re-taken reservation."""
         def change(entries):
             entry = self._find(entries, entry_id)
-            if entry["state"] != "running":
-                raise QueueError(f"{entry_id} holds no reservation")
+            self._held(entry, token)
             entry["run"] = run
             return dict(entry)
         return self._change(change)
 
-    def finish(self, entry_id, *, ok):
-        return self._move(entry_id, ("running",), "done" if ok else "failed")
+    def finish(self, entry_id, *, ok, token=None):
+        def change(entries):
+            entry = self._find(entries, entry_id)
+            self._held(entry, token)
+            entry["state"] = "done" if ok else "failed"
+            return dict(entry)
+        return self._change(change)
 
     def reconcile(self, *, now, run_exists, expiry, max_retries):
-        """Releases the reservations whose run does not exist once `expiry` seconds have passed (the start did not
-        count as an attempt) and requeues failed entries that have retries left; `attempts - 1` retries are used."""
+        """`run_exists(token, run)` tells whether a run exists for a reservation: by `run` once attached, else by the
+        reservation `token` the run was named with. Releases the reservations without one once `expiry` seconds have
+        passed (the start did not count as an attempt) and requeues failed entries that have retries left; `attempts - 1` retries are used."""
         def change(entries):
             for entry in entries:
                 if entry["state"] == "running":
-                    if (entry["run"] is None or not run_exists(entry["run"])) and now - entry["reserved_at"] > expiry:
-                        entry.update(state="queued", attempts=entry["attempts"] - 1, reserved_at=None, run=None)
+                    if not run_exists(entry["token"], entry["run"]) and now - entry["reserved_at"] > expiry:
+                        entry.update(state="queued", attempts=entry["attempts"] - 1, reserved_at=None, run=None, token=None)
                 elif entry["state"] == "failed" and entry["attempts"] <= max_retries:
                     entry["state"] = "queued"
         return self._change(change)

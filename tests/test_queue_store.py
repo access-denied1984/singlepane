@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The queue store: typed entries, the kind registry, the atomic reservation of a slot, ignore, expiry and retries."""
+import multiprocessing
 import sys
 import tempfile
 import threading
@@ -18,6 +19,9 @@ class Base(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.store = queue_store.Store(Path(self.tmp.name) / "queue.json")
 
+    def token(self, entry_id):
+        return next(e["token"] for e in self.store.entries() if e["id"] == entry_id)
+
     def add(self, number=1, project="p", kind="card", store=None):
         return (store or self.store).add(kind, project, number, now=100.0)
 
@@ -26,7 +30,7 @@ class Entries(Base):
     def test_an_entry_has_the_documented_fields(self):
         entry = self.store.add("card", "p", 7, payload={"title": "x"}, now=100.0)
         self.assertEqual(entry, {"id": "card:p:7", "kind": "card", "project": "p", "ref": 7, "payload": {"title": "x"},
-                                 "state": "queued", "added_at": 100.0, "attempts": 0, "run": None, "reserved_at": None})
+                                 "state": "queued", "added_at": 100.0, "attempts": 0, "run": None, "reserved_at": None, "token": None})
         self.assertEqual(self.store.entries(), [entry])
 
     def test_the_registry_knows_card_epic_and_pr_fix(self):
@@ -107,6 +111,7 @@ class Reservation(Base):
         self.add(1)
         entry = self.store.reserve("card:p:1", now=200.0, **LIMITS)
         self.assertEqual((entry["state"], entry["attempts"], entry["reserved_at"], entry["run"]), ("running", 1, 200.0, None))
+        self.assertTrue(entry["token"])
 
     def test_two_dispatchers_and_one_free_slot_start_one_entry(self):
         dispatchers = [queue_store.Store(self.store.path) for _ in range(2)]
@@ -161,7 +166,7 @@ class Reservation(Base):
     def test_a_started_entry_keeps_its_run_and_finishes(self):
         self.add(1)
         self.store.reserve("card:p:1", now=1.0, **LIMITS)
-        self.assertEqual(self.store.start("card:p:1", "run-9")["run"], "run-9")
+        self.assertEqual(self.store.start("card:p:1", "run-9", token=self.token("card:p:1"))["run"], "run-9")
         self.assertEqual(self.store.finish("card:p:1", ok=True)["state"], "done")
 
     def test_a_failed_run_is_failed(self):
@@ -170,8 +175,66 @@ class Reservation(Base):
         self.assertEqual(self.store.finish("card:p:1", ok=False)["state"], "failed")
 
 
+def dispatcher(path, runs_dir, entry_id, gate):
+    """One dispatcher process: reserve, then really start (a run file named by the reservation token), then attach."""
+    store = queue_store.Store(path)
+    gate.wait()
+    entry = store.reserve(entry_id, now=1.0, machine_limit=1, project_limit=None)
+    if entry:
+        (Path(runs_dir) / entry["token"]).write_text(entry_id)
+        store.start(entry_id, entry["token"], token=entry["token"])
+
+
+class Dispatchers(Base):
+    def test_two_dispatcher_processes_and_one_free_slot_start_one_run(self):
+        runs = Path(self.tmp.name) / "runs"
+        runs.mkdir()
+        ctx = multiprocessing.get_context("fork")
+        for round_ in range(15):
+            self.add(2 * round_)
+            self.add(2 * round_ + 1)
+            gate = ctx.Barrier(2)
+            procs = [ctx.Process(target=dispatcher, args=(self.store.path, runs, f"card:p:{2 * round_ + i}", gate))
+                     for i in range(2)]
+            [p.start() for p in procs]
+            [p.join() for p in procs]
+            self.assertEqual([p.exitcode for p in procs], [0, 0])
+            self.assertEqual(len(list(runs.iterdir())), round_ + 1, f"round {round_}")
+            running = [e for e in self.store.entries() if e["state"] == "running"]
+            self.assertEqual(len(running), 1)
+            self.store.finish(running[0]["id"], ok=True)
+            self.store.ignore(next(e["id"] for e in self.store.entries() if e["state"] == "queued"))
+
+
+class StaleOwner(Base):
+    def reconcile(self, now, exists):
+        return self.store.reconcile(now=now, run_exists=exists, expiry=600, max_retries=0)
+
+    def test_a_reservation_whose_run_was_created_but_not_attached_is_kept(self):
+        self.add(1)
+        token = self.store.reserve("card:p:1", now=1000.0, **LIMITS)["token"]
+        self.reconcile(5000.0, exists=lambda t, run: t == token)
+        entry = self.store.entries()[0]
+        self.assertEqual((entry["state"], entry["token"]), ("running", token))
+        self.assertIsNone(self.store.reserve("card:p:1", now=5001.0, **LIMITS))
+
+    def test_a_late_start_cannot_attach_to_a_released_or_retaken_reservation(self):
+        self.add(1)
+        old = self.store.reserve("card:p:1", now=1000.0, **LIMITS)["token"]
+        self.reconcile(2000.0, exists=lambda t, run: False)
+        with self.assertRaises(queue_store.QueueError):
+            self.store.start("card:p:1", "run-a", token=old)
+        new = self.store.reserve("card:p:1", now=2001.0, **LIMITS)["token"]
+        self.assertNotEqual(old, new)
+        with self.assertRaises(queue_store.QueueError):
+            self.store.start("card:p:1", "run-a", token=old)
+        with self.assertRaises(queue_store.QueueError):
+            self.store.finish("card:p:1", ok=True, token=old)
+        self.assertEqual(self.store.start("card:p:1", "run-b", token=new)["run"], "run-b")
+
+
 class Reconcile(Base):
-    def reconcile(self, now, exists=lambda run: False, expiry=600, retries=0):
+    def reconcile(self, now, exists=lambda token, run: False, expiry=600, retries=0):
         return self.store.reconcile(now=now, run_exists=exists, expiry=expiry, max_retries=retries)
 
     def test_a_reservation_of_a_crashed_start_is_released_after_the_expiry(self):
@@ -186,14 +249,14 @@ class Reconcile(Base):
     def test_a_reservation_whose_run_exists_is_kept(self):
         self.add(1)
         self.store.reserve("card:p:1", now=1000.0, **LIMITS)
-        self.store.start("card:p:1", "run-1")
-        self.reconcile(9999.0, exists=lambda run: run == "run-1")
+        self.store.start("card:p:1", "run-1", token=self.token("card:p:1"))
+        self.reconcile(9999.0, exists=lambda token, run: run == "run-1")
         self.assertEqual(self.store.entries()[0]["state"], "running")
 
     def test_a_started_run_that_vanished_is_released_after_the_expiry(self):
         self.add(1)
         self.store.reserve("card:p:1", now=1000.0, **LIMITS)
-        self.store.start("card:p:1", "run-1")
+        self.store.start("card:p:1", "run-1", token=self.token("card:p:1"))
         self.reconcile(1601.0)
         self.assertEqual(self.store.entries()[0]["state"], "queued")
 
