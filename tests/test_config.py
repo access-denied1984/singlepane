@@ -117,6 +117,17 @@ command = "true"
                                   + ("" if "policy" in bad else 'allocation_policy = "p"\n')
                                   + ("" if "scope" in bad else 'allocation_scope = {resourceSelectors = [], actions = []}\n'))
 
+    def test_the_stand_table_is_read_with_its_adapter_and_its_token_file_expanded(self):
+        project = self.load_project(extra='[projects.a.stand]\nadapter = "allocation_server"\nurl = "https://stand:9000"\n'
+                                          'token_file = "~/stand.token"\n')
+        self.assertEqual(project.stand["adapter"], "allocation_server")
+        self.assertFalse(project.stand["token_file"].startswith("~"))
+        self.assertEqual(config.stand_settings(project)[0], "allocation_server")
+
+    def test_a_stand_table_without_an_adapter_is_refused_at_load(self):
+        with self.assertRaisesRegex(config.ConfigError, "adapter"):
+            self.load_project(extra='[projects.a.stand]\nurl = "https://stand:9000"\n')
+
     def test_a_project_without_a_server_needs_none_of_them(self):
         project = self.load_project()
         self.assertEqual((project.allocations, project.allocation_policy, project.allocation_scope), (None, None, {}))
