@@ -1,0 +1,22 @@
+# The presets of roles that ship with the package (settings/roles.py reads the format). A machine file's or
+# harness.toml's `[role_presets.<name>]` replaces the preset of the same name; a project with no preset of its own uses
+# `default`. Briefs: a path in the config repository (`roles/<role>.md`), else the shipped file of that name under
+# defaults/roles/.
+
+# default: the worker writes the change, the reviewer approves it or sends it back once; a second send-back is a
+# round past the limit.
+[role_presets.default.worker]
+brief = "roles/worker.md"
+pool_rule = "least_busy"
+verdicts = ["done"]
+on = { done = "next" }
+round_limit = 3
+
+[role_presets.default.reviewer]
+brief = "roles/reviewer.md"
+after = "worker"
+pool_rule = "other_account"
+verdicts = ["go", "no_go", "escalate"]
+on = { go = "next", no_go = "worker" }
+round_limit = 1
+on_limit = "owner_item"
