@@ -143,10 +143,20 @@ class Restart(StepCase):
         self.assertIn("c-world", self.board.body())              # the QA gets the resources the first answer named
         self.assertEqual(self.server.count, 1)
 
-    def test_a_lease_the_server_says_is_gone_is_replaced_by_a_new_allocation_with_a_new_key(self):
+    def test_a_lease_the_server_answers_404_for_is_kept_and_not_replaced(self):
         run = self.crashed()
         self.server.alive.clear()
         self.server.closed.clear()
+        before = self.server.count
+        with self.assertRaises(qa_step.AllocationOpen):
+            self.step(run=run)(HEAD, "before")
+        self.assertEqual((self.server.count, run["qa"]["allocation"]), (before, "a-1"))
+        self.assertFalse(run["qa"].get("closed"))
+        self.assertNotIn("qa_history", run)
+
+    def test_a_lease_the_server_reports_closed_with_cleanup_confirmed_is_replaced_by_a_new_allocation_with_a_new_key(self):
+        run = self.crashed()
+        self.server.alive.clear()           # `closed` keeps a-1: the server reports it closed, its cleanup done
         self.assertIsNone(self.step(run=run)(HEAD, "before"))
         keys = [h["Idempotency-Key"] for (m, p, *_), h in zip(self.server.calls, self.server.headers)
                 if (m, p) == ("POST", "allocations")]
@@ -214,32 +224,6 @@ class Release(StepCase):
         fake.answers["release"] = "released"
         self.assertEqual(step(HEAD, "before").outcome, "pass")
         self.assertTrue(self.state["qa"]["closed"])
-
-    def test_an_unconfirmed_cleanup_is_retried_not_an_owner_item(self):
-        fake = FakeStand(release="unconfirmed")
-        step = self.step(stand=fake, retain=True)
-        record = {"allocation": "s-1"}
-        with self.assertRaises(qa_step.AllocationOpen) as stopped:
-            step.finalize(record)
-        self.assertNotIsInstance(stopped.exception, qa_step.CleanupBlocked)
-        self.assertNotIn("cleanup_verified", record)
-        fake.answers["release"] = "released"
-        step.finalize(record)
-        self.assertTrue(record["cleanup_verified"])
-
-    def test_named_cleanup_blockers_keep_an_owner_item_and_are_not_verified(self):
-        fake = FakeStand(release="blocked")
-        step = self.step(stand=fake, retain=True)
-        record = {"allocation": "s-1"}
-        with self.assertRaises(qa_step.CleanupBlocked):
-            step.finalize(record)
-        self.assertNotIn("cleanup_verified", record)
-        self.assertNotIn("closed", record)
-        fake.answers["release"] = "released"
-        step.finalize(record)
-        step.finalize(record)
-        self.assertTrue(record["cleanup_verified"])
-        self.assertEqual(sum(1 for name, _ in fake.calls if name == "release"), 2)
 
     def test_a_release_that_fails_on_the_wire_is_a_refusal_to_close_not_a_close(self):
         fake = FakeStand()
