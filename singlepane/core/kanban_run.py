@@ -2036,8 +2036,8 @@ def start_stand_role(project, state_dir, s, role, source, findings, pick, tracke
     from . import qa_role, qa_step
     head = head or git(s["worktree"], "rev-parse", "HEAD")
     try:
-        qa_role.step_of(project, state_dir, s, tracker, role, pick)(head, stage)
-    except qa_step.QaError as error:
+        qa_role.step_of(project, state_dir, s, tracker, role, pick, workspace=stand_tree(project, s, head))(head, stage)
+    except (qa_step.QaError, KanbanError) as error:
         alarms.report(f"{s['id']}: no check by the role {role.name} ({error})")
         return False
     waiting = {"role": role.name, "task": (s.get("qa") or {}).get("task") or f"stand:{role.name}:{head}",
@@ -2045,6 +2045,22 @@ def start_stand_role(project, state_dir, s, role, source, findings, pick, tracke
     write(state_dir, s, route_wait=waiting, step=f"route:{role.name}",
           expect=f"the {role.name}'s verdict on {head[:9]}")
     return True
+
+
+def stand_tree(project, s, head):
+    """The tree the check of `head` is told to work in: the run's worktree when it is on `head`, else a detached worktree
+    of its own on `head` (fetched from the PR's branch), so that a push that replaced the head does not leave the check
+    in a tree on the old commit. A head that cannot be fetched is an error."""
+    if Path(s["worktree"]).exists() and git(s["worktree"], "rev-parse", "HEAD") == head:
+        return None
+    fetched = subprocess.run(["git", "-C", str(project.repo), "fetch", "--quiet", "origin", s["branch"]],
+                             capture_output=True, text=True)
+    if fetched.returncode:
+        raise KanbanError(f"the branch {s['branch']} was not fetched: {(fetched.stderr or fetched.stdout).strip()[-300:]}")
+    if subprocess.run(["git", "-C", str(project.repo), "cat-file", "-e", f"{head}^{{commit}}"],
+                      capture_output=True).returncode:
+        raise KanbanError(f"the head {head[:9]} is not on the fetched branch {s['branch']}")
+    return detached_tree(project, worktree_path(project.repo, f"{s['id']}-qa"), head)
 
 
 def follow_stand_role(project, state_dir, s, waiting, pick, notify, tracker=None, head=None):
@@ -2481,7 +2497,11 @@ def merged_head(project, s):
 def merged_tree(project, s, head):
     """A tree of the project's clone on exactly `head`, made for the check of the merged target: a detached worktree of
     its own, so that the clone's branch, index and working files stay as they are."""
-    tree = worktree_path(project.repo, f"{s['id']}-merged")
+    return detached_tree(project, worktree_path(project.repo, f"{s['id']}-merged"), head)
+
+
+def detached_tree(project, tree, head):
+    """`tree`: a detached worktree of the project's clone on exactly `head` (made, or moved onto it)."""
     if tree.exists():
         if git(tree, "rev-parse", "HEAD") != head:
             git(tree, "checkout", "-q", "--detach", head)
@@ -2492,9 +2512,11 @@ def merged_tree(project, s, head):
 
 
 def drop_merged_tree(project, s):
-    tree = worktree_path(project.repo, f"{s['id']}-merged")
-    if tree.exists():
-        git(project.repo, "worktree", "remove", "--force", str(tree))
+    """Removes the trees made for the checks of a run: of the merged target and of a head the run's worktree is not on."""
+    for name in ("merged", "qa"):
+        tree = worktree_path(project.repo, f"{s['id']}-{name}")
+        if tree.exists():
+            git(project.repo, "worktree", "remove", "--force", str(tree))
 
 
 def follow_after_merge(project, state_dir, s, tracker, notify, pick=None):

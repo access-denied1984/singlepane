@@ -1284,6 +1284,8 @@ class KanbanRun(unittest.TestCase):
         stand_port.register("test-stand")(lambda options: self.stand)
         self.addCleanup(stand_port.FACTORIES.pop, "test-stand", None)
         self.pick = lambda taken, role="qa": "qa-p"
+        if (self.state_dir / "kanban" / "nt-7.json").exists():
+            self.HEAD = git(kanban_run.load(self.state_dir, "nt-7")["worktree"], "rev-parse", "HEAD")    # a head the clone has
         document = workflow.build(project={"merge": {"approver": "run", **merge}}, project_name="p")
         self.project = replace(self.project, roles=role_data.shipped()[role_data.DEFAULT_PRESET], workflow=document,
                                stand={"adapter": "test-stand"})
@@ -1480,14 +1482,21 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.stand.calls, [("allocate", self.HEAD)])
         self.assertEqual(len(self.delta_creates()), before)                 # the reviewer's approval is carried: no re-review
 
-    def push_during_check(self, newer="c0c0c0c0c0c0"):
-        """The run's check of HEAD works when the PR gets `newer`."""
+    def push_during_check(self):
+        """The run's check of HEAD works when the PR gets a commit from another clone: its head, as the remote has it."""
         self.opened_run()
         self.shipped_roles()
         kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
         self.condition_sweep()
         self.assertEqual(self.stand.calls, [("allocate", self.HEAD)])
-        return newer
+        branch = kanban_run.load(self.state_dir, "nt-7")["branch"]
+        self.push_elsewhere(branch, "pushed.py", "y = 1\n")
+        return git(self.dir / "origin.git", "rev-parse", f"refs/heads/{branch}")
+
+    def checked_tree(self):
+        """The directory the last QA board task was made to work in."""
+        created = self.qa_tasks()[-1]
+        return Path(created[created.index("--workspace") + 1].removeprefix("dir:"))
 
     def test_a_fail_of_the_check_of_a_replaced_head_is_ignored_and_its_stand_released(self):
         newer = self.push_during_check()
@@ -1503,6 +1512,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.condition_sweep(head=newer), [])
         self.assertEqual(self.stand.calls, [("allocate", self.HEAD), ("allocate", newer)])    # a check of the current head
         self.assertEqual(len(self.qa_tasks()), 2)
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)      # in a tree that is on it
 
     def test_a_check_that_still_works_on_a_replaced_head_gives_up_its_stand(self):
         newer = self.push_during_check()
@@ -1512,6 +1522,8 @@ class KanbanRun(unittest.TestCase):
         kanban_run.accept_head(self.state_dir, "nt-7", newer)
         self.condition_sweep(head=newer)
         self.assertEqual(self.stand.calls, [("allocate", self.HEAD), ("allocate", newer)])
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)
+        self.assertIn(f"Check the head `{newer}`", self.qa_tasks()[-1][self.qa_tasks()[-1].index("--body") + 1])
         self.qa_done(None, "pass", newer)
         self.assertEqual(self.condition_sweep(head=newer), [("merge", f"1@{newer}")])
         self.assertEqual(self.stand.released, ["s-1", "s-2"])
