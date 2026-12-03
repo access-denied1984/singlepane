@@ -189,7 +189,7 @@ class StopAllOnTheRealBoard(RealBoard):
         self.assertEqual(before[waiting], "todo")
         said = []
         controls_path = self.tmp / "controls.json"
-        stopped = stopping.stop_all(self.board, controls_path, say=said.append, grace=0.05)
+        stopped = stopping.stop_all(self.board, controls_path, say=said.append, grace=0.05, kill_wait=0.05)
         proc.wait(timeout=5)
         self.assertFalse(alive(proc.pid))
         self.assertFalse(alive(grandchild))
@@ -212,7 +212,7 @@ class StopAllOnTheRealBoard(RealBoard):
         task_id, proc, grandchild = self.running_with_worker("running")
         refusing = lambda *args: (_ for _ in ()).throw(RuntimeError("refused")) if args[0] == "block" else self.board(*args)
         with self.assertRaises(stopping.WorkerAlive) as raised:
-            stopping.stop_all(refusing, self.tmp / "controls.json", say=lambda line: None, grace=0.05)
+            stopping.stop_all(refusing, self.tmp / "controls.json", say=lambda line: None, grace=0.05, kill_wait=0.05)
         proc.wait(timeout=5)
         self.assertIn("not blocked", str(raised.exception))
         self.assertFalse(alive(proc.pid))
@@ -306,7 +306,7 @@ class Reconcile(RealBoard):
             self.run_hermes("block", task_id, "which contract?")   # no hook is fired: the CLI itself ends here
             self.assertTrue(alive(proc.pid))
             said = []
-            workers.reconcile(self.board, said.append, grace=0.05)
+            workers.reconcile(self.board, said.append, grace=0.05, kill_wait=0.05)
             proc.wait(timeout=5)
             self.assertFalse(alive(proc.pid))
             self.assertFalse(alive(grandchild))
@@ -316,7 +316,7 @@ class Reconcile(RealBoard):
             self.assertIsNotNone(self.board("show", task_id)["runs"][-1]["ended_at"])
             self.assertTrue(alive(kept_proc.pid) and alive(kept_grandchild), "a running task keeps its worker")
             again = []
-            workers.reconcile(self.board, again.append, grace=0.05)   # idempotent: nothing left, nothing said
+            workers.reconcile(self.board, again.append, grace=0.05, kill_wait=0.05)   # idempotent: nothing left, nothing said
             self.assertEqual(again, [])
 
     def test_a_worker_that_blocks_itself_is_ended_by_the_detached_reap_and_is_never_reported_gone_early(self):
@@ -365,7 +365,7 @@ class Reconcile(RealBoard):
         self.assertEqual(self.status(task_id), "blocked")
         self.assertTrue(alive(proc.pid) and alive(grandchild), "nothing has ended it yet: no hook ran")
         said = []
-        left = workers.reconcile(self.board, said.append, grace=0.05)   # the independent pass, outside the worker
+        left = workers.reconcile(self.board, said.append, grace=0.05, kill_wait=0.05)   # the independent pass, outside the worker
         proc.wait(timeout=5)
         self.assertEqual(left, [])
         self.assertFalse(alive(proc.pid))
@@ -390,7 +390,7 @@ class ReapBoundToItsRun(RealBoard):
         new_id, new, new_grandchild = self.running_with_worker("resumed", task_id=task_id)   # a new run, a new worker
         self.assertNotEqual(workers.latest_run(self.board("show", task_id))["id"], run_id)
         said = []
-        left = workers.reap(self.board, task_id, said.append, 0, grace=0.05, run_id=run_id, pids=pids)
+        left = workers.reap(self.board, task_id, said.append, 0, grace=0.05, kill_wait=0.05, run_id=run_id, pids=pids)
         old.wait(timeout=5)
         self.assertEqual(left, [])
         self.assertFalse(alive(old.pid) or alive(old_grandchild), "the blocked run's worker tree is gone")
@@ -431,7 +431,7 @@ class ReapBoundToItsRun(RealBoard):
     def test_a_reap_with_no_resume_ends_the_blocked_runs_worker(self):
         task_id, proc, grandchild, (run_id, pids) = self.blocked_run("ignore")
         said = []
-        left = workers.reap(self.board, task_id, said.append, 0, grace=0.05, run_id=run_id, pids=pids)
+        left = workers.reap(self.board, task_id, said.append, 0, grace=0.05, kill_wait=0.05, run_id=run_id, pids=pids)
         proc.wait(timeout=5)
         self.assertEqual(left, [])
         self.assertFalse(alive(proc.pid))

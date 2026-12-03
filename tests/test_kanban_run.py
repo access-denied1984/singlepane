@@ -9,10 +9,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane.core import events, kanban_run  # noqa: E402
+from singlepane.settings import workflow  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
@@ -474,7 +476,7 @@ class KanbanRun(unittest.TestCase):
         self.board_set("t_1", "blocked", events=[{"kind": "blocked", "payload": {"reason": "Which cache?"}}])
         self.deliver()
         self.assertEqual(self.sent, [])
-        self.assertEqual(kanban_run.agent_blocks(self.state_dir, board=lambda task_id: json.loads(self.board.read_text())[task_id]),
+        self.assertEqual(kanban_run.agent_blocks(self.state_dir, self.project, board=lambda task_id: json.loads(self.board.read_text())[task_id]),
                          [{"run": "nt-7", "task": "t_1", "ref": "NT-7", "title": "Make X fast", "worker": "worker",
                            "reviewer": "reviewer", "worktree": str(self.repo / ".worktrees" / "nt-7"),
                            "reason": "Which cache?"}])
@@ -519,9 +521,9 @@ class KanbanRun(unittest.TestCase):
     def test_a_run_that_is_not_blocked_by_the_agent_is_not_in_triage(self):
         kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         self.board_set("t_1", "running")
-        self.assertEqual(kanban_run.agent_blocks(self.state_dir, board=lambda task_id: json.loads(self.board.read_text())[task_id]), [])
+        self.assertEqual(kanban_run.agent_blocks(self.state_dir, self.project, board=lambda task_id: json.loads(self.board.read_text())[task_id]), [])
         self.board_set("t_1", "blocked", events=[self.CRASH])
-        self.assertEqual(kanban_run.agent_blocks(self.state_dir, board=lambda task_id: json.loads(self.board.read_text())[task_id]), [])
+        self.assertEqual(kanban_run.agent_blocks(self.state_dir, self.project, board=lambda task_id: json.loads(self.board.read_text())[task_id]), [])
 
     CRASH = {"kind": "gave_up", "payload": {"trigger_outcome": "crashed", "error": "pid 1 exited with code 130"}}
 
@@ -547,7 +549,7 @@ class KanbanRun(unittest.TestCase):
             self.deliver()
         self.assertEqual(self.calls().count(["kanban", "unblock", "t_1"]), 3)
         self.assertEqual(self.sent, [])
-        [blocked] = kanban_run.agent_blocks(self.state_dir, board=lambda task_id: json.loads(self.board.read_text())[task_id],
+        [blocked] = kanban_run.agent_blocks(self.state_dir, self.project, board=lambda task_id: json.loads(self.board.read_text())[task_id],
                                             crashes_too=True)
         self.assertIn("exited with code 130", blocked["reason"])
 
@@ -1145,8 +1147,50 @@ class FixPr(KanbanRun):
     def test_a_board_task_may_fail_three_times_before_the_board_gives_up(self):
         kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
         create = self.calls()[0]
-        self.assertEqual(create[create.index("--max-retries") + 1], str(kanban_run.MAX_BOARD_RETRIES))
-        self.assertEqual(kanban_run.MAX_BOARD_RETRIES, 3)
+        self.assertEqual(create[create.index("--max-retries") + 1], "3")
+        self.assertEqual(self.project.workflow.limits.board.max_retries, 3)
+
+    def limited(self, **groups):
+        """The project with `[workflow.limits.<group>] <key> = <value>` of its own."""
+        table = {"limits": {group: values for group, values in groups.items()}}
+        return replace(self.project, workflow=workflow.build(project=table, project_name=self.project.name))
+
+    def test_the_board_retries_of_a_task_are_the_projects(self):
+        kanban_run.start(self.limited(board={"max_retries": 5}), 7, self.state_dir, self.tracker, worker="worker",
+                         reviewer="reviewer")
+        create = self.calls()[0]
+        self.assertEqual(create[create.index("--max-retries") + 1], "5")
+
+    def test_without_fixes_the_first_failed_check_goes_to_the_owner(self):
+        self.project = self.limited(verify={"max_fixes": 0})
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s, ok=False)
+        self.board_set("t_1", "done")
+        self.assertEqual(self.deliver(), "WAITING_OWNER")
+        self.assertIn("падает и после 0 исправлений", self.sent[-1])
+        self.assertEqual(self.opened, [])
+
+    def test_more_fixes_keep_the_run_with_the_worker_longer(self):
+        self.project = self.limited(verify={"max_fixes": 3})
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s, ok=False)
+        self.board_set("t_1", "done")
+        phases = []
+        for task_id in ("t_2", "t_3", "t_4"):
+            phases.append(self.deliver())
+            self.board_set(task_id, "done")
+        self.assertEqual(phases, ["VERIFY_FIX"] * 3)
+        self.assertEqual(self.deliver(), "WAITING_OWNER")
+        self.assertIn("после 3 исправлений", self.sent[-1])
+
+    def test_a_project_that_allows_no_crash_unblock_leaves_the_crash_to_triage(self):
+        self.project = self.limited(board={"max_crash_unblocks": 0})
+        kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.board_set("t_1", "blocked", events=[self.CRASH])
+        self.deliver()
+        self.assertNotIn(["kanban", "unblock", "t_1"], self.calls())
+        [blocked] = kanban_run.agent_blocks(self.state_dir, self.project, board=lambda i: json.loads(self.board.read_text())[i])
+        self.assertIn("exited with code 130", blocked["reason"])
 
     def test_fix_starts_for_conversation_item_without_legacy_threads(self):
         from singlepane.core.items import Store

@@ -289,7 +289,8 @@ def run_switch(command, machine, mode_file, controls_file):
             {k: v for k, v in in_force.items() if k in ("kind", "max_active", "start", "end", "every_min")}
         modes.save(mode_file, dict(paused, **({"resume": resume_to} if resume_to else {})))
         try:
-            stopped = stopping.stop_all(owner_kanban, controls_file, say=print) if command == "stop-all" else []
+            stopped = stopping.stop_all(owner_kanban, controls_file, say=print, grace=machine.workflow.limits.workers.grace,
+                                          kill_wait=machine.workflow.limits.workers.kill_wait) if command == "stop-all" else []
         except stopping.WorkerAlive as error:
             print(f"harness: {error}", file=sys.stderr)
             return 1
@@ -578,7 +579,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     (`--lock-fd`), kept across that exec. `config_path`: the machine file a retry scheduled by the pass reads."""
     if not dry_run:
         try:                                   # a task blocked by hand keeps no worker (no hook runs for that block)
-            workers.reconcile(owner_kanban, print)
+            workers.reconcile(owner_kanban, print, machine.workflow.limits.workers.grace,
+                              machine.workflow.limits.workers.kill_wait)
         except (kanban_run.KanbanError, OSError, ValueError, subprocess.SubprocessError) as error:
             alarms.report(f"blocked tasks' workers not checked: {error}")
         poll_cards(machine, mode_file)
@@ -891,7 +893,7 @@ def run_kanban_command(args, machine):
         if args.action == "blocked":
             blocks = [{**b, "project": project.name, "repo": project.repo}
                       for project in machine.projects.values()
-                      for b in kanban_run.agent_blocks(state_dir_of(project.repo))
+                      for b in kanban_run.agent_blocks(state_dir_of(project.repo), project)
                       + [{"kind": "owner_threads", **o} for o in kanban_run.owner_threads(state_dir_of(project.repo))]
                       + [{"kind": "board_task", **b} for b in kanban_run.board_blocks(state_dir_of(project.repo))]]
             print(json.dumps(blocks, indent=2, ensure_ascii=False) if blocks else "")
@@ -1260,6 +1262,20 @@ def link_plugins(plugins_dir):
     return 0
 
 
+def run_workflow_show(machine, name, as_json):
+    """`workflow show [<project>]`: the effective document, each value with the layer it comes from."""
+    if name is not None and name not in machine.projects:
+        raise config.ConfigError(f"no project {name}; projects: {', '.join(machine.projects)}")
+    document = machine.projects[name].workflow if name else machine.workflow
+    if as_json:
+        print(json.dumps({"project": name, "preset": document.preset, "values": document.as_json()}, indent=2))
+        return 0
+    print(f"workflow of {name or 'the machine'} (preset {document.preset})")
+    for path, value, layer in document.rows():
+        print(f"{path} = {json.dumps(value)}   ({layer})")
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["run-until"]:
@@ -1300,6 +1316,10 @@ def main(argv=None):
     draft.add_argument("--author", required=True)
     draft.add_argument("--title", required=True)
     draft.add_argument("--summary", required=True, help="verdict and blocker count, for the owner's question")
+    flow = commands.add_parser("workflow", help="the workflow document: the limits and merge settings of a project")
+    flow.add_argument("action", choices=("show",))
+    flow.add_argument("project", nargs="?", help="a project of the machine config (default: the machine's own document)")
+    flow.add_argument("--json", action="store_true", help="the values as JSON, each with its layer")
     setting = commands.add_parser("project-setting", help="one push rule of a project (what its pre-push hook reads)")
     setting.add_argument("project")
     setting.add_argument("key", choices=("remote", "commit_author", "card_max_lines", "card_forbidden"))
@@ -1489,6 +1509,8 @@ def main(argv=None):
             subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0
+        if args.command == "workflow":
+            return run_workflow_show(machine, args.project, args.json)
         if args.command == "project-setting":
             if args.project not in machine.projects:
                 raise config.ConfigError(f"no project {args.project}; projects: {', '.join(machine.projects)}")

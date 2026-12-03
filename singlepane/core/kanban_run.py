@@ -9,7 +9,7 @@ approval (`kanban_request_review` / `kanban_request_changes`). The harness does 
   board task with the card and the project's rules for this run.
 - `deliver`: once the board task is done, runs the project's `verify` on the clean head; on success pushes the
   branch and opens the PR (labels and reviewers from the project's areas); on failure gives the worker a
-  follow-up task with the output, at most `MAX_VERIFY_FIXES` times, then asks the owner.
+  follow-up task with the output, at most `limits.verify.max_fixes` times, then asks the owner.
 - `sweep`: delivers every run whose board task is done; a script-only cron job runs it.
 
 State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
@@ -35,9 +35,6 @@ from . import review_cap
 from .handoff import HandoffError
 from ..adapters.github.git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
-MAX_VERIFY_FIXES = 2
-MAX_CRASH_UNBLOCKS = 3
-MAX_BOARD_RETRIES = 3     # a gateway that dies kills every running worker: one retry is not enough
 LIMIT_DECISIONS = {"fix": "fix now", "accepted": "accepted", "separate": "separate card"}
 
 
@@ -622,7 +619,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
             raise KanbanError(f"{run_id}: prepare failed:\n{tail}")
     created = json.loads(kanban("create", f"{ref} {issue['title']}", "--body", brief(project, issue, s),
                                 "--assignee", worker, "--workspace", f"dir:{worktree}",
-                                "--completion-contract", "local-only", "--max-runtime", "2h", "--max-retries", str(MAX_BOARD_RETRIES),
+                                "--completion-contract", "local-only", "--max-runtime", "2h", "--max-retries", str(project.workflow.limits.board.max_retries),
                                 "--idempotency-key", f"harness:{run_id}", "--json"))
     s["tasks"].append(created["id"])
     write(state_dir, s, phase="RUNNING", attempt={"role": "worker", "board_task": created["id"]})
@@ -981,7 +978,7 @@ def recover_fix(project, state_dir, s, tracker=None):
     created = json.loads(kanban('create', f"PR #{s['pr_number']}: review feedback", '--body',
                                 fix_brief(project, s['brief_pr'], s), '--assignee', s['worker'],
                                 '--workspace', f"dir:{s['worktree']}", '--completion-contract', 'local-only',
-                                '--max-runtime', '2h', '--max-retries', str(MAX_BOARD_RETRIES),
+                                '--max-runtime', '2h', '--max-retries', str(project.workflow.limits.board.max_retries),
                                 '--idempotency-key', f"harness:{s['id']}:fix", '--json'))
     s['tasks'].append(created['id'])
     write(state_dir, s, phase='RUNNING', attempt={'role': 'worker', 'board_task': created['id']})
@@ -1045,7 +1042,7 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
         created = json.loads(kanban("create", f"PR #{pr['number']}: merge {pr['baseRefName']} in", "--body",
                                     sync_brief(project, pr, s, why, detail), "--assignee", worker,
                                     "--workspace", f"dir:{worktree}", "--completion-contract", "local-only",
-                                    "--max-runtime", "2h", "--max-retries", str(MAX_BOARD_RETRIES),
+                                    "--max-runtime", "2h", "--max-retries", str(project.workflow.limits.board.max_retries),
                                     "--idempotency-key", f"harness:{run_id}:{s['base_sha']}", "--json"))
     except KanbanError as error:
         s.update(phase="START_FAILED", error=str(error))      # no worker holds it; the next pass redoes it
@@ -1533,7 +1530,7 @@ def pr_text_problem(text, code):
     return None
 
 
-def agent_blocks(state_dir, board=None, crashes_too=False):
+def agent_blocks(state_dir, project, board=None, crashes_too=False):
     """Runs whose board task is blocked and waits for an answer: what the agent asked, or (`crashes_too`) why a
     crashed run was not restarted again. The orchestrator answers these; the owner gets only what it escalates."""
     board = board or board_task
@@ -1547,7 +1544,7 @@ def agent_blocks(state_dir, board=None, crashes_too=False):
             continue
         last = next((e for e in reversed(shown.get("events", [])) if e.get("kind") in ("blocked", "gave_up")), {})
         payload = last.get("payload") or {}
-        if last.get("kind") == "gave_up" and not (crashes_too or s.get("crash_unblocks", 0) >= MAX_CRASH_UNBLOCKS):
+        if last.get("kind") == "gave_up" and not (crashes_too or s.get("crash_unblocks", 0) >= project.workflow.limits.board.max_crash_unblocks):
             continue
         out.append({"run": s["id"], "task": s["tasks"][-1], "ref": s["ref"], "title": s["title"], "worker": s["worker"],
                     "reviewer": s["reviewer"], "worktree": s["worktree"],
@@ -1664,7 +1661,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         last = next((e for e in reversed(shown.get("events", [])) if e.get("kind") in ("blocked", "gave_up")), {})
         payload = last.get("payload") or {}
         if last.get("kind") == "gave_up" and payload.get("trigger_outcome") == "crashed" \
-                and s.get("crash_unblocks", 0) < MAX_CRASH_UNBLOCKS:
+                and s.get("crash_unblocks", 0) < project.workflow.limits.board.max_crash_unblocks:
             # the session died (a gateway restart, a crash), the agent asked nothing: run it again
             write(state_dir, s, crash_unblocks=s.get("crash_unblocks", 0) + 1)
             kanban("unblock", s["tasks"][-1])
@@ -1816,7 +1813,7 @@ def pr_body(ref, link, summary, verify, stacked, number=None, github=False, limi
 
 def verify_failed(project, state_dir, s, reason, notify):
     outcome = reason.strip().splitlines()[0][:160]
-    if s["fixes"] >= MAX_VERIFY_FIXES:
+    if s["fixes"] >= project.workflow.limits.verify.max_fixes:
         write(state_dir, s, phase="WAITING_OWNER", settle={"role": "worker", "state": "changes", "outcome": outcome})
         notify(say("verify_stuck", ref=s["ref"], title=s["title"], fixes=s["fixes"]))
         return s["phase"]
@@ -1853,7 +1850,7 @@ def follow_up_task(project, s, title, lead, key):
     return json.loads(kanban("create", title, "--body", body,
                              "--assignee", s["worker"], "--workspace", f"dir:{s['worktree']}",
                              "--parent", s["tasks"][-1], "--completion-contract", "local-only",
-                             "--max-runtime", "1h", "--max-retries", str(MAX_BOARD_RETRIES),
+                             "--max-runtime", "1h", "--max-retries", str(project.workflow.limits.board.max_retries),
                              "--idempotency-key", f"harness:{s['id']}:{key}", "--json"))
 
 

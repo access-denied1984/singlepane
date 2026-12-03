@@ -94,7 +94,7 @@ class GitHubPort:
             if error.reason == "invalid":
                 raise PortError(str(error)) from None
             raise
-        return [Member(m["number"], tuple(m["deps"]), frozenset(m["tags"])) for m in members]
+        return [Member(m["number"], tuple(m["deps"]), frozenset(m["tags"]), m["order"]) for m in members]
 
     def epics(self):
         """The open issues that have sub-issues: `[{name, title, total, completed}]`; `name` is the issue number."""

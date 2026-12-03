@@ -12,9 +12,10 @@ from .forgejo_transport import ConfigurationError, Transport, read_token
 class Forgejo(Transport):
     vets_rendered_text = False
 
-    def __init__(self, api, token, cafile=None):
+    def __init__(self, api, token, cafile=None, order_fallback="number"):
         super().__init__(api, token, ca_file=cafile)
         self.api = self.base
+        self.order_fallback = order_fallback     # how a card is ordered when the tracker gives no rank (queue.order_fallback)
 
     @staticmethod
     def api_from_remote(remote):
@@ -26,9 +27,9 @@ class Forgejo(Transport):
         return f"{url.scheme}://{url.netloc}/api/v1/repos/{owner}/{repo}"
 
     @classmethod
-    def from_remote(cls, remote, token, cafile=None):
+    def from_remote(cls, remote, token, cafile=None, order_fallback="number"):
         """The default API for a project without an explicit tracker endpoint."""
-        return cls(cls.api_from_remote(remote), token, cafile)
+        return cls(cls.api_from_remote(remote), token, cafile, order_fallback)
 
     def configuration_failure(self, text):
         return TrackerError(self.redact(text))
@@ -62,6 +63,7 @@ class Forgejo(Transport):
             return Unknown(f"the dependencies of #{number} did not read: {error}")
         return Found(card_record(number, issue.get("state") or "", issue.get("title"), issue.get("body"),
                                  status=self.status_of(issue), updated=issue.get("updated_at"), depends_on=deps,
+                                 created=issue.get("created_at"), order_fallback=self.order_fallback,
                                  labels=[label.get("name", "") for label in issue.get("labels") or []]))
 
     def absent(self, number):
@@ -128,8 +130,8 @@ class WorkflowForgejo(Forgejo):
     vets_rendered_text = True       # its workflow hands every text it renders to `vet` before its first request
     vet = None                      # set by the guard of a public tracker: `vet(fields)` raises to stop the write
 
-    def __init__(self, api, token, cafile, statuses, repo_path=None):
-        super().__init__(api, token, cafile)
+    def __init__(self, api, token, cafile, statuses, repo_path=None, order_fallback="number"):
+        super().__init__(api, token, cafile, order_fallback)
         try:
             self.statuses = workflow_data.parse_statuses(statuses)
         except workflow_data.StatusesError as error:
@@ -185,7 +187,8 @@ class WorkflowForgejo(Forgejo):
         from ...core.checkpoint import reader
         from .forgejo_plan import ForgejoPort
         return ForgejoPort(self.workflow(batch_probe=self.batch_probe(project)), watch=project.skip_labels,
-                           checkpoint_passed=reader(project))
+                           checkpoint_passed=reader(project),
+                           order_fallback=project.workflow.limits.queue.order_fallback)
 
     def handoff_port(self, project):
         from ...core.checkpoint import reader
@@ -214,12 +217,13 @@ def _forgejo(project):
         token = read_token(Path(project.token_file))
     except ConfigurationError as error:
         raise TrackerError(error.message) from None
+    order_fallback = project.workflow.limits.queue.order_fallback
     if workflow_data.is_structured(project.statuses):
         def make(api):
-            return WorkflowForgejo(api, token, project.ca_file, project.statuses, project.repo)
+            return WorkflowForgejo(api, token, project.ca_file, project.statuses, project.repo, order_fallback)
     else:
         def make(api):
-            return Forgejo(api, token, project.ca_file)
+            return Forgejo(api, token, project.ca_file, order_fallback)
     if project.api:
         return make(project.api)
     try:

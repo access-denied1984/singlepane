@@ -238,7 +238,7 @@ def test_an_event_already_handled_before_the_restart_is_not_appended_again(tmp_p
             run(tmp_path, changed, epic={1})
     [event] = events.read(tmp_path)[0]
     events.mark_done(tmp_path, event["id"])
-    events.compact(tmp_path, now=10 ** 12)                      # the handled event has left the inbox
+    events.compact(tmp_path, 86400, now=10 ** 12)                      # the handled event has left the inbox
     run(tmp_path, changed, epic={1})
     assert kinds(tmp_path) == []
 

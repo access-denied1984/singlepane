@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -18,6 +19,7 @@ from singlepane.adapters.github import git_tools  # noqa: E402
 from singlepane.adapters.github.git_tools import TargetError  # noqa: E402
 from singlepane.core.handoff import HandoffError  # noqa: E402
 from singlepane.core.items import Store  # noqa: E402
+from singlepane.settings import workflow  # noqa: E402
 import subprocess  # noqa: E402
 from singlepane.core import events, kanban_run, run_events  # noqa: E402
 
@@ -46,7 +48,7 @@ class RunEventCase(unittest.TestCase):
         return events.event("test", kind, "p", f"run:{run}", data, run=run)
 
     def dispatch(self, table, **kw):
-        return events.dispatch([self.state_dir], table, **kw)
+        return events.dispatch([self.state_dir], table, limits_of=lambda state_dir: self.project.workflow.limits.events, **kw)
 
     def inbox_kinds(self):
         return [e["kind"] for e in events.read(self.state_dir)[0]]
@@ -91,6 +93,20 @@ class BoardTaskDone(Setup):
         s = kanban_run.load(self.state_dir, "nt-7")
         self.assertEqual([(e["id"], e["kind"], e["phase"]) for e in s["ignored_events"]],
                          [(again["id"], "board.task_done", "PR_OPEN")])
+
+    def test_a_run_remembers_as_many_ignored_events_as_its_project_keeps(self):
+        self.project = replace(self.project, workflow=workflow.build(
+            project={"limits": {"run_events": {"ignored_kept": 2}}}, project_name="p"))
+        self.start()
+        self.board_set("t_1", "done")
+        handlers = self.handlers()
+        events.append(self.state_dir, self.event("board.task_done", task="t_1"))
+        self.dispatch(handlers.table())
+        for n in range(2, 6):
+            events.append(self.state_dir, events.event("test", "board.task_done", "p", "board:t_1", {"task": "t_1", "n": n}))
+            self.dispatch(handlers.table())
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual(len(s["ignored_events"]), 2)
 
     def test_a_task_that_is_no_runs_is_ignored(self):
         handlers = self.handlers()
@@ -438,6 +454,29 @@ class DeliveryErrors(Setup):
         self.dispatch(self.table(open_pr=self.open_pr, latest_release=no_release), now=lambda: T0)
         self.assertEqual(events.retries(self.state_dir)[record["id"]]["attempts"], 1)
         self.assertEqual((len(self.opened), len(self.sent)), (0, 1))
+
+
+class ProjectLimits(Setup):
+    def test_a_project_with_two_failures_gives_up_while_another_project_keeps_five(self):
+        other_dir = self.state_dir.parent / "state-q"
+        other_dir.mkdir()
+        mine = replace(self.project, workflow=workflow.build(project={"limits": {"events": {"max_failures": 2}}},
+                                                              project_name="p"))
+        other = replace(self.project, name="q", repo="/elsewhere", key="q")
+        dirs = {mine.repo: self.state_dir, other.repo: other_dir}
+        table = {kind: mock.Mock(side_effect=RuntimeError("forge down")) for kind in events.KINDS}
+        first = events.event("test", "run.resume", "p", "project", {"generation": "1"})
+        second = events.event("test", "run.resume", "q", "project", {"generation": "1"})
+        events.append(self.state_dir, first)
+        events.append(other_dir, second)
+        now = T0
+        for _ in range(4):
+            run_events.dispatch([mine, other], dirs.get, table, self.sent.append, workers=1, now=lambda n=now: n,
+                                schedule=lambda at: None)
+            now += 4000
+        self.assertTrue(events.retries(self.state_dir)[first["id"]]["given_up"])
+        row = events.retries(other_dir)[second["id"]]
+        self.assertEqual((row["attempts"], row["given_up"]), (4, False))
 
 
 class OwnerItem(Setup):

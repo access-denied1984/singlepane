@@ -6,6 +6,7 @@ import pytest
 
 from singlepane.core import kanban_run, language, modes, next_cards
 from singlepane.settings import config
+from singlepane.settings import workflow
 
 ALL_DIFFERENT = {"owner": "en", "tracker": "de", "code": "fr", "colleagues": "es"}
 
@@ -151,7 +152,8 @@ def test_every_russian_message_has_an_english_one_with_the_same_fields():
 
 def test_a_sweep_notifies_in_the_project_language(tmp_path):
     from singlepane.adapters.github.git_tools import TargetError
-    project = SimpleNamespace(name="p", repo=str(tmp_path), delivery="pr", language={**language.DEFAULTS, "owner": "en"})
+    project = SimpleNamespace(name="p", repo=str(tmp_path), delivery="pr", language={**language.DEFAULTS, "owner": "en"},
+                              workflow=workflow.build())
     sent = []
 
     def no_release(project):

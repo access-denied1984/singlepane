@@ -14,8 +14,6 @@ import time
 from pathlib import Path
 
 PROC = Path("/proc")
-GRACE = 10.0
-KILL_WAIT = 5.0
 EVENTS = ("spawned", "worker_bound")
 
 
@@ -108,7 +106,7 @@ def wait_gone(pids, seconds):
     return [p for p in pids if running(p)]
 
 
-def end(pids, grace=GRACE, spare=None):
+def end(pids, grace, kill_wait, spare=None):
     """Ends the processes of `pids` [(pid, token)] and their descendants; one report per process ended or found.
 
     `spare` (default: this process and its parents) is never signalled: a hook that runs inside a worker's own tree
@@ -121,7 +119,7 @@ def end(pids, grace=GRACE, spare=None):
     signal_all(victims, signal.SIGTERM)
     stubborn = wait_gone(victims, grace)
     signal_all(stubborn, signal.SIGKILL)
-    left = wait_gone(stubborn, KILL_WAIT)
+    left = wait_gone(stubborn, kill_wait)
     return [{"pid": p, "how": "alive" if p in left else "killed" if p in stubborn else "terminated"}
             for p in victims] + [{"pid": p, "how": "deferred"} for p in deferred]
 
@@ -131,7 +129,7 @@ def survivors(reports):
     return [r["pid"] for r in reports if r["how"] in ("alive", "deferred")]
 
 
-def describe(task_id, reports, grace=GRACE):
+def describe(task_id, reports, grace):
     """One line per process ended: how it ended."""
     said = {"terminated": "ended on SIGTERM",
             "killed": f"ignored SIGTERM, killed with SIGKILL after {grace}s",
@@ -142,12 +140,12 @@ def describe(task_id, reports, grace=GRACE):
                      for r in reports)
 
 
-def end_task(shown, task_id, say, grace=GRACE, spare=None, pids=None, of=""):
+def end_task(shown, task_id, say, grace, kill_wait, spare=None, pids=None, of=""):
     """Ends the worker processes of the task's latest run (`shown` is `hermes kanban show --json`), prints what
     happened and the check; returns the pids not known to be gone (`survivors`). \"no worker process alive\" is said
     only when no process of the trees is running. `pids` [(pid, token)] replaces the latest run's own; `of` names
     the run they belong to when that is not the latest, so the check does not speak for another run."""
-    reports = end(task_pids(shown or {}) if pids is None else pids, grace=grace, spare=spare)
+    reports = end(task_pids(shown or {}) if pids is None else pids, grace=grace, kill_wait=kill_wait, spare=spare)
     if reports:
         say(describe(task_id, reports, grace))
     alive = survivors(reports)
@@ -156,7 +154,7 @@ def end_task(shown, task_id, say, grace=GRACE, spare=None, pids=None, of=""):
     return alive
 
 
-def reconcile(kanban, say, grace=GRACE, spare=None):
+def reconcile(kanban, say, grace, kill_wait, spare=None):
     """The idempotent pass over the board: every `blocked` task whose latest run still has a live worker loses it
     (`hermes kanban block` by hand or by the worker runs no singlepane hook). Says nothing for a task that has none.
     Returns the pids not known to be gone."""
@@ -166,11 +164,11 @@ def reconcile(kanban, say, grace=GRACE, spare=None):
             continue
         shown = kanban("show", task["id"])
         if task_pids(shown or {}):
-            left += end_task(shown, task["id"], say, grace, spare)
+            left += end_task(shown, task["id"], say, grace, kill_wait, spare)
     return left
 
 
-def reap(kanban, task_id, say, wait, grace=GRACE, run_id=None, pids=()):
+def reap(kanban, task_id, say, wait, grace, kill_wait, run_id=None, pids=()):
     """Left after a hook ran inside the worker's own tree: after `wait` seconds, when the worker has not exited by
     itself, ends it and its children from outside, and checks. This process only is spared.
 
@@ -184,5 +182,5 @@ def reap(kanban, task_id, say, wait, grace=GRACE, run_id=None, pids=()):
     newer = latest is not None and latest["id"] != run_id
     if newer:
         say(f"{task_id}: run {run_id} is over, the newer run {latest['id']} is not touched")
-    return end_task(shown, task_id, say, grace, spare={os.getpid()}, pids=[(p, t) for p, t in pids],
+    return end_task(shown, task_id, say, grace, kill_wait, spare={os.getpid()}, pids=[(p, t) for p, t in pids],
                     of=f"run {run_id} " if newer else "")

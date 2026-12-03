@@ -95,14 +95,25 @@ def blocker_key(blocker):
     return (isinstance(blocker, str), 0 if isinstance(blocker, str) else blocker, str(blocker))
 
 
+ORDER_FALLBACKS = ("number", "created")   # `queue.order_fallback` of the workflow document
+
+
+def fallback_order(number, created, order_fallback):
+    """The place of a card the tracker gives no rank: its number, or its creation time when the project orders by it
+    (`queue.order_fallback`) and the tracker gave the time."""
+    return created if order_fallback == "created" and created is not None else number
+
+
 def card_record(number, state, title, body, *, state_reason=None, status=None, labels=(), depends_on=(), order=None,
-                updated=None):
+                updated=None, created=None, order_fallback="number"):
     """The normalized card every adapter's `read_card` returns and the poll snapshots: the title and the body as
-    digests, the label names and the blockers sorted (local numbers first, then the names of other repositories' cards); `order` is the tracker's rank where it has one, else the
-    number."""
+    digests, the label names and the blockers sorted (local numbers first, then the names of other repositories' cards); `order` is the tracker's rank where it has one, else
+    (`order_fallback`) the number, or the creation time `created` when the project orders by it and the tracker gave it."""
+    if order is None:
+        order = fallback_order(number, created, order_fallback)
     return {"number": number, "state": state, "state_reason": state_reason, "status": status,
             "title_sha": sha(title), "body_sha": sha(body), "labels": sorted(labels),
-            "depends_on": sorted(depends_on, key=blocker_key), "order": number if order is None else order, "updated": updated}
+            "depends_on": sorted(depends_on, key=blocker_key), "order": order, "updated": updated}
 
 
 def capability(client, name):
