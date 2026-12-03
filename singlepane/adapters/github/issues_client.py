@@ -10,6 +10,7 @@ import subprocess
 from ...ports.errors import PartialWrite, PortError
 from ...ports.tracker import Found, NotFound, TrackerError, Unknown, card_record, fallback_order, register
 from ...settings.config import ambiguous_issue_status, issue_status_names
+from .issues_graph import Graph
 from .issues_transport import API, GitHubError, Transport
 from .issues_writes import STATUS_PREFIX, Writes
 from .watch import repo_slug as _repo_slug
@@ -75,7 +76,7 @@ def unsupported(name):
     return refuse
 
 
-class GitHubIssues(Writes):
+class GitHubIssues(Writes, Graph):
     capabilities = {"notifications": False}     # the tracker's own notifications are not an input of this adapter
 
     def __init__(self, project, repo, token, fetch=None):
@@ -229,6 +230,20 @@ class GitHubIssues(Writes):
             self._subs[number] = self.graph_rows(f"/repos/{self.repo}/issues/{number}/sub_issues",
                                                  f"a sub-issue of #{number}", False)
         return self._subs[number]
+
+    def parent_row(self, number):
+        """The parent of issue `number` as a provider record, or None when it has none (`/parent` answers 404 for
+        an issue the caller has already read); a parent of another repository or a pull request is refused."""
+        try:
+            row = self.http.get(f"/repos/{self.repo}/issues/{number}/parent")
+        except GitHubError as error:
+            if error.reason == "missing":
+                return None
+            raise
+        if not (isinstance(row, dict) and isinstance(row.get("number"), int)) or not self.local(row):
+            raise GitHubError(f"GitHub Issues: the parent of #{number} is a pull request or an issue of another repository, which "
+                          "cannot be told from a local number", reason="invalid")
+        return normalized(complete(row, f"the parent of #{number}"))
 
     def blockers(self, number):
         rows = self.deps(number)

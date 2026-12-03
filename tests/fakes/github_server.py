@@ -73,7 +73,7 @@ class Server:
     def write(self, method, path, payload):
         """The writes of the REST API, shapes of the documented answers (create 201, update 200, labels 200)."""
         self.sent.append((method, path, payload))
-        found = re.fullmatch(r"/repos/o/r/issues(?:/(\d+)(?:/(comments|labels|assignees|dependencies/blocked_by))?)?", path)
+        found = re.fullmatch(r"/repos/o/r/issues(?:/(\d+)(?:/(comments|labels|assignees|dependencies/blocked_by|sub_issues|sub_issue))?)?", path)
         if found is None:
             return self.missing()
         number, tail = (int(found.group(1)) if found.group(1) else None), found.group(2)
@@ -124,6 +124,8 @@ class Server:
             if blocker["number"] not in rows:
                 rows.append(blocker["number"])
             return 201, {}, json.dumps(record).encode()
+        if tail in ("sub_issues", "sub_issue"):
+            return self.write_sub_issue(method, tail, number, record, payload)
         names = [label["name"] for label in record["labels"]]
         if method == "POST":
             names += [n for n in payload["labels"] if n not in names]
@@ -132,6 +134,32 @@ class Server:
             names = list(payload["labels"])
         record["labels"] = [{"name": n} for n in names]
         return self.reply(record["labels"])
+
+    def parent_of(self, number):
+        return next((p for p, rows in self.subs.items() if number in rows), None)
+
+    def write_sub_issue(self, method, tail, number, record, payload):
+        """POST .../sub_issues {sub_issue_id, replace_parent?} answers 201 with the parent issue and is a 422 for a
+        sub-issue that has another parent unless `replace_parent` is true; DELETE .../sub_issue {sub_issue_id} answers
+        200 with the parent issue (REST docs, "Add sub-issue" and "Remove sub-issue")."""
+        child = next((r for r in self.issues.values() if r["id"] == payload["sub_issue_id"]), None)
+        if child is None:
+            return 422, {}, json.dumps({"message": "Validation Failed"}).encode()
+        rows, old = self.subs.setdefault(number, []), self.parent_of(child["number"])
+        if method == "DELETE":
+            assert tail == "sub_issue", tail
+            if child["number"] not in rows:
+                return 404, {}, json.dumps({"message": "Not Found", "status": "404"}).encode()
+            rows.remove(child["number"])
+            return self.reply(record)
+        assert method == "POST" and tail == "sub_issues", (method, tail)
+        if old not in (None, number):
+            if not payload.get("replace_parent"):
+                return 422, {}, json.dumps({"message": "Validation Failed"}).encode()
+            self.subs[old].remove(child["number"])
+        if child["number"] not in rows:
+            rows.append(child["number"])
+        return 201, {}, json.dumps(record).encode()
 
     def reply(self, data, extra=None):
         return 200, {k.lower(): v for k, v in (extra or {}).items()}, json.dumps(data).encode()
@@ -168,7 +196,7 @@ class Server:
                 wanted = set(query["labels"].split(","))
                 rows = [r for r in rows if wanted <= {label["name"] for label in r["labels"]}]
             return self.paged(path, query, rows)
-        found = re.fullmatch(r"/repos/o/r/issues/(\d+)(?:/(dependencies/blocked_by|sub_issues|comments))?", path)
+        found = re.fullmatch(r"/repos/o/r/issues/(\d+)(?:/(dependencies/blocked_by|sub_issues|comments|parent))?", path)
         comment = re.fullmatch(r"/repos/o/r/issues/comments/(\d+)", path)
         if comment:
             row = next((c for rows in self.comments.values() for c in rows if c["id"] == int(comment.group(1))), None)
@@ -184,6 +212,10 @@ class Server:
                 "percent_completed": 0}))
         if tail == "comments":
             return self.paged(path, query, self.comments.get(number, []))
+        if tail == "parent":
+            # GET .../issues/{n}/parent answers the parent issue, 404 for an issue that has none (REST docs, "Get parent issue")
+            above = self.parent_of(number)
+            return self.reply(self.issues[above]) if above is not None else self.missing()
         if tail == "sub_issues":
             return self.paged(path, query, [self.issues[n] if isinstance(n, int) else n
                                             for n in self.subs.get(number, [])])
