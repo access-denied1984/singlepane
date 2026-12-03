@@ -314,7 +314,7 @@ def schedule_run(at, now=None, argv=None):
 # ─── dispatch ────────────────────────────────────────────────────────────────
 
 def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None, give_up=None, schedule=None, report=None, only=None,
-             retry_given_up=False, recovered=None, wait=True, kinds=None, keep=()):
+             retry_given_up=False, recovered=None, wait=True, kinds=None, keep=(), holding=None):
     """Handles every pending event of `state_dirs`: `handlers[kind](event)` under the lock of the event's key.
 
     `limits_of(state_dir)` is the `limits.events` of the project that owns the state dir. A handler that raises leaves
@@ -326,7 +326,8 @@ def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None,
     event given up is tried again from its first attempt (the owner fixed the cause and ran `events run`; the tick
     leaves it alone); `recovered(event)` is called for such an event once its handler returned. A key another process
     holds is waited for, or with `wait` false left for the next pass (its events stay pending), so one project's busy key
-    never holds up the others. Events of the kinds in `keep` stay in the inbox: their handler is another dispatch's. Returns the ids of the events handled."""
+    never holds up the others. Events of the kinds in `keep` stay in the inbox: their handler is another dispatch's. `holding(state_dir, key, wait)` replaces `hold` as the way a key is locked. Returns the ids of the events handled."""
+    holding = holding or hold
     clock = now or (lambda: datetime.now(timezone.utc).timestamp())
     report = report or (lambda text: None)
     halt, done_ids, guard = threading.Event(), [], threading.Lock()
@@ -360,7 +361,7 @@ def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None,
         groups += [(state_dir, key, records) for key, records in by_key.items()]
 
     def work(state_dir, key, records):
-        with hold(state_dir, key, wait) as owned:
+        with holding(state_dir, key, wait) as owned:
             if not owned:
                 return
             for record in records:

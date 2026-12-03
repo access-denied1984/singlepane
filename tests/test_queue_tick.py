@@ -286,8 +286,7 @@ def test_a_project_another_process_locks_after_the_dispatch_began_is_left_out_of
     def after_another_process_locks_b(self, skip=()):
         with inbox.hold(tick.state('b'), 'project:b', wait=False):     # taken after the dispatch's first look, before the pick
             return fill(self, skip)
-    holders = functools.partial(queue_dispatch.Holders, patience=0.05)
-    with patch.object(queue_dispatch.Filler, 'fill', after_another_process_locks_b), patch.object(queue_dispatch, 'Holders', holders):
+    with patch.object(queue_dispatch.Filler, 'fill', after_another_process_locks_b):
         found = tick.run(budget=1, real_sweep=True)
     assert ('fix', 'b', 7) not in found
     assert found == [('card', 'a', 1)]
@@ -304,11 +303,102 @@ def test_a_project_without_a_handler_in_the_dispatch_is_locked_for_the_length_of
         assert after                  # and free again when it ends
 
 
-def test_a_project_another_process_holds_is_refused_unless_a_handler_of_the_dispatch_holds_it(tmp_path):
+def finishes(target, *args):
+    """Runs `target` in a thread; (finished, result). The bound only ends a run that would wait for ever."""
+    result = []
+    thread = threading.Thread(target=lambda: result.append(target(*args)), daemon=True)
+    thread.start()
+    thread.join(10)
+    return not thread.is_alive(), result
+
+
+def test_a_project_another_process_holds_is_refused_at_once(tmp_path):
     state = tmp_path / 'b'
-    holders = queue_dispatch.Holders(lambda name: inbox.hold(state, f'project:{name}', wait=False), expected={'b'}, patience=0.05)
-    with inbox.hold(state, 'project:b'):
+    holders = queue_dispatch.Holders(lambda name: inbox.hold(state, f'project:{name}', wait=False))
+
+    def start():
         with holders.protect('b') as owned:
+            return owned
+    with inbox.hold(state, 'project:b'):
+        finished, result = finishes(start)      # no handler of the dispatch is near it: nothing to wait for
+    assert finished and result == [False]
+
+
+def test_a_handler_that_found_its_project_locked_by_another_process_is_refused_without_waiting_for_that_lock(tmp_path):
+    state = tmp_path / 'b'
+    holders = queue_dispatch.Holders(lambda name: inbox.hold(state, f'project:{name}', wait=False))
+
+    def handler_then_start():
+        with holders.holding('b') as owned:
             assert not owned
-        with holders.handling('b'), holders.protect('b') as owned:
-            assert owned              # the holder is a handler of this dispatch, idle behind the filler's guard
+        with holders.protect('b') as owned:
+            return owned
+    with inbox.hold(state, 'project:b'):
+        finished, result = finishes(handler_then_start)
+    assert finished and result == [False]
+
+
+def test_a_handler_holding_its_lock_before_it_is_registered_still_counts_as_the_dispatch_own(tmp_path):
+    state = tmp_path / 'b'
+    locked, go, asked = threading.Event(), threading.Event(), threading.Event()
+
+    def take(name):
+        outer = inbox.hold(state, f'project:{name}', wait=False)
+
+        class Slow:
+            def __enter__(self):
+                owned = outer.__enter__()
+                locked.set()           # the lock is held; the handler is not registered yet
+                go.wait(10)
+                return owned
+
+            def __exit__(self, *exc):
+                return outer.__exit__(*exc)
+        return Slow()
+    holders = queue_dispatch.Holders(take)
+    answers = []
+
+    def handler():
+        with holders.holding('b') as owned:
+            asked.wait(10)              # idle behind the filler's guard while the other start runs
+            assert owned
+
+    def start():
+        with holders.protect('b') as owned:
+            answers.append(owned)
+            asked.set()
+    thread = threading.Thread(target=handler)
+    thread.start()
+    assert locked.wait(10)
+    starter = threading.Thread(target=start)
+    starter.start()
+    starter.join(0.3)
+    assert starter.is_alive() and not answers          # it waits for the handler to settle, not for any lock
+    go.set()
+    starter.join(10)
+    thread.join(10)
+    assert answers == [True]
+
+
+def test_a_handler_stays_registered_until_the_start_it_guards_ends(tmp_path):
+    state = tmp_path / 'b'
+    holders = queue_dispatch.Holders(lambda name: inbox.hold(state, f'project:{name}', wait=False))
+    registered, starting, left = threading.Event(), threading.Event(), threading.Event()
+
+    def handler():
+        with holders.holding('b'):
+            registered.set()
+            starting.wait(10)
+        left.set()
+
+    def start():
+        with holders.protect('b') as owned:
+            starting.set()
+            left.wait(0.3)
+            return owned, left.is_set()      # the handler's lock outlives the start
+    thread = threading.Thread(target=handler)
+    thread.start()
+    assert registered.wait(10)
+    assert finishes(start) == (True, [(True, False)])
+    thread.join(10)
+    assert left.is_set()

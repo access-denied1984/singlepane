@@ -807,19 +807,17 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
             if not owned:
                 foreign.add(other.name)
     by_name = {other.name: other for other in acting}
-    holders = queue_dispatch.Holders(lambda name: event_inbox.hold(state_dir_of(by_name[name].repo), f"project:{name}", wait=False),
-                                     expected=set(by_name) - foreign)
+    holders = queue_dispatch.Holders(lambda name: event_inbox.hold(state_dir_of(by_name[name].repo), f"project:{name}", wait=False))
     filler = queue_dispatch.Filler(store, facts, launch_entry(machine, notify, mode_file), clock=clock, protect=holders.protect)
     handled = []
 
     def fill(record):
-        try:     # the handler holds its project's lock; the pick's project is locked for its start (`protect`), the ones found held above are left out
-            with holders.handling(record["project"]):
-                handled.extend(filler.fill(foreign))
+        try:     # the handler holds its project's lock (`holders.holding`); the pick's project is locked for its start (`protect`), the ones found held above are left out
+            handled.extend(filler.fill(foreign))
         except Exception as error:     # the filler is halted: nothing more starts in this pass
             alarms.report(f"{record['project']}: planning or starting stopped: {type(error).__name__}: {error}")
     run_events.dispatch(acting, state_dir_of, run_events.queue_table(fill), notify, workers=machine.event_workers,
-                        wait=False, kinds=run_events.QUEUE_KINDS)
+                        wait=False, kinds=run_events.QUEUE_KINDS, holding=lambda state_dir, key, wait: holders.holding(key.removeprefix("project:")))
     return len(handled)
 
 

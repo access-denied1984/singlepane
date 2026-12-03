@@ -25,40 +25,61 @@ def expire(store, now):
 
 
 class Holders:
-    """The project locks of one dispatch. A handler of the dispatch that holds its project's lock `handling` the fill is
-    idle unless it is the one filling (the filler's guard lets one fill at a time), so a start of its project is
-    safe under that lock. `protect(project)` is how a start is guarded: the lock of the project is taken without waiting
-    for the time of the start, or is the lock a handler of this dispatch holds; false when another process holds it. A
-    handler in `expected` has not entered `handling` yet maybe: it is waited for up to `patience` seconds."""
-    def __init__(self, take, expected=(), patience=2.0):
-        self.take, self.expected, self.patience = take, set(expected), patience
-        self.inside, self.entered = set(), threading.Condition()
+    """The project locks of one dispatch. A handler of the dispatch takes its project's lock through `holding`, which
+    registers it in the same step: from the moment the handler began to try the lock until it settled (it owns the lock or
+    another process does) the project is `pending`, so a start never sees a lock the dispatch's own handler holds before
+    the handler is registered. The handler of a project that holds its lock is idle unless it is the one filling (the
+    filler's guard lets one fill at a time), so a start of that project is safe under that lock.
+
+    `protect(project)` guards a start: the lock a handler of this dispatch holds (it is kept until the start ends), or the
+    project's lock taken without waiting; false when another process holds it. Nothing waits for a lock: a `pending`
+    project is waited for only until its handler's non-blocking attempt settles."""
+    def __init__(self, take):
+        self.take = take
+        self.pending, self.inside, self.starting = set(), set(), {}
+        self.changed = threading.Condition()
 
     @contextlib.contextmanager
-    def handling(self, project):
-        with self.entered:
-            self.inside.add(project)
-            self.entered.notify_all()
+    def holding(self, project):
+        """The project's lock for its handler, never waited for; yields whether it is owned."""
+        with self.changed:
+            self.pending.add(project)
         try:
-            yield
+            with self.take(project) as owned:
+                with self.changed:
+                    self.pending.discard(project)
+                    if owned:
+                        self.inside.add(project)
+                    self.changed.notify_all()
+                try:
+                    yield owned
+                finally:
+                    if owned:
+                        with self.changed:     # the lock stays until the starts guarded by it ended
+                            self.changed.wait_for(lambda: not self.starting.get(project))
+                            self.inside.discard(project)
         finally:
-            with self.entered:
-                self.inside.discard(project)
-
-    def within(self, project, patience=0.0):
-        with self.entered:
-            return self.entered.wait_for(lambda: project in self.inside, patience)
+            with self.changed:
+                self.pending.discard(project)
+                self.changed.notify_all()
 
     @contextlib.contextmanager
     def protect(self, project):
-        if self.within(project):
-            yield True
+        with self.changed:
+            self.changed.wait_for(lambda: project not in self.pending)
+            guarded = project in self.inside
+            if guarded:
+                self.starting[project] = self.starting.get(project, 0) + 1
+        if guarded:
+            try:
+                yield True
+            finally:
+                with self.changed:
+                    self.starting[project] -= 1
+                    self.changed.notify_all()
             return
         with self.take(project) as owned:
-            if owned:
-                yield True
-                return
-        yield self.within(project, self.patience if project in self.expected else 0.0)
+            yield owned
 
 
 class LaunchFailed(Exception):
