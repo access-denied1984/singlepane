@@ -6,10 +6,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest import mock
+
 import test_kanban_run as base
+import test_local_delivery as local
 import test_review_limit as limit
-from singlepane.core import events, kanban_run, run_events
+from singlepane.core import events, items, kanban_run, run_events
 from singlepane.settings import config, workflow as workflow_doc
+
+git = base.git
 
 POOL = '[pools.c]\nclient = "claude"\n'
 ROLES = """
@@ -78,7 +83,7 @@ class Merged(unittest.TestCase):
                                               base.KanbanRun.open_pr, base.KanbanRun.setUp)
     pick, creates, body, state, owner_items = (limit.Routes.pick, limit.Routes.creates, limit.Routes.body,
                                                limit.Routes.state, limit.Routes.owner_items)
-    project_with, lean = limit.Routes.project_with, limit.Routes.lean
+    project_with, lean, sweep = limit.Routes.project_with, limit.Routes.lean, limit.Routes.sweep
 
     def run_with(self, after_merge, on_dirty="owner"):
         spec = self.lean()
@@ -92,14 +97,27 @@ class Merged(unittest.TestCase):
                                          document.layers)
         self.project = dataclasses.replace(project, workflow=document)
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w1", reviewer="c1")
-        kanban_run.write(self.state_dir, s, phase="PR_OPEN", pr={"number": 9, "head": "b" * 40, "url": "https://x/pull/9"})
+        self.work(s)
+        self.head = base.git(s["worktree"], "rev-parse", "HEAD")
+        kanban_run.write(self.state_dir, s, phase="PR_OPEN", pr={"number": 9, "head": self.head, "url": "https://x/pull/9"})
 
-    def merge(self):
-        info = {"state": "MERGED", "headRefOid": "b" * 40, "baseRefName": "master", "reviewDecision": "", "reviews": []}
+    def merge(self, **info):
+        """The PR is merged on the remote (a real merge commit on `master`), then the run is resumed."""
+        s = self.state()
+        base.git(self.repo, *base.ID, "merge", "-q", "--no-ff", "-m", "Merge #9", s["branch"])
+        base.git(self.repo, "push", "-q", "origin", "master")
+        self.at = base.git(self.repo, "rev-parse", "master")
+        base.git(self.repo, "reset", "-q", "--hard", "HEAD~1")        # the clone has not seen the merge yet
+        base.git(self.repo, "update-ref", "-d", "refs/remotes/origin/master")
+        found = {"state": "MERGED", "headRefOid": self.head, "baseRefName": "master", "reviewDecision": "",
+                 "reviews": [], **info}
         self.handlers = run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
-                                            self.sent.append, pr_view=lambda repo, url: info, gate=lambda *a, **k: "no",
+                                            self.sent.append, pr_view=lambda repo, url: found, gate=lambda *a, **k: "no",
                                             latest_release=lambda project: "master", pick=self.pick,
                                             fast_forward=lambda repo, branch: ("done", ""))
+        self.resume()
+
+    def resume(self):
         self.handlers.run_resume(events.event("test", "run.resume", "p", "run:nt-7", {}, run="nt-7"))
 
     def done(self, task, verdict, **more):
@@ -111,7 +129,7 @@ class Merged(unittest.TestCase):
         before = len(self.creates())
         self.merge()
         s = self.state()
-        self.assertEqual((s["phase"], s.get("route_wait")), ("MERGED", None))
+        self.assertEqual((s["phase"], s.get("route_wait"), s.get("after_merge")), ("MERGED", None, None))
         self.assertEqual(len(self.creates()), before)
 
     def test_the_role_starts_on_the_merged_target_when_the_pr_is_merged(self):
@@ -122,18 +140,76 @@ class Merged(unittest.TestCase):
         create = self.creates()[-1]
         body = self.body(create)
         self.assertEqual(create[create.index("--assignee") + 1], "boss")
-        self.assertIn("origin/master", body)
-        self.assertIn("b" * 40, body)
+        self.assertIn(self.at, body)
+        self.assertIn(self.head, body)
         self.assertIn('"clean" | "dirty"', body)
         self.assertEqual(self.picked[-1][1], "auditor")
         self.assertEqual(s["attempts"][-1]["role"], "auditor")
+
+    def test_the_role_works_in_a_checkout_of_the_merged_target_not_of_the_cards_branch(self):
+        self.run_with(["auditor"])
+        self.merge()
+        create = self.creates()[-1]
+        workdir = Path(create[create.index("--workspace") + 1].removeprefix("dir:"))
+        s = self.state()
+        self.assertNotEqual(workdir, Path(s["worktree"]))
+        self.assertEqual(base.git(workdir, "rev-parse", "HEAD"), self.at)       # what the role reads is the merge
+        self.assertEqual((workdir / "x.py").read_text(), "x = 2\n")
+        self.assertEqual(base.git(workdir, "status", "--porcelain", "--untracked-files=no"), "")
+        self.assertIn(str(workdir), self.body(create))
+        self.assertEqual(s["after_merge"]["at"], self.at)
+
+    def test_a_merge_that_the_clone_has_not_fetched_is_fetched_first(self):
+        self.run_with(["auditor"])
+        self.merge()
+        self.assertEqual(self.state()["after_merge"]["at"], self.at)       # `merge` removed the clone's view of it
 
     def test_the_role_is_started_once(self):
         self.run_with(["auditor"])
         self.merge()
         count = len(self.creates())
-        self.handlers.run_resume(events.event("test", "run.resume", "p", "run:nt-7", {}, run="nt-7"))
+        self.resume()
         self.assertEqual(len(self.creates()), count)
+
+    def test_a_merge_reply_with_no_head_still_starts_the_role_on_the_head_the_run_knows(self):
+        self.run_with(["auditor"])
+        self.merge(headRefOid=None)
+        s = self.state()
+        self.assertEqual((s["phase"], s["route_wait"]["role"], s["after_merge"]["head"]), ("MERGED", "auditor", self.head))
+
+    def test_a_start_that_failed_is_made_by_the_next_pass_once(self):
+        self.run_with(["auditor"])
+        real, before = kanban_run.kanban, len(self.creates())
+
+        def broken(*args):
+            if args[0] == "create":
+                raise OSError("the board is down")
+            return real(*args)
+        with mock.patch.object(kanban_run, "kanban", broken):
+            self.merge()
+        s = self.state()
+        self.assertEqual((s["phase"], s.get("route_wait")), ("MERGED", None))
+        self.assertEqual((s["after_merge"]["index"], s["after_merge"]["head"]), (0, self.head))     # owed, in the record
+        self.assertEqual(len(self.creates()), before)
+        self.resume()
+        self.assertEqual(self.state()["route_wait"]["role"], "auditor")
+        self.assertEqual(len(self.creates()), before + 1)
+        count = len(self.creates())
+        self.resume()
+        self.assertEqual(len(self.creates()), count)
+
+    def test_the_reconcile_resumes_a_merged_run_whose_role_was_not_started(self):
+        self.run_with(["auditor"])
+        real = kanban_run.kanban
+
+        def broken(*args):
+            if args[0] == "create":
+                raise OSError("the board is down")
+            return real(*args)
+        with mock.patch.object(kanban_run, "kanban", broken):
+            self.merge()
+        self.handlers.reconcile_subject({"subject": "run:nt-7", "project": "p", "run": "nt-7", "data": {}})
+        self.assertIn("run.resume", [e["kind"] for e in events.read(self.state_dir)[0]])
 
     def test_a_negative_verdict_follows_the_roles_route_to_the_owner(self):
         self.run_with(["auditor"])
@@ -161,7 +237,7 @@ class Merged(unittest.TestCase):
         task = self.state()["route_wait"]["task"]
         self.done(task, "dirty", findings=["x.py:1 leaks"])
         s = self.state()
-        self.assertEqual((s["phase"], s["route_wait"]), ("RUNNING", None))
+        self.assertEqual((s["phase"], s["route_wait"], s.get("after_merge")), ("RUNNING", None, None))
         self.assertEqual(s["attempts"][-1]["role"], "worker")
 
     def test_a_positive_verdict_leaves_the_run_merged_and_starts_nothing_more(self):
@@ -171,7 +247,7 @@ class Merged(unittest.TestCase):
         count = len(self.creates())
         self.done(task, "clean")
         s = self.state()
-        self.assertEqual((s["phase"], s["route_wait"]), ("MERGED", None))
+        self.assertEqual((s["phase"], s["route_wait"], s.get("after_merge")), ("MERGED", None, None))
         self.assertEqual([r["verdict"] for r in s["role_results"]], ["clean"])
         self.assertEqual(len(self.creates()), count)
 
@@ -184,10 +260,28 @@ class Merged(unittest.TestCase):
         second = self.state()["route_wait"]
         self.assertEqual(second["role"], "auditor")
         self.assertNotEqual(second["task"], first["task"])
+        self.assertEqual(self.state()["after_merge"]["at"], self.at)        # the same merged target
         self.done(second["task"], "clean")
         s = self.state()
-        self.assertEqual((s["phase"], s["route_wait"]), ("MERGED", None))
+        self.assertEqual((s["phase"], s["route_wait"], s.get("after_merge")), ("MERGED", None, None))
         self.assertEqual([r["role"] for r in s["role_results"]], ["linter", "auditor"])
+
+    def test_a_next_role_that_failed_to_start_is_made_by_the_next_pass(self):
+        self.run_with(["linter", "auditor"])
+        self.merge()
+        first = self.state()["route_wait"]
+        real = kanban_run.kanban
+
+        def broken(*args):
+            if args[0] == "create":
+                raise OSError("the board is down")
+            return real(*args)
+        with mock.patch.object(kanban_run, "kanban", broken):
+            self.done(first["task"], "clean")
+        s = self.state()
+        self.assertEqual((s["phase"], s.get("route_wait"), s["after_merge"]["index"]), ("MERGED", None, 1))
+        self.resume()
+        self.assertEqual(self.state()["route_wait"]["role"], "auditor")
 
     def test_a_negative_first_role_stops_the_second_from_starting(self):
         self.run_with(["linter", "auditor"])
@@ -197,6 +291,88 @@ class Merged(unittest.TestCase):
         self.done(task, "dirty")
         self.assertEqual(self.state()["phase"], "WAITING_OWNER")
         self.assertEqual(len(self.creates()), count)
+
+    def test_the_owner_who_dismisses_the_result_lets_the_list_go_on_on_the_same_target(self):
+        self.run_with(["linter", "auditor"])
+        self.merge()
+        task = self.state()["route_wait"]["task"]
+        self.done(task, "dirty", findings=["x.py:1 leaks"])
+        items.Store(self.state_dir).mark("run:nt-7", "route:" + task, "not_doing", "a false alarm")
+        self.resume()
+        s = self.state()
+        self.assertEqual((s["phase"], s["route_wait"]["role"], s["after_merge"]["at"]), ("MERGED", "auditor", self.at))
+        self.assertFalse(s.get("items_waiting"))
+        self.done(s["route_wait"]["task"], "clean")
+        self.assertEqual((self.state()["phase"], self.state().get("after_merge")), ("MERGED", None))
+
+    def test_an_owner_answer_that_asks_for_work_drops_the_list_and_the_work_is_a_task(self):
+        self.run_with(["linter", "auditor"])
+        self.merge()
+        task = self.state()["route_wait"]["task"]
+        self.done(task, "dirty", findings=["x.py:1 leaks"])
+        [item] = self.owner_items()["items"]
+        items.Store(self.state_dir).answer("run:nt-7", item["id"], None, "Fix the leak")
+        self.resume()
+        s = self.state()
+        self.assertEqual((s["phase"], s.get("after_merge")), ("ITEMS_OPEN", None))
+        self.assertIn("Fix the leak", self.body(self.creates()[-1]))
+
+    def test_the_sweep_finds_a_merged_run_with_roles_left(self):
+        self.run_with(["auditor"])
+        self.merge()
+        self.assertEqual(self.sweep(), {})        # waits for the role's verdict, nothing else changes
+        self.assertEqual(self.state()["phase"], "MERGED")
+
+
+class LocalMerged(local.LocalCase):
+    """A local delivery merges into the target of the repository itself: the roles run on that merge as well."""
+    pick = limit.Routes.pick
+    project_with, lean = limit.Routes.project_with, limit.Routes.lean
+
+    def setUp(self):
+        super().setUp()
+        spec = self.lean()
+        spec["auditor"] = {"brief": "roles/reviewer.md", "trigger": "event", "round_limit": 1,
+                           "verdicts": [{"name": "clean", "effect": "positive"}, {"name": "dirty", "effect": "negative"}],
+                           "on": {"clean": "deliver", "dirty": "owner"}, "on_limit": "owner"}
+        project = self.project_with(spec)
+        document = workflow_doc.Workflow(project.workflow.preset, {**project.workflow.values,
+                                                                   "merge.after_merge": ("auditor",)},
+                                         project.workflow.layers)
+        self.project = dataclasses.replace(project, workflow=document)
+
+    def handlers(self):
+        return run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                   self.sent.append, gate=self.gate, latest_release=lambda project: None,
+                                   pick=self.pick, qa=self.check_for)
+
+    def test_the_merge_owes_the_roles_in_the_same_write_as_the_phase(self):
+        self.finish_work()
+        self.assertEqual(self.deliver(), "MERGED")
+        s = self.run_state()
+        self.assertEqual((s["after_merge"]["at"], s["after_merge"]["head"], s["after_merge"]["index"]),
+                         (s["merged"], s["merged_head"], 0))
+        self.assertEqual(s["after_merge"]["base"], "master")
+
+    def test_the_handler_starts_the_role_on_a_checkout_of_the_local_merge(self):
+        self.finish_work()
+        self.handlers().board_task_done(events.event("test", "board.task_done", "p", "run:acme-7", {"task": "t_1"},
+                                                     run="acme-7"))
+        s = self.run_state()
+        self.assertEqual((s["phase"], s["route_wait"]["role"]), ("MERGED", "auditor"))
+        create = self.created()[-1]
+        workdir = Path(create[create.index("--workspace") + 1].removeprefix("dir:"))
+        self.assertEqual(git(workdir, "rev-parse", "HEAD"), git(self.repo, "rev-parse", "master"))
+        self.assertEqual((workdir / "x.py").read_text(), "x = 2\nline = 1\n")
+        self.assertNotEqual(workdir, self.repo)
+        self.assert_remote_untouched()
+
+    def test_an_interrupted_start_is_made_by_the_resume(self):
+        self.finish_work()
+        self.assertEqual(self.deliver(), "MERGED")                      # the process stopped before the role started
+        self.assertIsNone(self.run_state().get("route_wait"))
+        self.handlers().run_resume(events.event("test", "run.resume", "p", "run:acme-7", {}, run="acme-7"))
+        self.assertEqual(self.run_state()["route_wait"]["role"], "auditor")
 
 
 if __name__ == "__main__":

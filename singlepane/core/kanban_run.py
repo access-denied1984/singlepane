@@ -1984,11 +1984,12 @@ def route_brief(project, s, role, profile, source, findings, attempt):
     said = (f"with the verdict `{previous['verdict']}`" if previous["verdict"]
             else "without a verdict of its role")
     return "\n".join([
-        f"Repository worktree: {s['worktree']} (branch {s['branch']}). Follow AGENTS.md in that directory and the "
-        "guides its code guide table lists.",
+        f"Repository worktree: {workspace_of(s)} ({'the merged target' if s['phase'] == 'MERGED' else 'branch ' + s['branch']}). "
+        "Follow AGENTS.md in that directory and the guides its code guide table lists.",
         "",
         f"The card is {s['ref']} {s['title']}: its full brief is the body of the board task {s['tasks'][0]}.",
-        *([f"The change under review is `git diff {s['base_sha']}...HEAD` in the worktree."] if s.get("base_sha") else []),
+        *([f"The change under review is `git diff {s['base_sha']}...HEAD` in the worktree."]
+          if s.get("base_sha") and s["phase"] != "MERGED" else []),
         "",
         "## Who does what",
         f"- {profile}: {role}, follow {brief_file(found)}, its section \"On the Hermes Kanban board\" included.",
@@ -2029,16 +2030,62 @@ def owner_item(project, state_dir, s, source, role, verdict, summary, findings):
     return item
 
 
-def after_merge_brief(project, s, role, profile, base, head):
-    """The body of the task of a role of `merge.after_merge`: the target now holds the merge of `head`; read only."""
+def workspace_of(s):
+    """Where the roles of the run work: on the merged target while the roles of `merge.after_merge` run, else in the
+    card's worktree."""
+    return ((s.get("after_merge") or {}).get("workdir") if s.get("phase") == "MERGED" else None) or s["worktree"]
+
+
+def after_merge_due(project, s, base, head, at=None):
+    """The record a merge into `base` leaves in the run for the roles of `merge.after_merge`, or None when the project
+    names none. It is written with the phase `MERGED`, so a start that failed or was interrupted is found again.
+    `at` is the commit of the merged target when the merge made it (a local one), else it is read from the remote."""
+    head = head or (s.get("pr") or {}).get("head") or s.get("merged_head")
+    if not project.workflow.merge.after_merge or not head:
+        return None
+    return {"base": base, "head": head, "at": at, "workdir": None, "index": 0}
+
+
+def merged_checkout(project, s, due):
+    """`due` with `at` (the merged target's commit, which holds the head) and `workdir`: a detached checkout of exactly
+    that commit, so a role reads the merge and not the card's branch. Created once per run, checked every time."""
+    repo = project.repo
+    at = due.get("at")
+    if not at:
+        git(repo, "fetch", "-q", "origin", f"+refs/heads/{due['base']}:refs/remotes/origin/{due['base']}")
+        at = git(repo, "rev-parse", f"origin/{due['base']}")
+        if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", due["head"], at],
+                          capture_output=True).returncode:
+            raise KanbanError(f"{s['id']}: origin/{due['base']} at {at[:9]} does not hold the merged head "
+                              f"{due['head'][:9]} yet")
+    workdir = Path(s["worktree"]).with_name(f"{s['id']}-after-merge")
+    if not workdir.exists():
+        git(repo, "worktree", "add", "-q", "--detach", str(workdir), at)
+    if git(workdir, "rev-parse", "HEAD") != at or git(workdir, "status", "--porcelain", "--untracked-files=no"):
+        raise KanbanError(f"{s['id']}: {workdir} is not a clean checkout of the merged target {at[:9]}")
+    return {**due, "at": at, "workdir": str(workdir)}
+
+
+def drop_after_merge(project, state_dir, s, **fields):
+    """The roles of `merge.after_merge` are over (or the run goes back to work): the record and the checkout go."""
+    due = s.get("after_merge") or {}
+    write(state_dir, s, after_merge=None, **fields)
+    if due.get("workdir"):
+        try:
+            git(project.repo, "worktree", "remove", "--force", due["workdir"])
+        except (subprocess.CalledProcessError, OSError) as error:
+            alarms.report(f"{s['id']}: the checkout {due['workdir']} of the merged target was not removed: {error}")
+
+
+def after_merge_brief(project, s, role, profile, due):
+    """The body of the task of a role of `merge.after_merge`: its working directory is the merged target; read only."""
     found = graph_of(project).roles[role]
     options = " | ".join(f'"{verdict}"' for verdict in found.verdicts)
     return "\n".join([
-        f"Repository worktree: {s['worktree']} (branch {s['branch']}). Follow AGENTS.md in that directory and the guides "
-        "its code guide table lists.",
+        f"Repository worktree: {due['workdir']} (a detached checkout of {due['base']} at {due['at']}, the merge of the "
+        "card). Follow AGENTS.md in that directory and the guides its code guide table lists.",
         "",
-        f"The PR of the card is merged into {base}: its head {head} is part of the target now.",
-        f"Check the merged target: fetch `origin/{base}` first, then read `origin/{base}` as it is.",
+        f"The PR of the card is merged into {due['base']}: its head {due['head']} is part of this commit.",
         f"The card is {s['ref']} {s['title']}: its full brief is the body of the board task {s['tasks'][0]}.",
         "",
         "## Who does what",
@@ -2047,45 +2094,49 @@ def after_merge_brief(project, s, role, profile, base, head):
         "",
         *language_lines(project),
         "## How to work",
-        f"- {role}: complete the task with `metadata={{\"verdict\": {options}, \"head\": \"{head}\"}}`; the result counts "
-        "for that head only. Read only; never push."])
+        f"- {role}: complete the task with `metadata={{\"verdict\": {options}, \"head\": \"{due['head']}\"}}`; the result "
+        "counts for that head only. Read only; never push."])
 
 
-def start_after_merge(project, state_dir, s, base, head, pick, notify, index=0):
+def start_after_merge(project, state_dir, s, pick, notify):
     """Starts the role `index` of `merge.after_merge` on the merged target as a board task of its own; the run stays
-    `MERGED` and waits for its verdict (`route_wait`, followed by `follow_route`). The roles after it start when its
-    result (and the route it leads along) ends in `deliver`. A role with no profile to run it goes to the owner.
-    False when no role is left."""
-    roles = list(project.workflow.merge.after_merge)
-    if index >= len(roles):
-        write(state_dir, s, after_merge_at=None, step="run_end")
+    `MERGED` and waits for its verdict (`route_wait`, followed by `follow_route`). The next role starts when the
+    result (and the route it leads along) ends in `deliver`. A role with no profile to run it goes to the owner. Safe
+    to call again: a role that waits is not started twice. False when nothing was started."""
+    due = s.get("after_merge")
+    if not due or s.get("route_wait") or s["phase"] != "MERGED":
         return False
-    role = roles[index]
+    roles = list(project.workflow.merge.after_merge)
+    if due["index"] >= len(roles):
+        drop_after_merge(project, state_dir, s, step="run_end")
+        return False
+    role = roles[due["index"]]
     profile = role_profile(project, s, role, pick)
     if profile is None:
         found = owner_item(project, state_dir, s, f"after-merge:{role}", role, "not run: no profile",
-                           f"No profile can run {role} on the merged {base}.", [])
-        write(state_dir, s, after_merge_at=index, step="owner", expect=f"a profile to run {role}")
+                           f"No profile can run {role} on the merged {due['base']}.", [])
+        write(state_dir, s, after_merge={**due, "owner": True}, step="owner", expect=f"a profile to run {role}")
         item_gate.to_owner(state_dir, s, notify, {"waiting": [found]}, f"no profile for {role} after the merge")
         return True
+    due = merged_checkout(project, s, due)
+    write(state_dir, s, after_merge=due)
     created = json.loads(kanban(
-        "create", f"{s['ref']} {role}: the merge of {head[:9]} into {base}",
-        "--body", after_merge_brief(project, s, role, profile, base, head),
-        "--assignee", profile, "--workspace", f"dir:{s['worktree']}", "--completion-contract", "local-only",
+        "create", f"{s['ref']} {role}: the merge of {due['head'][:9]} into {due['base']}",
+        "--body", after_merge_brief(project, s, role, profile, due),
+        "--assignee", profile, "--workspace", f"dir:{due['workdir']}", "--completion-contract", "local-only",
         "--max-runtime", "1h", "--max-retries", str(project.workflow.limits.board.max_retries),
-        "--idempotency-key", f"harness:{s['id']}:after_merge:{role}:{head[:12]}:{index}", "--json"))
-    write(state_dir, s, after_merge_at=index,
+        "--idempotency-key", f"harness:{s['id']}:after_merge:{role}:{due['head'][:12]}:{due['index']}", "--json"))
+    write(state_dir, s,
           route_wait={"role": role, "task": created["id"], "source": created["id"], "origin": created["id"],
-                      "findings": None, "after_merge": {"base": base, "head": head}},
+                      "findings": None},
           step=f"after_merge:{role}", expect=f"the {role}'s verdict on board task {created['id']}",
           attempt={"role": role, "board_task": created["id"]})
     return True
 
 
-def start_route(project, state_dir, s, role, source, findings, pick, after_merge=None):
+def start_route(project, state_dir, s, role, source, findings, pick):
     """Creates the board task of the role `role` for the result of `source`. False when no profile can run the role:
-    the owner gets the item instead. `after_merge` (`{base, head}`) marks a route that began on a merged target: its
-    end goes on with the next role of `merge.after_merge`."""
+    the owner gets the item instead."""
     profile = role_profile(project, s, role, pick)
     if profile is None:
         return False
@@ -2093,11 +2144,11 @@ def start_route(project, state_dir, s, role, source, findings, pick, after_merge
     created = json.loads(kanban(
         "create", f"{s['ref']} {role}: decide on the result of {source}",
         "--body", route_brief(project, s, role, profile, source, findings, attempt),
-        "--assignee", profile, "--workspace", f"dir:{s['worktree']}", "--completion-contract", "local-only",
+        "--assignee", profile, "--workspace", f"dir:{workspace_of(s)}", "--completion-contract", "local-only",
         "--max-runtime", "1h", "--max-retries", str(project.workflow.limits.board.max_retries),
         "--idempotency-key", f"harness:{s['id']}:route:{role}:{source}:{attempt}", "--json"))
     write(state_dir, s, route_wait={"role": role, "task": created["id"], "source": source, "origin": s["tasks"][-1],
-                                    "findings": findings, **({"after_merge": after_merge} if after_merge else {})},
+                                    "findings": findings},
           step=f"route:{role}", expect=f"the {role}'s verdict on board task {created['id']}",
           attempt={"role": role, "board_task": created["id"]})
     return True
@@ -2118,7 +2169,7 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
     if outcome.failed:
         rounds[role.name] = rounds.get(role.name, 0) + 1
     waiting = s.get("route_wait") or {}
-    after_merge = waiting.get("after_merge") if waiting.get("task") == source else None   # began on a merged target
+    after_merge = s.get("after_merge") if s["phase"] == "MERGED" else None     # a role of the merged target (or its route)
     carried = waiting.get("findings") if waiting.get("task") == source else None
     origin = waiting.get("origin", source) if carried is not None else source
     listed = meta.get("findings")
@@ -2153,12 +2204,14 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
                                      lead + "\n" + "\n".join(f"- {finding}" for finding in sent
                                                               or [summary or "see the board task"]), f"route{fixes}")
             s["tasks"].append(created["id"])
-            write(state_dir, s, **base, phase="RUNNING", route_fixes=fixes, after_merge_at=None,
+            write(state_dir, s, **base, phase="RUNNING", route_fixes=fixes,
                   settle={"role": "worker", "state": "changes", "outcome": f"{role.name}: {verdict or 'no verdict'}"},
                   attempt={"role": "worker", "board_task": created["id"]})
+            if after_merge:     # the fix is work on the target: its delivery merges again and the list starts over
+                drop_after_merge(project, state_dir, s)
             return True
         write(state_dir, s, **base)
-        return start_route(project, state_dir, s, name, source, sent, pick, after_merge)
+        return start_route(project, state_dir, s, name, source, sent, pick)
 
     if outcome.kind == "retry":
         if start(role.name, f"Your earlier result (board task {source}) ended without a verdict of your role "
@@ -2172,20 +2225,22 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
         outcome = role_data.Outcome("owner", failed=True)
     if outcome.kind == role_data.DELIVER:
         notes = [{"finding": f, "decision": (verdict or "noted").replace("_", " ")} for f in go_on]
-        write(state_dir, s, **{**base, "limitations": [*base["limitations"], *notes]})
+        write(state_dir, s, **{**base, "limitations": [*base["limitations"], *notes]},
+              **({"after_merge": {**after_merge, "index": after_merge["index"] + 1}} if after_merge else {}))
         if after_merge:     # the merge is done: the next role of `after_merge` is what delivery means here
-            start_after_merge(project, state_dir, s, after_merge["base"], after_merge["head"], pick, notify,
-                              (s.get("after_merge_at") or 0) + 1)
+            start_after_merge(project, state_dir, s, pick, notify)
             return True
         return False
     if outcome.kind == role_data.END:
         if after_merge:     # nothing is declined after a merge: the roles after this one do not run
-            write(state_dir, s, **base, after_merge_at=None, step="run_end")
+            write(state_dir, s, **base)
+            drop_after_merge(project, state_dir, s, step="run_end")
             return True
         write(state_dir, s, **base, phase="DECLINED", step="run_end")
         return True
     item = owner_item(project, state_dir, s, source, role.name, verdict or "no verdict", summary, go_on)
-    write(state_dir, s, **base, step="owner", expect="the owner's decision on the result of " + role.name)
+    write(state_dir, s, **base, step="owner", expect="the owner's decision on the result of " + role.name,
+          **({"after_merge": {**after_merge, "owner": True}} if after_merge else {}))
     item_gate.to_owner(state_dir, s, notify, {"waiting": [item]},
                        f"{role.name} routed its result to the owner (board task {source})")
     return True

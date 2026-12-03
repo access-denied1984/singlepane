@@ -458,8 +458,13 @@ def resume(project, state_dir, s, notify):
         return None
     if found.get("acting") and not (found["open"] or found["unconfirmed"]):
         return None         # the pass above performed or retried what it could; the next tick goes on
+    due = s.get("after_merge") if (s.get("after_merge") or {}).get("owner") else None
     if found["open"] or found["unconfirmed"]:
+        if due:     # the owner's answer is work on the target: its delivery merges again and the roles start over
+            kanban_run.drop_after_merge(project, state_dir, s)
         open_task(project, state_dir, s, found, [], "The owner answered the questions above.")
+    elif due:       # nothing is left to do about the result: the run is merged again and its list goes on
+        s.update(phase="MERGED", after_merge={**{k: v for k, v in due.items() if k != "owner"}, "index": due["index"] + 1})
     elif s.get("kind") == "fix":
         s.update(phase="WAITING_DECISION", awaiting="publish_fixes")
     else:
