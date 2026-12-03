@@ -15,12 +15,12 @@ class WorkerAlive(Exception):
     """A block was refused or a worker process of a stopped task survived SIGKILL; the rest of the stop was done."""
 
 
-def end_workers(kanban, task_id, say, grace):
+def end_workers(kanban, task_id, say, grace, kill_wait):
     """Ends the worker processes of the task's latest run; returns the pids still alive."""
-    return workers.end_task(kanban("show", task_id), task_id, say, grace)
+    return workers.end_task(kanban("show", task_id), task_id, say, grace, kill_wait)
 
 
-def stop_all(kanban, controls_path, say=lambda line: None, grace=workers.GRACE):
+def stop_all(kanban, controls_path, say=lambda line: None, *, grace, kill_wait):
     """Blocks the tasks the board lets block, then ends the worker processes of every live task, whatever happened
     to its block; returns the ids blocked. Raises WorkerAlive after the stop is recorded when a block was refused
     or a process survived SIGKILL."""
@@ -39,7 +39,7 @@ def stop_all(kanban, controls_path, say=lambda line: None, grace=workers.GRACE):
     controls.update(controls_path, stopped=[*known, *stopped])
     for task_id in live:
         try:
-            alive = end_workers(kanban, task_id, say, grace)
+            alive = end_workers(kanban, task_id, say, grace, kill_wait)
         except Exception as error:
             problems.append(f"{task_id} workers not checked: {error}")
             continue

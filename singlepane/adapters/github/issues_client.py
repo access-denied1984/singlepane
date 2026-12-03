@@ -184,7 +184,8 @@ class GitHubIssues(Writes):
                                      state_reason=record.get("state_reason"),
                                      status=self.status_of(record) if record["state"] == "open" else None,
                                      labels=[label["name"] for label in record["labels"]], depends_on=deps,
-                                     updated=row.get("updated_at")))
+                                     updated=row.get("updated_at"), created=row.get("created_at"),
+                                     order_fallback=self.project.workflow.limits.queue.order_fallback))
         except GitHubError as error:
             return Unknown(f"{error.reason}: {error}")
 

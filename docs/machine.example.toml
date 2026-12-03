@@ -67,6 +67,34 @@ colleagues = "en"     # PR texts and replies
 # on_limit = "owner_item"
 # # also: model, effort, enabled (false: skipped to the successor), after (the one role before it)
 
+# The workflow document (settings/workflow.py): the numbers that steer how work flows. Layers, lowest first: the shipped
+# preset (singlepane/defaults/workflow.toml), `[defaults.workflow]` here, then a project's `[workflow]` (in its file of
+# the config repository or in `[projects.<name>.workflow]` here). `preset = "<name>"` picks the shipped preset; an unknown
+# key or a value of the wrong type stops the load. `singlepane workflow show [<project>] [--json]` prints the effective
+# values, each with its layer. The values shown are the defaults.
+# [defaults.workflow]
+# preset = "default"
+# [defaults.workflow.limits.events]
+# backoff = [60, 300, 900, 3600]   # seconds before the 2nd..5th try of a failed event
+# max_failures = 5                 # then the event is given up and told to the owner
+# keep_done = 86400                # seconds a handled event stays in the inbox
+# [defaults.workflow.limits.verify]
+# max_fixes = 2                    # fix tasks a failed project check gets before the owner is asked
+# [defaults.workflow.limits.board]
+# max_crash_unblocks = 3
+# max_retries = 3
+# [defaults.workflow.limits.workers]
+# grace = 10.0                     # seconds after SIGTERM (machine-wide stop-all and reconcile use the machine's value)
+# kill_wait = 5.0
+# [defaults.workflow.limits.run_events]
+# ignored_kept = 20
+# [defaults.workflow.limits.reconcile]
+# gap_factor = 2
+# [defaults.workflow.limits.queue]
+# order_fallback = "number"        # number | created
+# [defaults.workflow.merge]        # shown only, until the merge condition reads it
+# mode = "ask"
+
 # One table per project whose cards this machine runs (`singlepane kanban start <project> <number>`).
 [projects.study-app]
 repo = "~/work/study-app"

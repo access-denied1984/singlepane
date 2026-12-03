@@ -1,0 +1,176 @@
+"""The workflow document: a shipped preset, the machine's `[defaults.workflow]` and the project's `[workflow]`, loaded in
+layers, validated, shown by `workflow show`, and the numbers it holds read by the code that used to hold them."""
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from singlepane import cli
+from singlepane.settings import config, workflow
+
+POOL = '[pools.c]\nclient = "claude"\n'
+
+
+class Loaded(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="workflow-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        (self.dir / "projects").mkdir()
+
+    def load(self, machine="", **project_files):
+        for name, text in project_files.items():
+            (self.dir / "projects" / f"{name}.toml").write_text(text)
+        path = self.dir / "machine.toml"
+        names = sorted(set(project_files) | {"a", "b"})
+        path.write_text(POOL + machine + "".join(
+            f'[projects.{n}]\nrepo = "/r/{n}"\nkey = "{n.upper()}"\n' for n in names))
+        return config.load(shared=None, projects_dir=self.dir / "projects", path=path)
+
+    def test_the_shipped_preset_has_today_s_numbers(self):
+        document = self.load().projects["a"].workflow
+        limits = document.limits
+        self.assertEqual(list(limits.events.backoff), [60, 300, 900, 3600])
+        self.assertEqual((limits.events.max_failures, limits.events.keep_done), (5, 86400))
+        self.assertEqual(limits.verify.max_fixes, 2)
+        self.assertEqual((limits.board.max_crash_unblocks, limits.board.max_retries), (3, 3))
+        self.assertEqual((limits.workers.grace, limits.workers.kill_wait), (10.0, 5.0))
+        self.assertEqual(limits.run_events.ignored_kept, 20)
+        self.assertEqual(limits.reconcile.gap_factor, 2)
+        self.assertEqual(limits.queue.order_fallback, "number")
+        self.assertEqual((document.merge.mode, document.merge.approver, document.merge.after_push,
+                          document.merge.on_reset), ("ask", "run", "reset", "owner"))
+        self.assertEqual(document.merge.requires, (("reviewer:go",),))
+
+    def test_the_project_overrides_the_machine_which_overrides_the_preset(self):
+        machine = self.load('[defaults.workflow.limits.events]\nmax_failures = 4\nkeep_done = 100\n',
+                            a='[workflow.limits.events]\nmax_failures = 2\n')
+        a, b = machine.projects["a"].workflow, machine.projects["b"].workflow
+        self.assertEqual((a.limits.events.max_failures, a.limits.events.keep_done), (2, 100))
+        self.assertEqual((b.limits.events.max_failures, b.limits.events.keep_done), (4, 100))
+        self.assertEqual(machine.workflow.limits.events.max_failures, 4)
+        self.assertEqual(a.layer("limits.events.max_failures"), "project a")
+        self.assertEqual(a.layer("limits.events.keep_done"), "machine defaults")
+        self.assertEqual(a.layer("limits.verify.max_fixes"), "preset default")
+
+    def test_the_machine_file_s_project_table_wins_over_the_project_file_key_by_key(self):
+        path = self.dir / "machine.toml"
+        (self.dir / "projects" / "a.toml").write_text('[workflow.limits.events]\nmax_failures = 2\nkeep_done = 7\n')
+        path.write_text(POOL + '[projects.a]\nrepo = "/r"\nkey = "A"\n[projects.a.workflow.limits.events]\n'
+                        'max_failures = 3\n')
+        a = config.load(shared=None, projects_dir=self.dir / "projects", path=path).projects["a"].workflow
+        self.assertEqual((a.limits.events.max_failures, a.limits.events.keep_done), (3, 7))
+
+    def test_an_invalid_value_names_its_layer_and_key(self):
+        with self.assertRaisesRegex(config.ConfigError, r"machine defaults.*limits\.events\.max_failures"):
+            self.load('[defaults.workflow.limits.events]\nmax_failures = "many"\n')
+        with self.assertRaisesRegex(config.ConfigError, r"project a.*limits\.verify\.max_fixes"):
+            self.load(a='[workflow.limits.verify]\nmax_fixes = -1\n')
+
+    def test_a_boolean_is_no_number(self):
+        with self.assertRaisesRegex(config.ConfigError, r"project a.*limits\.workers\.grace"):
+            self.load(a='[workflow.limits.workers]\ngrace = true\n')
+
+    def test_an_unknown_key_names_its_layer_and_key(self):
+        with self.assertRaisesRegex(config.ConfigError, r"project a.*unknown key.*limits\.events\.max_failure\b"):
+            self.load(a='[workflow.limits.events]\nmax_failure = 2\n')
+        with self.assertRaisesRegex(config.ConfigError, r"machine defaults.*unknown key.*limits\.nothing"):
+            self.load('[defaults.workflow.limits.nothing]\nx = 1\n')
+
+    def test_an_unknown_preset_is_refused(self):
+        with self.assertRaisesRegex(config.ConfigError, r"preset 'nope'.*default"):
+            self.load(a='[workflow]\npreset = "nope"\n')
+        with self.assertRaisesRegex(config.ConfigError, r"preset 'nope'"):
+            self.load('[defaults.workflow]\npreset = "nope"\n')
+
+    def test_a_backoff_too_short_for_max_failures_is_refused(self):
+        with self.assertRaisesRegex(config.ConfigError, r"limits\.events\.backoff.*limits\.events\.max_failures"):
+            self.load(a='[workflow.limits.events]\nmax_failures = 9\n')
+
+    def test_a_shorter_backoff_with_a_lower_max_failures_is_fine(self):
+        a = self.load(a='[workflow.limits.events]\nbackoff = [1, 2]\nmax_failures = 3\n').projects["a"].workflow
+        self.assertEqual(list(a.limits.events.backoff), [1, 2])
+
+    def test_order_fallback_is_number_or_created(self):
+        a = self.load(a='[workflow.limits.queue]\norder_fallback = "created"\n').projects["a"].workflow
+        self.assertEqual(a.limits.queue.order_fallback, "created")
+        with self.assertRaisesRegex(config.ConfigError, r"limits\.queue\.order_fallback"):
+            self.load(a='[workflow.limits.queue]\norder_fallback = "random"\n')
+
+    def test_the_merge_table_is_validated_too(self):
+        with self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.requires"):
+            self.load(a='[workflow.merge]\nrequires = ["reviewer:go"]\n')
+        a = self.load(a='[workflow.merge]\nrequires = [["reviewer:go", "qa:pass"], ["owner:ok"]]\n').projects["a"].workflow
+        self.assertEqual(a.merge.requires, (("reviewer:go", "qa:pass"), ("owner:ok",)))
+
+
+class Show(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="workflow-show-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        repo = self.dir / "repo"
+        (repo / "projects").mkdir(parents=True)
+        (repo / "harness.toml").write_text("")
+        (repo / "projects" / "a.toml").write_text('[workflow.limits.events]\nmax_failures = 2\n')
+        (repo / "projects" / "b.toml").write_text('tracker = "forgejo"\n')
+        self.machine = self.dir / "machine.toml"
+        self.machine.write_text(POOL + '[defaults.workflow.limits.verify]\nmax_fixes = 0\n'
+                                '[projects.a]\nrepo = "/r/a"\nkey = "A"\n[projects.b]\nrepo = "/r/b"\nkey = "B"\n'
+                                '[projects.b.workflow.limits.events]\nkeep_done = 5\n')
+        patch = mock.patch.dict(os.environ, {config.ENV_CONFIG: str(repo)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_cli(self, *args):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["--config", str(self.machine), "workflow", "show",
+                             *args])
+        return code, out.getvalue()
+
+    def test_json_lists_each_value_with_its_layer(self):
+        code, text = self.run_cli("a", "--json")
+        shown = json.loads(text)
+        self.assertEqual(code, 0)
+        self.assertEqual(shown["project"], "a")
+        self.assertEqual(shown["preset"], "default")
+        values = shown["values"]
+        self.assertEqual(values["limits.events.max_failures"], {"value": 2, "layer": "project a"})
+        self.assertEqual(values["limits.verify.max_fixes"], {"value": 0, "layer": "machine defaults"})
+        self.assertEqual(values["limits.events.backoff"], {"value": [60, 300, 900, 3600], "layer": "preset default"})
+        self.assertEqual(values["merge.requires"], {"value": [["reviewer:go"]], "layer": "preset default"})
+        self.assertEqual(set(values), set(workflow.PATHS))
+
+    def test_another_project_keeps_its_own_values(self):
+        _, text = self.run_cli("b", "--json")
+        values = json.loads(text)["values"]
+        self.assertEqual(values["limits.events.max_failures"], {"value": 5, "layer": "preset default"})
+        self.assertEqual(values["limits.events.keep_done"], {"value": 5, "layer": "project b"})
+
+    def test_without_a_project_it_shows_the_machine_document(self):
+        _, text = self.run_cli("--json")
+        shown = json.loads(text)
+        self.assertIsNone(shown["project"])
+        self.assertEqual(shown["values"]["limits.verify.max_fixes"]["layer"], "machine defaults")
+        self.assertEqual(shown["values"]["limits.events.max_failures"]["layer"], "preset default")
+
+    def test_the_text_form_has_a_line_per_value_with_its_layer(self):
+        _, text = self.run_cli("a")
+        self.assertIn("limits.events.max_failures = 2   (project a)", text)
+        self.assertIn("limits.verify.max_fixes = 0   (machine defaults)", text)
+
+    def test_an_unknown_project_is_refused(self):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            self.run_cli("zzz")
+        self.assertIn("no project zzz", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

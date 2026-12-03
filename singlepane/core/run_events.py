@@ -27,7 +27,6 @@ from ..adapters.github.git_tools import TargetError
 
 DELIVER_PHASES = ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING")
 ENDED = ("DECLINED", "SYNCED", "NO_CHANGES", "PREPARE_FAILED")      # nothing left to do, nothing to reconcile
-IGNORED_KEPT = 20
 UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, kanban_run.KanbanError)
 
 
@@ -148,11 +147,11 @@ class Handlers:
             return False
         return True
 
-    def ignore(self, state_dir, s, record):
+    def ignore(self, project, state_dir, s, record):
         """An event the run's phase has no transition for is recorded on the run and changes nothing."""
         seen = [*(s.get("ignored_events") or []), {"id": record["id"], "kind": record["kind"], "phase": s["phase"],
                                                    "at": now_text()}]
-        kanban_run.write(state_dir, s, ignored_events=seen[-IGNORED_KEPT:])
+        kanban_run.write(state_dir, s, ignored_events=seen[-project.workflow.limits.run_events.ignored_kept:])
 
     # ---- board.task_done
 
@@ -162,7 +161,7 @@ class Handlers:
             return
         project, state_dir, notify, s = found
         if s["phase"] not in DELIVER_PHASES:
-            self.ignore(state_dir, s, record)
+            self.ignore(project, state_dir, s, record)
             return
         self.deliver(project, state_dir, s, self.latest(project, notify), notify)
 
@@ -408,10 +407,11 @@ def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop
              retry_given_up=False):
     """Dispatches the inbox of the projects' state dirs until a pass handles nothing (the events a handler emits are
     handled by the next pass). `only(key)`: whether the lock key may run (the others are left for their own dispatcher).
-    An event that fails five times is told to the owner and gets an open item on its run; `retry_given_up` (the
+    An event that fails `max_failures` times (the project's) is told to the owner and gets an open item on its run; `retry_given_up` (the
     explicit `events run`) tries such events again and closes the item of one that works."""
     dirs = [state_dir_of(project.repo) for project in projects]
     by_name = {project.name: project for project in projects}
+    events_limits = {str(state_dir_of(project.repo)): project.workflow.limits.events for project in projects}
 
     def give_up(record, error, attempts):
         project = by_name.get(record["project"])
@@ -435,7 +435,7 @@ def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop
             return True
         return False
     for _ in range(5):
-        done = events.dispatch(dirs, table, workers=workers, now=now, stop=asked if stop is not None else None, give_up=give_up,
+        done = events.dispatch(dirs, table, limits_of=lambda state_dir: events_limits[str(state_dir)], workers=workers, now=now, stop=asked if stop is not None else None, give_up=give_up,
                                schedule=schedule, report=alarms.report, only=only, retry_given_up=retry_given_up,
                                recovered=recovered)
         handled += done

@@ -32,6 +32,7 @@ DEFAULT_HOME = Path.home() / ".hermes"   # the route and its secret live in the 
 STATE = DEFAULT_HOME / "harness-blocked"
 REAP_LOG = DEFAULT_HOME / "logs" / "harness-reap.log"
 HOOK_GRACE = float(os.environ.get("HARNESS_HOOK_GRACE", "5.0"))
+HOOK_KILL_WAIT = float(os.environ.get("HARNESS_HOOK_KILL_WAIT", "5.0"))   # the hook runs with no project and no machine file
 REPEAT_LIMIT = 2                          # the board's own BLOCK_RECURRENCE_LIMIT
 
 
@@ -98,7 +99,7 @@ def end_workers(task, shown, say=lambda line: print(line, file=sys.stderr)):
     to be gone."""
     bound = workers.task_pids(shown)          # the run and the processes that blocked: what the reap may end later
     run = workers.latest_run(shown)
-    left = workers.end_task(shown, task, say, HOOK_GRACE)
+    left = workers.end_task(shown, task, say, HOOK_GRACE, HOOK_KILL_WAIT)
     if left:
         spawn_reap(task, run["id"], bound)
     return left
@@ -119,7 +120,7 @@ def reap(task, run_id, bound):
     """`python -m singlepane.core.blocked_hook reap <task> <run id> <[[pid, token]...]>`: ends what is left of the
     blocked run's worker, and only of that run."""
     wait = float(os.environ.get("HARNESS_REAP_GRACE", HOOK_GRACE))
-    left = workers.reap(lambda *args: board_show(args[1]), task, lambda line: print(line, flush=True), wait, HOOK_GRACE,
+    left = workers.reap(lambda *args: board_show(args[1]), task, lambda line: print(line, flush=True), wait, HOOK_GRACE, HOOK_KILL_WAIT,
                         int(run_id), [tuple(item) for item in json.loads(bound)])
     return 1 if left else 0
 

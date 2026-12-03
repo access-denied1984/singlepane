@@ -9,7 +9,7 @@ from ..adapters.forgejo import workflow_data
 from ..accounts import assign
 from ..accounts.governor import Limits
 from ..core import actions, language as texts
-from . import roles as role_data
+from . import roles as role_data, workflow as workflow_doc
 
 MACHINE_DIR = "singlepane"
 MACHINE_FILE = "machine.toml"
@@ -162,6 +162,8 @@ class Project:
     role_preset: str = role_data.DEFAULT_PRESET   # the preset of roles the project runs (`role_presets`, machine file or harness.toml)
     roles: role_data.Graph = field(default_factory=lambda: role_data.shipped()[role_data.DEFAULT_PRESET])   # its graph; a
     #                                 project's own `[roles.<role>]` table replaces the preset (settings/roles.py)
+    workflow: workflow_doc.Workflow = field(default_factory=workflow_doc.build)   # its limits and merge settings: the shipped
+    #                                 preset, the machine's `[defaults.workflow]`, its `[workflow]` (settings/workflow.py)
 
 
 @dataclass(frozen=True)
@@ -177,6 +179,8 @@ class Machine:
     language: dict = field(default_factory=lambda: language_settings({}))   # `[language]` of the machine and harness.toml
     role_presets: dict = field(default_factory=role_data.shipped)   # preset name -> role graph: the shipped ones, then `[role_presets]`
     event_workers: int = 2             # `event_workers`: events of different lock keys handled at once (machine only)
+    workflow: workflow_doc.Workflow = field(default_factory=workflow_doc.build)   # the document where no project is in
+    #                                    reach: the shipped preset under `[defaults.workflow]` (machine-wide stop, reconcile)
 
 
 def check_event_workers(value):
@@ -397,6 +401,33 @@ def pool_of(name, spec):
     return Pool(name, client, spec.get("binary", client), dict(spec.get("env", {})), **extra)
 
 
+def workflow_table(where, value):
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a table, not {value!r}")
+    return value
+
+
+def machine_workflow(raw, presets):
+    """The machine's own document: the preset under `[defaults.workflow]`."""
+    defaults = raw.get("defaults", {})
+    table = workflow_table("defaults", defaults).get("workflow", {})
+    try:
+        return workflow_doc.build(workflow_table("defaults.workflow", table), presets=presets)
+    except workflow_doc.WorkflowError as error:
+        raise ConfigError(str(error)) from None
+
+
+def project_workflow(name, raw, shared_spec, spec, presets):
+    """The document of one project: the preset, `[defaults.workflow]`, then the project file's `[workflow]` overlaid key
+    by key by the machine file's `[projects.<name>.workflow]`."""
+    table = merged(workflow_table(f"project {name}: workflow", shared_spec.get("workflow", {})),
+                   workflow_table(f"project {name}: workflow", spec.get("workflow", {})))
+    try:
+        return workflow_doc.build(raw.get("defaults", {}).get("workflow", {}), table, name, presets)
+    except workflow_doc.WorkflowError as error:
+        raise ConfigError(f"project {name}: {error}") from None
+
+
 def project_roles(name, spec, presets, repo):
     """`role_preset` and `roles` of one project: its own `[roles.<role>]` table, else the preset it names (`default`
     when it names none); every brief must be found."""
@@ -456,6 +487,8 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         role_presets = {**role_data.shipped(), **role_data.parse_presets(raw.get("role_presets", {}))}
     except role_data.RoleError as error:
         raise ConfigError(str(error)) from None
+    workflow_presets = workflow_doc.shipped()
+    machine_document = machine_workflow(raw, workflow_presets)
     projects = {}
     for name, spec in raw.get("projects", {}).items():
         shared_spec = project_file(root / PROJECTS_FOLDER if projects_dir is None else projects_dir, name)
@@ -502,7 +535,8 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
                 workflow_data.parse_statuses(spec["statuses"])
             except workflow_data.StatusesError as error:
                 raise ConfigError(f"project {name}: {error}") from None
-        spec = dict(spec, **project_roles(name, spec, role_presets, root))
+        spec = dict(spec, **project_roles(name, spec, role_presets, root),
+                    workflow=project_workflow(name, raw, shared_spec, raw["projects"][name], workflow_presets))
         spec.pop("team_docs", None)   # read by scripts/sync-team-docs.py, not by the harness
         known = {f.name for f in fields(Project)} - {"name"}
         unknown = sorted(set(spec) - known)
@@ -513,4 +547,4 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"),
                    tuple(raw.get("trackers", ())), dict(raw.get("retro", {})), other_account,
                    language_settings(raw.get("language", {})), role_presets,
-                   check_event_workers(raw.get("event_workers", 2)))
+                   check_event_workers(raw.get("event_workers", 2)), machine_document)

@@ -12,8 +12,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane.core import events  # noqa: E402
+from singlepane.settings import workflow  # noqa: E402
 
 T0 = 1_800_000_000.0
+LIMITS = workflow.build().limits.events
+
+
+def limited(**events_table):
+    return workflow.build(project={"limits": {"events": events_table}}, project_name="p").limits.events
 
 
 def run_file(state_dir, run_id, **fields):
@@ -41,8 +47,9 @@ class EventCase(unittest.TestCase):
             self.seen.append(event["id"])
         return {kind: special.get(kind, record) for kind in events.KINDS}
 
-    def dispatch(self, handlers=None, now=T0, workers=1, **kw):
+    def dispatch(self, handlers=None, now=T0, workers=1, limits=LIMITS, **kw):
         return events.dispatch([self.state], handlers or self.handlers(), workers=workers, now=lambda: now,
+                               limits_of=lambda state_dir: limits,
                                give_up=lambda e, error, attempts: self.gave_up.append((e["id"], error, attempts)),
                                schedule=lambda at: self.scheduled.append(at),
                                report=self.reported.append, **kw)
@@ -128,8 +135,8 @@ class Inbox(EventCase):
         e = self.ev()
         events.append(self.state, e)
         self.dispatch()
-        self.assertEqual(events.compact(self.state, now=T0 + 3600), 0)
-        self.assertEqual(events.compact(self.state, now=T0 + 3 * 86400), 1)
+        self.assertEqual(events.compact(self.state, LIMITS.keep_done, now=T0 + 3600), 0)
+        self.assertEqual(events.compact(self.state, LIMITS.keep_done, now=T0 + 3 * 86400), 1)
         self.assertEqual(events.read(self.state)[0], [])
         self.assertTrue(events.is_done(self.state, e["id"]))
         self.assertFalse(events.append(self.state, dict(e)))
@@ -408,8 +415,49 @@ class BrokenBytes(EventCase):
 
     def test_compact_keeps_a_line_it_cannot_decode_for_repair(self):
         self.torn_in_a_multibyte_character()
-        events.compact(self.state, T0)
+        events.compact(self.state, LIMITS.keep_done, T0)
         self.assertEqual(len(events.read(self.state)[0]), 2)
+
+
+class Limits(EventCase):
+    """The retry and the inbox numbers are the limits of the state dir's project, not constants."""
+
+    def failing_all(self):
+        def handler(event):
+            raise RuntimeError("forge down")
+        return self.handlers(**{kind: handler for kind in events.KINDS})
+
+    def test_a_project_with_two_failures_gives_up_while_another_keeps_five(self):
+        other = self.dir / "other"
+        other.mkdir()
+        mine, theirs = events.event("test", "run.resume", "p", "card:1", {"generation": "g"}), \
+            events.event("test", "run.resume", "q", "card:1", {"generation": "g"})
+        events.append(self.state, mine)
+        events.append(other, theirs)
+        limits = {str(self.state): limited(max_failures=2), str(other): LIMITS}
+        now = T0
+        for _ in range(4):
+            events.dispatch([self.state, other], self.failing_all(), now=lambda: now, limits_of=lambda d: limits[str(d)],
+                            give_up=lambda e, error, attempts: self.gave_up.append((e["id"], attempts)),
+                            schedule=lambda at: None, report=self.reported.append)
+            now += 4000
+        self.assertEqual(self.gave_up, [(mine["id"], 2)])
+        self.assertTrue(events.retries(self.state)[mine["id"]]["given_up"])
+        row = events.retries(other)[theirs["id"]]
+        self.assertEqual((row["attempts"], row["given_up"]), (4, False))
+
+    def test_the_backoff_is_the_projects(self):
+        e = self.ev()
+        events.append(self.state, e)
+        self.dispatch(self.failing_all(), limits=limited(backoff=[7, 8, 9, 10]))
+        self.assertEqual(events.retries(self.state)[e["id"]]["next_at"], T0 + 7)
+
+    def test_a_handled_event_stays_as_long_as_the_projects_keep_done(self):
+        e = self.ev()
+        events.append(self.state, e)
+        events.mark_done(self.state, e["id"], T0)
+        self.assertEqual(events.compact(self.state, 100, now=T0 + 50), 0)
+        self.assertEqual(events.compact(self.state, 100, now=T0 + 101), 1)
 
 
 class GivenUp(EventCase):
@@ -456,7 +504,7 @@ class GivenUp(EventCase):
         recovered = []
         handlers = self.handlers()
         e, now = self.give_up(self.handlers(**{"run.resume": Retry.failing(self, times=99)}))
-        events.dispatch([self.state], handlers, workers=1, now=lambda: now + 20, retry_given_up=True,
+        events.dispatch([self.state], handlers, workers=1, now=lambda: now + 20, retry_given_up=True, limits_of=lambda d: LIMITS,
                         report=self.reported.append, recovered=lambda event: recovered.append(event["id"]))
         self.assertEqual(recovered, [e["id"]])
 

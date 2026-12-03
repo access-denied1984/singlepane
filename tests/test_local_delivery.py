@@ -688,7 +688,7 @@ class Conflict(LocalCase):
     def test_a_conflict_that_keeps_coming_ends_with_the_owner_not_with_a_merge(self):
         self.finish_work()
         self.move_master()
-        for _ in range(kanban_run.MAX_VERIFY_FIXES):
+        for _ in range(self.project.workflow.limits.verify.max_fixes):
             self.assertEqual(self.deliver(), "VERIFY_FIX")
             self.board_set(self.run_state()["tasks"][-1], "done")
         self.assertEqual(self.deliver(), "WAITING_OWNER")

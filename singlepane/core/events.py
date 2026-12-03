@@ -31,9 +31,6 @@ from pathlib import Path
 KINDS = ("board.task_done", "board.task_blocked", "pr.opened", "pr.head_moved", "pr.merged", "pr.closed",
          "pr.review_activity", "card.changed", "card.closed", "card.deleted", "queue.changed", "slot.free",
          "run.resume", "reconcile.subject")
-BACKOFF = (60, 300, 900, 3600)          # seconds before the 2nd..5th try; the 5th failure goes to the owner
-MAX_FAILURES = len(BACKOFF) + 1
-KEEP_DONE = 86400                       # a processed event stays in the inbox this many seconds
 FIELDS = ("v", "id", "source", "kind", "project", "run", "subject", "observed_at", "data")
 
 
@@ -171,8 +168,8 @@ def repair(state_dir):
         return moved
 
 
-def compact(state_dir, now=None):
-    """Drops the events handled more than a day ago from the inbox (their markers stay, so the same observation is
+def compact(state_dir, keep_done, now=None):
+    """Drops the events handled more than `keep_done` seconds ago (`limits.events.keep_done`) from the inbox (their markers stay, so the same observation is
     not handled again). Returns how many were dropped."""
     now = datetime.now(timezone.utc).timestamp() if now is None else now
     where = folder(state_dir)
@@ -186,7 +183,7 @@ def compact(state_dir, now=None):
             record = _parsed(line)
             marker = where / "done" / digest(record["id"]) if record else None
             try:
-                old = bool(marker) and now - float(marker.read_text()) > KEEP_DONE
+                old = bool(marker) and now - float(marker.read_text()) > keep_done
             except (OSError, ValueError):
                 old = False
             if old:
@@ -275,15 +272,15 @@ def _update_retries(state_dir, change):
         return rows
 
 
-def _failed(state_dir, record, error, now):
-    """Notes one more failure of `record`; the row after it."""
+def _failed(state_dir, record, error, now, limits):
+    """Notes one more failure of `record`; the row after it. `limits`: the `limits.events` of the record's project."""
     result = {}
 
     def change(rows):
         before = rows.get(record["id"], {})
         attempts = before.get("attempts", 0) + 1
-        over = attempts >= MAX_FAILURES
-        result.update(attempts=attempts, error=error, given_up=over, next_at=None if over else now + BACKOFF[attempts - 1])
+        over = attempts >= limits.max_failures
+        result.update(attempts=attempts, error=error, given_up=over, next_at=None if over else now + limits.backoff[attempts - 1])
         if before.get("recovering"):
             result["recovering"] = True       # the owner's item of this event stays linked through every attempt
         rows[record["id"]] = dict(result)
@@ -310,12 +307,13 @@ def schedule_run(at, now=None, argv=None):
 
 # ─── dispatch ────────────────────────────────────────────────────────────────
 
-def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=None, schedule=None, report=None, only=None,
+def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None, give_up=None, schedule=None, report=None, only=None,
              retry_given_up=False, recovered=None):
     """Handles every pending event of `state_dirs`: `handlers[kind](event)` under the lock of the event's key.
 
-    A handler that raises leaves its event unprocessed with a backoff (1, 5, 15, 60 min); the events after it in its
-    key wait; after 5 failures `give_up(event, error, attempts)` is called once and the next event of the key runs.
+    `limits_of(state_dir)` is the `limits.events` of the project that owns the state dir. A handler that raises leaves
+    its event unprocessed with the project's backoff; the events after it in its key wait; after `max_failures`
+    failures `give_up(event, error, attempts)` is called once and the next event of the key runs.
     `schedule(at)` is called with the earliest retry time when retries are pending; `report(text)` says what the
     inbox needs the owner to know (a rejected line, a kind nobody knows), once. `stop(event)` is asked after each handled
     event; when true no more events start. `only(key)` limits the pass to the keys it accepts. `retry_given_up`: an
@@ -375,7 +373,7 @@ def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=No
                         handler(record)
                 except Exception as error:
                     text = f"{type(error).__name__}: {error}"
-                    row = _failed(state_dir, record, text, clock())
+                    row = _failed(state_dir, record, text, clock(), limits_of(state_dir))
                     if stop is not None and stop(record):       # a failed handler may have moved what the process runs from
                         halt.set()
                     if row["given_up"]:
@@ -403,5 +401,5 @@ def dispatch(state_dirs, handlers, *, workers=1, now=None, stop=None, give_up=No
     if pending and schedule:
         schedule(min(pending))
     for state_dir in directories:
-        compact(state_dir, clock())
+        compact(state_dir, limits_of(state_dir).keep_done, clock())
     return done_ids
