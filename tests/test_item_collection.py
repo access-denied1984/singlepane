@@ -319,3 +319,18 @@ def test_many_plain_look_alikes_around_one_real_service_comment_still_close_the_
     events = [('t_1', 'commented', 50 + i, '{"author": "agent", "len": 99}') for i in range(1, 18)] + [
         ('t_1', 'specified', 80), ('t_1', 'commented', 100, '{"author": "owner", "len": 99}'), ('t_1', 'review_requested', 150)]
     assert collected(tmp_path, board_with_events(tmp_path, rows, events))['decision:t_1:30']['status'] == 'done'
+
+
+def test_many_plain_look_alikes_among_many_real_service_comments_still_close_the_answer(tmp_path):
+    rows, events = [], []
+    for n in range(21):
+        if n % 4 == 3:
+            rows.append((n + 1, 't_1', 'board', SPECIFIED, 50 + n))
+            events.append(('t_1', 'specified', 50 + n))
+        else:
+            rows.append((n + 1, 't_1', 'agent', SPECIFIED, 50 + n))
+            events.append(('t_1', 'commented', 50 + n, '{"author": "agent", "len": 99}'))
+    rows.append((100, 't_1', 'owner', ANSWER, 100))
+    events += [('t_1', 'commented', 100, '{"author": "owner", "len": 99}'), ('t_1', 'review_requested', 150)]
+    assert sum(r[2] == 'board' for r in rows) == 5
+    assert collected(tmp_path, board_with_events(tmp_path, rows, events))['decision:t_1:100']['status'] == 'done'

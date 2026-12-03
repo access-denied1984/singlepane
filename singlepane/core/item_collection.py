@@ -7,8 +7,6 @@ import subprocess
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
-from itertools import combinations
-from math import comb
 from pathlib import Path
 
 from .items import Store
@@ -169,23 +167,18 @@ def _block_answer(task, body):
 SERVICE_COMMENTS = {'Specified — updated ': 'specified', 'Invalidated: ancestor ': 'descendant_invalidated'}
 
 
-MAX_READINGS = 20000
-
 
 def _service_kind(body):
     return next((kind for prefix, kind in SERVICE_COMMENTS.items() if body.startswith(prefix)), None)
 
 
-def _pairs(posted, written):
-    """Whether each written comment fits the `commented` event at its position (author and length)."""
-    for (_, payload), (_, author, body, _) in zip(posted, written):
-        try:
-            data = json.loads(payload) if payload else None
-        except ValueError:
-            return False
-        if data is not None and (str(data.get('author', '')).strip() != author or data.get('len', len(body)) < len(body)):
-            return False
-    return True
+def _fits(payload, author, body):
+    """Whether a written comment fits the payload of the `commented` event at its position (author and length)."""
+    try:
+        data = json.loads(payload) if payload else None
+    except ValueError:
+        return False
+    return data is None or (str(data.get('author', '')).strip() == author and data.get('len', len(body)) >= len(body))
 
 
 def _placed(conn, task, comments):
@@ -194,26 +187,38 @@ def _placed(conn, task, comments):
     written by `add_comment`; its own service comments (a triage specification, the invalidation of a descendant) are
     inserted without it and are recorded by a `specified` or `descendant_invalidated` event. A comment with the text of
     a service comment is one only when the events confirm it and the other comments then pair with the `commented`
-    events; a plain comment may start with the same words. When more than one reading fits, or none, no comment is
-    placed. The readings tried are bounded by MAX_READINGS; with no service comment there is one."""
+    events; a plain comment may start with the same words. The readings are counted by walking the comments in order
+    against the `commented` events (a state is the comment, the event and the service comments of each kind taken so
+    far), so any number of comments is handled. When more than one reading fits, or none, no comment is placed."""
     rows = conn.execute('SELECT id, kind, payload FROM task_events WHERE task_id = ? ORDER BY id', (task,)).fetchall()
     events = [(ident, kind) for ident, kind, _ in rows]
     posted = [(ident, payload) for ident, kind, payload in rows if kind == 'commented']
-    extra = len(comments) - len(posted)
-    candidates = [c for c in comments if _service_kind(c[2])]
-    if extra < 0 or extra > len(candidates) or comb(len(candidates), extra) > MAX_READINGS:
-        return events, {}
     confirmed = Counter(kind for _, kind, _ in rows)
-    fits = []
-    for service in combinations(candidates, extra):
-        if any(Counter(_service_kind(c[2]) for c in service)[kind] > confirmed[kind] for kind in SERVICE_COMMENTS.values()):
-            continue
-        written = [c for c in comments if c not in service]
-        if _pairs(posted, written):
-            fits.append(written)
+    kinds = list(SERVICE_COMMENTS.values())
+    memo = {}
+
+    def readings(i, j, taken):
+        """Up to two readings of the comments from `i` (the event of each, None for a service comment) that fit."""
+        if i == len(comments):
+            return [[]] if j == len(posted) else []
+        key = (i, j, taken)
+        if key in memo:
+            return memo[key]
+        found = []
+        _, author, body, _ = comments[i]
+        if j < len(posted) and _fits(posted[j][1], author, body):
+            found += [[posted[j][0]] + rest for rest in readings(i + 1, j + 1, taken)]
+        kind = _service_kind(body)
+        if kind and len(found) < 2 and taken[kinds.index(kind)] < confirmed[kind]:
+            more = tuple(n + (m == kinds.index(kind)) for m, n in enumerate(taken))
+            found += [[None] + rest for rest in readings(i + 1, j, more)]
+        memo[key] = found[:2]
+        return memo[key]
+
+    fits = readings(0, 0, (0,) * len(kinds))
     if len(fits) != 1:
         return events, {}
-    return events, {c[0]: ident for (ident, _), c in zip(posted, fits[0])}
+    return events, {c[0]: ident for c, ident in zip(comments, fits[0]) if ident is not None}
 
 
 def collect_runs(store, runs, db):
