@@ -574,12 +574,113 @@ function ModeTab() {
   })
 }
 
-// the limit windows, one header and five tabs: cards and their progress are on the Kanban board, questions to the owner on Corkboard
+// the read-only history of a card or a colleague PR: one page at a time, details on demand, every gap named.
+// All text is rendered as text (never as markup); a link is made only from an http(s) address.
+const KIND_NAMES = { task: 'Task', review: 'Colleague review' }
+const safeUrl = u => typeof u === 'string' && /^https?:\/\/[^\s]+$/.test(u) ? u : null
+
+function historyPath(kind, project, reference, after, question) {
+  const q = [after && `after=${encodeURIComponent(after)}`, question && `question=${encodeURIComponent(question)}`].filter(Boolean)
+  return `/history/${kind}/${encodeURIComponent(project)}/${encodeURIComponent(reference)}${q.length ? '?' + q.join('&') : ''}`
+}
+
+const eventSummary = e => {
+  const d = e.details ?? {}
+  return [d.title, d.state, d.outcome ?? d.status, d.profile, d.round && `round ${d.round}`, d.exit !== undefined && d.exit !== null && `exit ${d.exit}`]
+    .filter(x => x !== undefined && x !== null && x !== false && x !== '').join(' · ')
+}
+
+const flat = (value) => typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)
+
+function sessionText(session) {
+  if (!session) return null
+  return session.status === 'known' ? `session ${session.id}` : `session ${session.status}`
+}
+
+function HistoryEvent({ event, open, focused, onToggle }) {
+  const url = safeUrl(event.details?.url)
+  const rows = Object.entries(event.details ?? {}).filter(([, v]) => v !== null && v !== undefined)
+  return jsxs('li', { 'aria-current': focused ? 'true' : undefined,
+    className: cn('flex flex-col gap-1 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0', focused && 'bg-(--ui-accent-subtle)'),
+    children: [
+      jsxs('div', { className: 'flex items-center gap-2', children: [
+        jsx('span', { className: muted + ' w-40 shrink-0', children: event.at ?? 'no time recorded' }),
+        jsx('span', { className: 'font-medium', children: event.kind }),
+        jsx('span', { className: 'flex-1 truncate ' + muted, children: eventSummary(event) }),
+        jsx(Button, { size: 'sm', variant: 'ghost', 'aria-expanded': open, onClick: onToggle, children: open ? 'Hide details' : 'Details' })] }),
+      open && jsxs('div', { className: 'flex flex-col gap-1 pl-2', children: [
+        ...rows.map(([k, v]) => jsx('div', { className: muted, children: `${k}: ${flat(v)}` }, k)),
+        sessionText(event.session) && jsx('div', { className: muted, children: sessionText(event.session) }, 'session'),
+        jsx('div', { className: muted, children: `evidence: ${flat(event.evidence ?? {})}` }, 'evidence'),
+        url && jsx('a', { href: url, target: '_blank', rel: 'noreferrer noopener', className: 'text-xs text-(--ui-accent)', children: url }, 'url')] })
+    ] })
+}
+
+function HistoryView({ kind, project, reference, question }) {
+  const client = useQueryClient()
+  const first = useQuery({ queryKey: [ID, 'history', kind, project, reference, question ?? ''],
+    queryFn: () => rest(historyPath(kind, project, reference, null, question)) })
+  const [more, setMore] = useState([])
+  const [open, setOpen] = useState({})
+  const [problem, setProblem] = useState(null)
+  const data = first.data
+  if (first.isError) return jsx('div', { className: muted, children: 'History could not be read.' })
+  if (!data) return jsx('div', { className: muted, children: 'loading…' })
+  if (!data.ok) return jsx('div', { className: muted, children: `No history: ${data.error}${data.detail ? ` (${data.detail})` : ''}` })
+  const pages = [data, ...more]
+  const last = pages[pages.length - 1]
+  const events = pages.flatMap(p => p.events)
+  const focus = new Set(data.focus?.events ?? [])
+  const load = async () => {
+    const r = await rest(historyPath(kind, project, reference, last.next, question))
+    if (r.ok) { setProblem(null); setMore(m => [...m, r]) }
+    else if (r.error === 'stale_cursor') setProblem('The history changed while you were reading it. Reload to see it from the start.')
+    else setProblem(`Could not load more: ${r.error}`)
+  }
+  const reload = () => { setMore([]); setProblem(null); client.invalidateQueries({ queryKey: [ID, 'history'] }) }
+  return jsxs('div', { className: 'flex flex-col gap-2', children: [
+    jsx('div', { className: 'text-sm', children: `${KIND_NAMES[kind]} ${project} #${reference}: ${data.total} event${data.total === 1 ? '' : 's'}${data.complete ? '' : ', some data is missing'}` }),
+    ...(data.incomplete ?? []).map((m, i) => jsx('div', { className: muted, children: `Missing: ${m.source} (${m.reason})` }, `m${i}`)),
+    data.focus && jsx('div', { className: muted, children: `Showing from question ${data.focus.question}` }),
+    events.length === 0 && jsx('div', { className: muted, children: 'No events recorded.' }),
+    jsx('ul', { className: 'flex flex-col', children: events.map(e => jsx(HistoryEvent, { event: e, open: !!open[e.id], focused: focus.has(e.id),
+      onToggle: () => setOpen(o => ({ ...o, [e.id]: !o[e.id] })) }, e.id)) }),
+    problem && jsxs('div', { className: 'flex items-center gap-2 text-sm', children: [jsx('span', { children: problem }),
+      jsx(Button, { size: 'sm', variant: 'outline', onClick: reload, children: 'Reload' })] }),
+    last.next && jsx(Button, { size: 'sm', variant: 'outline', onClick: load, children: 'Load more' })
+  ] })
+}
+
+// choose a subject; the history of a finished task or review stays here
+function HistoryTab({ initial = {} }) {
+  const { data } = useControls()
+  const [kind, setKind] = useState(initial.kind ?? 'task')
+  const [project, setProject] = useState(initial.project ?? '')
+  const [reference, setReference] = useState(initial.reference ?? '')
+  const [question, setQuestion] = useState(initial.question ?? '')
+  const [subject, setSubject] = useState(initial.project && initial.reference ? initial : null)
+  const valid = /^[0-9]+$/.test(reference) && !!project
+  return jsxs('div', { className: 'flex flex-col gap-3', children: [
+    jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
+      jsx(SegmentedControl, { options: [{ id: 'task', label: 'Task' }, { id: 'review', label: 'Colleague review' }], value: kind, onChange: setKind }),
+      jsx('select', { 'aria-label': 'Project', value: project, onChange: e => setProject(e.currentTarget.value),
+        children: [jsx('option', { value: '', children: 'Project' }), ...(data?.projects ?? []).map(p => jsx('option', { value: p, children: p }, p))] }),
+      jsx('input', { value: reference, placeholder: kind === 'task' ? 'card number' : 'PR number', onChange: e => setReference(e.currentTarget.value),
+        className: 'w-32 rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5' }),
+      jsx('input', { value: question, placeholder: 'question id (optional)', onChange: e => setQuestion(e.currentTarget.value),
+        className: 'w-64 rounded border border-(--ui-stroke-secondary) bg-transparent px-1.5' }),
+      jsx(Button, { size: 'sm', disabled: !valid, onClick: () => setSubject({ kind, project, reference, question: question || undefined }), children: 'Show history' })] }),
+    subject ? jsx(HistoryView, { ...subject }, `${subject.kind}:${subject.project}:${subject.reference}:${subject.question ?? ''}`)
+      : jsx('div', { className: muted, children: 'Pick a task or a colleague PR review. Viewing sends nothing and changes nothing.' })
+  ] })
+}
+
+// the limit windows, one header and six tabs: cards and their progress are on the Kanban board, questions to the owner on Corkboard
 function Page() {
   const [tab, setTab] = useState('queue')
   const [project, setProject] = useState('')
   const tabs = [{ id: 'queue', label: 'Queue' }, { id: 'capacity', label: 'Capacity' }, { id: 'prs', label: 'Our PRs' },
-    { id: 'colleagues', label: 'Colleagues' }, { id: 'safety', label: 'Safety' }]
+    { id: 'colleagues', label: 'Colleagues' }, { id: 'safety', label: 'Safety' }, { id: 'history', label: 'History' }]
   return jsxs('div', {
     className: 'flex h-full max-w-3xl flex-col gap-3 overflow-auto p-4',
     children: [
@@ -587,12 +688,13 @@ function Page() {
       jsx(LimitsPanel, {}),
       jsx(Header, {}),
       jsx(Tabs, { tabs, value: tab, onChange: setTab }),
-      tab !== 'queue' && jsx(ProjectPicker, { project, onChange: setProject }),
+      tab !== 'queue' && tab !== 'history' && jsx(ProjectPicker, { project, onChange: setProject }),
       tab === 'queue' && jsx(QueueTab, {}),
       tab === 'capacity' && jsx(CapacityTab, { project }),
       tab === 'prs' && jsx(OurPrsTab, { project }),
       tab === 'colleagues' && jsx(ColleaguesTab, { project }),
       tab === 'safety' && jsx(SafetyTab, { project }),
+      tab === 'history' && jsx(HistoryTab, {}),
       jsx('div', { className: 'pt-2 ' + muted, children: 'Cards and their progress: the Kanban board. Questions to you: Corkboard.' })
     ]
   })

@@ -104,7 +104,7 @@ class Routes(unittest.TestCase):
             ("GET", "/epics"), ("POST", "/refresh"), ("POST", "/publish/{run}"), ("GET", "/publish/{run}"),
             ("GET", "/queue"), ("GET", "/controls"), ("POST", "/controls"), ("POST", "/switch/{button}"),
             ("GET", "/tracker/{project}/{what}"), ("GET", "/mode"), ("POST", "/mode"),
-            ("GET", "/limits"), ("POST", "/limits/refresh")})
+            ("GET", "/limits"), ("POST", "/limits/refresh"), ("GET", "/history/{kind}/{project}/{ref}")})
 
     def test_epics_are_read_off_the_event_loop(self):
         source = (DASHBOARD / "plugin_api.py").read_text()
@@ -176,6 +176,26 @@ class Routes(unittest.TestCase):
             self.assertEqual(asyncio.run(api.limits_status()), {"pools": [], "harness": "singlepane"})
             asyncio.run(api.limits_refresh())
         self.assertEqual([c.kwargs for c in snap.call_args_list], [{}, {"force": True}])
+
+    def test_history_reads_one_page_with_the_read_only_command(self):
+        api = load(lambda name: None)
+        with mock.patch.object(api.core, "query", return_value=(True, {"ok": True, "events": []})) as query:
+            result = asyncio.run(api.history("review", "acme-cc", "489", after="abc", limit=10, question="q:1"))
+        self.assertEqual(query.call_args.args, ("singlepane", "history", "review", "acme-cc", "489", "--after=abc",
+                                                "--limit=10", "--question=q:1"))
+        self.assertEqual(result, {"ok": True, "events": []})
+
+    def test_history_runs_nothing_for_a_malformed_subject_and_reports_a_failed_read(self):
+        api = load(lambda name: None)
+        with mock.patch.object(api.core, "query", return_value=(False, "boom")) as query:
+            self.assertFalse(asyncio.run(api.history("rm", "acme-cc", "1"))["ok"])
+            self.assertFalse(asyncio.run(api.history("task", "x; rm", "1"))["ok"])
+            query.assert_not_called()
+            self.assertEqual(asyncio.run(api.history("task", "acme-cc", "1")), {"ok": False, "error": "boom"})
+
+    def test_history_is_a_get_route_and_no_history_route_writes(self):
+        api = load(lambda name: None)
+        self.assertEqual([m for m, p in api.router.routes if "history" in p], ["GET"])
 
     def test_epics_and_refresh_answer_with_the_command_name(self):
         api = load(lambda name: None)
