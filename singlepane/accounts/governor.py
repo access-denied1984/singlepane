@@ -11,6 +11,8 @@ class Limits:
     five_hour_max: int = 85   # a turn that starts here can still finish before 100%
     weekly_max: int = 95
     weekly_buffer: int = 10   # percentage points ahead of an even pace
+    queue_reservation_expiry: int = 600   # seconds before a reservation with no run is released
+    queue_max_retries: int = 0            # times a failed queue entry is retried before it waits for the owner
 
 
 def verdict(five_hour, week, now, limits):

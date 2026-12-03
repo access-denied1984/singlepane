@@ -453,7 +453,15 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         pools[name] = pool_of(name, spec)
     if not pools:
         raise ConfigError(f"{path}: no [pools]")
-    limits = Limits(**{k: int(v) for k, v in raw.get("limits", {}).items()})
+    limits_raw = dict(raw.get("limits", {}))
+    queue_raw = limits_raw.pop("queue", {})
+    if not isinstance(queue_raw, dict):
+        raise ConfigError(f"{path}: [limits] queue is a table of queue.reservation_expiry and queue.max_retries")
+    limits_raw.update({f"queue_{k}": v for k, v in queue_raw.items()})
+    try:
+        limits = Limits(**{k: int(v) for k, v in limits_raw.items()})
+    except (TypeError, ValueError) as error:
+        raise ConfigError(f"{path}: [limits] {error}") from None
     try:
         other_account = assign.check_other_account(raw.get("review", {}).get("other_account", assign.OTHER_ACCOUNT_DEFAULT))
     except ValueError as error:

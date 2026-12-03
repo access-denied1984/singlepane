@@ -40,6 +40,8 @@ cheap = ["claude-work:haiku", "claude-personal:haiku", "codex:luna"]
 five_hour_max = 85
 weekly_max = 95
 weekly_buffer = 10
+queue.reservation_expiry = 600   # seconds before a queue reservation with no run is released
+queue.max_retries = 0            # times a failed queue entry is retried before `queue retry`
 
 [review]
 # "prefer": the reviewer is another open pool, else the writer's own (still inside the limits);
