@@ -88,8 +88,18 @@ class Leases:
         lease = holder.get("lease")
         if lease is None or lease["state"] == RELEASED:
             return "new", None
-        if lease["state"] == REQUESTED:
-            return "reuse", self.request(holder, run, head, resources)
+        unconfirmed = lease["state"] == UNCONFIRMED
+        if "lease_id" not in lease:                     # the answer was never recorded: the key finds the lease
+            offer = self.request(holder, run, head, resources)
+            if not unconfirmed:
+                return "reuse", offer
+            if "lease" not in holder:
+                return "new", None
+        if unconfirmed:                                 # a release the stand did not confirm is repeated, not trusted
+            outcome = self.release(holder)
+            if outcome != RELEASED:
+                raise ReleaseOpen(outcome, f"lease {lease['lease_id']} is not released yet ({outcome})")
+            return "new", None
         try:
             state = self.adapter.status(lease["lease_id"])
         except StandError:
@@ -113,7 +123,7 @@ class Leases:
         if lease is None or lease["state"] == RELEASED:
             return RELEASED
         try:
-            if lease["state"] == REQUESTED:             # the answer was never recorded: the key finds the lease
+            if "lease_id" not in lease:                 # the answer was never recorded: the key finds the lease
                 if run is None:
                     raise StandError("unknown", "the request of the lease cannot be repeated")
                 self.request(holder, run, lease["head"], list(resources))
@@ -140,6 +150,6 @@ class Leases:
         """The owner hears of a lease once."""
         if lease.get("routed"):
             return
+        self.route.open(lease, kind, evidence(lease))     # idempotent by item id: a stop before the save repeats it
         lease["routed"] = True
         self.save()
-        self.route.open(lease, kind, evidence(lease))

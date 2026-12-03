@@ -152,6 +152,64 @@ class StoredLease(StepCase):
         self.assertEqual(item["status"], "done")
 
 
+class Stopped(StepCase):
+    """A restart between the saved answer and adopt, and runs stored before the lease record existed."""
+
+    def test_a_stop_between_the_saved_answer_and_adopt_then_a_gone_lease_takes_a_new_key(self):
+        disk = []
+
+        def save(run):
+            if run["qa"].get("allocation"):
+                raise Died("the process died before adopt was saved")
+            disk.append(json.dumps(run))
+        with self.assertRaises(Died):
+            self.step(save=save)(HEAD, "before")
+        run = json.loads(disk[-1])
+        self.assertEqual(run["qa"]["lease"]["state"], "allocated")
+        self.assertNotIn("allocation", run["qa"])
+        self.server.expire()
+        self.assertIsNone(self.step(run=run)(HEAD, "before"))
+        keys = [h["Idempotency-Key"] for (m, p, *_), h in zip(self.server.calls, self.server.headers)
+                if (m, p) == ("POST", "allocations")]
+        self.assertEqual(len(set(keys)), 2)
+        self.assertEqual(run["qa"]["allocation"], "a-2")
+        self.assertEqual(run["qa"]["lease"]["state"], "allocated")
+
+    def legacy(self, task):
+        self.step()(HEAD, "before")
+        run = json.loads(json.dumps(self.state))
+        run["qa"].pop("lease")                 # stored before the lease record existed
+        if not task:
+            del run["qa"]["task"]
+            run.pop("attempts", None)
+        return run
+
+    def test_an_active_old_record_is_released_when_the_qa_finishes(self):
+        run = self.legacy(task=True)
+        fake = FakeStand()
+        self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
+        self.assertEqual(self.step(run=run, stand=fake)(HEAD, "before").outcome, "pass")
+        self.assertIn(("release", "a-1"), fake.calls)
+        self.assertTrue(run["qa"]["closed"])
+
+    def test_an_old_record_is_finalized_with_a_release(self):
+        run = self.legacy(task=True)
+        fake = FakeStand()
+        self.step(run=run, stand=fake).finalize(run["qa"])
+        self.assertIn(("release", "a-1"), fake.calls)
+        self.assertTrue(run["qa"]["cleanup_verified"])
+
+    def test_an_old_record_before_the_task_is_recovered_not_replaced(self):
+        run = self.legacy(task=False)
+        before = self.server.count
+        self.board.created.clear()
+        self.assertIsNone(self.step(run=run)(HEAD, "before"))
+        self.assertEqual((self.server.count, run["qa"]["allocation"]), (before, "a-1"))
+        self.assertEqual([v for v in self.server.verbs() if v[0] == "POST"], [("POST", "allocations")])   # status only
+        self.assertEqual(len(self.board.created), 1)
+        self.assertEqual(run["qa"]["lease"]["lease_id"], "a-1")
+
+
 class Lease(StepCase):
     def test_the_lease_is_stored_on_the_attempt_before_the_scenario_starts(self):
         seen = []

@@ -90,7 +90,7 @@ class BoardQa:
         stable for every repeat of one allocate (a crash before the record was saved asks for the same lease) and
         new after a void, since the stand hands back the earlier lease, expired or closed, for a key it knows."""
         return sum(1 for old in self.run.get("qa_history", [])
-                   if (old.get("sha"), old.get("stage")) == (head, stage) and old.get("allocation"))
+                   if (old.get("sha"), old.get("stage")) == (head, stage) and (old.get("allocation") or old.get("lease")))
 
     def run_of(self, stage):
         return {**self.run, "stage": stage}
@@ -134,16 +134,28 @@ class BoardQa:
         if outcome != "released":
             raise AllocationOpen(f"allocation {name} is not closed: the release is not confirmed")
 
+    def upgrade(self, record):
+        """A step stored before leases were recorded holds its allocation in the step's own fields: the lease record
+        is made from them, so recovery and release treat it like any other (no other migration here)."""
+        if record.get("allocation") and "lease" not in record:
+            sha = record.get("sha") or ""
+            record["lease"] = {"idempotency_key": record.get("idempotency_key")
+                                                  or f"harness:{self.run['id']}:{record.get('stage')}:{sha}:stored",
+                               "state": "released" if record.get("closed") else "allocated",
+                               "lease_id": record["allocation"], "lease_until": record.get("lease_until"), "head": sha,
+                               "offer": record.get("answer") or {}}
+        return record
+
     def close(self, record):
         """Releases the lease of a step (once). `closed` is written only after the stand confirmed the release; an
         unconfirmed one is `AllocationOpen` and the step stays open, so the next pass releases again."""
-        if record.get("lease") and not record.get("closed"):
+        if self.upgrade(record).get("lease") and not record.get("closed"):
             self.confirm(record)
             record["closed"] = True
             self.save(self.run)
 
     def finalize(self, record):
-        if not record.get("lease") or record.get("cleanup_verified"):
+        if not self.upgrade(record).get("lease") or record.get("cleanup_verified"):
             return
         self.confirm(record)
         record["closed"] = record["cleanup_verified"] = True
@@ -271,6 +283,8 @@ class BoardQa:
 
     def __call__(self, head, stage):
         record = self.run.get("qa")
+        if record:
+            self.upgrade(record)
         if record and (record["sha"], record["stage"]) != (head, stage):
             self.void(record, f"superseded by {stage} {head[:9]}")
             record = None

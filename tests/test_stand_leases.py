@@ -245,3 +245,80 @@ def test_a_lease_still_requested_is_found_by_its_key_and_released():
     assert again.release(restarted, RUN, ["x"]) == "released"
     assert ("release", "s-1") in adapter.calls
     assert len(adapter.by_key) == 1
+
+
+class Down(Adapter):
+    """A stand whose allocate (and so a repeated request) does not answer while `up` is False."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.up = False
+
+    def allocate(self, run, head, resources):
+        if not self.up:
+            self.calls.append(("allocate", run["idempotency_key"]))
+            raise stand.StandError("unreachable", "reset")
+        return super().allocate(run, head, resources)
+
+
+def lost_answer(adapter):
+    """The stand made the lease and the process died before the answer was recorded."""
+    holder = {}
+    store, disk = leases(adapter, holder, disk=Disk(holder, fail_on=2))
+    adapter.up = True
+    with pytest.raises(Crash):
+        store.acquire(holder, RUN, HEAD, ["x"], KEY)
+    adapter.up = False
+    return disk.restart()
+
+
+def test_a_release_that_cannot_find_the_lease_stays_repeatable_and_finds_it_when_the_stand_answers():
+    adapter = Down()
+    restarted = lost_answer(adapter)
+    route = Route()
+    store, _ = leases(adapter, restarted, route)
+    assert store.release(restarted, RUN, ["x"]) == "unconfirmed"
+    assert "lease_id" not in restarted["lease"] and restarted["lease"]["state"] == "unconfirmed"
+    assert store.release(restarted, RUN, ["x"]) == "unconfirmed"          # no KeyError on the second try
+    assert [kind for kind, *_ in route.opened] == ["release"]
+    adapter.up = True
+    assert store.release(restarted, RUN, ["x"]) == "released"
+    assert ("release", "s-1") in adapter.calls
+    assert len(adapter.by_key) == 1 and len(route.closed) == 1
+
+
+def test_a_recover_after_a_release_that_could_not_find_the_lease_repeats_the_request_under_its_key():
+    adapter = Down()
+    restarted = lost_answer(adapter)
+    store, _ = leases(adapter, restarted)
+    store.release(restarted, RUN, ["x"])
+    with pytest.raises(stand.StandError):
+        store.recover(restarted, RUN, HEAD, ["x"])                         # still down: not a KeyError
+    adapter.up = True
+    assert store.recover(restarted, RUN, HEAD, ["x"]) == ("new", None)
+    assert restarted["lease"]["state"] == "released"
+    assert len(adapter.by_key) == 1
+
+
+def test_the_owner_is_told_again_when_the_item_was_not_written_the_first_time():
+    holder, adapter = {}, Adapter(release="unconfirmed")
+
+    class Failing(Route):
+        failed = False
+
+        def open(self, lease, kind, evidence):
+            if not self.failed:
+                self.failed = True
+                raise Crash("the process died before the item was written")
+            super().open(lease, kind, evidence)
+    route = Failing()
+    store, disk = leases(adapter, holder, route)
+    store.acquire(holder, RUN, HEAD, ["x"], KEY)
+    with pytest.raises(Crash):
+        store.release(holder)
+    restarted = disk.restart()
+    assert not restarted["lease"].get("routed")
+    again, _ = leases(adapter, restarted, route)
+    assert again.release(restarted) == "unconfirmed"
+    assert [kind for kind, *_ in route.opened] == ["release"]
+    assert restarted["lease"]["routed"]
