@@ -246,10 +246,11 @@ def project_rules(projects):
 
 def deprecated_merge_keys(projects, controls_file):
     """The old merge keys, `merge_approval` of a project and `approvals.merge` of the controls, are replaced by
-    `merge.approver` and `merge.mode` of the workflow; they still decide where the workflow does not set the new ones."""
+    `merge.approver` and `merge.mode` of the workflow; they still decide where the workflow does not set the new ones. They are reported wherever they are set, whatever
+    their value and whether or not the new key is set too."""
     def check():
         found = [f"{p.name}: merge_approval = {p.merge_approval!r} (use [workflow.merge] approver)" for p in projects
-                 if p.merge_approval != "github" and p.workflow.layer("merge.approver").startswith("preset ")]
+                 if getattr(p, "merge_approval_set", False)]
         try:
             stored = json.loads(Path(controls_file).read_text()) if controls_file else {}
         except (OSError, ValueError):

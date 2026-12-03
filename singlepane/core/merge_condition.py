@@ -20,6 +20,7 @@ import subprocess
 from types import SimpleNamespace
 
 from ..settings import roles as role_data
+from . import regenerate
 
 KEEP = "keep_if_clean_base_merge"
 RESETS = ("owner", "delta", "full")
@@ -75,22 +76,31 @@ def result(role, verdict, head, at, attempt=None, from_head=None):
 
 
 def results_of(role, runs, attempts=(), resets=None):
-    """`[result]` of the reviewer role's board runs, in the order the board gives them: `runs` is
-    `[(board_task, run)]`. A completion names its verdict and head (`metadata.verdict`, `metadata.head`); one with
-    only `approved_commit` is `go` on that head; a refusal without a verdict is a `no_go` of no head in particular,
-    which cancels the earlier approvals of the role. `resets` is `{board task: {from, to}}` of the delta reviews."""
+    """`[result]` of the board runs, in the order the board gives them: `runs` is `[(board_task, run)]`. A run's role
+    is `run["role"]`, else the role of the reset that made its task, else `role` (the reviewer's). A completion names its
+    verdict and head (`metadata.verdict`, `metadata.head`); one with only `approved_commit` is `go` on that head; a
+    refusal without a verdict is a `no_go` of no head in particular, which cancels the earlier approvals of the role.
+    `resets` is `{board task: {role, from, to}}` of the tasks a reset made: their results count for `to` only, whatever
+    head the task reports (a run that names another head is not taken), and a result naming no head is for `to`."""
     found = []
     for task, run in runs:
         meta = run.get("metadata") or {}
         at = run.get("at")
+        reset = (resets or {}).get(task)
+        who = run.get("role") or (reset or {}).get("role") or role
         attempt = next((a["attempt"] for a in attempts if a.get("board_run") == run.get("id") and run.get("id")), None)
+        from_head = (reset or {}).get("from")
+
+        def add(verdict, head):
+            if reset and head not in (None, reset.get("to")):
+                return
+            found.append(result(who, verdict, reset.get("to") if reset else head, at, attempt, from_head))
         if run.get("outcome") == "completed" and meta.get("verdict") in role_data.VERDICTS:
-            found.append(result(role, meta["verdict"], meta.get("head"), at, attempt,
-                                (resets or {}).get(task, {}).get("from")))
+            add(meta["verdict"], meta.get("head"))
         elif run.get("outcome") == "completed" and meta.get("approved_commit"):
-            found.append(result(role, "go", meta["approved_commit"], at, attempt))
+            add("go", meta["approved_commit"])
         elif run.get("outcome") in ("completed", "changes_requested"):
-            found.append(result(role, "no_go", None, at, attempt))
+            add("no_go", None)
     return found
 
 
@@ -149,12 +159,21 @@ def merge_record(tree, base, base_head, conflicts, regenerated, at):
             "base": base, "base_head": base_head, "at": at}
 
 
-def merged_without_conflict(tree):
-    """Whether the merge at HEAD is what git makes of its parents by itself: no conflict, nothing edited by hand."""
+def merge_flags(tree, rules=()):
+    """`(conflicts, regenerated)` of the merge at HEAD of `tree`: `conflicts` when the merge is not what git makes of
+    its parents by itself (a conflict, or anything edited by hand; a head that is no merge counts as one), and
+    `regenerated` when git's merge conflicted and every conflicting path is one the project regenerates (`rules`:
+    `regenerate_on_conflict` of the project: `{paths, command}`)."""
     parents = subprocess.run(["git", "-C", str(tree), "rev-list", "--parents", "-n", "1", "HEAD"], capture_output=True,
                              text=True, check=True).stdout.split()[1:]
     if len(parents) != 2:
-        return False
-    made = subprocess.run(["git", "-C", str(tree), "merge-tree", "--write-tree", *parents], capture_output=True, text=True)
-    own = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True, check=True)
-    return made.returncode == 0 and made.stdout.split()[0] == own.stdout.strip()
+        return True, False
+    made = subprocess.run(["git", "-C", str(tree), "merge-tree", "--write-tree", "--name-only", *parents],
+                          capture_output=True, text=True)
+    own = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    lines = made.stdout.split("\n")
+    if made.returncode == 0 and lines[0] == own:
+        return False, False
+    paths = lines[1:lines.index("")] if made.returncode == 1 and "" in lines else []
+    return True, bool(paths and rules and all(any(regenerate.matches(p, r["paths"]) for r in rules) for p in paths))

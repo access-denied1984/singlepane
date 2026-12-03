@@ -1124,6 +1124,16 @@ class ChooseQa(unittest.TestCase):
         self.assertEqual(local_delivery.choose_qa(set(), self.machine(), self.read(now), now), "pa")
         self.assertEqual(local_delivery.choose_qa({"pa"}, self.machine(), self.read(now), now), "pb")
 
+    def test_another_role_is_run_by_a_pool_that_lists_it(self):
+        from dataclasses import replace
+        now = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
+        machine = self.machine()
+        machine.pools["b"] = replace(machine.pools["b"], roles=("docs",))
+        machine.pools["a"] = replace(machine.pools["a"], roles=("worker",))
+        self.assertEqual(local_delivery.choose_qa(set(), machine, self.read(now), now, role="docs"), "pb")
+        with self.assertRaisesRegex(qa_step.QaError, "no open pool for the design"):
+            local_delivery.choose_qa(set(), machine, self.read(now), now, role="design")
+
     def test_no_pool_that_can_be_read_is_a_check_error(self):
         now = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
         with self.assertRaises(qa_step.QaError):

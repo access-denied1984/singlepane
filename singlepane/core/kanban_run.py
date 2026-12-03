@@ -212,6 +212,11 @@ def role_of(s, profile):
     return next((role for role in ("worker", "reviewer") if profile and s.get(role) == profile), None)
 
 
+def reset_roles(s):
+    """`{board task: role}` of the review tasks a reset made (`resets` of the run, keyed by the head)."""
+    return {r["task"]: r["role"] for r in (s.get("resets") or {}).values() if r.get("task")}
+
+
 def follow_runs(s, shown_tasks):
     """Takes the board's runs of the run's tasks into the record `s` in place: one attempt per board run, once (the
     attempt a task was made for takes its first run, later runs of the same task are attempts of their own), the state
@@ -221,7 +226,8 @@ def follow_runs(s, shown_tasks):
     for shown in shown_tasks:
         task = shown["task"].get("id") or (s.get("tasks") or [None])[-1]
         for index, run in enumerate(shown.get("runs") or []):
-            key, role = run.get("id", f"{task}:{index}"), role_of(s, run.get("profile"))
+            key = run.get("id", f"{task}:{index}")
+            role = reset_roles(s).get(task) or role_of(s, run.get("profile"))
             found = next((a for a in s["attempts"] if a.get("board_run") == key), None) or next(
                 (a for a in s["attempts"] if a["board_task"] == task and a.get("board_run") is None
                  and a["role"] in (None, role) and (a["state"] not in ENDED_ATTEMPT or a["role"] is None)), None)
@@ -1032,7 +1038,7 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
          "ref": ref.group(1).upper() if ref else f"PR-{pr['number']}", "phase": "PREPARE", "target": pr["baseRefName"],
          "base": f"origin/{pr['headRefName']}", "base_sha": git(repo, "rev-parse", "--short", f"origin/{pr['headRefName']}"),
          "branch": pr["headRefName"], "worktree": str(worktree), "worker": worker, "reviewer": reviewer, "tasks": [],
-         "fixes": 0}
+         "fixes": 0, "base_head": git(repo, "rev-parse", f"origin/{pr['baseRefName']}")}
     write(state_dir, s)
     if project.prepare:
         code, tail = shell(project.prepare, worktree)
@@ -1055,11 +1061,12 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
     return s
 
 
-def take_in_remote_branch(project, s, worktree, base):
+def take_in_remote_branch(project, s, worktree, base, state_dir=None):
     """Before a push: when `origin/<branch>` has commits the worktree lacks (the stack sync, a colleague), merge it with
     an ordinary merge commit, never a rebase or a force, and run the check on the result. Returns None when the
     worktree is ready to push, else the message for the worker (a conflict, a failed check). `base`: what `{base}` of
-    the project check stands for."""
+    the project check stands for. The merge is recorded on the run and, with `state_dir`, on every run of the branch
+    (merge_condition.py): it merges the PR branch itself, never its base, so it keeps no approval."""
     fetched = subprocess.run(["git", "-C", str(worktree), "fetch", "-q", "origin", s["branch"]],
                              capture_output=True, text=True)
     if fetched.returncode:
@@ -1081,8 +1088,10 @@ def take_in_remote_branch(project, s, worktree, base):
                     f"({', '.join(files)}). Run `git merge origin/{s['branch']}`, resolve, commit, then request "
                     f"review again.")
     record = merge_condition.merge_record(worktree, s["branch"], pulled, bool(merged.returncode), bool(resolved), stamp())
-    if record:          # the PR branch itself, never its base: such a merge keeps no approval
-        s["base_merges"] = [*(s.get("base_merges") or []), record]
+    if record:
+        s["base_merges"] = [*(m for m in s.get("base_merges") or [] if m.get("commit") != record["commit"]), record]
+        if state_dir is not None:
+            store_base_merge(state_dir, s["branch"], record)
     if project.verify:
         code, tail = shell(project.verify.replace("{base}", base), worktree)
         if code:
@@ -1090,10 +1099,10 @@ def take_in_remote_branch(project, s, worktree, base):
     return None
 
 
-def pull_moved_branch(project, s, worktree):
+def pull_moved_branch(project, s, worktree, state_dir=None):
     """After a rejected push of a sync run: merge the PR branch's new remote commits into the worktree, run the
     check and push. Returns None when pushed, else the message for the worker (a conflict, a failed check)."""
-    problem = take_in_remote_branch(project, s, worktree, f"origin/{s['target']}")
+    problem = take_in_remote_branch(project, s, worktree, f"origin/{s['target']}", state_dir)
     if problem is None:
         git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
     return problem
@@ -1116,8 +1125,10 @@ def sync_ready(project, state_dir, s, notify):
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
-    record = merge_condition.merge_record(worktree, s["target"], git(worktree, "rev-parse", f"origin/{s['target']}"),
-                                          not merge_condition.merged_without_conflict(worktree), False, stamp())
+    conflicts, regenerated = merge_condition.merge_flags(worktree, getattr(project, "regenerate_on_conflict", ()))
+    record = merge_condition.merge_record(worktree, s["target"],
+                                          s.get("base_head") or git(worktree, "rev-parse", f"origin/{s['target']}"),
+                                          conflicts, regenerated, stamp())
     if record:
         store_base_merge(state_dir, s["branch"], record)
     write(state_dir, s, step="push", expect="the fast-forward push of the merge",
@@ -1127,7 +1138,7 @@ def sync_ready(project, state_dir, s, notify):
     except subprocess.CalledProcessError:
         # the PR branch moved while the worker merged (its own worker pushed): take its new commits in, check
         # again, push once more; a conflict with them goes back to the sync worker
-        moved = pull_moved_branch(project, s, worktree)
+        moved = pull_moved_branch(project, s, worktree, state_dir)
         if moved is not None:
             return verify_failed(project, state_dir, s, moved, notify)
         head = git(worktree, "rev-parse", "HEAD")
@@ -1329,7 +1340,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
         return verify_failed(project, state_dir, s, problem, notify)
     s.pop("awaiting", None)
     worktree = Path(s["worktree"])
-    problem = take_in_remote_branch(project, s, worktree, s["base_sha"])
+    problem = take_in_remote_branch(project, s, worktree, s["base_sha"], state_dir)
     if problem:
         return verify_failed(project, state_dir, s, problem, notify)
     git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
@@ -1752,7 +1763,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         write(state_dir, s, phase="DECLINED", step="run_end")
         notify(say("declined", ref=s["ref"], title=s["title"], branch=s["branch"]))
         return s["phase"]
-    problem = take_in_remote_branch(project, s, worktree, s["base_sha"])
+    problem = take_in_remote_branch(project, s, worktree, s["base_sha"], state_dir)
     if problem:
         return verify_failed(project, state_dir, s, problem, notify)
     head = git(worktree, "rev-parse", "HEAD")
@@ -2025,27 +2036,18 @@ def github_rejected(info):
     return any(r["state"] == "CHANGES_REQUESTED" for r in latest.values())
 
 
-def approved(info):
-    """Whether the reviews approve this PR's head. GitHub's `reviewDecision` is empty on a base branch without a
-    review rule (the release branch), approved or not; then the latest approving or rejecting review of each
-    reviewer decides: at least one approval of the current head and no rejection (a comment changes nothing)."""
-    if info.get("reviewDecision"):
-        return info["reviewDecision"] == "APPROVED"
-    latest = {}
-    for review in info.get("reviews") or []:
-        if review.get("author") and review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-            latest[review["author"]["login"]] = review
-    return (any(r["state"] == "APPROVED" and (r.get("commit") or {}).get("oid") == info.get("headRefOid")
-                for r in latest.values())
-            and not any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()))
-
-
 def board_results(s, board=None, role="reviewer"):
-    """`[result]` of the run (core/merge_condition.py), oldest first: the reviewer's completions on the run's board
-    tasks and on the review tasks a reset made, and the orchestrator's decisions stored on the run. None when a task
-    that could not be read may hold a later refusal: the review is not confirmed."""
+    """`[result]` of the run (core/merge_condition.py), oldest first: the completions of the run's board tasks that are
+    attempts of a role, and the orchestrator's decisions stored on the run. A run is an attempt of the role the reset
+    named when its task came from a reset, else of the role of the attempt that holds it (`board_run`, or the whole
+    task when it is none of the run's own), else of the reviewer `role` when the run's reviewer profile ran it. None
+    when a task that could not be read may hold a later refusal: the review is not confirmed."""
     resets = {r["task"]: r for r in (s.get("resets") or {}).values() if r.get("task")}
-    ids = [*s.get("tasks", []), *resets]
+    held = [a for a in s.get("attempts") or [] if a.get("role") not in (None, "worker", "reviewer")]
+    by_run = {a["board_run"]: a["role"] for a in held if a.get("board_run")}
+    by_task = {a["board_task"]: a["role"] for a in held
+               if a.get("board_task") and a["board_task"] not in s.get("tasks", []) and a["board_task"] not in resets}
+    ids = list(dict.fromkeys([*s.get("tasks", []), *resets, *by_task]))
     shown_tasks = (board or board_tasks)(ids)
     if len(shown_tasks) != len(ids):
         return None
@@ -2053,9 +2055,11 @@ def board_results(s, board=None, role="reviewer"):
     for index, shown in enumerate(shown_tasks):
         task = (shown.get("task") or {}).get("id") or ids[index]
         for run in shown.get("runs", []):
-            if run.get("profile") == s.get("reviewer") and run.get("outcome"):
+            who = (resets[task]["role"] if task in resets else by_task.get(task) or by_run.get(run.get("id"))
+                   or (role if run.get("profile") == s.get("reviewer") else None))
+            if who and run.get("outcome"):
                 runs.append((int(run.get("started_at") or 0), len(runs), task,
-                             {**run, "at": board_time(run.get("ended_at") or run.get("started_at"))}))
+                             {**run, "role": who, "at": board_time(run.get("ended_at") or run.get("started_at"))}))
     runs.sort(key=lambda item: item[:2])
     found = merge_condition.results_of(role, [(task, run) for _, _, task, run in runs], s.get("attempts") or [], resets)
     decided = [merge_condition.result(d["role"], d["verdict"], d["head"], d["at"]) for d in s.get("decisions") or []]
@@ -2098,8 +2102,46 @@ def store_base_merge(state_dir, branch, record):
             write(state_dir, s, base_merges=[*kept, record])
 
 
-def review_brief(project, s, kind, previous, head):
-    """The body of a review task a reset makes: the head to review and, for a delta, the head the approval was on."""
+def github_results(info, role):
+    """`[result]` of GitHub's reviews of the PR as the reviewer's: the decision or each reviewer's latest review on the
+    head it names is a `go` on that head; a rejection is a `no_go` of no head in particular (it holds whatever the
+    head, as `github_rejected` has it). Rejections come last, so they cancel the approvals."""
+    head = info.get("headRefOid")
+    latest = {}
+    for review in info.get("reviews") or []:
+        if review.get("author") and review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[review["author"]["login"]] = review
+    if info.get("reviewDecision"):
+        goes = [head] if info["reviewDecision"] == "APPROVED" else []
+        rejected = info["reviewDecision"] == "CHANGES_REQUESTED"
+    else:
+        goes = [(r.get("commit") or {}).get("oid") for r in latest.values() if r["state"] == "APPROVED"]
+        rejected = any(r["state"] == "CHANGES_REQUESTED" for r in latest.values())
+    return [*[merge_condition.result(role, "go", oid, "") for oid in goes if oid],
+            *([merge_condition.result(role, "no_go", None, "")] if rejected else [])]
+
+
+def role_profile(project, s, role, pick=None):
+    """The board profile that runs `role` for this run: its own worker or reviewer, else an open pool of the machine
+    that is neither (`pick(taken, role=role)`, by default `local_delivery.choose_qa`); None when the role has no
+    profile to run it."""
+    worker, reviewer = run_roles(project)
+    if role == worker.name:
+        return s["worker"]
+    if role == reviewer.name:
+        return s["reviewer"]
+    from . import local_delivery
+    try:
+        return (pick or local_delivery.choose_qa)({s["worker"], s["reviewer"]}, role=role)
+    except Exception as error:      # no open pool, or the machine's pools and limits could not be read
+        alarms.report(f"{s['id']}: no profile for the role {role} of the reset ({error})")
+        return None
+
+
+def review_brief(project, s, role, profile, kind, previous, head):
+    """The body of the task a reset makes: the head to check and, for a delta, the head the approval was on."""
+    found = graph_of(project).roles[role]
+    options = " | ".join(f'"{verdict}"' for verdict in found.verdicts)
     since = f"the changes since the approved head: `git diff {previous}..{head}` (fetch `origin/{s['branch']}` first)" \
         if kind == "delta" else f"the whole PR at its head: `git diff {s['base_sha']}...{head}`"
     return "\n".join([
@@ -2108,26 +2150,34 @@ def review_brief(project, s, kind, previous, head):
         "",
         f"The PR head is now {head}; an earlier head, {previous}, was approved." if kind == "delta"
         else f"The PR head is now {head}.",
-        f"Review {since}.",
+        f"Check {since}.",
         f"The card is {s['ref']} {s['title']}: its full brief is the body of the board task {s['tasks'][0]}.",
         "",
-        *roles(project, s),
+        *(roles(project, s) if role == run_roles(project)[1].name else
+          ["## Who does what",
+           f"- {profile}: {role}, follow {brief_file(found)}, its section \"On the Hermes Kanban board\" included.",
+           "Your name is the Assignee of your task context: do the role listed for it.", ""]),
         *language_lines(project),
         "## How to work",
-        f"- Reviewer: complete the task with `metadata={{\"verdict\": \"go\" | \"no_go\", \"head\": \"{head}\"}}`; the result "
-        "counts for that head only. Read only; never push."])
+        f"- {role}: complete the task with `metadata={{\"verdict\": {options}, \"head\": \"{head}\"}}`; the result counts "
+        "for that head only. Read only; never push."])
 
 
-def reset_review(project, state_dir, s, flow, previous, head, number=None):
-    """A head the approval of `previous` does not reach: `on_reset` runs once for it (an owner item, or an attempt of the
-    reviewer role on `{from: previous, to: head}`, or on the whole head)."""
+def reset_review(project, state_dir, s, flow, previous, head, number=None, pick=None):
+    """A head the approval of `previous` does not reach: `on_reset` runs once for it (an owner item, or an attempt of
+    the named role on `{from: previous, to: head}`, or on the whole head). A role the project's roles lack, one with
+    no profile to run it, or the reviewer under GitHub's approval (its result would not count) goes to the owner."""
     resets = s.get("resets") or {}
     if head in resets:
         return
     role, kind = merge_condition.parse_reset(flow.on_reset)
     entry = {"role": role, "kind": kind or "owner", "from": previous if kind != "full" else None, "to": head,
-             "task": None, "at": stamp()}
-    if kind is None or role != run_roles(project)[1].name:        # the other roles of a preset are not run yet
+             "task": None, "profile": None, "at": stamp()}
+    found = graph_of(project).roles.get(role) if kind else None
+    profile = None
+    if found is not None and found.enabled and not (flow.approver == "github" and role == run_roles(project)[1].name):
+        profile = role_profile(project, s, role, pick)
+    if profile is None:
         subject = f"run:{s['id']}"
         text = language.render(say("merge_reset_item", number=number or s.get("pr_number") or "", ref=s["ref"],
                                    title=s["title"], head=head[:9], approved=previous[:9]),
@@ -2135,30 +2185,35 @@ def reset_review(project, state_dir, s, flow, previous, head, number=None):
         items.Store(state_dir).collect(subject, [dict(id=f"merge-reset:{head}", subject=subject, source="merge",
                                                 ref=pr_url(s) or "", thread=None, author="singlepane", text=str(text),
                                                 created_at=stamp())])
-        write(state_dir, s, resets={**resets, head: entry})
+        write(state_dir, s, resets={**resets, head: {**entry, "role": role if kind else "owner", "kind": "owner"}})
         return
     created = json.loads(kanban(
-        "create", f"{s['ref']} review: the head moved to {head[:9]}", "--body", review_brief(project, s, kind, previous, head),
-        "--assignee", s["reviewer"], "--workspace", f"dir:{s['worktree']}", "--completion-contract", "local-only",
+        "create", f"{s['ref']} {role}: the head moved to {head[:9]}",
+        "--body", review_brief(project, s, role, profile, kind, previous, head),
+        "--assignee", profile, "--workspace", f"dir:{s['worktree']}", "--completion-contract", "local-only",
         "--max-runtime", "1h", "--max-retries", str(project.workflow.limits.board.max_retries),
         "--idempotency-key", f"harness:{s['id']}:reset:{head[:12]}", "--json"))
-    write(state_dir, s, resets={**resets, head: {**entry, "task": created["id"]}},
-          attempt={"role": "reviewer", "board_task": created["id"]}, step="merge_wait",
+    write(state_dir, s, resets={**resets, head: {**entry, "task": created["id"], "profile": profile}},
+          attempt={"role": role, "board_task": created["id"]}, step="merge_wait",
           expect="approval, green checks and the owner's Yes")
 
 
-def run_condition(project, state_dir, s, info, flow, board=None):
-    """Whether the run's own results meet `requires` for the PR head. A head the approval does not reach gets its
-    `on_reset` once, when an earlier head had the approval."""
+def run_condition(project, state_dir, s, info, flow, board=None, pick=None):
+    """Whether the run's own results meet `requires` for the PR head. Under `approver = github` the reviewer's results
+    are GitHub's reviews (`github_results`), under `run` the run's review tasks; every other role's results are the
+    run's. A head the approval does not reach gets its `on_reset` once, when an earlier head had the approval."""
     try:
         stored = load(state_dir, s["id"])
     except KanbanError:
         stored = {}
     s.update({key: stored[key] for key in ("decisions", "base_merges", "resets") if key in stored})
-    results = board_results(s, board, run_roles(project)[1].name)
+    reviewer = run_roles(project)[1].name
+    results = board_results(s, board, reviewer)
     head = info.get("headRefOid")
     if results is None or not head:
         return False
+    if flow.approver == "github":
+        results = [r for r in results if r["role"] != reviewer] + github_results(info, reviewer)
     if results != s.get("results"):
         write(state_dir, s, results=results)
     merges, base = s.get("base_merges") or [], info.get("baseRefName")
@@ -2166,20 +2221,18 @@ def run_condition(project, state_dir, s, info, flow, board=None):
         return True
     previous = merge_condition.approved_before(flow, results, merges, head, base)
     if previous:
-        reset_review(project, state_dir, s, flow, previous, head, info.get("number"))
+        reset_review(project, state_dir, s, flow, previous, head, info.get("number"), pick)
     return False
 
 
-def pr_approved(project, state_dir, s, info, flow, board=None):
-    """The PR is approved by the project's `merge.approver`: GitHub's reviews, or the run's own results against
-    `merge.requires` for a PR opened from the owner's account (its author cannot approve it on GitHub). Only the chosen
-    source approves; GitHub's rejection holds in both."""
-    if flow.approver == "github":
-        return approved(info)
-    return not github_rejected(info) and run_condition(project, state_dir, s, info, flow, board)
+def pr_approved(project, state_dir, s, info, flow, board=None, pick=None):
+    """The PR meets the project's `merge.requires`: its roles' results on the head, the reviewer's from GitHub's reviews
+    (`merge.approver = github`) or from the run's own review (`run`, for a PR opened from the owner's account, whose
+    author cannot approve it on GitHub). GitHub's rejection holds under both."""
+    return not github_rejected(info) and run_condition(project, state_dir, s, info, flow, board, pick)
 
 
-def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=None, reread=None):
+def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=None, reread=None, pick=None):
     """A PR of ours that GitHub would merge now (approved by `pr_approved`, checks and protection green, not a draft) and that sits
     on the release branch (the bottom of its stack): merged on the owner's Yes, or at once when merges are
     set to auto. The Yes holds for that head only. `reread()` is the PR as the forge shows it now: a head that moved while
@@ -2187,7 +2240,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=
     base = info.get("baseRefName") or ""
     flow = merge_condition.effective(project)
     if info.get("isDraft") or info.get("mergeStateStatus") != "CLEAN" or base != latest \
-            or not pr_approved(project, state_dir, s, info, flow, board):
+            or not pr_approved(project, state_dir, s, info, flow, board, pick):
         return
     if not item_gate.clear(item_gate.merge_blockers(project, state_dir, s)):
         return          # an item of the PR or of its run is open, unconfirmed, waiting or unreadable: nothing is merged
@@ -2200,7 +2253,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=
     if reread is not None:
         now = reread()
         if now.get("headRefOid") != sha:
-            pr_approved(project, state_dir, s, now, flow, board)        # `after_push` for the head that replaced it
+            pr_approved(project, state_dir, s, now, flow, board, pick)        # `after_push` for the head that replaced it
             return
     write(state_dir, s, step="merging", expect="the forge to show the PR merged")
     merge(project.repo, info["number"], sha)

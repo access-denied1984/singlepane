@@ -373,9 +373,9 @@ def merge_locked(project, s, head, title, reference):
     return ("conflict", files) if files else ("refused", (merge.stderr or merge.stdout).strip()[-300:])
 
 
-def choose_qa(taken, machine=None, read=None, now=None, busy=None):
-    """The profile that runs the role `qa` of the step: an open pool of this machine chosen like the reviewer's
-    (assign.pick_qa), a pool that wrote or reviewed nothing of the work first. Pools whose limits cannot be read are
+def choose_qa(taken, machine=None, read=None, now=None, busy=None, role="qa"):
+    """The profile that runs the role `qa` of the step (or another role of a project's roles, `role`): an open pool of
+    this machine chosen like the reviewer's (assign.pick_qa), a pool that wrote or reviewed nothing of the work first. Pools whose limits cannot be read are
     not chosen; with none open the step cannot be made (`QaError`). A pool at its `concurrency` is not chosen: `busy` lists the profile of every task running on the
     machine (by default read from the machine's runs, `kanban_run.held_profiles`)."""
     from datetime import datetime, timezone
@@ -400,7 +400,7 @@ def choose_qa(taken, machine=None, read=None, now=None, busy=None):
                 except (subprocess.CalledProcessError, OSError):    # a project whose repository is gone holds no run
                     continue
             busy = kanban_run.held_profiles(files)
-        return assign.pick_qa(machine.pools, used, now, machine.limits, taken=taken, busy=busy)
+        return assign.pick_qa(machine.pools, used, now, machine.limits, taken=taken, busy=busy, role=role)
     except (assign.AssignError, config.ConfigError) as error:
         raise qa_step.QaError(str(error)) from error
 

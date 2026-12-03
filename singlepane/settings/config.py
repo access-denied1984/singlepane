@@ -158,7 +158,8 @@ class Project:
     tracker_notifications: str = "provider"     # "provider": the tracker's own notifications are an input | "none": not an input
     tracker_public: bool = False                # the tracker is public: outgoing text is checked against the private-name list
     poll_every: int = 300                       # seconds between two polls of the cards of the queued epics and the runs (core/card_poll.py)
-    merge_approval: str = "github"              # "github": a PR counts as approved by GitHub's reviews | "run_review": by the run's last GO on its head
+    merge_approval: str = "github"              # deprecated, `[workflow.merge] approver` replaces it while it sets none: "github" | "run_review"
+    merge_approval_set: bool = False            # the machine file or projects/<name>.toml sets `merge_approval` itself (the doctor reports it)
     role_preset: str = role_data.DEFAULT_PRESET   # the preset of roles the project runs (`role_presets`, machine file or harness.toml)
     roles: role_data.Graph = field(default_factory=lambda: role_data.shipped()[role_data.DEFAULT_PRESET])   # its graph; a
     #                                 project's own `[roles.<role>]` table replaces the preset (settings/roles.py)
@@ -518,7 +519,7 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
             raise ConfigError(f"project {name}: delivery must be 'push', 'pr', 'preview' or 'local', "
                               f"not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file", "allocations_token_file")})
-        spec = checked_settings(name, spec)
+        spec = dict(checked_settings(name, spec), merge_approval_set="merge_approval" in spec)
         if shared_spec.get("delivery") == "preview" and spec.get("delivery") not in ("preview", "local"):
             raise ConfigError(f"project {name}: projects/{name}.toml sets delivery = 'preview'; the machine file may "
                               "replace it only with the local delivery (no push, no PR): remove `delivery` from the "
