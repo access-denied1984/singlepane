@@ -78,6 +78,14 @@ class MemberOrder(GroupCase):
             self.merge(self.task("one", 1), 1, order="number")
         self.assertEqual((self.subjects(), self.ref()), ([], before))
 
+    def test_the_number_order_with_a_closed_blocker_is_taken(self):
+        """Epic [2, 1]: 1 waits for 2, but 2 is closed, and the guards allow a closed blocker: among the open cards the
+        number order is the epic's own, so nothing is refused."""
+        self.port.order = [2, 1, 3]
+        self.port.cards[2]["open"] = False
+        self.merge(self.task("one", 1), 1, order="number")
+        self.assertEqual(self.subjects(), ["Merge B.1 #1: First"])
+
     def test_the_checker_is_the_last_card_of_the_merge_order(self):
         self.port.order = [1, 2]
         project = SimpleNamespace(repo=self.repo, target="master", workflow=workflow.build(
@@ -87,6 +95,13 @@ class MemberOrder(GroupCase):
             local_delivery.batch_of(project, 2, "a-2", self.port)
         self.merge(self.task("one", 1), 1, order="number")
         self.assertEqual(local_delivery.batch_of(project, 2, "a-2", self.port), {"branch": BRANCH, "checker": True})
+
+    def test_a_card_is_taken_when_the_number_order_differs_only_by_a_closed_blocker(self):
+        self.port.order = [2, 1]
+        self.port.cards[2]["open"] = False
+        project = SimpleNamespace(repo=self.repo, target="master", workflow=workflow.build(
+            project={"grouping": {"order": "number"}}, project_name="a"))
+        self.assertEqual(local_delivery.batch_of(project, 1, "a-1", self.port)["branch"], BRANCH)
 
     def test_a_card_is_not_taken_when_the_number_order_contradicts_the_blockers(self):
         self.port.order = [2, 1]

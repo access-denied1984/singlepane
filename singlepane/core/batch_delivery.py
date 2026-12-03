@@ -284,9 +284,11 @@ def in_order(members, order="epic"):
 
 def require_order(view, order="epic"):
     """The number order is a merge order only when it keeps every blocker before the card it blocks, that is, when it is
-    the epic's own order: a card that waits for a higher number cannot be taken before that card is in the batch, while
-    the higher number waits for it as the last card. The setting then is a refusal, not a batch that never starts."""
-    if order == "number" and in_order(view.members, order) != tuple(view.members):
+    the epic's own order among the open cards: a card that waits for a higher open number cannot be taken before that
+    card is in the batch, while the higher number waits for it as the last card. The setting then is a refusal, not a
+    batch that never starts. A closed card holds nobody (the guards allow a closed blocker), so it is not compared."""
+    pending = tuple(member for member in view.members if member.open)
+    if order == "number" and in_order(pending, order) != pending:
         raise Refused(f"{view.branch}: the number order puts a card before its blocker (the epic's order is "
                       + ", ".join(m.task_id for m in view.members) + "): use the epic order or remove the blocker")
 
