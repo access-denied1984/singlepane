@@ -163,6 +163,15 @@ def _block_answer(task, body):
     return f'harness:blocked:{task}' in body
 
 
+def _placed(conn, task, comments):
+    """The task's events and the event of each comment. Times have one-second resolution, so a comment is placed among
+    the events by order: the board appends one `commented` event in the transaction of each comment. When the counts
+    differ the order is not confirmed and no comment is placed."""
+    events = conn.execute('SELECT id, kind FROM task_events WHERE task_id = ? ORDER BY id', (task,)).fetchall()
+    posted = [ident for ident, kind in events if kind == 'commented']
+    return events, (dict(zip((c[0] for c in comments), posted)) if len(posted) == len(comments) else {})
+
+
 def collect_runs(store, runs, db):
     for run in runs:
         if run['phase'] in FINISHED:
@@ -173,17 +182,14 @@ def collect_runs(store, runs, db):
             answered = {}
             with closing(sqlite3.connect(Path(db).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as conn:
                 for task in run.get('tasks', []):
-                    for ident, author, body, created in conn.execute(
-                            "SELECT id, author, body, created_at FROM task_comments WHERE task_id = ? AND body LIKE 'Owner decision:%' ORDER BY id", (task,)):
+                    comments = conn.execute('SELECT id, author, body, created_at FROM task_comments WHERE task_id = ? ORDER BY id', (task,)).fetchall()
+                    events = placed = None
+                    for ident, author, body, created in comments:
                         if body.startswith('Owner decision:'):
                             if _block_answer(task, body):
-                                # Times have one-second resolution, so a handoff of the same second counts only after
-                                # the block the answer replies to (the latest `blocked` event up to the answer).
-                                handoff = conn.execute(
-                                    f"SELECT id, kind FROM task_events WHERE task_id = ? AND kind IN ({','.join('?' * len(HANDOFFS))}) "
-                                    'AND created_at >= ? AND id > COALESCE((SELECT MAX(id) FROM task_events WHERE task_id = ? '
-                                    "AND kind = 'blocked' AND created_at <= ?), 0) ORDER BY id LIMIT 1",
-                                    (task, *HANDOFFS, created, task, created)).fetchone()
+                                if events is None:
+                                    events, placed = _placed(conn, task, comments)
+                                handoff = next(((i, kind) for i, kind in events if i > placed.get(ident, len(events) and events[-1][0]) and kind in HANDOFFS), None)
                                 if handoff:
                                     answered[f"decision:{task}:{ident}"] = f'{handoff[1]}, событие {handoff[0]} на задаче {task}'
                             records.append(dict(id=f"decision:{task}:{ident}", subject=subject, source='decision',

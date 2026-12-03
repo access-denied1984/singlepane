@@ -260,7 +260,7 @@ class Gates(unittest.TestCase):
             conn.execute("INSERT INTO task_comments VALUES (5, 't_1', 'owner', "
                          "'Owner decision: yes (harness:blocked:t_1 @2026-12-03T10:00:00Z)', 10)")
             conn.executemany('INSERT INTO task_events (task_id, kind, created_at) VALUES (?,?,?)',
-                             [('t_1', 'blocked', 5), ('t_1', 'unblocked', 10), ('t_1', 'review_requested', 20)])
+                             [('t_1', 'blocked', 5), ('t_1', 'commented', 10), ('t_1', 'unblocked', 10), ('t_1', 'review_requested', 20)])
         os.environ['HERMES_KANBAN_DB'] = str(db)
         self.addCleanup(os.environ.pop, 'HERMES_KANBAN_DB', None)
         real = lambda project, state_dir, s: item_collection.recollect(project, Store(state_dir), s)
