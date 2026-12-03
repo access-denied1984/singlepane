@@ -8,7 +8,8 @@ rebuilt from the board's completions (`results_of`) and the orchestrator's decis
                 that verdict (a later negative result cancels an earlier positive one)
     after_push  what a new head does to an approval: `reset`, or `keep_if_clean_base_merge`: the head is a merge of the
                 PR's base that singlepane made and recorded (`base_merges`), whose first parent carries the approval;
-                then a pair with no result on the head is read on that first parent
+                then a pair with no result on the head is read on that first parent (not a pair of a role that holds a
+                stand: its result belongs to the head it checked, `fresh`)
     after_merge the roles that run on the merged target once the PR is merged (their results are not part of `requires`)
     on_reset    who is asked when an approved PR got a new head the condition does not cover: `owner`, `<role>:delta`
                 (that role on the changes since the approved head) or `<role>:full`
@@ -46,6 +47,13 @@ def requires_of(project):
     return tuple(dict.fromkeys(group for group in groups if group))
 
 
+def fresh_roles(project):
+    """The roles whose result belongs to the one head it checked (`stand = true`): a merge of the base that keeps the
+    approval of the other roles carries nothing of theirs to the new head, it needs its own check."""
+    graph = getattr(project, "roles", None) or role_data.shipped()[role_data.DEFAULT_PRESET]
+    return frozenset(name for name, role in graph.roles.items() if role.enabled and role.stand)
+
+
 def effective(project, approvals_merge="ask"):
     """The merge settings in force: the document's, and for `mode` and `approver` the project's old keys
     (`approvals_merge` is the controls' `approvals.merge` of the project) where the document does not set them.
@@ -58,7 +66,7 @@ def effective(project, approvals_merge="ask"):
         approver=merge.approver if approver_set
         else APPROVER_OF_OLD_KEY[getattr(project, "merge_approval", "github")],
         mode_set=mode_set, requires=requires_of(project), after_push=merge.after_push, on_reset=merge.on_reset,
-        after_merge=merge.after_merge)
+        after_merge=merge.after_merge, fresh=fresh_roles(project))
 
 
 def approver_of(project):
@@ -158,7 +166,7 @@ def holds(flow, results, merges, head, base):
         if found is not None:
             return found["verdict"] == verdict
         record = next((m for m in merges if m.get("commit") == at), None)
-        if flow.after_push == KEEP and record and keepable(record, base) and at not in seen:
+        if role not in getattr(flow, "fresh", ()) and flow.after_push == KEEP and record and keepable(record, base) and at not in seen:
             return pair(text, record["parents"][0], (*seen, at))
         return False
     return any(all(pair(text, head, ()) for text in group) for group in flow.requires)
@@ -169,7 +177,8 @@ def unmet(flow, results, merges, head, base):
     that holds."""
     out = []
     for group in flow.requires:
-        out.append([text for text in group if not holds(SimpleNamespace(requires=((text,),), after_push=flow.after_push),
+        out.append([text for text in group if not holds(SimpleNamespace(requires=((text,),), after_push=flow.after_push,
+                                                                        fresh=getattr(flow, "fresh", ())),
                                                        results, merges, head, base)])
     return out
 

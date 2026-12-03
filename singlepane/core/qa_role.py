@@ -67,7 +67,7 @@ def advance(project, state_dir, s, tracker, role, head, stage, pick, workspace=N
         return None
     except qa_step.QaError as error:
         record = s.get("qa")
-        if record and record.get("task") and not record.get("closed"):
+        if record and record.get("allocation") and not record.get("closed"):
             alarms.report(f"{s['id']}: the check by {role.name} of {head[:9]} could not be followed: {error}")
             return None
         task = (record or {}).get("task")

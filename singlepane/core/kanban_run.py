@@ -2047,12 +2047,25 @@ def start_stand_role(project, state_dir, s, role, source, findings, pick, tracke
     return True
 
 
-def follow_stand_role(project, state_dir, s, waiting, pick, notify, tracker=None):
+def follow_stand_role(project, state_dir, s, waiting, pick, notify, tracker=None, head=None):
     """One pass of a waiting role that holds a stand: while its check works the run waits; its result follows the
-    workflow like any role's (`apply_result`)."""
-    from . import qa_role
+    workflow like any role's (`apply_result`). `head` is the PR's head as the forge shows it now: a check of another
+    head is given up before any verdict is read (its lease is released, its result is never applied), and the role
+    starts again on the head the condition asks it for."""
+    from . import qa_role, qa_step
     role = graph_of(project).roles[waiting["role"]]
     stand = waiting["stand"]
+    if head and stand["stage"] == "before" and head != stand["head"]:
+        record = s.get("qa")
+        try:
+            if record:
+                qa_role.step_of(project, state_dir, s, tracker, role, pick).void(
+                    record, f"the PR's head is {head[:9]} now, not {stand['head'][:9]}")
+        except qa_step.QaError as error:        # the release is read back again by the next pass
+            alarms.report(f"{s['id']}: the check by {role.name} of {stand['head'][:9]} is not given up yet: {error}")
+            return True
+        write(state_dir, s, route_wait=None, step="merge_wait", expect="approval, green checks and the owner's Yes")
+        return False
     found = qa_role.advance(project, state_dir, s, tracker, role, stand["head"], stand["stage"], pick)
     if found is None:
         return True
@@ -2165,12 +2178,12 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker
     return True
 
 
-def follow_route(project, state_dir, s, shown, pick, notify, tracker=None):
+def follow_route(project, state_dir, s, shown, pick, notify, tracker=None, head=None):
     """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
     result. True when the run waits or changed; False when the delivery goes on."""
     waiting = s.get("route_wait")
     if waiting and waiting.get("stand"):
-        return follow_stand_role(project, state_dir, s, waiting, pick, notify, tracker)
+        return follow_stand_role(project, state_dir, s, waiting, pick, notify, tracker, head)
     if waiting:
         routed = board_task(waiting["task"])
         status = routed["task"]["status"]
@@ -2410,19 +2423,27 @@ def reset_review(project, state_dir, s, flow, previous, head, number=None, pick=
           expect="approval, green checks and the owner's Yes")
 
 
+def stand_gaps(project, flow, results, merges, info):
+    """The groups of `requires` that lack only the results of roles that hold a stand on the PR's head: for each, its
+    roles. Nothing a push or a clean base merge carried is among them: such a head needs its own check, not a review."""
+    graph, head = graph_of(project), info["headRefOid"]
+    out = []
+    for group in merge_condition.unmet(flow, results, merges, head, info.get("baseRefName")):
+        found = [graph.roles.get(text.partition(":")[0]) for text in group]
+        if group and all(role is not None and role.enabled and role.stand for role in found):
+            out.append(found)
+    return out
+
+
 def chase_stand_role(project, state_dir, s, flow, results, merges, info, pick, tracker):
     """A group of `requires` that lacks only the results of roles that hold a stand on this head starts one of them (the
     check of a head nobody has checked, or of the head a push replaced). Once per head: a role that is waiting, or
     that failed on the head, is not started again; True when a check was started."""
     if s.get("route_wait") or s.get("phase") != "PR_OPEN":
         return False
-    graph, head = graph_of(project), info["headRefOid"]
-    for group in merge_condition.unmet(flow, results, merges, head, info.get("baseRefName")):
-        names = [text.partition(":")[0] for text in group]
-        found = [graph.roles.get(name) for name in names]
-        if not group or not all(role is not None and role.enabled and role.stand for role in found):
-            continue
-        if any(merge_condition.latest(results, name, head) for name in names):
+    head = info["headRefOid"]
+    for found in stand_gaps(project, flow, results, merges, info):
+        if any(merge_condition.latest(results, role.name, head) for role in found):
             continue            # it has a result on this head that the group does not take: a fail the workflow routed
         source = f"head:{head[:12]}"
         if start_stand_role(project, state_dir, s, found[0], source, [], pick, tracker, head=head):
@@ -2444,13 +2465,36 @@ def pending_after_merge(project, s):
 
 
 def merged_head(project, s):
-    """The head of the merged target, as the remote has it now; fixed on the run by the first check, so that a later
-    commit on the target does not start the check again."""
+    """The head of the merged target as the remote has it now, fetched and read back; fixed on the run by the first
+    check, so that a later commit on the target does not start the check again. A fetch that fails is an error (the next
+    pass asks again): the ref the clone had before is not the merged target."""
     if s.get("after_merge_head"):
         return s["after_merge_head"]
     base = s["merged_into"]
-    subprocess.run(["git", "-C", str(project.repo), "fetch", "--quiet", "origin", base], capture_output=True)
-    return git(project.repo, "rev-parse", f"refs/remotes/origin/{base}")
+    fetched = subprocess.run(["git", "-C", str(project.repo), "fetch", "--quiet", "origin",
+                              f"+refs/heads/{base}:refs/remotes/origin/{base}"], capture_output=True, text=True)
+    if fetched.returncode:
+        raise KanbanError(f"the merged target origin/{base} was not fetched: {(fetched.stderr or fetched.stdout).strip()[-300:]}")
+    return git(project.repo, "rev-parse", f"refs/remotes/origin/{base}^{{commit}}")
+
+
+def merged_tree(project, s, head):
+    """A tree of the project's clone on exactly `head`, made for the check of the merged target: a detached worktree of
+    its own, so that the clone's branch, index and working files stay as they are."""
+    tree = worktree_path(project.repo, f"{s['id']}-merged")
+    if tree.exists():
+        if git(tree, "rev-parse", "HEAD") != head:
+            git(tree, "checkout", "-q", "--detach", head)
+    else:
+        tree.parent.mkdir(exist_ok=True)
+        git(project.repo, "worktree", "add", "-q", "--detach", str(tree), head)
+    return tree
+
+
+def drop_merged_tree(project, s):
+    tree = worktree_path(project.repo, f"{s['id']}-merged")
+    if tree.exists():
+        git(project.repo, "worktree", "remove", "--force", str(tree))
 
 
 def follow_after_merge(project, state_dir, s, tracker, notify, pick=None):
@@ -2470,7 +2514,8 @@ def follow_after_merge(project, state_dir, s, tracker, notify, pick=None):
         head = merged_head(project, s)
         if s.get("after_merge_head") != head:
             write(state_dir, s, after_merge_head=head)
-        found = qa_role.advance(project, state_dir, s, tracker, role, head, "after", pick, workspace=project.repo)
+        found = qa_role.advance(project, state_dir, s, tracker, role, head, "after", pick,
+                                workspace=merged_tree(project, s, head))
         if found is None:
             return True
         run, task = found
@@ -2479,6 +2524,7 @@ def follow_after_merge(project, state_dir, s, tracker, notify, pick=None):
         if verdict != "pass":
             notify(say("after_merge_failed", ref=s["ref"], title=s["title"], role=name, head=head[:9],
                        verdict=verdict or "no verdict", evidence=(run.get("summary") or "").strip() or "-"))
+    drop_merged_tree(project, s)
     write(state_dir, s, step="run_end", expect=None)
     return False
 
@@ -2505,7 +2551,8 @@ def run_condition(project, state_dir, s, info, flow, board=None, pick=None, trac
     merges, base = s.get("base_merges") or [], info.get("baseRefName")
     if merge_condition.holds(flow, results, merges, head, base):
         return True
-    previous = merge_condition.approved_before(flow, results, merges, head, base)
+    previous = None if stand_gaps(project, flow, results, merges, info) \
+        else merge_condition.approved_before(flow, results, merges, head, base)
     if previous:
         reset_review(project, state_dir, s, flow, previous, head, info.get("number"), pick)
     chase_stand_role(project, state_dir, s, flow, results, merges, info, pick, tracker)

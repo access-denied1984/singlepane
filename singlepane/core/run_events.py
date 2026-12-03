@@ -245,7 +245,7 @@ class Handlers:
             # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
             try:
                 waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify,
-                                                self.tracker_for(project))
+                                                self.tracker_for(project), info.get("headRefOid"))
             except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
                 alarms.report(f"{s['id']}: the result of the role of the reset not followed: {error}")
                 return

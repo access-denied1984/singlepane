@@ -73,7 +73,10 @@ Rules that answer observed failures:
   (an `accept` given on the open PR, a push). A project that wants the check after the merge sets role `qa`
   `trigger = "route"` (no `after`), the reviewer's `on.go` and the orchestrator's `on.accept` to `deliver`, a `requires`
   without `qa:pass` and `[merge] after_merge = ["qa"]`: once the PR is merged the run stays `MERGED` while each listed
-  role checks the merged target (`refs/remotes/origin/<base>`) on the project clone; a `fail` is told to the owner.
+  role checks the merged target: `origin/<base>` is fetched (a failed fetch is tried again by the next pass) and the
+  check walks a detached tree of the clone on exactly that commit, which goes with the check; a `fail` is told to the
+  owner. A clean merge of the base that keeps the other roles' approval carries no result of this role to the new head,
+  and a push while its check works gives that check up (the lease is released, its result is never applied).
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves

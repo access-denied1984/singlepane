@@ -294,7 +294,7 @@ class BoardQa:
                         raise LeaseLost(f"allocation {record['allocation']} expired")
             return Verdict(**record["verdict"])
         shown = self.board_task(record["task"])
-        finished = shown["task"]["status"] == "done"
+        finished = shown["task"]["status"] in ("done", "archived")      # an archived task is an end with no verdict
         if record.get("allocation") and not record.get("closed"):
             # a result is taken only on a heartbeat the server answered: a DELETE that succeeds does not show the lease
             # was alive (the server deletes an expired Allocation of the user too). Once the QA is done, a heartbeat

@@ -12,8 +12,8 @@ from singlepane.core import merge_condition as mc  # noqa: E402
 KEEP = "keep_if_clean_base_merge"
 
 
-def flow(requires=(("reviewer:go",),), after_push="reset"):
-    return SimpleNamespace(requires=requires, after_push=after_push)
+def flow(requires=(("reviewer:go",),), after_push="reset", fresh=()):
+    return SimpleNamespace(requires=requires, after_push=after_push, fresh=frozenset(fresh))
 
 
 def res(role, verdict, head, at="1"):
@@ -57,6 +57,15 @@ class Holds(unittest.TestCase):
         merges = [merge("m1", "a", "b1"), merge("m2", "m1", "b2")]
         self.assertTrue(mc.holds(flow(after_push=KEEP), [res("reviewer", "go", "a")], merges, "m2", "main"))
         self.assertFalse(mc.holds(flow(), [res("reviewer", "go", "a")], merges, "m2", "main"))
+
+    def test_a_clean_merge_carries_no_result_of_a_role_that_holds_a_stand(self):
+        merges = [merge("m1", "a", "b1")]
+        f = flow((("reviewer:go", "qa:pass"),), after_push=KEEP, fresh=("qa",))
+        results = [res("reviewer", "go", "a"), res("qa", "pass", "a")]
+        self.assertTrue(mc.holds(f, results, merges, "a", "main"))
+        self.assertFalse(mc.holds(f, results, merges, "m1", "main"))
+        self.assertEqual(mc.unmet(f, results, merges, "m1", "main"), [["qa:pass"]])
+        self.assertTrue(mc.holds(f, [*results, res("qa", "pass", "m1")], merges, "m1", "main"))
 
     def test_one_unclean_merge_in_the_chain_ends_the_carry(self):
         for bad in ({"conflicts": True}, {"regenerated": True}, {"base_head": "other"}, {"base": "dev"}):
@@ -220,6 +229,10 @@ class Effective(unittest.TestCase):
         self.assertEqual(plain.requires, (("reviewer:go",),))
         shipped = mc.effective(self.project(None))
         self.assertEqual(shipped.requires, (("reviewer:go", "qa:pass"), ("orchestrator:accept", "qa:pass")))
+
+    def test_the_roles_that_hold_a_stand_are_the_ones_whose_results_a_merge_does_not_carry(self):
+        self.assertEqual(mc.effective(self.project(None)).fresh, frozenset({"qa"}))
+        self.assertEqual(mc.effective(self.project(self.graph(self.PLAIN))).fresh, frozenset())
 
     def test_a_disabled_role_is_not_a_role_the_project_has(self):
         graph = self.graph({**self.PLAIN, "qa": {"brief": "roles/qa.md", "after": "reviewer", "enabled": False,
