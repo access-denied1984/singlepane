@@ -935,6 +935,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         try:
             colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify),
                                   colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects=machine.projects,
+                                  confirm=colleague_reviews.gh_confirm,
                                   controls_path=controls_file)
         except (subprocess.CalledProcessError, OSError) as error:
             alarms.report(f"colleague reviews not handled: {error}")
@@ -1743,7 +1744,8 @@ def run(argv=None):
             return run_events_command(args, machine)
         if args.command == "review-draft":
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
-                                  author=args.author, title=args.title, summary=args.summary)
+                                  author=args.author, title=args.title, summary=args.summary,
+                                  origin=colleague_reviews.origin_from_env(os.environ))
             subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0

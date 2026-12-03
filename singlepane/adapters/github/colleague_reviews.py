@@ -8,9 +8,17 @@ agent reviews the new head on its next run).
 
 A draft is JSON: `{"event": "APPROVE" | "REQUEST_CHANGES" | "COMMENT", "body": str,
 "comments": [{"path", "line", "body"}]}`, lines on the new side of the diff.
+
+Next to the pending file a history file keeps one record per registered draft (an attempt), whatever happens to it:
+superseded by a newer draft of the same PR, stale head, declined, unreadable, refused, or accepted by GitHub. A record
+names the canonical repository, PR, reviewed head, attempt id and the session that registered it (read from the launcher's
+environment, never guessed: absent stays absent). `accepted` means GitHub answered the post; `confirmed` only becomes
+true when the review is read back from GitHub at the reviewed head. The history is never a source of posts.
 """
+import hashlib
 import json
 import subprocess
+import time
 from pathlib import Path
 
 from ...core.items import marked
@@ -35,11 +43,65 @@ def save(state, items):
     state.write_text(json.dumps(items, indent=1, ensure_ascii=False))
 
 
-def add(state, *, repo, pr, sha, review_file, author, title, summary):
-    items = [i for i in load(state) if i["pr"] != pr]          # a newer draft of the same PR replaces the old one
-    items.append({"repo": str(repo), "pr": pr, "sha": sha, "review_file": str(review_file), "author": author,
-                  "title": title, "summary": summary})
+def history_path(state):
+    return Path(state).with_name("history.json")
+
+
+def canonical(repo):
+    return str(Path(repo).resolve())
+
+
+def attempt_id(repo, pr, sha, review_file):
+    """One draft file of one head of one PR is one attempt; a second draft of the same head is another."""
+    raw = "\0".join((canonical(repo), str(pr), sha, str(Path(review_file).resolve())))
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def origin_from_env(environ):
+    """The session that runs the registration, as the launcher set it; None when it did not."""
+    session = (environ.get("HERMES_SESSION_ID") or "").strip()
+    return {"session_id": session} if session else None
+
+
+def attempt_of(item):
+    return item.get("attempt") or attempt_id(item["repo"], item["pr"], item["sha"], item.get("review_file", ""))
+
+
+def same_attempt(record, item):
+    return (record["repo"], record["pr"], record["sha"], record["attempt"]) == (
+        canonical(item["repo"]), item["pr"], item["sha"], attempt_of(item))
+
+
+def record(history, item, **changes):
+    """Update the history record of this attempt; a legacy pending item without one gets it now, origin unknown."""
+    records = load(history)
+    found = next((r for r in records if same_attempt(r, item)), None)
+    if found is None:
+        found = {"repo": canonical(item["repo"]), "pr": item["pr"], "sha": item["sha"], "attempt": attempt_of(item),
+                 "review_file": item.get("review_file"), "author": item.get("author"), "title": item.get("title"),
+                 "summary": item.get("summary"), "origin": None, "state": "pending", "registered_at": time.time()}
+        records.append(found)
+    found.update(changes, updated_at=time.time())
+    save(history, records)
+
+
+def add(state, *, repo, pr, sha, review_file, author, title, summary, origin=None, history=None):
+    history = history or history_path(state)
+    attempt = attempt_id(repo, pr, sha, review_file)
+    item = {"repo": str(repo), "pr": pr, "sha": sha, "review_file": str(review_file), "author": author,
+            "title": title, "summary": summary, "attempt": attempt}
+    if any(same_attempt(r, item) for r in load(history)):
+        return attempt                                          # registered before: no second queue entry, no new origin
+    items = []
+    for old in load(state):
+        if canonical(old["repo"]) == canonical(repo) and old["pr"] == pr:
+            record(history, old, state="superseded", superseded_by=attempt)   # a newer draft of the same PR replaces it
+        else:
+            items.append(old)
+    items.append(item)
     save(state, items)
+    record(history, item, origin=origin)
+    return attempt
 
 
 def payload(sha, review):
@@ -50,19 +112,24 @@ def payload(sha, review):
                          for c in review.get("comments") or []]}
 
 
-def run(state, gate, head_of, post, notify, *, projects, controls_path):
+def run(state, gate, head_of, post, notify, *, projects, controls_path, confirm=None, history=None):
+    history = history or history_path(state)
     keep = []
     for item in load(state):
         project = next((name for name, p in projects.items() if Path(p.repo).resolve() == Path(item['repo']).resolve()), None)
         if not controls.load(controls_path, project)['jobs']['review_colleagues']:
+            record(history, item, state="disabled")
             continue
         pr, sha = item["pr"], item["sha"]
-        if head_of(item["repo"], pr) != sha:
+        found_head = head_of(item["repo"], pr)
+        if found_head != sha:
+            record(history, item, state="stale_head", found_head=found_head)
             continue
         try:
             review = json.loads(Path(item["review_file"]).read_text())
             payload(sha, review)
         except (OSError, ValueError, KeyError, TypeError) as error:
+            record(history, item, state="unreadable", error=str(error))
             notify(say("review_unreadable", pr=pr, author=item["author"], error=error))
             continue
         verdict = gate(project, "post_review", f"{pr}@{sha}", title=f"Post the review of PR #{pr} ({item['author']})?",
@@ -73,12 +140,32 @@ def run(state, gate, head_of, post, notify, *, projects, controls_path):
             keep.append(item)
         elif verdict == "go":
             try:
-                post(item["repo"], pr, sha, review)
+                response = post(item["repo"], pr, sha, review)
             except PostError as error:
+                record(history, item, state="refused", error=str(error))
                 notify(say("review_refused", pr=pr, author=item["author"], error=error, file=item["review_file"]))
                 continue
+            record(history, item, state="accepted", confirmed=False,
+                   review_id=response.get("id") if isinstance(response, dict) else None)
             notify(say("review_sent", pr=pr, author=item["author"]))
+        else:
+            record(history, item, state="declined")
     save(state, keep)
+    if confirm:
+        confirm_accepted(history, confirm)
+
+
+def confirm_accepted(history, confirm):
+    """Read accepted reviews back from GitHub; only this marks one confirmed. Never posts."""
+    for entry in load(history):
+        if entry["state"] != "accepted" or entry.get("confirmed") or entry.get("review_id") is None:
+            continue
+        try:
+            confirmed = bool(confirm(entry["repo"], entry["pr"], entry["sha"], entry["review_id"]))
+        except (subprocess.CalledProcessError, OSError, ValueError):
+            confirmed = False
+        if confirmed:
+            record(history, entry, confirmed=True)
 
 
 def repo_slug(repo):
@@ -99,3 +186,20 @@ def gh_post(repo, pr, sha, review):
                           cwd=repo, input=json.dumps(payload(sha, review)), capture_output=True, text=True)
     if done.returncode:
         raise PostError((done.stderr or done.stdout).strip()[-300:])
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        return {}
+
+
+def gh_confirm(repo, pr, sha, review_id):
+    """True when GitHub lists this review as submitted at the reviewed head."""
+    done = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{pr}/reviews/{review_id}"], cwd=repo,
+                          capture_output=True, text=True)
+    if done.returncode:
+        return False
+    try:
+        remote = json.loads(done.stdout)
+    except ValueError:
+        return False
+    return remote.get("commit_id") == sha and remote.get("state") not in (None, "PENDING")
