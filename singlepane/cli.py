@@ -1,4 +1,5 @@
 """The harness command line."""
+from contextlib import ExitStack
 import argparse
 import dataclasses
 import functools
@@ -806,7 +807,10 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
 
     def fill(record):
         try:
-            handled.extend(filler.fill(record["project"]))
+            with ExitStack() as held:     # the lock of each other project is taken without waiting: a project another process works in is left out
+                busy = {other.name for other in acting if other.name != record["project"]
+                        and not held.enter_context(event_inbox.hold(state_dir_of(other.repo), f"project:{other.name}", wait=False))}
+                handled.extend(filler.fill(busy))
         except Exception as error:     # the filler is halted: nothing more starts in this pass
             alarms.report(f"{record['project']}: planning or starting stopped: {type(error).__name__}: {error}")
     run_events.dispatch(acting, state_dir_of, run_events.queue_table(fill), notify, workers=machine.event_workers,

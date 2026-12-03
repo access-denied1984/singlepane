@@ -79,9 +79,9 @@ def kinds_then_order(candidates, facts):
 RULES = {"kinds_then_order": kinds_then_order}
 
 
-def next(queue, running, facts, project=None):
+def next(queue, running, facts, skip=()):
     """The entry to start now, or None. `queue`: the store's entries (only the `queued` ones are taken); `running`: the
-    entries that hold a slot; `project`: when given, only that project's entries may be picked."""
+    entries that hold a slot; `skip`: projects whose entries may not be picked now."""
     if facts.rule not in RULES:
         raise RuleError(f"unknown queue rule {facts.rule!r}; known: {', '.join(RULES)}")
     if len(running) + facts.outside >= facts.machine_limit:
@@ -91,7 +91,7 @@ def next(queue, running, facts, project=None):
         taken[entry["project"]] = taken.get(entry["project"], 0) + 1
     candidates = []
     for position, entry in enumerate(queue):
-        if entry["state"] != "queued" or (project is not None and entry["project"] != project):
+        if entry["state"] != "queued" or entry["project"] in skip:
             continue
         own, limit = facts.of(entry["project"]), facts.project_limits.get(entry["project"])
         if own.intake != "on" or entry["kind"] not in own.kinds:
@@ -102,15 +102,15 @@ def next(queue, running, facts, project=None):
     return RULES[facts.rule](candidates, facts)
 
 
-def reserve_next(store, facts, *, now, project=None):
+def reserve_next(store, facts, *, now, skip=()):
     """Picks with `next` and reserves the pick through the store; the reservation, or None when nothing may start. An entry
-    another dispatcher reserved in between is left out and the next candidate is tried. `project` limits the pick to
-    that project (`next`)."""
+    another dispatcher reserved in between is left out and the next candidate is tried. `skip` leaves projects out of the pick
+    (`next`)."""
     lost = set()
     while True:
         entries = store.entries()
         running = [e for e in entries if e["state"] == "running"]
-        chosen = next([e for e in entries if e["id"] not in lost], running, facts, project)
+        chosen = next([e for e in entries if e["id"] not in lost], running, facts, skip)
         if chosen is None:
             return None
         taken = store.reserve(chosen["id"], now=now, machine_limit=facts.machine_limit,

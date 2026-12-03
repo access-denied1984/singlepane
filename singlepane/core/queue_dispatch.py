@@ -36,12 +36,12 @@ class Filler:
         self.store, self.facts, self.launch, self.clock = store, facts, launch, clock
         self.guard, self.halted = threading.Lock(), False
 
-    def fill(self, project=None):
-        """The entries started now, in order; with `project` only that project's (the others wait for their own event)."""
+    def fill(self, skip=()):
+        """The entries started now, in order; the projects in `skip` (whose lock another process holds) are left out."""
         started = []
         with self.guard:
             while not self.halted:
-                entry = queue_rule.reserve_next(self.store, self.facts, now=self.clock(), project=project)
+                entry = queue_rule.reserve_next(self.store, self.facts, now=self.clock(), skip=skip)
                 if entry is None:
                     break
                 token = entry["token"]
