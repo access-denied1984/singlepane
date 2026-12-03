@@ -1124,6 +1124,20 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
     return s
 
 
+def leave_gone_stack(state_dir, s, worktree):
+    """A run stacked on PRs whose lowest branch is gone from the remote (that PR merged and its branch was deleted)
+    moves to the target: the PR opens against it, with no stack. An unreadable remote changes nothing."""
+    lowest = s["stacked_prs"][0]["branch"]
+    listed = subprocess.run(["git", "-C", str(worktree), "ls-remote", "--heads", "origin", lowest],
+                            capture_output=True, text=True)
+    if listed.returncode or listed.stdout.strip():
+        return
+    git(worktree, "fetch", "-q", "origin", s["target"])
+    base = f"origin/{s['target']}"
+    write(state_dir, s, base=base, base_sha=git(worktree, "rev-parse", "--short", base), stacked_prs=[],
+          stack_left={"branch": lowest, "prs": [p["number"] for p in s["stacked_prs"]]})
+
+
 def take_in_remote_branch(project, s, worktree, base, state_dir=None):
     """Before a push: when `origin/<branch>` has commits the worktree lacks (the stack sync, a colleague), merge it with
     an ordinary merge commit, never a rebase or a force, and run the check on the result. Returns None when the
@@ -1781,6 +1795,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
                                  f"base `{s['retirement_base']}` and head `{head}`. Request that review again.", notify)
         s["retirement_reviewed_head"] = head
         write(state_dir, s)
+    if s.get("stacked_prs") and not local:
+        leave_gone_stack(state_dir, s, worktree)
     if batch and local_delivery.batch_merged(project, s, head):
         return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if local and not batch and local_delivery.merged_in(project.repo, s["target"], head):
@@ -2180,6 +2196,11 @@ def follow_route(project, state_dir, s, shown, pick, notify):
     """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
     result. True when the run waits or changed; False when the delivery goes on."""
     waiting = s.get("route_wait")
+    if waiting and waiting["role"] not in graph_of(project).roles:
+        alarms.report(f"{s['id']}: the pending route waits for the role {waiting['role']}, which the graph of "
+                      f"{project.name} does not have; dropped, the delivery goes on")
+        write(state_dir, s, route_wait=None)
+        waiting = None
     if waiting:
         routed = board_task(waiting["task"])
         status = routed["task"]["status"]
