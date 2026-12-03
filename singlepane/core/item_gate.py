@@ -305,11 +305,15 @@ def last_note(shown):
     return ""
 
 
-def to_owner(state_dir, s, notify, found, why):
+def to_owner(state_dir, s, notify, found, why, **owed):
+    """The run goes to the owner in one write: `owed` (the fields the hand-over settles, such as a cleared
+    `route_start` or the `step`) is stored together with the phase, so an interruption never leaves one without
+    the other."""
     from . import kanban_run
-    s.update(phase="WAITING_OWNER", items_waiting=True, error=why)
-    s.pop("awaiting", None)
-    kanban_run.write(state_dir, s)
+    held = {key: value for key, value in s.items() if key != "awaiting"}
+    kanban_run.write(state_dir, held, phase="WAITING_OWNER", items_waiting=True, error=why, **owed)
+    s.clear()
+    s.update(held)
     names = ", ".join(sorted({i["id"] for i in found["waiting"]}))
     notify(language.say("item_gate_question", ref=s["ref"], title=s["title"], names=names))
     return s["phase"]

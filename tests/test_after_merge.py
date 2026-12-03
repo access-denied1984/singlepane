@@ -277,6 +277,29 @@ class Merged(unittest.TestCase):
         self.assertIn("route:" + task, [i["id"] for i in self.owner_items()["items"]])
         self.assertEqual(s["after_merge"]["index"], 0)
 
+    def test_a_route_with_no_profile_interrupted_while_the_run_goes_to_the_owner_is_not_lost(self):
+        self.run_with(["auditor", "linter"], on_dirty="lead")
+        self.merge()
+        task = self.state()["route_wait"]["task"]
+        real_profile, real_save = kanban_run.role_profile, kanban_run.save
+
+        def nobody(project, s, role, pick=None):
+            return None if role == "lead" else real_profile(project, s, role, pick)
+
+        def stopped(state_dir, record):
+            if record.get("phase") == "WAITING_OWNER":
+                raise OSError("the process stopped on the way to the owner")
+            return real_save(state_dir, record)
+        with mock.patch.object(kanban_run, "role_profile", nobody), mock.patch.object(kanban_run, "save", stopped):
+            self.done(task, "dirty", findings=["x.py:1 leaks"])      # the handler reports the failure and goes on
+        s = self.state()
+        self.assertEqual((s["phase"], s["route_start"]["role"], s["after_merge"]["index"]), ("MERGED", "lead", 0))
+        with mock.patch.object(kanban_run, "role_profile", nobody):
+            self.resume()
+        s = self.state()
+        self.assertEqual((s["phase"], s.get("route_start"), s.get("route_wait")), ("WAITING_OWNER", None, None))
+        self.assertEqual(s["after_merge"]["index"], 0)
+
     def test_a_checkout_made_before_the_commit_was_stored_does_not_stop_the_start(self):
         self.run_with(["auditor"])
         real = kanban_run.merged_checkout

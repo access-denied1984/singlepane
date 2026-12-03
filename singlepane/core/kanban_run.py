@@ -2124,8 +2124,8 @@ def start_after_merge(project, state_dir, s, pick, notify):
     if profile is None:
         found = owner_item(project, state_dir, s, f"after-merge:{role}", role, "not run: no profile",
                            f"No profile can run {role} on the merged {due['base']}.", [])
-        write(state_dir, s, after_merge={**due, "owner": True}, step="owner", expect=f"a profile to run {role}")
-        item_gate.to_owner(state_dir, s, notify, {"waiting": [found]}, f"no profile for {role} after the merge")
+        item_gate.to_owner(state_dir, s, notify, {"waiting": [found]}, f"no profile for {role} after the merge",
+                           after_merge={**due, "owner": True}, step="owner", expect=f"a profile to run {role}")
         return True
     due = {**due, "at": merged_commit(project, s, due)}
     write(state_dir, s, after_merge=due)        # the exact commit is owed before the checkout is made
@@ -2253,10 +2253,11 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
         write(state_dir, s, **base, phase="DECLINED", step="run_end")
         return True
     item = owner_item(project, state_dir, s, source, role.name, verdict or "no verdict", summary, go_on)
-    write(state_dir, s, **base, route_start=None, step="owner", expect="the owner's decision on the result of " + role.name,
-          **({"after_merge": {**after_merge, "owner": True}} if after_merge else {}))
+    write(state_dir, s, **base)
     item_gate.to_owner(state_dir, s, notify, {"waiting": [item]},
-                       f"{role.name} routed its result to the owner (board task {source})")
+                       f"{role.name} routed its result to the owner (board task {source})",
+                       route_start=None, step="owner", expect="the owner's decision on the result of " + role.name,
+                       **({"after_merge": {**after_merge, "owner": True}} if after_merge else {}))
     return True
 
 
@@ -2271,11 +2272,11 @@ def follow_route(project, state_dir, s, shown, pick, notify):
         due = s.get("after_merge") if s["phase"] == "MERGED" else None
         item = owner_item(project, state_dir, s, owed["source"], was.get("role") or owed["role"],
                           was.get("verdict") or "no verdict", was.get("summary") or "", owed["findings"])
-        write(state_dir, s, route_start=None, step="owner",
-              expect="the owner's decision on the result of " + (was.get("role") or owed["role"]),
-              **({"after_merge": {**due, "owner": True}} if due else {}))
         item_gate.to_owner(state_dir, s, notify, {"waiting": [item]},
-                           f"{owed['role']} has no profile to run the route of {owed['source']}")
+                           f"{owed['role']} has no profile to run the route of {owed['source']}",
+                           route_start=None, step="owner",
+                           expect="the owner's decision on the result of " + (was.get("role") or owed["role"]),
+                           **({"after_merge": {**due, "owner": True}} if due else {}))
         return True
     waiting = s.get("route_wait")
     if waiting:
