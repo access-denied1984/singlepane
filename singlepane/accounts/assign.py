@@ -114,19 +114,20 @@ def pick_pair(pools, usage, now, limits, worker=None, reviewer=None, other_accou
     return pools[writer].profile, pools[partner("reviewer", writer)].profile
 
 
-def pick_qa(pools, usage, now, limits, taken=(), busy=()):
+def pick_qa(pools, usage, now, limits, taken=(), busy=(), role="qa"):
     """The profile of the QA of the step `qa`: the QA is a role, an account only runs it. The least busy open pool
     among those whose profile wrote or reviewed nothing of the work (`taken`); when every open pool did, the least busy
-    of them: the task is a session of its own, neither the author's nor the reviewer's."""
+    of them: the task is a session of its own, neither the author's nor the reviewer's. `role` names another role of the
+    project's roles that is run the same way: a pool's `roles` keep it from the roles it is not listed for."""
     order = [name for name, pool in pools.items() if pool.profile and not pool.by_name_only]
     reasons = {name: _verdict(usage[name], now, limits) for name in order if name in usage}
     free = _free_of(pools, order, busy)
     reasons.update({name: (False, f"at its concurrency of {pools[name].concurrency}")
                     for name in order if name in reasons and reasons[name][0] and name not in free})
-    open_pools = [name for name in order if reasons.get(name, (False,))[0] and _may(pools[name], "qa")]
+    open_pools = [name for name in order if reasons.get(name, (False,))[0] and _may(pools[name], role)]
     if not open_pools:
         closed = "; ".join(f"{name}: {reason}" for name, (_, reason) in reasons.items()) or "no pool could be read"
-        raise AssignError(f"no open pool for the QA ({closed})")
+        raise AssignError(f"no open pool for the {'QA' if role == 'qa' else role} ({closed})")
     free = [name for name in open_pools if pools[name].profile not in set(taken)] or open_pools
     best = min(free, key=lambda name: (round(_pressure(usage[name], now, limits), 6), order.index(name)))
     return pools[best].profile

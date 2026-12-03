@@ -910,6 +910,331 @@ class KanbanRun(unittest.TestCase):
             created = [" ".join(c) for c in self.calls() if c[:2] == ["kanban", "create"]][-1]
             self.assertEqual("approved_commit" in created, expected, mode)
 
+    # ---- the merge condition of the workflow (core/merge_condition.py)
+
+    HEAD = "abc123def456"
+
+    def condition(self, **merge):
+        """The project with `[workflow.merge]` set as given and the run's own approval (`approver = run`)."""
+        document = workflow.build(project={"merge": {"approver": "run", **merge}}, project_name="p")
+        self.project = replace(self.project, workflow=document)
+
+    def verdict(self, verdict, head, started=10, outcome="completed", **meta):
+        return {"profile": "reviewer", "outcome": outcome, "started_at": started,
+                "metadata": {"verdict": verdict, "head": head, **meta}}
+
+    def condition_sweep(self, runs=(), head=None, gate="go", **view):
+        self.board_set("t_1", "done", runs=list(runs))
+        return self.sweep_with({"reviewDecision": "", "reviews": [], "headRefOid": head or self.HEAD, **view}, gate)
+
+    def test_an_orchestrator_accept_alone_merges_when_the_workflow_lists_it(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"], ["orchestrator:accept"]])
+        self.assertEqual(self.condition_sweep(), [])
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(self.merged, [(1, self.HEAD)])
+        self.assertEqual([r["role"] + ":" + r["verdict"] for r in kanban_run.load(self.state_dir, "nt-7")["results"]],
+                         ["orchestrator:accept"])
+
+    def test_the_shipped_defaults_merge_a_pr_with_only_an_orchestrator_accept(self):
+        self.opened_run()
+        self.project = replace(self.project, merge_approval="run_review")       # no `[workflow.merge]` anywhere
+        self.assertEqual(self.condition_sweep(), [])
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.assertEqual(self.condition_sweep(gate="go"), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(self.merged, [(1, self.HEAD)])
+
+    def test_an_accept_of_another_head_does_not_count(self):
+        self.opened_run()
+        self.condition(requires=[["orchestrator:accept"]])
+        kanban_run.accept_head(self.state_dir, "nt-7", "01d123def456")
+        self.assertEqual(self.condition_sweep(), [])
+
+    def test_a_group_needs_all_its_pairs(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go", "orchestrator:accept"]])
+        self.assertEqual(self.condition_sweep([self.verdict("go", self.HEAD)]), [])
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.assertEqual(self.condition_sweep([self.verdict("go", self.HEAD)]), [("merge", f"1@{self.HEAD}")])
+
+    def test_a_later_no_go_cancels_an_earlier_go_on_the_same_head(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]])
+        runs = [self.verdict("go", self.HEAD, 10), self.verdict("no_go", self.HEAD, 20)]
+        self.assertEqual(self.condition_sweep(runs), [])
+        self.assertEqual(self.condition_sweep([*runs, self.verdict("go", self.HEAD, 30)]),
+                         [("merge", f"1@{self.HEAD}")])
+
+    def test_a_go_only_counts_for_the_head_it_names(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]])
+        self.assertEqual(self.condition_sweep([self.verdict("go", "01d123def456")]), [])
+        self.assertEqual(self.merged, [])
+
+    def base_merge(self, **changes):
+        record = {"commit": self.HEAD, "parents": ["p1p1p1", "b1b1b1"], "conflicts": False, "regenerated": False,
+                  "base": "master", "base_head": "b1b1b1", "at": "2026-12-03T10:00:00Z"}
+        kanban_run.store_base_merge(self.state_dir, "feat/nt-7/make-x-fast", {**record, **changes})
+
+    def kept(self, after_push="keep_if_clean_base_merge", **changes):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], after_push=after_push)
+        self.base_merge(**changes)
+        return self.condition_sweep([self.verdict("go", "p1p1p1")])
+
+    def test_a_clean_base_merge_keeps_the_approval_of_its_first_parent(self):
+        self.assertEqual(self.kept(), [("merge", f"1@{self.HEAD}")])
+
+    def test_a_merge_with_a_conflict_a_regeneration_or_another_base_loses_the_approval(self):
+        for changes in ({"conflicts": True}, {"regenerated": True}, {"base_head": "other1"}, {"base": "feat/a"},
+                        {"parents": ["zzzzzz", "b1b1b1"]}, {"parents": ["p1p1p1"]}):
+            with self.subTest(changes=changes):
+                self.setUp()
+                self.assertEqual(self.kept(**changes), [])
+                self.assertEqual(self.merged, [])
+
+    def test_after_push_reset_does_not_keep_a_clean_base_merge(self):
+        self.assertEqual(self.kept(after_push="reset"), [])
+
+    def test_a_kept_approval_is_cancelled_by_a_no_go_on_the_merge(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], after_push="keep_if_clean_base_merge")
+        self.base_merge()
+        runs = [self.verdict("go", "p1p1p1", 10), self.verdict("no_go", self.HEAD, 20)]
+        self.assertEqual(self.condition_sweep(runs), [])
+
+    def delta_creates(self):
+        return [c for c in self.calls() if c[:2] == ["kanban", "create"] and "reviewer" in c]
+
+    def test_a_push_after_the_approval_gets_one_delta_review_and_merges_on_its_go(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        approved = [self.verdict("go", "01d123def456", 10)]
+        self.assertEqual(self.condition_sweep(approved), [])
+        self.assertEqual(self.condition_sweep(approved), [])
+        created = self.delta_creates()
+        self.assertEqual(len(created), 1)
+        body = created[0][created[0].index("--body") + 1]
+        self.assertIn("01d123def456", body)
+        self.assertIn(self.HEAD, body)
+        self.assertEqual(self.merged, [])
+        delta = self.verdict("go", self.HEAD, 30)
+        self.board_set("t_2", "done", runs=[delta])
+        self.assertEqual(self.condition_sweep(approved), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(len(self.delta_creates()), 1)
+        kept = [r for r in kanban_run.load(self.state_dir, "nt-7")["results"] if r["head"] == self.HEAD]
+        self.assertEqual([(r["role"], r["verdict"], r["from_head"]) for r in kept], [("reviewer", "go", "01d123def456")])
+
+    def test_a_delta_review_that_says_no_go_blocks_the_merge(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        approved = [self.verdict("go", "01d123def456", 10)]
+        self.condition_sweep(approved)
+        self.board_set("t_2", "done", runs=[self.verdict("no_go", self.HEAD, 30)])
+        self.assertEqual(self.condition_sweep(approved), [])
+        self.assertEqual(self.merged, [])
+
+    def test_a_full_review_names_no_earlier_head(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:full")
+        self.condition_sweep([self.verdict("go", "01d123def456", 10)])
+        created = self.delta_creates()
+        body = created[0][created[0].index("--body") + 1]
+        self.assertNotIn("01d123def456", body)
+        self.assertIn(self.HEAD, body)
+
+    def test_an_owner_reset_opens_one_owner_item_and_no_review_task(self):
+        from singlepane.core.items import Store
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="owner")
+        approved = [self.verdict("go", "01d123def456", 10)]
+        self.condition_sweep(approved)
+        self.condition_sweep(approved)
+        ids = [i["id"] for i in Store(self.state_dir).read("run:nt-7")["items"]]
+        self.assertEqual(ids, [f"merge-reset:{self.HEAD}"])
+        self.assertEqual(self.delta_creates(), [])
+
+    def test_a_pr_never_approved_gets_no_review_task_from_a_reset(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        self.assertEqual(self.condition_sweep([]), [])
+        self.assertEqual(self.delta_creates(), [])
+
+    def test_a_head_that_moved_before_the_merge_is_not_merged(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        self.board_set("t_1", "done", runs=[self.verdict("go", self.HEAD)])
+        heads = iter([self.HEAD, "m0ved123456"])
+        view = lambda repo, url: {"state": "OPEN", "isDraft": False, "reviewDecision": "", "reviews": [],
+                                  "mergeStateStatus": "CLEAN", "baseRefName": "master", "number": 1,
+                                  "headRefOid": next(heads)}
+        kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
+                         open_pr=self.open_pr, pr_view=view, gate=lambda *a, **kw: "go",
+                         merge=lambda repo, number, sha: self.merged.append((number, sha)))
+        self.assertEqual(self.merged, [])
+        self.assertEqual(len(self.delta_creates()), 1)
+
+    def test_the_workflow_falls_back_to_the_old_keys_per_project(self):
+        from singlepane.core import merge_condition
+        run_review = replace(self.project, merge_approval="run_review")
+        github = replace(self.project, merge_approval="github")
+        self.assertEqual((merge_condition.effective(run_review, "auto").mode, merge_condition.effective(run_review).approver),
+                         ("auto", "run"))
+        self.assertEqual((merge_condition.effective(github, "ask").mode, merge_condition.effective(github).approver),
+                         ("ask", "github"))
+        document = workflow.build(project={"merge": {"mode": "auto", "approver": "github"}}, project_name="p")
+        own = merge_condition.effective(replace(run_review, workflow=document), "ask")
+        self.assertEqual((own.mode, own.approver, own.mode_set), ("auto", "github", True))
+
+    def test_an_old_completion_with_an_approved_commit_reads_as_a_reviewer_go(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]])
+        self.assertEqual(self.condition_sweep([self.go()]), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["results"][0]["verdict"], "go")
+
+    def test_the_old_keys_still_decide_when_the_workflow_sets_nothing(self):
+        self.assertEqual(self.run_review_sweep([self.go()]), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(self.run_review_sweep([self.go()], merge_approval="github"), [])
+
+    # ---- the roles of the condition other than the reviewer, and the old github approver
+
+    def with_qa(self, **merge):
+        """The project's roles get a `qa` after the reviewer; the workflow's merge settings are as given."""
+        from singlepane.settings import roles as role_data
+        graph = role_data.parse_graph("qa", {
+            "worker": {"brief": "roles/worker.md", "verdicts": ["done"]},
+            "reviewer": {"brief": "roles/reviewer.md", "after": "worker", "verdicts": ["go", "no_go", "escalate"],
+                         "on": {"no_go": "worker"}},
+            "qa": {"brief": "roles/qa.md", "after": "reviewer", "verdicts": ["pass", "fail"], "on": {"fail": "worker"}}})
+        self.condition(**merge)
+        self.project = replace(self.project, roles=graph)
+
+    def qa_run(self, verdict, head, started=10, **meta):
+        return {"id": 500 + started, "profile": "qa-p", "outcome": "completed", "started_at": started,
+                "ended_at": started + 1, "metadata": {"verdict": verdict, "head": head, **meta}}
+
+    def qa_attempt(self, task, runs):
+        """A board task of the role `qa` that the run holds as an attempt."""
+        tasks = json.loads(self.board.read_text())
+        tasks[task] = {"task": {"id": task, "status": "done"}, "runs": runs, "events": []}
+        self.board.write_text(json.dumps(tasks))
+        kanban_run.write(self.state_dir, kanban_run.load(self.state_dir, "nt-7"), attempt={"role": "qa", "board_task": task})
+
+    def creates_for(self, profile):
+        return [c for c in self.calls() if c[:2] == ["kanban", "create"] and c[c.index("--assignee") + 1] == profile]
+
+    def test_the_result_of_a_role_other_than_the_reviewer_counts_for_its_head(self):
+        self.opened_run()
+        self.with_qa(requires=[["qa:pass"]], on_reset="owner")
+        self.qa_attempt("t_q1", [self.qa_run("fail", "01d123def456")])
+        self.assertEqual(self.condition_sweep(), [])
+        self.qa_attempt("t_q2", [self.qa_run("pass", self.HEAD, 20)])
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual([(r["role"], r["verdict"], r["head"]) for r in kanban_run.load(self.state_dir, "nt-7")["results"]],
+                         [("qa", "fail", "01d123def456"), ("qa", "pass", self.HEAD)])
+
+    def test_a_later_fail_of_that_role_cancels_its_pass(self):
+        self.opened_run()
+        self.with_qa(requires=[["qa:pass"]], on_reset="owner")
+        self.qa_attempt("t_q1", [self.qa_run("pass", self.HEAD, 10), self.qa_run("fail", self.HEAD, 20)])
+        self.assertEqual(self.condition_sweep(), [])
+
+    def test_a_reset_to_another_role_makes_one_attempt_of_that_role_and_merges_on_its_pass(self):
+        from unittest import mock
+        from singlepane.core import local_delivery
+        self.opened_run()
+        self.with_qa(requires=[["qa:pass"]], on_reset="qa:delta")
+        self.qa_attempt("t_q1", [self.qa_run("pass", "01d123def456")])
+        asked = []
+        def pick(taken, *a, role="qa", **kw):
+            asked.append((role, set(taken)))
+            return "qa-p"
+        with mock.patch.object(local_delivery, "choose_qa", pick):
+            self.assertEqual(self.condition_sweep(), [])
+            self.assertEqual(self.condition_sweep(), [])
+        [created] = self.creates_for("qa-p")
+        self.assertEqual(self.creates_for("reviewer"), [])
+        self.assertEqual([role for role, _ in asked], ["qa"])
+        self.assertEqual(asked[0][1], {"worker", "reviewer"})
+        body = created[created.index("--body") + 1]
+        for part in ("01d123def456", self.HEAD, "qa: ", "pass", "roles/qa.md"):
+            self.assertIn(part, body)
+        task = kanban_run.load(self.state_dir, "nt-7")["resets"][self.HEAD]["task"]
+        self.assertEqual([a["role"] for a in kanban_run.load(self.state_dir, "nt-7")["attempts"] if a["board_task"] == task],
+                         ["qa"])
+        self.board_set(task, "done", runs=[self.qa_run("pass", self.HEAD, 30)])
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+        kept = [r for r in kanban_run.load(self.state_dir, "nt-7")["results"] if r["head"] == self.HEAD]
+        self.assertEqual([(r["role"], r["verdict"], r["from_head"]) for r in kept], [("qa", "pass", "01d123def456")])
+
+    def test_a_reset_to_a_role_the_roles_lack_goes_to_the_owner(self):
+        from singlepane.core.items import Store
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="docs:full")
+        self.condition_sweep([self.verdict("go", "01d123def456", 10)])
+        self.assertEqual([i["id"] for i in Store(self.state_dir).read("run:nt-7")["items"]], [f"merge-reset:{self.HEAD}"])
+        self.assertEqual(self.delta_creates(), [])
+
+    def test_a_delta_review_that_names_another_head_does_not_approve_it(self):
+        later = "c0c0c0c0c0c0"
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        approved = [self.verdict("go", "01d123def456", 10)]
+        self.condition_sweep(approved)                          # the delta task for HEAD is t_2
+        self.board_set("t_2", "done", runs=[self.verdict("go", later, 30)])
+        self.assertEqual(self.condition_sweep(approved, head=later), [])      # it reviewed HEAD, not `later`
+        self.assertEqual(self.merged, [])
+        self.assertEqual(len(self.delta_creates()), 2)         # `later` got its own delta
+        self.board_set("t_2", "done", runs=[self.verdict("go", self.HEAD, 30)])
+        self.assertEqual(self.condition_sweep(approved), [("merge", f"1@{self.HEAD}")])
+
+    def test_a_project_of_the_old_github_approver_takes_the_workflow_condition(self):
+        self.opened_run()                       # merge_approval = github: the old default
+        self.assertEqual(self.condition_sweep(), [])
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+
+    def test_an_explicit_requires_replaces_githubs_approval_for_that_project_too(self):
+        self.opened_run()
+        document = workflow.build(project={"merge": {"requires": [["orchestrator:accept"]]}}, project_name="p")
+        self.project = replace(self.project, workflow=document)
+        self.assertEqual(self.sweep_with({"reviewDecision": "APPROVED", "reviews": []}, "go"), [])
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+
+    def test_githubs_approval_of_the_head_still_merges_under_the_defaults(self):
+        self.opened_run()
+        self.assertEqual(self.sweep_with({}, "go"), [("merge", f"1@{self.HEAD}")])
+
+    def test_a_github_rejection_holds_against_an_accept_for_both_old_values(self):
+        for old in ("github", "run_review"):
+            with self.subTest(old=old):
+                self.setUp()
+                self.opened_run()
+                self.project = replace(self.project, merge_approval=old)
+                kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+                self.assertEqual(self.condition_sweep(reviewDecision="CHANGES_REQUESTED"), [])
+
+    def test_a_github_approval_of_an_earlier_head_gets_the_workflow_reset_role_and_its_result_counts(self):
+        self.opened_run()
+        self.condition(approver="github", requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        reviews = [{"author": {"login": "a"}, "state": "APPROVED", "commit": {"oid": "01d123def456"}}]
+        info = {"reviewDecision": "", "reviews": reviews}
+        self.board_set("t_1", "done")
+        self.assertEqual(self.sweep_with(info, "go"), [])
+        self.assertEqual(len(self.delta_creates()), 1)
+        task = kanban_run.load(self.state_dir, "nt-7")["resets"][self.HEAD]["task"]
+        self.assertEqual(self.sweep_with(info, "go"), [])
+        self.board_set(task, "done", runs=[self.verdict("go", self.HEAD, 30)])
+        self.assertEqual(self.sweep_with(info, "go"), [("merge", f"1@{self.HEAD}")])
+
+    def test_under_githubs_approval_a_review_task_that_is_no_reset_still_does_not_approve(self):
+        self.opened_run()
+        self.condition(approver="github", requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        self.board_set("t_1", "done", runs=[self.verdict("go", self.HEAD, 10)])
+        self.assertEqual(self.sweep_with({"reviewDecision": "", "reviews": []}, "go"), [])
+
     # ---- the clone follows a merge
 
     def merged_sweep(self, fast_forward, base="master"):
@@ -1087,7 +1412,7 @@ class FixPr(KanbanRun):
         self.addCleanup(setattr, kanban_run, "git", real_git)
         return seen
 
-    def sync_run(self, merged=True):
+    def sync_run(self, merged=True, regenerate=False):
         (self.repo / "x.py").write_text("x = 4\n")
         git(self.repo, *ID, "commit", "-q", "-am", "master moves x")
         git(self.repo, "push", "-q", "origin", "master")
@@ -1097,9 +1422,15 @@ class FixPr(KanbanRun):
                                why="conflict", detail="x.py")
         tree = Path(s["worktree"])
         subprocess.run(["git", "-C", str(tree), *ID, "merge", "-q", "origin/master"], capture_output=True)
-        (tree / "x.py").write_text("x = 5\n")
+        if regenerate:      # the conflict is still open: the project's command resolves it, then the worker commits
+            self.assertTrue(git(tree, "ls-files", "--unmerged"))
+            self.regenerate(s)
+        else:
+            (tree / "x.py").write_text("x = 5\n")
         git(tree, "add", "x.py")
         git(tree, *ID, "commit", "-q", "--no-edit")
+        if regenerate:
+            self.mark_regenerated(s)
         if merged:
             (tree / "ok.flag").write_text("")
         self.board_set(s["tasks"][-1], "done")
@@ -1119,6 +1450,82 @@ class FixPr(KanbanRun):
                          ("sync", "run_end", head, 9))
         [attempt] = disk["attempts"]
         self.assertEqual((attempt["state"], attempt["pr_head"], bool(attempt["ended_at"])), ("done", head, True))
+
+    def pr_run(self):
+        kanban_run.save(self.state_dir, {"id": "nt-pr9", "phase": "PR_OPEN", "tasks": [], "branch": "feat/nt-7/x"})
+
+    def test_a_sync_merge_is_recorded_on_the_run_of_the_pr_with_its_conflict(self):
+        self.pr_run()
+        s = self.sync_run()
+        self.assertEqual(kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append), "SYNCED")
+        [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
+        master = git(self.dir / "origin.git", "rev-parse", "master")
+        self.assertEqual((record["commit"], record["parents"][1], record["base"], record["base_head"], record["conflicts"],
+                          record["regenerated"]), (git(s["worktree"], "rev-parse", "HEAD"), master, "master", master, True, False))
+
+    def test_a_sync_merge_the_worker_resolved_by_hand_in_a_regenerated_path_is_not_recorded_as_regenerated(self):
+        self.project = replace(self.project, regenerate_on_conflict=({"paths": ("x.py",), "command": "true"},))
+        self.pr_run()
+        s = self.sync_run()
+        kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append)
+        [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
+        self.assertEqual((record["conflicts"], record["regenerated"]), (True, False))
+
+    def regenerate(self, s):
+        """The project's regeneration command, run in the tree while the conflicted merge is open."""
+        subprocess.run(self.project.regenerate_on_conflict[0]["command"], shell=True, cwd=s["worktree"], check=True)
+        self.assertEqual((Path(s["worktree"]) / "x.py").read_text(), "x = 5\n")
+
+    def mark_regenerated(self, s):
+        """The mark command the worker's brief gives (read from the brief, so the test follows what the worker is told)."""
+        pr = {"number": 9, "title": "t", "headRefName": "feat/nt-7/x", "baseRefName": "master"}
+        brief = kanban_run.sync_brief(self.project, pr, s, "conflict", "x.py")
+        [line] = [l for l in brief.splitlines() if "committing the merge:" in l]
+        subprocess.run(line.split("committing the merge: ")[1].split("`")[1], shell=True, cwd=s["worktree"], check=True)
+
+    def regenerating_project(self):
+        self.project = replace(self.project, regenerate_on_conflict=(
+            {"paths": ("x.py",), "command": "echo 'x = 5' > x.py"},))
+
+    def test_a_sync_merge_marked_by_the_worker_after_running_the_regeneration_is_recorded_as_regenerated(self):
+        self.regenerating_project()
+        self.pr_run()
+        s = self.sync_run(regenerate=True)
+        kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append)
+        [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
+        self.assertEqual((record["conflicts"], record["regenerated"]), (True, True))
+
+    def test_a_regeneration_mark_of_a_merge_the_worker_redid_by_hand_is_stale_and_not_recorded(self):
+        self.regenerating_project()
+        self.pr_run()
+        s = self.sync_run(regenerate=True)
+        tree = Path(s["worktree"])
+        git(tree, "reset", "-q", "--hard", "HEAD^1")
+        subprocess.run(["git", "-C", str(tree), *ID, "merge", "-q", "origin/master"], capture_output=True)
+        (tree / "x.py").write_text("x = 6\n")
+        git(tree, "add", "x.py")
+        git(tree, *ID, "commit", "-q", "--no-edit")
+        kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append)
+        [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
+        self.assertEqual((record["conflicts"], record["regenerated"]), (True, False))
+
+    def test_the_pull_after_a_rejected_push_is_recorded_on_the_run_of_the_pr(self):
+        self.pr_run()
+        s = self.sync_run()
+        merged = git(s["worktree"], "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "feat/nt-7/x")
+        (self.repo / "y.py").write_text("y = 1\n")
+        git(self.repo, "add", "y.py")
+        git(self.repo, *ID, "commit", "-q", "-m", "colleague pushes")
+        git(self.repo, "push", "-q", "origin", "feat/nt-7/x")
+        pushed = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "master")
+        self.assertEqual(kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append), "SYNCED")
+        records = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
+        pull = next(r for r in records if r["base"] == "feat/nt-7/x")
+        self.assertEqual((pull["parents"], pull["commit"]), ([merged, pushed], git(s["worktree"], "rev-parse", "HEAD")))
+        self.assertEqual((pull["conflicts"], pull["regenerated"]), (False, False))
+        self.assertEqual(len(records), 2)
 
     def test_a_sync_run_whose_check_fails_settles_the_attempt_and_starts_the_next(self):
         s = self.sync_run(merged=False)

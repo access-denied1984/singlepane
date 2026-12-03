@@ -244,6 +244,26 @@ def project_rules(projects):
     return check
 
 
+def deprecated_merge_keys(projects, controls_file):
+    """The old merge keys, `merge_approval` of a project and `approvals.merge` of the controls, are replaced by
+    `merge.approver` and `merge.mode` of the workflow; they still decide where the workflow does not set the new ones. They are reported wherever they are set, whatever
+    their value and whether or not the new key is set too."""
+    def check():
+        found = [f"{p.name}: merge_approval = {p.merge_approval!r} (use [workflow.merge] approver)" for p in projects
+                 if getattr(p, "merge_approval_set", False)]
+        try:
+            stored = json.loads(Path(controls_file).read_text()) if controls_file else {}
+        except (OSError, ValueError):
+            stored = {}
+        scopes = {"all projects": stored.get("approvals") or {},
+                  **{name: (own or {}).get("approvals") or {} for name, own in (stored.get("per_project") or {}).items()
+                     if isinstance(own, dict)}}
+        found += [f"{scope}: approvals.merge = {values['merge']!r} in the controls (use [workflow.merge] mode)"
+                  for scope, values in scopes.items() if isinstance(values, dict) and "merge" in values]
+        return not found, "deprecated, still read: " + "; ".join(found)
+    return check
+
+
 def orchestrator_answers():
     code, tasks = run_json("hermes", "kanban", "list", "--json")
     if code:
@@ -302,7 +322,7 @@ def harness_import():
     return code == 0, "" if code == 0 else f"import singlepane.api fails outside the clone: {out[-200:]}"
 
 
-def checks(machine):
+def checks(machine, controls_file=None):
     profiles = sorted({pool.profile for pool in machine.pools.values() if pool.profile})
     out = [("singlepane command", True, harness_command),
            ("singlepane import", True, harness_import),
@@ -311,6 +331,7 @@ def checks(machine):
            ("webhook route", True, webhook_route),
            ("worker hooks", True, worker_hooks(profiles)),
            ("project rules", True, project_rules(list(machine.projects.values()))),
+           ("deprecated merge keys", False, deprecated_merge_keys(list(machine.projects.values()), controls_file)),
            ("tick timer", False, tick_timer),
            ("GitHub watch", False, user_service("harness-watch")),
            ("desktop tab", False, desktop_copy),

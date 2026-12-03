@@ -243,7 +243,8 @@ class Handlers:
                 merged = kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
                                                    self.use("retarget")) \
                     and kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"),
-                                               self.use("merge"), latest)
+                                               self.use("merge"), latest,
+                                               reread=lambda: self.use("pr_view")(project.repo, kanban_run.pr_url(s)))
             except (subprocess.CalledProcessError, OSError) as error:
                 notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
             if merged:        # our own merge is recorded and followed now, not by a later pass

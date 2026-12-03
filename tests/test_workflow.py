@@ -41,8 +41,8 @@ class Loaded(unittest.TestCase):
         self.assertEqual(limits.reconcile.gap_factor, 2)
         self.assertEqual(limits.queue.order_fallback, "number")
         self.assertEqual((document.merge.mode, document.merge.approver, document.merge.after_push,
-                          document.merge.on_reset), ("ask", "run", "reset", "owner"))
-        self.assertEqual(document.merge.requires, (("reviewer:go",),))
+                          document.merge.on_reset), ("ask", "run", "keep_if_clean_base_merge", "reviewer:delta"))
+        self.assertEqual(document.merge.requires, (("reviewer:go",), ("orchestrator:accept",)))
 
     def test_the_project_overrides_the_machine_which_overrides_the_preset(self):
         machine = self.load('[defaults.workflow.limits.events]\nmax_failures = 4\nkeep_done = 100\n',
@@ -108,6 +108,15 @@ class Loaded(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, r"machine defaults.*limits\.events\.max_failures"):
             self.load('[defaults.workflow.limits.events]\nmax_failures = "many"\n', a='[workflow.limits.events]\nmax_failures = 2\n')
 
+    def test_the_merge_values_are_checked_by_their_own_choices(self):
+        for line in ('mode = "sometimes"', 'approver = "me"', 'after_push = "keep"', 'on_reset = "reviewer"',
+                     'on_reset = "reviewer:half"'):
+            with self.subTest(line=line):
+                with self.assertRaisesRegex(config.ConfigError, r"project a.*merge\."):
+                    self.load(a=f"[workflow.merge]\n{line}\n")
+        a = self.load(a='[workflow.merge]\non_reset = "qa:full"\nafter_push = "reset"\n').projects["a"].workflow
+        self.assertEqual((a.merge.on_reset, a.merge.after_push), ("qa:full", "reset"))
+
     def test_the_merge_table_is_validated_too(self):
         with self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.requires"):
             self.load(a='[workflow.merge]\nrequires = ["reviewer:go"]\n')
@@ -151,7 +160,7 @@ class Show(unittest.TestCase):
         self.assertEqual(values["limits.events.max_failures"], {"value": 2, "layer": "project a"})
         self.assertEqual(values["limits.verify.max_fixes"], {"value": 0, "layer": "machine defaults"})
         self.assertEqual(values["limits.events.backoff"], {"value": [60, 300, 900, 3600], "layer": "preset default"})
-        self.assertEqual(values["merge.requires"], {"value": [["reviewer:go"]], "layer": "preset default"})
+        self.assertEqual(values["merge.requires"], {"value": [["reviewer:go"], ["orchestrator:accept"]], "layer": "preset default"})
         self.assertEqual(set(values), set(workflow.PATHS))
 
     def test_another_project_keeps_its_own_values(self):

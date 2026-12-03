@@ -1010,6 +1010,12 @@ def run_kanban_command(args, machine):
             print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, "
                   f"{len(s.get('limitations') or [])} limitation(s) for the PR Notes")
             return 0
+        if args.action == "accept":
+            if not re.fullmatch(r"[0-9a-f]{40}", args.head):
+                raise kanban_run.KanbanError(f"{args.head!r} is not a full commit SHA")
+            kanban_run.accept_head(state_dir, args.run, args.head)
+            print(f"{args.run}: orchestrator:accept on {args.head}")
+            return 0
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
@@ -1499,6 +1505,10 @@ def main(argv=None):
                        ("accepted", "an accepted limitation: goes to the PR Notes"),
                        ("separate", "a separate card: goes to the PR Notes")):
         kb_decide.add_argument(f"--{name}", default="", metavar="N[,N]", help=f"finding numbers (from 1): {what}")
+    kb_accept = kb_actions.add_parser("accept", help="the orchestrator's decision to accept a PR head: `orchestrator:accept` "
+                                      "on that head, which `merge.requires` may list")
+    kb_accept.add_argument("run")
+    kb_accept.add_argument("head", help="the full SHA of the PR head")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
     sweep = kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
@@ -1591,7 +1601,7 @@ def main(argv=None):
             poll_cards(machine, mode_path(args.config), force=args.force)
             return 0
         if args.command == "doctor":
-            result = doctor.run(doctor.checks(machine))
+            result = doctor.run(doctor.checks(machine, controls_path(args.config)))
             for problem in result["problems"]:
                 print(f"{'✗' if problem['blocking'] else '!'} {problem['name']}: {problem['detail']}")
             print("ok" if not result["problems"] else ("new cards stop" if result["stop"] else "warnings only"))

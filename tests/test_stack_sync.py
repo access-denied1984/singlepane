@@ -2,6 +2,7 @@
 """Keeping our PR stacks up to date: a PR whose base moved on gets the base merged in (an ordinary merge, checked,
 pushed), lower PRs first; a conflict or a failed check goes to a worker once; an approved PR is left alone unless
 GitHub needs it updated (behind the release, or in conflict)."""
+import json
 import sys
 import tempfile
 import unittest
@@ -183,6 +184,37 @@ class RealGitOnARepo(unittest.TestCase):
         self.assertFalse(self.git.is_behind(self.pr))
         self.assertEqual(sh(self.origin, "show", "feat:a.txt"), "2")
 
+    def run_of_the_branch(self):
+        from singlepane.core import kanban_run
+        state = kanban_run.state_dir_of(self.repo)
+        (state / "kanban").mkdir(parents=True, exist_ok=True)
+        (state / "kanban" / "r-1.json").write_text(json.dumps({"id": "r-1", "branch": "feat"}))
+        (state / "kanban" / "r-2.json").write_text(json.dumps({"id": "r-2", "branch": "other"}))
+        return state
+
+    def recorded(self, state, run):
+        return json.loads((state / "kanban" / f"{run}.json").read_text()).get("base_merges")
+
+    def test_a_pushed_base_merge_is_recorded_on_the_runs_of_the_branch(self):
+        state = self.run_of_the_branch()
+        self.release_gets("2\n")
+        base = sh(self.repo, "rev-parse", "release")
+        first = sh(self.repo, "rev-parse", "origin/feat")
+        self.assertEqual(self.git.merge_and_check(self.pr), ("ok", ""))
+        self.git.push(self.pr)
+        pushed = sh(self.origin, "rev-parse", "feat")
+        [record] = self.recorded(state, "r-1")
+        self.assertEqual({k: record[k] for k in ("commit", "parents", "conflicts", "regenerated", "base", "base_head")},
+                         {"commit": pushed, "parents": [first, base], "conflicts": False, "regenerated": False,
+                          "base": "release", "base_head": base})
+        self.assertIsNone(self.recorded(state, "r-2"))
+
+    def test_a_merge_that_is_not_pushed_records_nothing(self):
+        state = self.run_of_the_branch()
+        self.release_gets("2\n")
+        self.git.merge_and_check(self.pr)
+        self.assertIsNone(self.recorded(state, "r-1"))
+
     def test_the_push_sends_the_checked_commit_even_when_the_tree_moved_on(self):
         """Another pass may leave its own commit in the shared tree between the check and the push: `HEAD` would
         then go to this PR's branch (PR #498 reached its base this way)."""
@@ -238,6 +270,14 @@ class RealGitRegenerates(RealGitOnARepo):
         self.release_adds("pnpm-lock.yaml", "src.py")
         self.assertEqual(self.git.merge_and_check(self.pr), ("conflict", "pnpm-lock.yaml, src.py"))
         self.assertEqual(sh(self.git.tree, "status", "--porcelain"), "")
+
+    def test_a_regenerated_conflict_is_recorded_as_one(self):
+        state = self.run_of_the_branch()
+        self.release_adds("pnpm-lock.yaml")
+        self.git.merge_and_check(self.pr)
+        self.git.push(self.pr)
+        [record] = self.recorded(state, "r-1")
+        self.assertEqual((record["conflicts"], record["regenerated"]), (True, True))
 
     def test_a_failing_command_goes_to_the_worker(self):
         self.project.regenerate_on_conflict = ({"paths": ("pnpm-lock.yaml",), "command": "exit 1"},)
