@@ -351,7 +351,7 @@ def test_the_token_is_not_in_a_write_error():
 def test_other_protocol_methods_are_unsupported_with_no_request():
     server = Server().add(issue(1))
     client = make(server)
-    for call in (lambda: client.block(1, 2), lambda: client.claim(1, "e"), lambda: client.release(1, "e"),
+    for call in (lambda: client.claim(1, "e"), lambda: client.release(1, "e"),
                  lambda: client.finish(1, "e"), lambda: client.look(1), lambda: client.batch(1),
                  lambda: client.settle(1, "done", "e"), lambda: client.team_docs(), lambda: client.checkpoint(1)):
         error = failure(call)

@@ -896,11 +896,13 @@ class Bypass(FlowCase):
                                                                        encoding="utf-8")
         return tracker.build(self.project(statuses))
 
-    def test_a_structured_project_refuses_the_ordinary_close_create_edit_and_rename(self):
+    def test_the_ordinary_close_create_edit_and_rename_go_through_the_guards_of_the_workflow(self):
         number = self.add("T-1", "ready")
-        built = self.tracker(RAW)
-        for call in (lambda: built.close(number), lambda: built.create("T-2 — x", "b"),
-                     lambda: built.edit(number, "b"), lambda: built.rename(number, "T-1 — y")):
+        built = self.tracker(FLOW_RAW)
+        self.writes()
+        for call in (lambda: built.create("no id", "b"), lambda: built.create("T-2 — x", "b", ready=True),
+                     lambda: built.edit(number, "x\n## Открытые вопросы\n- q\n"),
+                     lambda: built.rename(number, "T-9 — y"), lambda: built.close(number, "other")):
             with self.assertRaises(tracker.TrackerError):
                 call()
         self.assertEqual(self.writes(), [])
