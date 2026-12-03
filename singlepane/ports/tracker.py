@@ -1,16 +1,18 @@
 """The registry of tracker clients.
 
 A tracker is an object with `issue(n)`, `comment(n, text)`, `close(n)`, `create(title, body)`, `edit(n, body)`;
-optional: `rename(n, title)`, `block(blocker, blocked)`, `url(n)`, and `container(ref)` / `members(ref)` for a group of
+`read_card(n)` reads one card as `Found(record) | NotFound | Unknown(reason)` (see below); optional: `rename(n, title)`, `block(blocker, blocked)`, `url(n)`, and `container(ref)` / `members(ref)` for a group of
 cards (an epic). A new tracker is a factory registered by name: `@register("name")` on a function
 `factory(project) -> tracker`, in a module the machine file lists under `trackers = [...]`; the core never
 names a tracker. The adapter shipped with the harness is listed in `BUILTIN` by name and module and imported on
 the first `build` that asks for it. A machine file that lists a plugin under `trackers` registers it first.
 """
+import hashlib
 import importlib
 import importlib.util
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -57,12 +59,50 @@ class Tracker(Protocol):
     def checkpoint_blockers(self, number: int, head: str | None = None) -> list[int]: ...
     def checkpoint(self, number: int) -> str | None: ...
     def team_docs(self) -> list[dict[str, Any]]: ...
+    def read_card(self, number: int) -> "Found | NotFound | Unknown": ...
 
 
 class TrackerError(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+@dataclass(frozen=True)
+class Found:
+    """The card was read: `record` is `card_record(...)`."""
+    record: dict
+
+
+@dataclass(frozen=True)
+class NotFound:
+    """The tracker said the card does not exist, and the container (the repository) was read right after."""
+
+
+@dataclass(frozen=True)
+class Unknown:
+    """The read gave no answer about the card: an error, a refusal, a limit, or a 404 whose container access check
+    failed. Never an absence."""
+    reason: str
+
+
+def sha(text):
+    return hashlib.sha256((text or "").encode()).hexdigest()
+
+
+def blocker_key(blocker):
+    """A blocker is a number of this repository or a string naming another one: numbers first, then the names."""
+    return (isinstance(blocker, str), 0 if isinstance(blocker, str) else blocker, str(blocker))
+
+
+def card_record(number, state, title, body, *, state_reason=None, status=None, labels=(), depends_on=(), order=None,
+                updated=None):
+    """The normalized card every adapter's `read_card` returns and the poll snapshots: the title and the body as
+    digests, the label names and the blockers sorted (local numbers first, then the names of other repositories' cards); `order` is the tracker's rank where it has one, else the
+    number."""
+    return {"number": number, "state": state, "state_reason": state_reason, "status": status,
+            "title_sha": sha(title), "body_sha": sha(body), "labels": sorted(labels),
+            "depends_on": sorted(depends_on, key=blocker_key), "order": number if order is None else order, "updated": updated}
 
 
 def capability(client, name):

@@ -8,12 +8,13 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import singlepane
-from .core import alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
+from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
 from .core import item_collection, language, run_events, status_journal, test_gate, orchestrator_skill
 from .core import events as event_inbox
 from .core.language import say
@@ -546,6 +547,28 @@ def repo_head(repo):
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
+def poll_cards(machine, mode_file, force=False, now=None):
+    """The tracker poll of every project (core/card_poll.py): its `card.*` events go to the inbox when `poll_every` has
+    passed since the last poll, or at once with `force` (after a watch fire). A project whose tracker cannot be read is
+    reported and the others go on."""
+    now = time.time() if now is None else now
+    queue = controls.load(controls_path_of_mode(mode_file))["queue"]
+    for project in machine.projects.values():
+        try:
+            state_dir = state_dir_of(project.repo)
+            client = tracker_for(project)
+            if not (hasattr(client, "read_card") and hasattr(client, "planning_port")):
+                card_poll.report_unsupported(state_dir, project.name, project.tracker, alarms.report)
+                continue
+            card_poll.run(project.name, state_dir, client.read_card, client.planning_port(project),
+                          controls.project_queue(queue, project.name),
+                          [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)],
+                          every=project.poll_every, now=now, force=force)
+        except (planning.PortError, config.ConfigError, tracker.TrackerError, OSError, ValueError,
+                subprocess.SubprocessError) as error:
+            alarms.report(f"card poll of {project.name} stopped: {error}")
+
+
 def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, config_path=None):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
@@ -558,6 +581,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             workers.reconcile(owner_kanban, print)
         except (kanban_run.KanbanError, OSError, ValueError, subprocess.SubprocessError) as error:
             alarms.report(f"blocked tasks' workers not checked: {error}")
+        poll_cards(machine, mode_file)
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
         own = own_repo(machine)
@@ -1312,6 +1336,9 @@ def main(argv=None):
     retro_actions.add_parser("report", help="store the report on stdin").add_argument("name")
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
+    poll = commands.add_parser("poll", help="read the cards of the queued epics and of the runs and append the card.* "
+                               "events of what changed; the tick does it every poll_every, the watch after a change")
+    poll.add_argument("--force", action="store_true", help="poll now, whatever poll_every says")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
     note.add_argument("text", nargs="?")
     mode = commands.add_parser("mode", help="the work mode: when tick may start new cards")
@@ -1472,6 +1499,9 @@ def main(argv=None):
             return collect.run(args, machine) if args.action in ("collect", "status") else workflow.run(args, machine)
         if args.command == "watch":
             return watch.run(machine, config=args.config)
+        if args.command == "poll":
+            poll_cards(machine, mode_path(args.config), force=args.force)
+            return 0
         if args.command == "doctor":
             result = doctor.run(doctor.checks(machine))
             for problem in result["problems"]:

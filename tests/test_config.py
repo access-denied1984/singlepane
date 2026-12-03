@@ -329,3 +329,13 @@ def test_merge_approval_refuses_other_values():
     from singlepane.settings import config
     with pytest.raises(config.ConfigError, match="merge_approval"):
         config.checked_settings("p", {"merge_approval": "auto"})
+
+
+def test_poll_every_defaults_to_five_minutes_and_refuses_nonsense():
+    import pytest
+    from singlepane.settings import config
+    assert config.Project.__dataclass_fields__["poll_every"].default == 300
+    assert config.checked_settings("p", {"poll_every": 60})["poll_every"] == 60
+    for bad in (0, -5, 86401, "300", True, 1.5):
+        with pytest.raises(config.ConfigError, match="poll_every"):
+            config.checked_settings("p", {"poll_every": bad})

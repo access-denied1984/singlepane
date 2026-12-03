@@ -108,7 +108,7 @@ class Start(unittest.TestCase):
     pass and a failed initial read is made again."""
 
     def run_watch(self, polls, gets, slugs=None):
-        order, machine = [], mock.Mock(projects={"p": mock.Mock(repo="/p", delivery="pr", name="p")})
+        order, machine = [], mock.Mock(projects={"p": mock.Mock(repo="/p", delivery="pr", name="p", poll_every=300)})
         answers = iter(gets)
 
         def get(url, etag):
@@ -122,8 +122,14 @@ class Start(unittest.TestCase):
                 mock.patch.object(watch, "repo_slug", side_effect=slugs or (lambda repo: "o/r")), \
                 mock.patch.object(watch.pr_events, "poll_all", side_effect=poll), \
                 mock.patch.object(watch, "fire", side_effect=lambda config=None: order.append(("tick",))):
-            with self.assertRaises(StopIteration):
-                watch.run(machine, sleep=mock.Mock(side_effect=[None] * (len(gets) // 2 - 1) + [StopIteration]))
+            now, sleeps = [0.0], [None] * (len(gets) // 2 - 1) + [StopIteration]
+
+            def sleep(seconds):
+                now[0] += seconds
+                if (outcome := sleeps.pop(0)) is not None:
+                    raise outcome
+            with self.assertRaises(StopIteration), mock.patch.object(watch, "scheduled_poll"):
+                watch.run(machine, sleep=sleep, clock=lambda: now[0])
         return order
 
     def test_the_etags_are_learned_before_the_initial_read(self):
@@ -169,6 +175,58 @@ class Fire(unittest.TestCase):
         with mock.patch.object(watch.subprocess, "run") as run:
             watch.fire()
         self.assertEqual(run.call_args_list[0].args[0], [sys.executable, "-m", "singlepane", "hook", "board-done"])
+
+    def test_fire_forces_a_card_poll_after_the_hook_and_survives_its_failure(self):
+        with mock.patch.object(watch.subprocess, "run") as run:
+            watch.fire()
+        self.assertEqual(run.call_args_list[1].args[0], [sys.executable, "-m", "singlepane", "poll", "--force"])
+        with mock.patch.object(watch.subprocess, "run", side_effect=[mock.MagicMock(returncode=0, stdout=b"", stderr=b""),
+                                                                     OSError("no"), mock.MagicMock(returncode=0, stdout=b"", stderr=b"")]) as run:
+            watch.fire()
+        self.assertEqual(run.call_count, 3)         # the collect still runs
+
+
+class Schedule(unittest.TestCase):
+    """The card poll runs on its own clock: every `poll_every` of the projects, whatever the feeds say."""
+
+    def run_for(self, seconds, every, interval):
+        now, polls, feed_checks = [0.0], [], []
+
+        class Feeds:
+            def check(self_, get, fire):
+                feed_checks.append(now[0])
+                return interval
+
+        def sleep(n):
+            now[0] += n
+        steps = []
+        state = watch.Pace(clock=lambda: now[0], every=every)
+        while now[0] < seconds:
+            wait = watch.step(Feeds(), None, lambda: None, lambda: polls.append(now[0]), state)
+            steps.append(wait)
+            sleep(wait)
+        return polls, feed_checks
+
+    def test_the_poll_runs_every_poll_every_although_the_feeds_wait_longer(self):
+        polls, feeds = self.run_for(1000, every=300, interval=900)
+        self.assertEqual(polls, [0.0, 300.0, 600.0, 900.0])
+        self.assertEqual(feeds, [0.0, 900.0])
+
+    def test_the_feeds_keep_their_own_interval_when_the_poll_is_rarer(self):
+        polls, feeds = self.run_for(300, every=1000, interval=100)
+        self.assertEqual(feeds, [0.0, 100.0, 200.0])
+        self.assertEqual(polls, [0.0])
+
+    def test_a_poll_that_raises_does_not_stop_the_watch(self):
+        state = watch.Pace(clock=lambda: 0.0, every=60)
+
+        class Feeds:
+            def check(self_, get, fire):
+                return 60
+
+        def boom():
+            raise OSError("no")
+        self.assertEqual(watch.step(Feeds(), None, lambda: None, boom, state), 60)
 
 
 class Observe(unittest.TestCase):

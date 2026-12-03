@@ -14,7 +14,7 @@ def test_tick_discards_pending_reviews_even_when_all_projects_are_off(tmp_path):
     machine = config.Machine({}, {}, None, {'a': project})
     drafts = tmp_path / 'drafts.json'
     drafts.write_text(json.dumps([{'repo': project.repo, 'pr': 1, 'sha': 'abc'}]))
-    with patch.object(cli, 'REVIEW_DRAFTS', drafts), patch.object(cli.workers, 'reconcile'), \
+    with patch.object(cli, 'REVIEW_DRAFTS', drafts), patch.object(cli.workers, 'reconcile'), patch.object(cli, 'poll_cards'), \
          patch.object(cli.kanban_run, 'sweep', return_value={}), patch.object(cli, 'active_runs', return_value=0), \
          patch.object(cli, 'doctor_pass', return_value={'stop': False, 'problems': []}), \
          patch.object(cli.modes, 'allowed', return_value=(0, '')), patch.object(cli, 'start_pr_fixes', return_value=0), \
@@ -29,7 +29,7 @@ def test_tick_runs_colleague_reviews_when_any_project_enables_it(tmp_path):
                                      tracker='acme', delivery='local') for name in ('a', 'b')}
     machine = config.Machine({}, {}, None, projects)
     controls.update(tmp_path / 'controls.json', project='a', jobs={'review_colleagues': True})
-    with patch.object(cli.workers, 'reconcile'), patch.object(cli.kanban_run, 'sweep', return_value={}), \
+    with patch.object(cli.workers, 'reconcile'), patch.object(cli, 'poll_cards'), patch.object(cli.kanban_run, 'sweep', return_value={}), \
          patch.object(cli, 'active_runs', return_value=0), patch.object(cli, 'doctor_pass', return_value={'stop': False, 'problems': []}), \
          patch.object(cli.modes, 'allowed', return_value=(0, '')), \
          patch.object(cli, 'start_pr_fixes', return_value=0), \
@@ -46,7 +46,7 @@ def test_tick_reads_background_jobs_for_each_project(tmp_path):
     controls.update(path, jobs={'comments_to_me': True, 'stack_sync': True, 'pr_fixes': True})
     controls.update(path, project='a', jobs={'stack_sync': False, 'pr_fixes': False})
     controls.update(path, project='b', jobs={'comments_to_me': False})
-    with patch.object(cli.workers, 'reconcile'), patch.object(cli.kanban_run, 'sweep', return_value={}), \
+    with patch.object(cli.workers, 'reconcile'), patch.object(cli, 'poll_cards'), patch.object(cli.kanban_run, 'sweep', return_value={}), \
          patch.object(cli, 'active_runs', return_value=0), patch.object(cli, 'doctor_pass', return_value={'stop': False, 'problems': []}), \
          patch.object(cli.modes, 'allowed', return_value=(0, '')), \
          patch.object(cli.modes, 'effective', return_value={'kind': 'nonstop', 'max_active': 2}), \
@@ -94,7 +94,8 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
         (directory / 'run.json').write_text(json.dumps({'phase': 'RUNNING', 'number': number}))
     planned = SimpleNamespace(denied=False, ready=[1], prepared={}, titles={1: 'One'},
                               finished=[], waiting={}, cycles={})
-    patches = [(cli, 'controls_path_of_mode', lambda mode: controls_file),
+    patches = [(cli, 'poll_cards', lambda *a, **k: None),
+               (cli, 'controls_path_of_mode', lambda mode: controls_file),
                (cli, 'state_dir_of', lambda repo: __import__('pathlib').Path(repo)),
                (cli, 'active_runs', lambda machine, project=None: sum(counts.values()) if project is None else counts[project]),
                (cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}),
