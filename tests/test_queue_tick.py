@@ -452,12 +452,15 @@ def test_the_first_kind_is_picked_when_the_other_project_s_handler_arrives_in_th
     tick.machine = dataclasses.replace(tick.machine, event_workers=2)
     queue(tick, {'kind': 'card', 'number': 1, 'project': 'a'})
     tick.fix_numbers['b'] = [7]
-    window, locked = threading.Event(), threading.Event()
+    window, locked, attempted = threading.Event(), threading.Event(), threading.Event()
+    stages = []                      # unreached stages; a timeout must fail the test, not pass around the race
     hold, holding = inbox.hold, queue_dispatch.Holders.holding
 
     def late_holding(self, project):
         if project == 'b':
-            window.wait(10)          # b's handler tries its lock only once the start of b's pick has looked at the handlers
+            if not window.wait(10):          # b's handler tries its lock only once the start of b's pick has looked at the handlers
+                stages.append('the start never reached the window')
+            attempted.set()
         return holding(self, project)
 
     def watched_hold(state, key, wait=True):
@@ -470,6 +473,8 @@ def test_the_first_kind_is_picked_when_the_other_project_s_handler_arrives_in_th
             def __enter__(self):
                 if caller == 'protect':
                     window.set()               # the start looked at the handlers and is about to take the lock
+                    if not attempted.wait(10):
+                        stages.append('the handler never started its attempt')
                     locked.wait(1)             # a handler that could register now takes it first; none can once the step is one
                 owned = taken.__enter__()
                 if caller == 'holding':
@@ -481,3 +486,5 @@ def test_the_first_kind_is_picked_when_the_other_project_s_handler_arrives_in_th
         return Watched()
     with patch.object(inbox, 'hold', watched_hold), patch.object(queue_dispatch.Holders, 'holding', late_holding):
         assert tick.run(budget=1, real_sweep=True) == [('fix', 'b', 7)]
+    assert stages == []
+    assert window.is_set() and attempted.is_set()      # the handler of b tried to register while the window was open
