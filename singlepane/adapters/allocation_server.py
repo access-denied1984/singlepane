@@ -61,16 +61,22 @@ class AllocationServer:
         if status >= 400:
             raise stand.StandError("refused" if status < 500 else "unknown", f"heartbeat refused ({status})")
 
-    def read(self, id):
+    def lookup(self, id):
+        """`(http status, the allocation's record or None)`: the read-back every answer of this adapter rests on."""
         status, answer = self.call("GET", f"/allocations/{id}")
         state = answer.get("allocation") if status == 200 and isinstance(answer, dict) else None
-        return state if isinstance(state, dict) and state.get("id") == id else None
+        return status, (state if isinstance(state, dict) and state.get("id") == id else None)
+
+    def read(self, id):
+        return self.lookup(id)[1]
 
     def status(self, id):
         try:
-            state = self.read(id)
+            code, state = self.lookup(id)
         except stand.StandError:
             return "unknown"
+        if code in (404, 410):          # the server does not know it: nothing is left to release
+            return "gone"
         if not state:
             return "unknown"
         if state.get("state") == "active":
