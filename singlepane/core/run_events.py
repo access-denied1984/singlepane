@@ -240,7 +240,8 @@ class Handlers:
             try:
                 if kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
                                              self.use("retarget")):
-                    kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"), self.use("merge"), latest)
+                    kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"), self.use("merge"), latest,
+                                           reread=lambda: self.use("pr_view")(project.repo, kanban_run.pr_url(s)))
             except (subprocess.CalledProcessError, OSError) as error:
                 notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
             return

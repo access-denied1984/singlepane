@@ -14,8 +14,9 @@ and the key in the message. Each effective value remembers the layer it came fro
     `limits.run_events.*`  core/run_events.py: the ignored events a run remembers
     `limits.reconcile.*`   the sleep gap of the reconcile pass
     `limits.queue.*`       the order of a card the tracker gives no rank
-    `merge.*`              shown by `workflow show`; the merge condition reads it later
+    `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
 """
+import re
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -84,6 +85,12 @@ def requires(value):
     return tuple(rows)
 
 
+def on_reset(value):
+    if not (isinstance(value, str) and re.fullmatch(r"owner|[a-z][a-z0-9_-]*:(delta|full)", value)):
+        raise ValueError(f"owner, <role>:delta or <role>:full, not {value!r}")
+    return value
+
+
 # path -> check; the order is the order `workflow show` prints
 SCHEMA = {
     "limits.events.backoff": backoff,
@@ -97,11 +104,11 @@ SCHEMA = {
     "limits.run_events.ignored_kept": integer(1),
     "limits.reconcile.gap_factor": seconds(0, positive=True),
     "limits.queue.order_fallback": choice("number", "created"),
-    "merge.mode": text,
-    "merge.approver": text,
+    "merge.mode": choice("ask", "auto"),
+    "merge.approver": choice("github", "run"),
     "merge.requires": requires,
-    "merge.after_push": text,
-    "merge.on_reset": text,
+    "merge.after_push": choice("reset", "keep_if_clean_base_merge"),
+    "merge.on_reset": on_reset,
 }
 PATHS = tuple(SCHEMA)
 SECTIONS = {".".join(path.split(".")[:n]) for path in PATHS for n in range(1, len(path.split(".")))}

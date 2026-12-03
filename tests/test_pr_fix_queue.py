@@ -140,6 +140,31 @@ class MovedBranch(unittest.TestCase):
         self.assertIsNone(kanban_run.pull_moved_branch(self.project, self.s, self.mine))
         self.assertEqual(self.run_git(self.remote, "log", "--format=%s", "feat").count("\n"), 3)   # a, b, c, merge
 
+    def test_the_merge_of_the_moved_branch_is_recorded_on_the_run(self):
+        from singlepane.core import kanban_run
+        (self.theirs / "b.txt").write_text("b\n")
+        self.run_git(self.theirs, "add", "."); self.run_git(self.theirs, "commit", "-qm", "b"); self.run_git(self.theirs, "push", "-q", "origin", "HEAD:feat")
+        theirs = self.run_git(self.theirs, "rev-parse", "HEAD")
+        (self.mine / "c.txt").write_text("c\n")
+        self.run_git(self.mine, "add", "."); self.run_git(self.mine, "commit", "-qm", "c")
+        mine = self.run_git(self.mine, "rev-parse", "HEAD")
+        kanban_run.pull_moved_branch(self.project, self.s, self.mine)
+        [record] = self.s["base_merges"]
+        self.assertEqual((record["commit"], record["parents"], record["conflicts"], record["regenerated"]),
+                         (self.run_git(self.mine, "rev-parse", "HEAD"), [mine, theirs], False, False))
+        self.assertEqual(record["base"], "feat")       # the PR's own branch, never its base: it keeps no approval
+
+    def test_a_regenerated_conflict_of_the_moved_branch_is_recorded_as_one(self):
+        from singlepane.core import kanban_run
+        self.project = type("P", (), {"verify": None, "regenerate_on_conflict": (
+            {"paths": ("a.txt",), "command": "echo regenerated > a.txt"},)})()
+        (self.theirs / "a.txt").write_text("theirs\n")
+        self.run_git(self.theirs, "commit", "-qam", "t"); self.run_git(self.theirs, "push", "-q", "origin", "HEAD:feat")
+        (self.mine / "a.txt").write_text("mine\n")
+        self.run_git(self.mine, "commit", "-qam", "m")
+        kanban_run.pull_moved_branch(self.project, self.s, self.mine)
+        self.assertEqual([(r["conflicts"], r["regenerated"]) for r in self.s["base_merges"]], [(True, True)])
+
     def test_a_conflict_with_the_new_commits_goes_back_to_the_worker(self):
         from singlepane.core import kanban_run
         (self.theirs / "a.txt").write_text("theirs\n")

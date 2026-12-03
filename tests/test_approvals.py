@@ -153,3 +153,16 @@ class Gate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_mode_of_the_workflow_decides_over_the_controls(tmp_path):
+    import json
+    from singlepane.core import approvals
+    controls = tmp_path / "controls.json"
+    controls.write_text(json.dumps({"approvals": {"merge": "ask"}}))
+    kw = dict(title="t", question="q", db=tmp_path / "none.db", pin=lambda argv: "pinned x")
+    assert approvals.gate(controls, "p", "merge", "1@a", mode="auto", **kw) == "go"
+    assert approvals.gate(controls, "p", "merge", "1@a", **kw) == "wait"
+    controls.write_text(json.dumps({"approvals": {"merge": "auto"}}))
+    assert approvals.gate(controls, "p", "merge", "1@b", **kw) == "go"
+    assert approvals.gate(controls, "p", "merge", "1@b", mode="ask", **kw) == "wait"

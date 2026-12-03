@@ -273,3 +273,27 @@ class OrchestratorReviewLimit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeprecatedMergeKeys(unittest.TestCase):
+    def project(self, name, approval, layer="preset default"):
+        workflow = SimpleNamespace(layer=lambda path: layer)
+        return SimpleNamespace(name=name, merge_approval=approval, workflow=workflow)
+
+    def test_the_old_keys_are_reported_where_they_are_set(self):
+        import json
+        controls = Path(tempfile.mkdtemp()) / "controls.json"
+        controls.write_text(json.dumps({"approvals": {"merge": "auto"},
+                                        "per_project": {"b": {"approvals": {"merge": "ask"}}}}))
+        ok, detail = doctor.deprecated_merge_keys([self.project("a", "run_review"), self.project("b", "github")],
+                                                  controls)()
+        self.assertFalse(ok)
+        for part in ("a: merge_approval = 'run_review'", "all projects: approvals.merge = 'auto'",
+                     "b: approvals.merge = 'ask'"):
+            self.assertIn(part, detail)
+        self.assertNotIn("b: merge_approval", detail)
+
+    def test_nothing_is_reported_without_old_keys_or_once_the_workflow_sets_the_approver(self):
+        missing = Path(tempfile.mkdtemp()) / "none.json"
+        self.assertEqual(doctor.deprecated_merge_keys([self.project("a", "github")], missing)()[0], True)
+        self.assertEqual(doctor.deprecated_merge_keys([self.project("a", "run_review", "project a")], missing)()[0], True)

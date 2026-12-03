@@ -29,10 +29,11 @@ gap_factor = 2                   # a gap over this many intervals between two pa
 [presets.default.limits.queue]
 order_fallback = "number"        # a card the tracker gives no rank is ordered by: number | created
 
-# The merge: read by `workflow show` only, until the merge condition reads it.
+# The merge condition (core/merge_condition.py). `mode` and `approver` stay the project's old keys (`approvals.merge` of the
+# controls, `merge_approval`) until a layer sets them here; the preset's values below are only what `workflow show` prints.
 [presets.default.merge]
-mode = "ask"
-approver = "run"
-requires = [["reviewer:go"]]
-after_push = "reset"
-on_reset = "owner"
+mode = "ask"                     # ask | auto: the owner's Yes before a merge
+approver = "run"                 # github: GitHub's reviews | run: the run's role results against `requires`
+requires = [["reviewer:go"], ["orchestrator:accept"]]   # OR of AND-groups of role:verdict
+after_push = "keep_if_clean_base_merge"                 # reset | keep_if_clean_base_merge
+on_reset = "reviewer:delta"                             # owner | <role>:delta | <role>:full

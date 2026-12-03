@@ -14,7 +14,7 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import kanban_run, regenerate
+from . import kanban_run, merge_condition, regenerate
 from .language import say
 from ..adapters.github.git_tools import git as run_git
 
@@ -106,6 +106,7 @@ class RealGit:
         self.tree = kanban_run.worktree_path(self.repo, "stack-sync")
         self.start_task = start_task
         self.checked = {}              # PR number -> the commit that passed the check
+        self.merges = {}               # PR number -> the record of the base merge that made it (merge_condition.py)
 
     def is_behind(self, pr):
         run_git(self.repo, "fetch", "-q", "origin", pr["baseRefName"], pr["headRefName"])
@@ -117,8 +118,10 @@ class RealGit:
             run_git(self.repo, "worktree", "add", "-q", "--detach", str(self.tree), f"origin/{pr['headRefName']}")
         run_git(self.tree, "checkout", "-q", "--force", "--detach", f"origin/{pr['headRefName']}")
         run_git(self.tree, "clean", "-qfd", "-e", "node_modules")
+        base_head = run_git(self.tree, "rev-parse", f"origin/{pr['baseRefName']}")
         merged = subprocess.run(["git", "-C", str(self.tree), "merge", "-q", "--no-edit", f"origin/{pr['baseRefName']}"],
                                 capture_output=True, text=True)
+        resolved = False
         if merged.returncode:
             resolved, files = regenerate.resolve(self.tree, getattr(self.project, "regenerate_on_conflict", ()))
             if not resolved:
@@ -131,8 +134,16 @@ class RealGit:
                 if code:
                     return "check", tail[-1500:]
         self.checked[pr["number"]] = run_git(self.tree, "rev-parse", "HEAD")
+        record = merge_condition.merge_record(self.tree, pr["baseRefName"], base_head, bool(merged.returncode),
+                                              bool(resolved), kanban_run.stamp())
+        if record:
+            self.merges[pr["number"]] = record
         return "ok", ""
 
     def push(self, pr):
         """Pushes the commit that passed the check, never `HEAD`: the tree is shared and may have moved on."""
-        run_git(self.tree, "push", "-q", "origin", f"{self.checked.pop(pr['number'])}:refs/heads/{pr['headRefName']}")
+        pushed = self.checked.pop(pr["number"])
+        run_git(self.tree, "push", "-q", "origin", f"{pushed}:refs/heads/{pr['headRefName']}")
+        record = self.merges.pop(pr["number"], None)
+        if record and record["commit"] == pushed:        # the approval of the first parent may carry to this head
+            kanban_run.store_base_merge(kanban_run.state_dir_of(self.repo), pr["headRefName"], record)
