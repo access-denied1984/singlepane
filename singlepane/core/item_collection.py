@@ -4,8 +4,10 @@ import functools
 import json
 import sqlite3
 import subprocess
+from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from itertools import combinations
 from pathlib import Path
 
 from .items import Store
@@ -163,29 +165,51 @@ def _block_answer(task, body):
     return f'harness:blocked:{task}' in body
 
 
-SERVICE_COMMENTS = ('Specified — updated ', 'Invalidated: ancestor ')
+SERVICE_COMMENTS = {'Specified — updated ': 'specified', 'Invalidated: ancestor ': 'descendant_invalidated'}
+
+
+def _service_kind(body):
+    return next((kind for prefix, kind in SERVICE_COMMENTS.items() if body.startswith(prefix)), None)
+
+
+def _pairs(posted, written):
+    """Whether each written comment fits the `commented` event at its position (author and length)."""
+    for (_, payload), (_, author, body, _) in zip(posted, written):
+        try:
+            data = json.loads(payload) if payload else None
+        except ValueError:
+            return False
+        if data is not None and (str(data.get('author', '')).strip() != author or data.get('len', len(body)) < len(body)):
+            return False
+    return True
 
 
 def _placed(conn, task, comments):
     """The task's events and the event of each comment. Times have one-second resolution, so a comment is placed among
     the events by order. The board appends one `commented` event (author, length) in the transaction of a comment
     written by `add_comment`; its own service comments (a triage specification, the invalidation of a descendant) are
-    inserted without that event and are skipped by their fixed text. A comment is placed only when every remaining
-    comment pairs with a `commented` event of the same author and a length that fits; otherwise no comment is placed."""
+    inserted without it and are recorded by a `specified` or `descendant_invalidated` event. A comment with the text of
+    a service comment is one only when the events confirm it and the other comments then pair with the `commented`
+    events; a plain comment may start with the same words. When more than one reading fits, or none, no comment is
+    placed."""
     rows = conn.execute('SELECT id, kind, payload FROM task_events WHERE task_id = ? ORDER BY id', (task,)).fetchall()
     events = [(ident, kind) for ident, kind, _ in rows]
     posted = [(ident, payload) for ident, kind, payload in rows if kind == 'commented']
-    written = [c for c in comments if not c[2].startswith(SERVICE_COMMENTS)]
-    if len(posted) != len(written):
+    extra = len(comments) - len(posted)
+    candidates = [c for c in comments if _service_kind(c[2])]
+    if extra < 0 or extra > len(candidates) or len(candidates) > 16:
         return events, {}
-    for (_, payload), (_, author, body, _) in zip(posted, written):
-        try:
-            data = json.loads(payload) if payload else None
-        except ValueError:
-            return events, {}
-        if data is not None and (str(data.get('author', '')).strip() != author or data.get('len', len(body)) < len(body)):
-            return events, {}
-    return events, {c[0]: ident for (ident, _), c in zip(posted, written)}
+    confirmed = Counter(kind for _, kind, _ in rows)
+    fits = []
+    for service in combinations(candidates, extra):
+        if any(Counter(_service_kind(c[2]) for c in service)[kind] > confirmed[kind] for kind in SERVICE_COMMENTS.values()):
+            continue
+        written = [c for c in comments if c not in service]
+        if _pairs(posted, written):
+            fits.append(written)
+    if len(fits) != 1:
+        return events, {}
+    return events, {c[0]: ident for (ident, _), c in zip(posted, fits[0])}
 
 
 def collect_runs(store, runs, db):

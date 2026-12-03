@@ -286,3 +286,22 @@ def test_a_commented_event_of_the_same_author_places_the_comment(tmp_path):
     db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)],
                            [('t_1', 'commented', 100, '{"author": "owner", "len": %d}' % len(ANSWER)), ('t_1', 'review_requested', 150)])
     assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
+
+
+def test_a_plain_comment_that_starts_like_a_service_comment_is_placed(tmp_path):
+    db = board_with_events(tmp_path, [(4, 't_1', 'agent', SPECIFIED, 90), (5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'commented', 90), ('t_1', 'commented', 100), ('t_1', 'review_requested', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
+
+
+def test_a_plain_invalidated_look_alike_after_the_answer_does_not_hide_the_handoff(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100), (6, 't_1', 'agent', INVALIDATED, 101)],
+                           [('t_1', 'commented', 100), ('t_1', 'commented', 101), ('t_1', 'review_requested', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
+
+
+def test_a_real_service_comment_is_told_from_a_plain_look_alike_by_its_event(tmp_path):
+    db = board_with_events(tmp_path, [(3, 't_1', 'agent', SPECIFIED, 80), (4, 't_1', 'board', SPECIFIED, 90), (5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'commented', 80, '{"author": "agent", "len": 99}'), ('t_1', 'specified', 90),
+                            ('t_1', 'commented', 100, '{"author": "owner", "len": 99}'), ('t_1', 'review_requested', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
