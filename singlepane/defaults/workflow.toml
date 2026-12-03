@@ -37,6 +37,14 @@ grouping = "epic"                # epic | none
 [presets.default.grouping]
 order = "epic"                   # epic | number
 
+# The queue rule (core/queue_rule.py): what starts when a slot frees.
+[presets.default.queue]
+rule = "kinds_then_order"        # the rule that picks the entry (the machine's value is the one in force)
+kinds = ["pr_fix", "comment_reply", "colleague_review", "card", "epic"]   # kind order; a kind left out never starts
+tiebreak = "queue_order"         # within a kind: queue_order | oldest
+intake = "on"                    # on | off: off starts nothing new for the project
+sources = ["card", "epic", "pr_fix"]   # kinds the detections add entries for
+
 # The merge condition (core/merge_condition.py). `mode` and `approver` stay the project's old keys (`approvals.merge` of the
 # controls, `merge_approval`) until a layer sets them here; the preset's values below are only what `workflow show` prints.
 [presets.default.merge]
@@ -83,3 +91,7 @@ verdicts = [{ name = "fix_now", effect = "neutral" }, { name = "accept", effect 
 on = { fix_now = "worker", accept = "deliver", separate_card = "deliver", ask_owner = "owner" }
 round_limit = 3
 on_limit = "owner"
+
+# What happens to a stand lease whose status or release the stand does not confirm (ports/stand_leases.py).
+[presets.default.stand]
+on_unknown = "owner"             # owner: an owner item with the lease evidence (role targets come with the role routes)

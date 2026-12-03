@@ -508,7 +508,7 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
                 return stopped
     common = git(project.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if (s.get("step") or {}).get("name") != "merging":
-        kanban_run.write(state_dir, s, step="merging", expect=f"the merge into {s['target']}")
+        kanban_run.write(state_dir, s, step="merging", expect="merge.done")
     try:
         with exclusive(Path(common) / "integration.lock", LOCK_WAIT):
             outcome, detail = merge_locked(project, s, head, look.title, look.reference)
@@ -784,7 +784,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
             if not batch_delivery.merged_in(project.repo, s["target"], head):
                 require_checkpoints(port, s["number"], s["id"], head=retirement_base)
         if not batch["checker"]:
-            kanban_run.write(state_dir, s, step="merging", expect=f"the merge into the batch branch {batch['branch']}")
+            kanban_run.write(state_dir, s, step="merging", expect="merge.done")
             merge = merge_into_group(project, state_dir, s, tracker, notify, head, expected=retirement_base)
             if merge is None:      # routed to the worker, waiting or stopped: the run has been dealt with
                 return s["phase"]
@@ -809,7 +809,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
                                             qa=step, gate=ask, finalize=finalize, deliveries=project.deliveries,
                                             on_merge=lambda at: kanban_run.write(
                                                 state_dir, s, step="merging",
-                                                expect=f"the merge of the batch into {s['target']}"),
+                                                expect="merge.done"),
                                             order=group_delivery.settings(project)[1], **given)
             merge = result.merged
     except batch_delivery.StatusPending as error:
@@ -875,7 +875,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
         return s["phase"]
     if result.phase == "LIVE_PENDING":      # merged; the check after the merge runs: the batch line stays until it passed
         s.update(phase=PENDING, merged=merge, merged_head=head)
-        kanban_run.write(state_dir, s, step="merging", expect=f"the live check after the merge into {s['target']}",
+        kanban_run.write(state_dir, s, step="merging", expect="check.finished",
                          settle={"role": "worker", "state": "done", "pr_head": head})
         return wait(state_dir, s, notify, say("ld_batch_merged_waits", target=s["target"], merge=merge[:9], head=head[:9]))
     s.update(phase="MERGED", merged=merge, merged_head=head, live_mode=result.mode)

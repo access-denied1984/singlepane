@@ -118,6 +118,39 @@ class Store:
             return entry
         return self._change(change)
 
+    def sync(self, project, kinds, wanted, *, now):
+        """Makes the entries of `project` of the given `kinds` those a source lists now. `wanted` is
+        `[(kind, ref, payload)]` in the source's order. A queued, done or failed entry the source does not list leaves,
+        a done or failed one is forgotten even when it is listed (the source says the work is open again), a queued one
+        that stays keeps its `added_at`; a reservation, an ignored entry and every other project's entries are not
+        touched. The queued entries of the project follow the source's order after the others. Returns the entries
+        that are queued for the project."""
+        def change(entries):
+            wanted_ids, kept = {}, {}
+            for kind, ref, payload in wanted:
+                if kind not in KINDS or not KINDS[kind].valid_ref(ref):
+                    raise QueueError(f"{ref!r} is not a reference of kind {kind}")
+                wanted_ids[f"{kind}:{project}:{ref}"] = (kind, ref, payload)
+            managed = lambda e: e["project"] == project and e["kind"] in kinds
+            old = {e["id"]: e for e in entries if managed(e) and e["state"] == "queued"}
+            others = [e for e in entries if not (managed(e) and e["state"] in ("queued", "done", "failed"))]
+            held = {e["id"] for e in others if managed(e)}
+            queued = []
+            for entry_id, (kind, ref, payload) in wanted_ids.items():
+                if entry_id in held:
+                    continue
+                entry = old.get(entry_id)
+                if entry is None:
+                    entry = {"id": entry_id, "kind": kind, "project": project, "ref": ref, "payload": payload or {},
+                             "state": "queued", "added_at": now, "attempts": 0, "run": None, "reserved_at": None,
+                             "token": None}
+                else:
+                    entry["payload"] = payload or {}
+                queued.append(entry)
+            entries[:] = others + queued
+            return [dict(e) for e in queued]
+        return self._change(change)
+
     def _move(self, entry_id, allowed, state):
         def change(entries):
             entry = self._find(entries, entry_id)

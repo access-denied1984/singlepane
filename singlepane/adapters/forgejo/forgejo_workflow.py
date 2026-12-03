@@ -764,7 +764,9 @@ class Workflow:
         return self.task_of(self.issues.set_title(task.number, title))
 
     def create(self, task_id: str, name: str, status: str, body: str, modules: Sequence[str],
-               parent: str | None = None, blocked_by: Sequence[str] = (), owner_word: str | None = None) -> Task:
+               parent: str | None = None, blocked_by: Sequence[str] = (), owner_word: str | None = None,
+               extra_labels: Sequence[str] = ()) -> Task:
+        """`extra_labels` are further existing repository labels; a status or module label has its own argument."""
         self.check_id(task_id)
         name = self.check_name(name)
         self.check_status(status)
@@ -776,6 +778,12 @@ class Workflow:
         labels = self.issues.labels()
         label_ids = [self.label_id(labels, self.form.status_scope + status)]
         label_ids += [self.label_id(labels, self.form.module_scope + module) for module in modules]
+        extra = list(dict.fromkeys(extra_labels))
+        for label in extra:
+            if label.startswith((self.form.status_scope, self.form.module_scope)):
+                raise self.refuse(f"label {label} is a status or module label: pass it as the status or a module",
+                                  "scoped_label", name=label)
+        label_ids += [self.label_id(labels, label) for label in extra]
         if self.by_id(task_id) is not None:
             raise self.refuse(f"card {task_id} already exists", "card_exists", task_id=task_id)
         parent_task = self.check_parent(self.find(parent)) if parent else None
@@ -788,7 +796,7 @@ class Workflow:
         text = self.relations.line.render(self.execution_body(body, status), parent_task.number if parent_task else None)
         self.vetted(title=f"{task_id}{self.form.title_separator}{name}", body=text,
                     journal=self.form.owner_word_prefix + " ".join(owner_word.split()),
-                    labels="\n".join([self.form.status_scope + status, *(self.form.module_scope + m for m in modules)]))
+                    labels="\n".join([self.form.status_scope + status, *(self.form.module_scope + m for m in modules), *extra]))
         issue = self.issues.create(f"{task_id}{self.form.title_separator}{name}", text, label_ids)
         task = self.task_of(issue)
         steps = Steps(self, f"#{task.number}", f"by hand: finish the card #{task.number} (links, state, owner word)")

@@ -4,9 +4,14 @@ import subprocess
 import urllib.parse
 from pathlib import Path
 
+from ...ports import tracker
 from ...ports.tracker import Found, NotFound, TrackerError, Unknown, card_record, register
 from . import workflow_data
 from .forgejo_transport import ConfigurationError, Transport, read_token
+
+
+NOT_PLANNED_COMMENT = "Closed as not planned."
+ROLE_OWNER_WORD = "created by a role through a card edit"     # the owner-word line of a card a role created
 
 
 class Forgejo(Transport):
@@ -107,25 +112,94 @@ class Forgejo(Transport):
             raise TrackerError(f"unknown action {kind!r}")
         return None
 
-    def close(self, number):
+    def close(self, number, reason="completed"):
+        """Closes the issue. Forgejo records no reason: `not_planned` is said in a comment after the close."""
+        tracker.close_reason(reason)
         self.call("PATCH", f"/issues/{number}", {"state": "closed"})
+        if reason == "not_planned":
+            self.comment(number, NOT_PLANNED_COMMENT)
 
-    def create(self, title, body):
-        return self.call("POST", "/issues", {"title": title, "body": body})["number"]
+    def repository_labels(self, names):
+        """The ids of existing repository labels, or a refusal before any write."""
+        if not names:
+            return []
+        known = {label["name"]: label["id"] for label in self.pages("/labels")}
+        missing = [name for name in names if name not in known]
+        if missing:
+            raise self.failure(f"Forgejo: the label {', '.join(missing)} does not exist; it is not created from here")
+        return [known[name] for name in dict.fromkeys(names)]
 
-    def edit(self, number, body):
-        self.call("PATCH", f"/issues/{number}", {"body": body})
+    def issue_record(self, number):
+        """The issue as the server has it now; a pull request or a missing number is a refusal."""
+        issue = self.call("GET", f"/issues/{number}")
+        if not isinstance(issue, dict) or issue.get("pull_request"):
+            raise self.failure(f"Forgejo: #{number} is not an issue")
+        return issue
+
+    def create(self, title, body, epic=None, labels=(), assignee=None, status=None, blocked_by=()):
+        """A new issue with its labels, assignee and blocker edges. A flat project keeps no card status and takes its
+        cards by their own labels, so a card is takeable with none and a `status` is refused before any write."""
+        if epic is not None:
+            raise self.failure("Forgejo: there is no group of issues that holds cards; create the issue alone")
+        if status is not None:
+            raise self.failure(f"Forgejo: this project has no card statuses; {status!r} is not written")
+        label_ids = self.repository_labels(labels)
+        blockers = list(dict.fromkeys(blocked_by))
+        for blocker in blockers:
+            self.issue_record(blocker)
+        payload = {"title": title, "body": body, "labels": label_ids}
+        if assignee:
+            payload["assignees"] = [assignee]
+        number = self.call("POST", "/issues", payload)["number"]
+        try:
+            for blocker in blockers:
+                self.block(blocker, number)
+        except TrackerError as error:
+            raise self.failure(f"Forgejo: #{number} was created but its blockers were not finished ({error})",
+                               error.status) from None
+        return number
+
+    def edit(self, number, body=None, title=None):
+        fields = {name: value for name, value in (("body", body), ("title", title)) if value is not None}
+        if not fields:
+            raise self.failure("Forgejo: an edit names a body or a title")
+        self.call("PATCH", f"/issues/{number}", fields)
 
     def rename(self, number, title):
         self.call("PATCH", f"/issues/{number}", {"title": title})
+
+    def assign(self, number, assignee):
+        """Adds `assignee` (a login) to the issue's assignees, read back."""
+        logins = [user["login"] for user in self.issue_record(number).get("assignees") or []]
+        if assignee in logins:
+            return
+        self.call("PATCH", f"/issues/{number}", {"assignees": logins + [assignee]})
+        if assignee not in [user["login"] for user in self.issue_record(number).get("assignees") or []]:
+            raise self.failure(f"Forgejo: #{number} was not assigned to {assignee}; the read-back differs")
+
+    def block(self, blocker, blocked):
+        """`blocker` blocks `blocked` (Forgejo: the issue depends on it); repeating the call writes nothing."""
+        if blocker == blocked:
+            raise self.failure(f"Forgejo: #{blocked} cannot block itself")
+        self.issue_record(blocker)
+        self.issue_record(blocked)
+        if blocker in self.dependencies(blocked):
+            return
+        owner, _, repo = re.fullmatch(r".*/repos/([^/]+/[^/]+)", self.base).group(1).partition("/")
+        self.call("POST", f"/issues/{blocked}/dependencies", {"owner": owner, "repo": repo, "index": blocker})
+        if blocker not in self.dependencies(blocked):
+            raise self.failure(f"Forgejo: the dependency of #{blocked} on #{blocker} was accepted but is not there")
+
+    def dependencies(self, number):
+        return [int(item["number"]) for item in self.pages(f"/issues/{number}/dependencies")]
 
 
 class WorkflowForgejo(Forgejo):
     """Forgejo of a project whose card process is data (a structured `[statuses]` table).
 
-    The process is run by `workflow()`; the ordinary write calls that would go around it (`close`, `create`, `edit`,
-    `rename`) are refused, a comment cannot forge the journal markers, and `set_status(number, status)` (the move of
-    a run's card) goes through the workflow's guards."""
+    The process is run by `workflow()`; `create`, `edit`, `rename` and `close` go through its guards, a comment cannot
+    forge the journal markers, and `set_status(number, status)` (the move of a run's card) goes through the same
+    guards."""
 
     vets_rendered_text = True       # its workflow hands every text it renders to `vet` before its first request
     vet = None                      # set by the guard of a public tracker: `vet(fields)` raises to stop the write
@@ -157,17 +231,88 @@ class WorkflowForgejo(Forgejo):
         raise TrackerError(f"{what} would go around the card process of this project; use workflow() "
                            "(set_status, claim, release, set_body, create, rename)")
 
-    def close(self, number):
-        self.around(f"close #{number}")
+    def card_flow(self):
+        """The workflow with the modules the repository's module labels name (the writes of a card check them)."""
+        flow = self.workflow()
+        scope = flow.form.module_scope
+        flow.modules.update({name.removeprefix(scope): label.get("description") or ""
+                             for name, label in flow.issues.labels().items() if name.startswith(scope)})
+        return flow
 
-    def create(self, title, body):
-        self.around(f"create {title!r}")
+    def refused(self, text):
+        return TrackerError(self.redact(text))
 
-    def edit(self, number, body):
-        self.around(f"edit #{number}")
+    def titled(self, flow, title, task_id=None):
+        """`(id, name)` of a card title; a title with no ID, or another ID than `task_id`, is refused."""
+        found = flow.title_re.fullmatch(title)
+        if found is None:
+            raise self.refused(f"a card title is «{flow.form.id_pattern}{flow.form.title_separator}name», not {title!r}")
+        if task_id is not None and found.group("id") != task_id:
+            raise self.refused(f"the title keeps the card ID {task_id}, not {found.group('id')}")
+        try:
+            name = flow.check_name(found.group("name"))
+        except TrackerError as error:       # the workflow's own refusal of a name it would not write
+            raise self.refused(str(error)) from None
+        return found.group("id"), name
+
+    def create(self, title, body, epic=None, labels=(), assignee=None, status=None, blocked_by=()):
+        """A card made through the workflow: the title carries the ID, `labels` are module labels (the module name
+        or its full label) and other existing repository labels, `status` is the card status (the takeable one when
+        none is named), the body gets the no-executor line, the owner-word line says a role made it. The workflow
+        checks everything before its first write; an assignee is added after the card exists, and a failure
+        there names the card."""
+        flow = self.card_flow()
+        task_id, name = self.titled(flow, title)
+        scope = flow.form.module_scope
+        modules = [label.removeprefix(scope) for label in labels if label.startswith(scope) or label in flow.modules]
+        others = [label for label in labels if not (label.startswith(scope) or label in flow.modules)]
+        text = flow.with_executor(body, None)
+        made = flow.create(task_id, name, status or flow.takeable_status, text, modules, parent=epic,
+                           blocked_by=[f"#{n}" for n in blocked_by], owner_word=ROLE_OWNER_WORD, extra_labels=others)
+        if assignee:
+            try:
+                self.assign(made.number, assignee)
+            except TrackerError as error:
+                raise self.refused(f"#{made.number} was created but not assigned to {assignee} ({error})") from None
+        return made.number
+
+    def edit(self, number, body=None, title=None):
+        """The body, the title or both; both are checked before the first write, and a title refused after the body
+        was written says so."""
+        if body is None and title is None:
+            raise self.refused("an edit names a body or a title")
+        flow = self.workflow()
+        card = flow.task(int(number))
+        name = self.titled(flow, title, card.task_id)[1] if title is not None else None
+        if body is not None:
+            flow.set_body(card.number, body)
+        if name is not None:
+            try:
+                flow.rename(card.number, name)
+            except TrackerError as error:
+                what = "the body of #{} was written but the title was not ({})" if body is not None else "{}{}"
+                raise self.refused(what.format(card.number, error)) from None
 
     def rename(self, number, title):
-        self.around(f"rename #{number}")
+        self.edit(number, title=title)
+
+    def close(self, number, reason="completed"):
+        """The card moves to the closing status of its reason: `completed` is the merged status, `not_planned` the
+        one other closing status (none or several: refused before any write)."""
+        tracker.close_reason(reason)
+        flow = self.workflow()
+        if reason == "completed":
+            status = flow.done_status
+        else:
+            others = sorted(self.statuses.closing - {flow.done_status})
+            if len(others) != 1:
+                raise self.refused(f"not_planned needs exactly one closing status besides {flow.done_status}; "
+                                   f"this project has {len(others)}")
+            status = others[0]
+        flow.set_status(int(number), status)
+
+    def block(self, blocker, blocked):
+        self.workflow().block(int(blocked), int(blocker))
 
     def comment(self, number, text):
         form = self.statuses.form
