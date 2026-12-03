@@ -51,17 +51,6 @@ class Decide(unittest.TestCase):
         action = blocked_hook.decide(payload, [event(1, payload["extra"]["reason"])], notified=0)
         self.assertEqual(action["body"]["extra"]["kind"], "question")
 
-    def test_the_review_limit_wakes_the_orchestrator_from_the_reviewers_completion(self):
-        sent = []
-        run = {"id": "nt-7", "worker": "claude-work", "reviewer": "codex", "tasks": ["t_1", "t_2"]}
-        with mock.patch.object(blocked_hook, "post_wake", sent.append):
-            blocked_hook.wake_review_limit(run, ["claim.ts:40 race (separate card)", "a.py:3 leak (fix now)"])
-        extra = sent[0]["extra"]
-        self.assertEqual((sent[0]["event_type"], extra["kind"], extra["task_id"]), ("kanban_task_blocked", "review_limit", "t_2"))
-        self.assertEqual((extra["assignee"], extra["run_id"]), ("codex", "nt-7"))
-        self.assertEqual(extra["findings"], ["claim.ts:40 race (separate card)", "a.py:3 leak (fix now)"])
-        self.assertIn("singlepane kanban decide nt-7", extra["reason"])
-
     def test_a_first_block_is_a_plain_question(self):
         self.assertEqual(blocked_hook.decide(PAYLOAD, [event(1)], notified=0)["body"]["extra"]["kind"], "question")
 

@@ -4,10 +4,9 @@ The role text alone did not hold the limit: a reviewer kept finding narrower cas
 an agent's unblock sent a stopped task back to review. So a task gets a number of rounds of requested changes (the
 project's reviewer role `round_limit`, written into the task body by `limit_line`; one without it gets `ROUNDS`);
 the next `kanban_request_changes` is refused and the reviewer is told to complete the task: GO when no finding is a
-`must`, else a result `metadata.verdict = "escalate"` with its open findings. A board task is never blocked to reach
-the orchestrator: singlepane wakes it from that completion (`kanban_run.deliver`, kind `review_limit`), applies its
-decision per finding (`singlepane kanban decide`): fix now is a new worker task, an accepted or separate-card finding
-goes on to the PR Notes. GO (`kanban_complete`) is never refused.
+`must`, else a result whose `metadata.verdict` is the one the task body names for open findings (`limit_line`), with
+its open findings. A board task is never blocked: where that verdict leads is the role's route in the workflow
+(`kanban_run.deliver` starts the next role on a board task of its own). GO (`kanban_complete`) is never refused.
 
 A board that cannot be read lets the review go on: this hook must not stop work by its own failure.
 
@@ -26,13 +25,13 @@ import sys
 TOOL = "kanban_request_changes"
 ROUNDS = 1                       # rounds of requested changes a task gets when its body names no limit
 LIMIT_MARK = "Review round limit:"
-ESCALATE = "escalate"            # settings/roles.py ESCALATE: the reviewer's result at the limit
 
 
-def limit_line(rounds):
-    """The line of a task body that sets the task's round limit (what `limit_in` reads)."""
+def limit_line(rounds, verdict):
+    """The line of a task body that sets the task's round limit (what `limit_in` reads); `verdict` is the one the
+    reviewer ends with at the limit when a finding is open."""
     return (f"{LIMIT_MARK} {rounds} (rounds of requested changes before the reviewer completes the task with "
-            f"metadata.verdict \"{ESCALATE}\" and its open findings; the task is never blocked for it).")
+            f"metadata.verdict \"{verdict}\" and its open findings; the task is never blocked for it).")
 
 
 def limit_in(body):
@@ -57,7 +56,7 @@ def decide(payload, events, body=""):
     return {"action": "block", "message": (
         f"Review limit reached on task {task}: {done} round(s) of changes already. Do not request changes. "
         "If no finding is a `must` under roles/reviewer.md, complete the task (GO). Otherwise call kanban_complete "
-        f"with metadata={{\"verdict\": \"{ESCALATE}\", \"findings\": [...]}} and a summary: one string per open "
+        f"with metadata={{\"verdict\": <the verdict your task body names for open findings>, \"findings\": [...]}} and a summary: one string per open "
         "finding in `findings`, each with file:line, the defect, and your recommendation (\"accept as a known "
         "limitation\", \"separate card\" or \"fix now\"). Do not block the task: the orchestrator is woken from "
         "that completion.")}

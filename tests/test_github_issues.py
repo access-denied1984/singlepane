@@ -131,7 +131,7 @@ def test_reachable_me_and_is_mine_ignore_case():
 def test_a_method_without_a_write_makes_no_request():
     server = Server().add(ready(1))
     client, _ = make(server)
-    for call in (lambda: client.block(1, 2), lambda: client.claim(1, "e"), lambda: client.finish(1, "e"),
+    for call in (lambda: client.claim(1, "e"), lambda: client.finish(1, "e"),
                  lambda: client.settle(1, "done", "e")):
         with pytest.raises(GitHubError) as caught:
             call()

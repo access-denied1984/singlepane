@@ -53,12 +53,14 @@ def settings_of(table):
 class Facts:
     """What the rule decides with besides the entries: the settings of each project (a project without any has the
     DEFAULTS), the machine's slot limit and the projects' `max_active` (None: only the machine limit), and the runs the
-    store does not track yet (`outside` on the machine, `project_outside` per project)."""
+    store does not track yet (`outside` on the machine, `project_outside` per project), and the kinds a project holds back
+    from starting (`held`: they stay queued and keep their place in the project's `kinds` ranking)."""
     settings: Mapping[str, Settings]
     machine_limit: int
     project_limits: Mapping[str, object]
     outside: int = 0
     project_outside: Mapping[str, int] = field(default_factory=dict)
+    held: Mapping[str, frozenset] = field(default_factory=dict)
     rule: str = DEFAULTS["rule"]
 
     def of(self, project):
@@ -94,7 +96,7 @@ def next(queue, running, facts, skip=()):
         if entry["state"] != "queued" or entry["project"] in skip:
             continue
         own, limit = facts.of(entry["project"]), facts.project_limits.get(entry["project"])
-        if own.intake != "on" or entry["kind"] not in own.kinds:
+        if own.intake != "on" or entry["kind"] not in own.kinds or entry["kind"] in facts.held.get(entry["project"], ()):
             continue
         if limit is not None and taken.get(entry["project"], 0) + facts.project_outside.get(entry["project"], 0) >= limit:
             continue

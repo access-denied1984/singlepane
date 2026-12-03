@@ -26,7 +26,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from conftest import CONFIG_REPO
-from singlepane.core import qa_step, delivery, handoff, kanban_run, local_delivery, planning  # noqa: E402
+from singlepane.core import qa_step, delivery, handoff, kanban_run, local_delivery, planning, run_steps  # noqa: E402
 from singlepane import cli  # noqa: E402
 from singlepane.settings import config  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
@@ -166,7 +166,7 @@ class LocalCase(unittest.TestCase):
 
     def board_set(self, task_id, status):
         tasks = json.loads(self.board.read_text())
-        tasks[task_id].update(task={"id": task_id, "status": status}, runs=[], events=[])
+        tasks[task_id].update(task={**tasks[task_id]["task"], "id": task_id, "status": status}, runs=[], events=[])
         self.board.write_text(json.dumps(tasks))
 
     def commit(self, s, text="x = 2\nline = 1\n", message=None):
@@ -226,6 +226,23 @@ class Merge(LocalCase):
         self.assert_remote_untouched()
         self.assertEqual(self.run_state()["merged"], merge)
         self.assertTrue(any("master" in text for text in self.sent))
+
+    def test_the_title_shows_merging_while_the_local_merge_runs(self):
+        self.addCleanup(setattr, kanban_run, "STEP_HOOK", kanban_run.STEP_HOOK)
+        kanban_run.STEP_HOOK = run_steps.sync_title
+        title = lambda: json.loads(self.board.read_text())["t_1"]["task"]["title"]
+        s = self.finish_work()
+        bare, seen, merge = title(), [], local_delivery.merge_locked
+
+        def watched(*args, **kw):
+            seen.append(title())          # the board as the merge sees it
+            return merge(*args, **kw)
+        with mock.patch.object(local_delivery, "merge_locked", watched):
+            self.assertEqual(self.deliver(), "MERGED")
+        self.assertEqual(seen, [f"[merging] {bare}"])
+        self.assertEqual(title(), bare)
+        stored = json.loads((kanban_run.runs_dir(self.state_dir) / f"{s['id']}.json").read_text())
+        self.assertEqual(stored["step"]["name"], "run_end")
 
     def test_a_remote_that_cannot_be_reached_changes_nothing(self):
         git(self.repo, "remote", "set-url", "origin", str(self.dir / "nowhere.git"))

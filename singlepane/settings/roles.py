@@ -1,42 +1,44 @@
 """The roles of a project as data: a graph of roles read from settings, and the decision on a role's result.
 
-A preset is a table of roles, `[role_presets.<preset>.<role>]` (the machine file or `harness.toml`), or a project's
-own `[roles.<role>]` table. The presets that ship are in `defaults/role_presets.toml`. A role:
+A preset is a table of roles, `[roles.<preset>.<role>]` in `defaults/workflow.toml` for the shipped ones,
+`[role_presets.<preset>.<role>]` in the machine file or `harness.toml`, or a project's own `[roles.<role>]` table. A role:
 
     brief        a path in the config repository, else a shipped default `singlepane/defaults/roles/<file name>`
     pool_rule    how its profile is chosen: `POOL_RULES`
     model, effort  optional overrides for the role's session
-    enabled      false: the role is skipped to its successor
-    after        the one role before it; none for the first (no two roles share a predecessor: no parallel roles)
-    verdicts     the results the role may end with (`VERDICTS`); the board task's completion
-                 `metadata.verdict` must be one of them, else the attempt failed
-    on           where a verdict leads: `next` (the successor), a role's name; a `go`, `pass` or `done` with no entry
-                 leads to `next`, a `no_go` or `fail` needs one, `escalate` has none (it wakes the orchestrator)
+    enabled      false: a chain role is skipped to its successor
+    trigger      how the role starts: `chain` (after its predecessor `after`; no two chain roles share a predecessor),
+                 `route` (a verdict of another role leads to it) or `event` (an event of the project starts it)
+    after        the one chain role before it; none for the first
+    verdicts     the results the role may end with, `[{name, effect}]`, `effect` positive | negative | neutral; the
+                 board task's completion `metadata.verdict` must be one of them, else the attempt failed
+    on           where each verdict leads: a role's name, `deliver`, `end` or `owner`; every verdict has an entry
     round_limit  how many failed attempts or negative verdicts of the role are routed on before `on_limit`
-    on_limit     `owner_item`: the owner gets an item
+    on_limit     the target after the limit, like an `on` target
 
-`Graph` answers where a verdict leads and `decide` turns a role's result into the next step. The core that drives the
-graph lives elsewhere; nothing here starts a task.
+No verdict name means anything to this module: a route is what the table says. `Graph` answers where a verdict leads
+and `decide` turns a role's result into the next step. The core that drives the graph lives elsewhere; nothing here
+starts a task.
 """
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
-PRESETS_FILE = DEFAULTS / "role_presets.toml"
+WORKFLOW_FILE = DEFAULTS / "workflow.toml"
 BRIEFS = DEFAULTS / "roles"
 DEFAULT_PRESET = "default"
 
-VERDICTS = ("go", "no_go", "pass", "fail", "done", "escalate")
-POSITIVE = ("go", "pass", "done")
-NEGATIVE = ("no_go", "fail")
-ESCALATE = "escalate"
+EFFECTS = ("positive", "negative", "neutral")
+TRIGGERS = ("chain", "route", "event")
+CHAIN = "chain"
+DELIVER, END, OWNER = "deliver", "end", "owner"
+ENDS = (DELIVER, END, OWNER)             # targets that are no role
 POOL_RULES = ("least_busy", "other_account")   # `assign.pick_pair`: the least busy pool; a pool other than the writer's
-ON_LIMITS = ("owner_item",)
-NEXT = "next"
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
-KEYS = {"brief", "pool_rule", "model", "effort", "enabled", "after", "verdicts", "on", "round_limit", "on_limit"}
+KEYS = {"brief", "pool_rule", "model", "effort", "enabled", "trigger", "after", "verdicts", "on", "round_limit",
+        "on_limit"}
 DEFAULT_ROUND_LIMIT = 3
 
 
@@ -48,22 +50,33 @@ class RoleError(Exception):
 class Role:
     name: str
     brief: str
-    verdicts: tuple
+    verdicts: tuple             # the names; `effects` has their effects
+    effects: dict = field(default_factory=dict)
     pool_rule: str = "least_busy"
     model: str | None = None
     effort: str | None = None
     enabled: bool = True
+    trigger: str = CHAIN
     after: str | None = None
     on: dict = field(default_factory=dict)
     round_limit: int = DEFAULT_ROUND_LIMIT
-    on_limit: str = "owner_item"
+    on_limit: str = OWNER
+
+    def effect(self, verdict):
+        """`positive`, `negative` or `neutral`; a verdict the role does not have is neutral."""
+        return self.effects.get(verdict, "neutral")
+
+    def first(self, effect):
+        """The first verdict of the role with this effect, or None: how a result that names no verdict (GitHub's review,
+        a board completion with only `approved_commit`) is read as the role's own."""
+        return next((verdict for verdict in self.verdicts if self.effect(verdict) == effect), None)
 
 
 @dataclass(frozen=True)
 class Outcome:
-    """What a role's result leads to. `kind`: `route` (start `role`), `retry` (run `role` again), `done` (the graph is
-    finished), `escalate` (wake the orchestrator), `owner_item` (the owner decides). `failed`: the attempt counts
-    against the role's round limit."""
+    """What a role's result leads to. `kind`: `route` (start `role`), `retry` (run `role` again), `deliver`, `end`
+    (the graph is finished without a delivery), `owner` (the owner decides). `failed`: the attempt counts against the
+    role's round limit."""
     kind: str
     role: str | None = None
     failed: bool = False
@@ -72,44 +85,78 @@ class Outcome:
 @dataclass(frozen=True)
 class Graph:
     name: str
-    roles: dict   # role name -> Role, in the order of the chain of `after`
+    roles: dict   # role name -> Role: the chain in the order of `after`, then the other roles
 
     def role(self, name):
         return self.roles[name]
 
+    def chain(self):
+        return tuple(role for role in self.roles.values() if role.trigger == CHAIN)
+
     def enabled(self):
-        return tuple(role for role in self.roles.values() if role.enabled)
+        """The enabled roles of the chain."""
+        return tuple(role for role in self.chain() if role.enabled)
 
     def first(self):
         return self.enabled()[0]
 
     def successor(self, name):
-        """The enabled role after `name` in the chain (skipping disabled ones), None at the end."""
-        names = list(self.roles)
+        """The enabled chain role after `name` (skipping disabled ones), None at the end."""
+        names = [role.name for role in self.chain()]
         for follower in names[names.index(name) + 1:]:
             if self.roles[follower].enabled:
                 return self.roles[follower]
         return None
 
     def resolved(self, name):
-        """`name` itself when enabled, else the enabled role that takes its place (None: the graph ends there)."""
+        """`name` itself when enabled, else the enabled chain role that takes its place (None: the chain ends)."""
         role = self.roles[name]
         return role if role.enabled else self.successor(name)
 
+    def target(self, name):
+        """`Outcome` of the target `name` (a role, `deliver`, `end` or `owner`)."""
+        if name in ENDS:
+            return Outcome(name)
+        role = self.resolved(name)
+        return Outcome(END) if role is None else Outcome("route", role.name)
+
     def route(self, name, verdict):
-        """The role the verdict of role `name` starts: None ends the graph. A role with no `on` entry for a positive
-        verdict leads to its successor; `escalate` leads nowhere (the caller wakes the orchestrator)."""
-        target = self.roles[name].on.get(verdict, NEXT)
-        return self.successor(name) if target == NEXT else self.resolved(target)
+        """The `Outcome` the verdict of role `name` leads to."""
+        return self.target(self.roles[name].on[verdict])
+
+    def limit(self, name):
+        return self.target(self.roles[name].on_limit)
 
 
 def role_error(preset, message):
     return RoleError(f"role preset {preset}: {message}")
 
 
+def parse_verdicts(preset, where, verdicts):
+    """`(names, effects)` of a `verdicts` list of `{name, effect}` tables."""
+    shape = f"{where}: verdicts is a non-empty list of {{ name, effect }} tables (effect: {', '.join(EFFECTS)}), "
+    if not (isinstance(verdicts, list) and verdicts):
+        raise role_error(preset, f"{shape}not {verdicts!r}")
+    names, effects = [], {}
+    for entry in verdicts:
+        if not (isinstance(entry, dict) and set(entry) == {"name", "effect"}
+                and isinstance(entry["name"], str) and NAME.fullmatch(entry["name"])):
+            raise role_error(preset, f"{shape}not {entry!r}")
+        if entry["effect"] not in EFFECTS:
+            raise role_error(preset, f"{where}: verdict {entry['name']} has effect {entry['effect']!r}; the effects "
+                                     f"are {', '.join(EFFECTS)}")
+        if entry["name"] in effects:
+            raise role_error(preset, f"{where}: verdict {entry['name']} is listed twice")
+        names.append(entry["name"])
+        effects[entry["name"]] = entry["effect"]
+    return tuple(names), effects
+
+
 def parse_role(preset, name, spec):
     if not isinstance(spec, dict):
         raise role_error(preset, f"role {name} is a table, not {spec!r}")
+    if name in ENDS:
+        raise role_error(preset, f"role name {name!r} is a target ({', '.join(ENDS)}), not a role")
     where = f"role {name}"
     unknown = sorted(set(spec) - KEYS)
     if unknown:
@@ -117,61 +164,68 @@ def parse_role(preset, name, spec):
     brief = spec.get("brief")
     if not (isinstance(brief, str) and brief.strip()):
         raise role_error(preset, f"{where}: brief is a path in the config repository or a shipped default's file name")
-    verdicts = spec.get("verdicts")
-    if not (isinstance(verdicts, list) and verdicts and len(set(verdicts)) == len(verdicts)
-            and all(v in VERDICTS for v in verdicts)):
-        raise role_error(preset, f"{where}: verdicts is a non-empty list of {', '.join(VERDICTS)} with no repeat, "
-                                 f"not {verdicts!r}")
+    verdicts, effects = parse_verdicts(preset, where, spec.get("verdicts"))
     pool_rule = spec.get("pool_rule", "least_busy")
     if pool_rule not in POOL_RULES:
         raise role_error(preset, f"{where}: pool_rule is one of {', '.join(POOL_RULES)}, not {pool_rule!r}")
-    on_limit = spec.get("on_limit", "owner_item")
-    if on_limit not in ON_LIMITS:
-        raise role_error(preset, f"{where}: on_limit is one of {', '.join(ON_LIMITS)}, not {on_limit!r}")
+    trigger = spec.get("trigger", CHAIN)
+    if trigger not in TRIGGERS:
+        raise role_error(preset, f"{where}: trigger is one of {', '.join(TRIGGERS)}, not {trigger!r}")
     limit = spec.get("round_limit", DEFAULT_ROUND_LIMIT)
     if not (type(limit) is int and limit > 0):
         raise role_error(preset, f"{where}: round_limit is a positive integer, not {limit!r}")
     if type(spec.get("enabled", True)) is not bool:
         raise role_error(preset, f"{where}: enabled is true or false, not {spec['enabled']!r}")
-    for key in ("model", "effort", "after"):
+    for key in ("model", "effort", "after", "on_limit"):
         if key in spec and not (isinstance(spec[key], str) and spec[key].strip()):
             raise role_error(preset, f"{where}: {key} is a non-empty string, not {spec[key]!r}")
+    if "after" in spec and trigger != CHAIN:
+        raise role_error(preset, f"{where}: only a chain role has `after`; a {trigger} role starts by its trigger")
     on = spec.get("on", {})
     if not isinstance(on, dict):
-        raise role_error(preset, f"{where}: on is a table of verdict = next | a role, not {on!r}")
+        raise role_error(preset, f"{where}: on is a table of verdict = <role> | {' | '.join(ENDS)}, not {on!r}")
     for verdict, target in on.items():
         if verdict not in verdicts:
             raise role_error(preset, f"{where}: on names {verdict!r}, which is not one of its verdicts")
-        if verdict == ESCALATE:
-            raise role_error(preset, f"{where}: escalate has no route in `on`: it wakes the orchestrator")
         if not (isinstance(target, str) and target.strip()):
-            raise role_error(preset, f"{where}: on.{verdict} is `next` or a role's name, not {target!r}")
-    for verdict in NEGATIVE:
-        if verdict in verdicts and verdict not in on:
-            raise role_error(preset, f"{where}: verdict {verdict} needs a route: on.{verdict} = <role>")
-    return Role(name=name, brief=brief.strip(), verdicts=tuple(verdicts), pool_rule=pool_rule,
+            raise role_error(preset, f"{where}: on.{verdict} is a role's name or one of {', '.join(ENDS)}, not {target!r}")
+    for verdict in verdicts:
+        if verdict not in on:
+            raise role_error(preset, f"{where}: verdict {verdict} needs a route: on.{verdict} = <role> | "
+                                     f"{' | '.join(ENDS)}")
+    return Role(name=name, brief=brief.strip(), verdicts=verdicts, effects=effects, pool_rule=pool_rule,
                 model=spec.get("model"), effort=spec.get("effort"), enabled=spec.get("enabled", True),
-                after=spec.get("after"), on=dict(on), round_limit=limit, on_limit=on_limit)
+                trigger=trigger, after=spec.get("after"), on=dict(on), round_limit=limit,
+                on_limit=spec.get("on_limit", OWNER))
 
 
 def chain(preset, parsed):
-    """The roles in the order of `after`; refused: a missing role, a cycle, two roles after one predecessor."""
+    """The roles with the chain in the order of `after` first, then the rest; refused: an unknown target or
+    predecessor, a cycle of `after`, two chain roles after one predecessor, no chain, a disabled route or event role
+    as a target."""
     for role in parsed.values():
-        if role.after is not None and role.after not in parsed:
-            raise role_error(preset, f"role {role.name} comes after {role.after!r}, which is not a role of the preset")
-        for verdict, target in role.on.items():
-            if target != NEXT and target not in parsed:
-                raise role_error(preset, f"role {role.name}: on.{verdict} names {target!r}, which is not a role of the preset")
-    for role in parsed.values():
+        if role.after is not None and (role.after not in parsed or parsed[role.after].trigger != CHAIN):
+            raise role_error(preset, f"role {role.name} comes after {role.after!r}, which is not a chain role of the preset")
+        for what, target in (*((f"on.{verdict}", target) for verdict, target in role.on.items()),
+                             ("on_limit", role.on_limit)):
+            if target not in ENDS and target not in parsed:
+                raise role_error(preset, f"role {role.name}: {what} names {target!r}, which is not a role of the "
+                                         f"preset (a role, {', '.join(ENDS)})")
+            if target in parsed and parsed[target].trigger != CHAIN and not parsed[target].enabled:
+                raise role_error(preset, f"role {role.name}: {what} names the disabled role {target!r}")
+    chained = {name: role for name, role in parsed.items() if role.trigger == CHAIN}
+    if not chained:
+        raise role_error(preset, "no chain role: one role starts the work")
+    for role in chained.values():
         seen, at = {role.name}, role.after
         while at is not None:
             if at in seen:
                 raise role_error(preset, f"roles come after each other in a cycle ({' -> '.join(sorted(seen))}); "
                                          "a loop belongs in `on`, not in `after`")
             seen.add(at)
-            at = parsed[at].after
+            at = chained[at].after
     followers = {}
-    for role in parsed.values():
+    for role in chained.values():
         followers.setdefault(role.after, []).append(role.name)
     for after, names in followers.items():
         if len(names) > 1:
@@ -182,7 +236,8 @@ def chain(preset, parsed):
     while at is not None:
         ordered.append(at)
         at = followers.get(at, [None])[0]
-    return {name: parsed[name] for name in ordered}
+    return {**{name: parsed[name] for name in ordered}, **{name: role for name, role in parsed.items()
+                                                           if role.trigger != CHAIN}}
 
 
 def parse_graph(preset, table):
@@ -206,9 +261,9 @@ def parse_presets(table):
 
 
 def shipped():
-    """The presets that ship with the package."""
-    with PRESETS_FILE.open("rb") as handle:
-        return parse_presets(tomllib.load(handle)["role_presets"])
+    """The presets that ship with the package: `[roles.<preset>.<role>]` of `defaults/workflow.toml`."""
+    with WORKFLOW_FILE.open("rb") as handle:
+        return parse_presets(tomllib.load(handle)["roles"])
 
 
 def brief_path(role, repo):
@@ -231,19 +286,16 @@ def check_briefs(graph, repo):
 def decide(graph, name, metadata, failures=0):
     """What the result of role `name` leads to. `metadata` is the completion's metadata; `failures` how many earlier
     attempts of this role failed or came back negative. A missing verdict, or one the role does not have, fails the
-    attempt: the role runs again until `round_limit` attempts have failed; the attempt that reaches it gives the
-    owner an item. A negative verdict counts as a
-    round and routes on until the limit. `escalate` is a result at any count."""
+    attempt: the role runs again until `round_limit` attempts have failed; the attempt that reaches it goes to the
+    role's `on_limit`. A verdict whose effect is negative counts as a round and routes on until the limit; every
+    other verdict goes where the role's `on` says, at any count."""
     role = graph.role(name)
     verdict = metadata.get("verdict") if isinstance(metadata, dict) else None
     if not isinstance(verdict, str) or verdict not in role.verdicts:
         if failures + 1 >= role.round_limit:
-            return Outcome("owner_item", failed=True)
+            return replace(graph.limit(name), failed=True)
         return Outcome("retry", name, failed=True)
-    if verdict == ESCALATE:
-        return Outcome("escalate")
-    negative = verdict in NEGATIVE
+    negative = role.effect(verdict) == "negative"
     if negative and failures + 1 > role.round_limit:
-        return Outcome("owner_item", failed=True)
-    target = graph.route(name, verdict)
-    return Outcome("done" if target is None else "route", target.name if target else None, failed=negative)
+        return replace(graph.limit(name), failed=True)
+    return replace(graph.route(name, verdict), failed=negative)

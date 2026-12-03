@@ -1,7 +1,8 @@
 """The registry of tracker clients.
 
-A tracker is an object with `issue(n)`, `comment(n, text)`, `close(n)`, `create(title, body)`, `edit(n, body)`;
-`read_card(n)` reads one card as `Found(record) | NotFound | Unknown(reason)` (see below); optional: `rename(n, title)`, `block(blocker, blocked)`, `url(n)`, and `container(ref)` / `members(ref)` for a group of
+A tracker is an object with `issue(n)`, `comment(n, text)`, `close(n, reason)`, `create(title, body, ...)`, `edit(n, body, title)`,
+`assign(n, login)`, `block(blocker, blocked)`;
+`read_card(n)` reads one card as `Found(record) | NotFound | Unknown(reason)` (see below); optional: `rename(n, title)`, `url(n)`, and `container(ref)` / `members(ref)` for a group of
 cards (an epic). A new tracker is a factory registered by name: `@register("name")` on a function
 `factory(project) -> tracker`, in a module the machine file lists under `trackers = [...]`; the core never
 names a tracker. The adapter shipped with the harness is listed in `BUILTIN` by name and module and imported on
@@ -14,6 +15,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 
@@ -39,11 +41,13 @@ class Tracker(Protocol):
     def plan_epic(self, ref: str) -> list[dict[str, Any]]: ...
     def card(self, number: int) -> dict[str, Any]: ...
     def tagged(self, tag: str) -> list[int]: ...
-    def create(self, title: str, body: str, epic: str | None = None) -> int: ...
+    def create(self, title: str, body: str, epic: str | None = None, labels: Sequence[str] = (),
+               assignee: str | None = None, status: str | None = None, blocked_by: Sequence[int] = ()) -> int: ...
     def create_group(self, title: str, body: str) -> str: ...
-    def edit(self, number: int, body: str) -> None: ...
+    def edit(self, number: int, body: str | None = None, title: str | None = None) -> None: ...
     def rename(self, number: int, title: str) -> None: ...
-    def close(self, number: int) -> None: ...
+    def close(self, number: int, reason: str = "completed") -> None: ...
+    def assign(self, number: int, assignee: str) -> None: ...
     def comment(self, number: int, text: str) -> dict[str, Any]: ...
     def set_status(self, number: int, status: str) -> None: ...
     def block(self, blocker: int, blocked: int) -> None: ...
@@ -192,3 +196,13 @@ def load_plugins(paths):
                 raise TrackerError(f"tracker module {entry!r} is not a .py file, a package directory or a module name")
         except ImportError as error:
             raise TrackerError(f"tracker module {entry!r} cannot be imported: {error}") from error
+
+
+CLOSE_REASONS = ("completed", "not_planned")
+
+
+def close_reason(reason):
+    """`reason` when it is one of the two ways a card is closed (`completed`, `not_planned`), else a refusal."""
+    if reason not in CLOSE_REASONS:
+        raise TrackerError(f"a card is closed as one of {', '.join(CLOSE_REASONS)}, not {reason!r}")
+    return reason

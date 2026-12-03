@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from . import alarms, events, item_gate, kanban_run, language, projection, status_journal
+from . import alarms, events, item_gate, kanban_run, language, projection, run_steps, status_journal
 from .handoff import HandoffError
 from .items import Store
 from ..settings import config
@@ -26,7 +26,7 @@ from .language import say
 from ..adapters.github.git_tools import TargetError
 
 DELIVER_PHASES = ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING")
-ENDED = ("DECLINED", "SYNCED", "NO_CHANGES", "PREPARE_FAILED")      # nothing left to do, nothing to reconcile
+ENDED = run_steps.ENDED
 UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, kanban_run.KanbanError)
 
 
@@ -41,7 +41,7 @@ class Handlers:
 
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
-                 wake_stopped=None, wake_review_limit=None, fast_forward=None, manual=False, entry_closed=None, drop_entry=None):
+                 wake_stopped=None, pick=None, fast_forward=None, manual=False, entry_closed=None, drop_entry=None):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
@@ -49,7 +49,7 @@ class Handlers:
                                   fast_forward=fast_forward)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
         self.entry_closed, self.drop_entry = entry_closed, drop_entry
-        self.wake_review_limit = wake_review_limit
+        self.pick = pick
         self.manual = manual       # a manual delivery: `kanban_run.deliver` asks for the release itself
         self.changed = {}
         self.releases = {}
@@ -75,6 +75,7 @@ class Handlers:
             handler(record)
             found = self.start(record)
             if found is not None:
+                run_steps.sync_title(found[1], found[3])
                 self.hand_back(*found[:2], found[3])
         return handled
 
@@ -161,6 +162,9 @@ class Handlers:
         if found is None:
             return
         project, state_dir, notify, s = found
+        if s["phase"] == "PR_OPEN" and s.get("route_wait"):     # a role the head's reset started finished
+            self.watch_pr(project, state_dir, s, self.latest(project, notify), notify)
+            return
         if s["phase"] not in DELIVER_PHASES:
             self.ignore(project, state_dir, s, record)
             return
@@ -171,7 +175,7 @@ class Handlers:
         phase = kanban_run.deliver(project, state_dir, s["id"], self.tracker_for(project), notify,
                                    open_pr=self.use("open_pr"), post=self.use("post"), gate=self.use("gate"),
                                    latest=latest, is_ancestor=self.use("is_ancestor"), qa=self.qa,
-                                   wake_stopped=self.wake_stopped, wake_review_limit=self.wake_review_limit)
+                                   wake_stopped=self.wake_stopped, pick=self.pick)
         if phase != s["phase"]:
             self.changed[s["id"]] = phase
 
@@ -233,11 +237,23 @@ class Handlers:
         except (subprocess.CalledProcessError, OSError, ValueError):
             return
         write = kanban_run.write
+        if info.get("state") == "OPEN" and s.get("route_wait"):
+            # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
+            try:
+                waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
+            except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+                alarms.report(f"{s['id']}: the result of the role of the reset not followed: {error}")
+                return
+            s = kanban_run.load(state_dir, s["id"])
+            if s["phase"] != "PR_OPEN":
+                self.changed[s["id"]] = s["phase"]
+            if waits:
+                return
         if info.get("state") == "OPEN":
             if info.get("headRefOid") and (s.get("pr") or {}).get("head") != info["headRefOid"]:
                 write(state_dir, s, pr=kanban_run.with_head(s, info["headRefOid"]))        # a push the run did not make
             if (s.get("step") or {}).get("name") != "merge_wait":
-                write(state_dir, s, step="merge_wait", expect="approval, green checks and the owner's Yes")
+                write(state_dir, s, step="merge_wait", expect="pr.merged")
             merged = False
             try:
                 merged = kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
@@ -403,7 +419,7 @@ def enqueue_reconcile(projects, state_dir_of, generation=None, queue=()):
                     appended.append(record)
         for path in kanban_run.run_files(state_dir):
             s = json.loads(path.read_text())
-            if s.get("phase") in ENDED and not owes(project, s):
+            if s.get("phase") in ENDED and not owes(project, s) and not run_steps.owes_title(s):
                 continue
             record = events.event("reconcile", "reconcile.subject", project.name, subject_of(s),
                                   {"generation": generation}, run=s.get("id") or path.stem)

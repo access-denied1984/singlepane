@@ -35,9 +35,16 @@ def failure(call):
 
 # ---- create
 
-def test_create_is_unassigned_and_read_back():
+def ready_server(**kwargs):
+    """A repository with the ready status label: a card made by `create` is ready unless told otherwise."""
+    server = Server(**kwargs)
+    server.extra_labels.add("status/ready")
+    return server
+
+
+def test_create_group_is_a_bare_issue_read_back():
     server = Server()
-    number = make(server).create("A title", "A body")
+    number = int(make(server).create_group("A title", "A body"))
     assert posts(server)[0][2] == {"title": "A title", "body": "A body"}      # no assignees, no labels
     record = server.issues[number]
     assert (record["title"], record["body"], record["assignees"], record["state"]) == ("A title", "A body", [], "open")
@@ -56,14 +63,14 @@ def test_create_into_an_epic_waits_for_the_graph_card():
 
 
 def test_create_with_a_lost_response_reads_the_issue_back_and_never_posts_twice():
-    server = Server().add(issue(5))
+    server = ready_server().add(issue(5))
     server.lose.add(("POST", ISSUES))
     number = make(server).create("A title", "A body")
     assert number == max(server.issues) and number > 5 and len(posts(server)) == 1
 
 
 def test_create_with_a_lost_response_and_no_issue_is_unknown_not_replayed():
-    server = Server().add(issue(5))
+    server = ready_server().add(issue(5))
     def drop(method, path, payload):
         server.sent.append((method, path, payload))
         raise OSError("connection dropped")
@@ -73,14 +80,14 @@ def test_create_with_a_lost_response_and_no_issue_is_unknown_not_replayed():
 
 
 def test_create_with_a_lost_response_does_not_take_an_older_identical_issue():
-    server = Server(me="Me").add(issue(5, "A title", body="A body", user={"login": "Me"}))
+    server = ready_server(me="Me").add(issue(5, "A title", body="A body", user={"login": "Me"}))
     server.write = lambda method, path, payload: (server.sent.append((method, path, payload)),
                                                   (_ for _ in ()).throw(OSError("dropped")))[1]
     assert failure(lambda: make(server).create("A title", "A body")).write == "unknown"
 
 
 def test_create_with_two_matching_issues_is_unknown():
-    server = Server().add(issue(5))
+    server = ready_server().add(issue(5))
     server.lose.add(("POST", ISSUES))
     original = server.write
 
@@ -92,7 +99,7 @@ def test_create_with_two_matching_issues_is_unknown():
 
 
 def test_create_whose_body_differs_on_read_back_hands_back_nothing():
-    server = Server()
+    server = ready_server()
     original = server.write
 
     def alter(method, path, payload):
@@ -105,7 +112,7 @@ def test_create_whose_body_differs_on_read_back_hands_back_nothing():
 
 
 def test_create_that_comes_back_assigned_is_partial():
-    server = Server()
+    server = ready_server()
     original = server.write
 
     def assign(method, path, payload):
@@ -351,7 +358,7 @@ def test_the_token_is_not_in_a_write_error():
 def test_other_protocol_methods_are_unsupported_with_no_request():
     server = Server().add(issue(1))
     client = make(server)
-    for call in (lambda: client.block(1, 2), lambda: client.claim(1, "e"), lambda: client.release(1, "e"),
+    for call in (lambda: client.claim(1, "e"), lambda: client.release(1, "e"),
                  lambda: client.finish(1, "e"), lambda: client.look(1), lambda: client.batch(1),
                  lambda: client.settle(1, "done", "e"), lambda: client.team_docs(), lambda: client.checkpoint(1)):
         error = failure(call)

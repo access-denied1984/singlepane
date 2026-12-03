@@ -31,9 +31,15 @@ class Tick:
         self.machine = config.Machine({}, {}, None, self.projects)
         self.fix_numbers = {name: [] for name in names}
         self.ready = {}
+        self.unreadable = set()      # the projects whose PR items cannot be read
 
     def state(self, name):
         return self.tmp_path / 'state' / name
+
+    def collect_fixes(self, machine, project, mode):
+        if project.name in self.unreadable:
+            raise cli.item_collection.ReadError('network down')
+        return list(self.fix_numbers[project.name])
 
     def plan(self, port, entries, ways, **kwargs):
         numbers = [n for e in entries for n in self.ready.get(e.get('name', e.get('number')), [e.get('number')])]
@@ -55,7 +61,7 @@ class Tick:
                    (cli, 'state_dir_of', lambda repo: self.state(Path(repo).name)),
                    (cli, 'active_runs', lambda machine, project=None: 0),
                    (cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}),
-                   (cli, 'collect_pr_fixes', lambda machine, project, mode: list(self.fix_numbers[project.name])),
+                   (cli, 'collect_pr_fixes', self.collect_fixes),
                    (cli, 'tracker_for', lambda p: None), (cli, 'pick_pair', lambda *a: ('w', 'r')),
                    (cli.planning, 'build_port', lambda project: port), (cli.planning, 'plan', self.plan),
                    (cli.delivery, 'for_project', lambda *a: SimpleNamespace(busy=lambda: set())),
@@ -488,3 +494,69 @@ def test_the_first_kind_is_picked_when_the_other_project_s_handler_arrives_in_th
         assert tick.run(budget=1, real_sweep=True) == [('fix', 'b', 7)]
     assert stages == []
     assert window.is_set() and attempted.is_set()      # the handler of b tried to register while the window was open
+
+
+def stored(tick):
+    return [(e['id'], e['state']) for e in queue_store.Store(queue_store.path_of(tick.controls_file)).entries()]
+
+
+def test_a_real_pass_stores_the_ready_cards_of_the_controls_queue_as_entries_and_a_dry_run_does_not(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 5})
+    with patch.object(cli.planning, 'plan', tick.plan), patch.object(cli.planning, 'build_port', lambda project: SimpleNamespace()), \
+            patch.object(cli.delivery, 'for_project', lambda *a: SimpleNamespace(busy=lambda: set())), \
+            patch.object(cli, 'active_runs', lambda machine, project=None: 0), patch.object(cli, 'collect_pr_fixes', tick.collect_fixes), \
+            patch.object(cli, 'controls_path_of_mode', lambda mode: tick.controls_file), patch.object(cli.kanban_run, 'sweep', lambda *a, **kw: {}), \
+            patch.object(cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}), patch.object(cli.modes, 'allowed', lambda *a: (0, '')), \
+            patch.object(cli, 'state_dir_of', lambda repo: tick.state(Path(repo).name)), patch.object(cli.workers, 'reconcile'), \
+            patch.object(cli, 'poll_cards'), patch.object(cli.reconcile, 'record'), patch.object(cli, 'REVIEW_DRAFTS', tmp_path / 'none.json'):
+        cli.run_tick(tick.machine, lambda text: None, True, tmp_path / 'mode.json')
+        assert stored(tick) == []
+        cli.run_tick(tick.machine, lambda text: None, False, tmp_path / 'mode.json')
+    assert stored(tick) == [('card:a:5', 'queued')]
+
+
+def test_a_failed_collection_starts_no_fix_of_that_project_and_the_other_goes_on(tmp_path):
+    tick = Tick(tmp_path)
+    tick.fix_numbers, tick.unreadable = {'a': [7], 'b': [7]}, {'a'}
+    assert tick.run() == [('fix', 'b', 7)]
+    assert any('network down' in str(alarm) for alarm in tick.alarms)
+
+
+def test_a_closed_pr_with_a_stored_open_item_is_not_fixed_on_a_later_tick(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue_store.Store(queue_store.path_of(tick.controls_file)).add('pr_fix', 'a', 7, now=1.0)
+    tick.fix_numbers['a'] = []      # the search no longer returns it
+    assert tick.run() == []
+    assert stored(tick) == []
+
+
+def github(comments):
+    """The outside boundary of the PR collection: `gh` answers the login and the repository, and the GraphQL query the
+    search and the pages of the PR."""
+    def gh(*args, cwd=None):
+        return 'acme/a' if args[0] == 'repo' else 'me'
+
+    def query(repo, document, **variables):
+        empty = {'nodes': [], 'pageInfo': {'hasNextPage': False, 'endCursor': None}}
+        if 'search(' in document:
+            return {'search': {**empty, 'nodes': [{'number': 7}]}}
+        field = next(f for f in ('reviewThreads', 'comments', 'reviews') if f'{f}(' in document)
+        page = {**empty, 'nodes': [{'databaseId': 1, 'url': 'u', 'author': {'login': 'colleague'}, 'body': 'please fix',
+                                    'createdAt': '2026-01-01T00:00:00Z'}]} if field == 'comments' and comments else empty
+        return {'repository': {'pullRequest': {field: page}}}
+    return gh, query
+
+
+def test_a_pr_that_needs_a_fix_stays_queued_and_unstarted_while_the_fix_job_is_off(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    tick.projects['a'] = dataclasses.replace(tick.projects['a'], delivery='pr')
+    tick.machine = config.Machine({}, {}, None, tick.projects)
+    tick.collect_fixes = cli.collect_pr_fixes      # the real collection of the PR items and of the fixes
+    controls.update(tick.controls_file, jobs={'pr_fixes': False})
+    gh, query = github(comments=True)
+    with patch.object(cli.kanban_run, 'gh', gh), patch.object(cli.item_collection, 'gh_query', query):
+        assert tick.run() == []
+        assert stored(tick) == [('pr_fix:a:7', 'queued')]
+        controls.update(tick.controls_file, jobs={'pr_fixes': True})
+        assert tick.run() == [('fix', 'a', 7)]
