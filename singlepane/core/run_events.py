@@ -164,6 +164,9 @@ class Handlers:
         if s["phase"] == "PR_OPEN" and s.get("route_wait"):     # a role the head's reset started finished
             self.watch_pr(project, state_dir, s, self.latest(project, notify), notify)
             return
+        if s["phase"] == "MERGED" and s.get("route_wait"):      # a role of `after_merge` (or its route) finished
+            self.follow_after_merge(project, state_dir, s, notify)
+            return
         if s["phase"] not in DELIVER_PHASES:
             self.ignore(project, state_dir, s, record)
             return
@@ -195,6 +198,8 @@ class Handlers:
             s = kanban_run.load(state_dir, s["id"])
         if s["phase"] in ("PR_OPEN", "PUBLISHED") and kanban_run.pr_url(s):
             self.watch_pr(project, state_dir, s, latest, notify)
+        elif s["phase"] == "MERGED" and s.get("route_wait"):
+            self.follow_after_merge(project, state_dir, s, notify)
         elif s["phase"] == "WAITING_OWNER" and s.get("items_waiting"):
             waiting = s["phase"]
             try:
@@ -295,6 +300,29 @@ class Handlers:
                 return
             write(state_dir, s, phase="MERGED", step="run_end")     # an intermediate stacked merge moves and closes nothing
         self.changed[s["id"]] = "MERGED"
+        self.start_after_merge(project, state_dir, s, info, notify)
+
+    def start_after_merge(self, project, state_dir, s, info, notify):
+        """The roles of `merge.after_merge` run on the merged target, the first one now, the others one by one when
+        the one before it ends in `deliver`. A failure to start is told (the merge itself stands)."""
+        if not project.workflow.merge.after_merge or not info.get("headRefOid"):
+            return
+        try:
+            kanban_run.start_after_merge(project, state_dir, kanban_run.load(state_dir, s["id"]),
+                                         info.get("baseRefName") or s["target"], info["headRefOid"], self.pick, notify)
+        except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError, KeyError) as error:
+            alarms.report(f"{s['id']}: the roles of after_merge were not started: {error}")
+
+    def follow_after_merge(self, project, state_dir, s, notify):
+        """The result of the role (or of the role its route leads to) that runs on the merged target."""
+        try:
+            kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
+        except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+            alarms.report(f"{s['id']}: the result of the role after the merge not followed: {error}")
+            return
+        phase = kanban_run.load(state_dir, s["id"])["phase"]
+        if phase != "MERGED":
+            self.changed[s["id"]] = phase
 
     def follow_clone(self, project, s, info, notify):
         """After a merge into the target: the clone follows the remote, or the owner hears once why it did not."""
@@ -326,7 +354,7 @@ class Handlers:
         if s["phase"] in ENDED:
             return                      # a write it still owes is made by `hand_back`, after this handler
         if s["phase"] == "MERGED":      # a finished run: only a projection of its merge that still waits is resumed
-            if pending_projection(project, state_dir, s):
+            if pending_projection(project, state_dir, s) or s.get("route_wait"):
                 emit("run.resume", subject_of(s))
             return
         if s["phase"] in DELIVER_PHASES and s.get("tasks"):

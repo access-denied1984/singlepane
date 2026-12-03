@@ -91,6 +91,15 @@ def on_reset(value):
     return value
 
 
+def role_names(value):
+    """The roles of a list (`merge.after_merge`), in order; their existence is the configuration's check
+    (`config.check_after_merge`), the roles of the project being unknown here."""
+    bad = ValueError(f"a list of role names such as [\"auditor\"], not {value!r}")
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise bad
+    return tuple(value)
+
+
 # path -> check; the order is the order `workflow show` prints
 SCHEMA = {
     "limits.events.backoff": backoff,
@@ -109,6 +118,7 @@ SCHEMA = {
     "merge.requires": requires,
     "merge.after_push": choice("reset", "keep_if_clean_base_merge"),
     "merge.on_reset": on_reset,
+    "merge.after_merge": role_names,
 }
 PATHS = tuple(SCHEMA)
 SECTIONS = {".".join(path.split(".")[:n]) for path in PATHS for n in range(1, len(path.split(".")))}
