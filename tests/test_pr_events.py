@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """GitHub as an event source: a changed feed becomes `pr.*` events of the pull requests it concerns (Annex E of issue
 #23), read from `gh pr list --state all --search updated:>=<cursor>` plus every PR a live run holds; the events are
-appended first and the per-repository cursor moves after them. The answers below have the shape `gh pr list --json`
-and the GraphQL `reviewThreads` query return."""
+appended first and the per-repository cursor moves after them. The answers below are recorded from the real `gh`
+(2.46.0, read-only calls, names and ids replaced): `gh pr list --json` returns keys in alphabetical order with nulls for
+what does not exist; `gh api graphql` takes only `-f`/`-F key=value` pairs after `graphql` (a bare `after=...` is refused
+with `accepts 1 arg(s), received 2`), and an answer that carries `errors` has `data` partly null."""
 import json
 import subprocess
 import sys
@@ -32,23 +34,47 @@ def threads(*rows, more=None, login="me"):
 
 
 class Gh:
-    """Recorded answers of `gh`: `lists` are the answers of `pr list` in order, `views` of `pr view` by number,
-    `pages` of the review-thread query by number and cursor."""
-    def __init__(self, lists=(), views=None, pages=None, fail=False):
+    """The `gh` CLI as recorded. `lists` are the answers of `pr list` in order, or `corpus` is every PR of the repository and
+    `pr list` answers like GitHub does (`updated:>=` filter, `sort:updated-asc`, `--limit`); `views` by number; `pages` of
+    the review-thread query by number and cursor."""
+    def __init__(self, lists=(), views=None, pages=None, fail=False, corpus=None, unsorted=False):
         self.lists, self.views, self.pages, self.fail, self.calls = list(lists), views or {}, pages or {}, fail, []
+        self.corpus, self.unsorted = corpus, unsorted
 
     def __call__(self, *args):
         self.calls.append(args)
         if self.fail:
             raise subprocess.CalledProcessError(1, ["gh", *args], stderr="no network")
         if args[:2] == ("pr", "list"):
-            return json.dumps(self.lists.pop(0))
+            return json.dumps(self.listed(args) if self.corpus is not None else self.lists.pop(0))
         if args[:2] == ("pr", "view"):
             return json.dumps(self.views[int(args[2])])
         if args[:2] == ("api", "graphql"):
-            fields = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if "=" in a and not a.startswith("query")}
-            return json.dumps(self.pages[(int(fields["number"]), fields.get("after"))])
+            return json.dumps(self.pages[self.graphql_key(args)])
         raise AssertionError(args)
+
+    @staticmethod
+    def graphql_key(args):
+        """`gh api graphql` accepts `-f`/`-F key=value` pairs only; anything else it refuses like the real one did."""
+        fields, rest = {}, list(args[2:])
+        while rest:
+            flag = rest.pop(0)
+            if flag not in ("-f", "-F") or not rest or "=" not in rest[0]:
+                raise subprocess.CalledProcessError(1, ["gh", *args], stderr="accepts 1 arg(s), received 2")
+            key, value = rest.pop(0).split("=", 1)
+            fields[key] = value
+        assert "query" in fields
+        return int(fields["number"]), fields.get("after")
+
+    def listed(self, args):
+        option = lambda flag: args[args.index(flag) + 1] if flag in args else ""      # noqa: E731
+        words = option("--search").split()
+        since = next((w[len("updated:>="):] for w in words if w.startswith("updated:>=")), "")
+        wanted = option("--state")
+        rows = [r for r in self.corpus if (wanted == "all" or r["state"].lower() == wanted) and r["updatedAt"] >= since]
+        ascending = "sort:updated-asc" in words and not self.unsorted
+        rows.sort(key=lambda r: r["updatedAt"], reverse=not ascending)
+        return rows[:int(option("--limit"))]
 
     def lists_made(self):
         return [c for c in self.calls if c[:2] == ("pr", "list")]
@@ -85,7 +111,7 @@ class Poll(unittest.TestCase):
         self.assertEqual(sorted(e["subject"] for e in self.inbox("pr.opened")), ["pr:1", "pr:2"])
         listing = gh.lists_made()[0]
         self.assertIn("open", listing)
-        self.assertNotIn("--search", listing)
+        self.assertEqual(listing[listing.index("--search") + 1], "sort:updated-asc")
         self.assertEqual(self.cursor(), "2026-12-02T12:00:00Z")
 
     # merge of a closed PR
@@ -95,7 +121,7 @@ class Poll(unittest.TestCase):
         gh = Gh(lists=[[merged], [merged]])
         self.poller(gh).poll()
         listing = gh.lists_made()[0]
-        self.assertEqual(listing[listing.index("--search") + 1], "updated:>=2026-12-02T09:00:00Z")
+        self.assertEqual(listing[listing.index("--search") + 1], "updated:>=2026-12-02T09:00:00Z sort:updated-asc")
         self.assertIn("--author", listing)
         self.assertIn("@me", listing)
         self.assertIn("all", listing)
@@ -169,13 +195,89 @@ class Poll(unittest.TestCase):
         self.assertEqual((found["data"]["unanswered"], found["data"]["newest_comment"]), (2, 22))
 
     # failures
-    def test_a_truncated_page_does_not_move_the_cursor(self):
+    def test_a_page_that_may_be_cut_is_read_on_from_its_last_update_and_nothing_is_missed(self):
         self.seed_cursor()
-        gh = Gh(lists=[[pr(1), pr(2)]], pages={(1, None): threads(), (2, None): threads()})
+        corpus = [pr(n, updatedAt=f"2026-12-02T10:0{n}:00Z") for n in range(1, 6)]
+        gh = Gh(corpus=corpus, pages={(n, None): threads() for n in range(1, 6)})
+        self.assertTrue(self.poller(gh, limit=2).poll())
+        self.assertEqual(sorted(e["subject"] for e in self.inbox("pr.head_moved")), [f"pr:{n}" for n in range(1, 6)])
+        searches = [c[c.index("--search") + 1] for c in gh.lists_made()]
+        self.assertEqual(searches[:3], ["updated:>=2026-12-02T09:00:00Z sort:updated-asc",
+                                        "updated:>=2026-12-02T10:02:00Z sort:updated-asc",
+                                        "updated:>=2026-12-02T10:03:00Z sort:updated-asc"])
+        self.assertEqual(self.cursor(), "2026-12-02T12:00:00Z")
+        self.assertEqual(self.reconciled, [])
+
+    def test_the_cursor_follows_each_page_so_a_failure_later_keeps_what_was_read(self):
+        self.seed_cursor()
+        corpus = [pr(n, updatedAt=f"2026-12-02T10:0{n}:00Z") for n in range(1, 5)]
+        gh = Gh(corpus=corpus, pages={(n, None): threads() for n in (1, 2)})      # the threads of PR 3 are not served
+        self.assertFalse(self.poller(gh, limit=2).poll())
+        self.assertEqual(self.cursor(), "2026-12-02T10:02:00Z")
+        self.assertEqual(len(self.inbox("pr.head_moved")), 2)
+        self.assertEqual(len(self.reconciled), 1)
+
+    def test_a_whole_page_in_one_second_cannot_be_split_and_does_not_move_the_cursor(self):
+        self.seed_cursor("2026-12-02T10:00:00Z")
+        corpus = [pr(n, updatedAt="2026-12-02T10:00:00Z") for n in (1, 2)]
+        gh = Gh(corpus=corpus, pages={(1, None): threads(), (2, None): threads()})
+        self.assertFalse(self.poller(gh, limit=2).poll())
+        self.assertEqual(self.cursor(), "2026-12-02T10:00:00Z")
+        self.assertEqual(len(self.reconciled), 1)
+
+    def test_a_full_page_that_is_not_in_order_of_update_is_not_trusted(self):
+        self.seed_cursor()
+        corpus = [pr(n, updatedAt=f"2026-12-02T10:0{n}:00Z") for n in (1, 2, 3)]
+        gh = Gh(corpus=corpus, unsorted=True, pages={(n, None): threads() for n in (1, 2, 3)})
         self.assertFalse(self.poller(gh, limit=2).poll())
         self.assertEqual(self.cursor(), "2026-12-02T09:00:00Z")
-        self.assertEqual(len(self.inbox("pr.head_moved")), 2)      # what was read is kept: its ids repeat harmlessly
         self.assertEqual(len(self.reconciled), 1)
+
+    def test_review_threads_are_asked_for_the_next_page_with_a_field_not_a_bare_argument(self):
+        self.seed_cursor()
+        pages = {(5, None): threads((False, 21, "reviewer"), more="c1"), (5, "c1"): threads()}
+        gh = Gh(lists=[[pr(5)]], pages=pages)
+        self.poller(gh).poll()
+        asked = [c for c in gh.calls if c[:2] == ("api", "graphql")]
+        self.assertEqual(asked[1][asked[1].index("-f") :].count("after=c1"), 1)
+        self.assertIn("-f", asked[1][asked[1].index("after=c1") - 1])
+        with self.assertRaises(subprocess.CalledProcessError):
+            Gh.graphql_key(("api", "graphql", "-f", "query=q", "-F", "number=5", "after=c1"))
+
+    def test_a_graphql_answer_with_errors_is_not_trusted(self):
+        self.seed_cursor()
+        broken = {**threads((False, 11, "reviewer")), "errors": [{"type": "FORBIDDEN", "message": "a part of the answer is withheld"}]}
+        self.assertFalse(self.poller(Gh(lists=[[pr(4)]], pages={(4, None): broken})).poll())
+        self.assertEqual(self.cursor(), "2026-12-02T09:00:00Z")
+        self.assertEqual(len(self.reconciled), 1)
+
+    def test_a_next_page_without_a_cursor_is_incomplete_not_an_endless_read(self):
+        self.seed_cursor()
+        page = threads((False, 21, "reviewer"), more="")
+        self.assertFalse(self.poller(Gh(lists=[[pr(5)]], pages={(5, None): page})).poll())
+        self.assertEqual(self.cursor(), "2026-12-02T09:00:00Z")
+        self.assertEqual(len(self.reconciled), 1)
+
+    def test_a_next_page_that_repeats_a_cursor_is_incomplete(self):
+        self.seed_cursor()
+        pages = {(5, None): threads((False, 21, "reviewer"), more="c1"), (5, "c1"): threads((False, 22, "reviewer"), more="c1")}
+        self.assertFalse(self.poller(Gh(lists=[[pr(5)]], pages=pages)).poll())
+        self.assertEqual(len(self.reconciled), 1)
+
+    def test_a_thread_without_comments_or_a_page_without_nodes_is_incomplete(self):
+        for name, page in (("no comments", {"isResolved": False, "comments": {"nodes": []}}), ("no nodes", None)):
+            with self.subTest(name):
+                self.reconciled.clear()
+                self.seed_cursor()
+                answer = threads()
+                pagelist = answer["data"]["repository"]["pullRequest"]["reviewThreads"]
+                if page is None:
+                    del pagelist["nodes"]
+                else:
+                    pagelist["nodes"] = [page]
+                self.assertFalse(self.poller(Gh(lists=[[pr(5)]], pages={(5, None): answer})).poll())
+                self.assertEqual(self.cursor(), "2026-12-02T09:00:00Z")
+                self.assertEqual(len(self.reconciled), 1)
 
     def test_an_unreachable_github_does_not_move_the_cursor_and_reconciles_the_live_runs(self):
         self.seed_cursor()
@@ -225,6 +327,61 @@ class Poll(unittest.TestCase):
             pr_events.events.append, pr_events.events.write_atomic = append, write
         self.assertEqual(order[-1], "cursor")
         self.assertNotIn("cursor", order[:-1])
+
+
+class PollAll(unittest.TestCase):
+    """One pass over the projects: a project whose repository cannot be named is reconciled and the others go on."""
+
+    def machine(self):
+        from types import SimpleNamespace
+        make = lambda name, delivery="pr": SimpleNamespace(name=name, repo=f"/{name}", delivery=delivery)      # noqa: E731
+        return SimpleNamespace(projects={n: make(n, "local" if n == "loc" else "pr") for n in ("a", "b", "loc")})
+
+    def run_pass(self, slug, outages=None):
+        from unittest import mock
+        polled, reconciled = [], []
+        poller = lambda name, slug, state, reconcile: SimpleNamespace_poll(polled, name, slug, reconcile)      # noqa: E731
+        with mock.patch("singlepane.adapters.github.watch.repo_slug", side_effect=slug), \
+                mock.patch("singlepane.core.kanban_run.state_dir_of", side_effect=lambda repo: Path(repo)), \
+                mock.patch("singlepane.core.run_events.enqueue_reconcile",
+                           side_effect=lambda projects, state_dir_of, generation=None: reconciled.append(
+                               ([p.name for p in projects], generation))):
+            done = pr_events.poll_all(self.machine(), make=poller, outages=outages)
+        return done, polled, reconciled
+
+    def test_every_repository_is_read_and_a_local_project_is_left_out(self):
+        done, polled, reconciled = self.run_pass(lambda repo: "o" + repo)
+        self.assertEqual((done, polled, reconciled), (True, [("a", "o/a"), ("b", "o/b")], []))
+
+    def test_a_repository_that_cannot_be_named_is_reconciled_and_the_others_are_read(self):
+        def slug(repo):
+            if repo == "/a":
+                raise subprocess.CalledProcessError(1, ["gh"], stderr="offline")
+            return "o" + repo
+        done, polled, reconciled = self.run_pass(slug)
+        self.assertEqual((done, polled, [names for names, _ in reconciled]), (False, [("b", "o/b")], [["a"]]))
+
+    def test_one_outage_keeps_one_generation_of_reconcile_events_until_a_read_succeeds(self):
+        outages, failing = {}, [True]
+
+        def slug(repo):
+            if failing[0] and repo == "/a":
+                raise subprocess.CalledProcessError(1, ["gh"], stderr="offline")
+            return "o" + repo
+        first = self.run_pass(slug, outages)[2][0][1]
+        second = self.run_pass(slug, outages)[2][0][1]
+        self.assertEqual(first, second)
+        failing[0] = False
+        self.run_pass(slug, outages)
+        self.assertEqual(outages, {})
+
+
+def SimpleNamespace_poll(polled, name, slug, reconcile):
+    class One:
+        def poll(self):
+            polled.append((name, slug))
+            return True
+    return One()
 
 
 if __name__ == "__main__":

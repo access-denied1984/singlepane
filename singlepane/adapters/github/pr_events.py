@@ -13,8 +13,12 @@ the same window and appends nothing twice.
 - `pr.review_activity`: unresolved review threads whose last comment is not ours; the id carries the newest such
   comment, so a new comment at the same head is a new event.
 
-A GitHub that does not answer, an answer that is no JSON or a page that may be cut at its limit leaves the cursor
-where it was and asks for `reconcile.subject` of the project's live runs; what was read is still kept.
+The list is read in order of update (`sort:updated-asc`). A page that fills the limit may be cut, so the cursor moves
+to the newest update it holds and the next page starts there (`updated:>=` is inclusive, a PR on the boundary is read
+twice with the same ids); a full page that cannot move the cursor, or is not in order, is incomplete. A GitHub that does
+not answer, an answer that is no JSON, a GraphQL answer with `errors` or missing parts, or a page that cannot be
+completed leaves the cursor where the last complete page put it and asks for `reconcile.subject` of the project's live
+runs; what was read is still kept.
 """
 import json
 import subprocess
@@ -32,7 +36,14 @@ THREADS = """query($owner: String!, $name: String!, $number: Int!, $after: Strin
     reviewThreads(first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes { isResolved comments(last: 1) { nodes { databaseId author { login } } } } } } } }"""
-UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
+MAX_PAGES = 200                  # review-thread pages and list pages of one pass; more is a loop, not a long list
+
+
+class Incomplete(ValueError):
+    """An answer that cannot be trusted to be the whole truth."""
+
+
+UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError, AttributeError)
 
 
 def gh(*args):
@@ -81,11 +92,18 @@ class Poller:
         return json.loads(self.gh(*args))
 
     def _listed(self, cursor):
-        """`(pull requests, complete)`; the initial read is every open PR, a later one the PRs updated since."""
+        """`(pull requests, full)` in order of update; the initial read is every open PR, a later one the PRs updated
+        since `cursor`. `full`: the page reached the limit, so more may follow."""
         args = ["pr", "list", "--repo", self.slug, "--author", "@me", "--limit", str(self.limit), "--json", FIELDS]
-        args += ["--state", "all", "--search", f"updated:>={cursor}"] if cursor else ["--state", "open"]
+        args += ["--state", "all", "--search", f"updated:>={cursor} sort:updated-asc"] if cursor else \
+            ["--state", "open", "--search", "sort:updated-asc"]
         rows = self._json(*args)
-        return rows, len(rows) < self.limit
+        if not isinstance(rows, list):
+            raise Incomplete("pr list did not answer a list")
+        full = len(rows) >= self.limit
+        if full and [row["updatedAt"] for row in rows] != sorted(row["updatedAt"] for row in rows):
+            raise Incomplete(f"a page of {len(rows)} is cut at the limit and not in order of update")
+        return rows, full
 
     def _with_live(self, rows):
         have = {row["number"] for row in rows}
@@ -93,23 +111,38 @@ class Poller:
             rows.append(self._json("pr", "view", str(number), "--repo", self.slug, "--json", FIELDS))
         return rows
 
+    def _graphql(self, number, after):
+        owner, name = self.slug.split("/", 1)
+        args = ["api", "graphql", "-f", f"query={THREADS}", "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"number={number}"] + (["-f", f"after={after}"] if after else [])
+        answer = self._json(*args)
+        if not isinstance(answer, dict) or answer.get("errors") or not isinstance(answer.get("data"), dict):
+            raise Incomplete(f"review threads of #{number}: {str(answer)[:200] if answer else 'no answer'}")
+        return answer["data"]
+
     def _unanswered(self, number):
         """`(count, newest comment id)` of the unresolved review threads whose last comment is not ours."""
-        owner, name = self.slug.split("/", 1)
-        count, newest, after = 0, 0, None
-        while True:
-            args = ["api", "graphql", "-f", f"query={THREADS}", "-f", f"owner={owner}", "-f", f"name={name}",
-                    "-F", f"number={number}"] + ([f"after={after}"] if after else [])
-            data = self._json(*args)["data"]
+        count, newest, after, seen = 0, 0, None, set()
+        for _ in range(MAX_PAGES):
+            data = self._graphql(number, after)
             me = data["viewer"]["login"]
             page = data["repository"]["pullRequest"]["reviewThreads"]
+            if not isinstance(page.get("nodes"), list) or not isinstance(page.get("pageInfo"), dict):
+                raise Incomplete(f"review threads of #{number}: a page without nodes or pageInfo")
             for thread in page["nodes"]:
-                last = thread["comments"]["nodes"][-1]
+                comments = thread["comments"]["nodes"]
+                if not comments:
+                    raise Incomplete(f"review threads of #{number}: a thread without a comment")
+                last = comments[-1]
                 if not thread["isResolved"] and (last["author"] or {}).get("login") != me:
                     count, newest = count + 1, max(newest, last["databaseId"])
             if not page["pageInfo"]["hasNextPage"]:
                 return count, newest
-            after = page["pageInfo"]["endCursor"]
+            after = page["pageInfo"].get("endCursor")
+            if not after or after in seen:
+                raise Incomplete(f"review threads of #{number}: the next page has no new cursor")
+            seen.add(after)
+        raise Incomplete(f"review threads of #{number}: more than {MAX_PAGES} pages")
 
     # ---- events
 
@@ -126,7 +159,7 @@ class Poller:
         if state == "CLOSED":
             return [self._event("pr.closed", number, [row.get("closedAt")], **base)]
         found = []
-        if not cursor or row["createdAt"] >= cursor:
+        if not cursor or row["createdAt"] >= cursor:      # `cursor`: where the pass began, not where a page ended
             found.append(self._event("pr.opened", number, [], **base))
         if heads.get(str(number)) != head and not found:
             found.append(self._event("pr.head_moved", number, [head], previous=heads.get(str(number)), **base))
@@ -139,43 +172,70 @@ class Poller:
     # ---- one pass
 
     def poll(self):
-        """True when the cursor moved."""
+        """True when the pass read everything up to now and the cursor moved there."""
         everything, mine = self._state()
-        cursor, heads = mine.get("cursor"), dict(mine.get("heads") or {})
-        started = self.now()
-        try:
-            rows, complete = self._listed(cursor)
-            rows = self._with_live(rows)
-            found = [record for row in rows for record in self._events_of(row, cursor, heads)]
-        except UNREACHABLE as error:
-            detail = (getattr(error, "stderr", None) or str(error)).strip()
-            print(f"singlepane watch: {self.slug}: GitHub is not read: {detail}", flush=True)
-            self.reconcile()
-            return False
-        for record in found:
-            events.append(self.state_dir, record)
-        if not complete:
-            print(f"singlepane watch: {self.slug}: {len(rows)} pull requests may be cut off at the limit {self.limit}; "
-                  "the cursor stays", flush=True)
-            self.reconcile()
-            return False
-        heads.update({str(row["number"]): row["headRefOid"] for row in rows if row["state"] == "OPEN"})
-        everything[self.slug] = {"cursor": started, "heads": heads}
+        began, heads = mine.get("cursor"), dict(mine.get("heads") or {})
+        cursor, started, first = began, self.now(), True
+        for _ in range(MAX_PAGES):
+            try:
+                listed, full = self._listed(cursor)
+                rows = self._with_live(list(listed)) if first else listed      # a live run's PR does not move the cursor
+                found = [record for row in rows for record in self._events_of(row, began, heads)]
+                if full and cursor and max(row["updatedAt"] for row in listed) <= cursor:
+                    raise Incomplete(f"{len(listed)} pull requests updated at {cursor}, the page limit {self.limit}")
+            except UNREACHABLE as error:
+                return self._not_read(error)
+            first = False
+            for record in found:                    # a failure of our own disk is not a GitHub failure: it is raised
+                events.append(self.state_dir, record)
+            if not full:
+                self._remember(everything, rows, heads, started)
+                return True
+            cursor = max(row["updatedAt"] for row in listed)
+            self._remember(everything, rows, heads, cursor)
+        return self._not_read(Incomplete(f"more than {MAX_PAGES} pages of pull requests"))
+
+    def _not_read(self, error):
+        detail = (getattr(error, "stderr", None) or str(error)).strip()
+        print(f"singlepane watch: {self.slug}: GitHub is not read completely: {detail}", flush=True)
+        self.reconcile()
+        return False
+
+    def _remember(self, everything, rows, heads, cursor):
+        """The cursor and the heads of the open PRs, written after the events of the rows were appended."""
+        for row in rows:
+            if row["state"] == "OPEN":
+                heads[str(row["number"])] = row["headRefOid"]
+            else:
+                heads.pop(str(row["number"]), None)
+        everything[self.slug] = {"cursor": cursor, "heads": heads}
         events.write_atomic(self._file(), json.dumps(everything, indent=1, sort_keys=True))
-        return True
 
 
-def poll_all(machine, *, make=None):
-    """One pass over every project with a GitHub repository; a repository that fails is told, the others go on."""
+def poll_all(machine, *, make=None, outages=None):
+    """One pass over every project with a GitHub repository; a repository that fails is told and its live runs are
+    reconciled, the others go on. `outages` (project name -> generation) keeps the reconcile events of one outage
+    the same across passes, so a long outage does not pile up new ones; it is cleared when the project is read.
+    True when every repository was read completely."""
     from ...core import kanban_run, run_events
     from .watch import repo_slug
+    outages = {} if outages is None else outages
+    done = True
     for project in machine.projects.values():
         if project.delivery == "local":
             continue
+
+        def reconcile(project=project):
+            run_events.enqueue_reconcile([project], kanban_run.state_dir_of, outages.setdefault(project.name, now_text()))
         try:
             slug, state_dir = repo_slug(project.repo), kanban_run.state_dir_of(project.repo)
         except (subprocess.SubprocessError, OSError) as error:
-            print(f"singlepane watch: {project.name}: no repository: {error}", flush=True)
+            print(f"singlepane watch: {project.name}: no repository: {(getattr(error, 'stderr', None) or error)}", flush=True)
+            reconcile()
+            done = False
             continue
-        reconcile = (lambda project=project: run_events.enqueue_reconcile([project], kanban_run.state_dir_of))
-        (make or Poller)(project.name, slug, state_dir, reconcile=reconcile).poll()
+        if (make or Poller)(project.name, slug, state_dir, reconcile=reconcile).poll():
+            outages.pop(project.name, None)
+        else:
+            done = False
+    return done
