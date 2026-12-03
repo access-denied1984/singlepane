@@ -26,7 +26,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import action_run, alarms, clone_sync, item_collection, item_gate, language, pr_rules, projection, regenerate
+from . import action_run, alarms, clone_sync, item_collection, item_gate, language, pr_rules, projection, regenerate, status_journal
 from .language import say
 from . import items
 from .items import marked
@@ -347,14 +347,23 @@ def move(project, tracker, s, event, *, state_dir=None, gate=None, head=None, ve
             return
         try:
             if record and gate:
-                projection.process(project, state_dir, tracker, number, gate)
+                projection.process(project, state_dir, tracker, number, gate, run=s)
         except Exception as error:      # the tracker is not the run's to stop
             alarms.report(f"card {number} not projected for {event} ({error})")
         return
     if not slug or number is None or tracker is None or not getattr(tracker, "set_status", None):
         return
     try:
-        tracker.set_status(number, slug)
+        if state_dir is None:
+            tracker.set_status(number, slug)
+            return
+        if event == "merged":       # the merge write is owed until the tracker has it: the next sweep tries again
+            status_journal.owe(state_dir, s, event, slug)
+        outcome = status_journal.write_status(project, state_dir, tracker, s, event, slug)
+        if outcome == status_journal.DEFERRED:
+            alarms.report(f"card {number} not moved to {slug}: its status cannot be read now, nothing is written")
+        elif event == "merged":
+            status_journal.paid(state_dir, s)
     except Exception as error:      # the tracker is not the run's to stop
         alarms.report(f"card {number} not moved to {slug} ({error})")
 
@@ -515,7 +524,7 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
 
 
 def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=(), trailer=None, executor=None,
-             made=None, batch=None):
+             made=None, batch=None, intent=status_journal.ABSENT):
     run_id = f"{project.key}-{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
         raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
@@ -617,6 +626,10 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
                                 "--idempotency-key", f"harness:{run_id}", "--json"))
     s["tasks"].append(created["id"])
     write(state_dir, s, phase="RUNNING", attempt={"role": "worker", "board_task": created["id"]})
+    if tracker is not None and intent is not status_journal.ABSENT:       # a local delivery took the card first
+        status_journal.claimed(state_dir, s, tracker, intent)
+    elif tracker is not None and config.status_event(project.statuses, "started"):
+        status_journal.claim(state_dir, s, tracker)
     move(project, tracker, s, "started", state_dir=state_dir)
     return s
 
