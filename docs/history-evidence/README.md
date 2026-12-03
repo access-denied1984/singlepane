@@ -55,7 +55,7 @@ Full ids are in the fixture.
 Gaps, not inferred:
 - The `owner_admitted` event payload carries `db` (absolute path of the owning profile's `state.db`) next to
   `session_id`, `request_id`, `pid`, `birth`; checked on all 12 events and equal to the run profile's store. The
-  fixture keeps it as `payload_db` with `/home/pc` shortened to `~`. Portability limit: `db` is an absolute path
+  fixture keeps it as `payload_db` with the home directory shortened to `~`. Portability limit: `db` is an absolute path
   on the machine that ran the worker, so on another machine or connection it is only a locator to be resolved by
   `(connection, profile)`, not a path to open. The session id alone does not name the store.
 - The Harness run state and the board `tasks.session_id` column (null for all four tasks) carry no session.
