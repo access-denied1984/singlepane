@@ -113,18 +113,27 @@ class BoardQa:
         return True
 
     def release(self, record):
-        """`True` once the stand confirms the release; the stand's word, never a request's status, closes a lease."""
+        """`released` once the stand confirms the release; the stand's word, never a request's status, closes a lease.
+        `unconfirmed` clears by itself (settling, unreadable); `blocked` names cleanup blockers."""
         try:
-            return self.stand.release(record["allocation"]) == "released"
+            return self.stand.release(record["allocation"])
         except (stand_port.StandError, QaError):
-            return False
+            return "unconfirmed"
+
+    def confirm(self, record):
+        """Raises unless the stand confirmed the release: `AllocationOpen` for what clears by itself (retried by the
+        next pass), `CleanupBlocked` for cleanup blockers the stand names."""
+        outcome = self.release(record)
+        if outcome == "blocked":
+            raise CleanupBlocked(f"allocation {record['allocation']}: the stand names cleanup blockers")
+        if outcome != "released":
+            raise AllocationOpen(f"allocation {record['allocation']} is not closed: the release is not confirmed")
 
     def close(self, record):
         """Releases the lease of a step (once). `closed` is written only after the stand confirmed the release; an
         unconfirmed one is `AllocationOpen` and the step stays open, so the next pass releases again."""
         if record.get("allocation") and not record.get("closed"):
-            if not self.release(record):
-                raise AllocationOpen(f"allocation {record['allocation']} is not closed: the release is not confirmed")
+            self.confirm(record)
             record["closed"] = True
             self.save(self.run)
 
@@ -132,8 +141,7 @@ class BoardQa:
         allocation = record.get("allocation")
         if not allocation or record.get("cleanup_verified"):
             return
-        if not self.release(record):
-            raise CleanupBlocked(f"allocation {allocation}: cleanup could not be proved by the stand")
+        self.confirm(record)
         record["closed"] = record["cleanup_verified"] = True
         self.save(self.run)
 
@@ -224,7 +232,8 @@ class BoardQa:
         if state == "active":
             self.launch(record, head, stage)
         elif state == "gone":
-            self.run.setdefault("qa_history", []).append({**record, "closed": True, "voided": "the lease was gone after a restart"})
+            self.close(record)       # a lost lease is not a cleaned one: the read-back first, else AllocationOpen
+            self.run.setdefault("qa_history", []).append({**record, "voided": "the lease was gone after a restart"})
             self.run.pop("qa", None)
             self.save(self.run)
             self.start(head, stage)
@@ -273,6 +282,7 @@ class BoardQa:
                     record["expired"] = True
                     self.save(self.run)
                     if record["verdict"]["outcome"] == "pass":
+                        self.close(record)
                         self.void(record, "the retained allocation expired before acceptance")
                         raise LeaseLost(f"allocation {record['allocation']} expired")
             return Verdict(**record["verdict"])
@@ -292,7 +302,7 @@ class BoardQa:
                     raise
                 raise QaError(f"the heartbeat of allocation {record['allocation']} was refused ({error})") from error
             if not alive:
-                record["closed"] = True             # the stand dropped it: nothing is left to release
+                self.close(record)                  # a lost lease is not a cleaned one, even for a retained step
                 self.void(record, "the lease ran out")
                 raise LeaseLost(f"allocation {record['allocation']} of the check of {head[:9]} is gone from the server")
         if not finished:

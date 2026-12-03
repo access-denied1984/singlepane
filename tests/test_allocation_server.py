@@ -88,9 +88,15 @@ def test_release_does_not_repeat_an_accepted_delete_and_is_idempotent_once_close
     assert calls == ["GET", "DELETE", "GET", "GET", "GET"]
 
 
-@pytest.mark.parametrize("blocker", ["cleanup_blocked", "expired"])
-def test_release_of_a_blocked_or_expired_allocation_is_unconfirmed(blocker):
+@pytest.mark.parametrize("blocker", ["cleanup_blocked", "expired", "closed"])
+def test_release_with_named_cleanup_blockers_is_blocked(blocker):
     state = {"id": "a", "state": blocker, "pendingOperationIds": [], "cleanupBlockers": ["x"]}
+    adapter = stand.build("allocation_server", {**OPTIONS, "http": lambda *a: (200, {"allocation": state})})
+    assert adapter.release("a") == "blocked"
+
+
+def test_release_of_an_expired_allocation_without_blockers_is_unconfirmed():
+    state = {"id": "a", "state": "expired", "pendingOperationIds": [], "cleanupBlockers": []}
     adapter = stand.build("allocation_server", {**OPTIONS, "http": lambda *a: (200, {"allocation": state})})
     assert adapter.release("a") == "unconfirmed"
 

@@ -215,8 +215,20 @@ class Release(StepCase):
         self.assertEqual(step(HEAD, "before").outcome, "pass")
         self.assertTrue(self.state["qa"]["closed"])
 
-    def test_an_unconfirmed_cleanup_keeps_an_owner_item_and_is_not_verified(self):
+    def test_an_unconfirmed_cleanup_is_retried_not_an_owner_item(self):
         fake = FakeStand(release="unconfirmed")
+        step = self.step(stand=fake, retain=True)
+        record = {"allocation": "s-1"}
+        with self.assertRaises(qa_step.AllocationOpen) as stopped:
+            step.finalize(record)
+        self.assertNotIsInstance(stopped.exception, qa_step.CleanupBlocked)
+        self.assertNotIn("cleanup_verified", record)
+        fake.answers["release"] = "released"
+        step.finalize(record)
+        self.assertTrue(record["cleanup_verified"])
+
+    def test_named_cleanup_blockers_keep_an_owner_item_and_are_not_verified(self):
+        fake = FakeStand(release="blocked")
         step = self.step(stand=fake, retain=True)
         record = {"allocation": "s-1"}
         with self.assertRaises(qa_step.CleanupBlocked):
@@ -236,6 +248,46 @@ class Release(StepCase):
         self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
         with self.assertRaises(qa_step.AllocationOpen):
             step(HEAD, "before")
+
+
+class LostLease(StepCase):
+    def test_a_lost_lease_with_unconfirmed_cleanup_is_not_closed_and_keeps_the_step(self):
+        fake = FakeStand(status="gone", release="unconfirmed")
+        fake.extend = raising(stand.StandError("refused", "404"))
+        step = self.step(stand=fake)
+        step(HEAD, "before")
+        with self.assertRaises(qa_step.AllocationOpen):
+            step(HEAD, "before")
+        self.assertNotIn("closed", self.state["qa"])
+        self.assertNotIn("qa_history", self.state)
+        fake.answers["release"] = "released"
+        with self.assertRaises(qa_step.LeaseLost):
+            step(HEAD, "before")
+        self.assertEqual(self.state["qa_history"][-1]["allocation"], "s-1")
+        self.assertTrue(self.state["qa_history"][-1]["closed"])
+
+    def test_a_lost_retained_lease_is_released_before_it_is_forgotten(self):
+        fake = FakeStand(status="gone", release="unconfirmed")
+        fake.extend = raising(stand.StandError("refused", "404"))
+        step = self.step(stand=fake, retain=True)
+        step(HEAD, "before")
+        with self.assertRaises(qa_step.AllocationOpen):
+            step(HEAD, "before")
+        self.assertIn("qa", self.state)
+        self.assertIn(("release", "s-1"), fake.calls)
+
+    def test_a_gone_lease_after_a_restart_is_replaced_only_after_its_release_is_confirmed(self):
+        run = Restart.crashed(self)
+        fake = FakeStand(status="gone", release="unconfirmed")
+        with self.assertRaises(qa_step.AllocationOpen):
+            self.step(run=run, stand=fake)(HEAD, "before")
+        self.assertEqual(run["qa"]["allocation"], "a-1")
+        self.assertNotIn("qa_history", run)
+        self.assertNotIn("allocate", [name for name, *_ in fake.calls])
+        fake.answers["release"] = "released"
+        self.step(run=run, stand=fake)(HEAD, "before")
+        self.assertEqual(run["qa_history"][-1]["allocation"], "a-1")
+        self.assertEqual(run["qa"]["allocation"], "s-1")
 
 
 class Heartbeat(StepCase):

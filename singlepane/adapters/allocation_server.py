@@ -98,6 +98,8 @@ class AllocationServer:
         if (state and state.get("state") == "closed" and state.get("pendingOperationIds") == []
                 and state.get("cleanupBlockers") == []):
             return "released"
+        if state and state.get("state") in ("closed", "expired", "cleanup_blocked") and state.get("cleanupBlockers"):
+            return "blocked"
         return "unconfirmed"
 
 
