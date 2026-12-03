@@ -51,7 +51,7 @@
     "plan_epic":{"input":{"type":"object","properties":{"ref":{"type":"string"}},"required":["ref"],"additionalProperties":false},"output":{"type":"array","items":{"$ref":"#/$defs/PlanEpicCard"}}},
     "card":{"input":{"$ref":"#/$defs/Number"},"output":{"$ref":"#/$defs/PlanCard"}},
     "tagged":{"input":{"type":"object","properties":{"tag":{"type":"string"}},"required":["tag"],"additionalProperties":false},"output":{"$ref":"#/$defs/Numbers"}},
-    "create":{"input":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"epic":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"assignee":{"type":"string"},"status":{"type":"string"},"blocked_by":{"type":"array","items":{"type":"integer"}},"ready":{"type":"boolean"}},"required":["title","body"],"additionalProperties":false},"output":{"type":"integer"}},
+    "create":{"input":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"epic":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"assignee":{"type":"string"},"status":{"type":"string"},"blocked_by":{"type":"array","items":{"type":"integer"}}},"required":["title","body"],"additionalProperties":false},"output":{"type":"integer"}},
     "create_group":{"input":{"$ref":"#/$defs/TitleBody"},"output":{"type":"string"}},
     "edit":{"input":{"type":"object","properties":{"number":{"type":"integer"},"body":{"type":"string"},"title":{"type":"string"}},"required":["number"],"additionalProperties":false},"output":{"type":"null"}},
     "rename":{"input":{"type":"object","properties":{"number":{"type":"integer"},"title":{"type":"string"}},"required":["number","title"],"additionalProperties":false},"output":{"type":"null"}},

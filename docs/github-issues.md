@@ -53,9 +53,8 @@ completed raises; it never yields a takeable card. `missing` (404) is reported o
 
 | Method | Request | Read-back |
 | --- | --- | --- |
-| `create(title, body)` -> number | `POST /repos/{r}/issues` with `title` and `body` only: no assignees, no labels | the issue is read: title, body, open, unassigned; else `partial` and no number is returned |
-| `create(title, body, labels=, assignee=, status=, blocked_by=, ready=)` -> number | the same `POST` with `labels` (existing repository labels, never `status/*`), `assignees` and, in `labels` mode, the mapped status label; `ready=True` is the ready status, the assignee when `issue_readiness` is `assigned_ready` (this login unless one is named) and, in `native` mode, the `issue_ready_label`; then the native status mutation and one `block` per blocker | the issue is read: title, body, open, labels and assignee exactly as sent; a failure after the issue exists is `partial` and names its number |
-| `create_group(title, body)` -> `"<n>"` | the same | the same |
+| `create(title, body, labels=, assignee=, status=, blocked_by=)` -> number | one `POST /repos/{r}/issues` with `title`, `body`, `labels` (existing repository labels, never `status/*`), `assignees` and, in `labels` mode, the mapped status label. With no `status` the card is made ready: the ready status, the assignee when `issue_readiness` is `assigned_ready` (this login unless one is named) and, in `native` mode, the `issue_ready_label`; another status makes no readiness field. Then the native status mutation and one `block` per blocker. The whole payload, those generated values included, is vetted on a public tracker before the request | the issue is read: title, body, open, labels and assignee exactly as sent; a failure after the issue exists is `partial` and names its number |
+| `create_group(title, body)` -> `"<n>"` | `POST` with `title` and `body` only: a bare issue, unassigned, no labels | the issue is read: title, body, open, unassigned |
 | `edit(n, body=None, title=None)`, `rename(n, title)` | `PATCH /issues/{n}` with the named fields | the fields are read back |
 | `assign(n, login)` | `POST /issues/{n}/assignees` (adds the login) | the login is among the assignees |
 | `block(blocker, blocked)` | `POST /issues/{blocked}/dependencies/blocked_by` with `issue_id` of the blocker (REST "Add a dependency an issue is blocked by"); no request when the dependency exists | the dependency list of `blocked` |
@@ -178,5 +177,5 @@ merged = "done"
   only when it is read as closed as completed; closed with no reason stays `pending` with a diagnostic, closed as not
   planned or a duplicate is skipped. The run leaves `PR_OPEN` only after its merge projection is stored.
 - The PR names its issue by a plain `Issue #<n>` line; a closing keyword in the PR text (`Fixes #n`) (also `closes: <issue URL>`, `Resolves owner/repo#n`, `fix GH-n`) is rewritten to
-  `Refs`, in the text of a new PR and of an update, so no Development link and no automatic close bypass the gate. Ordinary writes never assign, and a person's
+  `Refs`, in the text of a new PR and of an update, so no Development link and no automatic close bypass the gate. Only `create` (a ready card) and `assign` assign, and a person's
   assignment in the GitHub UI does not make a native-mode issue takeable (it needs `issue_ready_label`).

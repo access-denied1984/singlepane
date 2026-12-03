@@ -59,8 +59,8 @@ class Flat(Cards):
             self.built().create("t", "b", status="ready")
         self.assertEqual(self.writes(), [])
 
-    def test_ready_adds_nothing_to_a_flat_card(self):
-        number = self.built().create("t", "b", ready=True)
+    def test_a_flat_card_needs_no_readiness_field(self):
+        number = self.built().create("t", "b")
         self.assertEqual((self.issue(number)["labels"], self.issue(number)["assignees"]), ([], []))
 
     def test_create_with_a_missing_blocker_writes_nothing(self):
@@ -137,7 +137,7 @@ class Process(Cards):
     def test_a_ready_card_is_takeable_at_once_with_no_field_set_by_hand(self):
         blocker = self.add("P-1", "ready")
         client = self.built()
-        number = client.create("P-2 — Made by a role", BODY, labels=["модуль/agent"], blocked_by=[blocker], ready=True)
+        number = client.create("P-2 — Made by a role", BODY, labels=["модуль/agent"], blocked_by=[blocker])
         issue = self.issue(number)
         self.assertEqual((issue["title"], sorted(x["name"] for x in issue["labels"])),
                          ("P-2 — Made by a role", ["status/ready", "модуль/agent"]))
@@ -148,18 +148,42 @@ class Process(Cards):
         self.assertEqual((card.takeable, card.why), (True, None))
         self.assertEqual([(b.number, b.settled) for b in card.blockers], [(blocker, False)])
 
-    def test_a_card_that_is_not_ready_is_an_idea(self):
-        number = self.built().create("P-3 — Draft", BODY, labels=["модуль/agent"])
-        self.assertEqual(self.status_of(number), ["status/idea"])
+    def test_a_card_with_no_status_is_ready_and_a_named_status_is_used(self):
+        made = self.built().create("P-3 — Plain", BODY, labels=["модуль/agent"])
+        draft = self.built().create("P-4 — Draft", BODY, labels=["agent"], status="idea")
+        named = self.built().create("P-5 — Named", BODY, labels=["agent"], status="ready")
+        self.assertEqual([self.status_of(n) for n in (made, draft, named)],
+                         [["status/ready"], ["status/idea"], ["status/ready"]])
 
-    def test_a_named_status_is_used_and_ready_refuses_another_one(self):
-        number = self.built().create("P-4 — Named", BODY, labels=["agent"], status="ready")
-        self.assertEqual((self.status_of(number), [x["name"] for x in self.issue(number)["labels"] if "модуль" in x["name"]]),
-                         (["status/ready"], ["модуль/agent"]))
+    def test_a_mixed_set_of_a_module_and_ordinary_labels_is_kept_whole(self):
+        triaged, bug = self.server.add_label("triaged"), self.server.add_label("bug")
+        number = self.built().create("P-15 — Mixed", BODY, labels=["agent", "triaged", "bug"])
+        self.assertEqual(sorted(x["name"] for x in self.issue(number)["labels"]),
+                         sorted(["status/ready", "модуль/agent", "triaged", "bug"]))
+        self.assertEqual(sorted(self.sent("POST", "/issues")[0]["labels"]),
+                         sorted(x["id"] for x in self.server.labels.values() if x["name"] in
+                                ("status/ready", "модуль/agent", "triaged", "bug")))
+
+    def test_an_ordinary_label_the_repository_lacks_or_a_status_label_writes_nothing(self):
+        self.server.add_label("triaged")
         self.writes()
-        with self.assertRaises(tracker.TrackerError):
-            self.built().create("P-5 — Clash", BODY, labels=["agent"], status="idea", ready=True)
+        for labels in (["agent", "nope"], ["agent", "status/done"]):
+            with self.subTest(labels=labels):
+                with self.assertRaises(tracker.TrackerError):
+                    self.built().create("P-16 — Refused", BODY, labels=labels)
         self.assertEqual(self.writes(), [])
+
+    def test_the_whole_contract_in_one_call_goes_through_the_planning_pass(self):
+        from singlepane.core import planning
+        settled, open_blocker = self.add("P-17", "done", state="closed"), self.add("P-18", "in-progress")
+        self.server.add_label("triaged")
+        client = self.built()
+        free = client.create("P-19 — Free", BODY, labels=["agent", "triaged"], assignee="dev", blocked_by=[settled])
+        held = client.create("P-20 — Held", BODY, labels=["agent", "triaged"], assignee="dev", blocked_by=[open_blocker])
+        port = ForgejoPort(client.workflow())
+        plan = planning.plan(port, [{"kind": "card", "number": n} for n in (free, held)])
+        self.assertEqual(plan.ready, [free])
+        self.assertEqual((plan.waiting[held].kind, plan.waiting[held].cards), ("external-blocker", (open_blocker,)))
 
     def test_a_title_without_an_id_and_a_label_that_is_no_module_write_nothing(self):
         self.writes()
@@ -170,7 +194,7 @@ class Process(Cards):
         self.assertEqual(self.writes(), [])
 
     def test_create_assigns_the_login_after_the_workflow_made_the_card(self):
-        number = self.built().create("P-7 — Assigned", BODY, labels=["agent"], assignee="dev", ready=True)
+        number = self.built().create("P-7 — Assigned", BODY, labels=["agent"], assignee="dev")
         self.assertEqual([a["login"] for a in self.issue(number)["assignees"]], ["dev"])
 
     def test_edit_goes_through_the_guards_of_the_workflow(self):
@@ -185,6 +209,24 @@ class Process(Cards):
             with self.assertRaises(tracker.TrackerError):
                 call()
         self.assertEqual(self.writes(), [])
+
+    def test_a_title_the_workflow_would_refuse_writes_not_even_the_body(self):
+        number = self.add("P-21", "ready")
+        before = self.issue(number)["body"]
+        self.writes()
+        with self.assertRaises(tracker.TrackerError):
+            self.built().edit(number, BODY + "Ещё.\n", title="P-21 —  ")
+        self.assertEqual((self.writes(), self.issue(number)["body"]), ([], before))
+
+    def test_a_rename_that_fails_after_the_body_was_written_says_so(self):
+        from unittest import mock
+        from singlepane.adapters.forgejo import forgejo_workflow
+        number = self.add("P-22", "ready")
+        refusal = tracker.TrackerError("server said no")
+        with mock.patch.object(forgejo_workflow.Workflow, "rename", side_effect=refusal):
+            with self.assertRaisesRegex(tracker.TrackerError, f"body of #{number} was written but the title was not"):
+                self.built().edit(number, BODY + "Ещё.\n", title="P-22 — New")
+        self.assertTrue(self.issue(number)["body"].endswith("Ещё.\n"))
 
     def test_close_completed_moves_the_card_to_the_done_status(self):
         number = self.add("P-10", "in-progress")

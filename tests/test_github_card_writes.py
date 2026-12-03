@@ -10,7 +10,7 @@ from test_github_writes import ISSUES, NATIVE, failure, make, posts
 
 def server_with_labels(*names, **kwargs):
     server = Server(**kwargs)
-    server.extra_labels.update(names)
+    server.extra_labels.update(("status/ready", *names))        # a card made by `create` is ready unless told otherwise
     return server
 
 
@@ -19,9 +19,10 @@ def server_with_labels(*names, **kwargs):
 def test_create_sends_the_labels_and_the_assignee_and_reads_them_back():
     server = server_with_labels("area/ui", "bug")
     number = make(server).create("T", "B", labels=["area/ui", "bug"], assignee="dev")
-    assert posts(server)[0][2] == {"title": "T", "body": "B", "labels": ["area/ui", "bug"], "assignees": ["dev"]}
+    assert posts(server)[0][2] == {"title": "T", "body": "B", "labels": ["area/ui", "bug", "status/ready"],
+                                   "assignees": ["dev"]}
     record = server.issues[number]
-    assert [x["name"] for x in record["labels"]] == ["area/ui", "bug"] and [a["login"] for a in record["assignees"]] == ["dev"]
+    assert [x["name"] for x in record["labels"]] == ["area/ui", "bug", "status/ready"] and [a["login"] for a in record["assignees"]] == ["dev"]
 
 
 def test_create_with_a_label_the_repository_lacks_writes_nothing():
@@ -50,7 +51,7 @@ def test_create_with_an_unknown_status_writes_nothing():
 
 
 def test_create_with_blockers_adds_each_dependency_and_reads_it_back():
-    server = Server().add(issue(3), issue(4))
+    server = server_with_labels().add(issue(3), issue(4))
     client = make(server)
     number = client.create("T", "B", blocked_by=[3, 4])
     assert [s[2] for s in server.sent if s[1].endswith("/dependencies/blocked_by")] == [{"issue_id": 1003}, {"issue_id": 1004}]
@@ -58,13 +59,13 @@ def test_create_with_blockers_adds_each_dependency_and_reads_it_back():
 
 
 def test_create_with_a_blocker_that_does_not_exist_writes_nothing():
-    server = Server().add(issue(3))
+    server = server_with_labels().add(issue(3))
     error = failure(lambda: make(server).create("T", "B", blocked_by=[3, 99]))
     assert error.reason == "missing" and posts(server) == []
 
 
 def test_create_whose_blocker_write_fails_is_partial_and_names_the_card():
-    server = Server().add(issue(3))
+    server = server_with_labels().add(issue(3))
     original = server.write
 
     def refuse(method, path, payload):
@@ -80,50 +81,114 @@ def test_create_whose_blocker_write_fails_is_partial_and_names_the_card():
 
 # ---- a created card is takeable at once
 
-def test_a_ready_card_is_assigned_to_me_labelled_ready_and_taken_by_the_next_planning_pass():
-    server = server_with_labels("status/ready", me="Me")
+def test_a_card_made_with_no_readiness_field_is_assigned_to_me_labelled_ready_and_taken():
+    server = server_with_labels(me="Me")
     client = make(server)
-    number = client.create("T", "B", ready=True)
+    number = client.create("T", "B")
     assert posts(server)[0][2] == {"title": "T", "body": "B", "labels": ["status/ready"], "assignees": ["Me"]}
     card = make(server).planning_port(make(server).project).card(number)
     assert (card.takeable, card.why) == (True, None)
 
 
-def test_a_ready_card_under_native_status_gets_the_dispatch_label_and_the_native_status():
+def test_the_ready_status_asked_for_by_name_is_the_same_card():
+    server = server_with_labels(me="Me")
+    number = make(server).create("T", "B", status="ready", assignee="Me")
+    assert posts(server)[0][2] == {"title": "T", "body": "B", "labels": ["status/ready"], "assignees": ["Me"]}
+    assert make(server).planning_port(make(server).project).card(number).takeable is True
+
+
+def test_a_native_card_gets_the_dispatch_label_and_the_native_status_with_no_flag():
     server = server_with_labels("ready-for-work", me="Me")
-    number = make(server, **NATIVE).create("T", "B", ready=True)
+    number = make(server, **NATIVE).create("T", "B")
     assert posts(server)[0][2]["labels"] == ["ready-for-work"] and posts(server)[0][2]["assignees"] == ["Me"]
     assert server.mutated == ["setIssueStatus"] and server.statuses[number] == "Todo"
     fresh = make(server, **NATIVE)
-    card = fresh.planning_port(fresh.project).card(number)
-    assert (card.takeable, card.why) == (True, None)
+    assert fresh.planning_port(fresh.project).card(number).takeable is True
 
 
-def test_a_ready_card_under_status_only_readiness_is_not_assigned():
-    server = server_with_labels("status/ready")
+def test_a_native_card_with_the_ready_status_and_my_login_gets_the_dispatch_label_too():
+    server = server_with_labels("ready-for-work", me="Me")
+    number = make(server, **NATIVE).create("T", "B", status="ready", assignee="Me")
+    assert posts(server)[0][2]["labels"] == ["ready-for-work"]
+    fresh = make(server, **NATIVE)
+    assert fresh.planning_port(fresh.project).card(number).takeable is True
+
+
+def test_a_card_under_status_only_readiness_is_not_assigned():
+    server = server_with_labels()
     client = make(server, issue_readiness="ready")
-    number = client.create("T", "B", ready=True)
+    number = client.create("T", "B")
     assert "assignees" not in posts(server)[0][2]
     assert client.planning_port(client.project).card(number).takeable is True
 
 
-def test_ready_keeps_the_labels_and_the_assignee_the_caller_names():
-    server = server_with_labels("status/ready", "bug")
-    number = make(server).create("T", "B", labels=["bug"], assignee="Me", ready=True)
+def test_a_card_keeps_the_labels_and_the_assignee_the_caller_names():
+    server = server_with_labels("bug")
+    number = make(server).create("T", "B", labels=["bug"], assignee="Me")
     assert posts(server)[0][2] == {"title": "T", "body": "B", "labels": ["bug", "status/ready"], "assignees": ["Me"]}
     assert number in server.issues
 
 
-def test_ready_with_another_status_is_refused_before_any_write():
-    server = server_with_labels("status/ready", "status/idea")
-    error = failure(lambda: make(server).create("T", "B", status="idea", ready=True))
-    assert (error.reason, error.write) == ("invalid", "none") and server.sent == []
+def test_another_status_makes_no_readiness_field():
+    server = server_with_labels("status/idea", me="Me")
+    number = make(server).create("T", "B", status="idea")
+    assert posts(server)[0][2] == {"title": "T", "body": "B", "labels": ["status/idea"]}
+    client = make(server)
+    assert client.planning_port(client.project).card(number).why == "not-ready"
 
 
-def test_ready_without_the_status_label_in_the_repository_writes_nothing():
+def test_create_without_the_status_label_in_the_repository_writes_nothing():
     server = Server()
-    error = failure(lambda: make(server).create("T", "B", ready=True))
+    error = failure(lambda: make(server).create("T", "B"))
     assert (error.reason, error.write) == ("invalid", "none") and server.sent == []
+
+
+def test_a_group_is_a_bare_issue():
+    server = Server()
+    make(server).create_group("T", "B")
+    assert posts(server)[0][2] == {"title": "T", "body": "B"}
+
+
+def test_the_whole_contract_in_one_call_is_taken_by_the_next_planning_pass_and_waits_for_an_open_blocker():
+    from singlepane.core import planning
+    server = server_with_labels("bug", me="Me").add(issue(3), issue(4, state="closed"))
+    client = make(server)
+    open_one = client.create("T", "B", labels=["bug"], assignee="Me", status="ready", blocked_by=[3])
+    settled = client.create("U", "B", labels=["bug"], assignee="Me", status="ready", blocked_by=[4])
+    fresh = make(server)
+    port = fresh.planning_port(fresh.project)
+    entries = [{"kind": "card", "number": n} for n in (open_one, settled)]
+    plan = planning.plan(port, entries)
+    assert plan.ready == [settled]
+    assert (plan.waiting[open_one].kind, plan.waiting[open_one].cards) == ("external-blocker", (3,))
+
+
+@pytest.mark.parametrize("settings, labels", [
+    ({}, ["status/ready"]),
+    (NATIVE, ["ready-for-work"]),
+])
+def test_a_public_tracker_vets_the_generated_values_before_the_first_request(settings, labels):
+    server = server_with_labels("ready-for-work", me="Me")
+    client = make(server, tracker_public=True, **settings)
+    seen = []
+    client.vet = lambda fields: seen.append(fields)
+    client.create("T", "B")
+    flat = [value for fields in seen for key, value in fields.items() for value in (value if isinstance(value, list) else [value])]
+    assert "Me" in flat and all(name in flat for name in labels)
+
+
+@pytest.mark.parametrize("settings", [{}, NATIVE])
+def test_a_generated_value_that_the_vet_refuses_writes_nothing(settings):
+    server = server_with_labels("ready-for-work", me="Me")
+    client = make(server, tracker_public=True, **settings)
+
+    def vet(fields):
+        if "Me" in fields.values() or any("ready" in str(v) for v in fields.values()):
+            raise RuntimeError("refused")
+    client.vet = vet
+    with pytest.raises(RuntimeError):
+        client.create("T", "B")
+    assert server.sent == []
 
 
 # ---- edit, assign, block
@@ -205,7 +270,7 @@ def test_no_card_write_answers_unsupported(name):
     server = Server().add(issue(1), issue(2))
     server.extra_labels.add("status/ready")
     client = make(server)
-    calls = {"create": lambda: client.create("T", "B", ready=True), "edit": lambda: client.edit(1, "b"),
+    calls = {"create": lambda: client.create("T", "B"), "edit": lambda: client.edit(1, "b"),
              "close": lambda: client.close(1, "not_planned"), "assign": lambda: client.assign(1, "dev"),
              "block": lambda: client.block(2, 1)}
     try:

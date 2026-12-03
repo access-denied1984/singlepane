@@ -900,7 +900,7 @@ class Bypass(FlowCase):
         number = self.add("T-1", "ready")
         built = self.tracker(FLOW_RAW)
         self.writes()
-        for call in (lambda: built.create("no id", "b"), lambda: built.create("T-2 — x", "b", ready=True),
+        for call in (lambda: built.create("no id", "b"), lambda: built.create("T-2 — x", "b"),
                      lambda: built.edit(number, "x\n## Открытые вопросы\n- q\n"),
                      lambda: built.rename(number, "T-9 — y"), lambda: built.close(number, "other")):
             with self.assertRaises(tracker.TrackerError):

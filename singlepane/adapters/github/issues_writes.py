@@ -127,27 +127,29 @@ class Writes:
         raise GitHubError(f"GitHub Issues: the create has an unknown effect ({len(found)} matching new issues); "
                           "it is not sent again, check the issue list", error.status, error.reason, "unknown")
 
-    def create(self, title, body, epic=None, labels=(), assignee=None, status=None, blocked_by=(), ready=False):
-        """A new issue, handed back only after its title, body, state, labels and assignee are read back.
-
-        With no further argument it is unassigned and has no labels. `labels` are existing repository labels (never
-        a status label), `assignee` a login, `status` one of the configured statuses, `blocked_by` the numbers of
-        the issues that block it. `ready` gives it what the planning port asks of a card it takes: the ready
-        status, the assignee when `issue_readiness` is `assigned_ready` (this login unless one is named), and the
-        dispatch label in native status mode. Everything that can be refused is refused before the first request;
-        a failure after the issue exists is `partial` and names its number."""
+    def create(self, title, body, epic=None, labels=(), assignee=None, status=None, blocked_by=()):
+        """A new card the next planning pass takes: its status is `status` or, when none is named, ready; a ready
+        card gets what the planning port asks of one, the assignee when `issue_readiness` is `assigned_ready` (this
+        login unless one is named) and the dispatch label in native status mode. `labels` are existing repository
+        labels (never a status label), `assignee` a login, `blocked_by` the numbers of the issues that block it.
+        Everything that can be refused, the generated values included, is refused or vetted before the first
+        request; the card is handed back only after its title, body, state, labels and assignee are read back,
+        and a failure after the issue exists is `partial` and names its number."""
         if epic is not None:
             raise refusal("create into an epic needs the parent edit, which this adapter does not do yet", "unsupported")
+        return self.make(title, body, labels, assignee, status or "ready", blocked_by)
+
+    def make(self, title, body, labels=(), assignee=None, status=None, blocked_by=()):
+        """The issue of a create; with no `status` it is a bare issue, unassigned and with no labels."""
         self.text(title=title, body=body)
-        labels, assignee, status, blockers = self.creation_fields(labels, assignee, status, blocked_by, ready)
+        labels, assignee, status, blockers = self.creation_fields(labels, assignee, status, blocked_by)
         in_labels = labels + ([self.repository_label(self.names[status])] if status and not self.native else [])
         payload = {"title": title, "body": body}
         if in_labels:
             payload["labels"] = in_labels
         if assignee:
             payload["assignees"] = [assignee]
-        if status:
-            self.vetted(status=self.names[status])
+        self.vetted(labels=in_labels, assignee=assignee or "", status=self.names[status] if status else "")
         newest = self.newest()
         try:
             made = self.send("POST", "/issues", payload)
@@ -179,7 +181,7 @@ class Writes:
     def native(self):
         return self.project.issue_status_mode == "native"
 
-    def creation_fields(self, labels, assignee, status, blocked_by, ready):
+    def creation_fields(self, labels, assignee, status, blocked_by):
         """The labels, assignee, status and blockers of a create, checked before any request."""
         if isinstance(labels, str) or not all(isinstance(name, str) for name in labels):
             raise refusal("labels is a list of label names")
@@ -187,11 +189,8 @@ class Writes:
             self.text(assignee=assignee)
         if status is not None and status not in ISSUE_STATUSES:
             raise refusal(f"{status!r} is not one of {', '.join(ISSUE_STATUSES)}; nothing is written")
-        if ready and status not in (None, "ready"):
-            raise refusal(f"a ready card has the status ready, not {status!r}; nothing is written")
         labels = list(labels)
-        if ready:
-            status = "ready"
+        if status == "ready":
             if self.project.issue_readiness == "assigned_ready" and assignee is None:
                 assignee = self.me()["login"]
             if self.native:
@@ -210,7 +209,7 @@ class Writes:
         return labels, assignee, status, blockers
 
     def create_group(self, title, body):
-        return str(self.create(title, body))
+        return str(self.make(title, body))
 
     def edit(self, number, body=None, title=None):
         """The body, the title or both of one issue, in one write, read back."""

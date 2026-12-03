@@ -136,9 +136,9 @@ class Forgejo(Transport):
             raise self.failure(f"Forgejo: #{number} is not an issue")
         return issue
 
-    def create(self, title, body, epic=None, labels=(), assignee=None, status=None, blocked_by=(), ready=False):
+    def create(self, title, body, epic=None, labels=(), assignee=None, status=None, blocked_by=()):
         """A new issue with its labels, assignee and blocker edges. A flat project keeps no card status and takes its
-        cards by their own labels, so `ready` adds nothing and a `status` is refused before any write."""
+        cards by their own labels, so a card is takeable with none and a `status` is refused before any write."""
         if epic is not None:
             raise self.failure("Forgejo: there is no group of issues that holds cards; create the issue alone")
         if status is not None:
@@ -249,27 +249,36 @@ class WorkflowForgejo(Forgejo):
             raise self.refused(f"a card title is «{flow.form.id_pattern}{flow.form.title_separator}name», not {title!r}")
         if task_id is not None and found.group("id") != task_id:
             raise self.refused(f"the title keeps the card ID {task_id}, not {found.group('id')}")
-        return found.group("id"), found.group("name")
+        try:
+            name = flow.check_name(found.group("name"))
+        except TrackerError as error:       # the workflow's own refusal of a name it would not write
+            raise self.refused(str(error)) from None
+        return found.group("id"), name
 
-    def create(self, title, body, epic=None, labels=(), assignee=None, status=None, blocked_by=(), ready=False):
-        """A card made through the workflow: the title carries the ID, `labels` name modules, `status` is the card
-        status (the takeable one for `ready`, else an idea), the body gets the no-executor line, the owner-word line
-        says a role made it. The workflow checks everything before its first write."""
+    def create(self, title, body, epic=None, labels=(), assignee=None, status=None, blocked_by=()):
+        """A card made through the workflow: the title carries the ID, `labels` are module labels (the module name
+        or its full label) and other existing repository labels, `status` is the card status (the takeable one when
+        none is named), the body gets the no-executor line, the owner-word line says a role made it. The workflow
+        checks everything before its first write; an assignee is added after the card exists, and a failure
+        there names the card."""
         flow = self.card_flow()
         task_id, name = self.titled(flow, title)
-        if ready and status not in (None, flow.takeable_status):
-            raise self.refused(f"a ready card has the status {flow.takeable_status}, not {status!r}")
-        wanted = flow.takeable_status if ready else status or flow.idea_status
         scope = flow.form.module_scope
-        modules = [label.removeprefix(scope) if label.startswith(scope) else label for label in labels]
+        modules = [label.removeprefix(scope) for label in labels if label.startswith(scope) or label in flow.modules]
+        others = [label for label in labels if not (label.startswith(scope) or label in flow.modules)]
         text = flow.with_executor(body, None)
-        made = flow.create(task_id, name, wanted, text, modules, parent=epic, blocked_by=[f"#{n}" for n in blocked_by],
-                           owner_word=ROLE_OWNER_WORD)
+        made = flow.create(task_id, name, status or flow.takeable_status, text, modules, parent=epic,
+                           blocked_by=[f"#{n}" for n in blocked_by], owner_word=ROLE_OWNER_WORD, extra_labels=others)
         if assignee:
-            self.assign(made.number, assignee)
+            try:
+                self.assign(made.number, assignee)
+            except TrackerError as error:
+                raise self.refused(f"#{made.number} was created but not assigned to {assignee} ({error})") from None
         return made.number
 
     def edit(self, number, body=None, title=None):
+        """The body, the title or both; both are checked before the first write, and a title refused after the body
+        was written says so."""
         if body is None and title is None:
             raise self.refused("an edit names a body or a title")
         flow = self.workflow()
@@ -278,7 +287,11 @@ class WorkflowForgejo(Forgejo):
         if body is not None:
             flow.set_body(card.number, body)
         if name is not None:
-            flow.rename(card.number, name)
+            try:
+                flow.rename(card.number, name)
+            except TrackerError as error:
+                what = "the body of #{} was written but the title was not ({})" if body is not None else "{}{}"
+                raise self.refused(what.format(card.number, error)) from None
 
     def rename(self, number, title):
         self.edit(number, title=title)
