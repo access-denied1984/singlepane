@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_run_events as base  # noqa: E402
 from singlepane import cli  # noqa: E402
 from singlepane.adapters.github import watch  # noqa: E402
-from singlepane.core import controls, events, kanban_run, reconcile, run_events  # noqa: E402
+from singlepane.core import controls, events, kanban_run, queue_intents, reconcile, run_events  # noqa: E402
 from singlepane.settings import config  # noqa: E402
 
 # `hermes cron list` as the real command printed it for a job with a schedule of 15 minutes (colour codes removed).
@@ -189,7 +189,7 @@ def test_the_command_gives_the_sweep_the_queue_and_the_closed_card_check(tmp_pat
     assert [e["number"] for e in given["queue"]] == [1, 1]
     assert given["entry_closed"] is cli.queue_closed
     given["drop_entry"](given["queue"][0])
-    assert controls.load(tick.controls_file)["queue"] == given["queue"][1:]
+    assert queue_intents.load(queue_intents.of_machine(tick.controls_file)) == given["queue"][1:]
 
 
 def test_the_command_does_nothing_while_another_pass_holds_the_lock(tmp_path, monkeypatch):
@@ -223,9 +223,9 @@ def test_a_card_is_closed_when_the_planning_port_says_so(monkeypatch):
 def test_the_dropper_removes_only_its_entry(tmp_path):
     path = tmp_path / "controls.json"
     entries = [{"kind": "card", "project": "p", "number": n} for n in (1, 2)]
-    controls.update(path, queue=entries)
+    queue_intents.save(queue_intents.of_machine(path), entries, now=0.0)
     cli.queue_dropper(path)(entries[0])
-    assert controls.load(path)["queue"] == entries[1:]
+    assert queue_intents.load(queue_intents.of_machine(path)) == entries[1:]
 
 
 class Timer(base.Setup):

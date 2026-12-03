@@ -17,7 +17,7 @@ class Store(unittest.TestCase):
 
     def test_project_overrides_inherit_and_survive_default_and_queue_changes(self):
         controls.update(self.path, project="a", jobs={"pr_fixes": False}, approvals={"merge": "ask"}, policy={"on_comment": "fix"})
-        controls.update(self.path, approvals={"merge": "auto"}, queue=[])
+        controls.update(self.path, approvals={"merge": "auto"})
         a, b = controls.load(self.path, "a"), controls.load(self.path, "b")
         self.assertFalse(a["jobs"]["pr_fixes"])
         self.assertTrue(b["jobs"]["pr_fixes"])
@@ -62,7 +62,7 @@ class Store(unittest.TestCase):
 
     def test_a_missing_file_gives_the_defaults(self):
         c = controls.load(self.path)
-        self.assertEqual(c["queue"], [])
+        self.assertNotIn("queue", c)
         self.assertFalse(c["jobs"]["review_colleagues"])
         self.assertTrue(c["jobs"]["pr_fixes"])
         self.assertEqual(c["approvals"]["merge"], "ask")
@@ -78,19 +78,21 @@ class Store(unittest.TestCase):
 
     def test_unknown_names_and_values_are_refused_and_nothing_is_written(self):
         for bad in ({"jobs": {"rm": True}}, {"jobs": {"pr_fixes": "yes"}}, {"approvals": {"merge": "never"}},
-                    {"queue": [{"kind": "epic"}]}, {"queue": [{"kind": "card", "project": "p", "number": "12"}]},
-                    {"queue": [{"kind": "label", "project": "p", "name": "x"}]}):
+                    ):
             with self.subTest(bad=bad), self.assertRaises(controls.ControlsError):
                 controls.update(self.path, **bad)
         self.assertFalse(self.path.exists())
 
-    def test_the_queue_is_replaced_as_a_whole_in_the_given_order(self):
-        queue = [{"kind": "card", "project": "acme-cc", "number": 1601},
-                 {"kind": "epic", "project": "acme-cc", "name": "Device settings and reset timer"}]
-        controls.update(self.path, queue=queue)
-        self.assertEqual(controls.load(self.path)["queue"], queue)
-        controls.update(self.path, queue=list(reversed(queue)))
-        self.assertEqual(controls.load(self.path)["queue"], list(reversed(queue)))
+    def test_a_queue_still_in_the_file_is_kept_by_an_unrelated_change_and_is_not_read(self):
+        queue = [{"kind": "card", "project": "acme-cc", "number": 1601}]
+        self.path.write_text(json.dumps({"queue": queue}))
+        controls.update(self.path, jobs={"stack_sync": False})
+        self.assertEqual(json.loads(self.path.read_text())["queue"], queue)
+        self.assertNotIn("queue", controls.load(self.path))
+
+    def test_a_file_written_by_the_controls_has_no_queue_key(self):
+        controls.update(self.path, jobs={"stack_sync": False})
+        self.assertNotIn("queue", json.loads(self.path.read_text()))
 
     def test_cards_never_to_take_are_kept_per_project_without_repeats(self):
         controls.update(self.path, skip=[{"project": "p", "number": 1574}, {"project": "p", "number": 1574},
@@ -101,10 +103,12 @@ class Store(unittest.TestCase):
         with self.assertRaises(controls.ControlsError):
             controls.update(self.path, skip=[{"project": "p", "number": "x"}])
 
-    def test_a_duplicate_queue_entry_is_refused(self):
+    def test_a_bad_queue_is_refused_by_the_check(self):
         card = {"kind": "card", "project": "p", "number": 5}
-        with self.assertRaises(controls.ControlsError):
-            controls.update(self.path, queue=[card, dict(card)])
+        for bad in ([card, dict(card)], [{"kind": "epic"}], [{"kind": "card", "project": "p", "number": "12"}],
+                    [{"kind": "label", "project": "p", "name": "x"}]):
+            with self.subTest(bad=bad), self.assertRaises(controls.ControlsError):
+                list(controls.check_queue(bad))
 
     def test_the_file_is_json_a_person_can_read(self):
         controls.update(self.path, jobs={"stack_sync": False})

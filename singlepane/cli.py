@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_store, report
+from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_intents, queue_rule, queue_store, report
 from .core import item_collection, language, reconcile, run_events, status_journal, test_gate, orchestrator_skill
 from .core import events as event_inbox
 from .core.language import say
@@ -226,9 +226,15 @@ def set_controls(path, change, projects=None):
     project = change.get("project")
     if project is not None and (not isinstance(project, str) or projects is None or project not in projects):
         raise controls.ControlsError(f"unknown project: {project!r}")
-    out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"),
+    if project is not None and change.get("queue") is not None:
+        raise controls.ControlsError("queue, stopped and skip are not per-project controls")
+    if change.get("queue") is not None:
+        list(controls.check_queue(change["queue"]))      # a bad queue is refused before anything is written
+    out = controls.update(path, jobs=change.get("jobs"), approvals=change.get("approvals"),
                           policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"),
                           max_active=change.get("max_active"))
+    if change.get("queue") is not None:       # the owner's queue lives in the queue store; a bad one is refused before it writes
+        queue_intents.save(queue_intents.of_machine(path), change["queue"], now=time.time())
     changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
     for name in changed_jobs:
         if name in CRON_JOBS:
@@ -364,7 +370,7 @@ def sync_stacks(machine, project, notify):
 DOCTOR_LAST = Path.home() / ".hermes" / "harness-doctor-last.json"
 
 
-def doctor_pass(machine, dry_run):
+def doctor_pass(machine, dry_run, controls_file=None):
     """The live checks (doctor.py) on a real pass, each problem reported to the owner; a dry run (the desktop tab,
     every few seconds) shows the last real pass instead of probing again."""
     if dry_run:
@@ -376,7 +382,7 @@ def doctor_pass(machine, dry_run):
         before = {p["name"]: p["detail"] for p in json.loads(DOCTOR_LAST.read_text())["problems"]}
     except (OSError, ValueError, KeyError):
         before = {}
-    result = doctor.run(doctor.checks(machine))
+    result = doctor.run(doctor.checks(machine, controls_file))
     for problem in result["problems"]:          # once per problem: a pass every 15 minutes must not repeat it
         if before.get(problem["name"]) != problem["detail"]:
             alarms.report(f"{problem['name']}: {problem['detail']}")
@@ -588,10 +594,8 @@ def queue_closed(project, entry):
 
 
 def queue_dropper(controls_file):
-    def drop(entry):
-        current = controls.load(controls_file)
-        controls.update(controls_file, queue=[e for e in current["queue"] if e != entry])
-    return drop
+    store = queue_intents.of_machine(controls_file)
+    return lambda entry: queue_intents.drop(store, entry)
 
 
 def run_reconcile(machine, config_path, lock_fd=None):
@@ -640,7 +644,7 @@ def poll_cards(machine, mode_file, force=False, now=None):
     passed since the last poll, or at once with `force` (after a watch fire). A project whose tracker cannot be read is
     reported and the others go on."""
     now = time.time() if now is None else now
-    queue = controls.load(controls_path_of_mode(mode_file))["queue"]
+    queue = queue_intents.load(queue_intents.of_machine(controls_path_of_mode(mode_file)))
     for project in machine.projects.values():
         try:
             state_dir = state_dir_of(project.repo)
@@ -689,10 +693,9 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
     titles += [{"project": project.name, "number": number, "title": title} for number, title in planned.titles.items()]
     if planned.finished and not dry_run:     # a card closed in the tracker has nothing left to start: it leaves
         done = set(planned.finished)
-        current = controls.load(controls_path_of_mode(mode_file))
-        controls.update(controls_path_of_mode(mode_file), queue=[
-            e for e in current["queue"]
-            if not (e["kind"] == "card" and e["project"] == project.name and e["number"] in done)])
+        store = queue_intents.of_machine(controls_path_of_mode(mode_file))
+        for number in done:
+            queue_intents.drop(store, {"kind": "card", "project": project.name, "number": number})
     return SimpleNamespace(planned=planned, ready=[(number, planned.prepared.get(number, [])) for number in planned.ready],
                            state_dir=state_dir, skipped=skipped, skip_file=skip_file, active=active)
 
@@ -856,7 +859,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                        wake_review_limit=blocked_hook.wake_review_limit,
                                                 stop=moved if head_before is not None else None,
-                                                queue=controls.load(controls_path_of_mode(mode_file))["queue"],
+                                                queue=queue_intents.load(queue_intents.of_machine(controls_path_of_mode(mode_file))),
                                                 entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
@@ -875,7 +878,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     mode = modes.load(mode_file)
     holding = active_runs(machine)
     budget, why = modes.allowed(mode, now, holding, modes.last_start(mode))
-    health = doctor_pass(machine, dry_run)
+    health = doctor_pass(machine, dry_run, controls_path_of_mode(mode_file))
     if health["stop"]:
         budget, why = 0, say("health_stop", names="; ".join(p["name"] for p in health["problems"] if p["blocking"]))
     controls_file = controls_path_of_mode(mode_file)
@@ -917,7 +920,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     queue, waiting, titles = [], [], []
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode), language.settings_of(machine)['owner'])}")
-    queue_of = controls.load(controls_file)["queue"]
+    queue_of = queue_intents.load(queue_intents.of_machine(controls_file))
     project = None
     try:
         for project in machine.projects.values():      # what a preview shows: every queued card of a project that is not acted on
@@ -1766,7 +1769,7 @@ def main(argv=None):
             except controls.ControlsError as error:
                 print(f"harness: {error}", file=sys.stderr)
                 return 2
-            current = dict(current, projects=list(machine.projects), per_project=controls.overrides(path), max_active_limit=modes.MAX_ACTIVE,
+            current = dict(current, queue=queue_intents.load(queue_intents.of_machine(path)), projects=list(machine.projects), per_project=controls.overrides(path), max_active_limit=modes.MAX_ACTIVE,
                            effective={name: {key: value for key, value in controls.load(path, name).items()
                                              if key in ("jobs", "approvals", "policy", "max_active")} for name in machine.projects})
             print(json.dumps(current, ensure_ascii=False) if getattr(args, "json", False) or args.action == "set"

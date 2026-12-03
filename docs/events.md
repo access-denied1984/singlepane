@@ -102,7 +102,7 @@ lost. A repository that cannot be named at start is asked again and reconciled m
 `singlepane events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
 `retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. `singlepane reconcile`, the tick and
 `kanban sweep` append a `reconcile.subject` of a new generation for each run that is not over and, for the first two,
-each entry of the controls queue (subject `queue:card:<n>` or `queue:epic:<name>`, no run: the handler reads a card entry's card in the tracker and drops the entry from the queue when the card is closed;
+each intent of the owner's queue in the queue store (subject `queue:card:<n>` or `queue:epic:<name>`, no run: the handler reads a card entry's card in the tracker and drops the entry from the queue when the card is closed;
 an unreachable tracker changes nothing; the planning decides what starts), and dispatch; `reconcile` and `tick` are the same pass (`tick` also takes `--dry-run`); `kanban deliver` appends its
 own `board.task_done` and dispatches the run's key only; the board hook appends the finished task's event and
 starts `events run` detached.

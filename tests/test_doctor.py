@@ -188,7 +188,7 @@ class TickPass(unittest.TestCase):
         sent = []
         last = Path(tempfile.mkdtemp()) / "last.json"
         failing = [("owner channel", True, lambda: (False, "corkboard missing"))]
-        with mock.patch.object(cli, "DOCTOR_LAST", last), mock.patch.object(cli.doctor, "checks", lambda m: failing), \
+        with mock.patch.object(cli, "DOCTOR_LAST", last), mock.patch.object(cli.doctor, "checks", lambda m, c=None: failing), \
                 mock.patch.object(alarms, "sink", sent.append):
             real = cli.doctor_pass(None, dry_run=False)
             probed = mock.Mock(side_effect=AssertionError("a dry run must not probe"))
@@ -206,10 +206,10 @@ class TickPass(unittest.TestCase):
         last = Path(tempfile.mkdtemp()) / "last.json"
         broken = [("tick timer", False, lambda: (False, "missing"))]
         with mock.patch.object(cli, "DOCTOR_LAST", last), mock.patch.object(alarms, "sink", sent.append):
-            with mock.patch.object(cli.doctor, "checks", lambda m: broken):
+            with mock.patch.object(cli.doctor, "checks", lambda m, c=None: broken):
                 cli.doctor_pass(None, dry_run=False)
                 cli.doctor_pass(None, dry_run=False)
-            with mock.patch.object(cli.doctor, "checks", lambda m: []):
+            with mock.patch.object(cli.doctor, "checks", lambda m, c=None: []):
                 cli.doctor_pass(None, dry_run=False)
                 cli.doctor_pass(None, dry_run=False)
         self.assertEqual(sent, ["⛔ harness: tick timer: missing", "✅ harness: исправлено: tick timer"])

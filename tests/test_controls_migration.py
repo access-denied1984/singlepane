@@ -60,7 +60,7 @@ class Migrates(Base):
     def test_the_live_file_lands_in_the_queue_in_its_order(self):
         report = self.run_migration()
         self.assertEqual(report["status"], "migrated")
-        self.assertEqual(self.ids(), ["card:alpha:57", "card:alpha:71", "card:alpha:63", "card:alpha:72", "epic:alpha:23"])
+        self.assertEqual(self.ids(), ["card_intent:alpha:57", "card_intent:alpha:71", "card_intent:alpha:63", "card_intent:alpha:72", "epic_intent:alpha:23"])
         entries = queue_store.Store(self.queue).entries()
         self.assertEqual({e["state"] for e in entries}, {"queued"})
         self.assertEqual([e["ref"] for e in entries], [57, 71, 63, 72, "23"])
@@ -68,8 +68,7 @@ class Migrates(Base):
     def test_the_queue_matches_the_old_file_entry_by_entry(self):
         self.run_migration()
         wanted = [(e["kind"], e["project"], e.get("number", e.get("name"))) for e in self.stored()["queue"]]
-        got = [(e["kind"], e["project"], e["ref"] if e["kind"] == "card" else str(e["ref"]))
-               for e in queue_store.Store(self.queue).entries()]
+        got = [(e["kind"].removesuffix("_intent"), e["project"], e["ref"]) for e in queue_store.Store(self.queue).entries()]
         self.assertEqual([(k, p, str(r)) for k, p, r in wanted], [(k, p, str(r)) for k, p, r in got])
 
     def test_the_policy_priority_becomes_the_queue_kinds(self):
@@ -148,7 +147,8 @@ class Skip(Base):
         self.run_migration()
         states = {e["id"]: e["state"] for e in queue_store.Store(self.queue).entries()}
         self.assertEqual(states["card:alpha:71"], "ignored")
-        self.assertEqual(states["card:alpha:57"], "queued")
+        self.assertEqual(states["card_intent:alpha:57"], "queued")
+        self.assertEqual(states["card_intent:alpha:71"], "queued")      # the intent stays: the skip is the ignored card entry
         self.assertEqual(self.ids().count("card:alpha:71"), 1)
 
     def test_a_running_or_done_entry_keeps_its_state(self):
@@ -231,7 +231,7 @@ class ReadBack(Base):
         with mock.patch.object(queue_store.Store, "adopt", lambda self, *a, **k: None):
             report = self.run_migration()
         self.assertEqual(report["status"], "failed")
-        self.assertIn("card:alpha:57", " ".join(report["problems"]))
+        self.assertIn("card_intent:alpha:57", " ".join(report["problems"]))
 
 
 class Once(Base):
@@ -244,11 +244,9 @@ class Once(Base):
 
     def test_the_queue_the_owner_edited_after_the_run_is_not_redone(self):
         self.run_migration()
-        queue_store.Store(self.queue).ignore("card:alpha:57")
+        queue_store.Store(self.queue).drop_intent("card_intent:alpha:57")
         self.run_migration()
-        states = {e["id"]: e["state"] for e in queue_store.Store(self.queue).entries()}
-        self.assertEqual(states["card:alpha:57"], "ignored")
-        self.assertEqual(self.ids().count("card:alpha:57"), 1)
+        self.assertNotIn("card_intent:alpha:57", self.ids())
 
 
 class Command(Base):

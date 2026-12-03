@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from singlepane import cli
-from singlepane.core import controls, events as inbox, queue_dispatch, queue_store, run_events
+from singlepane.core import controls, events as inbox, queue_dispatch, queue_intents, queue_store, run_events
 from singlepane.settings import config, workflow
 
 OLD_PRIORITY = ['pr_fix', 'comment_reply', 'colleague_review', 'card', 'epic']
@@ -75,7 +75,8 @@ class Tick:
 
 
 def queue(tick, *entries):
-    controls.update(tick.controls_file, queue=[{**e, 'project': e.get('project', 'a')} for e in entries], jobs={'pr_fixes': True})
+    queue_intents.save(queue_intents.of_machine(tick.controls_file), [{**e, 'project': e.get('project', 'a')} for e in entries], now=0.0)
+    controls.update(tick.controls_file, jobs={'pr_fixes': True})
 
 
 def test_the_epic_kind_is_a_kind_of_its_own_and_one_the_list_leaves_out_never_starts(tmp_path):

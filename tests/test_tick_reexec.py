@@ -14,7 +14,7 @@ import pytest
 
 import singlepane
 from singlepane import cli
-from singlepane.core import controls, kanban_run
+from singlepane.core import controls, kanban_run, queue_intents
 from singlepane.settings import config
 from singlepane.settings import workflow
 
@@ -94,7 +94,7 @@ class Tick:
         self.heads = {str(Path(repo).resolve()): 'h0' for repo in names.values()}
         self.events, self.alarms, self.execs, self.inheritable = [], [], [], []
         self.controls_file = tmp_path / 'controls.json'
-        controls.update(self.controls_file, queue=[{'kind': 'card', 'project': n, 'number': 1} for n in self.projects])
+        queue_intents.save(queue_intents.of_machine(self.controls_file), [{'kind': 'card', 'project': n, 'number': 1} for n in self.projects], now=0.0)
         self.plan_error = {}
         self.start_error = None
 

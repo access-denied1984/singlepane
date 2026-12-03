@@ -2,7 +2,7 @@
 
 What has a place today moves:
 
-    `queue`               -> the queue store's entries (`queue.json`), in the owner's order
+    `queue`               -> the queue store's intents (`queue.json`), in the owner's order
     `skip`                -> ignored entries of the store
     `policy.priority`     -> `[queue] kinds` (the machine's value in `[defaults.workflow.queue]`, a project's own in
                              `[projects.<name>.workflow.queue]` of the machine file)
@@ -23,7 +23,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import controls, queue_rule, queue_store
+from . import controls, queue_intents, queue_rule, queue_store
 
 MARKER = "controls-migrated.json"
 BACKUP = "controls-backup-"
@@ -139,7 +139,7 @@ def migrate(machine_path, *, now):
         raise controls.ControlsError("controls.json is not an object")
     entries = list(controls.check_queue(stored.get("queue") or []))
     skipped = controls.check_skip(stored.get("skip") or [])
-    wanted = [(e["kind"], e["project"], e["number"] if e["kind"] == "card" else e["name"]) for e in entries]
+    wanted = [(queue_intents.STORED[e["kind"]], e["project"], queue_intents.ref_of(e)) for e in entries]
     ignored = [("card", e["project"], e["number"]) for e in skipped]
     machine = config.load(machine_path)
     settings, kept = plan_settings(stored, machine)

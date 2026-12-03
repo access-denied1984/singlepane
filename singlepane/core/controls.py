@@ -1,8 +1,9 @@
 """The owner's controls: one machine file (`controls.json` beside the machine config, not git) that the desktop tab
 edits and the harness reads on every pass.
 
-- `queue`: what `tick` takes cards from, in order: `{"kind": "epic", "project", "name"}` (its cards in the tracker's
-  `blocks` order) or `{"kind": "card", "project", "number"}`.
+- the owner's queue (what `tick` takes cards from, in order: `{"kind": "epic", "project", "name"}` or
+  `{"kind": "card", "project", "number"}`) is not here: it lives in the queue store (queue_intents.py). A file that
+  still has a `queue` key is reported by `doctor`; `check_queue` validates a queue the desktop tab sends.
 - `jobs`: what the agents do by themselves, each on or off (JOBS).
 - `approvals`: per action, `ask` (a question with buttons on the corkboard, the action waits) or `auto` (APPROVALS).
 - `stopped`: the board tasks `singlepane stop-all` stopped, so `singlepane start` resumes exactly those.
@@ -41,8 +42,16 @@ class ControlsError(Exception):
 
 
 def defaults():
-    return {"queue": [], "jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": [], "skip": [], "max_active": None,
+    return {"jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": [], "skip": [], "max_active": None,
             "policy": {"priority": list(POLICY["priority"]), "on_comment": POLICY["on_comment"]}}
+
+
+def _stored(path):
+    try:
+        stored = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
 
 
 def overrides(path):
@@ -61,7 +70,6 @@ def load(path, project=None):
         stored = json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return out
-    out["queue"] = list(stored.get("queue") or [])
     out["jobs"].update({k: v for k, v in (stored.get("jobs") or {}).items() if k in JOBS})
     out["approvals"].update({k: v for k, v in (stored.get("approvals") or {}).items() if k in APPROVALS})
     out["stopped"] = list(stored.get("stopped") or [])
@@ -141,7 +149,7 @@ def check_policy(policy):
     return policy
 
 
-def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=None, policy=None, project=None, reset=None, max_active=None):
+def update(path, *, jobs=None, approvals=None, stopped=None, skip=None, policy=None, project=None, reset=None, max_active=None):
     """Validates the change, merges it into the file and writes it atomically; a bad value writes nothing."""
     current = load(path)
     per_project = overrides(path)
@@ -153,8 +161,8 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
                                                      ("policy", POLICY)) for name in names} | {"max_active"}
     if any(not isinstance(field, str) or field not in fields for field in (reset or [])):
         raise ControlsError("reset contains an unknown project field")
-    if project is not None and any(v is not None for v in (queue, stopped, skip)):
-        raise ControlsError("queue, stopped and skip are not per-project controls")
+    if project is not None and any(v is not None for v in (stopped, skip)):
+        raise ControlsError("stopped and skip are not per-project controls")
     if max_active is not None and (project is None or type(max_active) is not int or not 1 <= max_active <= modes.MAX_ACTIVE):
         raise ControlsError(f"max_active requires a project and an integer from 1 to {modes.MAX_ACTIVE}")
     if any(value is not None and not isinstance(value, dict) for value in (jobs, approvals)):
@@ -172,8 +180,6 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
             if not isinstance(target.get(group, {}), dict):
                 raise ControlsError("invalid project controls")
             target[group] = dict(target.get(group, {}))
-    if queue is not None:
-        current["queue"] = list(check_queue(queue))
     for name, value in (jobs or {}).items():
         if name not in JOBS or not isinstance(value, bool):
             raise ControlsError(f"job {name!r} is one of {', '.join(JOBS)} and is true or false")
@@ -204,6 +210,9 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
             per_project.pop(project, None)
     current["per_project"] = per_project
     path = Path(path)
+    legacy = _stored(path).get("queue")
+    if legacy is not None:      # an owner's queue not moved yet is kept, never dropped by an unrelated change (doctor reports it)
+        current["queue"] = legacy
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2))

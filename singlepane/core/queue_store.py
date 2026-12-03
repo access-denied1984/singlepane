@@ -9,6 +9,11 @@ dispatcher whose reservation was released (and maybe taken by another), or that 
 run. `reconcile` releases a reservation only when no run exists under its token. Every change happens under the machine queue lock (`queue.lock`, an exclusive `flock`), so two
 dispatchers that see one free slot cannot both take it, and the same entry id is stored once.
 
+An intent (`card_intent`, `epic_intent`) is the owner's own wish, not startable work: it is a card or an epic the plan
+expands into startable entries of the kinds `card` and `epic`. `sync` never touches an intent, `set_intents` replaces
+the owner's list as a whole and `drop_intent` takes one out; an intent kind is in no project's `[queue] kinds`, so the
+queue rule never picks one.
+
 A new kind of work is one entry of KINDS; the store never branches on a kind. The slot limits come from the caller
 (the work mode's `max_active` for the machine, the project's own for a project); runs the store does not track yet are
 passed as `outside` / `project_outside`.
@@ -36,13 +41,21 @@ def _number(ref):
 @dataclass(frozen=True)
 class Kind:
     valid_ref: Callable[[object], bool]
+    intent: bool = False        # the owner's wish the plan expands, never startable and never swept by `sync`
 
 
 KINDS = {
     "card": Kind(_number),                                   # a card number
     "epic": Kind(lambda ref: isinstance(ref, str) and bool(ref.strip())),   # an epic name
     "pr_fix": Kind(_number),                                 # a pull request number
+    "card_intent": Kind(_number, intent=True),               # the owner's `card N`
+    "epic_intent": Kind(lambda ref: isinstance(ref, str) and bool(ref.strip()), intent=True),   # the owner's `epic NAME`
 }
+
+
+def _is_intent(entry):
+    kind = KINDS.get(entry["kind"])
+    return kind is not None and kind.intent
 
 
 def path_of(machine_path):
@@ -125,10 +138,12 @@ class Store:
         that stays keeps its `added_at`; a reservation, an ignored entry and every other project's entries are not
         touched. The queued entries of the project follow the source's order after the others. Returns the entries
         that are queued for the project."""
+        kinds = tuple(kind for kind in kinds if kind in KINDS and not KINDS[kind].intent)
+
         def change(entries):
             wanted_ids, kept = {}, {}
             for kind, ref, payload in wanted:
-                if kind not in KINDS or not KINDS[kind].valid_ref(ref):
+                if kind not in KINDS or KINDS[kind].intent or not KINDS[kind].valid_ref(ref):
                     raise QueueError(f"{ref!r} is not a reference of kind {kind}")
                 wanted_ids[f"{kind}:{project}:{ref}"] = (kind, ref, payload)
             managed = lambda e: e["project"] == project and e["kind"] in kinds
@@ -149,6 +164,41 @@ class Store:
                 queued.append(entry)
             entries[:] = others + queued
             return [dict(e) for e in queued]
+        return self._change(change)
+
+    def intents(self):
+        """The owner's intents, in the owner's order."""
+        return [e for e in self.entries() if _is_intent(e)]
+
+    def set_intents(self, wanted, *, now):
+        """Makes the owner's intents exactly `wanted`, `[(kind, project, ref)]` of intent kinds in the owner's order. An
+        intent that stays keeps its entry; the other entries are not touched. Returns the intents."""
+        order = []
+        for kind, project, ref in wanted:
+            if kind not in KINDS or not KINDS[kind].intent or not isinstance(project, str) or not project \
+                    or not KINDS[kind].valid_ref(ref):
+                raise QueueError(f"{ref!r} is not an intent of kind {kind} in project {project!r}")
+            order.append((f"{kind}:{project}:{ref}", kind, project, ref))
+        if len({key for key, *_ in order}) != len(order):
+            raise QueueError("an intent is listed twice")
+
+        def change(entries):
+            held = {e["id"]: e for e in entries if _is_intent(e)}
+            intents = [held.get(key) or {"id": key, "kind": kind, "project": project, "ref": ref, "payload": {},
+                                         "state": "queued", "added_at": now, "attempts": 0, "run": None,
+                                         "reserved_at": None, "token": None}
+                       for key, kind, project, ref in order]
+            entries[:] = [e for e in entries if not _is_intent(e)] + intents
+            return [dict(e) for e in intents]
+        return self._change(change)
+
+    def drop_intent(self, entry_id):
+        """Takes one intent out; False when the store holds none by that id."""
+        def change(entries):
+            kept = [e for e in entries if not (e["id"] == entry_id and _is_intent(e))]
+            found = len(kept) != len(entries)
+            entries[:] = kept
+            return found
         return self._change(change)
 
     def adopt(self, wanted, ignored=(), *, now):
