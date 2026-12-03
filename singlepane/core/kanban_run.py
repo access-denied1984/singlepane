@@ -994,6 +994,16 @@ def recover_fix(project, state_dir, s, tracker=None):
     return s
 
 
+REGENERATED_MARK = "singlepane-regenerated"
+
+
+def regenerated_by_worker(worktree):
+    """True when the sync worker marked the merge at HEAD as resolved by a regeneration command it ran: the mark
+    (in the worktree's git dir) holds the merge commit's hash, so a later commit makes it stale."""
+    mark = Path(git(worktree, "rev-parse", "--absolute-git-dir")) / REGENERATED_MARK
+    return mark.exists() and mark.read_text().strip() == git(worktree, "rev-parse", "HEAD")
+
+
 def sync_brief(project, pr, s, why, detail):
     verify = (project.verify or "").replace("{base}", f"origin/{pr['baseRefName']}")
     reason = (f"`git merge origin/{pr['baseRefName']}` conflicts in: {detail}." if why == "conflict" else
@@ -1011,6 +1021,9 @@ def sync_brief(project, pr, s, why, detail):
         *([tests_line(verify)] if verify else []),
         f"- Commit the merge (and any fix it needed, a Conventional Commit ending with `[{s['ref']}]`). Never push, "
         "never post on GitHub, never write to the tracker: the harness pushes once the check passes.",
+        f"- If you resolved a conflict by running a project regeneration command, say so to the harness right after "
+        f"committing the merge: `git rev-parse HEAD > \"$(git rev-parse --git-dir)/{REGENERATED_MARK}\"`. Without that "
+        "line the merge is recorded as resolved by hand.",
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; the reviewer checks that the "
         "merge kept both sides and that nothing outside the conflict changed. Say in the handoff what you resolved.",
         *approval_lines(project),
@@ -1125,10 +1138,10 @@ def sync_ready(project, state_dir, s, notify):
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
-    # the sync worker merged by hand: no regeneration command ran here, whatever path it resolved
+    # a regeneration command ran only if the worker marked this merge so; the touched paths say nothing
     record = merge_condition.merge_record(worktree, s["target"],
                                           s.get("base_head") or git(worktree, "rev-parse", f"origin/{s['target']}"),
-                                          merge_condition.hand_made(worktree), False, stamp())
+                                          merge_condition.hand_made(worktree), regenerated_by_worker(worktree), stamp())
     if record:
         store_base_merge(state_dir, s["branch"], record)
     write(state_dir, s, step="push", expect="the fast-forward push of the merge",
