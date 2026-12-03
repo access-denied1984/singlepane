@@ -161,7 +161,7 @@ class Handlers:
         if found is None:
             return
         project, state_dir, notify, s = found
-        if s["phase"] == "PR_OPEN" and s.get("route_wait"):     # a role the head's reset started finished
+        if s["phase"] == "PR_OPEN" and (s.get("route_wait") or s.get("route_start")):     # a role the head's reset started finished
             self.watch_pr(project, state_dir, s, self.latest(project, notify), notify)
             return
         if s["phase"] == "MERGED" and s.get("after_merge"):     # a role of `after_merge` (or its route) finished
@@ -245,7 +245,7 @@ class Handlers:
         except (subprocess.CalledProcessError, OSError, ValueError):
             return
         write = kanban_run.write
-        if info.get("state") == "OPEN" and s.get("route_wait"):
+        if info.get("state") == "OPEN" and (s.get("route_wait") or s.get("route_start")):
             # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
             try:
                 waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
@@ -316,7 +316,7 @@ class Handlers:
         if s["phase"] != "MERGED" or not s.get("after_merge"):
             return
         try:
-            if s.get("route_wait"):
+            if s.get("route_wait") or s.get("route_start"):
                 kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
             else:
                 kanban_run.start_after_merge(project, state_dir, s, self.pick, notify)

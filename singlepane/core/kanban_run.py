@@ -2046,18 +2046,27 @@ def after_merge_due(project, s, base, head, at=None):
     return {"base": base, "head": head, "at": at, "workdir": None, "index": 0}
 
 
-def merged_checkout(project, s, due):
-    """`due` with `at` (the merged target's commit, which holds the head) and `workdir`: a detached checkout of exactly
-    that commit, so a role reads the merge and not the card's branch. Created once per run, checked every time."""
-    repo = project.repo
+def merged_commit(project, s, due):
+    """The commit of the merged target the roles work on: the one the merge made (a local one) or the run already
+    fixed, else the remote's tip, which must hold the merged head."""
     at = due.get("at")
-    if not at:
-        git(repo, "fetch", "-q", "origin", f"+refs/heads/{due['base']}:refs/remotes/origin/{due['base']}")
-        at = git(repo, "rev-parse", f"origin/{due['base']}")
-        if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", due["head"], at],
-                          capture_output=True).returncode:
-            raise KanbanError(f"{s['id']}: origin/{due['base']} at {at[:9]} does not hold the merged head "
-                              f"{due['head'][:9]} yet")
+    if at:
+        return at
+    repo = project.repo
+    git(repo, "fetch", "-q", "origin", f"+refs/heads/{due['base']}:refs/remotes/origin/{due['base']}")
+    at = git(repo, "rev-parse", f"origin/{due['base']}")
+    if subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", due["head"], at],
+                      capture_output=True).returncode:
+        raise KanbanError(f"{s['id']}: origin/{due['base']} at {at[:9]} does not hold the merged head "
+                          f"{due['head'][:9]} yet")
+    return at
+
+
+def merged_checkout(project, s, due):
+    """`due` (its `at` is the merged target's commit, stored in the run before this is called) with `workdir`: a
+    detached checkout of exactly that commit, so a role reads the merge and not the card's branch. Created once per
+    run, checked every time."""
+    repo, at = project.repo, due["at"]
     workdir = Path(s["worktree"]).with_name(f"{s['id']}-after-merge")
     if not workdir.exists():
         git(repo, "worktree", "add", "-q", "--detach", str(workdir), at)
@@ -2104,7 +2113,7 @@ def start_after_merge(project, state_dir, s, pick, notify):
     result (and the route it leads along) ends in `deliver`. A role with no profile to run it goes to the owner. Safe
     to call again: a role that waits is not started twice. False when nothing was started."""
     due = s.get("after_merge")
-    if not due or s.get("route_wait") or s["phase"] != "MERGED":
+    if not due or s.get("route_wait") or s.get("route_start") or s["phase"] != "MERGED":
         return False
     roles = list(project.workflow.merge.after_merge)
     if due["index"] >= len(roles):
@@ -2118,6 +2127,8 @@ def start_after_merge(project, state_dir, s, pick, notify):
         write(state_dir, s, after_merge={**due, "owner": True}, step="owner", expect=f"a profile to run {role}")
         item_gate.to_owner(state_dir, s, notify, {"waiting": [found]}, f"no profile for {role} after the merge")
         return True
+    due = {**due, "at": merged_commit(project, s, due)}
+    write(state_dir, s, after_merge=due)        # the exact commit is owed before the checkout is made
     due = merged_checkout(project, s, due)
     write(state_dir, s, after_merge=due)
     created = json.loads(kanban(
@@ -2139,6 +2150,7 @@ def start_route(project, state_dir, s, role, source, findings, pick):
     the owner gets the item instead."""
     profile = role_profile(project, s, role, pick)
     if profile is None:
+        write(state_dir, s, route_start=None)
         return False
     attempt = (s.get("rounds") or {}).get(role, 0)
     created = json.loads(kanban(
@@ -2147,8 +2159,9 @@ def start_route(project, state_dir, s, role, source, findings, pick):
         "--assignee", profile, "--workspace", f"dir:{workspace_of(s)}", "--completion-contract", "local-only",
         "--max-runtime", "1h", "--max-retries", str(project.workflow.limits.board.max_retries),
         "--idempotency-key", f"harness:{s['id']}:route:{role}:{source}:{attempt}", "--json"))
-    write(state_dir, s, route_wait={"role": role, "task": created["id"], "source": source, "origin": s["tasks"][-1],
-                                    "findings": findings},
+    write(state_dir, s, route_start=None,
+          route_wait={"role": role, "task": created["id"], "source": source, "origin": s["tasks"][-1],
+                      "findings": findings},
           step=f"route:{role}", expect=f"the {role}'s verdict on board task {created['id']}",
           attempt={"role": role, "board_task": created["id"]})
     return True
@@ -2210,7 +2223,9 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
             if after_merge:     # the fix is work on the target: its delivery merges again and the list starts over
                 drop_after_merge(project, state_dir, s)
             return True
-        write(state_dir, s, **base)
+        # the route is owed until its task exists (`route_start`): a failed or interrupted start is made again by the
+        # next pass (`follow_route`), the idempotency key of the task keeps it to one
+        write(state_dir, s, **base, route_start={"role": name, "source": source, "findings": sent})
         return start_route(project, state_dir, s, name, source, sent, pick)
 
     if outcome.kind == "retry":
@@ -2249,6 +2264,19 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
 def follow_route(project, state_dir, s, shown, pick, notify):
     """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
     result. True when the run waits or changed; False when the delivery goes on."""
+    owed = s.get("route_start")
+    if owed:
+        if start_route(project, state_dir, s, owed["role"], owed["source"], owed["findings"], pick):
+            return True
+        was = s.get("route") or {}
+        due = s.get("after_merge") if s["phase"] == "MERGED" else None
+        item = owner_item(project, state_dir, s, owed["source"], was.get("role") or owed["role"],
+                          was.get("verdict") or "no verdict", was.get("summary") or "", owed["findings"])
+        write(state_dir, s, step="owner", expect="the owner's decision on the result of " + (was.get("role") or owed["role"]),
+              **({"after_merge": {**due, "owner": True}} if due else {}))
+        item_gate.to_owner(state_dir, s, notify, {"waiting": [item]},
+                           f"{owed['role']} has no profile to run the route of {owed['source']}")
+        return True
     waiting = s.get("route_wait")
     if waiting:
         routed = board_task(waiting["task"])

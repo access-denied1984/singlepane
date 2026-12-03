@@ -231,6 +231,52 @@ class Merged(unittest.TestCase):
         self.assertNotEqual(s["route_wait"]["task"], task)
         self.assertEqual(self.picked[-1][1], "lead")
 
+    def test_a_route_task_that_failed_to_start_is_made_by_the_next_pass_not_the_first_role_again(self):
+        self.run_with(["auditor", "linter"], on_dirty="lead")
+        self.merge()
+        task = self.state()["route_wait"]["task"]
+        real = kanban_run.kanban
+
+        def broken(*args):
+            if args[0] == "create":
+                raise OSError("the board is down")
+            return real(*args)
+        with mock.patch.object(kanban_run, "kanban", broken):
+            self.done(task, "dirty", findings=["x.py:1 leaks"])
+        s = self.state()
+        self.assertEqual((s["phase"], s.get("route_wait"), s["after_merge"]["index"]), ("MERGED", None, 0))
+        self.assertEqual(s["route_start"]["role"], "lead")                 # the route is still owed
+        count = len(self.creates())
+        self.resume()
+        s = self.state()
+        self.assertEqual((s["route_wait"]["role"], s.get("route_start")), ("lead", None))
+        self.assertEqual(len(self.creates()), count + 1)
+        self.assertEqual(self.picked[-1][1], "lead")
+        self.resume()
+        self.assertEqual(len(self.creates()), count + 1)
+
+    def test_a_checkout_made_before_the_commit_was_stored_does_not_stop_the_start(self):
+        self.run_with(["auditor"])
+        real = kanban_run.merged_checkout
+
+        def interrupted(project, s, due):
+            real(project, s, due)
+            raise OSError("the process stopped after the checkout was made")
+        with mock.patch.object(kanban_run, "merged_checkout", interrupted):
+            self.merge()
+        s = self.state()
+        self.assertEqual(s["after_merge"]["at"], self.at)                  # fixed before the side effect
+        base.git(self.repo, "fetch", "-q", "origin", "master")
+        base.git(self.repo, "reset", "-q", "--hard", "FETCH_HEAD")
+        base.git(self.repo, *base.ID, "commit", "-q", "--allow-empty", "-m", "Another merge")
+        base.git(self.repo, "push", "-q", "origin", "master")
+        base.git(self.repo, "reset", "-q", "--hard", "HEAD~1")             # the target moved on before the resume
+        base.git(self.repo, "update-ref", "-d", "refs/remotes/origin/master")
+        self.resume()
+        s = self.state()
+        self.assertEqual((s["phase"], s["route_wait"]["role"], s["after_merge"]["at"]), ("MERGED", "auditor", self.at))
+        self.assertEqual(base.git(s["after_merge"]["workdir"], "rev-parse", "HEAD"), self.at)
+
     def test_a_negative_verdict_routed_to_the_writer_starts_a_fix_task(self):
         self.run_with(["auditor"], on_dirty="author")
         self.merge()
