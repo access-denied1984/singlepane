@@ -42,7 +42,8 @@ class Loaded(unittest.TestCase):
         self.assertEqual(limits.queue.order_fallback, "number")
         self.assertEqual((document.merge.mode, document.merge.approver, document.merge.after_push,
                           document.merge.on_reset), ("ask", "run", "keep_if_clean_base_merge", "reviewer:delta"))
-        self.assertEqual(document.merge.requires, (("reviewer:go",), ("orchestrator:accept",)))
+        self.assertEqual(document.merge.requires, (("reviewer:go", "qa:pass"), ("orchestrator:accept", "qa:pass")))
+        self.assertEqual(document.merge.after_merge, ())
 
     def test_the_project_overrides_the_machine_which_overrides_the_preset(self):
         machine = self.load('[defaults.workflow.limits.events]\nmax_failures = 4\nkeep_done = 100\n',
@@ -117,6 +118,13 @@ class Loaded(unittest.TestCase):
         a = self.load(a='[workflow.merge]\non_reset = "qa:full"\nafter_push = "reset"\n').projects["a"].workflow
         self.assertEqual((a.merge.on_reset, a.merge.after_push), ("qa:full", "reset"))
 
+    def test_after_merge_is_a_list_of_role_names_and_may_be_empty(self):
+        a = self.load(a='[workflow.merge]\nafter_merge = ["qa"]\n').projects["a"].workflow
+        self.assertEqual((a.merge.after_merge, a.layer("merge.after_merge")), (("qa",), "project a"))
+        for bad in ('"qa"', '[1]', '["QA"]', '[""]', '["qa", "qa"]'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.after_merge"):
+                self.load(a=f'[workflow.merge]\nafter_merge = {bad}\n')
+
     def test_the_merge_table_is_validated_too(self):
         with self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.requires"):
             self.load(a='[workflow.merge]\nrequires = ["reviewer:go"]\n')
@@ -160,7 +168,9 @@ class Show(unittest.TestCase):
         self.assertEqual(values["limits.events.max_failures"], {"value": 2, "layer": "project a"})
         self.assertEqual(values["limits.verify.max_fixes"], {"value": 0, "layer": "machine defaults"})
         self.assertEqual(values["limits.events.backoff"], {"value": [60, 300, 900, 3600], "layer": "preset default"})
-        self.assertEqual(values["merge.requires"], {"value": [["reviewer:go"], ["orchestrator:accept"]], "layer": "preset default"})
+        self.assertEqual(values["merge.requires"], {"value": [["reviewer:go", "qa:pass"], ["orchestrator:accept", "qa:pass"]],
+                                              "layer": "preset default"})
+        self.assertEqual(values["merge.after_merge"], {"value": [], "layer": "preset default"})
         self.assertEqual(set(values), set(workflow.PATHS))
 
     def test_another_project_keeps_its_own_values(self):

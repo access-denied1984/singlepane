@@ -158,6 +158,13 @@ class BoardQa:
         busy = {self.run.get("worker"), self.run.get("reviewer"), *self.taken} - {None}
         return self.choose_qa(busy)
 
+    def brief_file(self):
+        return config.config_repo() / "roles" / "qa.md"
+
+    def head_fields(self, head):
+        """The fields of the QA's metadata that name the head it checked."""
+        return f'"sha": "{head}", '
+
     def brief(self, head, stage, answer):
         from . import kanban_run
         where = {"before": "before the merge: the head is only on its branch", "after": "after the merge into the target",
@@ -165,7 +172,7 @@ class BoardQa:
         report_identity = (f'"stage": "{stage}", "allocationId": '
                            f'{json.dumps((answer.get("allocation") or {}).get("id"))}, ' if self.retain else "")
         return "\n".join([
-            f"You are the QA of {self.run['ref']} «{self.run['title']}»: follow {config.config_repo() / 'roles' / 'qa.md'}, "
+            f"You are the QA of {self.run['ref']} «{self.run['title']}»: follow {self.brief_file()}, "
             "its section \"On the Hermes Kanban board\" included. You are neither its author nor its reviewer; "
             "you change no code and merge nothing.",
             "", f"Check the head `{head}` ({where}). The worktree {self.workspace} is on it; if `git rev-parse HEAD` "
@@ -175,7 +182,7 @@ class BoardQa:
             "", "## The scenario and the criterion of success (from the card)", "", self.scenario.strip(), "",
             "## How to finish",
             "Walk the scenario step by step and judge it by the criterion. End with `kanban_complete`, a summary of what you "
-            f"saw and `metadata={{\"verdict\": \"pass\" | \"fail\", \"sha\": \"{head}\", {report_identity}"
+            f"saw and `metadata={{\"verdict\": \"pass\" | \"fail\", {self.head_fields(head)}{report_identity}"
             "\"evidence\": [<what you saw, "
             "step by step, with paths of screenshots or logs>]}`. A `pass` needs evidence for every step; a doubt is a "
             "`fail`. The orchestrator decides what follows.",

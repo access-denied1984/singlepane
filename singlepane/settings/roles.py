@@ -7,6 +7,8 @@ A preset is a table of roles, `[roles.<preset>.<role>]` in `defaults/workflow.to
     pool_rule    how its profile is chosen: `POOL_RULES`
     model, effort  optional overrides for the role's session
     enabled      false: a chain role is skipped to its successor
+    stand        true: the role's task holds a lease of the project's stand (port `stand`) for its time and the lease is
+                 released when the task ends; the result counts for the head the task checked
     trigger      how the role starts: `chain` (after its predecessor `after`; no two chain roles share a predecessor),
                  `route` (a verdict of another role leads to it) or `event` (an event of the project starts it)
     after        the one chain role before it; none for the first
@@ -37,7 +39,7 @@ DELIVER, END, OWNER = "deliver", "end", "owner"
 ENDS = (DELIVER, END, OWNER)             # targets that are no role
 POOL_RULES = ("least_busy", "other_account")   # `assign.pick_pair`: the least busy pool; a pool other than the writer's
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
-KEYS = {"brief", "pool_rule", "model", "effort", "enabled", "trigger", "after", "verdicts", "on", "round_limit",
+KEYS = {"brief", "pool_rule", "model", "effort", "enabled", "stand", "trigger", "after", "verdicts", "on", "round_limit",
         "on_limit"}
 DEFAULT_ROUND_LIMIT = 3
 
@@ -56,6 +58,7 @@ class Role:
     model: str | None = None
     effort: str | None = None
     enabled: bool = True
+    stand: bool = False
     trigger: str = CHAIN
     after: str | None = None
     on: dict = field(default_factory=dict)
@@ -174,8 +177,9 @@ def parse_role(preset, name, spec):
     limit = spec.get("round_limit", DEFAULT_ROUND_LIMIT)
     if not (type(limit) is int and limit > 0):
         raise role_error(preset, f"{where}: round_limit is a positive integer, not {limit!r}")
-    if type(spec.get("enabled", True)) is not bool:
-        raise role_error(preset, f"{where}: enabled is true or false, not {spec['enabled']!r}")
+    for key in ("enabled", "stand"):
+        if type(spec.get(key, True)) is not bool:
+            raise role_error(preset, f"{where}: {key} is true or false, not {spec[key]!r}")
     for key in ("model", "effort", "after", "on_limit"):
         if key in spec and not (isinstance(spec[key], str) and spec[key].strip()):
             raise role_error(preset, f"{where}: {key} is a non-empty string, not {spec[key]!r}")
@@ -195,6 +199,7 @@ def parse_role(preset, name, spec):
                                      f"{' | '.join(ENDS)}")
     return Role(name=name, brief=brief.strip(), verdicts=verdicts, effects=effects, pool_rule=pool_rule,
                 model=spec.get("model"), effort=spec.get("effort"), enabled=spec.get("enabled", True),
+                stand=spec.get("stand", False),
                 trigger=trigger, after=spec.get("after"), on=dict(on), round_limit=limit,
                 on_limit=spec.get("on_limit", OWNER))
 

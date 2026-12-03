@@ -226,6 +226,11 @@ class Handlers:
                                                   self.qa)
             except (kanban_run.KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
                 notify(say("checkpoint_failed", ref=s["ref"], title=s["title"], error=error))
+        elif s["phase"] == "MERGED" and kanban_run.pending_after_merge(project, s):
+            try:
+                kanban_run.follow_after_merge(project, state_dir, s, self.tracker_for(project), notify, self.pick)
+            except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+                alarms.report(f"{s['id']}: the check of the merged target not followed: {error}")
         elif s["phase"] in DELIVER_PHASES:
             self.deliver(project, state_dir, s, latest, notify)
 
@@ -239,7 +244,8 @@ class Handlers:
         if info.get("state") == "OPEN" and s.get("route_wait"):
             # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
             try:
-                waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
+                waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify,
+                                                self.tracker_for(project))
             except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
                 alarms.report(f"{s['id']}: the result of the role of the reset not followed: {error}")
                 return
@@ -259,7 +265,8 @@ class Handlers:
                                                    self.use("retarget")) \
                     and kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"),
                                                self.use("merge"), latest,
-                                               reread=lambda: self.use("pr_view")(project.repo, kanban_run.pr_url(s)))
+                                               reread=lambda: self.use("pr_view")(project.repo, kanban_run.pr_url(s)),
+                                               pick=self.pick, tracker=self.tracker_for(project))
             except (subprocess.CalledProcessError, OSError) as error:
                 notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
             if merged:        # our own merge is recorded and followed now, not by a later pass
@@ -273,6 +280,8 @@ class Handlers:
         """A merged PR of the run: the run ends `MERGED`, its card moves and the clone follows. Called right after
         our own merge as well, so the clone does not wait for a later pass to see it."""
         write, move = kanban_run.write, kanban_run.move
+        if kanban_run.pending_after_merge(project, s):
+            write(state_dir, s, merged_into=info.get("baseRefName") or s["target"])
         if projection.applies(project) and not info.get("headRefOid") \
                 and projection.verified_merge({**info, "headRefOid": "-"}, s, (projection.final_target(s), latest)):
             alarms.report(f"{s['id']}: the merged PR shows no head yet, read again by the next sweep")
@@ -325,8 +334,8 @@ class Handlers:
             "reconcile", kind, project.name, subject, {**data, "generation": generation}, run=s["id"]))
         if s["phase"] in ENDED:
             return                      # a write it still owes is made by `hand_back`, after this handler
-        if s["phase"] == "MERGED":      # a finished run: only a projection of its merge that still waits is resumed
-            if pending_projection(project, state_dir, s):
+        if s["phase"] == "MERGED":      # a finished run: only a projection or a check after its merge that still waits is resumed
+            if pending_projection(project, state_dir, s) or kanban_run.pending_after_merge(project, s):
                 emit("run.resume", subject_of(s))
             return
         if s["phase"] in DELIVER_PHASES and s.get("tasks"):

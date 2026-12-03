@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane.core import events, kanban_run  # noqa: E402
-from singlepane.settings import workflow  # noqa: E402
+from singlepane.settings import roles as role_data, workflow  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
@@ -39,12 +39,45 @@ elif args[:2] == ["kanban", "unblock"]:
     json.dump(tasks, open(board, "w"))
 '''
 
+def plain_graph():
+    """The shipped `default` roles without the stand's role: the reviewer's `go` delivers. The tests of the mechanisms that
+    do not concern the check on a stand (items, review rounds, the merge offer) run on it; the check is tested on the
+    shipped graph itself."""
+    shipped = role_data.shipped()[role_data.DEFAULT_PRESET]
+    roles = {name: role for name, role in shipped.roles.items() if name != "qa"}
+    roles["reviewer"] = replace(roles["reviewer"], on={**roles["reviewer"].on, "go": "deliver"})
+    roles["orchestrator"] = replace(roles["orchestrator"], on={**roles["orchestrator"].on, "accept": "deliver"})
+    return replace(shipped, roles=roles)
+
+
 CARD = "## Problem\nX is slow.\n\n## Intended result\nX is fast.\n\n## Scope\n- Make X fast."
 
 
 def git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
                           env=ENV).stdout.strip()
+
+
+class FakeStand:
+    """Port `stand` as the adapter of a project answers it: a lease per allocate, released on the stand's word."""
+
+    def __init__(self):
+        self.calls, self.released, self.count = [], [], 0
+
+    def allocate(self, run, head, resources):
+        self.calls.append(("allocate", head))
+        self.count += 1
+        return {"id": f"s-{self.count}", "lease_until": None}
+
+    def extend(self, id):
+        self.calls.append(("extend", id))
+
+    def release(self, id):
+        self.released.append(id)
+        return "released"
+
+    def status(self, id):
+        return "active"
 
 
 class FakeTracker:
@@ -89,6 +122,7 @@ class KanbanRun(unittest.TestCase):
         self.state_dir = self.dir / "state"
         self.project = Project(name="p", repo=str(self.repo), key="nt", target="master", delivery="pr",
                                branch_type="feat", prepare="touch prepared.flag", verify="test -f ok.flag",
+                               roles=plain_graph(),
                                notes="Run the tests with make test.",
                                areas=({"name": "backend", "paths": ["x.py"], "reviewers": ["alice"]},),
                                labels=({"label": "backend only", "requires": ["backend"]},),
@@ -746,7 +780,8 @@ class KanbanRun(unittest.TestCase):
         kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
                          open_pr=self.open_pr, pr_view=lambda repo, url: info, gate=ask,
                          merge=lambda repo, number, sha: self.merged.append((number, sha)),
-                         fast_forward=fast_forward or (lambda repo, branch: ("current", "")))
+                         fast_forward=fast_forward or (lambda repo, branch: ("current", "")),
+                         pick=getattr(self, "pick", None))
         return asked
 
     def test_an_own_merge_is_followed_by_the_clone_in_the_same_pass(self):
@@ -1239,6 +1274,195 @@ class KanbanRun(unittest.TestCase):
         self.condition(approver="github", requires=[["reviewer:go"]], on_reset="reviewer:delta")
         self.board_set("t_1", "done", runs=[self.verdict("go", self.HEAD, 10)])
         self.assertEqual(self.sweep_with({"reviewDecision": "", "reviews": []}, "go"), [])
+
+    # ---- the role `qa` of the shipped preset: a check of one head on a stand
+
+    def shipped_roles(self, **merge):
+        """The project on the shipped `default` roles and its shipped `[merge]`, with a stand the test can watch."""
+        from singlepane.ports import stand as stand_port
+        self.stand = FakeStand()
+        stand_port.register("test-stand")(lambda options: self.stand)
+        self.addCleanup(stand_port.FACTORIES.pop, "test-stand", None)
+        self.pick = lambda taken, role="qa": "qa-p"
+        document = workflow.build(project={"merge": {"approver": "run", **merge}}, project_name="p")
+        self.project = replace(self.project, roles=role_data.shipped()[role_data.DEFAULT_PRESET], workflow=document,
+                               stand={"adapter": "test-stand"})
+
+    def qa_done(self, task, verdict, head, started=30, **meta):
+        """The board task of the role `qa` (the run's current check when `task` is None) ends the way the brief asks."""
+        task = task or kanban_run.load(self.state_dir, "nt-7")["qa"]["task"]
+        self.board_set(task, "done", runs=[{"id": 700 + started, "profile": "qa-p", "outcome": "completed",
+                                             "started_at": started, "ended_at": started + 1,
+                                             "summary": f"{verdict} on {head[:9]}",
+                                             "metadata": {"verdict": verdict, "head": head, "sha": head,
+                                                          "evidence": ["step 1: seen"], **meta}}])
+
+    def qa_tasks(self):
+        return [c for c in self.creates_for("qa-p")]
+
+    def test_a_pass_for_an_older_head_does_not_satisfy_the_requirement_and_the_check_runs_on_the_current_head(self):
+        self.opened_run()
+        self.shipped_roles()
+        self.qa_attempt("t_q1", [self.qa_run("pass", "01d123def456")])
+        approval = [self.verdict("go", self.HEAD, 10)]
+        self.assertEqual(self.condition_sweep(approval), [])
+        self.assertEqual(self.merged, [])
+        [created] = self.qa_tasks()
+        self.assertIn(self.HEAD, created[created.index("--body") + 1])
+        self.assertEqual(self.stand.calls, [("allocate", self.HEAD)])
+        self.assertEqual(self.condition_sweep(approval), [])           # one check at a time, not one per pass
+        self.assertEqual(len(self.qa_tasks()), 1)
+        self.qa_done(None, "pass", self.HEAD)
+        self.assertEqual(self.condition_sweep(approval), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def test_after_an_orchestrator_accept_the_check_runs_and_its_pass_merges(self):
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.assertEqual(self.condition_sweep(), [])
+        self.assertEqual(len(self.qa_tasks()), 1)
+        self.assertEqual(self.merged, [])
+        self.qa_done(None, "pass", self.HEAD)
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(self.merged, [(1, self.HEAD)])
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def test_a_fail_after_the_accept_is_not_a_pass_and_the_run_goes_back_to_the_worker(self):
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        self.qa_done(None, "fail", self.HEAD, evidence=["the door stays shut"])
+        self.assertEqual(self.condition_sweep(), [])
+        self.assertEqual(self.merged, [])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual(s["phase"], "RUNNING")
+        self.assertEqual(len(self.creates_for("worker")), 2)             # the fix task of the worker
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.assertEqual([r["verdict"] for r in s["decisions"] if r["role"] == "qa"], ["fail"])
+
+    def test_a_check_that_ends_with_no_verdict_releases_the_stand_and_is_a_failed_attempt(self):
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        self.board_set("t_2", "done", runs=[{"id": 800, "profile": "qa-p", "outcome": "completed", "started_at": 30,
+                                             "summary": "I looked.", "metadata": {}}])
+        self.assertEqual(self.condition_sweep(), [])
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.assertEqual(self.merged, [])
+        self.assertEqual(len(self.qa_tasks()), 2)                       # the role runs again, on a stand of its own
+        self.assertEqual(self.stand.calls.count(("allocate", self.HEAD)), 2)
+
+    def test_a_result_that_names_another_head_is_dropped_and_the_check_starts_again_on_the_current_head(self):
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        self.qa_done(None, "pass", "01d123def456")
+        self.assertEqual(self.condition_sweep(), [])
+        self.assertEqual(self.merged, [])
+        self.assertEqual(len(self.qa_tasks()), 2)
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def test_after_the_reviewers_go_the_pre_pr_flow_waits_for_the_check_of_the_worktree_head(self):
+        self.shipped_roles()
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        self.board_set("t_1", "done", runs=[self.verdict("go", head, 10)])
+        self.assertEqual(self.deliver_with_pick(), "RUNNING")
+        self.assertEqual(self.opened, [])
+        [created] = self.qa_tasks()
+        self.assertIn(head, created[created.index("--body") + 1])
+        self.qa_done(None, "pass", head)
+        self.assertEqual(self.deliver_with_pick(), "PR_OPEN")
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.assertEqual(len(self.opened), 1)
+
+    def deliver_with_pick(self, run_id="nt-7"):
+        return kanban_run.deliver(self.project, self.state_dir, run_id, self.tracker, self.sent.append,
+                                  open_pr=self.open_pr, pick=self.pick)
+
+    def test_a_fail_before_the_pr_routes_to_the_worker(self):
+        self.shipped_roles()
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        self.board_set("t_1", "done", runs=[self.verdict("go", head, 10)])
+        self.deliver_with_pick()
+        self.qa_done(None, "fail", head, evidence=["the page is blank"])
+        self.assertEqual(self.deliver_with_pick(), "RUNNING")
+        self.assertEqual(self.opened, [])
+        self.assertEqual(len(self.creates_for("worker")), 2)
+        body = self.creates_for("worker")[1]
+        self.assertIn("the page is blank", body[body.index("--body") + 1])
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def after_merge_roles(self):
+        """What the card says a project sets for a check after the merge: data only."""
+        self.shipped_roles(requires=[["reviewer:go"], ["orchestrator:accept"]], after_merge=["qa"])
+        graph = self.project.roles
+        roles = {**graph.roles}
+        roles["qa"] = replace(roles["qa"], trigger="route", after=None)
+        roles["reviewer"] = replace(roles["reviewer"], on={**roles["reviewer"].on, "go": "deliver"})
+        roles["orchestrator"] = replace(roles["orchestrator"], on={**roles["orchestrator"].on, "accept": "deliver"})
+        self.project = replace(self.project, roles=role_data.Graph(graph.name, roles))
+
+    def test_in_the_after_merge_variant_an_accept_merges_without_a_check_before_the_merge(self):
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(self.qa_tasks(), [])
+        self.assertEqual(self.stand.calls, [])
+
+    def test_after_merge_checks_the_merged_target_and_releases_the_stand(self):
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        target = git(self.repo, "rev-parse", "refs/remotes/origin/master")
+        self.sweep_with({"state": "MERGED"}, "go")
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], s["merged_into"]), ("MERGED", "master"))
+        [created] = self.qa_tasks()
+        body = created[created.index("--body") + 1]
+        self.assertIn(target, body)
+        self.assertIn("after the merge into the target", body)
+        self.assertEqual(self.stand.calls, [("allocate", target)])
+        self.qa_done(None, "pass", target)
+        self.sweep_with({"state": "MERGED"}, "go")
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["after_merge"]["qa"]["verdict"], s["after_merge"]["qa"]["head"]), ("pass", target))
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.assertEqual(len(self.qa_tasks()), 1)                       # nothing is checked twice
+
+    def test_a_fail_after_the_merge_is_told_to_the_owner_and_the_stand_is_released(self):
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        target = git(self.repo, "rev-parse", "refs/remotes/origin/master")
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.qa_done(None, "fail", target, evidence=["the door stays shut"])
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["after_merge"]["qa"]["verdict"], "fail")
+        self.assertEqual([text for text in self.sent if "the door stays shut" in str(text)].__len__(), 1)
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def test_a_project_whose_roles_have_no_qa_keeps_the_shipped_requirement_without_it(self):
+        self.opened_run()
+        graph = role_data.parse_graph("two", {
+            "worker": {"brief": "roles/worker.md", "verdicts": [{"name": "done", "effect": "positive"}],
+                       "on": {"done": "reviewer"}},
+            "reviewer": {"brief": "roles/reviewer.md", "after": "worker",
+                         "verdicts": [{"name": "go", "effect": "positive"}, {"name": "escalate", "effect": "neutral"}],
+                         "on": {"go": "deliver", "escalate": "owner"}}})
+        self.project = replace(self.project, roles=graph, merge_approval="run_review")
+        self.assertEqual(self.condition_sweep([self.verdict("go", self.HEAD)]), [("merge", f"1@{self.HEAD}")])
 
     # ---- the clone follows a merge
 

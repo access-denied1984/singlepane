@@ -26,6 +26,16 @@ def merge(commit, first, second, **changes):
 
 
 class Holds(unittest.TestCase):
+    def test_a_pass_for_an_older_head_does_not_hold_for_the_current_one(self):
+        f = flow((("reviewer:go", "qa:pass"),))
+        results = [res("reviewer", "go", "new"), res("qa", "pass", "old")]
+        self.assertFalse(mc.holds(f, results, [], "new", "main"))
+        self.assertTrue(mc.holds(f, [*results, res("qa", "pass", "new")], [], "new", "main"))
+
+    def test_a_pass_without_a_head_holds_for_no_head(self):
+        self.assertFalse(mc.holds(flow((("qa:pass",),)), [res("qa", "pass", None)], [], "h", "main"))
+
+
     def test_a_group_is_and_the_groups_are_or(self):
         f = flow((("reviewer:go", "qa:pass"), ("orchestrator:accept",)))
         self.assertFalse(mc.holds(f, [res("reviewer", "go", "h")], [], "h", "main"))
@@ -176,3 +186,51 @@ class GitMerges(unittest.TestCase):
 
     def test_a_head_that_is_no_merge_counts_as_hand_made(self):
         self.assertEqual(mc.hand_made(self.dir), True)
+
+
+class Unmet(unittest.TestCase):
+    def test_each_group_lists_the_pairs_the_head_still_lacks(self):
+        f = flow((("reviewer:go", "qa:pass"), ("orchestrator:accept", "qa:pass")))
+        results = [res("reviewer", "go", "h"), res("qa", "pass", "old")]
+        self.assertEqual(mc.unmet(f, results, [], "h", "main"), [["qa:pass"], ["orchestrator:accept", "qa:pass"]])
+
+    def test_a_group_that_holds_has_nothing_unmet(self):
+        f = flow((("reviewer:go",),))
+        self.assertEqual(mc.unmet(f, [res("reviewer", "go", "h")], [], "h", "main"), [[]])
+
+
+class Effective(unittest.TestCase):
+    def project(self, roles, **merge):
+        from singlepane.settings import workflow
+        document = workflow.build(project={"merge": merge} if merge else {}, project_name="p")
+        return SimpleNamespace(workflow=document, roles=roles, merge_approval="github", name="p")
+
+    def graph(self, text_roles):
+        from singlepane.settings import roles
+        return roles.parse_graph("g", text_roles)
+
+    PLAIN = {
+        "worker": {"brief": "roles/worker.md", "verdicts": [{"name": "done", "effect": "positive"}],
+                   "on": {"done": "reviewer"}},
+        "reviewer": {"brief": "roles/reviewer.md", "after": "worker",
+                     "verdicts": [{"name": "go", "effect": "positive"}], "on": {"go": "deliver"}}}
+
+    def test_the_shipped_requires_name_only_roles_the_project_has(self):
+        plain = mc.effective(self.project(self.graph(self.PLAIN)))
+        self.assertEqual(plain.requires, (("reviewer:go",),))
+        shipped = mc.effective(self.project(None))
+        self.assertEqual(shipped.requires, (("reviewer:go", "qa:pass"), ("orchestrator:accept", "qa:pass")))
+
+    def test_a_disabled_role_is_not_a_role_the_project_has(self):
+        graph = self.graph({**self.PLAIN, "qa": {"brief": "roles/qa.md", "after": "reviewer", "enabled": False,
+                                                 "verdicts": [{"name": "pass", "effect": "positive"}],
+                                                 "on": {"pass": "deliver"}}})
+        self.assertEqual(mc.effective(self.project(graph)).requires, (("reviewer:go",),))
+
+    def test_an_explicit_requires_is_taken_as_written(self):
+        flow = mc.effective(self.project(self.graph(self.PLAIN), requires=[["reviewer:go", "qa:pass"]]))
+        self.assertEqual(flow.requires, (("reviewer:go", "qa:pass"),))
+
+    def test_after_merge_is_the_documents(self):
+        self.assertEqual(mc.effective(self.project(None)).after_merge, ())
+        self.assertEqual(mc.effective(self.project(None, after_merge=["qa"])).after_merge, ("qa",))

@@ -14,7 +14,8 @@ and the key in the message. Each effective value remembers the layer it came fro
     `limits.run_events.*`  core/run_events.py: the ignored events a run remembers
     `limits.reconcile.*`   the sleep gap of the reconcile pass
     `limits.queue.*`       the order of a card the tracker gives no rank
-    `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
+    `merge.*`              core/merge_condition.py: the merge condition, what a new push does to an approval and the roles
+                           that run on the merged target (`after_merge`)
 """
 import re
 import tomllib
@@ -24,6 +25,7 @@ from types import SimpleNamespace
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 PRESETS_FILE = DEFAULTS / "workflow.toml"
 DEFAULT_PRESET = "default"
+NAME = re.compile(r"[a-z][a-z0-9_-]*")
 PRESET_LAYER = "preset {name}"
 MACHINE_LAYER = "machine defaults"
 PROJECT_LAYER = "project {name}"
@@ -85,6 +87,14 @@ def requires(value):
     return tuple(rows)
 
 
+def role_names(value):
+    bad = ValueError(f"a list of role names (lowercase letters, digits, - and _) without repeats, not {value!r}")
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) and NAME.fullmatch(item) for item in value) \
+            or len(set(value)) != len(value):
+        raise bad
+    return tuple(value)
+
+
 def on_reset(value):
     if not (isinstance(value, str) and re.fullmatch(r"owner|[a-z][a-z0-9_-]*:(delta|full)", value)):
         raise ValueError(f"owner, <role>:delta or <role>:full, not {value!r}")
@@ -107,6 +117,7 @@ SCHEMA = {
     "merge.mode": choice("ask", "auto"),
     "merge.approver": choice("github", "run"),
     "merge.requires": requires,
+    "merge.after_merge": role_names,
     "merge.after_push": choice("reset", "keep_if_clean_base_merge"),
     "merge.on_reset": on_reset,
 }
