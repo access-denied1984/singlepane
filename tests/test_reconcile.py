@@ -360,6 +360,27 @@ class Sleep(base.Setup):
                           reconcile_now=lambda: order.append("reconcile"))
         assert order[:4] == ["check", "sleep", "reconcile", "check"]
 
+    def test_the_reconcile_at_the_start_precedes_the_url_lookup_and_the_poll(self):
+        order = []
+
+        def urls(machine, missing):
+            order.append("urls")                       # the repository lookup runs `gh repo view`
+            return []
+
+        def check(get, fire):
+            order.append("check")
+            return 60
+        with mock.patch.object(watch, "Feeds", return_value=SimpleNamespace(check=check)), mock.patch.object(watch, "urls", urls), \
+                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"), \
+                mock.patch.object(watch.pr_events, "poll_all", return_value=True):
+            def sleep(seconds):
+                raise StopIteration
+            with pytest.raises(StopIteration):
+                watch.run(SimpleNamespace(reconcile_every=15, projects={}), sleep=sleep, config="/c/machine.toml",
+                          now=lambda: 10_000.0 + 3 * 15 * 60, last=lambda path: 10_000.0,
+                          reconcile_now=lambda: order.append("reconcile"))
+        assert order == ["reconcile", "urls", "check"]
+
     def test_the_watch_does_not_reconcile_inside_the_interval(self):
         clock, fired = [10_000.0], []
         feeds = SimpleNamespace(check=lambda get, fire: 60)

@@ -150,8 +150,6 @@ def run(machine, sleep=time.sleep, config=None, now=time.time, last=None, reconc
     machine slept, the timer did not fire) runs one reconcile at once."""
     from ...core import reconcile
     outages, missing = {}, []
-    feeds = Feeds(urls(machine, missing))
-    get = github_get(gh_token)
     machine_file = config or default_path()
     last = last or reconcile.last
     reconcile_now = reconcile_now or functools.partial(run_reconcile, config)
@@ -159,7 +157,9 @@ def run(machine, sleep=time.sleep, config=None, now=time.time, last=None, reconc
         if reconcile.overdue(last(machine_file), now(), machine.reconcile_every):
             reconcile_now()
 
-    gap()                                          # before any network read
+    gap()                                          # before any network read, the repository lookup included
+    feeds = Feeds(urls(machine, missing))
+    get = github_get(gh_token)
     interval = feeds.check(get, lambda: None)      # the ETags first: a change during the initial read is seen on the next pass
     feeds.armed = True
     feeds.repoll = lambda: pr_events.poll_all(machine, outages=outages)
