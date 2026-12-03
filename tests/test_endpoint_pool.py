@@ -402,7 +402,7 @@ class Status(unittest.TestCase):
         line = next(l for l in result.stdout.splitlines() if l.startswith("local-qwen"))
         self.assertIn("up", line)
         self.assertNotIn("%", line)
-        self.assertEqual(json.loads(run("--json").stdout)[0]["state"], "up")
+        self.assertEqual(json.loads(run("--json").stdout)["pools"][0]["state"], "up")
 
 
 class Busy(unittest.TestCase):

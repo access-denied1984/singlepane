@@ -46,7 +46,7 @@ class Cache(unittest.TestCase):
 
     def write_harness(self, pools, fail=False):
         """A fake harness answering `status --json` from a file beside it."""
-        (self.dir / "status.json").write_text(json.dumps(pools))
+        (self.dir / "status.json").write_text(json.dumps({"pools": pools, "runs": []}))
         (self.dir / "fail").write_text("1" if fail else "")
         self.harness.write_text(f"""#!{sys.executable}
 import os, sys

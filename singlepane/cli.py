@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import singlepane
 from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_sources, queue_store, report
-from .core import item_collection, language, reconcile, run_events, status_journal, test_gate, orchestrator_skill
+from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate, orchestrator_skill
 from .core import events as event_inbox
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -65,6 +65,17 @@ def card_status_lines(machine):
         except OSError:
             continue
         out += [f"{project.name}/{line}" if not line.startswith(" ") else line for line in status_journal.lines(rows)]
+    return out
+
+
+def run_rows(machine):
+    """The current step of every live run of every project of the machine (core/run_steps.py)."""
+    out = []
+    for project in machine.projects.values():
+        try:
+            out += run_steps.rows(project.name, state_dir_of(project.repo))
+        except (OSError, subprocess.SubprocessError):
+            continue
     return out
 
 
@@ -1518,6 +1529,15 @@ def run_workflow_show(machine, name, as_json):
 
 
 def main(argv=None):
+    """Runs the command with the board showing the steps of the runs it moves (`run_steps.sync_title`)."""
+    before, kanban_run.STEP_HOOK = kanban_run.STEP_HOOK, run_steps.sync_title
+    try:
+        return run(argv)
+    finally:
+        kanban_run.STEP_HOOK = before
+
+
+def run(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["run-until"]:
         return run_until.main(argv[1:])   # its own options, a command after `--`
@@ -1851,10 +1871,12 @@ def main(argv=None):
         parser.exit(2, f"harness: {error}\n")
     rows = pool_status(machine, datetime.now(timezone.utc))
     if args.json:
-        json.dump(rows, sys.stdout, indent=2)
+        json.dump({"pools": rows, "runs": run_rows(machine)}, sys.stdout, indent=2)
         print()
     else:
         print_table(rows)
+        for row in run_rows(machine):
+            print(run_steps.line(row))
         for line in card_status_lines(machine):
             print(line)
     return 0

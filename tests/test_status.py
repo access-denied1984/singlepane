@@ -72,7 +72,7 @@ weekly_buffer = 10
     def test_json_lists_each_pool_with_windows_and_verdict(self):
         result = self.run_cli("status", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
-        pools = {p["pool"]: p for p in json.loads(result.stdout)}
+        pools = {p["pool"]: p for p in json.loads(result.stdout)["pools"]}
         self.assertEqual(set(pools), {"claude-work", "claude-personal", "codex"})
         self.assertEqual((pools["claude-work"]["five_hour"], pools["claude-work"]["week"]), (5, 52))
         self.assertTrue(pools["claude-work"]["open"])
@@ -84,7 +84,7 @@ weekly_buffer = 10
         (self.dir / "claude").write_text(f"#!{sys.executable}\nprint('not json')\n")
         result = self.run_cli("status", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
-        pools = {p["pool"]: p for p in json.loads(result.stdout)}
+        pools = {p["pool"]: p for p in json.loads(result.stdout)["pools"]}
         self.assertFalse(pools["claude-work"]["open"])
         self.assertIn("unreadable", pools["claude-work"]["reason"])
         self.assertEqual(pools["codex"]["week"], 96)
