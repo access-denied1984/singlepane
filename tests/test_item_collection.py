@@ -305,3 +305,17 @@ def test_a_real_service_comment_is_told_from_a_plain_look_alike_by_its_event(tmp
                            [('t_1', 'commented', 80, '{"author": "agent", "len": 99}'), ('t_1', 'specified', 90),
                             ('t_1', 'commented', 100, '{"author": "owner", "len": 99}'), ('t_1', 'review_requested', 150)])
     assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
+
+
+def test_many_plain_look_alikes_do_not_stop_the_handoff_from_closing_the_answer(tmp_path):
+    look_alikes = [(i, 't_1', 'agent', SPECIFIED, 50 + i) for i in range(1, 18)]
+    db = board_with_events(tmp_path, look_alikes + [(30, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'commented', 50 + i) for i in range(1, 18)] + [('t_1', 'commented', 100), ('t_1', 'review_requested', 150)])
+    assert collected(tmp_path, db)['decision:t_1:30']['status'] == 'done'
+
+
+def test_many_plain_look_alikes_around_one_real_service_comment_still_close_the_answer(tmp_path):
+    rows = [(i, 't_1', 'agent', SPECIFIED, 50 + i) for i in range(1, 18)] + [(20, 't_1', 'board', SPECIFIED, 80), (30, 't_1', 'owner', ANSWER, 100)]
+    events = [('t_1', 'commented', 50 + i, '{"author": "agent", "len": 99}') for i in range(1, 18)] + [
+        ('t_1', 'specified', 80), ('t_1', 'commented', 100, '{"author": "owner", "len": 99}'), ('t_1', 'review_requested', 150)]
+    assert collected(tmp_path, board_with_events(tmp_path, rows, events))['decision:t_1:30']['status'] == 'done'

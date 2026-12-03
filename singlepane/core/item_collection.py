@@ -8,6 +8,7 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from itertools import combinations
+from math import comb
 from pathlib import Path
 
 from .items import Store
@@ -168,6 +169,9 @@ def _block_answer(task, body):
 SERVICE_COMMENTS = {'Specified — updated ': 'specified', 'Invalidated: ancestor ': 'descendant_invalidated'}
 
 
+MAX_READINGS = 20000
+
+
 def _service_kind(body):
     return next((kind for prefix, kind in SERVICE_COMMENTS.items() if body.startswith(prefix)), None)
 
@@ -191,13 +195,13 @@ def _placed(conn, task, comments):
     inserted without it and are recorded by a `specified` or `descendant_invalidated` event. A comment with the text of
     a service comment is one only when the events confirm it and the other comments then pair with the `commented`
     events; a plain comment may start with the same words. When more than one reading fits, or none, no comment is
-    placed."""
+    placed. The readings tried are bounded by MAX_READINGS; with no service comment there is one."""
     rows = conn.execute('SELECT id, kind, payload FROM task_events WHERE task_id = ? ORDER BY id', (task,)).fetchall()
     events = [(ident, kind) for ident, kind, _ in rows]
     posted = [(ident, payload) for ident, kind, payload in rows if kind == 'commented']
     extra = len(comments) - len(posted)
     candidates = [c for c in comments if _service_kind(c[2])]
-    if extra < 0 or extra > len(candidates) or len(candidates) > 16:
+    if extra < 0 or extra > len(candidates) or comb(len(candidates), extra) > MAX_READINGS:
         return events, {}
     confirmed = Counter(kind for _, kind, _ in rows)
     fits = []
