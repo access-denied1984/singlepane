@@ -1125,10 +1125,10 @@ def sync_ready(project, state_dir, s, notify):
         if code:
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
-    conflicts, regenerated = merge_condition.merge_flags(worktree, getattr(project, "regenerate_on_conflict", ()))
+    # the sync worker merged by hand: no regeneration command ran here, whatever path it resolved
     record = merge_condition.merge_record(worktree, s["target"],
                                           s.get("base_head") or git(worktree, "rev-parse", f"origin/{s['target']}"),
-                                          conflicts, regenerated, stamp())
+                                          merge_condition.hand_made(worktree), False, stamp())
     if record:
         store_base_merge(state_dir, s["branch"], record)
     write(state_dir, s, step="push", expect="the fast-forward push of the merge",
@@ -2165,8 +2165,8 @@ def review_brief(project, s, role, profile, kind, previous, head):
 
 def reset_review(project, state_dir, s, flow, previous, head, number=None, pick=None):
     """A head the approval of `previous` does not reach: `on_reset` runs once for it (an owner item, or an attempt of
-    the named role on `{from: previous, to: head}`, or on the whole head). A role the project's roles lack, one with
-    no profile to run it, or the reviewer under GitHub's approval (its result would not count) goes to the owner."""
+    the named role on `{from: previous, to: head}`, or on the whole head). A role the project's roles lack or one with
+    no profile to run it goes to the owner."""
     resets = s.get("resets") or {}
     if head in resets:
         return
@@ -2175,7 +2175,7 @@ def reset_review(project, state_dir, s, flow, previous, head, number=None, pick=
              "task": None, "profile": None, "at": stamp()}
     found = graph_of(project).roles.get(role) if kind else None
     profile = None
-    if found is not None and found.enabled and not (flow.approver == "github" and role == run_roles(project)[1].name):
+    if found is not None and found.enabled:
         profile = role_profile(project, s, role, pick)
     if profile is None:
         subject = f"run:{s['id']}"
@@ -2213,7 +2213,8 @@ def run_condition(project, state_dir, s, info, flow, board=None, pick=None):
     if results is None or not head:
         return False
     if flow.approver == "github":
-        results = [r for r in results if r["role"] != reviewer] + github_results(info, reviewer)
+        # the reviewer's own review tasks do not approve under GitHub's approval, but the attempt a reset made does
+        results = github_results(info, reviewer) + [r for r in results if r["role"] != reviewer or r.get("reset")]
     if results != s.get("results"):
         write(state_dir, s, results=results)
     merges, base = s.get("base_merges") or [], info.get("baseRefName")

@@ -135,12 +135,12 @@ class GitMerges(unittest.TestCase):
 
     def test_a_plain_merge_is_clean_and_an_edited_one_is_not(self):
         self.git("merge", "-q", "--no-edit", "main")
-        self.assertEqual(mc.merge_flags(self.dir)[0], False)
+        self.assertEqual(mc.hand_made(self.dir), False)
         record = mc.merge_record(self.dir, "main", self.git("rev-parse", "main"), False, False, "1")
         self.assertEqual(record["parents"][1], self.git("rev-parse", "main"))
         (self.dir / "a.txt").write_text("edited by hand\n")
         self.git("commit", "-qa", "--amend", "--no-edit")
-        self.assertEqual(mc.merge_flags(self.dir)[0], True)
+        self.assertEqual(mc.hand_made(self.dir), True)
 
     def test_a_resolved_conflict_is_not_clean(self):
         self.git("checkout", "-q", "main")
@@ -151,18 +151,18 @@ class GitMerges(unittest.TestCase):
         self.git("merge", "-q", "--no-edit", "main")
         (self.dir / "a.txt").write_text("resolved\n")
         self.git("commit", "-qam", "resolve")
-        self.assertEqual(mc.merge_flags(self.dir)[0], True)
+        self.assertEqual(mc.hand_made(self.dir), True)
 
     def test_a_head_that_is_no_merge_has_no_record(self):
         self.assertIsNone(mc.merge_record(self.dir, "main", "x", False, False, "1"))
-        self.assertEqual(mc.merge_flags(self.dir)[0], True)
+        self.assertEqual(mc.hand_made(self.dir), True)
 
     def test_flags_tell_a_clean_merge_a_hand_made_one_and_a_regenerated_one(self):
         self.git("merge", "-q", "--no-edit", "main")
-        self.assertEqual(mc.merge_flags(self.dir), (False, False))
+        self.assertEqual(mc.hand_made(self.dir), False)
         (self.dir / "b.txt").write_text("edited by hand\n")
         self.git("commit", "-qa", "--amend", "--no-edit")
-        self.assertEqual(mc.merge_flags(self.dir), (True, False))
+        self.assertEqual(mc.hand_made(self.dir), True)
 
     def conflicted(self):
         self.write("a.txt", "feat\n")
@@ -170,11 +170,9 @@ class GitMerges(unittest.TestCase):
         (self.dir / "a.txt").write_text("resolved\n")
         self.git("commit", "-qa", "--no-edit")
 
-    def test_a_resolved_conflict_is_a_regeneration_only_in_a_path_the_project_regenerates(self):
+    def test_a_resolved_conflict_is_hand_made_and_never_read_as_regenerated(self):
         self.conflicted()
-        self.assertEqual(mc.merge_flags(self.dir, ()), (True, False))
-        self.assertEqual(mc.merge_flags(self.dir, ({"paths": ("b.txt",), "command": "true"},)), (True, False))
-        self.assertEqual(mc.merge_flags(self.dir, ({"paths": ("a.txt",), "command": "true"},)), (True, True))
+        self.assertTrue(mc.hand_made(self.dir))
 
-    def test_a_head_that_is_no_merge_has_flags_of_a_conflict(self):
-        self.assertEqual(mc.merge_flags(self.dir), (True, False))
+    def test_a_head_that_is_no_merge_counts_as_hand_made(self):
+        self.assertEqual(mc.hand_made(self.dir), True)

@@ -1178,13 +1178,24 @@ class KanbanRun(unittest.TestCase):
                 kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
                 self.assertEqual(self.condition_sweep(reviewDecision="CHANGES_REQUESTED"), [])
 
-    def test_a_github_approval_of_an_earlier_head_asks_the_owner_not_a_review_task(self):
-        from singlepane.core.items import Store
+    def test_a_github_approval_of_an_earlier_head_gets_the_workflow_reset_role_and_its_result_counts(self):
         self.opened_run()
+        self.condition(approver="github", requires=[["reviewer:go"]], on_reset="reviewer:delta")
         reviews = [{"author": {"login": "a"}, "state": "APPROVED", "commit": {"oid": "01d123def456"}}]
-        self.assertEqual(self.sweep_with({"reviewDecision": "", "reviews": reviews}, "go"), [])
-        self.assertEqual([i["id"] for i in Store(self.state_dir).read("run:nt-7")["items"]], [f"merge-reset:{self.HEAD}"])
-        self.assertEqual(self.delta_creates(), [])
+        info = {"reviewDecision": "", "reviews": reviews}
+        self.board_set("t_1", "done")
+        self.assertEqual(self.sweep_with(info, "go"), [])
+        self.assertEqual(len(self.delta_creates()), 1)
+        task = kanban_run.load(self.state_dir, "nt-7")["resets"][self.HEAD]["task"]
+        self.assertEqual(self.sweep_with(info, "go"), [])
+        self.board_set(task, "done", runs=[self.verdict("go", self.HEAD, 30)])
+        self.assertEqual(self.sweep_with(info, "go"), [("merge", f"1@{self.HEAD}")])
+
+    def test_under_githubs_approval_a_review_task_that_is_no_reset_still_does_not_approve(self):
+        self.opened_run()
+        self.condition(approver="github", requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        self.board_set("t_1", "done", runs=[self.verdict("go", self.HEAD, 10)])
+        self.assertEqual(self.sweep_with({"reviewDecision": "", "reviews": []}, "go"), [])
 
     # ---- the clone follows a merge
 
@@ -1408,13 +1419,13 @@ class FixPr(KanbanRun):
         self.assertEqual((record["commit"], record["parents"][1], record["base"], record["base_head"], record["conflicts"],
                           record["regenerated"]), (git(s["worktree"], "rev-parse", "HEAD"), master, "master", master, True, False))
 
-    def test_a_sync_merge_that_took_a_regenerated_path_is_recorded_as_regenerated(self):
+    def test_a_sync_merge_the_worker_resolved_by_hand_in_a_regenerated_path_is_not_recorded_as_regenerated(self):
         self.project = replace(self.project, regenerate_on_conflict=({"paths": ("x.py",), "command": "true"},))
         self.pr_run()
         s = self.sync_run()
         kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append)
         [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
-        self.assertEqual((record["conflicts"], record["regenerated"]), (True, True))
+        self.assertEqual((record["conflicts"], record["regenerated"]), (True, False))
 
     def test_the_pull_after_a_rejected_push_is_recorded_on_the_run_of_the_pr(self):
         self.pr_run()

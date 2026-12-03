@@ -20,7 +20,6 @@ import subprocess
 from types import SimpleNamespace
 
 from ..settings import roles as role_data
-from . import regenerate
 
 KEEP = "keep_if_clean_base_merge"
 RESETS = ("owner", "delta", "full")
@@ -94,7 +93,8 @@ def results_of(role, runs, attempts=(), resets=None):
         def add(verdict, head):
             if reset and head not in (None, reset.get("to")):
                 return
-            found.append(result(who, verdict, reset.get("to") if reset else head, at, attempt, from_head))
+            found.append({**result(who, verdict, reset.get("to") if reset else head, at, attempt, from_head),
+                          **({"reset": True} if reset else {})})
         if run.get("outcome") == "completed" and meta.get("verdict") in role_data.VERDICTS:
             add(meta["verdict"], meta.get("head"))
         elif run.get("outcome") == "completed" and meta.get("approved_commit"):
@@ -159,21 +159,16 @@ def merge_record(tree, base, base_head, conflicts, regenerated, at):
             "base": base, "base_head": base_head, "at": at}
 
 
-def merge_flags(tree, rules=()):
-    """`(conflicts, regenerated)` of the merge at HEAD of `tree`: `conflicts` when the merge is not what git makes of
-    its parents by itself (a conflict, or anything edited by hand; a head that is no merge counts as one), and
-    `regenerated` when git's merge conflicted and every conflicting path is one the project regenerates (`rules`:
-    `regenerate_on_conflict` of the project: `{paths, command}`)."""
+def hand_made(tree):
+    """Whether the merge at HEAD of `tree` is not what git makes of its parents by itself (a conflict, or anything
+    edited by hand; a head that is no merge counts as one). Whether a command regenerated the conflict is not read
+    from the tree: only the code that ran `regenerate.resolve` knows it, and it says so in the record."""
     parents = subprocess.run(["git", "-C", str(tree), "rev-list", "--parents", "-n", "1", "HEAD"], capture_output=True,
                              text=True, check=True).stdout.split()[1:]
     if len(parents) != 2:
-        return True, False
+        return True
     made = subprocess.run(["git", "-C", str(tree), "merge-tree", "--write-tree", "--name-only", *parents],
                           capture_output=True, text=True)
     own = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
                          check=True).stdout.strip()
-    lines = made.stdout.split("\n")
-    if made.returncode == 0 and lines[0] == own:
-        return False, False
-    paths = lines[1:lines.index("")] if made.returncode == 1 and "" in lines else []
-    return True, bool(paths and rules and all(any(regenerate.matches(p, r["paths"]) for r in rules) for p in paths))
+    return not (made.returncode == 0 and made.stdout.split("\n")[0] == own)
