@@ -1,0 +1,55 @@
+{
+ "id": "HAR-33",
+ "ref": "HAR-33",
+ "number": 33,
+ "title": "<redacted text, 82 chars>",
+ "phase": "MERGED",
+ "target": "master",
+ "base": "master",
+ "base_sha": "42056c0",
+ "branch": "feat/har-33/har-33-open-items-every-request-on-our-p",
+ "start_sha": "42056c0",
+ "worktree": "~/projects/harness/.worktrees/HAR-33",
+ "parent": null,
+ "trailer": "HAR.33 #33",
+ "executor": "harness:HAR-33",
+ "stacked_prs": [],
+ "merging": [],
+ "worker": "codex",
+ "reviewer": "claude-personal",
+ "tasks": [
+  "t_34a54d7e",
+  "t_28b6f3a2",
+  "t_1e6d9333"
+ ],
+ "fixes": 2,
+ "verify": [
+  {
+   "sha": "7ddd1fa0c7408f179f9ca2d79194fd1cf010e817",
+   "exit": 1,
+   "tail": "<redacted text, 800 chars>"
+  },
+  {
+   "sha": "3193b88759c4ba43c437075126453884e7032b75",
+   "exit": 0,
+   "tail": "<redacted text, 800 chars>"
+  }
+ ],
+ "verified": "3193b88759c4ba43c437075126453884e7032b75",
+ "live_mode": "after",
+ "merged": "a61f4bc2982da3089af65ec5e860f77ef0553976",
+ "merged_head": "3193b88759c4ba43c437075126453884e7032b75",
+ "qa": {
+  "sha": "3193b88759c4ba43c437075126453884e7032b75",
+  "stage": "after",
+  "profile": "claude-personal",
+  "task": "t_504f600d",
+  "verdict": {
+   "sha": "3193b88759c4ba43c437075126453884e7032b75",
+   "stage": "after",
+   "outcome": "fail",
+   "evidence": "<redacted text, 1467 chars>"
+  },
+  "accepted_by": "<redacted text, 107 chars>"
+ }
+}

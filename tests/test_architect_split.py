@@ -43,9 +43,12 @@ exit 0
 
     def test_the_caller_returns_at_once_and_the_owner_hears_when_the_draft_is_written(self):
         draft = self.tmp / "s" / "split.md"
-        done, took = self.run_split(f"sh -c 'sleep 1; echo cards > {draft}' --")
+        gate = self.tmp / "gate"
+        wait = f"i=0; while [ ! -e {gate} ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"
+        done, _ = self.run_split(f"sh -c '{wait}; echo cards > {draft}' --")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertLess(took, 1.0)
+        self.assertFalse(draft.exists())
+        gate.touch()
         self.assertIn("architect started for ACME-9", done.stdout)
         self.assertIn("Scope: a, b, c", (self.tmp / "s" / "card.md").read_text())
         self.assertIn("too many mechanisms", (self.tmp / "s" / "brief.md").read_text())

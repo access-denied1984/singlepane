@@ -666,6 +666,39 @@ class KanbanRun(unittest.TestCase):
         # the title is the card's own commit, never a merged PR's first commit
         self.assertEqual(self.opened[-1]["title"], "perf: make x fast [NT-7]")
 
+    def stacked_on_a(self):
+        git(self.repo, "checkout", "-q", "-b", "feat/a", "master")
+        (self.repo / "a.py").write_text("1\n")
+        git(self.repo, "add", "a.py")
+        git(self.repo, *ID, "commit", "-q", "-m", "feat/a")
+        git(self.repo, "push", "-q", "origin", "feat/a")
+        git(self.repo, "checkout", "-q", "master")
+        original = kanban_run.gh
+        kanban_run.gh = lambda *args, cwd=None: "OPEN feat/a"
+        self.addCleanup(setattr, kanban_run, "gh", original)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, on_prs=[5], worker="worker", reviewer="reviewer")
+        self.work(s)
+        self.board_set("t_1", "done")
+        return s
+
+    def test_a_run_stacked_on_a_merged_pr_with_a_deleted_branch_opens_its_pr_against_the_target(self):
+        self.stacked_on_a()
+        git(self.repo, "merge", "-q", "feat/a")                 # the lower PR merged into the target
+        git(self.repo, "push", "-q", "origin", "master")
+        git(self.repo, "push", "-q", "origin", ":feat/a")       # and its branch was deleted
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertEqual(self.opened[-1]["base"], "master")
+        saved = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((saved["base"], saved["stacked_prs"]), ("origin/master", []))
+        self.assertNotIn("Stacked on", self.opened[-1]["body"])
+
+    def test_a_run_stacked_on_a_branch_still_on_the_remote_keeps_its_stack(self):
+        self.stacked_on_a()
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertEqual(self.opened[-1]["base"], "feat/a")
+        saved = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((saved["base"], [p["number"] for p in saved["stacked_prs"]]), ("origin/feat/a", [5]))
+
     def test_prs_that_do_not_merge_are_left_to_the_worker_with_the_conflict_named(self):
         for name, text in (("feat/a", "from a\n"), ("feat/b", "from b\n"), ("feat/c", "c\n")):
             git(self.repo, "checkout", "-q", "-b", name, "master")

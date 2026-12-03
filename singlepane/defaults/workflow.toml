@@ -29,6 +29,14 @@ gap_factor = 2                   # a gap over this many intervals between two pa
 [presets.default.limits.queue]
 order_fallback = "number"        # a card the tracker gives no rank is ordered by: number | created
 
+# Delivery grouping (core/group_delivery.py): `epic` merges a card into the group branch of its epic, `none` keeps one card per delivery.
+[presets.default.delivery]
+grouping = "epic"                # epic | none
+
+# The order the members of a group merge into its branch: the epic's order (its blockers, ties by number) or the card number.
+[presets.default.grouping]
+order = "epic"                   # epic | number
+
 # The queue rule (core/queue_rule.py): what starts when a slot frees.
 [presets.default.queue]
 rule = "kinds_then_order"        # the rule that picks the entry (the machine's value is the one in force)

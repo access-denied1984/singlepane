@@ -100,6 +100,10 @@ colleagues = "en"     # PR texts and replies
 # gap_factor = 2
 # [defaults.workflow.limits.queue]
 # order_fallback = "number"        # number | created
+# [defaults.workflow.delivery]
+# grouping = "epic"                # epic: a card merges into the group branch of its epic | none: one card per delivery
+# [defaults.workflow.grouping]
+# order = "epic"                   # the order members merge into the group branch: epic (the epic's blocker order) | number
 # [defaults.workflow.queue]        # core/queue_rule.py: what starts when a slot frees
 # rule = "kinds_then_order"
 # kinds = ["pr_fix", "comment_reply", "colleague_review", "card", "epic"]   # a kind left out never starts

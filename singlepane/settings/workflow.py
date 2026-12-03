@@ -2,7 +2,7 @@
 
     shipped preset  <  the machine's `[defaults.workflow]`  <  the project's `[workflow]`
 
-A layer is a table of `limits.<group>.<key>` and `merge.<key>` values; the project's (and the machine's) table may also
+A layer is a table of `limits.<group>.<key>`, `delivery.<key>`, `grouping.<key>` and `merge.<key>` values; the project's (and the machine's) table may also
 name `preset = "<name>"`, the shipped preset the layers above it override. The presets are `defaults/workflow.toml`.
 Every key has one entry in `SCHEMA` (its check); an unknown key or a value of the wrong type stops the load with the layer
 and the key in the message. Each effective value remembers the layer it came from (`Workflow.layer`).
@@ -14,6 +14,8 @@ and the key in the message. Each effective value remembers the layer it came fro
     `limits.run_events.*`  core/run_events.py: the ignored events a run remembers
     `limits.reconcile.*`   the sleep gap of the reconcile pass
     `limits.queue.*`       the order of a card the tracker gives no rank
+    `delivery.grouping`    core/group_delivery.py: `epic` merges a card into its epic's group branch, `none` delivers each card alone
+    `grouping.order`       core/group_delivery.py: the order members merge into a group branch: `epic` (the epic's blocker order) | `number`
     `queue.*`              core/queue_rule.py: the rule that picks what starts when a slot frees, and its kinds, tiebreak,
                            intake and sources
     `merge.*`              core/merge_condition.py: the merge condition, what a new push does to an approval and the roles
@@ -130,6 +132,8 @@ SCHEMA = {
     "limits.run_events.ignored_kept": integer(1),
     "limits.reconcile.gap_factor": seconds(0, positive=True),
     "limits.queue.order_fallback": choice("number", "created"),
+    "delivery.grouping": choice("epic", "none"),
+    "grouping.order": choice("epic", "number"),
     "queue.rule": choice(*queue_rule.RULES),
     "queue.kinds": name_list(queue_rule.KIND_NAMES, "kinds"),
     "queue.tiebreak": choice(*queue_rule.TIEBREAKS),
@@ -172,7 +176,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "queue", "merge", "stand"):
+        for root in ("limits", "delivery", "grouping", "queue", "merge", "stand"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):
