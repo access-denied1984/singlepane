@@ -296,6 +296,15 @@ key = "P"
         self.assertEqual((machine.limits.five_hour_max, machine.limits.weekly_max), (70, 95))
         self.assertEqual(sorted(machine.projects), ["p"])
 
+    def test_queue_limits_have_defaults_and_read_the_dotted_keys(self):
+        base = '[pools.a]\nclient = "claude"\n[tiers]\nstandard = ["a:sonnet"]\n[projects.p]\nrepo = "/r"\nkey = "P"\n'
+        machine = config.load(shared=None, projects_dir=self.dir / "none", path=self.write(base))
+        self.assertEqual((machine.limits.queue_reservation_expiry, machine.limits.queue_max_retries), (600, 0))
+        machine = config.load(shared=None, projects_dir=self.dir / "none", path=self.write(
+            base + '[limits]\nfive_hour_max = 70\nqueue.reservation_expiry = 120\nqueue.max_retries = 2\n'))
+        self.assertEqual((machine.limits.five_hour_max, machine.limits.queue_reservation_expiry,
+                          machine.limits.queue_max_retries), (70, 120, 2))
+
     def test_a_machine_can_switch_one_key_of_a_shared_pool(self):
         shared = self.dir / "shared.toml"
         shared.write_text('[pools.codex]\nclient = "codex"\nprofile = "codex"\n[pools.a]\nclient = "claude"\nprofile = "a"\n')
