@@ -18,48 +18,51 @@ def no_go(at):
     return {"kind": "changes_requested", "created_at": at, "payload": {"reason": "NO_GO"}}
 
 
-def comment(at, body):
-    return {"author": "default", "body": body, "created_at": at}
-
-
-def refused(payload, events, comments=()):
-    answer = review_cap.decide(payload, events=list(events), comments=list(comments))
+def refused(payload, events, body=""):
+    answer = review_cap.decide(payload, events=list(events), body=body)
     return answer is not None and answer["action"] == "block"
-
-
-GRANT = comment(20, "Decision: one more round for the claim race in claim.ts:40")
 
 
 class Decide(unittest.TestCase):
     def test_the_first_round_of_changes_goes_back_to_the_worker(self):
         self.assertFalse(refused(call(), []))
 
-    def test_the_second_round_is_refused_and_the_reviewer_is_told_how_to_stop(self):
-        answer = review_cap.decide(call(), events=[no_go(10)], comments=[])
+    def test_the_second_round_is_refused_and_the_reviewer_is_told_to_complete_with_an_escalate_verdict(self):
+        answer = review_cap.decide(call(), events=[no_go(10)], body="")
         self.assertIsNotNone(answer)
         self.assertEqual(answer["action"], "block")
-        self.assertIn("kanban_block", answer["message"])
-        self.assertIn(review_cap.LIMIT_REASON, answer["message"])
+        self.assertIn("kanban_complete", answer["message"])
+        self.assertIn('"verdict": "escalate"', answer["message"])
+        self.assertIn("findings", answer["message"])
+
+    def test_no_role_is_told_to_block_its_board_task_to_reach_the_orchestrator(self):
+        answer = review_cap.decide(call(), events=[no_go(10)], body="")
+        self.assertNotIn("kanban_block", answer["message"])
+        self.assertFalse(hasattr(review_cap, "LIMIT_REASON"))
 
     def test_an_unblock_by_an_agent_does_not_reset_the_count(self):
         events = [no_go(10), {"kind": "blocked", "created_at": 11}, {"kind": "unblocked", "created_at": 12}]
         self.assertTrue(refused(call(), events))
 
-    def test_a_decision_grants_exactly_one_more_round(self):
-        self.assertFalse(refused(call(), [no_go(10)], [GRANT]))
-        self.assertTrue(refused(call(), [no_go(10), no_go(25)], [GRANT]))
+    def test_a_comment_does_not_grant_a_round(self):
+        self.assertFalse(hasattr(review_cap, "GRANT"))
 
-    def test_a_second_grant_does_not_reopen_the_limit(self):
-        second = comment(30, "Decision: one more round, again")
-        self.assertTrue(refused(call(), [no_go(10), no_go(25)], [GRANT, second]))
+    def test_the_round_limit_is_the_one_the_task_body_names(self):
+        body = "## How to work\n- Review round limit: 2 (rounds of requested changes before the reviewer escalates).\n"
+        self.assertFalse(refused(call(), [no_go(10)], body))
+        self.assertTrue(refused(call(), [no_go(10), no_go(20)], body))
 
-    def test_any_other_comment_does_not_grant_a_round(self):
-        self.assertTrue(refused(call(), [no_go(10)], [comment(20, "please review again")]))
+    def test_a_body_without_a_limit_uses_one_round(self):
+        self.assertTrue(refused(call(), [no_go(10)], "Fix the bug."))
+        self.assertEqual(review_cap.limit_in("Review round limit: x"), review_cap.ROUNDS)
+
+    def test_the_limit_line_is_what_the_hook_reads(self):
+        self.assertEqual(review_cap.limit_in(review_cap.limit_line(3)), 3)
 
     def test_the_task_argument_names_the_task_when_the_session_owns_none(self):
         payload = call(task="")
         payload["tool_input"]["task_id"] = "t_9"
-        answer = review_cap.decide(payload, events=[no_go(1)], comments=[])
+        answer = review_cap.decide(payload, events=[no_go(1)], body="")
         self.assertIsNotNone(answer)
         self.assertIn("t_9", answer["message"])
 
@@ -73,8 +76,12 @@ class Main(unittest.TestCase):
         self.assertEqual(json.loads(review_cap.respond(call(), board=lambda task: None)), {})
 
     def test_a_refusal_is_printed_in_the_hook_wire_format(self):
-        out = review_cap.respond(call(), board=lambda task: {"events": [no_go(1)], "comments": []})
+        out = review_cap.respond(call(), board=lambda task: {"events": [no_go(1)], "task": {"body": ""}})
         self.assertEqual(json.loads(out)["action"], "block")
+
+    def test_the_limit_comes_from_the_body_of_the_task_the_board_shows(self):
+        shown = {"events": [no_go(1)], "task": {"body": review_cap.limit_line(2)}}
+        self.assertEqual(json.loads(review_cap.respond(call(), board=lambda task: shown)), {})
 
 
 if __name__ == "__main__":

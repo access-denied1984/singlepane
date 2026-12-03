@@ -18,7 +18,7 @@ from pathlib import Path
 from ..accounts.endpoint import Reading
 from ..accounts.governor import pressure, verdict
 from ..accounts.usage import UsageError, read_pool
-from . import approvals
+from . import approvals, orchestrator_skill
 
 OWNER_MADE = ("Stopped by the owner", "Paused by the owner")
 SILENCE = timedelta(minutes=15)
@@ -268,6 +268,23 @@ def orchestrator_answers():
     return not silent, "tasks still blocked or in triage after 15 minutes: " + "; ".join(silent)
 
 
+ORCHESTRATOR_SKILL = HOME / "skills" / "autonomous-ai-agents" / "singlepane-orchestrator" / "SKILL.md"
+DECIDE_COMMAND = "kanban decide"
+
+
+def orchestrator_review_limit(skill=None):
+    """The orchestrator's instructions carry the review limit's answer, `singlepane kanban decide` (an escalation is a
+    done task: an instruction that unblocks or completes it carries no decision). The shipped entry is installed over
+    the old one on every pass (`orchestrator_skill.sync`, the old file kept beside it); a skill that cannot be written
+    is a problem."""
+    path = Path(skill or ORCHESTRATOR_SKILL)
+    try:
+        orchestrator_skill.sync(path)
+    except OSError as error:
+        return False, f"{path} cannot be updated to the `review_limit` answer `singlepane {DECIDE_COMMAND}`: {error}"
+    return True, ""
+
+
 def harness_command():
     """`singlepane` found on PATH runs: the timer and the hooks call it by that name."""
     path = shutil.which("singlepane")
@@ -297,7 +314,8 @@ def checks(machine):
            ("tick timer", False, tick_timer),
            ("GitHub watch", False, user_service("harness-watch")),
            ("desktop tab", False, desktop_copy),
-           ("orchestrator", False, orchestrator_answers)]
+           ("orchestrator", False, orchestrator_answers),
+           ("orchestrator instructions", False, orchestrator_review_limit)]
     if any(p.delivery == "pr" for p in machine.projects.values()):
         out.append(("GitHub login", True, github))
     out += [(f"tracker of {p.name}", True, tracker_reachable(p)) for p in machine.projects.values()]

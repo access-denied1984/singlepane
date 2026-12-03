@@ -42,13 +42,14 @@ class Handlers:
 
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
-                 wake_stopped=None, fast_forward=None, manual=False):
+                 wake_stopped=None, wake_review_limit=None, fast_forward=None, manual=False):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
                                   latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
                                   fast_forward=fast_forward)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
+        self.wake_review_limit = wake_review_limit
         self.manual = manual       # a manual delivery: `kanban_run.deliver` asks for the release itself
         self.changed = {}
         self.releases = {}
@@ -170,7 +171,7 @@ class Handlers:
         phase = kanban_run.deliver(project, state_dir, s["id"], self.tracker_for(project), notify,
                                    open_pr=self.use("open_pr"), post=self.use("post"), gate=self.use("gate"),
                                    latest=latest, is_ancestor=self.use("is_ancestor"), qa=self.qa,
-                                   wake_stopped=self.wake_stopped)
+                                   wake_stopped=self.wake_stopped, wake_review_limit=self.wake_review_limit)
         if phase != s["phase"]:
             self.changed[s["id"]] = phase
 
