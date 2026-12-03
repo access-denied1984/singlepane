@@ -2253,10 +2253,11 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
         write(state_dir, s, **base, phase="DECLINED", step="run_end")
         return True
     item = owner_item(project, state_dir, s, source, role.name, verdict or "no verdict", summary, go_on)
-    write(state_dir, s, **base)
+    # the result is settled and the run handed over in one write: an interruption never leaves the result marked
+    # handled (route_wait cleared) while the run is still MERGED
     item_gate.to_owner(state_dir, s, notify, {"waiting": [item]},
                        f"{role.name} routed its result to the owner (board task {source})",
-                       route_start=None, step="owner", expect="the owner's decision on the result of " + role.name,
+                       **base, route_start=None, step="owner", expect="the owner's decision on the result of " + role.name,
                        **({"after_merge": {**after_merge, "owner": True}} if after_merge else {}))
     return True
 
