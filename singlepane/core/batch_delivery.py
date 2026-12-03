@@ -11,7 +11,7 @@ done by the harness, in Git and in the tracker, from the batch branch to the loc
   the batch or closed, in a worktree on the batch branch itself.
 - The delivery: the final tests run on the batch head, then the project's table decides what stands between them and
   the merge. `plain` (no QA block in the epic or a member): nothing. `before` (a QA block and a change in a path of the
-  project's table of deliveries): the step `qa` (qa_step.py) on the batch head, and the merge only after its `pass` for
+  project's table of deliveries): the step `qa` (qa_role.py) on the batch head, and the merge only after its `pass` for
   that head. `after` (a QA block and no delivery path touched): the owner's Yes/No (`approvals.gate`, bound to this
   head) before the merge, the step `qa` after it. The merge into the target is one `--no-ff` merge of the tested SHA
   under the lock, with the batch ref checked again inside it. Then every member is finished (status `merged`, each read
@@ -28,7 +28,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import qa_step, handoff
+from . import qa_role, handoff
 from ..adapters.github.git_tools import git
 from .local_delivery import LOCK_WAIT, LockBusy, exclusive, merged_in, message_problems, worktrees
 
@@ -333,7 +333,7 @@ def add_checker(repo, branch, path):
 def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests, qa, gate, deliveries,
             identity=None, utc=False, wait=LOCK_WAIT, finalize=None, on_merge=None, order="epic"):
     """The check task's delivery of the batch. `run_tests(worktree)` is the final run on the batch head (True on a
-    pass). `qa(head, stage)` is the step `qa` (qa_step.py): a `Verdict`, or None while the QA works.
+    pass). `qa(head, stage)` is the step `qa` (qa_role.py): a `Verdict`, or None while the QA works.
     `gate(head)` is the owner's Yes/No for the merge of this head (`approvals.gate`): `go`, `wait` or `stop`.
     `on_merge(head)` is called just before the merge into the target. `deliveries` is the project's table of paths. None of them is a flag the caller sets: a verdict counts only for the
     head it names. Returns `Delivered`; raises a `BatchError`."""
@@ -360,9 +360,9 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     if finalize is not None:
         try:
             finalize(head)
-        except qa_step.CleanupBlocked:
+        except qa_role.CleanupBlocked:
             raise
-        except qa_step.QaError as error:
+        except qa_role.QaError as error:
             raise CheckPending(str(error)) from error
     settle_members(port, number, branch, view.members, MERGED, executor, merged)
     return Delivered("MERGED", mode, merged)
@@ -375,12 +375,12 @@ def qa_of(repo, branch, head, qa, stage, merged=None):
         raise Stale(f"{branch} is not at {head[:9]} any more: the check is not asked for a head that is gone")
     try:
         verdict = qa(head, stage)
-    except qa_step.LeaseLost as error:
+    except qa_role.LeaseLost as error:
         raise QaLeaseLost(f"the lease of the check of {head[:9]} ran out ({error}): its result is void; the next "
                              "call asks for a new step") from error
-    except qa_step.AllocationOpen as error:
+    except qa_role.AllocationOpen as error:
         raise CheckPending(str(error)) from error
-    except qa_step.QaError as error:
+    except qa_role.QaError as error:
         raise QaBroken(f"the check of {head[:9]} cannot be made: {error}") from error
     if ref_of(repo, branch) != head:
         raise Stale(f"{branch} moved while the check ran; the result is for {head[:9]}")

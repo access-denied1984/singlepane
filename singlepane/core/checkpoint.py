@@ -2,7 +2,7 @@ import hashlib
 import json
 import subprocess
 
-from . import batch_delivery, kanban_run, qa_step
+from . import batch_delivery, kanban_run, qa_role
 
 STAGE = "pre-retirement"
 
@@ -48,7 +48,7 @@ def reader(project, *, read_board=None):
             return (shown["task"].get("id") == proof["evidenceRef"] and shown["task"]["status"] == "done"
                     and metadata.get("verdict") == "pass" and metadata.get("sha") == head
                     and metadata.get("stage") == STAGE and metadata.get("allocationId") == proof["allocationId"]
-                    and bool(qa_step.evidence_text(metadata.get("evidence")).strip()))
+                    and bool(qa_role.evidence_text(metadata.get("evidence")).strip()))
         except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError, KeyError):
             return False
 

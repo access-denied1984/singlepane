@@ -476,5 +476,38 @@ class Wire(StepCase):
         self.assertEqual(self.seen[1][2], {})
 
 
+class RoleOfTheStep(StepCase):
+    """The step `qa` is made by the role `qa` (qa_role.py); a step the old code made before has no role in its record
+    and is finished by the same code."""
+
+    def role_step(self, run=None, **kw):
+        from singlepane.core import kanban_run, qa_role
+        kw.setdefault("http", self.server)
+        kw.setdefault("save", lambda s: self.saved.append(json.dumps(s)))
+        return qa_role.RoleQa(self.project, self.state_dir, run if run is not None else self.state,
+                              role=kanban_run.graph_of(self.project).roles["qa"], scenario=CARD,
+                              kanban=self.board.kanban, board_task=self.board.board_task, taken=(), qa=self.chosen, **kw)
+
+    def test_a_step_the_role_starts_names_the_role_in_its_record(self):
+        self.assertIsNone(self.role_step()(HEAD, "before"))
+        self.assertEqual(self.state["qa"]["role"], "qa")
+        self.assertIn("roles/qa.md", self.board.body())
+
+    def test_a_step_made_without_a_role_is_finished_by_the_role_step_and_its_lease_is_released(self):
+        self.step()(HEAD, "before")                     # the old code: no role in the record
+        self.assertNotIn("role", self.state["qa"])
+        self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="seen")
+        verdict = self.role_step()(HEAD, "before")
+        self.assertEqual((verdict.outcome, verdict.sha), ("pass", HEAD))
+        self.assertTrue(self.state["qa"]["closed"])
+        self.assertNotIn("role", self.state["qa"])
+
+    def test_the_local_delivery_makes_its_step_with_the_role_not_with_the_old_class(self):
+        from singlepane.core import local_delivery, qa_role
+        step = local_delivery.step_of(self.project, self.state_dir, self.state, None, None, scenario=CARD)
+        self.assertIsInstance(step, qa_role.RoleQa)
+        self.assertEqual(step.role.name, "qa")
+
+
 if __name__ == "__main__":
     unittest.main()

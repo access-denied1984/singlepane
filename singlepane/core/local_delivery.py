@@ -1,5 +1,5 @@
 """The local delivery strategy (`delivery = "local"`): one allowed single card (a live step included: its live check is
-the step `qa`, qa_step.py), delivered into the local target branch, and the Git remote is never touched.
+the step `qa`, qa_role.py), delivered into the local target branch, and the Git remote is never touched.
 
 The harness does the Git and the tracker side of the runbook's «Вливание результата» (docs/runbooks/
 agent-coordination.md) itself, in this order:
@@ -386,7 +386,7 @@ def choose_qa(taken, machine=None, read=None, now=None, busy=None, role="qa"):
     not chosen; with none open the step cannot be made (`QaError`). A pool at its `concurrency` is not chosen: `busy` lists the profile of every task running on the
     machine (by default read from the machine's runs, `kanban_run.held_profiles`)."""
     from datetime import datetime, timezone
-    from . import alarms, qa_step
+    from . import alarms, qa_role
     from ..accounts import assign, usage
     from ..settings import config
     try:
@@ -409,22 +409,32 @@ def choose_qa(taken, machine=None, read=None, now=None, busy=None, role="qa"):
             busy = kanban_run.held_profiles(files)
         return assign.pick_qa(machine.pools, used, now, machine.limits, taken=taken, busy=busy, role=role)
     except (assign.AssignError, config.ConfigError) as error:
-        raise qa_step.QaError(str(error)) from error
+        raise qa_role.QaError(str(error)) from error
+
+
+def qa_role_of(project):
+    """The role `qa` of the project's graph: the live check of a delivery is its check."""
+    from . import qa_role
+    role = kanban_run.graph_of(project).roles.get("qa")
+    if role is None:
+        raise qa_role.QaError(f"project {project.name}: its roles have no role `qa`, so the live check has no brief")
+    return role
 
 
 def step_of(project, state_dir, s, tracker, qa, *, scenario=None, workspace=None, retain=False):
-    """The step `qa` of this run: the caller's factory, else the board's own (qa_step.BoardQa)."""
+    """The step `qa` of this run: the caller's factory, else the check of the project's role `qa` (qa_role.RoleQa)."""
     if qa is not None:
         return qa(project, state_dir, s)
-    from . import qa_step
+    from . import qa_role
     number, branch = s["number"], (s.get("batch") or {}).get("branch")
     runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
     taken = {run.get(key) for run in runs if run["id"] == s["id"] or (branch and (run.get("batch") or {}).get("branch") == branch)
              for key in ("worker", "reviewer")}
     if scenario is None:
         scenario = handoff.build(tracker, project).scenario(number)
-    return qa_step.BoardQa(project, state_dir, s, scenario=scenario, workspace=workspace, retain=retain,
-                           qa=choose_qa, link=getattr(tracker, "url", lambda n: None)(number), taken=taken - {None})
+    return qa_role.RoleQa(project, state_dir, s, role=qa_role_of(project), scenario=scenario, workspace=workspace,
+                          retain=retain, qa=choose_qa, link=getattr(tracker, "url", lambda n: None)(number),
+                          taken=taken - {None})
 
 
 def merge_question(s, head):
@@ -437,7 +447,7 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
     """`(verdict, None)` when the step passed for this head, else `(None, phase)`: what the run is left in. A result for
     another head, a head that moved and a lease that ran out change nothing; a failure goes back to the worker (before
     the merge) or to the owner (after it); a step that cannot answer stops with the owner."""
-    from . import batch_delivery, qa_step
+    from . import batch_delivery
     try:
         verdict = batch_delivery.qa_of(project.repo, branch, head, step, stage, merged)
     except batch_delivery.QaFailed as error:
@@ -632,7 +642,7 @@ def member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa
     branch = s["batch"]["branch"]
     head = batch_delivery.ref_of(project.repo, branch)
     digest = checkpoint.scenario_digest(scenario)
-    if not project.allocations:
+    if config.stand_settings(project)[0] == "none":
         return wait(state_dir, s, notify, say("ld_no_allocation"))
     workspace = Path(s["worktree"]).with_name(f"{s['id']}-checkpoint-{head}")
     if not workspace.exists():
@@ -694,7 +704,7 @@ def refresh_checkpoint(project, state_dir, s, tracker, notify, qa):
 
 
 def checkpoint_finalization(project, state_dir, s, port, step):
-    from . import qa_step
+    from . import qa_role
 
     def finalize(head):
         if s.get("cleanup_head") != head:
@@ -705,7 +715,7 @@ def checkpoint_finalization(project, state_dir, s, port, step):
             if member.number == s["number"] or not port.checkpoint(member.number):
                 continue
             run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
-            client = qa_step.BoardQa(project, state_dir, run, scenario="", qa=choose_qa)
+            client = qa_role.RoleQa(project, state_dir, run, role=qa_role_of(project), scenario="", qa=choose_qa)
             for record in [*run.get("qa_history", []), run.get("qa", {})]:
                 client.finalize(record)
         for record in [*s.get("qa_history", []), s.get("qa", {})]:
@@ -714,7 +724,7 @@ def checkpoint_finalization(project, state_dir, s, port, step):
     def check(head, stage):
         verdict = (s.get("qa") or {}).get("verdict")
         if s.get("cleanup_head") == head and verdict and verdict.get("outcome") == "pass":
-            return qa_step.Verdict(**verdict)
+            return qa_role.Verdict(**verdict)
         return step(head, stage)
 
     return check, finalize
@@ -758,7 +768,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
     the step `qa` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. A refusal
     that clears by itself keeps the run `RUNNING` with `waiting`; a stop after the merge is `STATUS_PENDING` and the next
     pass finishes it from Git without a second merge (a merged batch whose check after the merge runs stays there)."""
-    from . import batch_delivery, group_delivery, qa_step
+    from . import batch_delivery, group_delivery, qa_role
     if s["phase"] != PENDING:
         stopped = item_gate.enforce(project, state_dir, s, notify)
         if stopped:
@@ -836,7 +846,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
                                         "check again.", notify)
     except batch_delivery.QaLeaseLost as error:
         return wait(state_dir, s, notify, say("ld_lease_expired", error=error))
-    except qa_step.CleanupBlocked as error:
+    except qa_role.CleanupBlocked as error:
         if s.get("cleanup_blocked") != str(error):
             s.update(phase=PENDING, cleanup_blocked=str(error))
             kanban_run.write(state_dir, s)

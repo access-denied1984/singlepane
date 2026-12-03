@@ -243,5 +243,54 @@ class DeprecatedMergeKeys(unittest.TestCase):
         self.assertEqual(doctor.deprecated_merge_keys([self.project("a", "github", False)], missing)()[0], True)
 
 
+class OldQaStep(unittest.TestCase):
+    """A run inside the step `qa` that the role `qa` did not make (its record names no role) keeps the old code path
+    alive; the check lists such runs and is green once there are none."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        (self.dir / "kanban").mkdir()
+        self.project = SimpleNamespace(name="acme", repo=str(self.dir), delivery="push")
+
+    def run_file(self, name, **fields):
+        import json
+        (self.dir / "kanban" / f"{name}.json").write_text(json.dumps({"id": name, "phase": "RUNNING", **fields}))
+
+    def check(self):
+        return doctor.old_qa_step([self.project], state_dir_of=lambda repo: self.dir)()
+
+    def test_a_run_waiting_in_the_old_step_is_listed_and_the_check_is_red(self):
+        self.run_file("acme-7", qa={"task": "t_1", "sha": "a" * 40, "stage": "before"})
+        ok, detail = self.check()
+        self.assertFalse(ok)
+        self.assertIn("acme: acme-7", detail)
+
+    def test_no_run_in_the_old_step_is_green(self):
+        self.run_file("acme-8", qa={"task": "t_2", "role": "qa", "sha": "a" * 40, "stage": "before"})
+        self.run_file("acme-9")
+        self.assertEqual(self.check()[0], True)
+
+    def test_an_old_step_with_a_verdict_and_a_released_lease_is_over(self):
+        self.run_file("acme-1", qa={"task": "t_3", "verdict": {"outcome": "pass"}})
+        self.run_file("acme-2", qa={"task": "t_4", "allocation": "a-1", "closed": True, "verdict": {"outcome": "pass"}})
+        self.assertEqual(self.check()[0], True)
+
+    def test_an_old_step_whose_lease_is_not_released_is_still_open(self):
+        self.run_file("acme-3", qa={"task": "t_5", "allocation": "a-1", "verdict": {"outcome": "pass"}})
+        ok, detail = self.check()
+        self.assertFalse(ok)
+        self.assertIn("acme-3", detail)
+
+    def test_a_run_that_is_over_is_not_listed(self):
+        self.run_file("acme-4", phase="MERGED", qa={"task": "t_6"})
+        self.assertEqual(self.check()[0], True)
+
+    def test_the_check_is_part_of_the_doctor_as_a_warning(self):
+        machine = SimpleNamespace(pools={}, projects={"acme": self.project}, owner_channel=None)
+        found = [c for c in doctor.checks(machine) if c[0] == "old QA step"]
+        self.assertEqual([(c[0], c[1]) for c in found], [("old QA step", False)])
+
+
 if __name__ == "__main__":
     unittest.main()

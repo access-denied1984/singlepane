@@ -12,6 +12,9 @@ board completion (`metadata.verdict`, `metadata.head`, `summary`), so that the r
 """
 from . import alarms, kanban_run, qa_step
 
+QaError, AllocationOpen, CleanupBlocked, LeaseLost = qa_step.QaError, qa_step.AllocationOpen, qa_step.CleanupBlocked, qa_step.LeaseLost
+Verdict, evidence_text = qa_step.Verdict, qa_step.evidence_text
+
 
 class RoleQa(qa_step.BoardQa):
     """The check of a role that holds a stand: its brief is the role's own and it reports the head as `head` (what
@@ -23,6 +26,9 @@ class RoleQa(qa_step.BoardQa):
 
     def brief_file(self):
         return kanban_run.brief_file(self.role)
+
+    def stamp(self):
+        return {"role": self.role.name}
 
     def head_fields(self, head):
         return f'"head": "{head}", "sha": "{head}", '
@@ -60,12 +66,12 @@ def advance(project, state_dir, s, tracker, role, head, stage, pick, workspace=N
         verdict = step(head, stage)
         if verdict is not None and verdict.sha != head:
             verdict = step(head, stage)     # a result for another head is never taken: this call voids it and starts again
-    except qa_step.LeaseLost:
+    except LeaseLost:
         return None
-    except qa_step.AllocationOpen as error:      # `CleanupBlocked` too: the release is read back again by the next pass
+    except AllocationOpen as error:      # `CleanupBlocked` too: the release is read back again by the next pass
         alarms.report(f"{s['id']}: the check by {role.name} of {head[:9]} is not closed: {error}")
         return None
-    except qa_step.QaError as error:
+    except QaError as error:
         record = s.get("qa")
         if record and record.get("allocation") and not record.get("closed"):
             alarms.report(f"{s['id']}: the check by {role.name} of {head[:9]} could not be followed: {error}")

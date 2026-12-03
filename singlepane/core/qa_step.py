@@ -186,6 +186,10 @@ class BoardQa:
     def brief_file(self):
         return config.config_repo() / "roles" / "qa.md"
 
+    def stamp(self):
+        """The fields that tell who made the step; the role's check names its role (doctor lists the steps without)."""
+        return {}
+
     def head_fields(self, head):
         """The fields of the QA's metadata that name the head it checked."""
         return f'"sha": "{head}", '
@@ -215,7 +219,7 @@ class BoardQa:
 
     def start(self, head, stage):
         profile = self.qa_profile()
-        record = {"sha": head, "stage": stage, "profile": profile}
+        record = {"sha": head, "stage": stage, "profile": profile, **self.stamp()}
         self.run["qa"] = record        # the lease is written on it before the request goes out
         try:
             offer = self.allocate(record, head, stage)
