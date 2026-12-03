@@ -73,7 +73,7 @@ class Server:
     def write(self, method, path, payload):
         """The writes of the REST API, shapes of the documented answers (create 201, update 200, labels 200)."""
         self.sent.append((method, path, payload))
-        found = re.fullmatch(r"/repos/o/r/issues(?:/(\d+)(?:/(comments|labels))?)?", path)
+        found = re.fullmatch(r"/repos/o/r/issues(?:/(\d+)(?:/(comments|labels|assignees|dependencies/blocked_by))?)?", path)
         if found is None:
             return self.missing()
         number, tail = (int(found.group(1)) if found.group(1) else None), found.group(2)
@@ -94,6 +94,8 @@ class Server:
             for key in ("title", "body", "state", "state_reason"):
                 if key in payload:
                     record[key] = payload[key]
+            if "assignees" in payload:
+                record["assignees"] = [{"login": login} for login in payload["assignees"]]
             if payload.get("state") == "open":
                 record["state_reason"] = None
             if "labels" in payload:
@@ -106,6 +108,22 @@ class Server:
                    "html_url": f"https://github.com/o/r/issues/{number}#issuecomment-{self.next_comment}"}
             self.comments.setdefault(number, []).append(row)
             return 201, {}, json.dumps(row).encode()
+        if tail == "assignees":
+            # POST /repos/{o}/{r}/issues/{n}/assignees adds logins and answers 201 with the issue (REST docs, "Add assignees")
+            assert method == "POST", method
+            logins = [a["login"] for a in record["assignees"]]
+            record["assignees"] = [{"login": login} for login in logins + [x for x in payload["assignees"] if x not in logins]]
+            return 201, {}, json.dumps(record).encode()
+        if tail == "dependencies/blocked_by":
+            # POST .../dependencies/blocked_by {"issue_id": <id of the blocking issue>} answers 201 with the issue (REST docs, "Add a dependency an issue is blocked by")
+            assert method == "POST", method
+            blocker = next((r for r in self.issues.values() if r["id"] == payload["issue_id"]), None)
+            if blocker is None:
+                return 422, {}, json.dumps({"message": "Validation Failed"}).encode()
+            rows = self.blocked_by.setdefault(number, [])
+            if blocker["number"] not in rows:
+                rows.append(blocker["number"])
+            return 201, {}, json.dumps(record).encode()
         names = [label["name"] for label in record["labels"]]
         if method == "POST":
             names += [n for n in payload["labels"] if n not in names]

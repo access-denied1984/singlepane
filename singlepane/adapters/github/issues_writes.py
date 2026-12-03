@@ -7,6 +7,7 @@ carries its class (`reason`) and its effect (`write`: `none`, `partial` when Git
 differs, `unknown`). In `labels` mode a status is exactly one `status/*` label and nothing native is called; in
 `native` mode it is the issue's own status and no label is touched.
 """
+from ...ports.tracker import CLOSE_REASONS
 from ...settings.config import ISSUE_STATUSES
 from .issues_transport import GitHubError
 
@@ -16,7 +17,7 @@ planningStatuses(first:$size,after:$after){pageInfo{hasNextPage endCursor} nodes
 SET_STATUS = """mutation($issue:ID!,$status:ID!){setIssueStatus(input:{issueId:$issue,statusId:$status}){
 issue{number status{id name}}}}"""
 STATUS_OF = "query($id:ID!){node(id:$id){... on Issue{number status{id name}}}}"
-CLOSE_REASONS = ("completed", "not_planned")
+
 
 
 def same(left, right):
@@ -55,8 +56,9 @@ class Writes:
 
     def text(self, **fields):
         for name, value in fields.items():
-            if not isinstance(value, str) or (name in ("title", "text") and not value.strip()):
-                raise refusal(f"{name} is a non-empty text" if name in ("title", "text") else f"{name} is a text")
+            if not isinstance(value, str) or (name in ("title", "text", "assignee") and not value.strip()):
+                raise refusal(f"{name} is a non-empty text" if name in ("title", "text", "assignee")
+                              else f"{name} is a text")
 
     def send(self, method, path, body=None):
         try:
@@ -125,14 +127,32 @@ class Writes:
         raise GitHubError(f"GitHub Issues: the create has an unknown effect ({len(found)} matching new issues); "
                           "it is not sent again, check the issue list", error.status, error.reason, "unknown")
 
-    def create(self, title, body, epic=None):
-        """A new issue, unassigned and with no labels, handed back only after its title, body and state are read back."""
+    def create(self, title, body, epic=None, labels=(), assignee=None, status=None, blocked_by=()):
+        """A new card the next planning pass takes: its status is `status` or, when none is named, ready; a ready
+        card gets what the planning port asks of one, the assignee when `issue_readiness` is `assigned_ready` (this
+        login unless one is named) and the dispatch label in native status mode. `labels` are existing repository
+        labels (never a status label), `assignee` a login, `blocked_by` the numbers of the issues that block it.
+        Everything that can be refused, the generated values included, is refused or vetted before the first
+        request; the card is handed back only after its title, body, state, labels and assignee are read back,
+        and a failure after the issue exists is `partial` and names its number."""
         if epic is not None:
             raise refusal("create into an epic needs the parent edit, which this adapter does not do yet", "unsupported")
+        return self.make(title, body, labels, assignee, status or "ready", blocked_by)
+
+    def make(self, title, body, labels=(), assignee=None, status=None, blocked_by=()):
+        """The issue of a create; with no `status` it is a bare issue, unassigned and with no labels."""
         self.text(title=title, body=body)
+        labels, assignee, status, blockers = self.creation_fields(labels, assignee, status, blocked_by)
+        in_labels = labels + ([self.repository_label(self.names[status])] if status and not self.native else [])
+        payload = {"title": title, "body": body}
+        if in_labels:
+            payload["labels"] = in_labels
+        if assignee:
+            payload["assignees"] = [assignee]
+        self.vetted(labels=in_labels, assignee=assignee or "", status=self.names[status] if status else "")
         newest = self.newest()
         try:
-            made = self.send("POST", "/issues", {"title": title, "body": body})
+            made = self.send("POST", "/issues", payload)
         except GitHubError as error:
             if error.write != "unknown":
                 raise
@@ -144,17 +164,93 @@ class Writes:
                                   write="unknown")
         record = self.readback(number)
         if not (same(record["title"], title) and same(record["body"], body) and record["state"] == "open"
-                and not record["assignees"] and "pull_request" not in record):
+                and sorted(a["login"].lower() for a in record["assignees"]) == ([assignee.lower()] if assignee else [])
+                and sorted(x["name"] for x in record["labels"]) == sorted(in_labels) and "pull_request" not in record):
             raise mismatch(f"#{number} was created but its read-back differs from what was sent; it is not a card")
+        try:
+            if status and self.native:
+                self.set_status(number, status)
+            for blocker in blockers:
+                self.block(blocker, number)
+        except GitHubError as error:
+            raise GitHubError(f"GitHub Issues: #{number} was created but not finished ({error})", error.status,
+                              error.reason, "partial") from None
         return number
 
-    def create_group(self, title, body):
-        return str(self.create(title, body))
+    @property
+    def native(self):
+        return self.project.issue_status_mode == "native"
 
-    def edit(self, number, body):
+    def creation_fields(self, labels, assignee, status, blocked_by):
+        """The labels, assignee, status and blockers of a create, checked before any request."""
+        if isinstance(labels, str) or not all(isinstance(name, str) for name in labels):
+            raise refusal("labels is a list of label names")
+        if assignee is not None:
+            self.text(assignee=assignee)
+        if status is not None and status not in ISSUE_STATUSES:
+            raise refusal(f"{status!r} is not one of {', '.join(ISSUE_STATUSES)}; nothing is written")
+        labels = list(labels)
+        if status == "ready":
+            if self.project.issue_readiness == "assigned_ready" and assignee is None:
+                assignee = self.me()["login"]
+            if self.native:
+                labels.append(self.project.issue_ready_label)
+        for name in labels:
+            if name.strip().casefold().startswith(STATUS_PREFIX) or self.is_status_label(name):
+                raise refusal(f"{name!r} is a status label: pass `status`, which keeps exactly one")
+        labels = list(dict.fromkeys(self.repository_label(name) for name in labels))
+        if status and not self.native:
+            self.repository_label(self.names[status])       # a status label the repository lacks refuses the create
+        elif status:
+            self.native_status_id(self.names[status])
+        blockers = [self.number_of(number) for number in dict.fromkeys(blocked_by)]
+        for number in blockers:
+            self.read(number)
+        return labels, assignee, status, blockers
+
+    def create_group(self, title, body):
+        return str(self.make(title, body))
+
+    def edit(self, number, body=None, title=None):
+        """The body, the title or both of one issue, in one write, read back."""
         number = self.number_of(number)
-        self.text(body=body)
-        self.change(number, "PATCH", f"/issues/{number}", {"body": body}, lambda r: same(r["body"], body), "edit")
+        fields = {name: value for name, value in (("body", body), ("title", title)) if value is not None}
+        if not fields:
+            raise refusal("an edit names a body or a title")
+        self.text(**fields)
+        self.change(number, "PATCH", f"/issues/{number}", fields,
+                    lambda r: all(same(r[name], value) for name, value in fields.items()), "edit")
+
+    def assign(self, number, assignee):
+        """Adds `assignee` (a login) to the issue's assignees, read back."""
+        number = self.number_of(number)
+        self.text(assignee=assignee)
+        mine = assignee.strip().lower()
+        self.change(number, "POST", f"/issues/{number}/assignees", {"assignees": [assignee]},
+                    lambda r: mine in {a["login"].lower() for a in r["assignees"]}, "assign")
+
+    def block(self, blocker, blocked):
+        """`blocker` blocks `blocked` (GitHub issue dependencies); repeating the call writes nothing."""
+        blocker, blocked = self.number_of(blocker), self.number_of(blocked)
+        if blocker == blocked:
+            raise refusal(f"#{blocked} cannot block itself")
+        blocking = self.read(blocker)
+        self.read(blocked)
+        self.forget()
+        if blocker in [row["number"] for row in self.deps(blocked) if self.local(row)]:
+            return
+        what = f"the dependency of #{blocked} on #{blocker}"
+        try:
+            self.send("POST", f"/issues/{blocked}/dependencies/blocked_by", {"issue_id": blocking["id"]})
+        except GitHubError as error:
+            if error.write != "unknown":
+                raise
+            if blocker not in [row["number"] for row in self.deps(blocked) if self.local(row)]:
+                raise GitHubError(f"GitHub Issues: {what} has an unknown effect (the read-back does not show it)",
+                                  error.status, error.reason, "unknown") from None
+            return
+        if blocker not in [row["number"] for row in self.deps(blocked) if self.local(row)]:
+            raise mismatch(f"{what} was accepted but the read-back differs")
 
     def rename(self, number, title):
         number = self.number_of(number)
@@ -283,6 +379,15 @@ class Writes:
             self._planning = found
         return self._planning
 
+    def native_status_id(self, wanted):
+        """The repository status (`{id, name}`) a configured name stands for, or a refusal before any write."""
+        key = wanted.strip().casefold()
+        found = [s for s in self.planning_statuses() if key in (s["name"].strip().casefold(), s["id"].strip().casefold())]
+        if len(found) != 1:
+            raise refusal(f"the status {wanted!r} is {'not offered by' if not found else 'ambiguous in'} {self.repo}; "
+                          "nothing is written")
+        return found[0]
+
     def native_status_of(self, node_id):
         data = self.http.graphql(STATUS_OF, {"id": node_id})
         node = data.get("node")
@@ -291,12 +396,7 @@ class Writes:
         return node["status"]
 
     def set_native(self, number, wanted):
-        key = wanted.strip().casefold()
-        found = [s for s in self.planning_statuses() if key in (s["name"].strip().casefold(), s["id"].strip().casefold())]
-        if len(found) != 1:
-            raise refusal(f"the status {wanted!r} is {'not offered by' if not found else 'ambiguous in'} {self.repo}; "
-                          "nothing is written")
-        status = found[0]
+        status = self.native_status_id(wanted)
         node_id = self.read(number).get("node_id")
         if not isinstance(node_id, str):
             raise GitHubError(f"GitHub Issues: #{number} has no node id", reason="transient")
