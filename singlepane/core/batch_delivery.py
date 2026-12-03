@@ -165,11 +165,12 @@ def ref_of(repo, branch):
     return git(repo, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
 
 
-def batch_of(port, number, branch):
+def batch_of(port, number, branch, order="epic"):
     view = port.batch(number)
     if view is None or view.branch != branch:
         raise Foreign(f"#{number} is not a card of the batch {branch}"
                       + (f" (its batch is {view.branch})" if view else " (it is in no batch)"))
+    require_order(view, order)
     return view
 
 
@@ -281,6 +282,15 @@ def in_order(members, order="epic"):
     return tuple(sorted(members, key=lambda member: member.number)) if order == "number" else tuple(members)
 
 
+def require_order(view, order="epic"):
+    """The number order is a merge order only when it keeps every blocker before the card it blocks, that is, when it is
+    the epic's own order: a card that waits for a higher number cannot be taken before that card is in the batch, while
+    the higher number waits for it as the last card. The setting then is a refusal, not a batch that never starts."""
+    if order == "number" and in_order(view.members, order) != tuple(view.members):
+        raise Refused(f"{view.branch}: the number order puts a card before its blocker (the epic's order is "
+                      + ", ".join(m.task_id for m in view.members) + "): use the epic order or remove the blocker")
+
+
 def checker_of(view, order="epic"):
     """The last card in the merge order: it delivers the batch."""
     return in_order(view.members, order)[-1]
@@ -294,7 +304,7 @@ def waiting_members(repo, view, branch, target, order="epic"):
 def open_checker(repo, port, number, path, *, branch, target, order="epic", wait=LOCK_WAIT):
     """The worktree of the last card, on the batch branch itself (no `-b`), once every other member is in the batch or
     closed. Only one worktree can hold the branch; with it open the batch does not change."""
-    view = batch_of(port, number, branch)
+    view = batch_of(port, number, branch, order)
     if checker_of(view, order).number != number:
         raise Foreign(f"#{number} is not the last card of {branch}: the last card of the batch is")
     waiting = waiting_members(repo, view, branch, target, order)
@@ -326,7 +336,7 @@ def deliver(repo, port, number, *, branch, target, worktree, executor, run_tests
     head = ref_of(repo, branch)
     if port.batch(number) is None and merged_in(repo, target, head):     # the epic closed: all of it was done
         return Delivered("MERGED", "settled", merged_in(repo, target, head))
-    view = batch_of(port, number, branch)
+    view = batch_of(port, number, branch, order)
     if checker_of(view, order).number != number:
         raise Foreign(f"#{number} is not the check task of {branch}")
     merged = merged_in(repo, target, head)

@@ -61,7 +61,7 @@ def ordered(members, order):
     return git_group.in_order(members, order)
 
 
-def view_of(port, number, grouping, branch=None):
+def view_of(port, number, grouping, branch=None, order="epic"):
     """The group view of a card, or None when grouping is `none` or the card is in no epic; the group is the one named
     when the caller names its branch."""
     if grouping == "none":
@@ -70,6 +70,8 @@ def view_of(port, number, grouping, branch=None):
     if branch is not None and (view is None or view.branch != branch):
         raise Foreign(f"#{number} is not a card of the group {branch}"
                       + (f" (its group is {view.branch})" if view else " (it is in no group)"))
+    if view is not None:
+        git_group.require_order(view, order)
     return view
 
 
@@ -91,7 +93,7 @@ def merge_member(repo, port, number, worktree, *, grouping, order, target, branc
     """Merges the head of the member's worktree into the group branch and reads it back from the ref. Returns the merge
     commit, or None when grouping is `none` or the card is in no epic (it is delivered alone). A repeat after a complete
     merge finds the head in the branch and makes no second merge."""
-    view = view_of(port, number, grouping, branch)
+    view = view_of(port, number, grouping, branch, order)
     if view is None:
         return None
     member = next((m for m in view.members if m.number == number), None)

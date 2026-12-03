@@ -235,18 +235,17 @@ class GroupMembers(BatchCase):
         self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
         self.assertEqual(self.subjects(), ["Merge B.2 #8: Second", "Merge B.1 #7: First"])
 
-    def test_the_number_order_does_not_wait_for_the_epic_s_earlier_member(self):
+    def test_the_number_order_against_the_blockers_is_refused_and_merges_nothing(self):
         self.settings(grouping={"order": "number"})
-        self.port.order = [8, 7, 9]
-        self.work(7)
-        self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
-        self.assertEqual(self.subjects(), ["Merge B.1 #7: First"])
+        self.port.order = [8, 7, 9]           # 7 waits for 8: by number 7 would go first and 8 would wait for it
+        with self.assertRaisesRegex(kanban_run.KanbanError, "number order puts a card before its blocker"):
+            self.work(7)                      # the card is not taken
+        self.assertEqual(self.subjects(), [])
 
     def test_the_number_order_holds_a_member_until_the_lower_number_is_in_the_group(self):
         self.settings(grouping={"order": "number"})
         self.port.order = [7, 8, 9]
-        self.work(8, "y.py", "y = 2\n")
-        self.port.order = [8, 7, 9]           # the epic's order says 8 first, the setting says number
+        self.work(8, "y.py", "y = 2\\n")
         self.sweep()
         self.assertEqual(self.run_of(8)["phase"], "RUNNING")
         self.assertIn("B.1", self.run_of(8)["waiting"])

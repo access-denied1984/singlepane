@@ -106,6 +106,10 @@ def batch_of(project, number, run_id, port):
             raise kanban_run.KanbanError(f"{run_id}: the batch branch {view.branch} cannot be made from {project.target}: "
                                          f"{made.stderr.strip()[-200:]}")
     order = group_delivery.settings(project)[1]
+    try:
+        batch_delivery.require_order(view, order)
+    except batch_delivery.Refused as error:
+        raise kanban_run.KanbanError(f"{run_id}: {error}") from error
     checker = batch_delivery.checker_of(view, order).number == number      # the last card in the merge order
     waiting = batch_delivery.waiting_members(project.repo, view, view.branch, project.target, order) if checker else []
     if waiting:

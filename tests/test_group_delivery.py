@@ -58,19 +58,28 @@ class MemberOrder(GroupCase):
         self.merge(self.task("one", 1), 1)
         self.assertEqual(self.subjects(), ["Merge B.2 #2: Second", "Merge B.1 #1: First"])
 
-    def test_members_merge_in_the_number_order_whatever_the_epic_order(self):
-        self.port.order = [2, 1, 3]
+    def test_members_merge_in_the_number_order_when_it_is_the_epic_order(self):
+        self.port.order = [1, 2, 3]
         before = self.ref()
         with self.assertRaises(batch_delivery.NotReady) as early:
-            self.merge(self.task("early", 2, path="y.py", text="y = 2\n"), 2, order="number")
+            self.merge(self.task("early", 2, path="y.py", text="y = 2\\n"), 2, order="number")
         self.assertIn("B.1", str(early.exception))
         self.assertEqual(self.ref(), before)
         self.merge(self.task("one", 1), 1, order="number")
-        self.merge(self.task("two", 2, path="y.py", text="y = 2\n"), 2, order="number")
+        self.merge(self.task("two", 2, path="y.py", text="y = 2\\n"), 2, order="number")
         self.assertEqual(self.subjects(), ["Merge B.1 #1: First", "Merge B.2 #2: Second"])
 
+    def test_the_number_order_that_puts_a_card_before_its_blocker_is_refused(self):
+        """Epic [2, 1]: 1 waits for 2. By number 1 would merge first, but a card whose blocker is not in the batch is
+        not taken, and the last card (2) would wait for 1: the setting is refused before any merge."""
+        self.port.order = [2, 1, 3]
+        before = self.ref()
+        with self.assertRaisesRegex(batch_delivery.Refused, "number order puts a card before its blocker"):
+            self.merge(self.task("one", 1), 1, order="number")
+        self.assertEqual((self.subjects(), self.ref()), ([], before))
+
     def test_the_checker_is_the_last_card_of_the_merge_order(self):
-        self.port.order = [2, 1]
+        self.port.order = [1, 2]
         project = SimpleNamespace(repo=self.repo, target="master", workflow=workflow.build(
             project={"grouping": {"order": "number"}}, project_name="a"))
         self.assertEqual(local_delivery.batch_of(project, 1, "a-1", self.port), {"branch": BRANCH, "checker": False})
@@ -78,6 +87,14 @@ class MemberOrder(GroupCase):
             local_delivery.batch_of(project, 2, "a-2", self.port)
         self.merge(self.task("one", 1), 1, order="number")
         self.assertEqual(local_delivery.batch_of(project, 2, "a-2", self.port), {"branch": BRANCH, "checker": True})
+
+    def test_a_card_is_not_taken_when_the_number_order_contradicts_the_blockers(self):
+        self.port.order = [2, 1]
+        project = SimpleNamespace(repo=self.repo, target="master", workflow=workflow.build(
+            project={"grouping": {"order": "number"}}, project_name="a"))
+        for number in (1, 2):
+            with self.assertRaisesRegex(kanban_run.KanbanError, "number order puts a card before its blocker"):
+                local_delivery.batch_of(project, number, f"a-{number}", self.port)
 
     def test_a_closed_earlier_member_does_not_hold_the_next(self):
         one, two = self.two()
