@@ -291,7 +291,7 @@ def open_task(project, state_dir, s, found, problems, note=""):
     created = json.loads(kanban_run.kanban(
         "create", f"{s['ref']} open items", "--body", "\n".join(body), "--assignee", s["worker"], "--workspace",
         f"dir:{s['worktree']}", "--parent", s["tasks"][-1], "--completion-contract", "local-only", "--max-runtime", "1h",
-        "--max-retries", str(kanban_run.MAX_BOARD_RETRIES), "--idempotency-key",
+        "--max-retries", str(project.workflow.limits.board.max_retries), "--idempotency-key",
         f"harness:{s['id']}:items{s['item_tasks']}", "--json"))
     s["tasks"].append(created["id"])
     s["phase"] = ITEMS_OPEN

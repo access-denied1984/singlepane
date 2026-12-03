@@ -41,7 +41,7 @@ class StopAll(unittest.TestCase):
     def test_every_task_the_board_can_block_is_blocked_and_remembered(self):
         board = Board({"t_run": ("running", None), "t_rdy": ("ready", None), "t_rev": ("review", None),
                        "t_todo": ("todo", None), "t_done": ("done", None), "t_blk": ("blocked", "a question")})
-        self.assertEqual(stopping.stop_all(board, self.path), ["t_rdy", "t_run"])
+        self.assertEqual(stopping.stop_all(board, self.path, grace=0.05, kill_wait=0.05), ["t_rdy", "t_run"])
         self.assertEqual(board.tasks["t_rev"][0], "review")
         self.assertEqual(board.tasks["t_todo"][0], "todo")
         self.assertEqual(board.tasks["t_run"], ("blocked", REASON))
@@ -51,7 +51,7 @@ class StopAll(unittest.TestCase):
 
     def test_start_resumes_only_what_stop_all_stopped(self):
         board = Board({"t_run": ("running", None), "t_blk": ("blocked", "a question")})
-        stopping.stop_all(board, self.path)
+        stopping.stop_all(board, self.path, grace=0.05, kill_wait=0.05)
         self.assertEqual(stopping.resume(board, self.path), ["t_run"])
         self.assertEqual(board.tasks["t_run"][0], "ready")
         self.assertEqual(board.tasks["t_blk"], ("blocked", "a question"))
@@ -59,16 +59,16 @@ class StopAll(unittest.TestCase):
 
     def test_a_stopped_task_blocked_again_for_another_reason_is_left_alone(self):
         board = Board({"t_run": ("running", None)})
-        stopping.stop_all(board, self.path)
+        stopping.stop_all(board, self.path, grace=0.05, kill_wait=0.05)
         board.tasks["t_run"] = ("blocked", "the orchestrator asks something")
         self.assertEqual(stopping.resume(board, self.path), [])
         self.assertEqual(board.tasks["t_run"][0], "blocked")
 
     def test_stop_all_twice_keeps_both_sets(self):
         board = Board({"t_a": ("running", None)})
-        stopping.stop_all(board, self.path)
+        stopping.stop_all(board, self.path, grace=0.05, kill_wait=0.05)
         board.tasks["t_b"] = ("ready", None)
-        stopping.stop_all(board, self.path)
+        stopping.stop_all(board, self.path, grace=0.05, kill_wait=0.05)
         self.assertEqual(controls.load(self.path)["stopped"], ["t_a", "t_b"])
 
 

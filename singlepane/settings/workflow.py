@@ -1,0 +1,217 @@
+"""The workflow document of a project: the numbers that steer how its work flows, built in layers.
+
+    shipped preset  <  the machine's `[defaults.workflow]`  <  the project's `[workflow]`
+
+A layer is a table of `limits.<group>.<key>` and `merge.<key>` values; the project's (and the machine's) table may also
+name `preset = "<name>"`, the shipped preset the layers above it override. The presets are `defaults/workflow.toml`.
+Every key has one entry in `SCHEMA` (its check); an unknown key or a value of the wrong type stops the load with the layer
+and the key in the message. Each effective value remembers the layer it came from (`Workflow.layer`).
+
+    `limits.events.*`      core/events.py: the retry of a failed event and how long a handled one stays in the inbox
+    `limits.verify.*`      core/kanban_run.py: the fix tasks a failed project check gets
+    `limits.board.*`       core/kanban_run.py: the board's retries and the unblocks of a crashed run
+    `limits.workers.*`     core/workers.py: how long a worker process has to end
+    `limits.run_events.*`  core/run_events.py: the ignored events a run remembers
+    `limits.reconcile.*`   the sleep gap of the reconcile pass
+    `limits.queue.*`       the order of a card the tracker gives no rank
+    `merge.*`              shown by `workflow show`; the merge condition reads it later
+"""
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+
+DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
+PRESETS_FILE = DEFAULTS / "workflow.toml"
+DEFAULT_PRESET = "default"
+PRESET_LAYER = "preset {name}"
+MACHINE_LAYER = "machine defaults"
+PROJECT_LAYER = "project {name}"
+
+
+class WorkflowError(Exception):
+    pass
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def integer(least):
+    def check(value):
+        if type(value) is not int or value < least:
+            raise ValueError(f"an integer from {least}, not {value!r}")
+        return value
+    return check
+
+
+def seconds(least, positive=False):
+    def check(value):
+        if not _number(value) or (value <= 0 if positive else value < 0):
+            raise ValueError(f"a number of {'more than 0' if positive else 'at least 0'}, not {value!r}")
+        return value
+    return check
+
+
+def choice(*names):
+    def check(value):
+        if value not in names:
+            raise ValueError(f"one of {', '.join(names)}, not {value!r}")
+        return value
+    return check
+
+
+def text(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"a non-empty text, not {value!r}")
+    return value
+
+
+def backoff(value):
+    if not isinstance(value, (list, tuple)) or not value or not all(_number(item) and item > 0 for item in value):
+        raise ValueError(f"a non-empty list of numbers of seconds above 0, not {value!r}")
+    return tuple(value)
+
+
+def requires(value):
+    bad = ValueError(f"a list of non-empty lists of texts such as [[\"reviewer:go\"]], not {value!r}")
+    if not isinstance(value, (list, tuple)) or not value:
+        raise bad
+    rows = []
+    for row in value:
+        if not isinstance(row, (list, tuple)) or not row or not all(isinstance(item, str) and item.strip() for item in row):
+            raise bad
+        rows.append(tuple(row))
+    return tuple(rows)
+
+
+# path -> check; the order is the order `workflow show` prints
+SCHEMA = {
+    "limits.events.backoff": backoff,
+    "limits.events.max_failures": integer(1),
+    "limits.events.keep_done": seconds(0),
+    "limits.verify.max_fixes": integer(0),
+    "limits.board.max_crash_unblocks": integer(0),
+    "limits.board.max_retries": integer(0),
+    "limits.workers.grace": seconds(0),
+    "limits.workers.kill_wait": seconds(0),
+    "limits.run_events.ignored_kept": integer(1),
+    "limits.reconcile.gap_factor": seconds(0, positive=True),
+    "limits.queue.order_fallback": choice("number", "created"),
+    "merge.mode": text,
+    "merge.approver": text,
+    "merge.requires": requires,
+    "merge.after_push": text,
+    "merge.on_reset": text,
+}
+PATHS = tuple(SCHEMA)
+SECTIONS = {".".join(path.split(".")[:n]) for path in PATHS for n in range(1, len(path.split(".")))}
+
+
+def flatten(table, layer, prefix=""):
+    """`{path: value}` of one layer's table, each value checked; the layer and the key are in every error."""
+    if not isinstance(table, dict):
+        raise WorkflowError(f"workflow: {layer}: {prefix or 'the workflow table'} must be a table, not {table!r}")
+    found = {}
+    for key, value in table.items():
+        path = f"{prefix}.{key}" if prefix else key
+        if path in SECTIONS:
+            found.update(flatten(value, layer, path))
+        elif path in SCHEMA:
+            try:
+                found[path] = SCHEMA[path](value)
+            except ValueError as error:
+                raise WorkflowError(f"workflow: {layer}: {path} must be {error}") from None
+        else:
+            raise WorkflowError(f"workflow: {layer}: unknown key {path}")
+    return found
+
+
+class Workflow:
+    """The effective document: `values` by dotted path, `layers` by dotted path, and the groups as attributes
+    (`workflow.limits.events.max_failures`, `workflow.merge.mode`)."""
+
+    def __init__(self, preset, values, layers):
+        self.preset, self.values, self.layers = preset, dict(values), dict(layers)
+        for root in ("limits", "merge"):
+            setattr(self, root, self._tree(root))
+
+    def _tree(self, root):
+        node = SimpleNamespace()
+        for path, value in self.values.items():
+            parts = path.split(".")
+            if parts[0] != root:
+                continue
+            here = node
+            for part in parts[1:-1]:
+                if not hasattr(here, part):
+                    setattr(here, part, SimpleNamespace())
+                here = getattr(here, part)
+            setattr(here, parts[-1], value)
+        return node
+
+    def layer(self, path):
+        return self.layers[path]
+
+    def rows(self):
+        """`[(path, value, layer)]` in the order of `SCHEMA`."""
+        return [(path, self.values[path], self.layers[path]) for path in PATHS]
+
+    def as_json(self):
+        def plain(value):
+            return [plain(item) for item in value] if isinstance(value, (tuple, list)) else value
+        return {path: {"value": plain(value), "layer": layer} for path, value, layer in self.rows()}
+
+
+def shipped(file=PRESETS_FILE):
+    """`{preset name: {path: value}}` of the presets that ship; a preset holds every key."""
+    with Path(file).open("rb") as handle:
+        raw = tomllib.load(handle)
+    presets = {}
+    for name, table in raw.get("presets", {}).items():
+        values = flatten(table, PRESET_LAYER.format(name=name))
+        lacking = [path for path in PATHS if path not in values]
+        if lacking:
+            raise WorkflowError(f"workflow: {PRESET_LAYER.format(name=name)}: lacks {', '.join(lacking)}")
+        presets[name] = values
+    return presets
+
+
+def _preset_name(table, layer):
+    name = table.get("preset")
+    if name is not None and not (isinstance(name, str) and name.strip()):
+        raise WorkflowError(f"workflow: {layer}: preset must be the name of a preset, not {name!r}")
+    return name
+
+
+def check(table, layer):
+    """Refuse one layer's table with a wrong key or value, before another layer can overlay it."""
+    _preset_name(table, layer)
+    flatten({key: value for key, value in table.items() if key != "preset"}, layer)
+
+
+def build(machine=None, project=None, project_name=None, presets=None):
+    """The document of one project (`project_name`), or of the machine alone (no `project`): the preset the project's
+    table names, else the machine's, else `default`; then the machine's layer; then the project's."""
+    presets = shipped() if presets is None else presets
+    machine, project = machine or {}, project or {}
+    machine_layer = MACHINE_LAYER
+    project_layer = PROJECT_LAYER.format(name=project_name)
+    named = _preset_name(project, project_layer) if project_name else None
+    named = named or _preset_name(machine, machine_layer) or DEFAULT_PRESET
+    if named not in presets:
+        where = project_layer if _preset_name(project, project_layer) else machine_layer
+        raise WorkflowError(f"workflow: {where}: preset {named!r} is not a preset; the presets are "
+                            f"{', '.join(sorted(presets))}")
+    values = dict(presets[named])
+    layers = dict.fromkeys(values, PRESET_LAYER.format(name=named))
+    for layer, table in ((machine_layer, machine), *(((project_layer, project),) if project_name else ())):
+        found = flatten({key: value for key, value in table.items() if key != "preset"}, layer)
+        values.update(found)
+        layers.update(dict.fromkeys(found, layer))
+    short = values["limits.events.max_failures"] - 1 - len(values["limits.events.backoff"])
+    if short > 0:
+        raise WorkflowError(
+            f"workflow: limits.events.backoff ({layers['limits.events.backoff']}) has {len(values['limits.events.backoff'])} "
+            f"delays but limits.events.max_failures ({layers['limits.events.max_failures']}) = "
+            f"{values['limits.events.max_failures']} needs {values['limits.events.max_failures'] - 1}")
+    return Workflow(named, values, layers)

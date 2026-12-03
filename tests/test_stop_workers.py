@@ -78,7 +78,7 @@ class Cleanup(unittest.TestCase):
 class EndWorkers(Cleanup):
     def test_worker_and_its_children_end_on_sigterm(self):
         proc, grandchild = self.spawn("plain")
-        reports = workers.end(workers.task_pids(shown_for(proc.pid)), grace=5)
+        reports = workers.end(workers.task_pids(shown_for(proc.pid)), grace=5, kill_wait=5)
         proc.wait(timeout=5)
         self.assertFalse(alive(proc.pid))
         self.assertFalse(alive(grandchild))
@@ -88,7 +88,7 @@ class EndWorkers(Cleanup):
     def test_a_worker_ignoring_sigterm_is_killed_after_the_timeout_and_the_message_says_so(self):
         proc, grandchild = self.spawn("ignore")
         started = time.monotonic()
-        reports = workers.end(workers.task_pids(shown_for(proc.pid)), grace=0.5)
+        reports = workers.end(workers.task_pids(shown_for(proc.pid)), grace=0.5, kill_wait=5)
         proc.wait(timeout=5)
         self.assertGreaterEqual(time.monotonic() - started, 0.5)
         self.assertFalse(alive(proc.pid))
@@ -115,12 +115,18 @@ class EndWorkers(Cleanup):
         self.assertEqual(workers.task_pids(shown), [])
 
     def test_the_caller_and_its_ancestors_are_never_ended(self):
-        reports = workers.end([(os.getpid(), token(os.getpid()))], grace=0.1)
+        reports = workers.end([(os.getpid(), token(os.getpid()))], grace=0.1, kill_wait=0.1)
         self.assertEqual(reports, [{"pid": os.getpid(), "how": "deferred"}])   # reported, never signalled
         self.assertTrue(alive(os.getpid()))
 
+    def test_the_wait_after_sigkill_is_the_one_asked_for(self):
+        from unittest import mock
+        with mock.patch.object(workers, "wait_gone", return_value=[]) as waited:
+            workers.end([], grace=0.25, kill_wait=1.5)
+        self.assertEqual([call.args[1] for call in waited.call_args_list], [0.25, 1.5])
+
     def test_no_pid_means_nothing_to_end(self):
-        self.assertEqual(workers.end([], grace=0.1), [])
+        self.assertEqual(workers.end([], grace=0.1, kill_wait=0.1), [])
 
 
 class StopAllEndsWorkers(Cleanup):
@@ -130,7 +136,7 @@ class StopAllEndsWorkers(Cleanup):
     def test_stop_all_ends_the_worker_prints_the_check_and_start_resumes_once(self):
         proc, grandchild = self.spawn("ignore")
         board, said = Board(shown_for(proc.pid)), []
-        stopped = stopping.stop_all(board, self.path, say=said.append, grace=0.5)
+        stopped = stopping.stop_all(board, self.path, say=said.append, grace=0.5, kill_wait=5)
         proc.wait(timeout=5)
         self.assertEqual(stopped, ["t_run"])
         self.assertFalse(alive(proc.pid))
@@ -147,10 +153,10 @@ class StopAllEndsWorkers(Cleanup):
         proc, _ = self.spawn("plain")
         board = Board(shown_for(proc.pid))
         real = workers.end
-        workers.end = lambda pids, grace, spare=None: [{"pid": proc.pid, "how": "alive"}]
+        workers.end = lambda pids, grace, kill_wait, spare=None: [{"pid": proc.pid, "how": "alive"}]
         self.addCleanup(setattr, workers, "end", real)
         with self.assertRaises(stopping.WorkerAlive) as raised:
-            stopping.stop_all(board, self.path, say=lambda line: None)
+            stopping.stop_all(board, self.path, say=lambda line: None, grace=0.1, kill_wait=0.1)
         self.assertIn(str(proc.pid), str(raised.exception))
         self.assertEqual(controls.load(self.path)["stopped"], ["t_run"])
 

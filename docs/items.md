@@ -113,7 +113,7 @@ them (the reviewer checks it).
 `kanban_run.deliver` (task and sync runs), `kanban_run.publish` (fix runs) and the local merge in
 `local_delivery` first re-collect their subjects (§3), then refuse when any item of the subjects is `open`, closed
 by a profile without `confirmed: true`, or the subject is `unreadable`. A refusal does not use `verify_failed`
-(no `MAX_VERIFY_FIXES` count): it creates a board task for the worker titled `<ref> open items` whose body lists
+(no `limits.verify.max_fixes` count): it creates a board task for the worker titled `<ref> open items` whose body lists
 the items, sets the phase `ITEMS_OPEN`, and the next pass continues as after a verify fix. After `max_item_returns` (§12)
 refusals in a row with the same open item set, each of those items gets a new `owner_question`
 ("returned <n> times: <the worker's last note>") and the run goes to `WAITING_OWNER`; the owner answers

@@ -135,12 +135,13 @@ def valid_record(key: str, record: Any) -> bool:
     deps = record.get("deps")
     if deps is not None and not (isinstance(deps, list) and all(isinstance(n, int) for n in deps)):
         return False
-    return record.get("updated_at") is None or valid_moment(record["updated_at"])
+    return all(record.get(field) is None or valid_moment(record[field]) for field in ("updated_at", "created_at"))
 
 
 def cache_record(issue: Mapping[str, Any]) -> dict[str, Any]:
     return {"number": int(issue["number"]), "title": issue.get("title") or "", "body": issue.get("body") or "",
             "state": issue.get("state", ""), "updated_at": issue.get("updated_at"),
+            "created_at": issue.get("created_at"),
             "labels": [{"id": int(label["id"]), "name": label.get("name", "")}
                        for label in issue.get("labels") or []],
             "deps": None}

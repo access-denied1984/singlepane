@@ -15,6 +15,7 @@ import singlepane
 from singlepane import cli
 from singlepane.core import controls, kanban_run
 from singlepane.settings import config
+from singlepane.settings import workflow
 
 PACKAGE = Path(singlepane.__file__).resolve()
 
@@ -28,7 +29,7 @@ def runs_in(tmp_path, count):
 
 
 def project_in(tmp_path):
-    return SimpleNamespace(name='p', repo=str(tmp_path), delivery='local', key='P', tracker='forgejo')
+    return SimpleNamespace(name='p', repo=str(tmp_path), delivery='local', key='P', tracker='forgejo', workflow=workflow.build())
 
 
 def sweep_of(tmp_path, project, **kw):

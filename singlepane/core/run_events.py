@@ -27,7 +27,6 @@ from ..adapters.github.git_tools import TargetError
 
 DELIVER_PHASES = ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING")
 ENDED = ("DECLINED", "SYNCED", "NO_CHANGES", "PREPARE_FAILED")      # nothing left to do, nothing to reconcile
-IGNORED_KEPT = 20
 UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, kanban_run.KanbanError)
 
 
@@ -149,11 +148,11 @@ class Handlers:
             return False
         return True
 
-    def ignore(self, state_dir, s, record):
+    def ignore(self, project, state_dir, s, record):
         """An event the run's phase has no transition for is recorded on the run and changes nothing."""
         seen = [*(s.get("ignored_events") or []), {"id": record["id"], "kind": record["kind"], "phase": s["phase"],
                                                    "at": now_text()}]
-        kanban_run.write(state_dir, s, ignored_events=seen[-IGNORED_KEPT:])
+        kanban_run.write(state_dir, s, ignored_events=seen[-project.workflow.limits.run_events.ignored_kept:])
 
     # ---- board.task_done
 
@@ -163,7 +162,7 @@ class Handlers:
             return
         project, state_dir, notify, s = found
         if s["phase"] not in DELIVER_PHASES:
-            self.ignore(state_dir, s, record)
+            self.ignore(project, state_dir, s, record)
             return
         self.deliver(project, state_dir, s, self.latest(project, notify), notify)
 
@@ -233,21 +232,31 @@ class Handlers:
             info = self.use("pr_view")(project.repo, kanban_run.pr_url(s))
         except (subprocess.CalledProcessError, OSError, ValueError):
             return
-        write, move = kanban_run.write, kanban_run.move
+        write = kanban_run.write
         if info.get("state") == "OPEN":
             if info.get("headRefOid") and (s.get("pr") or {}).get("head") != info["headRefOid"]:
                 write(state_dir, s, pr=kanban_run.with_head(s, info["headRefOid"]))        # a push the run did not make
             if (s.get("step") or {}).get("name") != "merge_wait":
                 write(state_dir, s, step="merge_wait", expect="approval, green checks and the owner's Yes")
+            merged = False
             try:
-                if kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
-                                             self.use("retarget")):
-                    kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"), self.use("merge"), latest)
+                merged = kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
+                                                   self.use("retarget")) \
+                    and kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"),
+                                               self.use("merge"), latest)
             except (subprocess.CalledProcessError, OSError) as error:
                 notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
+            if merged:        # our own merge is recorded and followed now, not by a later pass
+                self.finish_merge(project, state_dir, s, {**info, "state": "MERGED"}, latest, notify)
             return
         if info.get("state") != "MERGED":
             return
+        self.finish_merge(project, state_dir, s, info, latest, notify)
+
+    def finish_merge(self, project, state_dir, s, info, latest, notify):
+        """A merged PR of the run: the run ends `MERGED`, its card moves and the clone follows. Called right after
+        our own merge as well, so the clone does not wait for a later pass to see it."""
+        write, move = kanban_run.write, kanban_run.move
         if projection.applies(project) and not info.get("headRefOid") \
                 and projection.verified_merge({**info, "headRefOid": "-"}, s, (projection.final_target(s), latest)):
             alarms.report(f"{s['id']}: the merged PR shows no head yet, read again by the next sweep")
@@ -438,10 +447,11 @@ def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop
              retry_given_up=False):
     """Dispatches the inbox of the projects' state dirs until a pass handles nothing (the events a handler emits are
     handled by the next pass). `only(key)`: whether the lock key may run (the others are left for their own dispatcher).
-    An event that fails five times is told to the owner and gets an open item on its run; `retry_given_up` (the
+    An event that fails `max_failures` times (the project's) is told to the owner and gets an open item on its run; `retry_given_up` (the
     explicit `events run`) tries such events again and closes the item of one that works."""
     dirs = [state_dir_of(project.repo) for project in projects]
     by_name = {project.name: project for project in projects}
+    events_limits = {str(state_dir_of(project.repo)): project.workflow.limits.events for project in projects}
 
     def give_up(record, error, attempts):
         project = by_name.get(record["project"])
@@ -465,7 +475,7 @@ def dispatch(projects, state_dir_of, table, notify, *, workers=1, now=None, stop
             return True
         return False
     for _ in range(5):
-        done = events.dispatch(dirs, table, workers=workers, now=now, stop=asked if stop is not None else None, give_up=give_up,
+        done = events.dispatch(dirs, table, limits_of=lambda state_dir: events_limits[str(state_dir)], workers=workers, now=now, stop=asked if stop is not None else None, give_up=give_up,
                                schedule=schedule, report=alarms.report, only=only, retry_given_up=retry_given_up,
                                recovered=recovered)
         handled += done

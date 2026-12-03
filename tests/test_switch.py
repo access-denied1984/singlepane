@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane import cli  # noqa: E402
 from singlepane.core import controls, modes, stopping  # noqa: E402
+from singlepane.settings import config  # noqa: E402
 
 
 class Switch(unittest.TestCase):
@@ -20,7 +21,7 @@ class Switch(unittest.TestCase):
     def press(self, button):
         with mock.patch.object(stopping, "stop_all", return_value=["t_1"]) as stop_all, \
                 mock.patch.object(stopping, "resume", return_value=["t_1"]) as resume:
-            cli.run_switch(button, None, self.mode, self.controls)
+            cli.run_switch(button, config.Machine({}, {}, None, {}), self.mode, self.controls)
         return stop_all.called, resume.called
 
     def test_stop_then_start_brings_the_window_back(self):

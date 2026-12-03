@@ -205,3 +205,38 @@ def test_github_blockers_of_two_repositories_read_as_a_found_card():
     server.blocked_by[2] = [1, issue(5, repo="o/other")]
     got = github(server).read_card(2)
     assert isinstance(got, Found) and got.record["depends_on"] == [1, "o/other#5"]
+
+
+# ---- the order of a card the tracker gives no rank: the project's `queue.order_fallback`
+
+def test_a_card_with_no_rank_is_ordered_by_its_creation_when_the_project_says_so():
+    assert card_record(7, "open", "T", "B", created="2026-12-01T10:00:00Z", order_fallback="created")["order"] == \
+        "2026-12-01T10:00:00Z"
+    assert card_record(7, "open", "T", "B", created="2026-12-01T10:00:00Z")["order"] == 7
+    assert card_record(7, "open", "T", "B", order=2.5, created="2026-12-01T10:00:00Z", order_fallback="created")["order"] == 2.5
+    assert card_record(7, "open", "T", "B", order_fallback="created")["order"] == 7      # no creation time read: the number
+
+
+def project_ordered_by_creation(**base):
+    from singlepane.settings import workflow
+    document = workflow.build(project={"limits": {"queue": {"order_fallback": "created"}}}, project_name="p")
+    return config.Project(**{**dict(name="p", repo="/nowhere", key="SP", tracker="github", delivery="preview"), **base},
+                          workflow=document)
+
+
+def test_github_orders_by_creation_when_the_project_says_so():
+    server = Server().add(issue(2, "Card", created_at="2026-11-30T09:00:00Z"))
+    client = issues_client.GitHubIssues(project_ordered_by_creation(), "o/r", lambda: "test-token", server)
+    assert client.read_card(2).record["order"] == "2026-11-30T09:00:00Z"
+
+
+def test_forgejo_orders_by_creation_when_the_project_says_so():
+    class Created(Answers):
+        def __init__(self, routes):
+            Forgejo.__init__(self, API, "token", order_fallback="created")
+            self.routes = routes
+    client = Created({("GET", "/issues/4"): forgejo_issue(created_at="2026-11-30T09:00:00Z"),
+                      ("GET", "/issues/4/dependencies"): []})
+    assert client.read_card(4).record["order"] == "2026-11-30T09:00:00Z"
+    assert Answers({("GET", "/issues/4"): forgejo_issue(created_at="2026-11-30T09:00:00Z"),
+                    ("GET", "/issues/4/dependencies"): []}).read_card(4).record["order"] == 4
