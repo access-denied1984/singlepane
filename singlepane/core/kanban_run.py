@@ -2078,7 +2078,9 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
     else:
         go_on, left = list(findings), []
     noted = [{"finding": f, "decision": "noted"} for f in left]
-    decided = [] if verdict is None else [{"role": role.name, "verdict": verdict, "at": stamp(),
+    # a reset's task is a result of the board already (`board_results`), not a decision stored on the run
+    reset_task = source in {r.get("task") for r in (s.get("resets") or {}).values()}
+    decided = [] if verdict is None or reset_task else [{"role": role.name, "verdict": verdict, "at": stamp(),
                                            "head": meta["head"] if isinstance(meta.get("head"), str) and meta["head"]
                                            else git(s["worktree"], "rev-parse", "HEAD")}]
     base = {"rounds": rounds, "route_wait": None, "route": {"role": role.name, "verdict": verdict, "summary": summary},
@@ -2365,6 +2367,8 @@ def reset_review(project, state_dir, s, flow, previous, head, number=None, pick=
         "--idempotency-key", f"harness:{s['id']}:reset:{head[:12]}", "--json"))
     write(state_dir, s, resets={**resets, head: {**entry, "task": created["id"], "profile": profile}},
           attempt={"role": role, "board_task": created["id"]}, step="merge_wait",
+          **({"route_wait": {"role": role, "task": created["id"], "source": created["id"], "origin": created["id"],
+                             "findings": None}} if found.trigger == "event" else {}),
           expect="approval, green checks and the owner's Yes")
 
 

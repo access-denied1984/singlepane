@@ -161,6 +161,9 @@ class Handlers:
         if found is None:
             return
         project, state_dir, notify, s = found
+        if s["phase"] == "PR_OPEN" and s.get("route_wait"):     # a role the head's reset started finished
+            self.watch_pr(project, state_dir, s, self.latest(project, notify), notify)
+            return
         if s["phase"] not in DELIVER_PHASES:
             self.ignore(project, state_dir, s, record)
             return
@@ -233,6 +236,18 @@ class Handlers:
         except (subprocess.CalledProcessError, OSError, ValueError):
             return
         write = kanban_run.write
+        if info.get("state") == "OPEN" and s.get("route_wait"):
+            # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
+            try:
+                waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
+            except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+                alarms.report(f"{s['id']}: the result of the role of the reset not followed: {error}")
+                return
+            s = kanban_run.load(state_dir, s["id"])
+            if s["phase"] != "PR_OPEN":
+                self.changed[s["id"]] = s["phase"]
+            if waits:
+                return
         if info.get("state") == "OPEN":
             if info.get("headRefOid") and (s.get("pr") or {}).get("head") != info["headRefOid"]:
                 write(state_dir, s, pr=kanban_run.with_head(s, info["headRefOid"]))        # a push the run did not make

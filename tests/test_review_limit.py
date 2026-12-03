@@ -675,6 +675,61 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.picked[-1][1], "auditor")
         self.assertEqual(self.state()["attempts"][-1]["role"], "auditor")
 
+    # ---- the result of an event role follows the workflow in the real event path
+
+    def reset_run(self):
+        spec = self.lean()
+        spec["auditor"] = {"brief": "roles/qa.md", "trigger": "event", "round_limit": 1,
+                           "verdicts": [{"name": "clean", "effect": "positive"}, {"name": "dirty", "effect": "negative"}],
+                           "on": {"clean": "deliver", "dirty": "owner"}, "on_limit": "owner"}
+        self.project = self.project_with(spec)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w1", reviewer="c1")
+        kanban_run.write(self.state_dir, s, phase="PR_OPEN", pr={"number": 9, "head": "b" * 40, "url": "https://x/pull/9"})
+        flow = SimpleNamespace(on_reset="auditor:delta")
+        kanban_run.reset_review(self.project, self.state_dir, self.state(), flow, "a" * 40, "b" * 40, 9, self.pick)
+        self.task = self.state()["resets"]["b" * 40]["task"]
+
+    def resume(self):
+        from singlepane.core import events, run_events
+        info = {"state": "OPEN", "headRefOid": "b" * 40, "baseRefName": "master", "reviewDecision": "", "reviews": []}
+        handlers = run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                       self.sent.append, pr_view=lambda repo, url: info, gate=lambda *a, **k: "no",
+                                       latest_release=lambda project: "master", pick=self.pick)
+        handlers.board_task_done(events.event("test", "board.task_done", "p", "run:nt-7", {"task": self.task},
+                                              run="nt-7"))
+        handlers.run_resume(events.event("test", "run.resume", "p", "run:nt-7", {}, run="nt-7"))
+        return handlers
+
+    def test_an_event_roles_negative_verdict_follows_its_route_to_the_owner(self):
+        self.reset_run()
+        self.assertEqual(self.state()["route_wait"]["task"], self.task)
+        self.resume()                                                       # the task is not done: the run waits
+        self.assertEqual(self.state()["phase"], "PR_OPEN")
+        self.board_set(self.task, "done", runs=[completed("boss", "dirty", ["x.py:1 leaks"], summary="Dirty.")])
+        self.resume()
+        s = self.state()
+        self.assertEqual((s["phase"], s["route_wait"]), ("WAITING_OWNER", None))
+        self.assertEqual([r["verdict"] for r in s["role_results"]], ["dirty"])
+        self.assertIn("route:" + self.task, [i["id"] for i in self.owner_items()["items"]])
+
+    def test_an_event_role_without_a_verdict_is_a_failed_attempt_and_reaches_on_limit(self):
+        self.reset_run()
+        self.board_set(self.task, "done", runs=[{"profile": "boss", "outcome": "completed", "summary": "Fine.",
+                                                  "metadata": {}}])
+        self.resume()
+        s = self.state()
+        self.assertEqual(s["rounds"], {"auditor": 1})
+        self.assertEqual(s["phase"], "WAITING_OWNER")                       # round_limit 1, on_limit owner
+        self.assertEqual([r["verdict"] for r in s["role_results"]], [None])
+
+    def test_an_event_roles_positive_verdict_is_stored_and_the_run_goes_on(self):
+        self.reset_run()
+        self.board_set(self.task, "done", runs=[completed("boss", "clean", summary="Clean.")])
+        self.resume()
+        s = self.state()
+        self.assertEqual((s["phase"], s["route_wait"]), ("PR_OPEN", None))
+        self.assertEqual([r["verdict"] for r in s["role_results"]], ["clean"])
+
 
 if __name__ == "__main__":
     unittest.main()
