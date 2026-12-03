@@ -157,7 +157,7 @@ def board_with_events(tmp_path, comments, events):
         conn.execute('CREATE TABLE task_comments (id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)')
         conn.execute('CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, run_id INTEGER, kind TEXT NOT NULL, payload TEXT, created_at INTEGER NOT NULL)')
         conn.executemany('INSERT INTO task_comments VALUES (?,?,?,?,?)', comments)
-        conn.executemany('INSERT INTO task_events (task_id, kind, created_at) VALUES (?,?,?)', events)
+        conn.executemany('INSERT INTO task_events (task_id, kind, created_at, payload) VALUES (?,?,?,?)', [(e + (None,))[:4] for e in events])
     return db
 
 
@@ -249,3 +249,40 @@ def test_comments_that_do_not_match_the_commented_events_close_nothing(tmp_path)
     db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100), (6, 't_1', 'owner', 'note', 101)],
                            [('t_1', 'commented', 100), ('t_1', 'review_requested', 150)])
     assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'open'
+
+
+SPECIFIED = 'Specified — updated title and promoted to todo.'
+
+
+INVALIDATED = "Invalidated: ancestor t_0 was reopened; retracted from 'done' to 'todo' (will resume via 'ready')."
+
+
+def test_a_service_comment_before_the_answer_does_not_stop_the_handoff_from_closing_it(tmp_path):
+    db = board_with_events(tmp_path, [(4, 't_1', 'board', SPECIFIED, 90), (5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'specified', 90), ('t_1', 'commented', 100), ('t_1', 'review_requested', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
+
+
+def test_a_service_comment_after_the_answer_does_not_stop_the_handoff_from_closing_it(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100), (6, 't_1', 'board', INVALIDATED, 100)],
+                           [('t_1', 'commented', 100), ('t_1', 'descendant_invalidated', 100),
+                            ('t_1', 'review_requested', 100)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
+
+
+def test_an_earlier_handoff_does_not_close_the_answer_around_service_comments(tmp_path):
+    db = board_with_events(tmp_path, [(4, 't_1', 'board', SPECIFIED, 100), (5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'review_requested', 100), ('t_1', 'specified', 100), ('t_1', 'commented', 100)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'open'
+
+
+def test_a_comment_of_another_author_than_the_commented_event_is_not_placed(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'commented', 100, '{"author": "someone", "len": 99}'), ('t_1', 'review_requested', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'open'
+
+
+def test_a_commented_event_of_the_same_author_places_the_comment(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'commented', 100, '{"author": "owner", "len": %d}' % len(ANSWER)), ('t_1', 'review_requested', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'

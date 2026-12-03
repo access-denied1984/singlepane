@@ -163,13 +163,29 @@ def _block_answer(task, body):
     return f'harness:blocked:{task}' in body
 
 
+SERVICE_COMMENTS = ('Specified — updated ', 'Invalidated: ancestor ')
+
+
 def _placed(conn, task, comments):
     """The task's events and the event of each comment. Times have one-second resolution, so a comment is placed among
-    the events by order: the board appends one `commented` event in the transaction of each comment. When the counts
-    differ the order is not confirmed and no comment is placed."""
-    events = conn.execute('SELECT id, kind FROM task_events WHERE task_id = ? ORDER BY id', (task,)).fetchall()
-    posted = [ident for ident, kind in events if kind == 'commented']
-    return events, (dict(zip((c[0] for c in comments), posted)) if len(posted) == len(comments) else {})
+    the events by order. The board appends one `commented` event (author, length) in the transaction of a comment
+    written by `add_comment`; its own service comments (a triage specification, the invalidation of a descendant) are
+    inserted without that event and are skipped by their fixed text. A comment is placed only when every remaining
+    comment pairs with a `commented` event of the same author and a length that fits; otherwise no comment is placed."""
+    rows = conn.execute('SELECT id, kind, payload FROM task_events WHERE task_id = ? ORDER BY id', (task,)).fetchall()
+    events = [(ident, kind) for ident, kind, _ in rows]
+    posted = [(ident, payload) for ident, kind, payload in rows if kind == 'commented']
+    written = [c for c in comments if not c[2].startswith(SERVICE_COMMENTS)]
+    if len(posted) != len(written):
+        return events, {}
+    for (_, payload), (_, author, body, _) in zip(posted, written):
+        try:
+            data = json.loads(payload) if payload else None
+        except ValueError:
+            return events, {}
+        if data is not None and (str(data.get('author', '')).strip() != author or data.get('len', len(body)) < len(body)):
+            return events, {}
+    return events, {c[0]: ident for (ident, _), c in zip(posted, written)}
 
 
 def collect_runs(store, runs, db):
