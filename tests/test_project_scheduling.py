@@ -79,8 +79,10 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
         controls.update(controls_file, policy={'priority': ['cards', 'pr_fixes']})
     events = []
     counts = {'a': initial, 'b': 0}
-    def fixes(machine, budget, notify, mode, project=None):
+    def feed(machine, mode, project=None):
         events.append(('collect', project))
+        return []
+    def fixes(machine, budget, notify, mode, project=None):
         if budget:
             events.append(('fix', project))
             counts[project] += 1
@@ -99,7 +101,7 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
                (cli, 'state_dir_of', lambda repo: __import__('pathlib').Path(repo)),
                (cli, 'active_runs', lambda machine, project=None: sum(counts.values()) if project is None else counts[project]),
                (cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}),
-               (cli, 'start_pr_fixes', fixes), (cli, 'tracker_for', lambda p: None),
+               (cli, 'start_pr_fixes', fixes), (cli, 'feed_pr_fixes', feed), (cli, 'tracker_for', lambda p: None),
                (cli, 'pick_pair', lambda *a: ('w', 'r')),
                (cli.planning, 'build_port', lambda p: object()),
                (cli.planning, 'plan', lambda *a, **kw: planned),

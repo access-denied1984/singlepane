@@ -193,7 +193,8 @@ class FixCountsForTheInterval(unittest.TestCase):
         from unittest import mock
         from singlepane import cli
         from singlepane.core import modes
-        project = mock.Mock(delivery="pr", key="nt", repo="/r", name="p")
+        project = mock.Mock(delivery="pr", key="nt", repo="/r")
+        project.name = "p"
         machine = mock.Mock(projects={"p": project})
         with tempfile.TemporaryDirectory() as tmp:
             def collect(project, store):
@@ -206,6 +207,7 @@ class FixCountsForTheInterval(unittest.TestCase):
                     mock.patch.object(cli, "pick_pair", return_value=("w", "r")), \
                     mock.patch.object(cli, "tracker_for"), \
                     mock.patch.object(modes, "started") as started:
+                cli.feed_pr_fixes(machine, Path(tmp) / "mode.json")
                 self.assertEqual(cli.start_pr_fixes(machine, 1, lambda text: None, Path(tmp) / "mode.json"), 1)
             self.assertEqual(started.call_count, 1)
 

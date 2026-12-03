@@ -36,7 +36,22 @@ def gh_query(repo, document, **variables):
     return graphql_data(gh(*args, cwd=repo))
 
 
-def collect_and_start(store, collect, start, budget, recover=None):
+def _live_fixes(runs):
+    return {r.get('pr_number') for r in runs if r.get('kind') == 'fix' and r.get('phase') not in FINISHED}
+
+
+def _needs_fix(store, number):
+    try:
+        data = store.read(f'pr:{number}')
+    except KeyError:
+        return False
+    return not data.get('unreadable') and any(
+        i['status'] == 'open' and i['source'] in ('thread_comment', 'conversation', 'review') for i in data['items'])
+
+
+def detect_fixes(store, collect):
+    """The pull requests that need a fix: `collect()` reads their items, and a PR with an open item to answer and no
+    live fix run is one. Decides nothing about starting."""
     from .kanban_run import run_files
     state_dir = store.directory.parent
     store.directory.mkdir(parents=True, exist_ok=True)
@@ -45,21 +60,29 @@ def collect_and_start(store, collect, start, budget, recover=None):
         old = state_dir / 'pr-fixes-seen.json'
         if old.exists():
             old.replace(state_dir / 'pr-fixes-seen.json.retired')
+        live = _live_fixes([json.loads(path.read_text()) for path in run_files(state_dir)])
+        return [number for number in collect() if number not in live and _needs_fix(store, number)]
+
+
+def start_fixes(store, numbers, start, budget, recover=None):
+    """Starts the fix of the given pull requests, at most `budget`, and recovers a fix whose start was cut short. A PR
+    that has a live fix run or no open item left is skipped."""
+    from .kanban_run import run_files
+    state_dir = store.directory.parent
+    store.directory.mkdir(parents=True, exist_ok=True)
+    with (store.directory / '.collect.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         runs = [json.loads(path.read_text()) for path in run_files(state_dir)]
         if recover is not None:
             for run in runs:
                 if run.get('kind') == 'fix' and run.get('phase') == 'PREPARE' and not run.get('tasks') and 'brief_pr' in run:
                     recover(run)
-        numbers = collect()
-        live = {r.get('pr_number') for r in runs if r.get('kind') == 'fix' and r.get('phase') not in FINISHED}
+        live = _live_fixes(runs)
         count = 0
         for number in numbers:
             if count >= budget:
                 break
-            data = store.read(f'pr:{number}')
-            if number not in live and not data.get('unreadable') and any(
-                    i['status'] == 'open' and i['source'] in ('thread_comment', 'conversation', 'review')
-                    for i in data['items']):
+            if number not in live and _needs_fix(store, number):
                 start(number)
                 live.add(number)
                 count += 1

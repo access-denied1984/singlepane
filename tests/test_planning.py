@@ -308,6 +308,7 @@ class Tick(ForgejoGraph):
                 mock.patch.object(cli, "active_runs", return_value=0), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
                 mock.patch.object(cli, "start_pr_fixes", return_value=0), \
+                mock.patch.object(cli, "feed_pr_fixes", return_value=[]), \
                 mock.patch.object(cli, "sync_stacks", forbidden), \
                 mock.patch.object(cli.stack_sync, "run", forbidden), \
                 mock.patch("builtins.print", side_effect=lambda *a, **k: calls.append(a[0] if a else "")):
@@ -381,6 +382,7 @@ class PullRequestQueue(unittest.TestCase):
                 mock.patch.object(cli, "active_runs", return_value=active), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
                 mock.patch.object(cli, "start_pr_fixes", return_value=0), \
+                mock.patch.object(cli, "feed_pr_fixes", return_value=[]), \
                 mock.patch.object(cli.workers, "reconcile"), \
                 mock.patch.object(cli.kanban_run, "sweep", return_value={}), \
                 mock.patch.object(cli.kanban_run, "start", side_effect=lambda *a, **k: started.append((a[1], k["on_prs"]))), \
