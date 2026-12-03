@@ -6,8 +6,9 @@ What one step is:
 
 1. The harness asks the project's stand (port `stand`, the adapter the project's `stand` settings name) for a lease
    for the time of the step, under an idempotency key of the step's own; what the stand hands out goes into the QA's
-   brief. The lease id, the key and `lease_until` (when the stand names it) are stored on the step before the QA's task
-   exists: a restart in between asks the stand for the lease's status instead of allocating again.
+   brief. The lease is stored on the step by the port's lease store (ports/stand_leases.py): the key and `requested`
+   before the request, the answer (id, `lease_until`) after it. A restart in between repeats an unanswered request under
+   the same key, or asks the stand for the lease's status instead of allocating again.
 2. The harness creates a board task for the role `qa` (roles/qa.md), run by an open pool's profile chosen like the
    reviewer's (`assign.pick_qa`), one that is neither the author nor the reviewer of the run or of its batch when another is open. The QA walks the scenario on the head named in the brief and ends with
    `kanban_complete(metadata={"verdict": "pass" | "fail", "sha": <head>, "evidence": [...]})`.
@@ -25,9 +26,10 @@ import json
 from dataclasses import dataclass
 
 from ..ports import stand as stand_port
+from ..ports import stand_leases
 from ..settings import config
+from . import stand_route
 
-ALLOCATE_TRIES = 3      # one allocate and its repeats under the same key while its outcome stays unknown
 TTL = 1800            # seconds an Allocation lives without a heartbeat: longer than the pause between two passes
 
 
@@ -78,6 +80,8 @@ class BoardQa:
         self.save = save or (lambda s: kanban_run.write(state_dir, s))
         adapter, options, self.resources = config.stand_settings(project)
         self.stand = stand or stand_port.build(adapter, {**options, **({"http": http} if http else {})})
+        self.leases = stand_leases.Leases(self.stand, lambda: self.save(self.run),
+                                          stand_route.route_for(project, state_dir, run))
 
     # -- the stand
 
@@ -88,18 +92,21 @@ class BoardQa:
         return sum(1 for old in self.run.get("qa_history", [])
                    if (old.get("sha"), old.get("stage")) == (head, stage) and old.get("allocation"))
 
-    def allocate(self, head, stage):
-        """`(offer, key)`: the lease the stand gives for this step, or `(None, key)` when the project has no stand. An
-        outcome the stand leaves unknown (it did not answer, or answered with a server error) is asked again under the
-        same key: the stand hands back the lease it made. A refusal is final."""
+    def run_of(self, stage):
+        return {**self.run, "stage": stage}
+
+    def allocate(self, record, head, stage):
+        """The lease the stand gives for this step, stored on `record` (`None`: the project has no stand). An outcome
+        the stand leaves unknown (it did not answer, or answered with a server error) is asked again under the same
+        key, and again after a restart: the stand hands back the lease it made. A refusal is final."""
         key = f"harness:{self.run['id']}:{stage}:{head}:{self.attempt(head, stage)}"
-        run = {**self.run, "stage": stage, "idempotency_key": key}
-        for left in range(ALLOCATE_TRIES - 1, -1, -1):
-            try:
-                return self.stand.allocate(run, head, self.resources), key
-            except stand_port.StandError as error:
-                if error.kind == "refused" or not left:
-                    raise QaError(f"project {self.project.name}: {error}") from error
+        return self.request(lambda: self.leases.acquire(record, self.run_of(stage), head, self.resources, key))
+
+    def request(self, ask):
+        try:
+            return ask()
+        except stand_port.StandError as error:
+            raise QaError(f"project {self.project.name}: {error}") from error
 
     def beat(self, record):
         """Extends the lease of a step: True while the stand knows it, False once it is gone. A refusal or an
@@ -115,31 +122,28 @@ class BoardQa:
     def release(self, record):
         """`released` once the stand confirms the release; the stand's word, never a request's status, closes a lease.
         `unconfirmed` clears by itself (settling, unreadable); `blocked` names cleanup blockers."""
-        try:
-            return self.stand.release(record["allocation"])
-        except (stand_port.StandError, QaError):
-            return "unconfirmed"
+        return self.leases.release(record, self.run_of(record["stage"]), self.resources)
 
     def confirm(self, record):
         """Raises unless the stand confirmed the release: `AllocationOpen` for what clears by itself (retried by the
         next pass), `CleanupBlocked` for cleanup blockers the stand names."""
         outcome = self.release(record)
+        name = record.get("allocation") or record["lease"]["idempotency_key"]
         if outcome == "blocked":
-            raise CleanupBlocked(f"allocation {record['allocation']}: the stand names cleanup blockers")
+            raise CleanupBlocked(f"allocation {name}: the stand names cleanup blockers")
         if outcome != "released":
-            raise AllocationOpen(f"allocation {record['allocation']} is not closed: the release is not confirmed")
+            raise AllocationOpen(f"allocation {name} is not closed: the release is not confirmed")
 
     def close(self, record):
         """Releases the lease of a step (once). `closed` is written only after the stand confirmed the release; an
         unconfirmed one is `AllocationOpen` and the step stays open, so the next pass releases again."""
-        if record.get("allocation") and not record.get("closed"):
+        if record.get("lease") and not record.get("closed"):
             self.confirm(record)
             record["closed"] = True
             self.save(self.run)
 
     def finalize(self, record):
-        allocation = record.get("allocation")
-        if not allocation or record.get("cleanup_verified"):
+        if not record.get("lease") or record.get("cleanup_verified"):
             return
         self.confirm(record)
         record["closed"] = record["cleanup_verified"] = True
@@ -183,16 +187,28 @@ class BoardQa:
 
     def start(self, head, stage):
         profile = self.qa_profile()
-        offer, key = self.allocate(head, stage)
         record = {"sha": head, "stage": stage, "profile": profile}
+        self.run["qa"] = record        # the lease is written on it before the request goes out
+        try:
+            offer = self.allocate(record, head, stage)
+        except QaError:
+            if "lease" not in record:  # a refusal leaves nothing to find again
+                self.run.pop("qa", None)
+                self.save(self.run)
+            raise
+        self.adopt(record, offer)
+        return self.launch(record, head, stage)
+
+    def adopt(self, record, offer):
+        """The brief and the checkpoint read the lease from the step's own fields."""
         if offer:
-            # the lease is on the step before the QA's task exists: a restart between the two finds it by its id
-            record.update(allocation=offer["id"], idempotency_key=key, lease_until=offer.get("lease_until"),
+            lease = record["lease"]
+            record.update(allocation=lease["lease_id"], idempotency_key=lease["idempotency_key"],
+                          lease_until=lease["lease_until"],
                           answer={"allocation": offer.get("allocation") or {"id": offer["id"]},
                                   "resources": offer.get("resources", [])})
             self.run["qa"] = record
             self.save(self.run)
-        return self.launch(record, head, stage)
 
     def launch(self, record, head, stage):
         """Creates the QA's task for a step that holds its lease (or needs none)."""
@@ -222,24 +238,24 @@ class BoardQa:
         return record
 
     def recover(self, record, head, stage):
-        """A step that holds a lease and no task: the run stopped between the two. The stand's word decides: an active
-        lease is used again (nothing is allocated twice), a gone one is replaced under a new key, an unreadable one is
-        neither."""
+        """A step that holds a lease and no task: the run stopped between the two. The port decides on the stand's
+        word: an unanswered request is repeated under its key, an active lease is used again (nothing is allocated
+        twice), a gone one is released and replaced under a new key, an unreadable one is neither."""
         try:
-            state = self.stand.status(record["allocation"])
-        except (stand_port.StandError, QaError):
-            state = "unknown"
-        if state == "active":
+            action, offer = self.leases.recover(record, self.run_of(stage), head, self.resources)
+        except stand_leases.ReleaseOpen as error:
+            raise (CleanupBlocked if error.outcome == "blocked" else AllocationOpen)(str(error)) from error
+        except stand_port.StandError as error:
+            raise QaError(str(error)) from error
+        if action == "reuse":
+            self.adopt(record, offer)
             self.launch(record, head, stage)
-        elif state == "gone":
-            self.close(record)       # a lost lease is not a cleaned one: the read-back first, else AllocationOpen
-            self.run.setdefault("qa_history", []).append({**record, "voided": "the lease was gone after a restart"})
-            self.run.pop("qa", None)
-            self.save(self.run)
-            self.start(head, stage)
-        else:
-            raise QaError(f"allocation {record['allocation']} of the check of {head[:9]} cannot be confirmed after a "
-                          f"restart ({state}): it is neither used again nor replaced until the stand answers")
+            return
+        record["closed"] = True
+        self.run.setdefault("qa_history", []).append({**record, "voided": "the lease was gone after a restart"})
+        self.run.pop("qa", None)
+        self.save(self.run)
+        self.start(head, stage)
 
     # -- one pass
 
@@ -259,7 +275,7 @@ class BoardQa:
             self.void(record, f"superseded by {stage} {head[:9]}")
             record = None
         if record is not None and not record.get("task"):
-            if record.get("allocation"):
+            if record.get("lease"):
                 self.recover(record, head, stage)
                 return None
             self.run.pop("qa", None)

@@ -16,7 +16,7 @@ exclusive `fcntl` lock on `<state dir>/items/<subject>.lock`, written atomically
 Item {
   id:          str        # comment:<databaseId> | review:<databaseId> | decision:<task id>:<task_comments.id>
   subject:     str        # pr:<number> | run:<run id>
-  source:      thread_comment | conversation | review | decision | event   # event: an event of the run the inbox gave up (docs/events.md)
+  source:      thread_comment | conversation | review | decision | event | stand   # event: an event of the run the inbox gave up (docs/events.md); stand: a stand lease the stand cannot confirm (docs/README.md)
   ref:         str        # GitHub URL of the comment/review; "board:<task id>" for a decision
   thread:      str|null   # GraphQL id of the review thread (thread_comment only); replies go there
   author:      str

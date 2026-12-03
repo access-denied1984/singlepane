@@ -6,6 +6,7 @@ import unittest
 from test_qa_step import HEAD, OTHER, POLICY, RESOURCES, SCOPE, StepCase
 
 from singlepane.core import qa_step
+from singlepane.core.items import Store
 from singlepane.ports import stand
 from singlepane.settings import config
 from singlepane.settings.config import Project
@@ -73,6 +74,82 @@ class Settings(StepCase):
         self.assertEqual(fake.calls[0][0], "allocate")
         self.assertEqual(self.server.calls, [])
         self.assertEqual(self.state["qa"]["allocation"], "s-1")
+
+
+class Died(Exception):
+    pass
+
+
+class StoredLease(StepCase):
+    """The lease is on the run attempt before the request and after the answer; any restart finds it."""
+
+    def test_the_requested_lease_is_saved_before_the_request_goes_out(self):
+        seen = []
+
+        def watching(method, url, body=None, token=None, headers=None):
+            if method == "POST" and url.endswith("/allocations"):
+                seen.append(json.loads(json.dumps(self.state["qa"]["lease"])))
+            return self.server(method, url, body, token, headers)
+        self.step(http=watching)(HEAD, "before")
+        (lease,) = seen
+        self.assertEqual((lease["state"], lease["head"]), ("requested", HEAD))
+        self.assertEqual(lease["idempotency_key"], self.server.headers[0]["Idempotency-Key"])
+        self.assertEqual(self.state["qa"]["lease"]["state"], "allocated")
+        self.assertEqual(self.state["qa"]["lease"]["lease_id"], "a-1")
+
+    def test_a_crash_between_the_allocation_request_and_recording_its_answer_yields_one_allocation(self):
+        disk = []
+
+        def save(run):
+            if run["qa"].get("lease", {}).get("state") == "allocated":
+                raise Died("the process died after the stand answered")
+            disk.append(json.dumps(run))
+        with self.assertRaises(Died):
+            self.step(save=save)(HEAD, "before")
+        self.assertEqual(self.server.count, 1)
+        run = json.loads(disk[-1])
+        self.assertEqual(run["qa"]["lease"]["state"], "requested")
+        self.assertNotIn("allocation", run["qa"])
+        self.assertIsNone(self.step(run=run)(HEAD, "before"))
+        posts = [h["Idempotency-Key"] for (m, p, *_), h in zip(self.server.calls, self.server.headers)
+                 if (m, p) == ("POST", "allocations")]
+        self.assertEqual((len(posts), len(set(posts)), self.server.count), (2, 1, 1))
+        self.assertEqual((run["qa"]["allocation"], run["qa"]["lease"]["state"]), ("a-1", "allocated"))
+        self.assertEqual(len(self.board.created), 1)
+        self.assertIn("c-world", self.board.body())
+
+    def test_a_status_the_stand_cannot_tell_is_routed_to_the_owner_with_the_lease_evidence(self):
+        run = Restart.crashed(self)
+
+        def blind(method, url, body=None, token=None, headers=None):
+            if method == "GET":
+                return 500, {}
+            return self.server(method, url, body, token, headers)
+        with self.assertRaises(qa_step.QaError):
+            self.step(run=run, http=blind)(HEAD, "before")
+        (item,) = Store(self.state_dir).read("run:acme-9")["items"]
+        self.assertEqual((item["status"], item["source"]), ("open", "stand"))
+        self.assertIn("a-1", item["text"])
+        self.assertIn(run["qa"]["lease"]["idempotency_key"], item["text"])
+
+    def test_an_unconfirmed_release_stays_recorded_is_routed_and_closes_when_the_stand_confirms(self):
+        fake = FakeStand(release="unconfirmed")
+        step = self.step(stand=fake)
+        step(HEAD, "before")
+        self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
+        with self.assertRaises(qa_step.AllocationOpen):
+            step(HEAD, "before")
+        self.assertEqual(self.state["qa"]["lease"]["state"], "unconfirmed")
+        (item,) = Store(self.state_dir).read("run:acme-9")["items"]
+        self.assertEqual((item["status"], item["source"]), ("open", "stand"))
+        with self.assertRaises(qa_step.AllocationOpen):
+            step(HEAD, "before")
+        self.assertEqual(len(Store(self.state_dir).read("run:acme-9")["items"]), 1)      # told once
+        fake.answers["release"] = "released"
+        self.assertEqual(step(HEAD, "before").outcome, "pass")
+        self.assertEqual(self.state["qa"]["lease"]["state"], "released")
+        (item,) = Store(self.state_dir).read("run:acme-9")["items"]
+        self.assertEqual(item["status"], "done")
 
 
 class Lease(StepCase):
