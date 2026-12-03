@@ -180,6 +180,29 @@ def migrate(machine_path, *, now):
     return report
 
 
+def upgrade(where, store, *, now):
+    """A queue migrated before the owner's intents moved into the store sits there as startable `card`/`epic` entries,
+    which the plan sweeps. The first reader after the switch turns the marker's queue into intents (only while the store
+    holds none, so a later change of the owner stands) and notes it in the marker, which makes the step happen once."""
+    marker = Path(where) / MARKER
+    if not marker.exists():
+        return
+    try:
+        done = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(done, dict) or "intents" in done:
+        return
+    wanted, legacy = [], set()
+    for entry_id in done.get("queue") or []:
+        kind, project, ref = str(entry_id).split(":", 2)
+        legacy.add(entry_id)
+        wanted.append((queue_intents.STORED[kind], project, int(ref) if kind == "card" else ref))
+    store.import_intents(wanted, legacy, now=now)
+    replace(marker, json.dumps(dict(done, intents=[f"{k}:{p}:{r}" for k, p, r in wanted]), ensure_ascii=False,
+                               indent=2).encode())
+
+
 def verify(machine_path, store, wanted, ignored, settings, controls_file, controls_before):
     """The read-back: the settings through a fresh load of the machine, the entries as the store holds them now, the
     controls file as it was."""

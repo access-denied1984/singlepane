@@ -192,6 +192,32 @@ class Store:
             return [dict(e) for e in intents]
         return self._change(change)
 
+    def restore_intents(self, kept):
+        """Puts the owner's intents back exactly as `kept` (what `intents()` returned earlier); the other entries stay."""
+        def change(entries):
+            entries[:] = [e for e in entries if not _is_intent(e)] + [dict(e) for e in kept]
+        return self._change(change)
+
+    def import_intents(self, wanted, legacy, *, now):
+        """Moves the queue an earlier migration left as startable `card`/`epic` entries into intents, once: when the store
+        holds no intent yet, `wanted` (`[(kind, project, ref)]` of intent kinds, in order) becomes the intents and the
+        queued entries whose id is in `legacy` go. Returns False, changing nothing, when an intent exists."""
+        order = [(f"{kind}:{project}:{ref}", kind, project, ref) for kind, project, ref in wanted]
+        for _, kind, project, ref in order:
+            if kind not in KINDS or not KINDS[kind].intent or not isinstance(project, str) or not project \
+                    or not KINDS[kind].valid_ref(ref):
+                raise QueueError(f"{ref!r} is not an intent of kind {kind} in project {project!r}")
+
+        def change(entries):
+            if any(_is_intent(e) for e in entries):
+                return False
+            entries[:] = [e for e in entries if not (e["id"] in legacy and e["state"] == "queued")] + [
+                {"id": key, "kind": kind, "project": project, "ref": ref, "payload": {}, "state": "queued",
+                 "added_at": now, "attempts": 0, "run": None, "reserved_at": None, "token": None}
+                for key, kind, project, ref in order]
+            return True
+        return self._change(change)
+
     def drop_intent(self, entry_id):
         """Takes one intent out; False when the store holds none by that id."""
         def change(entries):

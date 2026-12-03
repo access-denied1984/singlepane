@@ -275,7 +275,7 @@ def controls_queue(controls_file):
         if not isinstance(stored, dict) or "queue" not in stored:
             return True, ""
         return False, ("controls.json still has a `queue` key, which nothing reads any more: run `controls migrate` "
-                       "to move it into the queue store, then remove the key")
+                       "if it has not run yet (a queue it moved is in the queue store already), then remove the key")
     return check
 
 

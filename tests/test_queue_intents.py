@@ -126,7 +126,7 @@ def test_a_closed_card_leaves_the_store_through_the_plan(tmp_path):
 # the card of the task
 
 def test_an_intent_for_a_card_that_waits_on_a_blocker_survives_the_sync_and_starts_when_the_blocker_merges(tmp_path):
-    tick = ticks.Tick(tmp_path, names=("a",))
+    tick = ticks.Tick(tmp_path, {"a": {"kinds": ["card"]}}, names=("a",))
     ticks.queue(tick, {"kind": "card", "number": 1})
     tick.ready = {1: []}                                    # a blocker holds the card: the plan returns nothing to start
     assert tick.run() == []
@@ -187,3 +187,68 @@ def test_the_real_pass_hands_the_controls_file_to_the_checks(tmp_path):
             patch.object(cli.doctor, "checks", lambda machine, controls_file=None: seen.append(controls_file) or []):
         cli.doctor_pass(None, False, tmp_path / "controls.json")
     assert seen == [tmp_path / "controls.json"]
+
+
+# review round: a queue migrated before the switch, the real planner, a write that stops half way
+
+def test_a_queue_migrated_before_the_switch_is_still_read_and_survives_the_sync(tmp_path):
+    from singlepane.core import controls_migration
+    where = tmp_path
+    (where / "controls.json").write_text(json.dumps({"queue": LIVE}))          # the old migration left the file as it was
+    ids = [f"{e['kind']}:{e['project']}:{queue_intents.ref_of(e)}" for e in LIVE]
+    (where / controls_migration.MARKER).write_text(json.dumps({"queue": ids, "ignored": [], "settings": [], "kept": [],
+                                                              "left": [], "backup": "b"}))
+    old = queue_store.Store(where / "queue.json")
+    old.adopt([(e["kind"], e["project"], queue_intents.ref_of(e)) for e in LIVE], now=1.0)      # `card`/`epic` entries
+    store = queue_intents.of_machine(where / "controls.json")
+    assert queue_intents.load(store) == LIVE
+    for project in {e["project"] for e in LIVE}:
+        store.sync(project, tuple(queue_store.KINDS), [], now=2.0)
+    assert queue_intents.load(store) == LIVE
+    assert {e["kind"] for e in store.entries()} <= {"card_intent", "epic_intent"}      # no leftover startable copy
+
+
+def test_the_owners_later_change_is_not_overwritten_by_the_upgrade_of_a_migrated_queue(tmp_path):
+    from singlepane.core import controls_migration
+    where = tmp_path
+    (where / "controls.json").write_text("{}")
+    ids = [f"{e['kind']}:{e['project']}:{queue_intents.ref_of(e)}" for e in LIVE]
+    (where / controls_migration.MARKER).write_text(json.dumps({"queue": ids}))
+    store = queue_intents.of_machine(where / "controls.json")
+    queue_intents.load(store)                                                    # the upgrade runs once
+    queue_intents.save(store, LIVE[:1], now=3.0)
+    assert queue_intents.load(queue_intents.of_machine(where / "controls.json")) == LIVE[:1]
+    queue_intents.save(store, [], now=4.0)
+    assert queue_intents.load(queue_intents.of_machine(where / "controls.json")) == []
+
+
+def test_a_card_behind_a_blocker_starts_when_the_blocker_merges_with_the_real_planner(tmp_path):
+    from fakes.acme_tracker import AcmePort
+    from singlepane.core import planning
+    fake, real = AcmePort(), planning.plan              # card 3 is blocked by card 2, both to-do
+    tick = ticks.Tick(tmp_path, {"a": {"kinds": ["card"]}}, names=("a",))
+    tick.plan = lambda port, entries, ways, **kw: real(
+        fake, entries, planning.Free(), skip=kw["skip"], busy=kw["busy"], failed=kw["failed"], skip_tags=kw["skip_tags"])
+    ticks.queue(tick, {"kind": "card", "number": 3})
+    tick.run()
+    store = queue_intents.of_machine(tick.controls_file)
+    assert tick.events == [] and queue_intents.load(store) == [{"kind": "card", "project": "a", "number": 3}]
+    fake.cards[2] = ("done", True, [], [])                  # the blocker merged
+    tick.run()
+    assert tick.events == [("card", "a", 3)]
+
+
+def test_a_corrupt_store_stops_a_joint_change_before_the_settings_are_written(tmp_path):
+    path = tmp_path / "controls.json"
+    (tmp_path / "queue.json").write_text("{not json")
+    with pytest.raises(controls.ControlsError):
+        cli.set_controls(path, json.dumps({"queue": LIVE, "jobs": {"stack_sync": False}}))
+    assert controls.load(path)["jobs"]["stack_sync"] is True
+
+
+def test_a_settings_error_puts_the_queue_back(tmp_path):
+    path = tmp_path / "controls.json"
+    cli.set_controls(path, json.dumps({"queue": LIVE[:2]}))
+    with pytest.raises(controls.ControlsError):
+        cli.set_controls(path, json.dumps({"queue": LIVE[2:3], "approvals": {"merge": "no-such-choice"}}))
+    assert queue_intents.load(queue_intents.of_machine(path)) == LIVE[:2]

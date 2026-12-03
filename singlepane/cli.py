@@ -228,13 +228,22 @@ def set_controls(path, change, projects=None):
         raise controls.ControlsError(f"unknown project: {project!r}")
     if project is not None and change.get("queue") is not None:
         raise controls.ControlsError("queue, stopped and skip are not per-project controls")
-    if change.get("queue") is not None:
-        list(controls.check_queue(change["queue"]))      # a bad queue is refused before anything is written
-    out = controls.update(path, jobs=change.get("jobs"), approvals=change.get("approvals"),
-                          policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"),
-                          max_active=change.get("max_active"))
-    if change.get("queue") is not None:       # the owner's queue lives in the queue store; a bad one is refused before it writes
-        queue_intents.save(queue_intents.of_machine(path), change["queue"], now=time.time())
+    store, before = None, None
+    if change.get("queue") is not None:       # the owner's queue lives in the queue store; it is written first, so a store that cannot be used stops the change before any setting is
+        try:
+            store = queue_intents.of_machine(path)
+            before = store.intents()
+            queue_intents.save(store, change["queue"], now=time.time())
+        except queue_store.QueueError as error:
+            raise controls.ControlsError(f"queue not written, nothing changed: {error}") from error
+    try:
+        out = controls.update(path, jobs=change.get("jobs"), approvals=change.get("approvals"),
+                              policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"),
+                              max_active=change.get("max_active"))
+    except BaseException:
+        if store is not None:       # the settings were refused: the queue goes back as it was
+            store.restore_intents(before)
+        raise
     changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
     for name in changed_jobs:
         if name in CRON_JOBS:
