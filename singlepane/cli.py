@@ -553,6 +553,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                        wake_review_limit=blocked_hook.wake_review_limit,
+                                       enqueue=functools.partial(controls.enqueue_after, controls_path_of_mode(mode_file)),
                                                 stop=moved if head_before is not None else None,
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
@@ -800,7 +801,8 @@ def run_events_command(args, machine):
         acting = [p for p in projects if delivery.acts(p)]
         handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
                                        wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                       wake_review_limit=blocked_hook.wake_review_limit)
+                                       wake_review_limit=blocked_hook.wake_review_limit,
+                                       enqueue=functools.partial(controls.enqueue_after, controls_path(args.config)))
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
                                    schedule=event_scheduler(args.config), retry_given_up=True)
         for run, phase in handlers.changed.items():
@@ -840,6 +842,7 @@ def run_kanban_command(args, machine):
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                        wake_review_limit=blocked_hook.wake_review_limit,
+                                       enqueue=functools.partial(controls.enqueue_after, controls_path(args.config)),
                                                 workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
@@ -915,7 +918,8 @@ def run_kanban_command(args, machine):
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
                                  schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped,
-                                 wake_review_limit=blocked_hook.wake_review_limit))
+                                 wake_review_limit=blocked_hook.wake_review_limit,
+                                 enqueue=functools.partial(controls.enqueue_after, controls_path(args.config))))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)

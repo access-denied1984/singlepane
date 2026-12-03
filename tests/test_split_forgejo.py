@@ -8,7 +8,7 @@ from pathlib import Path
 
 from singlepane.adapters.forgejo import client as forgejo_client
 from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort
-from singlepane.core import deny_terms, public_guard
+from singlepane.core import controls, deny_terms, planning, public_guard
 from singlepane.ports.tracker import SplitRefused
 from test_forgejo_issues import TOKEN
 from test_forgejo_workflow import FLOW_RAW, FlowCase
@@ -125,6 +125,71 @@ class SplitCard(Fixture):
         made = self.split(CARDS[:1], key="harness:nt-8:split1", card=loose)
         self.assertFalse(self.issue(made[0])["body"].startswith("Родитель"))
         self.assertEqual(self.server.deps[made[0]], [loose])
+
+
+class Queue(Fixture):
+    """The queue after a split, read by the real planning port: the new cards are planned after the narrowed card
+    whether the queue names the card or its epic, and go on after the narrowed card has left it."""
+
+    def setUp(self):
+        super().setUp()
+        self.controls = self.dir / "controls.json"
+
+    def queue_with(self, *entries):
+        controls.update(self.controls, queue=list(entries))
+
+    def card(self, number):
+        return {"kind": "card", "project": "p", "number": number}
+
+    def planned(self):
+        entries = controls.project_queue(controls.load(self.controls)["queue"], "p")
+        return planning.plan(ForgejoPort(self.client.workflow()), entries)
+
+    def split_and_queue(self):
+        made = self.client.split_card(self.narrowed, None, NARROWED, CARDS, KEY)
+        controls.enqueue_after(self.controls, "p", self.narrowed, made)
+        return made
+
+    def test_a_card_queued_alone_gets_its_new_cards_planned_after_it(self):
+        self.queue_with(self.card(self.narrowed))
+        self.assertEqual(self.planned().order, [self.narrowed])
+        made = self.split_and_queue()
+        self.assertEqual(self.planned().order, [self.narrowed, *made])
+        self.assertEqual(self.planned().ready, [self.narrowed])
+
+    def test_the_new_cards_start_in_order_once_the_narrowed_card_is_closed_and_has_left_the_queue(self):
+        self.queue_with(self.card(self.narrowed))
+        made = self.split_and_queue()
+        self.server.touch(self.server.issues[self.narrowed], state="closed")
+        planned = self.planned()
+        self.assertEqual((planned.finished, planned.ready), ([self.narrowed], [made[0]]))
+        controls.update(self.controls, queue=[e for e in controls.load(self.controls)["queue"]
+                                              if e["number"] not in planned.finished])
+        self.assertEqual(self.planned().ready, [made[0]])
+        self.server.touch(self.server.issues[made[0]], state="closed")
+        self.assertEqual(self.planned().ready, [made[1]])
+
+    def test_a_repeated_queueing_adds_no_second_entry(self):
+        self.queue_with(self.card(self.narrowed))
+        made = self.split_and_queue()
+        before = controls.load(self.controls)["queue"]
+        controls.enqueue_after(self.controls, "p", self.narrowed, self.client.split_card(
+            self.narrowed, None, NARROWED, CARDS, KEY))
+        self.assertEqual(controls.load(self.controls)["queue"], before)
+        self.assertEqual(self.planned().order, [self.narrowed, *made])
+
+    def test_a_card_of_a_queued_epic_is_planned_through_the_epic_and_the_queue_is_unchanged(self):
+        epic = {"kind": "epic", "project": "p", "name": str(self.epic)}
+        self.queue_with(epic)
+        made = self.split_and_queue()
+        self.assertEqual(controls.load(self.controls)["queue"], [epic])
+        self.assertTrue({self.narrowed, *made} <= set(self.planned().order))
+
+    def test_a_card_of_an_epic_queued_by_itself_gets_its_new_cards_planned_after_it(self):
+        self.queue_with(self.card(self.narrowed))
+        made = self.split_and_queue()
+        self.assertEqual(self.planned().order, [self.narrowed, *made])
+        self.assertEqual(self.issue(made[0])["body"].splitlines()[0], f"Родитель: #{self.epic}")
 
 
 class Public(Fixture):

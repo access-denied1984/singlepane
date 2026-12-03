@@ -1641,8 +1641,9 @@ def latest_of(project):
 
 
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
-            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, wake_review_limit=None):
-    """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
+            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, wake_review_limit=None, enqueue=None):
+    """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own.
+    `enqueue(project name, card, new cards)` puts the cards of a split into the queue after `card` (controls.py)."""
     s = load(state_dir, run_id)
     from . import local_delivery
     notify = language.run_notifier(notify, project, s, wake_stopped)
@@ -1675,7 +1676,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if status != "done":
         return s["phase"]
     from . import split_run
-    stopped = split_run.step(project, state_dir, s, shown, tracker, notify)
+    stopped = split_run.step(project, state_dir, s, shown, tracker, notify, enqueue)
     if stopped is not None:         # a card too big for one PR is the architect's, not a delivery
         return stopped
     if await_decision(project, state_dir, s, shown, wake_review_limit):
@@ -2084,7 +2085,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
           qa=None, wake=None, wake_stopped=None, wake_review_limit=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1,
-          schedule=None):
+          schedule=None, enqueue=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. Appends a `reconcile.subject` event for each run and dispatches the inbox
     (run_events.py): each run is handled by one dispatcher at a time, `workers` runs at once. `wake(run)` calls the
@@ -2097,4 +2098,4 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
     return run_events.sweep(projects, state_dir_of, tracker_for, notify, workers=workers, stop=stop, schedule=schedule, open_pr=open_pr,
                             pr_view=pr_view, gate=gate, post=post, merge=merge, latest_release=latest_release,
                             is_ancestor=is_ancestor, retarget=retarget, qa=qa, wake=wake, wake_stopped=wake_stopped,
-                            wake_review_limit=wake_review_limit, fast_forward=fast_forward)
+                            wake_review_limit=wake_review_limit, fast_forward=fast_forward, enqueue=enqueue)

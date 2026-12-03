@@ -214,3 +214,21 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
 def project_queue(queue, project):
     """The queue entries of one project, in order."""
     return [entry for entry in queue if entry["project"] == project]
+
+
+def enqueue_after(path, project, after, numbers):
+    """Puts the cards `numbers` into the queue as card entries right after the card entry of `after`, in order.
+    A card already queued stays where it is and is not added again, so a repeated call changes nothing. Nothing is
+    added when `after` is no card entry of the project: a queued epic takes its new members by itself (they are
+    cards of the epic), and a card nobody queued has no queue to extend."""
+    if not Path(path).exists():
+        return
+    queue = list(load(path)["queue"])
+    at = next((i for i, e in enumerate(queue)
+               if e["kind"] == "card" and e["project"] == project and e["number"] == after), None)
+    if at is None:
+        return
+    queued = {(e["project"], e["number"]) for e in queue if e["kind"] == "card"}
+    added = [{"kind": "card", "project": project, "number": n} for n in numbers if (project, n) not in queued]
+    if added:
+        update(path, queue=[*queue[:at + 1], *added, *queue[at + 1:]])

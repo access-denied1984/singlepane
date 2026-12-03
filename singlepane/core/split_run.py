@@ -176,7 +176,7 @@ def write_cards(s, tracker, cur, narrowed, title, cards):
     return tracker.split_card(run.card_number(s), title, narrowed, cards, f"harness:{s['id']}:split{cur['n']}")
 
 
-def follow(project, state_dir, s, tracker, notify):
+def follow(project, state_dir, s, tracker, notify, enqueue=None):
     """The architect's task of the current split: wait for it, then apply its result."""
     cur = s["split"]
     architect = run.graph_of(project).triggered(role_data.SPLIT)
@@ -222,6 +222,8 @@ def follow(project, state_dir, s, tracker, notify):
         created = write_cards(s, tracker, cur, narrowed, title, cards)
     except SplitRefused as refusal:
         return owner_stuck(state_dir, s, notify, f"the tracker refused the split: {refusal}")
+    if enqueue is not None:     # a card queued by itself has no epic to bring them: the new cards follow it in the queue
+        enqueue(project.name, run.card_number(s), created)
     return go_on(project, state_dir, s, s["split"], (
         f"You ended your attempt asking for a split. The architect narrowed the card and moved the rest to new cards "
         f"({', '.join(f'#{number}' for number in created)}), each blocked by this one. Do only the narrowed card below; "
@@ -229,13 +231,13 @@ def follow(project, state_dir, s, tracker, notify):
         f"stay.\n\n## Narrowed card\n\n{narrowed}"), f"split{cur['n']}-worker", title)
 
 
-def step(project, state_dir, s, shown, tracker, notify):
+def step(project, state_dir, s, shown, tracker, notify, enqueue=None):
     """The phase when the run's done board task is a split's to handle (a worker's request, or the architect still
     on it), None when it is an ordinary delivery."""
     if s.get("kind", "card") != "card":
         return None
     cur = s.get("split")
     if cur and cur["task"] == s["tasks"][-1] and not cur.get("applied"):
-        return follow(project, state_dir, s, tracker, notify)
+        return follow(project, state_dir, s, tracker, notify, enqueue)
     parts = worker_parts(project, s, shown)
     return None if parts is None else begin(project, state_dir, s, tracker, parts, notify)

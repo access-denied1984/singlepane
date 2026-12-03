@@ -61,9 +61,11 @@ Rules that answer observed failures:
   (`core/split_run.py`) starts the preset's role with `trigger = "split"` (the shipped `architect`, outside the
   worker→reviewer chain) on its own board task, with the card, the parts and the commits on the branch. Its result
   `done` (`narrowed.body`, optional `narrowed.title`, `cards` with `title`, `body`, `blocked_by`) is written to the
-  tracker through the port (`edit`, `rename`, `create`, `block`: every new card is blocked by the narrowed card and by
-  the earlier new cards it names), and the run goes on with a new worker task on the narrowed card in the same
-  worktree and branch. Its result `no_go` (the card fits one PR) starts a new worker task with its reason. An unusable
+  tracker through the port's one repeatable call `split_card` (the narrowed card's body and title; every new card in
+  the same epic, blocked by the narrowed card and by the earlier new cards it names), and the new cards enter the
+  queue: a queue entry that names the narrowed card itself gets them as card entries right after it
+  (`controls.enqueue_after`, a card already queued is not added again), a queue entry that names its epic takes them
+  as members of the epic. The run goes on with a new worker task on the narrowed card in the same worktree and branch. Its result `no_go` (the card fits one PR) starts a new worker task with its reason. An unusable
   result asks the architect again; past the architect's `round_limit`, or when the worker asks for a split
   `round_limit` times, the run waits for the owner. Nothing is blocked, unblocked or sent to triage.
 - Deterministic checks (lint, types, affected tests) run before any model review.

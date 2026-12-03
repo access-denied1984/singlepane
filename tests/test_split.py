@@ -6,7 +6,7 @@ import json
 import unittest
 
 import test_kanban_run as base
-from singlepane.core import kanban_run
+from singlepane.core import kanban_run, run_events
 from singlepane.ports.tracker import SplitRefused
 
 PARTS = ["the cache", "the API that reads it"]
@@ -61,8 +61,12 @@ class Split(unittest.TestCase):
     board_set = base.KanbanRun.board_set
     work = base.KanbanRun.work
     open_pr = base.KanbanRun.open_pr
-    deliver = base.KanbanRun.deliver
     setUp = base.KanbanRun.setUp
+
+    def deliver(self, run_id="nt-7"):
+        queued = self.__dict__.setdefault("queued", [])
+        return kanban_run.deliver(self.project, self.state_dir, run_id, self.tracker, self.sent.append,
+                                  open_pr=self.open_pr, enqueue=lambda *entry: queued.append(entry))
 
     def start(self, commit=True):
         self.tracker = WritingTracker()
@@ -173,6 +177,46 @@ class Split(unittest.TestCase):
         self.assertEqual([a["role"] for a in s["attempts"]], ["worker", "architect", "worker"])
         self.assertEqual(s["attempts"][1]["state"], "done")
         self.assertEqual(self.opened, [])
+
+    def test_the_new_cards_are_queued_after_the_narrowed_card(self):
+        self.architect_splits()
+        self.assertEqual(self.queued, [(self.project.name, 7, [100, 101])])
+
+    def test_a_pass_that_died_after_the_cards_is_queued_again_without_new_writes(self):
+        self.start()
+        self.split_asked()
+        self.board_set("t_2", "done", runs=architect_said(SPLIT))
+        calls = []
+
+        def enqueue(*entry):
+            calls.append(entry)
+            if len(calls) == 1:
+                raise OSError("controls file locked")
+        with self.assertRaises(OSError):
+            kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
+                               open_pr=self.open_pr, enqueue=enqueue)
+        kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
+                           open_pr=self.open_pr, enqueue=enqueue)
+        self.assertEqual(calls, [(self.project.name, 7, [100, 101])] * 2)
+        self.assertEqual([w[2] for w in self.writes_of("create")], ["Expose the cache", "Document the cache"])
+
+    def test_the_event_handlers_hand_the_queue_to_the_delivery(self):
+        self.start()
+        self.split_asked()
+        self.board_set("t_2", "done", runs=architect_said(SPLIT))
+        queued = []
+        handlers = run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                       self.sent.append, open_pr=self.open_pr, latest_release=lambda project: None,
+                                       enqueue=lambda *entry: queued.append(entry))
+        handlers.deliver(self.project, self.state_dir, kanban_run.load(self.state_dir, "nt-7"), None, self.sent.append)
+        self.assertEqual(queued, [(self.project.name, 7, [100, 101])])
+
+    def test_a_refused_split_queues_nothing(self):
+        self.start()
+        self.split_asked()
+        self.board_set("t_2", "done", runs=architect_said({"verdict": "no_go", "reason": "One change."}))
+        self.deliver()
+        self.assertEqual(self.queued, [])
 
     def test_a_new_title_renames_the_narrowed_card(self):
         self.architect_splits({**SPLIT, "narrowed": {"body": NARROWED, "title": "Cache X"}})

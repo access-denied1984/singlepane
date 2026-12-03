@@ -111,5 +111,50 @@ class Store(unittest.TestCase):
         self.assertFalse(json.loads(self.path.read_text())["jobs"]["stack_sync"])
 
 
+class EnqueueAfter(unittest.TestCase):
+    """`enqueue_after`: the cards a split made enter the queue right after the card entry of the narrowed card."""
+
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "controls.json"
+
+    def card(self, number, project="a"):
+        return {"kind": "card", "project": project, "number": number}
+
+    def queue(self):
+        return controls.load(self.path)["queue"]
+
+    def test_the_new_cards_follow_the_card_entry_in_order(self):
+        controls.update(self.path, queue=[self.card(1), self.card(7), self.card(9)])
+        controls.enqueue_after(self.path, "a", 7, [100, 101])
+        self.assertEqual(self.queue(), [self.card(1), self.card(7), self.card(100), self.card(101), self.card(9)])
+
+    def test_a_repeated_call_changes_nothing(self):
+        controls.update(self.path, queue=[self.card(7), self.card(9)])
+        controls.enqueue_after(self.path, "a", 7, [100, 101])
+        before = self.queue()
+        controls.enqueue_after(self.path, "a", 7, [100, 101])
+        self.assertEqual(self.queue(), before)
+
+    def test_a_card_that_is_already_queued_stays_where_it_is_and_is_not_added_twice(self):
+        controls.update(self.path, queue=[self.card(7), self.card(9), self.card(100)])
+        controls.enqueue_after(self.path, "a", 7, [100, 101])
+        self.assertEqual(self.queue(), [self.card(7), self.card(101), self.card(9), self.card(100)])
+
+    def test_a_card_that_is_not_a_queue_entry_adds_nothing(self):
+        epic = {"kind": "epic", "project": "a", "name": "12"}
+        controls.update(self.path, queue=[epic])          # the epic's members come from the epic itself
+        controls.enqueue_after(self.path, "a", 7, [100])
+        self.assertEqual(self.queue(), [epic])
+
+    def test_the_entry_of_another_project_is_not_the_card(self):
+        controls.update(self.path, queue=[self.card(7, "b")])
+        controls.enqueue_after(self.path, "a", 7, [100])
+        self.assertEqual(self.queue(), [self.card(7, "b")])
+
+    def test_a_missing_controls_file_is_left_alone(self):
+        controls.enqueue_after(self.path, "a", 7, [100])
+        self.assertFalse(self.path.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
