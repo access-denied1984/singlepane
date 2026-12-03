@@ -149,3 +149,59 @@ def test_recollect_reads_the_run_and_marks_an_unreadable_pr(tmp_path):
         item_collection.recollect(project, store, run, query=broken)
     assert [i['id'] for i in store.read('run:r')['items']] == ['decision:task-1:1']
     assert store.read('pr:7')['unreadable'] is True
+
+
+def board_with_events(tmp_path, comments, events):
+    db = tmp_path / 'board.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE task_comments (id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)')
+        conn.execute('CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, run_id INTEGER, kind TEXT NOT NULL, payload TEXT, created_at INTEGER NOT NULL)')
+        conn.executemany('INSERT INTO task_comments VALUES (?,?,?,?,?)', comments)
+        conn.executemany('INSERT INTO task_events (task_id, kind, created_at) VALUES (?,?,?)', events)
+    return db
+
+
+def collected(tmp_path, db):
+    store = item_collection.Store(tmp_path / 'state')
+    item_collection.collect_runs(store, [{'id': 'r', 'phase': 'RUNNING', 'tasks': ['t_1']}], db)
+    return {i['id']: i for i in store.read('run:r')['items']}
+
+
+ANSWER = 'Owner decision: yes (harness:blocked:t_1 @2026-12-03T10:00:00Z)'
+
+
+def test_an_answer_to_a_block_is_closed_by_the_handoff_after_it(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'review_requested', 90), ('t_1', 'unblocked', 100), ('t_1', 'review_requested', 150)])
+    item = collected(tmp_path, db)['decision:t_1:5']
+    assert item['status'] == 'done'
+    assert 'review_requested event 3' in item['evidence']
+
+
+def test_a_completed_handoff_closes_the_answer_too(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)], [('t_1', 'completed', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
+
+
+def test_an_answer_to_a_block_without_a_handoff_after_it_stays_open(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)],
+                           [('t_1', 'review_requested', 90), ('t_1', 'blocked', 120), ('t_1', 'worker_result', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'open'
+
+
+def test_an_owner_decision_without_a_block_reference_stays_open_after_a_handoff(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', 'Owner decision: also add X', 100)],
+                           [('t_1', 'review_requested', 150), ('t_1', 'completed', 160)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'open'
+
+
+def test_a_block_reference_to_another_task_does_not_make_an_answer(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', 'Owner decision: yes (harness:blocked:t_9 @x)', 100)],
+                           [('t_1', 'review_requested', 150)])
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'open'
+
+
+def test_a_closed_answer_stays_closed_on_the_next_collection(tmp_path):
+    db = board_with_events(tmp_path, [(5, 't_1', 'owner', ANSWER, 100)], [('t_1', 'review_requested', 150)])
+    collected(tmp_path, db)
+    assert collected(tmp_path, db)['decision:t_1:5']['status'] == 'done'
