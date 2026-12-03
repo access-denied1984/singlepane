@@ -730,6 +730,34 @@ class Routes(unittest.TestCase):
         self.assertEqual((s["phase"], s["route_wait"]), ("PR_OPEN", None))
         self.assertEqual([r["verdict"] for r in s["role_results"]], ["clean"])
 
+    def hooked(self):
+        """The event the board-done hook appends for the task: its run comes from the routing index alone."""
+        from singlepane.core import events, run_events
+        index = events.rebuild_index(self.state_dir)
+        self.assertEqual(index["task_run"].get(self.task), "nt-7")
+        record = events.event("board-hook", "board.task_done", "p", f"board:{self.task}", {"task": self.task})
+        self.assertEqual(events.route(index, record)[1], "nt-7")
+        info = {"state": "OPEN", "headRefOid": "b" * 40, "baseRefName": "master", "reviewDecision": "", "reviews": []}
+        handlers = run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                       self.sent.append, pr_view=lambda repo, url: info, gate=lambda *a, **k: "no",
+                                       latest_release=lambda project: "master", pick=self.pick)
+        handlers.board_task_done({**record, "run": events.route(index, record)[1]})
+
+    def test_the_hook_event_of_a_reset_task_finds_its_run_and_follows_the_route(self):
+        self.reset_run()
+        self.board_set(self.task, "done", runs=[completed("boss", "dirty", ["x.py:1 leaks"], summary="Dirty.")])
+        self.hooked()
+        s = self.state()
+        self.assertEqual((s["phase"], s["route_wait"]), ("WAITING_OWNER", None))
+        self.assertIn("route:" + self.task, [i["id"] for i in self.owner_items()["items"]])
+
+    def test_the_hook_event_of_a_route_task_started_for_an_event_role_finds_its_run(self):
+        from singlepane.core import events
+        self.reset_run()
+        kanban_run.write(self.state_dir, self.state(), route_wait={"role": "auditor", "task": "t_77", "source": self.task,
+                                                                   "origin": self.task, "findings": None})
+        self.assertEqual(events.rebuild_index(self.state_dir)["task_run"]["t_77"], "nt-7")
+
 
 if __name__ == "__main__":
     unittest.main()
