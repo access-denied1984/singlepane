@@ -126,6 +126,23 @@ class MemberMerge(GroupCase):
             self.merge(two, 2, expected=stale)
         self.assertEqual((self.ref(), self.status(2)), (moved, "in-progress"))
 
+    def test_a_wrong_expected_head_makes_no_branch_when_there_is_none(self):
+        git(self.repo, "branch", "-D", BRANCH)
+        tree = self.task(
+            "one", 1, base="master")
+        with self.assertRaises(batch_delivery.RefMoved):
+            self.merge(tree, 1, expected=git(tree, "rev-parse", "HEAD"))
+        self.assertEqual(git(self.repo, "branch", "--list", BRANCH), "")
+
+    def test_a_repeat_with_an_expected_head_the_merge_was_not_made_on_is_refused(self):
+        one, two = self.two()
+        first = self.ref()
+        merge = self.merge(one, 1, expected=first)
+        self.assertEqual(self.merge(one, 1, expected=first), merge)        # the head it was made on
+        with self.assertRaises(batch_delivery.RefMoved):
+            self.merge(one, 1, expected=git(two, "rev-parse", "HEAD"))
+        self.assertEqual((self.ref(), len(self.subjects())), (merge, 1))
+
     def test_the_expected_head_that_is_the_ref_merges(self):
         tree = self.task("one", 1)
         self.assertEqual(self.merge(tree, 1, expected=self.ref()), self.ref())

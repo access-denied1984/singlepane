@@ -16,7 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import batch_delivery, qa_step, handoff, kanban_run  # noqa: E402
+from singlepane.core import batch_delivery, group_delivery, local_delivery, qa_step, handoff, kanban_run  # noqa: E402
+from singlepane.settings import workflow  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
@@ -36,6 +37,7 @@ class BatchHandoff(FakeHandoff):
                               takeable=True, settled=False) for n, (task_id, title) in NAMES.items()}
         self.status = {n: "ready" for n in NAMES}
         self.branch = BRANCH
+        self.order = list(NAMES)         # the epic's order of its cards
         self.live_lines = False          # the cards' own live-check lines
         self.settle_fails = {}
         self.writes = []
@@ -49,7 +51,7 @@ class BatchHandoff(FakeHandoff):
             return None
         return handoff.BatchView(7, self.branch, tuple(
             handoff.Member(NAMES[n][0], n, NAMES[n][1], self.cards[n]["open"], self.live_lines,
-                           self.cards[n]["holder"]) for n in NAMES), False)
+                           self.cards[n]["holder"]) for n in self.order), False)
 
     @property
     def dropped(self):
@@ -182,12 +184,12 @@ class Members(BatchCase):
         s = self.work(7)
         head = git(s["worktree"], "rev-parse", "HEAD")
         seen = []
-        real = batch_delivery.integrate_member
+        real = group_delivery.merge_member
 
         def spy(*args, **kw):
             seen.append(self.run_of(7)["step"]["name"])
             return real(*args, **kw)
-        with mock.patch.object(batch_delivery, "integrate_member", spy):
+        with mock.patch.object(group_delivery, "merge_member", spy):
             self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
         self.assertEqual(seen, ["merging"])
         run = self.run_of(7)
@@ -207,6 +209,64 @@ class Members(BatchCase):
         git(self.repo, "branch", "-D", BRANCH)
         self.assertEqual(self.start(7)["phase"], "RUNNING")
         self.assertEqual(self.ref(), self.ref("master"))
+
+
+class GroupMembers(BatchCase):
+    """The member merge of `delivery.grouping = epic` through the real start and sweep: the order `[grouping] order`
+    names, the group's own lock, the worker route of a conflict."""
+
+    def subjects(self):
+        return git(self.repo, "log", "--first-parent", "--merges", "--format=%s", f"master..{BRANCH}").splitlines()[::-1]
+
+    def settings(self, **given):
+        self.project = dataclasses.replace(self.project, workflow=workflow.build(project=given, project_name="p"))
+
+    def test_the_epic_order_holds_a_member_until_the_earlier_one_is_in_the_group(self):
+        self.port.order = [8, 7, 9]
+        s7 = self.work(7)
+        before = self.ref()
+        self.sweep()
+        self.assertEqual(self.run_of(7)["phase"], "RUNNING")
+        self.assertIn("B.2", self.run_of(7)["waiting"])
+        self.assertEqual((self.ref(), self.subjects()), (before, []))
+        self.work(8, "y.py", "y = 2\n")
+        self.assertEqual(self.sweep(), {"acme-8": "IN_BATCH"})
+        git(s7["worktree"], *ID, "merge", "-q", "-m", f"Merge the group\n\nTask: {self.port.cards[7]['reference']}", BRANCH)
+        self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
+        self.assertEqual(self.subjects(), ["Merge B.2 #8: Second", "Merge B.1 #7: First"])
+
+    def test_the_number_order_does_not_wait_for_the_epic_s_earlier_member(self):
+        self.settings(grouping={"order": "number"})
+        self.port.order = [8, 7, 9]
+        self.work(7)
+        self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
+        self.assertEqual(self.subjects(), ["Merge B.1 #7: First"])
+
+    def test_the_number_order_holds_a_member_until_the_lower_number_is_in_the_group(self):
+        self.settings(grouping={"order": "number"})
+        self.port.order = [7, 8, 9]
+        self.work(8, "y.py", "y = 2\n")
+        self.port.order = [8, 7, 9]           # the epic's order says 8 first, the setting says number
+        self.sweep()
+        self.assertEqual(self.run_of(8)["phase"], "RUNNING")
+        self.assertIn("B.1", self.run_of(8)["waiting"])
+        self.assertEqual(self.subjects(), [])
+
+    def test_a_member_merges_under_the_group_s_lock_that_other_merges_wait_for(self):
+        self.work(7)
+        with local_delivery.exclusive(group_delivery.lock_path(self.repo, BRANCH), 1), \
+                mock.patch.object(local_delivery, "LOCK_WAIT", 0.2):
+            self.sweep()
+        self.assertEqual((self.run_of(7)["phase"], self.subjects()), ("RUNNING", []))
+        self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
+        self.assertTrue(group_delivery.lock_path(self.repo, BRANCH).exists())
+
+    def test_grouping_none_delivers_a_card_alone_with_no_group_branch(self):
+        self.settings(delivery={"grouping": "none"})
+        git(self.repo, "branch", "-D", BRANCH)
+        s = self.start(7)
+        self.assertFalse(s.get("batch"))
+        self.assertEqual(git(self.repo, "branch", "--list", BRANCH), "")
 
 
 class Checker(BatchCase):

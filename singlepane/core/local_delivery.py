@@ -715,7 +715,7 @@ def checkpoint_finalization(project, state_dir, s, port, step):
     return check, finalize
 
 
-def merge_into_group(project, state_dir, s, tracker, notify, head):
+def merge_into_group(project, state_dir, s, tracker, notify, head, expected=None):
     """The member merge of a delivery group (group_delivery.merge_member) for a run: returns the merge commit, or None
     when the run is not merged and has been dealt with. A group that went ahead of the card (a conflict to resolve) goes
     to the card's worker, as the project check's failure does; a condition that clears by itself (an earlier member not
@@ -727,7 +727,8 @@ def merge_into_group(project, state_dir, s, tracker, notify, head):
     try:
         merge = group_delivery.merge_member(
             project.repo, handoff.build(tracker, project), s["number"], Path(s["worktree"]), grouping=grouping,
-            order=order, target=s["target"], branch=batch["branch"], identity=author_of(project), utc=project.utc)
+            order=order, target=s["target"], branch=batch["branch"], expected=expected, identity=author_of(project),
+            utc=project.utc, wait=LOCK_WAIT)
     except batch_delivery.Stale as error:
         kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge {batch['branch']}`, "
                                  f"give the merge commit the line `Task: {s['trailer']}`, resolve conflicts if any, "
@@ -739,8 +740,10 @@ def merge_into_group(project, state_dir, s, tracker, notify, head):
     except batch_delivery.BatchError as error:
         stop(state_dir, s, notify, str(error), say("ld_batch_refuses", error=error))
         return None
-    if merge is not None:
-        s.pop("waiting", None)
+    if merge is None:       # grouping went to `none`, or the card left its epic, since the run was made
+        stop(state_dir, s, notify, "the card is in no group", say("ld_batch_refuses", error="the card is in no group"))
+        return None
+    s.pop("waiting", None)
     return merge
 
 
@@ -777,9 +780,9 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
                 require_checkpoints(port, s["number"], s["id"], head=retirement_base)
         if not batch["checker"]:
             kanban_run.write(state_dir, s, step="merging", expect=f"the merge into the batch branch {batch['branch']}")
-            merge = batch_delivery.integrate_member(project.repo, port, s["number"], Path(s["worktree"]),
-                                                    branch=batch["branch"], target=s["target"],
-                                                    expected=retirement_base, **given)
+            merge = merge_into_group(project, state_dir, s, tracker, notify, head, expected=retirement_base)
+            if merge is None:      # routed to the worker, waiting or stopped: the run has been dealt with
+                return s["phase"]
             scenario = getattr(port, "checkpoint", lambda number: "")(s["number"])
             if scenario:
                 pending = member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa)

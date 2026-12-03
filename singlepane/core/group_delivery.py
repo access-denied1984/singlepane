@@ -115,9 +115,16 @@ def merge_member(repo, port, number, worktree, *, grouping, order, target, branc
 def merge_into_group(repo, view, member, head, order, target, expected, identity, utc):
     """Under the group's lock: the order, the ref and its fence."""
     branch = view.branch
-    found = merged_in(repo, branch, head)
-    if found:
+    exists = ref_exists(repo, branch)
+    old = git_group.ref_of(repo, branch) if exists else git(repo, "rev-parse", f"{target}^{{commit}}")
+    found = merged_in(repo, branch, head) if exists else None
+    if found:       # a repeat: the expected head is the one the merge was made on, or a head below it
+        if expected is not None and not git_group.is_ancestor(repo, expected, f"{found}^1"):
+            raise RefMoved(f"{branch} holds the merge of {member.reference} on a head that does not contain the expected "
+                           f"{expected[:9]}")
         return found
+    if expected is not None and old != expected:      # before anything changes, the branch not yet made included
+        raise RefMoved(f"{branch} is at {old[:9]}, not at the expected {expected[:9]}")
     if git_group.branch_worktrees(repo, branch):
         raise CheckerOpen(f"{branch} is checked out in {', '.join(git_group.branch_worktrees(repo, branch))}: the group "
                           "does not change while a worktree is open on it")
@@ -125,13 +132,10 @@ def merge_into_group(repo, view, member, head, order, target, expected, identity
     if waiting:
         raise NotReady(f"{branch}: not in the group yet, merges before {member.reference} in the {order} order: "
                        + ", ".join(m.task_id for m in waiting))
-    if not ref_exists(repo, branch):
+    if not exists:
         made = subprocess.run(["git", "-C", str(repo), "branch", branch, target], capture_output=True, text=True)
         if made.returncode:
             raise Refused(f"the group branch {branch} cannot be made from {target}: {made.stderr.strip()[-200:]}")
-    old = git_group.ref_of(repo, branch)
-    if expected is not None and old != expected:
-        raise RefMoved(f"{branch} is at {old[:9]}, not at the expected {expected[:9]}")
     if not git_group.is_ancestor(repo, old, head):
         raise Stale(f"{branch} went ahead of the card ({old[:9]} is not in its history): merge {branch} into the card's "
                     "branch first, then merge it here again")
