@@ -282,7 +282,7 @@ class Handlers:
         """A merged PR of the run: the run ends `MERGED`, its card moves and the clone follows. Called right after
         our own merge as well, so the clone does not wait for a later pass to see it."""
         write, move = kanban_run.write, kanban_run.move
-        due = kanban_run.after_merge_due(project, s, info.get("baseRefName") or s["target"], info.get("headRefOid"))
+        due = kanban_run.after_merge_due(project, s, info.get("baseRefName") or s.get("target"), info.get("headRefOid"))
         owed = {"after_merge": due} if due else {}
         if projection.applies(project) and not info.get("headRefOid") \
                 and projection.verified_merge({**info, "headRefOid": "-"}, s, (projection.final_target(s), latest)):
