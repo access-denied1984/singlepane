@@ -6,6 +6,7 @@ import dataclasses
 import json
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import test_kanban_run as base
@@ -37,9 +38,9 @@ class Routes(unittest.TestCase):
         self.picked = getattr(self, "picked", []) + [(set(taken), role)]
         return "boss"
 
-    def deliver(self, pick="default"):
+    def deliver(self, pick="default", **more):
         return kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append,
-                                  open_pr=self.open_pr, pick=self.pick if pick == "default" else pick)
+                                  open_pr=self.open_pr, pick=self.pick if pick == "default" else pick, **more)
 
     def verbs(self):
         return [call[1] for call in self.calls()]
@@ -88,7 +89,7 @@ class Routes(unittest.TestCase):
         body = self.body(create)
         self.assertEqual(create[create.index("--assignee") + 1], "boss")
         self.assertEqual(create[create.index("--workspace") + 1], f"dir:{s['worktree']}")
-        self.assertEqual(self.picked, [({"worker", "reviewer"}, "orchestrator")])
+        self.assertEqual(self.picked, [(set(), "orchestrator")])         # pool_rule least_busy: nobody is excluded
         orchestrator = self.project.roles.role("orchestrator")
         self.assertIn(f"- boss: orchestrator, follow {kanban_run.brief_file(orchestrator)}", body)
         self.assertIn(s["ref"], body)
@@ -132,12 +133,15 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.deliver(), "PR_OPEN")
         self.assertNotIn("create", self.verbs()[1:])
 
-    def test_the_escalation_of_another_profile_is_not_the_reviewers(self):
+    def test_a_verdict_that_is_not_the_roles_own_is_a_failed_attempt_of_that_role_not_a_delivery(self):
         self.start()
         self.board_set("t_1", "done", runs=[
             {"profile": "worker", "outcome": "review_requested", "metadata": {"pr_text": PR_TEXT}},
             completed("worker", "escalate", ["x"])])
-        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertEqual(self.deliver(), "RUNNING")
+        self.assertEqual(self.opened, [])
+        create = self.creates()[-1]
+        self.assertEqual(create[create.index("--assignee") + 1], "worker")         # the worker is asked again
 
     def test_findings_default_to_the_summary_when_the_reviewer_listed_none(self):
         self.start()
@@ -274,7 +278,7 @@ class Routes(unittest.TestCase):
         self.assertIn("follow", self.body(create))
         self.assertIn("lead", self.body(create))
         self.assertIn("`rework`", self.body(create))
-        self.assertEqual(self.picked, [({"w1", "c1"}, "lead")])
+        self.assertEqual(self.picked, [(set(), "lead")])
         self.board_set("t_2", "done", runs=[completed("boss", "rework", summary="Fix the race.")])
         self.assertEqual(self.deliver(), "RUNNING")
         self.assertEqual(self.state()["tasks"], ["t_1", "t_3"])
@@ -370,6 +374,306 @@ class Routes(unittest.TestCase):
         self.assertIn("## Who does what", body)
         self.assertIn("## Languages", body)
         self.assertIn(review_cap.limit_line(1, "escalate"), body)
+
+    # ---- a result with no verdict of a chain role is a failed attempt, not a delivery
+
+    def handed(self, task, profile, verdict, findings=None, **more):
+        """The task `task` as the real handoff leaves it: the writer's review request, then the reviewer's completion."""
+        writer = {"c1": "w1"}.get(profile, "worker" if profile == "reviewer" else "w1")
+        self.board_set(task, "done", runs=[
+            {"profile": writer, "outcome": "review_requested", "metadata": {"pr_text": PR_TEXT}},
+            completed(profile, verdict, findings, **more)])
+
+    def lean_project(self, **more):
+        self.project = self.project_with(self.lean(**more))
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w1", reviewer="c1")
+        self.work(s)
+        return s
+
+    def test_a_reviewer_that_completes_with_no_verdict_or_an_unknown_one_is_not_a_go(self):
+        for metadata in ({}, {"verdict": "maybe"}, {"findings": ["x.py:1 a race"]}):
+            with self.subTest(metadata=metadata):
+                self.setUp()
+                self.start()
+                self.board_set("t_1", "done", runs=[{"profile": "reviewer", "outcome": "completed",
+                                                      "summary": "Looks fine to me.", "metadata": metadata}])
+                self.assertEqual(self.deliver(), "RUNNING")                 # round_limit 1: on_limit, the orchestrator
+                self.assertEqual(self.opened, [])
+                create = self.creates()[-1]
+                self.assertEqual(create[create.index("--assignee") + 1], "boss")
+                self.assertIn("without a verdict", self.body(create))
+                self.assertLessEqual(set(self.verbs()), {"create", "show"})
+
+    def test_a_reviewer_with_rounds_left_is_asked_again_before_the_limit(self):
+        self.lean_project()
+        self.board_set("t_1", "done", runs=[{"profile": "w1", "outcome": "review_requested",
+                                              "metadata": {"pr_text": PR_TEXT}},
+                                             {"profile": "c1", "outcome": "completed", "metadata": {}}])
+        self.assertEqual(self.deliver(), "RUNNING")
+        create = self.creates()[-1]
+        self.assertEqual(create[create.index("--assignee") + 1], "c1")
+        self.assertIn("Attempt 2", self.body(create))
+        self.assertEqual(self.state()["route_wait"]["role"], "checker")
+        self.board_set("t_2", "done", runs=[completed("c1", "fine", summary="Fine.")])
+        self.assertEqual(self.deliver(), "PR_OPEN")                          # the retried review's verdict follows its route
+
+    def test_a_worker_that_completes_with_done_goes_to_the_reviewer_by_its_route(self):
+        self.start()
+        self.board_set("t_1", "done", runs=[completed("worker", "done", summary="Done.")])
+        self.assertEqual(self.deliver(), "RUNNING")
+        self.assertEqual(self.opened, [])
+        create = self.creates()[-1]
+        self.assertEqual(create[create.index("--assignee") + 1], "reviewer")
+        self.assertIn("reviewer", self.body(create))
+        self.assertEqual(self.state()["route_wait"]["role"], "reviewer")
+
+    def test_a_worker_that_completes_with_no_verdict_is_asked_again(self):
+        self.start()
+        self.board_set("t_1", "done", runs=[{"profile": "worker", "outcome": "completed", "metadata": {}}])
+        self.assertEqual(self.deliver(), "RUNNING")
+        self.assertEqual(self.opened, [])
+        create = self.creates()[-1]
+        self.assertEqual(create[create.index("--assignee") + 1], "worker")
+        self.assertEqual(self.state()["tasks"], ["t_1", "t_2"])
+
+    def test_the_real_handoff_review_requested_then_the_reviewers_go_still_delivers(self):
+        self.start()
+        self.board_set("t_1", "done", runs=[
+            {"profile": "worker", "outcome": "review_requested", "metadata": {"pr_text": PR_TEXT}},
+            completed("reviewer", "go", summary="Fine.")])
+        self.assertEqual(self.deliver(), "PR_OPEN")
+
+    # ---- the chain's own next role runs, whatever it is called
+
+    def three(self):
+        spec = self.lean()
+        spec["checker"]["on"] = {"fine": "publisher", "stuck": "lead"}
+        spec["publisher"] = {"brief": "roles/qa.md", "after": "checker",
+                             "verdicts": [{"name": "shipped", "effect": "positive"}, {"name": "held", "effect": "negative"}],
+                             "on": {"shipped": "deliver", "held": "author"}}
+        self.project = self.project_with(spec)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w1", reviewer="c1")
+        self.work(s)
+
+    def test_a_verdict_that_leads_to_a_third_chain_role_starts_it_and_its_verdict_follows_its_route(self):
+        self.three()
+        self.handed("t_1", "c1", "fine", summary="Fine.")
+        self.assertEqual(self.deliver(), "RUNNING")
+        self.assertEqual(self.opened, [])
+        create = self.creates()[-1]
+        self.assertEqual(create[create.index("--assignee") + 1], "boss")
+        self.assertEqual(self.picked[-1][1], "publisher")
+        self.assertEqual(self.state()["route_wait"]["role"], "publisher")
+        self.board_set("t_2", "done", runs=[completed("boss", "shipped", summary="Shipped.")])
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertLessEqual(set(self.verbs()), {"create", "show"})
+
+    def test_a_negative_verdict_of_the_third_role_goes_back_to_the_worker(self):
+        self.three()
+        self.handed("t_1", "c1", "fine")
+        self.deliver()
+        self.board_set("t_2", "done", runs=[completed("boss", "held", ["z.py:3 not ready"], summary="Held.")])
+        self.assertEqual(self.deliver(), "RUNNING")
+        create = self.creates()[-1]
+        self.assertEqual(create[create.index("--assignee") + 1], "w1")
+        self.assertIn("z.py:3 not ready", self.body(create))
+
+    # ---- the chain task that led to a route is handled once
+
+    def test_a_pass_that_waits_after_accept_does_not_start_the_orchestrator_again(self):
+        self.start()
+        self.escalate()
+        self.board_set("t_2", "done", runs=[completed("boss", "accept", summary="Decided.")])
+        wait = lambda *a, **k: "wait"
+        self.assertEqual(self.deliver(gate=wait), "RUNNING")                 # the PR is not opened yet: the gate waits
+        self.assertEqual(self.deliver(gate=wait), "RUNNING")
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        assigned = [c[c.index("--assignee") + 1] for c in self.creates()]
+        self.assertEqual(assigned, ["worker", "boss"])
+        self.assertEqual(len(self.opened), 1)
+
+    def test_a_pass_repeated_after_a_failure_of_the_delivery_does_not_route_again(self):
+        self.start()
+        self.escalate()
+        self.board_set("t_2", "done", runs=[completed("boss", "accept", summary="Decided.")])
+
+        def broken(**kw):
+            raise OSError("forge is down")
+        with self.assertRaises(OSError):
+            kanban_run.deliver(self.project, self.state_dir, "nt-7", self.tracker, self.sent.append, open_pr=broken,
+                               pick=self.pick)
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertEqual([c[c.index("--assignee") + 1] for c in self.creates()], ["worker", "boss"])
+
+    # ---- the decision is on the reviewed head, so the merge condition sees it
+
+    def head(self):
+        return base.git(Path(self.state()["worktree"]), "rev-parse", "HEAD")
+
+    def condition_of(self, **merge):
+        from singlepane.settings import workflow
+        document = workflow.build(project={"merge": {"approver": "run", "on_reset": "owner", **merge}}, project_name="p")
+        self.project = dataclasses.replace(self.project, workflow=document)
+        from singlepane.core import merge_condition
+        return merge_condition.effective(self.project)
+
+    def test_an_accept_is_stored_on_the_reviewed_head_and_meets_the_merge_condition(self):
+        self.start()
+        self.escalate()
+        self.assertEqual(self.orchestrator("t_2", "accept"), "PR_OPEN")
+        head = self.head()
+        self.assertIn(("orchestrator", "accept", head),
+                      [(d["role"], d["verdict"], d["head"]) for d in self.state()["decisions"]])
+        flow = self.condition_of(requires=[["orchestrator:accept"]])
+        info = {"headRefOid": head, "baseRefName": "master", "reviewDecision": "", "reviews": []}
+        self.assertTrue(kanban_run.pr_approved(self.project, self.state_dir, self.state(), info, flow, pick=self.pick))
+
+    def test_a_new_head_after_the_accept_is_not_approved(self):
+        s = self.start()
+        self.escalate()
+        self.orchestrator("t_2", "accept")
+        flow = self.condition_of(requires=[["orchestrator:accept"]])
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 3\n")
+        base.git(tree, "add", "x.py")
+        base.git(tree, *base.ID, "commit", "-q", "-m", "more [NT-7]")
+        info = {"headRefOid": self.head(), "baseRefName": "master", "reviewDecision": "", "reviews": []}
+        self.assertFalse(kanban_run.pr_approved(self.project, self.state_dir, self.state(), info, flow, pick=self.pick))
+
+    def test_a_route_verdict_that_names_a_head_keeps_it(self):
+        self.start()
+        self.escalate()
+        self.orchestrator("t_2", "accept", head="a" * 40)
+        self.assertEqual([d["head"] for d in self.state()["decisions"] if d["role"] == "orchestrator"], ["a" * 40])
+
+    # ---- the owner's answer resumes the run
+
+    def sweep(self):
+        return kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                self.sent.append, open_pr=self.open_pr, latest_release=lambda project: "master",
+                                pick=self.pick)
+
+    def test_an_owner_route_waits_for_the_owner_and_his_answer_resumes_the_run(self):
+        self.start()
+        self.escalate()
+        self.assertEqual(self.orchestrator("t_2", "ask_owner"), "WAITING_OWNER")
+        run = self.state()
+        self.assertTrue(run["items_waiting"])
+        [item] = self.owner_items()["items"]
+        self.assertEqual([q["kind"] for q in item["waiting"]], ["owner_question"])
+        self.assertEqual(self.sweep(), {})                                      # no answer: it still waits
+        self.assertEqual(self.state()["phase"], "WAITING_OWNER")
+        items.Store(self.state_dir).answer("run:nt-7", item["id"], None, "Use v2")
+        self.assertEqual(self.sweep(), {"nt-7": "ITEMS_OPEN"})
+        self.assertIn("Use v2", self.body(self.creates()[-1]))
+        self.assertLessEqual(set(self.verbs()), {"create", "show"})
+
+    def test_a_worker_that_asks_the_owner_gets_the_answer_in_a_new_task(self):
+        self.start()
+        self.board_set("t_1", "done", runs=[completed("worker", "ask_owner", summary="Which API: v1 or v2?")])
+        self.assertEqual(self.deliver(), "WAITING_OWNER")
+        [item] = self.owner_items()["items"]
+        items.Store(self.state_dir).answer("run:nt-7", item["id"], None, "v2")
+        self.assertEqual(self.sweep(), {"nt-7": "ITEMS_OPEN"})
+
+    # ---- the profile follows the role's pool rule
+
+    def test_the_pool_rule_other_account_leaves_out_the_writers_pool_only(self):
+        spec = self.lean()
+        spec["lead"]["pool_rule"] = "other_account"
+        self.project = self.project_with(spec)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w1", reviewer="c1")
+        self.work(s)
+        self.board_set("t_1", "done", runs=[completed("c1", "stuck", ["y.py:2 a race"])])
+        self.deliver()
+        self.assertEqual(self.picked, [({"w1"}, "lead")])
+
+    def test_with_two_open_pools_the_orchestrator_runs_through_the_real_choice(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from singlepane.accounts.governor import Limits
+        from singlepane.accounts.usage import Window
+        from singlepane.settings.config import Pool
+        machine = SimpleNamespace(
+            pools={"a": Pool("a", "claude", "claude", profile="worker"), "b": Pool("b", "codex", "codex", profile="reviewer")},
+            limits=Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10), projects={})
+        self.start()
+        now = datetime.now(timezone.utc)
+        read = lambda pool, at: (Window(0, at + timedelta(hours=4)), Window(10 if pool.name == "a" else 20, at + timedelta(days=6)))
+        with mock.patch("singlepane.settings.config.load", return_value=machine), \
+                mock.patch("singlepane.accounts.usage.read_pool", read):
+            self.board_set("t_1", "done", runs=[completed("reviewer", "escalate", FINDINGS)])
+            self.assertEqual(self.deliver(pick=None), "RUNNING")
+        create = self.creates()[-1]
+        self.assertEqual(create[create.index("--assignee") + 1], "worker")           # the least busy open pool
+        self.assertFalse(self.state().get("items_waiting"))                         # no owner item: a profile was found
+
+    # ---- the GitHub and board bridges follow the role's own verdict names
+
+    def test_a_githubs_approval_is_the_reviewers_positive_verdict_whatever_it_is_called(self):
+        self.project = self.project_with(self.lean())
+        flow = self.condition_of(approver="github", requires=[["checker:fine"]])
+        self.project = dataclasses.replace(self.project, roles=role_data.parse_presets({"lean": self.lean()})["lean"])
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w1", reviewer="c1")
+        head = "abc123def456"
+        approved = {"headRefOid": head, "baseRefName": "master", "reviewDecision": "APPROVED", "reviews": []}
+        self.assertTrue(kanban_run.pr_approved(self.project, self.state_dir, s, approved, flow, pick=self.pick))
+        rejected = {**approved, "reviewDecision": "CHANGES_REQUESTED"}
+        self.assertFalse(kanban_run.pr_approved(self.project, self.state_dir, s, rejected, flow, pick=self.pick))
+
+    def test_the_runs_approved_commit_is_the_reviewers_positive_verdict_and_a_refusal_cancels_it(self):
+        from singlepane.core import merge_condition
+        graph = role_data.parse_presets({"lean": self.lean()})["lean"]
+        head = "abc123def456"
+        runs = [("t_1", {"outcome": "completed", "metadata": {"approved_commit": head}, "at": "1"})]
+        found = merge_condition.results_of("checker", runs, graph=graph)
+        self.assertEqual([(r["role"], r["verdict"], r["effect"], r["head"]) for r in found],
+                         [("checker", "fine", "positive", head)])
+        refused = runs + [("t_1", {"outcome": "changes_requested", "metadata": {}, "at": "2"})]
+        found = merge_condition.results_of("checker", refused, graph=graph)
+        self.assertEqual(found[-1]["effect"], "negative")
+        flow = SimpleNamespace(requires=(("checker:fine",),), after_push="reset")
+        self.assertTrue(merge_condition.holds(flow, found[:1], [], head, None))
+        self.assertFalse(merge_condition.holds(flow, found, [], head, None))
+
+    def test_a_renamed_reviewer_verdict_meets_the_merge_condition_of_the_run(self):
+        self.lean_project()
+        head = self.head()
+        self.handed("t_1", "c1", "fine", head=head)
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        flow = self.condition_of(requires=[["checker:fine"]])
+        info = {"headRefOid": head, "baseRefName": "master", "reviewDecision": "", "reviews": []}
+        self.assertTrue(kanban_run.pr_approved(self.project, self.state_dir, self.state(), info, flow, pick=self.pick))
+        self.assertTrue(kanban_run.run_approved(self.state(), info, project=self.project))
+
+    def test_a_completion_with_only_the_approved_commit_is_the_reviewers_positive_verdict_for_the_run(self):
+        self.lean_project()
+        head = self.head()
+        self.board_set("t_1", "done", runs=[
+            {"profile": "w1", "outcome": "review_requested", "metadata": {"pr_text": PR_TEXT}},
+            {"profile": "c1", "outcome": "completed", "metadata": {"approved_commit": head}}])
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertEqual([(r["role"], r["verdict"]) for r in self.state()["role_results"]], [("checker", "fine")])
+        flow = self.condition_of(requires=[["checker:fine"]])
+        info = {"headRefOid": head, "baseRefName": "master", "reviewDecision": "", "reviews": []}
+        self.assertTrue(kanban_run.pr_approved(self.project, self.state_dir, self.state(), info, flow, pick=self.pick))
+
+    # ---- an event role starts by the event that names it
+
+    def test_an_event_role_is_started_by_the_event_that_names_it(self):
+        spec = self.lean()
+        spec["auditor"] = {"brief": "roles/qa.md", "trigger": "event",
+                           "verdicts": [{"name": "clean", "effect": "positive"}, {"name": "dirty", "effect": "negative"}],
+                           "on": {"clean": "deliver", "dirty": "owner"}}
+        self.project = self.project_with(spec)
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w1", reviewer="c1")
+        flow = SimpleNamespace(on_reset="auditor:delta")
+        kanban_run.reset_review(self.project, self.state_dir, s, flow, "a" * 40, "b" * 40, 1, self.pick)
+        create = self.creates()[-1]
+        self.assertEqual(create[create.index("--assignee") + 1], "boss")
+        self.assertIn("auditor", self.body(create))
+        self.assertEqual(self.picked[-1][1], "auditor")
+        self.assertEqual(self.state()["attempts"][-1]["role"], "auditor")
 
 
 if __name__ == "__main__":

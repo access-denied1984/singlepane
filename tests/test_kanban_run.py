@@ -1161,7 +1161,7 @@ class KanbanRun(unittest.TestCase):
         [created] = self.creates_for("qa-p")
         self.assertEqual(self.creates_for("reviewer"), [])
         self.assertEqual([role for role, _ in asked], ["qa"])
-        self.assertEqual(asked[0][1], {"worker", "reviewer"})
+        self.assertEqual(asked[0][1], set())             # the role's pool_rule is least_busy: nobody is left out
         body = created[created.index("--body") + 1]
         for part in ("01d123def456", self.HEAD, "qa: ", "pass", "roles/qa.md"):
             self.assertIn(part, body)
@@ -1575,7 +1575,7 @@ class FixPr(KanbanRun):
         git(tree, *ID, "commit", "-q", "-am", "fix: six [NT-7]")
         (tree / "ok.flag").write_text("")
         Path(s["assessment"]).write_text(json.dumps([{"thread": "T1", "verdict": "fixed", "why": "done", "reply": "ok"}]))
-        self.board_set(s["tasks"][0], "done", runs=[{"outcome": "completed", "profile": "reviewer", "metadata": {}}])
+        self.board_set(s["tasks"][0], "done", runs=[{"outcome": "completed", "profile": "reviewer", "metadata": {"verdict": "go"}}])
         seen = self.steps_seen()
         waited = kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append,
                                     post=self.post, gate=lambda *a, **kw: "wait")
@@ -1670,7 +1670,7 @@ class FixPr(KanbanRun):
         Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'fixed_differently',
                                                      'why': 'fixed', 'reply': 'done', 'evidence': None, 'actions': []}]))
         self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer',
-                                                       'metadata': {'items': [{'id': 'comment:77', 'confirmed': True}]}}])
+                                                       'metadata': {'verdict': 'go', 'items': [{'id': 'comment:77', 'confirmed': True}]}}])
         self.assertEqual(self.deliver_fix(s['id']), 'PUBLISHED')
         item = store.read('pr:9')['items'][0]
         self.assertEqual(item['status'], 'done')
@@ -1729,7 +1729,7 @@ class FixPr(KanbanRun):
         (tree / 'ok.flag').write_text('')
         Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'fixed', 'why': 'done'}]))
         self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer',
-                                                       'metadata': {'items': [{'id': 'comment:77', 'confirmed': True}]}}])
+                                                       'metadata': {'verdict': 'go', 'items': [{'id': 'comment:77', 'confirmed': True}]}}])
         self.assertEqual(kanban_run.deliver(self.project, self.state_dir, s['id'], self.tracker, self.sent.append,
                                            post=self.post, gate=lambda *a, **kw: 'wait'), 'WAITING_DECISION')
         store.collect('pr:9', [{**record, 'text': 'changed'}])
@@ -1745,7 +1745,7 @@ class FixPr(KanbanRun):
         s = self.start_fix()
         (Path(s['worktree']) / 'ok.flag').write_text('')
         Path(s['assessment']).write_text(json.dumps([{'item': 'comment:77', 'verdict': 'fixed', 'why': 'done'}]))
-        self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer', 'metadata': {}}])
+        self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer', 'metadata': {'verdict': 'go'}}])
         self.assertEqual(self.deliver_fix(s['id']), 'ITEMS_OPEN')
         self.assertEqual(store.read('pr:9')['items'][0]['status'], 'open')
         self.assertEqual(self.posted, [])
@@ -1820,7 +1820,7 @@ class FixPr(KanbanRun):
                     {"profile": "worker", "outcome": "review_requested", "summary": "Done",
                      "metadata": {"pr_text": text}},
                     {"outcome": "completed", "profile": "reviewer",
-                     "metadata": {"items": [{"id": ident, "confirmed": True}]}}])
+                     "metadata": {"verdict": "go", "items": [{"id": ident, "confirmed": True}]}}])
                 self.assertEqual(self.deliver_fix(s["id"]), "PUBLISHED")
                 self.assertNotIn("number", kanban_run.load(self.state_dir, s["id"]))
                 patch = [a for a in self.posted if "PATCH" in a][-1]
@@ -1844,7 +1844,7 @@ class FixPr(KanbanRun):
         path = Path(s['assessment'])
         path.write_text(json.dumps(assessment))
         self.board_set(s['tasks'][0], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer',
-                         'metadata': {'items': [{'id': 'comment:2', 'confirmed': True}]}}])
+                         'metadata': {'verdict': 'go', 'items': [{'id': 'comment:2', 'confirmed': True}]}}])
         self.assertEqual(self.deliver_fix(s['id']), 'WAITING_DECISION')
         for candidate in ([{'item': 'comment:1', 'verdict': 'disagree', 'why': ''}, assessment[1]],
                           [{'item': 'comment:1', 'verdict': 'invalid', 'why': 'reason'}, assessment[1]],
@@ -2393,6 +2393,7 @@ class RunRecord(unittest.TestCase):
         runs = self.runs((11, "worker", "review_requested", 1000, 1100), (12, "reviewer", "changes_requested", 1100, 1200),
                          (13, "worker", "review_requested", 1200, 1300), (14, "reviewer", "completed", 1300, 1400))
         runs[2]["metadata"] = {"pr_text": "## What changed\n- X is cached now.\n\n## Checks\n- Tests passed."}
+        runs[3]["metadata"] = {"verdict": "go"}
         self.board_set("t_1", "done", runs=runs)
         self.assertEqual(self.deliver(), "PR_OPEN")
         attempts = self.on_disk()["attempts"]

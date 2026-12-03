@@ -53,8 +53,15 @@ Rules that answer observed failures:
   board task of its own that `kanban_run.deliver` creates from the previous result: the run, the previous result and
   its findings are in the body, and the role completes it with `metadata.verdict`. `owner` opens an owner item and
   the run waits for the owner; `deliver` goes on to the PR with the findings in its Notes; a role target starts that
-  role's task (the writer gets a new task with the findings). `core/blocked_hook.py` reacts only to blocks made
-  outside the process.
+  role's task (the writer gets a new task with the findings). A completion of the writer or the reviewer without a
+  verdict of its role (none, or one its list lacks) is a failed attempt: the role runs again until its `round_limit`,
+  then its `on_limit` target; a completion with only `approved_commit` is the reviewer's first positive verdict. The
+  owner's item carries a question: the answer resumes the run (`item_gate.resume`). A verdict is stored as a decision on
+  the head it was given for (`metadata.head`, else the worktree's HEAD), which is what `merge.requires` reads; a role's
+  `pool_rule` picks its profile (`least_busy` leaves nobody out, `other_account` leaves out the writer's pool). A card
+  run starts with the first two enabled chain roles; the roles after them, `route` roles and `event` roles start where
+  a verdict or an event names them (the merge condition's `on_reset` is an event today). `core/blocked_hook.py` reacts
+  only to blocks made outside the process.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves

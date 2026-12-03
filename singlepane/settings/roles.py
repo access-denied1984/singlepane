@@ -66,6 +66,11 @@ class Role:
         """`positive`, `negative` or `neutral`; a verdict the role does not have is neutral."""
         return self.effects.get(verdict, "neutral")
 
+    def first(self, effect):
+        """The first verdict of the role with this effect, or None: how a result that names no verdict (GitHub's review,
+        a board completion with only `approved_commit`) is read as the role's own."""
+        return next((verdict for verdict in self.verdicts if self.effect(verdict) == effect), None)
+
 
 @dataclass(frozen=True)
 class Outcome:
