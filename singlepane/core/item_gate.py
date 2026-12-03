@@ -272,7 +272,7 @@ def open_task(project, state_dir, s, found, problems, note=""):
         if item not in listed:
             listed.append(item)
     body = [f"The harness found items of this run that are not closed. Worktree {s['worktree']} (branch {s['branch']}).",
-            "", *kanban_run.roles(s), "## Open items", *item_lines(listed)]
+            "", *kanban_run.roles(project, s), "## Open items", *item_lines(listed)]
     if problems:
         body += ["## Problems with your last handoff", *[f"- {p}" for p in problems], ""]
     if note:

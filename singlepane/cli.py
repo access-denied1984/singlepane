@@ -14,8 +14,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import singlepane
-from .core import alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
-from .core import item_collection, language, reconcile, run_events, test_gate
+from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
+from .core import item_collection, language, reconcile, run_events, status_journal, test_gate, orchestrator_skill
 from .core import events as event_inbox
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -51,6 +51,19 @@ def pool_status(machine, now):
                      "week_resets": week.resets_at and week.resets_at.isoformat(),
                      "open": is_open, "reason": reason})
     return rows
+
+
+def card_status_lines(machine):
+    """What `status` says about the tracker statuses of the runs: the changes a human made to a card during a run and
+    the writes that raced one (core/status_journal.py), with the owner's question where the run's writes are held."""
+    out = []
+    for project in machine.projects.values():
+        try:
+            rows = status_journal.summary(state_dir_of(project.repo))
+        except OSError:
+            continue
+        out += [f"{project.name}/{line}" if not line.startswith(" ") else line for line in status_journal.lines(rows)]
+    return out
 
 
 def print_table(rows):
@@ -132,8 +145,11 @@ def notifier(machine):
     return notify
 
 
-def pick_pair(machine, args):
-    """The writer and the reviewer profiles of a new run: named on the command line, else the least busy pools."""
+def pick_pair(machine, args, project):
+    """The writer and the reviewer profiles of a new run of `project`: named on the command line, else the least busy
+    pools, related by the `pool_rule` of the project's reviewer role (settings/roles.py)."""
+    reviewer = kanban_run.graph_of(project).roles.get("reviewer")
+    rules = {"reviewer_rule": reviewer.pool_rule} if reviewer else {}
     usage_of = {}
     if not (args.worker and args.reviewer):
         now = datetime.now(timezone.utc)
@@ -145,7 +161,8 @@ def pick_pair(machine, args):
                     alarms.report(f"limits of {name} not read, it is not chosen: {error}")
     return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
                             worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account,
-                            busy=busy_profiles(machine_run_files(machine)))
+                            busy=busy_profiles(machine_run_files(machine)),
+                            **rules)
 
 
 def machine_run_files(machine):
@@ -321,7 +338,7 @@ def sync_stacks(machine, project, notify):
                                     cwd=project.repo, check=True, capture_output=True, text=True).stdout)
 
     def start_task(pr, why, detail):
-        worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+        worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
         kanban_run.sync_pr(project, pr, state_dir, worker=worker, reviewer=reviewer, why=why, detail=detail)
         notify(say("sync_started", number=pr["number"], title=pr["title"], base=pr["baseRefName"],
                    why=say("sync_conflict" if why == "conflict" else "sync_check_fails")))
@@ -493,7 +510,7 @@ def start_pr_fixes(machine, budget, notify, mode_file, project=None):
         store = Store(state_dir)
 
         def start(number):
-            worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+            worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
             s = kanban_run.fix_pr(project, number, state_dir, worker=worker, reviewer=reviewer,
                                   tracker=tracker_for(project))
             modes.started(mode_file, datetime.now().astimezone())
@@ -588,6 +605,28 @@ def run_timer(machine, show):
     return 0
 
 
+def poll_cards(machine, mode_file, force=False, now=None):
+    """The tracker poll of every project (core/card_poll.py): its `card.*` events go to the inbox when `poll_every` has
+    passed since the last poll, or at once with `force` (after a watch fire). A project whose tracker cannot be read is
+    reported and the others go on."""
+    now = time.time() if now is None else now
+    queue = controls.load(controls_path_of_mode(mode_file))["queue"]
+    for project in machine.projects.values():
+        try:
+            state_dir = state_dir_of(project.repo)
+            client = tracker_for(project)
+            if not (hasattr(client, "read_card") and hasattr(client, "planning_port")):
+                card_poll.report_unsupported(state_dir, project.name, project.tracker, alarms.report)
+                continue
+            card_poll.run(project.name, state_dir, client.read_card, client.planning_port(project),
+                          controls.project_queue(queue, project.name),
+                          [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)],
+                          every=project.poll_every, now=now, force=force)
+        except (planning.PortError, config.ConfigError, tracker.TrackerError, OSError, ValueError,
+                subprocess.SubprocessError) as error:
+            alarms.report(f"card poll of {project.name} stopped: {error}")
+
+
 def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, config_path=None):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
@@ -600,6 +639,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             workers.reconcile(owner_kanban, print)
         except (kanban_run.KanbanError, OSError, ValueError, subprocess.SubprocessError) as error:
             alarms.report(f"blocked tasks' workers not checked: {error}")
+        poll_cards(machine, mode_file)
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
         own = own_repo(machine)
@@ -607,6 +647,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                       wake_review_limit=blocked_hook.wake_review_limit,
                                                 stop=moved if head_before is not None else None,
                                                 queue=controls.load(controls_path_of_mode(mode_file))["queue"],
                                                 entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
@@ -742,7 +783,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
                         print(f"{project.key}-{number}: would start" + (f" on PRs {stack}" if stack else ""))
                     if ready:
                         try:
-                            chosen = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None))
+                            chosen = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
                             if chosen[0] == chosen[1]:
                                 print(f"{project.name}: reviewer on the writer's account: no other pool open")
                         except assign.AssignError as error:
@@ -754,7 +795,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
 
                 def start(number, stack):
                     args = argparse.Namespace(worker=None, reviewer=None)
-                    worker, reviewer = pick_pair(machine, args)
+                    worker, reviewer = pick_pair(machine, args, project)
                     try:
                         kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
                     except (kanban_run.KanbanError, handoff.HandoffError) as error:
@@ -856,7 +897,8 @@ def run_events_command(args, machine):
         gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
         acting = [p for p in projects if delivery.acts(p)]
         handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
-                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
+                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                       wake_review_limit=blocked_hook.wake_review_limit)
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
                                    schedule=event_scheduler(args.config), retry_given_up=True)
         for run, phase in handlers.changed.items():
@@ -895,6 +937,7 @@ def run_kanban_command(args, machine):
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                       wake_review_limit=blocked_hook.wake_review_limit,
                                                 workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
@@ -933,7 +976,7 @@ def run_kanban_command(args, machine):
         if args.action == "start":
             project = acting_project(kanban_project(machine, args.project))
             retry_outbox(machine)
-            worker, reviewer = pick_pair(machine, args)
+            worker, reviewer = pick_pair(machine, args, project)
             s = kanban_run.start(project, args.number, state_dir_of(project.repo), tracker_for(project), on=args.on,
                                  worker=worker, reviewer=reviewer,
                                  on_prs=[int(n) for n in args.on_pr.split(",") if n.strip()])
@@ -945,7 +988,7 @@ def run_kanban_command(args, machine):
             if not controls.load(controls_path(args.config), project.name)["jobs"]["pr_fixes"]:
                 print("harness: review fixes on our PRs are switched off (Automation tab); nothing started")
                 return 0
-            worker, reviewer = pick_pair(machine, args)
+            worker, reviewer = pick_pair(machine, args, project)
             s = kanban_run.fix_pr(project, args.pr, state_dir_of(project.repo), worker=worker, reviewer=reviewer,
                                   tracker=tracker_for(project))
             print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, writer {worker}, reviewer {reviewer}, "
@@ -958,11 +1001,19 @@ def run_kanban_command(args, machine):
         if args.action == "publish":
             print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project), gate=gate))
             return 0
+        if args.action == "decide":
+            numbers = {name: [int(n) for n in getattr(args, name).split(",") if n.strip()]
+                       for name in ("fix", "accepted", "separate")}
+            s = kanban_run.decide_review_limit(project, state_dir, args.run, **numbers)
+            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, "
+                  f"{len(s.get('limitations') or [])} limitation(s) for the PR Notes")
+            return 0
         if args.action == "show":
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
-                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped))
+                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped,
+                                 wake_review_limit=blocked_hook.wake_review_limit))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
@@ -1191,7 +1242,21 @@ def run_install(args):
         print("harness: skipping plugins (--no-plugins)")
         return 0
     # link plugins
-    return link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR))
+    return (link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR))
+            or install_orchestrator_skill())
+
+
+def install_orchestrator_skill(skill=None):
+    """Installs the shipped `review_limit` entry into the orchestrator skill of this machine (doctor repeats it)."""
+    path = Path(skill or doctor.ORCHESTRATOR_SKILL)
+    try:
+        changed = orchestrator_skill.sync(path)
+    except OSError as error:
+        print(f"harness: {path} not updated: {error}", file=sys.stderr)
+        return 1
+    if changed:
+        print(f"updated: the review_limit entry of {path}")
+    return 0
 
 
 def link_gateway_hooks(hooks_dir):
@@ -1337,6 +1402,9 @@ def main(argv=None):
     retro_actions.add_parser("report", help="store the report on stdin").add_argument("name")
     commands.add_parser("watch", help="watch GitHub (the owner's notifications, the projects' repository events) and "
                         "run a tick when something changes; runs until stopped (a user service)")
+    poll = commands.add_parser("poll", help="read the cards of the queued epics and of the runs and append the card.* "
+                               "events of what changed; the tick does it every poll_every, the watch after a change")
+    poll.add_argument("--force", action="store_true", help="poll now, whatever poll_every says")
     note = commands.add_parser("notify", help="send the owner a message through the machine's owner channel")
     note.add_argument("text", nargs="?")
     mode = commands.add_parser("mode", help="the work mode: when tick may start new cards")
@@ -1404,6 +1472,13 @@ def main(argv=None):
                         help="the reviewer's profile (default: the least busy pool of another family)")
     kb_actions.add_parser("publish", help="a verified fix run whose open threads the orchestrator decided: push the "
                           "fixes, post replies, ask reviewers again").add_argument("run")
+    kb_decide = kb_actions.add_parser("decide", help="the orchestrator's decision on the findings a reviewer left at the "
+                                      "review limit: every finding is --fix, --accepted or --separate")
+    kb_decide.add_argument("run")
+    for name, what in (("fix", "fix now: one new worker task with these findings"),
+                       ("accepted", "an accepted limitation: goes to the PR Notes"),
+                       ("separate", "a separate card: goes to the PR Notes")):
+        kb_decide.add_argument(f"--{name}", default="", metavar="N[,N]", help=f"finding numbers (from 1): {what}")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
     sweep = kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
@@ -1490,6 +1565,9 @@ def main(argv=None):
             return collect.run(args, machine) if args.action in ("collect", "status") else workflow.run(args, machine)
         if args.command == "watch":
             return watch.run(machine, config=args.config)
+        if args.command == "poll":
+            poll_cards(machine, mode_path(args.config), force=args.force)
+            return 0
         if args.command == "doctor":
             result = doctor.run(doctor.checks(machine))
             for problem in result["problems"]:
@@ -1571,4 +1649,6 @@ def main(argv=None):
         print()
     else:
         print_table(rows)
+        for line in card_status_lines(machine):
+            print(line)
     return 0

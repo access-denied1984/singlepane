@@ -116,7 +116,9 @@ class Tick:
         def execv(path, argv):                  # the real call never returns
             self.execs.append((path, argv, list(self.inheritable_now())))
             raise Exec
-        patches = [(cli, 'controls_path_of_mode', lambda mode: self.controls_file),
+        patches = [(cli.reconcile, 'record', lambda *a: None),       # never the real home's reconcile time
+                   (cli, 'poll_cards', lambda *a, **k: None),     # the card poll has its own tests (test_card_poll.py)
+                   (cli, 'controls_path_of_mode', lambda mode: self.controls_file),
                    (cli, 'REVIEW_DRAFTS', self.tmp_path / 'pending.json'),   # never the real home's draft file
                    (cli, 'state_dir_of', lambda repo: self.tmp_path / 'state' / Path(repo).name),
                    (cli, 'active_runs', lambda machine, project=None: 0),

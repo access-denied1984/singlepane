@@ -1,12 +1,13 @@
 """Shell hook `pre_tool_call` for `kanban_request_changes`: the review round limit, held by code.
 
 The role text alone did not hold the limit: a reviewer kept finding narrower cases in each round's new code, and
-an agent's unblock sent a stopped task back to review. So a task gets one round of requested changes; a second
-`kanban_request_changes` is refused and the reviewer is told to complete the task or block it with
-`Review limit: ...`. That block wakes the orchestrator (`blocked_hook.py`), which decides each open finding:
-accept as a known limitation, a separate card, or fix now. Fix now is one more round, granted by a task comment
-starting with `Decision: one more round`; only one grant counts per task, so the limit is not reopened again and
-again. GO (`kanban_complete`) is never refused.
+an agent's unblock sent a stopped task back to review. So a task gets a number of rounds of requested changes (the
+project's reviewer role `round_limit`, written into the task body by `limit_line`; one without it gets `ROUNDS`);
+the next `kanban_request_changes` is refused and the reviewer is told to complete the task: GO when no finding is a
+`must`, else a result `metadata.verdict = "escalate"` with its open findings. A board task is never blocked to reach
+the orchestrator: singlepane wakes it from that completion (`kanban_run.deliver`, kind `review_limit`), applies its
+decision per finding (`singlepane kanban decide`): fix now is a new worker task, an accepted or separate-card finding
+goes on to the PR Notes. GO (`kanban_complete`) is never refused.
 
 A board that cannot be read lets the review go on: this hook must not stop work by its own failure.
 
@@ -18,14 +19,25 @@ Hook entry in each worker profile's config.yaml:
 Stdlib only: it runs in a bare subprocess.
 """
 import json
+import re
 import subprocess
 import sys
 
 TOOL = "kanban_request_changes"
-ROUNDS = 1                       # rounds of requested changes a task gets before the orchestrator decides
-GRANT = "Decision: one more round"
-MAX_GRANTS = 1
-LIMIT_REASON = "Review limit:"
+ROUNDS = 1                       # rounds of requested changes a task gets when its body names no limit
+LIMIT_MARK = "Review round limit:"
+ESCALATE = "escalate"            # settings/roles.py ESCALATE: the reviewer's result at the limit
+
+
+def limit_line(rounds):
+    """The line of a task body that sets the task's round limit (what `limit_in` reads)."""
+    return (f"{LIMIT_MARK} {rounds} (rounds of requested changes before the reviewer completes the task with "
+            f"metadata.verdict \"{ESCALATE}\" and its open findings; the task is never blocked for it).")
+
+
+def limit_in(body):
+    found = re.search(re.escape(LIMIT_MARK) + r"\s*(\d+)", body or "")
+    return int(found.group(1)) if found and int(found.group(1)) > 0 else ROUNDS
 
 
 def task_of(payload):
@@ -34,20 +46,21 @@ def task_of(payload):
             or "")
 
 
-def decide(payload, events, comments):
-    """None to let the call through, or the hook's block answer."""
+def decide(payload, events, body=""):
+    """None to let the call through, or the hook's block answer. `body`: the board task's body."""
     task = task_of(payload)
     if payload.get("tool_name") != TOOL or not task:
         return None
-    grants = sum(1 for c in comments if (c.get("body") or "").lstrip().startswith(GRANT))
     done = sum(1 for e in events if e.get("kind") == "changes_requested")
-    if done < ROUNDS + min(grants, MAX_GRANTS):
+    if done < limit_in(body):
         return None
     return {"action": "block", "message": (
         f"Review limit reached on task {task}: {done} round(s) of changes already. Do not request changes. "
-        "If no finding is a `must` under roles/reviewer.md, complete the task (GO). Otherwise call kanban_block "
-        f"with a reason that starts with \"{LIMIT_REASON}\" and lists each open finding in one line: file:line, "
-        "the defect, and your recommendation (\"accept as a known limitation\", \"separate card\" or \"fix now\").")}
+        "If no finding is a `must` under roles/reviewer.md, complete the task (GO). Otherwise call kanban_complete "
+        f"with metadata={{\"verdict\": \"{ESCALATE}\", \"findings\": [...]}} and a summary: one string per open "
+        "finding in `findings`, each with file:line, the defect, and your recommendation (\"accept as a known "
+        "limitation\", \"separate card\" or \"fix now\"). Do not block the task: the orchestrator is woken from "
+        "that completion.")}
 
 
 def board(task):
@@ -67,7 +80,7 @@ def respond(payload, board=board):
     shown = board(task)
     if not shown:
         return "{}"
-    answer = decide(payload, shown.get("events") or [], shown.get("comments") or [])
+    answer = decide(payload, shown.get("events") or [], (shown.get("task") or {}).get("body") or "")
     return json.dumps(answer or {})
 
 

@@ -11,6 +11,18 @@ Design source: Annex E and Annex T of issue #23.
 `board.task_blocked`, `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed`, `pr.review_activity`, `card.changed`,
 `card.closed`, `card.deleted`, `queue.changed`, `slot.free`, `run.resume`, `reconcile.subject`.
 
+## Tracker poll (`core/card_poll.py`)
+`singlepane poll` (the tick and the watch loop on their own clock every `poll_every` seconds of the project, default
+300; the watch with `--force` after a change) reads the cards of the queued epics and of the runs that hold a card through the tracker's `read_card(n)`:
+`Found(record) | NotFound | Unknown(reason)`. A card the snapshot knew that the epic no longer lists is read by its
+number: `NotFound` is a deletion, `Found` a card taken out of the epic (no event). A whole poll of a project runs under
+one lock. A tracker client without `read_card` is reported once, not skipped silently. `NotFound` only after the container (the repository) read right after the
+missing card; every other failure is `Unknown`, which gives no event and keeps the card's old snapshot entry. The
+snapshot `<state dir>/card-snapshot.json` holds `{number, state, state_reason, status, title_sha, body_sha, labels,
+depends_on, order, updated}` per card; the first poll only learns it. A new card of a queued epic is `card.changed` with
+`fields: ["new"]`; `card.changed.fields` names what differs (`updated` included); a close is `card.closed`; a confirmed absence is
+`card.deleted`. The events are appended before the snapshot is replaced.
+
 ## Files (`<state dir>/events/`)
 | file | content |
 |---|---|
@@ -94,3 +106,43 @@ each entry of the controls queue (subject `queue:card:<n>` or `queue:epic:<name>
 an unreachable tracker changes nothing; the planning decides what starts), and dispatch; `reconcile` and `tick` are the same pass (`tick` also takes `--dry-run`); `kanban deliver` appends its
 own `board.task_done` and dispatches the run's key only; the board hook appends the finished task's event and
 starts `events run` detached.
+
+## Tracker status journal and human changes
+A run keeps the writes of its card's status in its own file (`core/status_journal.py`), so singlepane's writes are told
+apart from changes made by people during the run:
+
+- `intent_at_claim`: the card's status at the claim (for a local delivery, read before the executor's claim moves the
+  card). A run that ends without a merge (`DECLINED`, `NO_CHANGES`, `SYNCED`, `PREPARE_FAILED`) puts the card back to
+  it, once (`status_restored`); a local delivery gives it back by releasing the executor into it. A run without it
+  (started before the journal) leaves the status untouched and opens the owner item `status:no-intent`.
+- `status_write`: `{pending_status, previous_status, event}`, stored before each write and cleared after it;
+  `last_written_status` is set after. A marker still there belongs to an interrupted write, and the next write reads the
+  tracker: it shows `pending_status` (the write landed: confirmed), `previous_status` (it did not: cleared, the status is
+  recomputed) or another status (a human change). A card that cannot be read at that moment is not written and its
+  marker is not replaced (`deferred`): the write waits until the tracker can be read.
+  A local delivery's claim has no run file yet, so its marker is `runs/<id>.claim.json`, stored before the executor's
+  claim and judged the same way by the next start (confirmed, lost, or a human change); the run takes the decision into
+  its history. The merge write is owed (`status_owed`) in the same write as `phase=MERGED`, and a human change that
+  came before the merge is recorded and asked about too, without holding the merge.
+- A human move to the intent (`ready`, `idea`, To Do, or the project's `takeable`/`idea` events) or a close opens an
+  owner item `status:<status>:<n>` ("stop run X?"; `n` counts the run's human changes, so each one is a question of its
+  own) and holds the run's status writes; the run never stops itself. The hold ends when the item is closed, or the
+  card is moved again. A run that ended while held keeps its restore for the answer. A human move to another execution
+  status is recorded and the next event's status is written over it. The `merged` event (`statuses.events.merged`) is
+  always written.
+- A write that must land (the merge's, and the restore of a run that ended) is owed until the tracker has it: the run
+  keeps `status_owed` or stays unrestored, and the reconcile sweep includes it even when its phase is over, so a
+  restart or a tracker that was down does not drop it.
+- `history: [{at, event, before, after, by}]`, `by` being `singlepane`, `human` or `unknown`; an event name with a suffix
+  (`:confirmed`, `:lost`, `:human`, `:race`) is a decision about the write of that event. Human changes and races are
+  listed by `singlepane status`.
+
+The journal covers every path that writes the card's status: the project's generic status move (`kanban_run.move`), the
+GitHub projection (`projection.process`, with its gate and stored state kept), and the local delivery (its claim stores the
+intent; its finish and the restore go through the handoff port, with the journal around them).
+
+Known limit K1: the tracker has no conditional write ("set the status only if it is still X"). A card changed by a human
+between our read and our write is overwritten, and nothing shows it afterwards: the read-back sees only our own status.
+What the journal can see is a change that lands after our write and before our read-back (`:race`, by `unknown`), and the
+next event, which finds the card differing from `last_written_status` and treats it as a human change. The change itself
+is not prevented.

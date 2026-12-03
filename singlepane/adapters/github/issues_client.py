@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from ...ports.errors import PartialWrite, PortError
-from ...ports.tracker import TrackerError, register
+from ...ports.tracker import Found, NotFound, TrackerError, Unknown, card_record, register
 from ...settings.config import ambiguous_issue_status, issue_status_names
 from .issues_transport import API, GitHubError, Transport
 from .issues_writes import STATUS_PREFIX, Writes
@@ -164,6 +164,29 @@ class GitHubIssues(Writes):
 
     def issue(self, number):
         return self.record(number)
+
+    def read_card(self, number):
+        """The card as `Found(record)`; `NotFound` for a missing issue (or a pull request's number) only after the
+        repository was read afresh; every other failure is `Unknown`."""
+        try:
+            try:
+                row = self.read(number, raw=True)
+            except GitHubError as error:
+                if error.reason != "missing":
+                    raise
+                self._repository = None         # a repository read made earlier proves nothing about it now
+                self.reachable()
+                return NotFound()
+            deps = [dep["number"] if self.local(dep) else f"{(dep.get('repository_url') or '?').rsplit('/repos/', 1)[-1]}#{dep['number']}"
+                    for dep in self.deps(number)]
+            record = normalized(row)
+            return Found(card_record(number, record["state"], record["title"], record["body"],
+                                     state_reason=record.get("state_reason"),
+                                     status=self.status_of(record) if record["state"] == "open" else None,
+                                     labels=[label["name"] for label in record["labels"]], depends_on=deps,
+                                     updated=row.get("updated_at")))
+        except GitHubError as error:
+            return Unknown(f"{error.reason}: {error}")
 
     def open_records(self):
         """Every open issue, by number: pull requests and rows without a number are left out."""

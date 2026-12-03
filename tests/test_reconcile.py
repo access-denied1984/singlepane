@@ -325,7 +325,7 @@ class Sleep(base.Setup):
         clock, fired, slept = [10_000.0], [], []
         feeds = SimpleNamespace(check=lambda get, fire: 60)
         with mock.patch.object(watch, "Feeds", return_value=feeds), mock.patch.object(watch, "urls", return_value=[]), \
-                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"):
+                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"), mock.patch.object(watch, "scheduled_poll"):
             def sleep(seconds):
                 slept.append(seconds)
                 clock[0] += 3 * 15 * 60 if len(slept) == 1 else seconds       # the machine slept through the first one
@@ -333,7 +333,7 @@ class Sleep(base.Setup):
                     raise StopIteration
             machine = SimpleNamespace(reconcile_every=15, projects={})
             with pytest.raises(StopIteration):
-                watch.run(machine, sleep=sleep, config="/c/machine.toml", now=lambda: clock[0],
+                watch.run(machine, sleep=sleep, config="/c/machine.toml", clock=lambda: clock[0],
                           last=lambda path: fired[-1] if fired else 10_000.0,
                           reconcile_now=lambda: fired.append(clock[0]))
         assert fired == [10_000.0 + 3 * 15 * 60]
@@ -346,7 +346,7 @@ class Sleep(base.Setup):
             return 60
         feeds = SimpleNamespace(check=check)
         with mock.patch.object(watch, "Feeds", return_value=feeds), mock.patch.object(watch, "urls", return_value=[]), \
-                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"), \
+                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"), mock.patch.object(watch, "scheduled_poll"), \
                 mock.patch.object(watch.pr_events, "poll_all", return_value=True):
             def sleep(seconds):
                 order.append("sleep")
@@ -355,7 +355,7 @@ class Sleep(base.Setup):
                     raise StopIteration
             machine = SimpleNamespace(reconcile_every=15, projects={})
             with pytest.raises(StopIteration):
-                watch.run(machine, sleep=sleep, config="/c/machine.toml", now=lambda: clock[0],
+                watch.run(machine, sleep=sleep, config="/c/machine.toml", clock=lambda: clock[0],
                           last=lambda path: clock[0] if "reconcile" in order else 10_000.0,
                           reconcile_now=lambda: order.append("reconcile"))
         assert order[:4] == ["check", "sleep", "reconcile", "check"]
@@ -371,13 +371,13 @@ class Sleep(base.Setup):
             order.append("check")
             return 60
         with mock.patch.object(watch, "Feeds", return_value=SimpleNamespace(check=check)), mock.patch.object(watch, "urls", urls), \
-                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"), \
+                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"), mock.patch.object(watch, "scheduled_poll"), \
                 mock.patch.object(watch.pr_events, "poll_all", return_value=True):
             def sleep(seconds):
                 raise StopIteration
             with pytest.raises(StopIteration):
                 watch.run(SimpleNamespace(reconcile_every=15, projects={}), sleep=sleep, config="/c/machine.toml",
-                          now=lambda: 10_000.0 + 3 * 15 * 60, last=lambda path: 10_000.0,
+                          clock=lambda: 10_000.0 + 3 * 15 * 60, last=lambda path: 10_000.0,
                           reconcile_now=lambda: order.append("reconcile"))
         assert order == ["reconcile", "urls", "check"]
 
@@ -385,12 +385,12 @@ class Sleep(base.Setup):
         clock, fired = [10_000.0], []
         feeds = SimpleNamespace(check=lambda get, fire: 60)
         with mock.patch.object(watch, "Feeds", return_value=feeds), mock.patch.object(watch, "urls", return_value=[]), \
-                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"):
+                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"), mock.patch.object(watch, "scheduled_poll"):
             def sleep(seconds):
                 clock[0] += seconds
                 if clock[0] > 10_300:
                     raise StopIteration
             with pytest.raises(StopIteration):
                 watch.run(SimpleNamespace(reconcile_every=15, projects={}), sleep=sleep, config="/c/machine.toml",
-                          now=lambda: clock[0], last=lambda path: 10_000.0, reconcile_now=lambda: fired.append(1))
+                          clock=lambda: clock[0], last=lambda path: 10_000.0, reconcile_now=lambda: fired.append(1))
         assert fired == []

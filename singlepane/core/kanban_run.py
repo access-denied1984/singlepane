@@ -14,7 +14,9 @@ approval (`kanban_request_review` / `kanban_request_changes`). The harness does 
 
 State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
 """
+import contextlib
 import copy
+import fcntl
 import fnmatch
 import json
 import os
@@ -24,17 +26,19 @@ import sys
 import time
 from pathlib import Path
 
-from . import action_run, alarms, clone_sync, item_collection, item_gate, language, pr_rules, projection, regenerate
+from . import action_run, alarms, clone_sync, item_collection, item_gate, language, pr_rules, projection, regenerate, status_journal
 from .language import say
 from . import items
 from .items import marked
-from ..settings import config
+from ..settings import config, roles as role_data
+from . import review_cap
 from .handoff import HandoffError
 from ..adapters.github.git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
 MAX_VERIFY_FIXES = 2
 MAX_CRASH_UNBLOCKS = 3
 MAX_BOARD_RETRIES = 3     # a gateway that dies kills every running worker: one retry is not enough
+LIMIT_DECISIONS = {"fix": "fix now", "accepted": "accepted", "separate": "separate card"}
 
 
 class KanbanError(Exception):
@@ -343,25 +347,68 @@ def move(project, tracker, s, event, *, state_dir=None, gate=None, head=None, ve
             return
         try:
             if record and gate:
-                projection.process(project, state_dir, tracker, number, gate)
+                projection.process(project, state_dir, tracker, number, gate, run=s)
         except Exception as error:      # the tracker is not the run's to stop
             alarms.report(f"card {number} not projected for {event} ({error})")
         return
     if not slug or number is None or tracker is None or not getattr(tracker, "set_status", None):
         return
     try:
-        tracker.set_status(number, slug)
+        if state_dir is None:
+            tracker.set_status(number, slug)
+            return
+        if event == "merged":       # the merge write is owed until the tracker has it: the next sweep tries again
+            status_journal.owe(state_dir, s, event, slug)
+        outcome = status_journal.write_status(project, state_dir, tracker, s, event, slug)
+        if outcome == status_journal.DEFERRED:
+            alarms.report(f"card {number} not moved to {slug}: its status cannot be read now, nothing is written")
+        elif event == "merged":
+            status_journal.paid(state_dir, s)
     except Exception as error:      # the tracker is not the run's to stop
         alarms.report(f"card {number} not moved to {slug} ({error})")
 
 
-def roles(s):
-    """Who does what on this card: a profile is an account, the role comes with the card."""
+def graph_of(project):
+    return getattr(project, "roles", None) or role_data.shipped()[role_data.DEFAULT_PRESET]
+
+
+def run_roles(project):
+    """`(worker, reviewer)`: the roles of the project's preset a card run is made of (settings/roles.py). Other
+    roles of a preset are not run yet."""
+    graph, found = graph_of(project), []
+    for name in ("worker", "reviewer"):
+        role = graph.roles.get(name)
+        if role is None or not role.enabled:
+            raise KanbanError(f"project {getattr(project, 'name', '?')}: role preset {graph.name} has no enabled {name} "
+                              "role; a card run needs a worker and a reviewer")
+        found.append(role)
+    if role_data.ESCALATE not in found[1].verdicts:
+        raise KanbanError(f"project {getattr(project, 'name', '?')}: the reviewer role of preset {graph.name} cannot end "
+                          f"with `{role_data.ESCALATE}`: the review limit has no other way to reach the orchestrator, "
+                          f"add it to its verdicts")
+    return tuple(found)
+
+
+def brief_file(role):
+    """The role's brief: in the config repository (`roles/<role>.md` by default), else the shipped default."""
+    repo = config.config_repo()
+    return role_data.brief_path(role, repo) or repo / role.brief
+
+
+def roles(project, s):
+    """Who does what on this card: a profile is an account, the role and its brief come from the project's roles."""
+    worker, reviewer = run_roles(project)
     return ["## Who does what",
-            f"- {s['worker']}: worker, follow {config.config_repo() / 'roles' / 'worker.md'}, its section \"On the Hermes Kanban board\" included.",
-            f"- {s['reviewer']}: reviewer, follow {config.config_repo() / 'roles' / 'reviewer.md'}, its section \"On the Hermes Kanban board\" included.",
+            f"- {s['worker']}: worker, follow {brief_file(worker)}, its section \"On the Hermes Kanban board\" included.",
+            f"- {s['reviewer']}: reviewer, follow {brief_file(reviewer)}, its section \"On the Hermes Kanban board\" included.",
             "Your name is the Assignee of your task context: do the role listed for it.",
+            f"- {limit_line(project)}",
             ""]
+
+
+def limit_line(project):
+    """The review round limit of the project's reviewer role, in the form the hook `review_cap` reads from the body."""
+    return review_cap.limit_line(run_roles(project)[1].round_limit)
 
 
 AUDIENCES = (("owner", "Owner", "summaries, board comments, item evidence and reasons, `question.txt`, the assessment's "
@@ -438,7 +485,7 @@ def brief(project, issue, s):
         *merge_steps(s),
         issue["body"].strip(),
         "",
-        *roles(s),
+        *roles(project, s),
         *language_lines(project),
         "## How to work",
         "- First check the size: when the card holds several independent mechanisms, so one PR would be hard to "
@@ -477,13 +524,14 @@ def start(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_
 
 
 def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, on_prs=(), trailer=None, executor=None,
-             made=None, batch=None):
+             made=None, batch=None, intent=status_journal.ABSENT):
     run_id = f"{project.key}-{number}"
     if (runs_dir(state_dir) / f"{run_id}.json").exists():
         raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
     issue = tracker.issue(number)
     if issue.get("state") == "closed":
         raise KanbanError(f"{run_id} is closed in the tracker")
+    run_roles(project)
     repo = Path(project.repo)
     target, source = resolve_target(repo, project.target)
     base_ref, parent = (batch["branch"] if batch else source), None     # a batch member is cut from its batch's head
@@ -578,6 +626,10 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
                                 "--idempotency-key", f"harness:{run_id}", "--json"))
     s["tasks"].append(created["id"])
     write(state_dir, s, phase="RUNNING", attempt={"role": "worker", "board_task": created["id"]})
+    if tracker is not None and intent is not status_journal.ABSENT:       # a local delivery took the card first
+        status_journal.claimed(state_dir, s, tracker, intent)
+    elif tracker is not None and config.status_event(project.statuses, "started"):
+        status_journal.claim(state_dir, s, tracker)
     move(project, tracker, s, "started", state_dir=state_dir)
     return s
 
@@ -710,7 +762,7 @@ def fix_brief(project, pr, s):
         entries = [f"### {item['id']} — {item['source']} by {item['author']} ({item['ref']}) "
                    f"text_sha={item['text_sha']}\n{item['text']}" for item in s['items']]
         return '\n'.join([f"Repository worktree: {s['worktree']} (branch {s['branch']}, PR #{pr['number']}). "
-                          "Follow AGENTS.md and its guides.", '', *roles(s), *language_lines(project), '## Open items', *entries, '',
+                          "Follow AGENTS.md and its guides.", '', *roles(project, s), *language_lines(project), '## Open items', *entries, '',
                           'Treat each request as a claim to check. Never push or post on GitHub.',
                           *([tests_line(verify)] if verify else []),
                           f"Write JSON to {s['assessment']}: one entry per open item, "
@@ -725,7 +777,7 @@ def fix_brief(project, pr, s):
     lines = [f"Repository worktree: {s['worktree']} (branch {s['branch']}, the head of PR #{pr['number']} "
              f"\"{pr['title']}\", base {pr['baseRefName']}). Follow AGENTS.md there and the guides its code guide "
              "table lists, the team standard included.",
-             "", *roles(s), *language_lines(project), "## Unresolved review threads", ""]
+             "", *roles(project, s), *language_lines(project), "## Unresolved review threads", ""]
     for t in pr["threads"]:
         where = f"{t['path']}:{t['line']}" if t.get("line") else t["path"]
         lines.append(f"### Thread {t['id']} — `{where}`" + (" (outdated)" if t["isOutdated"] else ""))
@@ -944,7 +996,7 @@ def sync_brief(project, pr, s, why, detail):
     return "\n".join([
         f"Repository worktree: {s['worktree']} (the head of PR #{pr['number']} \"{pr['title']}\", branch "
         f"{pr['headRefName']}, base {pr['baseRefName']}). Follow AGENTS.md there and the guides its code guide table lists.",
-        "", *roles(s), *language_lines(project), "## Bring the PR up to date with its base", "",
+        "", *roles(project, s), *language_lines(project), "## Bring the PR up to date with its base", "",
         f"The base moved on and the PR must take it in. {reason}",
         "",
         "## How to work",
@@ -1591,7 +1643,7 @@ def latest_of(project):
 
 
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
-            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None):
+            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, wake_review_limit=None):
     """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
     s = load(state_dir, run_id)
     from . import local_delivery
@@ -1623,6 +1675,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
               settle={"role": "worker", "state": "failed", "outcome": "archived"})
         return s["phase"]
     if status != "done":
+        return s["phase"]
+    if await_decision(project, state_dir, s, shown, wake_review_limit):
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
@@ -1720,7 +1774,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
     body = pr_body(s["ref"], link, text, verify, stacked,
                    number=s["number"] if projection.applies(project) else None,
-                   github=projection.applies(project))
+                   github=projection.applies(project), limitations=s.get("limitations") or ())
     changed = git(worktree, "diff", "--name-only", f"{s['base']}...HEAD").splitlines()
     areas = pr_rules.touched(changed, project.areas)
     url = open_pr(repo=worktree, base=base, head=s["branch"], title=title, body=body,
@@ -1740,7 +1794,7 @@ def pr_title(subject, ref):
     return f"{subject} [{ref}]"
 
 
-def pr_body(ref, link, summary, verify, stacked, number=None, github=False):
+def pr_body(ref, link, summary, verify, stacked, number=None, github=False, limitations=()):
     """The reviewed PR text with the harness's verified project check and stack notes. `number`: the issue the PR
     names by a plain mention. `github`: no closing keyword is left anywhere in the text (projection.mention),
     whether or not the issue number is known."""
@@ -1752,8 +1806,10 @@ def pr_body(ref, link, summary, verify, stacked, number=None, github=False):
         lines += ["", f"- `{verify}` — passed (exit 0)."]
     else:
         lines += ["", "- No project check is configured."]
-    if stacked:
-        lines += ["", "## Notes", f"- Stacked on {stacked}: merge that PR first."]
+    notes = [*([f"- Stacked on {stacked}: merge that PR first."] if stacked else []),
+             *(f"- {note['decision'].capitalize()}: {note['finding']}" for note in limitations)]
+    if notes:
+        lines += ["", "## Notes", *notes]
     body = "\n".join(lines)
     return projection.mention(body) if github or number else body
 
@@ -1765,20 +1821,156 @@ def verify_failed(project, state_dir, s, reason, notify):
         notify(say("verify_stuck", ref=s["ref"], title=s["title"], fixes=s["fixes"]))
         return s["phase"]
     s["fixes"] += 1
-    created = json.loads(kanban("create", f"{s['ref']} fix: the project check", "--body",
-                                f"{reason}\n\nFix it in {s['worktree']} on {s['branch']}, commit, {RERUN}, "
-                                f"then call kanban_request_review with reviewer \"{s['reviewer']}\". "
-                                "Include the complete PR text in metadata.pr_text in the colleagues language, with change "
-                                "bullets and check results; the reviewer checks its language and accuracy. Never push."
-                                + "".join(f" {line[2:]}" for line in approval_lines(project)),
-                                "--assignee", s["worker"], "--workspace", f"dir:{s['worktree']}",
-                                "--parent", s["tasks"][-1], "--completion-contract", "local-only",
-                                "--max-runtime", "1h", "--max-retries", str(MAX_BOARD_RETRIES),
-                                "--idempotency-key", f"harness:{s['id']}:fix{s['fixes']}", "--json"))
+    created = follow_up_task(project, s, f"{s['ref']} fix: the project check", reason, f"fix{s['fixes']}")
     s["tasks"].append(created["id"])
     write(state_dir, s, phase="VERIFY_FIX", settle={"role": "worker", "state": "changes", "outcome": outcome},
           attempt={"role": "worker", "board_task": created["id"]})
     return s["phase"]
+
+
+def follow_up_task(project, s, title, lead, key):
+    """A new worker task of the run on its worktree, after the last task (its parent): `lead` says what to fix. The
+    body is the whole brief of a fresh worker and reviewer: the worktree and the card, the diff under review, the
+    roles with their briefs and the round limit, the languages, and how the worker hands the task to the reviewer."""
+    first = s["tasks"][0]
+    body = "\n".join([
+        f"Repository worktree: {s['worktree']} (branch {s['branch']}, {start_line(s) if s.get('base_sha') else 'the run branch'}). "
+        "Follow AGENTS.md in that directory and the guides its code guide table lists.",
+        "",
+        lead,
+        "",
+        f"The card is {s['ref']} {s['title']}: its full brief is the body of the board task {first} "
+        f"(`hermes kanban show {first}`).",
+        *([f"The change under review is `git diff {s['base_sha']}...HEAD` in the worktree."] if s.get("base_sha") else []),
+        "",
+        *roles(project, s),
+        *language_lines(project),
+        "## How to work",
+        f"- Fix it in {s['worktree']} on {s['branch']}, commit, {RERUN}, then call kanban_request_review with reviewer "
+        f"\"{s['reviewer']}\". Include the complete PR text in metadata.pr_text in the colleagues language, with change "
+        "bullets and check results; the reviewer checks its language and accuracy. Never push.",
+        *approval_lines(project)])
+    return json.loads(kanban("create", title, "--body", body,
+                             "--assignee", s["worker"], "--workspace", f"dir:{s['worktree']}",
+                             "--parent", s["tasks"][-1], "--completion-contract", "local-only",
+                             "--max-runtime", "1h", "--max-retries", str(MAX_BOARD_RETRIES),
+                             "--idempotency-key", f"harness:{s['id']}:{key}", "--json"))
+
+
+# ---- the review limit: the reviewer's `escalate` result, decided by the orchestrator
+
+def escalation(project, s, shown):
+    """The open findings when the reviewer completed the run's board task `shown` with `verdict = escalate` (a role
+    result at the limit, never a block), else None. Findings are `metadata.findings`, else the run's summary."""
+    reviewer = run_roles(project)[1]
+    runs = [r for r in shown.get("runs") or [] if r.get("profile") == s["reviewer"] and r.get("outcome") == "completed"]
+    runs.sort(key=lambda r: int(r.get("started_at") or 0))
+    if not runs:
+        return None
+    meta = runs[-1].get("metadata") or {}
+    if "verdict" not in meta or role_data.decide(graph_of(project), reviewer.name, meta).kind != "escalate":
+        return None
+    listed = meta.get("findings")
+    findings = [str(f).strip() for f in listed if str(f).strip()] if isinstance(listed, list) else []
+    return findings or [(runs[-1].get("summary") or "see the board task").strip()]
+
+
+@contextlib.contextmanager
+def run_lock(state_dir, run_id):
+    """One writer of a run's review-limit state at a time: the pass that records the wait and the orchestrator's
+    `decide` meet here, and each reads the state afresh under the lock."""
+    path = runs_dir(state_dir) / f"{run_id}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def await_decision(project, state_dir, s, shown, wake):
+    """The run's task ended with an escalation: the wait is recorded first, then the orchestrator is woken once per
+    escalation, and the run waits for its decision. True when the run waits (the delivery goes no further), False when
+    the decision is made and the delivery goes on. The decision may arrive at any point after the record, even while
+    `wake` runs: `s` is refreshed from the record, never written over it."""
+    task = s["tasks"][-1]
+    asked = s.get("review_limit") or {}
+    if asked.get("task") == task and asked.get("decided"):
+        return False
+    findings = escalation(project, s, shown)
+    if findings is None:
+        return False
+    with run_lock(state_dir, s["id"]):
+        fresh = load(state_dir, s["id"])
+        asked = fresh.get("review_limit") or {}
+        if fresh["tasks"][-1] != task:         # a fix-now decision moved the run on to a new task
+            s.update(fresh)
+            return True
+        if asked.get("task") == task and asked.get("decided"):
+            s.update(fresh)
+            return False
+        if asked.get("task") != task:
+            write(state_dir, fresh, step="review_limit", expect="the orchestrator's decision on the open findings",
+                  review_limit={"task": task, "findings": findings, "woken": False, "decided": False})
+            asked = fresh["review_limit"]
+        s.update(fresh)
+    if not asked.get("woken") and wake is not None:
+        wake(s, findings)
+        with run_lock(state_dir, s["id"]):
+            fresh = load(state_dir, s["id"])
+            now = fresh.get("review_limit") or {}
+            if now.get("task") == task and not now.get("decided"):
+                write(state_dir, fresh, review_limit=dict(now, woken=True))
+            s.update(fresh)
+    return True
+
+
+def parse_decisions(count, **groups):
+    """`{finding number: decision}` of the groups `fix`, `accepted`, `separate` (numbers from 1): every finding
+    exactly once."""
+    seen = {}
+    for group, numbers in groups.items():
+        for number in numbers:
+            if not (type(number) is int and 1 <= number <= count):
+                raise KanbanError(f"finding {number} does not exist: the reviewer left {count}")
+            if number in seen:
+                raise KanbanError(f"finding {number} is decided twice ({LIMIT_DECISIONS[seen[number]]} and "
+                                  f"{LIMIT_DECISIONS[group]})")
+            seen[number] = group
+    missing = [n for n in range(1, count + 1) if n not in seen]
+    if missing:
+        raise KanbanError(f"finding {missing[0]} has no decision: each of the {count} findings is fix, accepted or "
+                          "separate")
+    return seen
+
+
+def decide_review_limit(project, state_dir, run_id, *, fix=(), accepted=(), separate=()):
+    """Applies the orchestrator's decision on the findings of an escalation: `fix now` is a new worker task with
+    those findings (as many times as the reviewer escalates), `accepted` and `separate card` go on to the PR Notes
+    when the delivery goes on. The done task is not unblocked or reopened."""
+    with run_lock(state_dir, run_id):
+        s = load(state_dir, run_id)
+        asked = s.get("review_limit") or {}
+        if not asked or asked.get("decided") or asked.get("task") != (s.get("tasks") or [None])[-1]:
+            raise KanbanError(f"{run_id}: no review limit waits for a decision")
+        findings = asked["findings"]
+        chosen = parse_decisions(len(findings), fix=list(fix), accepted=list(accepted), separate=list(separate))
+        limitations = [*(s.get("limitations") or []),
+                       *({"finding": findings[n - 1], "decision": LIMIT_DECISIONS[chosen[n]]}
+                         for n in sorted(chosen) if chosen[n] != "fix")]
+        decided = dict(asked, decided=True, decision={str(n): chosen[n] for n in sorted(chosen)})
+        to_fix = [findings[n - 1] for n in sorted(chosen) if chosen[n] == "fix"]
+        if not to_fix:
+            write(state_dir, s, review_limit=decided, limitations=limitations)
+            return s
+        fixes = s.get("limit_fixes", 0) + 1
+        created = follow_up_task(project, s, f"{s['ref']} fix: the reviewer's findings at the review limit",
+                                 "The reviewer reached the review limit with open findings; the orchestrator decided "
+                                 "to fix these now:\n" + "\n".join(f"- {finding}" for finding in to_fix),
+                                 f"limit{fixes}")
+        s["tasks"].append(created["id"])
+        write(state_dir, s, phase="RUNNING", review_limit=decided, limitations=limitations, limit_fixes=fixes,
+              settle={"role": "worker", "state": "changes", "outcome": "review limit: fix now"},
+              attempt={"role": "worker", "board_task": created["id"]})
+        return s
 
 
 PR_FIELDS = "state,isDraft,reviewDecision,reviews,mergeStateStatus,baseRefName,headRefOid,number"
@@ -1889,8 +2081,8 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest):
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
-          qa=None, wake=None, wake_stopped=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1, schedule=None,
-          queue=(), entry_closed=None, drop_entry=None):
+          qa=None, wake=None, wake_stopped=None, wake_review_limit=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1,
+          schedule=None, queue=(), entry_closed=None, drop_entry=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. Appends a `reconcile.subject` event for each run and dispatches the inbox
     (run_events.py): each run is handled by one dispatcher at a time, `workers` runs at once. `wake(run)` calls the
@@ -1905,4 +2097,5 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
     return run_events.sweep(projects, state_dir_of, tracker_for, notify, workers=workers, stop=stop, schedule=schedule, queue=queue, open_pr=open_pr,
                             pr_view=pr_view, gate=gate, post=post, merge=merge, latest_release=latest_release,
                             is_ancestor=is_ancestor, retarget=retarget, qa=qa, wake=wake, wake_stopped=wake_stopped,
-                            fast_forward=fast_forward, entry_closed=entry_closed, drop_entry=drop_entry)
+                            wake_review_limit=wake_review_limit, fast_forward=fast_forward, entry_closed=entry_closed,
+                            drop_entry=drop_entry)

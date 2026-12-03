@@ -30,6 +30,31 @@ def pick(usage, **kwargs):
     return assign.pick_pair(POOLS, usage, NOW, LIMITS, **kwargs)
 
 
+class PoolRules(unittest.TestCase):
+    """`settings/roles.py` `pool_rule` of the reviewer: `other_account` puts the pair on different pools (another
+    family first, `review.other_account` says what happens when none is open); `least_busy` lets each be the least
+    busy open pool whatever the other's."""
+    def usage(self):
+        return {"claude-personal": idle(five=10), "claude-work": idle(five=1, wk=1), "codex": idle(five=60)}
+
+    def test_the_default_rule_keeps_the_reviewer_of_another_family(self):
+        self.assertEqual(pick(self.usage(), worker="p-profile"), ("p-profile", "c-profile"))
+
+    def test_a_least_busy_reviewer_takes_the_least_busy_pool_whatever_its_family(self):
+        self.assertEqual(pick(self.usage(), worker="p-profile", reviewer_rule="least_busy"), ("p-profile", "w-profile"))
+
+    def test_a_least_busy_pair_may_share_a_family_or_a_pool(self):
+        self.assertEqual(pick(self.usage(), reviewer="c-profile", reviewer_rule="least_busy"), ("w-profile", "c-profile"))
+        self.assertEqual(pick(self.usage(), reviewer_rule="least_busy"), ("w-profile", "w-profile"))
+
+    def test_a_named_reviewer_still_gets_a_writer_of_another_family_by_default(self):
+        self.assertEqual(pick(self.usage(), reviewer="w-profile"), ("c-profile", "w-profile"))
+
+    def test_an_unknown_rule_is_refused(self):
+        with self.assertRaises(assign.AssignError):
+            pick(self.usage(), reviewer_rule="whoever")
+
+
 class Pressure(unittest.TestCase):
     def test_a_window_about_to_reset_counts_as_nearly_empty(self):
         busy_but_resetting = (Window(60, NOW + timedelta(minutes=30)), Window(1, None))

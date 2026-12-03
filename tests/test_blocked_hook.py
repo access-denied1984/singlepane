@@ -5,6 +5,7 @@ import hmac
 import json
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -44,13 +45,22 @@ class Decide(unittest.TestCase):
         payload["extra"]["reason"] = "Stopped by the owner: loop"
         self.assertEqual(blocked_hook.decide(payload, [event(1, "Stopped by the owner: loop")], notified=0)["do"], "none")
 
-    def test_a_review_limit_block_wakes_the_orchestrator_to_decide_the_findings(self):
+    def test_a_block_that_names_the_review_limit_is_a_plain_question_not_a_review_limit(self):
         payload = json.loads(json.dumps(PAYLOAD))
         payload["extra"]["reason"] = "Review limit: 1 round. Open: claim.ts:40 race (separate card)"
         action = blocked_hook.decide(payload, [event(1, payload["extra"]["reason"])], notified=0)
-        self.assertEqual(action["do"], "wake")
-        self.assertEqual(action["body"]["extra"]["kind"], "review_limit")
-        self.assertIn("claim.ts:40", action["body"]["extra"]["reason"])
+        self.assertEqual(action["body"]["extra"]["kind"], "question")
+
+    def test_the_review_limit_wakes_the_orchestrator_from_the_reviewers_completion(self):
+        sent = []
+        run = {"id": "nt-7", "worker": "claude-work", "reviewer": "codex", "tasks": ["t_1", "t_2"]}
+        with mock.patch.object(blocked_hook, "post_wake", sent.append):
+            blocked_hook.wake_review_limit(run, ["claim.ts:40 race (separate card)", "a.py:3 leak (fix now)"])
+        extra = sent[0]["extra"]
+        self.assertEqual((sent[0]["event_type"], extra["kind"], extra["task_id"]), ("kanban_task_blocked", "review_limit", "t_2"))
+        self.assertEqual((extra["assignee"], extra["run_id"]), ("codex", "nt-7"))
+        self.assertEqual(extra["findings"], ["claim.ts:40 race (separate card)", "a.py:3 leak (fix now)"])
+        self.assertIn("singlepane kanban decide nt-7", extra["reason"])
 
     def test_a_first_block_is_a_plain_question(self):
         self.assertEqual(blocked_hook.decide(PAYLOAD, [event(1)], notified=0)["body"]["extra"]["kind"], "question")
