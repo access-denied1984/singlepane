@@ -187,7 +187,8 @@ class WorkflowForgejo(Forgejo):
         from ...core.checkpoint import reader
         from .forgejo_plan import ForgejoPort
         return ForgejoPort(self.workflow(batch_probe=self.batch_probe(project)), watch=project.skip_labels,
-                           checkpoint_passed=reader(project))
+                           checkpoint_passed=reader(project),
+                           order_fallback=project.workflow.limits.queue.order_fallback)
 
     def handoff_port(self, project):
         from ...core.checkpoint import reader

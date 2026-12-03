@@ -64,7 +64,7 @@ def complete(row, what):
 def normalized(record):
     """The provider-shaped issue (`body` always a string)."""
     keys = ("number", "id", "node_id", "title", "state", "state_reason", "labels", "assignees", "html_url",
-            "repository_url", "sub_issues_summary", "pull_request")
+            "repository_url", "sub_issues_summary", "pull_request", "created_at")
     return {**{k: record[k] for k in keys if k in record}, "body": record.get("body") or ""}
 
 

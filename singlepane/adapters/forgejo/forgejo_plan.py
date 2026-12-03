@@ -11,14 +11,16 @@ import dataclasses
 
 from .forgejo_issues import Refused
 from .forgejo_workflow import NUMBER_RE, header_field
+from ...ports.tracker import fallback_order
 from ...core.planning import Access, Blocker, Card, Member, PortError
 
 DENIED = (401, 403)
 
 
 class ForgejoPort:
-    def __init__(self, flow, watch=(), checkpoint_passed=None):
+    def __init__(self, flow, watch=(), checkpoint_passed=None, order_fallback="number"):
         self.flow, self.watch = flow, frozenset(watch)
+        self.order_fallback = order_fallback        # `queue.order_fallback`: how equal cards are placed
         self.checkpoint_passed = checkpoint_passed
         self._tasks = None
 
@@ -60,7 +62,7 @@ class ForgejoPort:
         if number not in self.tasks():
             raise PortError(f"no epic {ref!r}")
         return [Member(task.number, tuple(self.deps(task.number)), self.tags(task.number),
-                       self.record(task.number).get("order"))
+                       fallback_order(task.number, self.record(task.number).get("created_at"), self.order_fallback))
                 for task in self.tasks().values() if task.parent == number]
 
     def card(self, number):

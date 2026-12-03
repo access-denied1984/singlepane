@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from conftest import CONFIG_REPO
 from singlepane.adapters.forgejo import client as forgejo_client
 from singlepane import cli
-from singlepane.settings import config
+from singlepane.settings import config, workflow as workflow_doc
 from singlepane.core import controls, delivery, planning
 from singlepane.ports import tracker
 from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort
@@ -220,6 +220,10 @@ class Assembly(unittest.TestCase):
         statuses = tomllib.loads((CONFIG_REPO / "projects" / "acme.toml").read_text())["statuses"]
         flow = forgejo_client.WorkflowForgejo("http://127.0.0.1:1/api/v1/repos/o/r", "t", None, statuses, "/r")
         self.assertIsInstance(flow.planning_port(project), ForgejoPort)
+        by_creation = dataclasses.replace(project, workflow=workflow_doc.build(
+            project={"limits": {"queue": {"order_fallback": "created"}}}, project_name="p"))
+        self.assertEqual(flow.planning_port(project).order_fallback, "number")
+        self.assertEqual(flow.planning_port(by_creation).order_fallback, "created")
         with self.assertRaises(planning.PortError):                # a flat Forgejo project has no card process to plan
             planning.build_port(self.project(tracker="forgejo", token_file=self.token(), api="http://127.0.0.1:1/api/v1/repos/o/r"))
 
@@ -460,3 +464,27 @@ class PullRequestQueue(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CreationOrder(FlowCase):
+    """`queue.order_fallback = created` over the Forgejo adapter: the issue answer, through the issue cache, to the plan."""
+
+    def build(self, fallback):
+        epic = self.add("E-0", "idea")
+        stamps = []
+        for task_id, created in (("C-1", "2026-03-01T00:00:00Z"), ("C-2", "2026-01-01T00:00:00Z"),
+                                 ("C-3", "2026-02-01T00:00:00Z")):
+            number = self.add(task_id, "ready", parent=epic)
+            self.server.issues[number]["created_at"] = created
+            stamps.append(created)
+        return ForgejoPort(self.flow(), order_fallback=fallback), epic, stamps
+
+    def test_cards_are_queued_by_creation_time(self):
+        port, epic, stamps = self.build("created")
+        self.assertEqual([m.order for m in port.epic(str(epic))], stamps)
+        plan = planning.plan(port, [{"kind": "epic", "project": "p", "name": str(epic)}])
+        self.assertEqual(plan.order, [3, 4, 2])
+
+    def test_cards_are_queued_by_number_by_default(self):
+        port, epic, _ = self.build("number")
+        self.assertEqual([m.order for m in port.epic(str(epic))], [2, 3, 4])

@@ -514,3 +514,20 @@ def test_json_rows_match_the_cli_shape():
     _, port = make(epic_server())
     json.dumps(port.epics()), json.dumps(port.open_cards())
     assert set(port.open_cards()[0]) == {"number", "title", "status"}
+
+
+def test_queue_order_by_creation_reaches_the_planner_of_an_epic():
+    """`queue.order_fallback = created`: equal cards are queued by creation time, from the sub-issue rows to the plan."""
+    from test_card_read import project_ordered_by_creation
+    server = Server(me="me", page=2).add(
+        issue(10, title="Epic", labels=(), assignees=()),
+        ready(11, created_at="2026-03-01T00:00:00Z"), ready(12, created_at="2026-01-01T00:00:00Z"),
+        ready(13, created_at="2026-02-01T00:00:00Z"))
+    server.subs[10] = [11, 12, 13]
+    client = issues_client.GitHubIssues(project_ordered_by_creation(), "o/r", lambda: "test-token", server)
+    port = client.planning_port(client.project)
+    assert [m.order for m in port.epic("10")] == ["2026-03-01T00:00:00Z", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+    plan = planning.plan(port, [{"kind": "epic", "project": "p", "name": "10"}])
+    assert plan.order == [12, 13, 11]
+    _, by_number = make(server)
+    assert [m.order for m in by_number.epic("10")] == [11, 12, 13]
