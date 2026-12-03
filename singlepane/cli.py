@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, task_history, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_sources, queue_store, report
+from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, stopping, task_history, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -210,6 +210,18 @@ def controls_path(machine_path):
 
 
 CRON_JOBS = {"review_colleagues": "pr-review-colleagues"}   # a job that is a Hermes cron job, by its name
+
+
+def run_controls_migrate(config_path):
+    """`controls migrate`: prints the report; 0 for a migration or one done before, 1 when the read-back failed (the files
+    are put back), 2 for controls the file cannot hold."""
+    try:
+        report = controls_migration.migrate(config_path or config.default_path(), now=time.time())
+    except controls.ControlsError as error:
+        print(f"harness: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 1 if report["status"] == "failed" else 0
 
 
 def set_controls(path, change, projects=None):
@@ -935,6 +947,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         try:
             colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify),
                                   colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects=machine.projects,
+                                  confirm=colleague_reviews.gh_confirm,
                                   controls_path=controls_file)
         except (subprocess.CalledProcessError, OSError) as error:
             alarms.report(f"colleague reviews not handled: {error}")
@@ -1621,6 +1634,8 @@ def run(argv=None):
     ctl_actions.add_parser("show", help="the controls in force").add_argument("--json", action="store_true")
     ctl_actions.add_parser("set", help="apply a JSON change: {\"queue\": [...]} | {\"jobs\": {...}} | "
                            "{\"approvals\": {...}}").add_argument("change")
+    ctl_actions.add_parser("migrate", help="move the queue, skip, policy.priority and approvals.merge of controls.json into "
+                           "the queue store and the workflow settings, once (the rest stays in the file)")
     commands.add_parser("stop", help="take no new cards (the work mode becomes pause); started cards finish")
     commands.add_parser("stop-all", help="take no new cards and stop every board task that works or waits to work")
     commands.add_parser("start", help="take new cards again and resume what stop-all stopped")
@@ -1750,7 +1765,8 @@ def run(argv=None):
             return run_events_command(args, machine)
         if args.command == "review-draft":
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
-                                  author=args.author, title=args.title, summary=args.summary)
+                                  author=args.author, title=args.title, summary=args.summary,
+                                  origin=colleague_reviews.origin_from_env(os.environ))
             subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0
@@ -1791,6 +1807,8 @@ def run(argv=None):
             return run_timer(machine, args.show)
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))
+        if args.command == "controls" and args.action == "migrate":
+            return run_controls_migrate(args.config)
         if args.command == "controls":
             path = controls_path(args.config)
             try:

@@ -26,7 +26,7 @@ READS = frozenset({
     "tagged", "find_action", "planning_port", "checkpoint_dependencies", "checkpoint_blockers", "checkpoint", "read_card", "look", "batch", "scenario",
     "team_docs"})
 WRITES = frozenset({
-    "create", "create_group", "edit", "rename", "close", "assign", "comment", "set_status", "block", "label", "claim",
+    "create", "create_group", "edit", "rename", "close", "assign", "comment", "set_status", "block", "set_parent", "label", "claim",
     "release", "finish", "settle"})
 # Writes whose adapter builds the outgoing text itself: they run only on a client that vets what it renders.
 RENDERED = frozenset({"set_status", "claim", "release", "finish", "settle", "close", "block"})

@@ -112,6 +112,7 @@ colleagues = "en"     # PR texts and replies
 # sources = ["card", "epic", "pr_fix"]   # kinds the detections add entries for
 # [defaults.workflow.merge]        # shown only, until the merge condition reads it
 # mode = "ask"
+# after_merge = []                 # event roles that run, in order, on the merged target; a negative verdict follows the role's route
 
 # One table per project whose cards this machine runs (`singlepane kanban start <project> <number>`).
 [projects.study-app]
