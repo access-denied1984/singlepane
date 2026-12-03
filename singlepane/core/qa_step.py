@@ -4,17 +4,17 @@ project's settings say where resources come from.
 
 What one step is:
 
-1. The harness asks the project's server for an Allocation for the time of the step (`POST <allocations>/allocations`:
-   `schemaVersion`, `purpose`, `externalRef`, the project's `allocation_policy`, `allocation_scope` and
-   `allocation_resources` as `initialResources`, with an `Idempotency-Key` header), when the project
-   has one; what the server hands back (`{allocation: {id, ...}, resources}`) goes into the QA's brief.
+1. The harness asks the project's stand (port `stand`, the adapter the project's `stand` settings name) for a lease
+   for the time of the step, under an idempotency key of the step's own; what the stand hands out goes into the QA's
+   brief. The lease id, the key and `lease_until` (when the stand names it) are stored on the step before the QA's task
+   exists: a restart in between asks the stand for the lease's status instead of allocating again.
 2. The harness creates a board task for the role `qa` (roles/qa.md), run by an open pool's profile chosen like the
    reviewer's (`assign.pick_qa`), one that is neither the author nor the reviewer of the run or of its batch when another is open. The QA walks the scenario on the head named in the brief and ends with
    `kanban_complete(metadata={"verdict": "pass" | "fail", "sha": <head>, "evidence": [...]})`.
-3. Every pass of the harness while the QA works is a heartbeat of the Allocation
-   (`POST <allocations>/allocations/<id>/heartbeat` with `{}`); a server that no longer knows it (its lease ran out) voids the step.
-4. When the task is done, the Allocation is closed (`DELETE`; a refusal or a dead server keeps the step open and the
-   next pass deletes again, and no result is taken before) and the result is returned as a `Verdict` bound to the
+3. Every pass of the harness while the QA works extends the lease; a stand that no longer knows it (its lease ran
+   out) voids the step.
+4. When the task is done, the lease is released (only the stand's read-back confirms it; an unconfirmed release keeps
+   the step open and the next pass releases again, and no result is taken before) and the result is returned as a `Verdict` bound to the
    head the QA reported. A `pass` with no `evidence` in the QA's metadata is no result at all (a summary does not stand in for it). The caller compares that head with the one it asked for; the decision is the caller's
    (the orchestrator's), the step only brings the result.
 
@@ -22,13 +22,12 @@ A step is kept in the run's state under `check`: one per (head, stage). Another 
 is closed) and the next call starts a new one: an earlier result is never reused for another head.
 """
 import json
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
-from pathlib import Path
 
+from ..ports import stand as stand_port
 from ..settings import config
 
+ALLOCATE_TRIES = 3      # one allocate and its repeats under the same key while its outcome stays unknown
 TTL = 1800            # seconds an Allocation lives without a heartbeat: longer than the pause between two passes
 
 
@@ -57,25 +56,6 @@ class Verdict:
     evidence: str
 
 
-def http_json(method, url, body=None, token=None, headers=None, timeout=30):
-    """`(status, parsed body or {})` of one call; a refusal is a status, an unreachable server a `QaError`."""
-    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {}),
-               **(headers or {})}
-    request = urllib.request.Request(url, method=method, headers=headers,
-                                     data=json.dumps(body).encode() if body is not None else None)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as answer:
-            status, text = answer.status, answer.read().decode()
-    except urllib.error.HTTPError as error:
-        status, text = error.code, error.read().decode()
-    except (urllib.error.URLError, OSError) as error:
-        raise QaError(f"{method} {url}: {error}") from error
-    try:
-        return status, (json.loads(text) if text.strip() else {})
-    except ValueError:
-        return status, {}
-
-
 def evidence_text(value):
     if isinstance(value, (list, tuple)):
         return "\n".join(str(item) for item in value)
@@ -88,66 +68,63 @@ class BoardQa:
     the profile (an account) that runs the role `qa` for it; a `QaError` when no pool is open."""
 
     def __init__(self, project, state_dir, run, *, scenario, qa, link=None, kanban=None, board_task=None,
-                 http=http_json, save=None, taken=(), workspace=None, retain=False):
+                 http=None, save=None, taken=(), workspace=None, retain=False, stand=None):
         from . import kanban_run
         self.project, self.run, self.scenario, self.link = project, run, scenario, link
         self.kanban = kanban or kanban_run.kanban
         self.board_task = board_task or kanban_run.board_task
-        self.http, self.taken, self.choose_qa = http, tuple(taken), qa
+        self.taken, self.choose_qa = tuple(taken), qa
         self.workspace, self.retain = workspace or run["worktree"], retain
         self.save = save or (lambda s: kanban_run.write(state_dir, s))
+        adapter, options, self.resources = config.stand_settings(project)
+        self.stand = stand or stand_port.build(adapter, {**options, **({"http": http} if http else {})})
 
-    # -- the server
-
-    def server(self, method, path, body=None, headers=None):
-        base = (self.project.allocations or "").rstrip("/")
-        token = None
-        if self.project.allocations_token_file:
-            try:
-                token = Path(self.project.allocations_token_file).read_text().strip()
-            except OSError as error:
-                raise QaError(f"the allocation token cannot be read: {error}") from error
-        return self.http(method, f"{base}{path}", body, token, headers)
+    # -- the stand
 
     def attempt(self, head, stage):
-        """The number of earlier attempts of this (head, stage) that were voided: the Idempotency-Key of a create is
-        stable for every repeat of one create (a crash before the record was saved asks for the same Allocation) and
-        new after a void, since the server hands back the earlier Allocation, expired or closed, for a key it knows."""
+        """The number of earlier attempts of this (head, stage) that were voided: the idempotency key of an allocate is
+        stable for every repeat of one allocate (a crash before the record was saved asks for the same lease) and
+        new after a void, since the stand hands back the earlier lease, expired or closed, for a key it knows."""
         return sum(1 for old in self.run.get("qa_history", [])
                    if (old.get("sha"), old.get("stage")) == (head, stage) and old.get("allocation"))
 
     def allocate(self, head, stage):
-        """`POST /allocations` as acme's contract has it (`createAllocationSchema`, strict): the answer is
-        `{allocation: {id, ...}, resources: [...]}`; the policy, the scope and the resources (`initialResources`: what's
-        handed out) are the project's settings. The server refuses a create without an `Idempotency-Key`; the key is the
-        step's own (run, stage, head, attempt): a repeat of one create is the same request, a new attempt after a void
-        is another, and an empty `initialResources` would be an Allocation with nothing in it."""
-        policy, scope = self.project.allocation_policy, self.project.allocation_scope
-        resources = list(self.project.allocation_resources or [])
-        if not policy or not scope or not resources:
-            raise QaError(f"project {self.project.name} has a server for the step but no `allocation_policy`, "
-                             "`allocation_scope` or `allocation_resources`: the server's create request needs all three")
-        status, answer = self.server("POST", "/allocations", {
-            "schemaVersion": 1, "purpose": f"check {self.run['ref']} {stage} {head[:9]}",
-            "externalRef": {"namespace": "agent-harness", "key": f"{self.run['id']}:{stage}:{head}"},
-            "policyId": policy, "requestedScope": scope, "initialResources": resources},
-            {"Idempotency-Key": f"harness:{self.run['id']}:{stage}:{head}:{self.attempt(head, stage)}"})
-        found = answer.get("allocation") if isinstance(answer, dict) else None
-        if status not in (200, 201) or not isinstance(found, dict) or not found.get("id"):
-            raise QaError(f"the server gave no allocation ({status}): {json.dumps(answer, ensure_ascii=False)[:300]}")
-        return answer
+        """`(offer, key)`: the lease the stand gives for this step, or `(None, key)` when the project has no stand. An
+        outcome the stand leaves unknown (it did not answer, or answered with a server error) is asked again under the
+        same key: the stand hands back the lease it made. A refusal is final."""
+        key = f"harness:{self.run['id']}:{stage}:{head}:{self.attempt(head, stage)}"
+        run = {**self.run, "stage": stage, "idempotency_key": key}
+        for left in range(ALLOCATE_TRIES - 1, -1, -1):
+            try:
+                return self.stand.allocate(run, head, self.resources), key
+            except stand_port.StandError as error:
+                if error.kind == "refused" or not left:
+                    raise QaError(f"project {self.project.name}: {error}") from error
+
+    def beat(self, record):
+        """Extends the lease of a step: True while the stand knows it, False once it is gone. A refusal or an
+        unreachable stand raises `StandError`."""
+        try:
+            self.stand.extend(record["allocation"])
+        except stand_port.StandError as error:
+            if error.kind == "refused" and self.stand.status(record["allocation"]) == "gone":
+                return False
+            raise
+        return True
+
+    def release(self, record):
+        """`True` once the stand confirms the release; the stand's word, never a request's status, closes a lease."""
+        try:
+            return self.stand.release(record["allocation"]) == "released"
+        except (stand_port.StandError, QaError):
+            return False
 
     def close(self, record):
-        """Closes the Allocation of a step (once). Only the server's word counts: `closed` is written after a 2xx or a
-        404/410 (it is gone already); a refusal or a server that cannot be reached is a `QaError` and the step stays
-        open, so the next pass deletes it again."""
+        """Releases the lease of a step (once). `closed` is written only after the stand confirmed the release; an
+        unconfirmed one is `AllocationOpen` and the step stays open, so the next pass releases again."""
         if record.get("allocation") and not record.get("closed"):
-            try:
-                status, _ = self.server("DELETE", f"/allocations/{record['allocation']}")
-            except QaError as error:
-                raise AllocationOpen(f"allocation {record['allocation']} is not closed: {error}") from error
-            if status >= 400 and status not in (404, 410):
-                raise AllocationOpen(f"allocation {record['allocation']} is not closed: DELETE was refused ({status})")
+            if not self.release(record):
+                raise AllocationOpen(f"allocation {record['allocation']} is not closed: the release is not confirmed")
             record["closed"] = True
             self.save(self.run)
 
@@ -155,29 +132,8 @@ class BoardQa:
         allocation = record.get("allocation")
         if not allocation or record.get("cleanup_verified"):
             return
-        path = f"/allocations/{allocation}"
-        status, answer = self.server("GET", path)
-        if status in (401, 403, 404, 410):
-            raise CleanupBlocked(f"allocation {allocation}: no authoritative cleanup evidence ({status})")
-        if status != 200 or not isinstance(answer, dict) or not isinstance(answer.get("allocation"), dict):
-            raise AllocationOpen(f"allocation {allocation}: cleanup readback unavailable ({status})")
-        state = answer["allocation"]
-        if state.get("id") != allocation:
-            raise AllocationOpen(f"allocation {allocation}: cleanup readback names another allocation")
-        if state.get("state") == "active":
-            status, _ = self.server("DELETE", path)
-            if not 200 <= status < 300:
-                raise AllocationOpen(f"allocation {allocation}: cleanup request refused ({status})")
-            status, answer = self.server("GET", path)
-            if status in (401, 403, 404, 410):
-                raise CleanupBlocked(f"allocation {allocation}: no authoritative cleanup evidence ({status})")
-            state = (answer.get("allocation") or {}) if status == 200 and isinstance(answer, dict) else {}
-        if isinstance(state, dict) and state.get("state") in ("cleanup_blocked", "expired"):
-            raise CleanupBlocked(f"allocation {allocation}: cleanup could not be proved ({state['state']})")
-        if (not isinstance(state, dict) or state.get("id") != allocation or state.get("state") != "closed"
-                or state.get("pendingOperationIds") != [] or state.get("cleanupBlockers") != []):
-            label = state.get("state", "unknown") if isinstance(state, dict) else "unknown"
-            raise AllocationOpen(f"allocation {allocation}: cleanup has not settled ({label})")
+        if not self.release(record):
+            raise CleanupBlocked(f"allocation {allocation}: cleanup could not be proved by the stand")
         record["closed"] = record["cleanup_verified"] = True
         self.save(self.run)
 
@@ -219,13 +175,25 @@ class BoardQa:
 
     def start(self, head, stage):
         profile = self.qa_profile()
-        answer = self.allocate(head, stage) if self.project.allocations else {}
-        allocation = (answer.get("allocation") or {}).get("id")
-        record = {"sha": head, "stage": stage, "profile": profile, **({"allocation": allocation} if allocation else {})}
+        offer, key = self.allocate(head, stage)
+        record = {"sha": head, "stage": stage, "profile": profile}
+        if offer:
+            # the lease is on the step before the QA's task exists: a restart between the two finds it by its id
+            record.update(allocation=offer["id"], idempotency_key=key, lease_until=offer.get("lease_until"),
+                          answer={"allocation": offer.get("allocation") or {"id": offer["id"]},
+                                  "resources": offer.get("resources", [])})
+            self.run["qa"] = record
+            self.save(self.run)
+        return self.launch(record, head, stage)
+
+    def launch(self, record, head, stage):
+        """Creates the QA's task for a step that holds its lease (or needs none)."""
+        allocation = record.get("allocation")
         try:
             created = json.loads(self.kanban(
-                "create", f"{self.run['ref']} check {stage} {head[:9]}", "--body", self.brief(head, stage, answer),
-                "--assignee", profile, "--workspace", f"dir:{self.workspace}", "--completion-contract", "local-only",
+                "create", f"{self.run['ref']} check {stage} {head[:9]}", "--body",
+                self.brief(head, stage, record.get("answer") or {}),
+                "--assignee", record["profile"], "--workspace", f"dir:{self.workspace}", "--completion-contract", "local-only",
                 "--max-runtime", "2h", "--idempotency-key", f"harness:{self.run['id']}:qa:{stage}:{head}:{allocation or '-'}",
                 "--json"))
         except Exception as error:
@@ -233,8 +201,9 @@ class BoardQa:
                 self.close(record)
             except QaError as left:
                 raise QaError(f"{error}; {left}") from error
-            if record.get("allocation"):        # the closed Allocation is an attempt: the next create has its own key
+            if allocation:        # the closed lease is an attempt: the next allocate has its own key
                 self.run.setdefault("qa_history", []).append({**record, "voided": f"the QA's task was not created: {error}"})
+                self.run.pop("qa", None)
                 self.save(self.run)
             raise
         record["task"] = created["id"]
@@ -243,6 +212,25 @@ class BoardQa:
         kanban_run.begin_attempt(self.run, "qa", created["id"])       # the QA's task is an attempt, and the step
         self.save(self.run)
         return record
+
+    def recover(self, record, head, stage):
+        """A step that holds a lease and no task: the run stopped between the two. The stand's word decides: an active
+        lease is used again (nothing is allocated twice), a gone one is replaced under a new key, an unreadable one is
+        neither."""
+        try:
+            state = self.stand.status(record["allocation"])
+        except (stand_port.StandError, QaError):
+            state = "unknown"
+        if state == "active":
+            self.launch(record, head, stage)
+        elif state == "gone":
+            self.run.setdefault("qa_history", []).append({**record, "closed": True, "voided": "the lease was gone after a restart"})
+            self.run.pop("qa", None)
+            self.save(self.run)
+            self.start(head, stage)
+        else:
+            raise QaError(f"allocation {record['allocation']} of the check of {head[:9]} cannot be confirmed after a "
+                          f"restart ({state}): it is neither used again nor replaced until the stand answers")
 
     # -- one pass
 
@@ -261,6 +249,12 @@ class BoardQa:
         if record and (record["sha"], record["stage"]) != (head, stage):
             self.void(record, f"superseded by {stage} {head[:9]}")
             record = None
+        if record is not None and not record.get("task"):
+            if record.get("allocation"):
+                self.recover(record, head, stage)
+                return None
+            self.run.pop("qa", None)
+            record = None
         if record is None:
             self.start(head, stage)
             return None
@@ -270,15 +264,17 @@ class BoardQa:
                 self.start(head, stage)             # and is never kept: a new step for this head
                 return None
             if self.retain and record.get("allocation") and not record.get("closed"):
-                status, _ = self.server("POST", f"/allocations/{record['allocation']}/heartbeat", {})
-                if status in (404, 410):
+                try:
+                    alive = self.beat(record)
+                except stand_port.StandError as error:
+                    raise (QaError if error.kind == "unreachable" else AllocationOpen)(
+                        f"the retained allocation heartbeat was refused ({error})") from error
+                if not alive:
                     record["expired"] = True
                     self.save(self.run)
                     if record["verdict"]["outcome"] == "pass":
                         self.void(record, "the retained allocation expired before acceptance")
                         raise LeaseLost(f"allocation {record['allocation']} expired")
-                elif status >= 400:
-                    raise AllocationOpen(f"the retained allocation heartbeat was refused ({status})")
             return Verdict(**record["verdict"])
         shown = self.board_task(record["task"])
         finished = shown["task"]["status"] == "done"
@@ -287,19 +283,18 @@ class BoardQa:
             # was alive (the server deletes an expired Allocation of the user too). Once the QA is done, a heartbeat
             # that fails is a state that clears by itself (the next pass asks again), not a result and not an owner's matter
             try:
-                status, _ = self.server("POST", f"/allocations/{record['allocation']}/heartbeat", {})
-            except QaError as error:
+                alive = self.beat(record)
+            except (stand_port.StandError, QaError) as error:
                 if finished:
                     raise AllocationOpen(f"the lease of allocation {record['allocation']} is not confirmed, the result "
                                          f"is not taken: {error}") from error
-                raise
-            if status in (404, 410):
-                record["closed"] = True             # the server dropped it: nothing is left to delete
+                if isinstance(error, QaError):
+                    raise
+                raise QaError(f"the heartbeat of allocation {record['allocation']} was refused ({error})") from error
+            if not alive:
+                record["closed"] = True             # the stand dropped it: nothing is left to release
                 self.void(record, "the lease ran out")
                 raise LeaseLost(f"allocation {record['allocation']} of the check of {head[:9]} is gone from the server")
-            if status >= 400:
-                refused = f"the heartbeat of allocation {record['allocation']} was refused ({status})"
-                raise AllocationOpen(f"{refused}: the result is not taken") if finished else QaError(refused)
         if not finished:
             return None
         runs = [r for r in shown.get("runs", []) if r.get("outcome") == "completed"]

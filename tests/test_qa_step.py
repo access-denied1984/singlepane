@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from singlepane.adapters import allocation_server  # noqa: E402
 from singlepane.core import qa_step  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 
@@ -125,6 +126,7 @@ class Server:
 
     def __init__(self):
         self.calls, self.headers, self.alive, self.count, self.delete_status = [], [], set(), 0, 200
+        self.closed = set()                         # what a DELETE has closed: the read-back says `closed` for it
         self.keys, self.down = {}, False            # Idempotency-Key -> (digest, id), like the server's allocation rows
 
     def __call__(self, method, url, body=None, token=None, headers=None):
@@ -147,13 +149,20 @@ class Server:
             self.keys[key] = (digest, f"a-{self.count}")
             return 201, {"allocation": {"id": f"a-{self.count}", "state": "active"}, "resources": accepted(body, self.count)}
         alloc = path.split("/")[1]
+        if method == "GET":
+            if alloc in self.alive or alloc in self.closed:
+                return 200, {"allocation": {"id": alloc, "state": "active" if alloc in self.alive else "closed",
+                                            "pendingOperationIds": [], "cleanupBlockers": []}}
+            return 404, {}
         if method == "POST":
             if body != {}:
                 return 400, {"code": "invalid_allocation_heartbeat"}
             return (200, {}) if alloc in self.alive else (404, {})
         if self.delete_status >= 400:
             return self.delete_status, {}
-        self.alive.discard(alloc)
+        if alloc in self.alive:
+            self.alive.discard(alloc)
+            self.closed.add(alloc)
         return 200, {}
 
     def verbs(self):
@@ -289,8 +298,8 @@ class Result(StepCase):
         verdict = step(HEAD, "before")
         self.assertEqual((verdict.outcome, verdict.sha, verdict.stage), ("pass", HEAD, "before"))
         self.assertIn("screen 1", verdict.evidence)
-        self.assertEqual(self.server.verbs()[-1], ("DELETE", "allocations/a-1"))
-        self.assertEqual(self.server.alive, set())
+        self.assertEqual(self.server.verbs()[-2:], [("DELETE", "allocations/a-1"), ("GET", "allocations/a-1")])
+        self.assertEqual(self.server.alive, set())                  # the close is read back, not taken from the DELETE
 
     def test_retained_checkpoint_failure_preserves_allocation_for_diagnosis(self):
         step = self.step(retain=True)
@@ -303,15 +312,6 @@ class Result(StepCase):
         self.assertIn("a-1", self.server.alive)
         self.assertFalse(any(method == "DELETE" for method, _ in self.server.verbs()))
 
-    def test_unknown_cleanup_never_becomes_done_without_authoritative_readback(self):
-        for status in (403, 404, 410):
-            with self.subTest(status=status):
-                step = self.step(http=lambda *args: (status, {}), retain=True)
-                record = {"allocation": "a-1", "expired": True}
-                with self.assertRaises(qa_step.CleanupBlocked):
-                    step.finalize(record)
-                self.assertNotIn("cleanup_verified", record)
-
     def test_checkpoint_rejects_mismatched_stage_or_allocation(self):
         step = self.step(retain=True)
         self.assertIsNone(step(HEAD, "pre-retirement"))
@@ -322,29 +322,6 @@ class Result(StepCase):
                 with self.assertRaisesRegex(qa_step.QaError, "assigned stage and Allocation"):
                     step(HEAD, "pre-retirement")
                 self.assertNotIn("verdict", step.run["qa"])
-
-    def test_finalization_requires_readback_and_does_not_repeat_an_accepted_delete(self):
-        allocation = {"id": "a-1", "state": "active", "pendingOperationIds": [], "cleanupBlockers": []}
-        calls = []
-
-        def http(method, url, body=None, token=None, headers=None):
-            calls.append(method)
-            if method == "DELETE":
-                allocation.update(state="closing", pendingOperationIds=["remove-1"])
-                return 202, {"allocation": dict(allocation)}
-            self.assertEqual(method, "GET")
-            return 200, {"allocation": dict(allocation)}
-
-        step = self.step(http=http, retain=True)
-        record = {"allocation": "a-1"}
-        with self.assertRaisesRegex(qa_step.AllocationOpen, "has not settled"):
-            step.finalize(record)
-        self.assertNotIn("cleanup_verified", record)
-        allocation.update(state="closed", pendingOperationIds=[])
-        step.finalize(record)
-        step.finalize(record)
-        self.assertTrue(record["cleanup_verified"])
-        self.assertEqual(calls, ["GET", "DELETE", "GET", "GET"])
 
     def test_a_fail_is_returned_too(self):
         step = self.started()
@@ -434,10 +411,14 @@ class Refused(StepCase):
             step(HEAD, "before")
         self.assertFalse(self.state["qa"].get("closed"))
 
-    def test_an_allocation_that_is_already_gone_at_the_delete_counts_as_closed(self):
+    def test_a_delete_the_server_answers_with_404_is_not_a_close_without_a_read_back_that_shows_it(self):
         step = self.started()
         self.board.finish("t_1", verdict="fail", sha=HEAD, evidence="x")
-        self.server.delete_status = 404
+        self.server.delete_status = 404                             # the allocation is still active on the server
+        with self.assertRaises(qa_step.AllocationOpen):
+            step(HEAD, "before")
+        self.assertFalse(self.state["qa"].get("closed"))
+        self.server.delete_status = 200
         self.assertEqual(step(HEAD, "before").outcome, "fail")
         self.assertTrue(self.state["qa"]["closed"])
 
@@ -607,50 +588,6 @@ class Voided(StepCase):
         self.assertTrue(any('"task": "t_1"' in text for text in self.saved))
 
 
-class Http(unittest.TestCase):
-    """`http_json` against a real local server: what a refusal, an empty answer and a dead server look like."""
-
-    def setUp(self):
-        import http.server
-        import threading
-        seen = self.seen = []
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def reply(self, code, body=b""):
-                seen.append((self.command, self.path, self.headers.get("Authorization"), self.rfile.read(
-                    int(self.headers.get("Content-Length") or 0))))
-                self.send_response(code)
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_POST(self):
-                self.reply(201, b'{"id": "a-7"}') if self.path == "/allocations" else self.reply(404)
-
-            def do_DELETE(self):
-                self.reply(204)
-
-            def log_message(self, *args):
-                pass
-
-        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        self.addCleanup(self.httpd.server_close)
-        self.addCleanup(self.httpd.shutdown)
-        self.url = f"http://127.0.0.1:{self.httpd.server_port}"
-
-    def test_a_call_carries_the_token_and_the_body_and_a_refusal_is_a_status(self):
-        self.assertEqual(qa_step.http_json("POST", f"{self.url}/allocations", {"sha": HEAD}, "tok"), (201, {"id": "a-7"}))
-        self.assertEqual(self.seen[0][2], "Bearer tok")
-        self.assertEqual(json.loads(self.seen[0][3]), {"sha": HEAD})
-        self.assertEqual(qa_step.http_json("POST", f"{self.url}/allocations/a-7/heartbeat"), (404, {}))
-        self.assertEqual(qa_step.http_json("DELETE", f"{self.url}/allocations/a-7"), (204, {}))
-
-    def test_a_server_that_is_not_there_is_a_check_error(self):
-        self.httpd.shutdown()
-        with self.assertRaises(qa_step.QaError):
-            qa_step.http_json("POST", f"{self.url}/allocations", {}, timeout=2)
-
-
 class Wire(StepCase):
     """The step over real HTTP (`http_json`, no fake of the client) against a local server that answers as acme's
     allocations controller does: strict create body, `{allocation, resources}`, a heartbeat of `{}`, DELETE."""
@@ -660,7 +597,7 @@ class Wire(StepCase):
         import http.server
         import threading
         seen = self.seen = []
-        outer = self
+        outer, self.deleted = self, False
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def reply(self, code, body):
@@ -679,7 +616,12 @@ class Wire(StepCase):
                         else self.reply(201, {"allocation": {"id": "a-9"}, "resources": accepted(body, 9)})
                 return self.reply(200, {}) if body == {} else self.reply(400, {"code": "invalid_allocation_heartbeat"})
 
+            def do_GET(self):
+                self.reply(200, {"allocation": {"id": "a-9", "state": "closed" if outer.deleted else "active",
+                                                "pendingOperationIds": [], "cleanupBlockers": []}})
+
             def do_DELETE(self):
+                outer.deleted = True
                 self.reply(200, {})
 
             def log_message(self, *args):
@@ -693,14 +635,15 @@ class Wire(StepCase):
                                allocation_scope=SCOPE, allocation_resources=RESOURCES, allocations=f"http://127.0.0.1:{self.httpd.server_port}")
 
     def test_a_whole_step_goes_over_the_wire_in_the_shape_the_server_accepts(self):
-        step = self.step(http=qa_step.http_json)
+        step = self.step(http=allocation_server.http_json)
         self.assertIsNone(step(HEAD, "before"))
         self.assertIsNone(step(HEAD, "before"))
         self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="seen")
         self.assertEqual(step(HEAD, "before").outcome, "pass")
         self.assertEqual([(m, p) for m, p, _ in self.seen],
                          [("POST", "/allocations"), ("POST", "/allocations/a-9/heartbeat"),
-                          ("POST", "/allocations/a-9/heartbeat"), ("DELETE", "/allocations/a-9")])
+                          ("POST", "/allocations/a-9/heartbeat"), ("GET", "/allocations/a-9"),
+                          ("DELETE", "/allocations/a-9"), ("GET", "/allocations/a-9")])
         self.assertEqual(self.seen[1][2], {})
 
 
