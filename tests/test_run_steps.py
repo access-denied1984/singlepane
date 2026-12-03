@@ -9,11 +9,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+import test_kanban_run as tk  # noqa: E402
 from singlepane.core import kanban_run, run_events, run_steps  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
@@ -47,14 +51,35 @@ class Rows(unittest.TestCase):
     def test_each_delivery_step_is_a_row_with_what_it_waits_for(self):
         for run_id, name, expect in (("acme-1", "verify", "check.finished"),
                                      ("acme-2", "pr_open", "pr.merged"),
-                                     ("acme-3", "merge_wait", "approval, green checks and pr.merged"),
-                                     ("acme-4", "merging", "the forge to show the PR merged")):
+                                     ("acme-3", "merge_wait", "pr.merged"),
+                                     ("acme-4", "merging", "pr.merged")):
             run_file(self.dir, run_id, step=step(name, expect=expect), attempts=[attempt(1, "worker")])
         self.assertEqual({r["run"]: (r["step"], r["expect"]) for r in self.rows()},
                          {"acme-1": ("verify", "check.finished"),
                           "acme-2": ("pr_open", "pr.merged"),
-                          "acme-3": ("merge_wait", "approval, green checks and pr.merged"),
-                          "acme-4": ("merging", "the forge to show the PR merged")})
+                          "acme-3": ("merge_wait", "pr.merged"),
+                          "acme-4": ("merging", "pr.merged")})
+
+    def test_a_run_stored_before_the_names_gives_the_event_of_its_text(self):
+        # every text `expect` had in the code before the event names, as an earlier version wrote it to the run file
+        before = {"the board task's review": "board.task_done",
+                  "the exit code of the project check": "check.finished",
+                  "the fast-forward push of the merge": "push.done",
+                  "the decision on the threads and the owner's Yes, then the push": "pr.review_activity",
+                  "the PR's review and merge": "pr.merged",
+                  "the owner's Yes or the live check, then the merge into master": "merge.done",
+                  "the forge to show the PR merged": "pr.merged",
+                  "approval, green checks and the owner's Yes": "pr.merged",
+                  "the orchestrator's decision on the open findings": "board.task_done"}
+        for n, text in enumerate(before):
+            run_file(self.dir, f"acme-{n}", step=step("pr_open", expect=text))
+        by_run = {r["run"]: r["expect"] for r in self.rows()}
+        self.assertEqual([by_run[f"acme-{n}"] for n in range(len(before))], list(before.values()))
+        self.assertLessEqual(set(by_run.values()), set(kanban_run.EXPECTS))
+
+    def test_an_expect_that_names_no_event_is_not_passed_on_as_text(self):
+        run_file(self.dir, "acme-1", step=step("verify", expect="something nobody wrote"))
+        self.assertIsNone(self.rows()[0]["expect"])
 
     def test_a_row_has_the_run_project_card_since_and_the_last_attempt(self):
         run_file(self.dir, "acme-3", step=step("merge_wait", "2026-12-03T11:30:00Z", "pr.merged"),
@@ -267,6 +292,87 @@ class HookedBoard(Sync):
         run_file(self.state, "acme-1", phase="NO_CHANGES", step=step("run_end"))
         project = SimpleNamespace(name="acme", repo=self.dir / "repo", statuses={}, delivery="pr")
         self.assertEqual(run_events.enqueue_reconcile([project], lambda repo: self.state), [])
+
+
+class RealPaths(unittest.TestCase):
+    """The steps as the delivery code enters them: the board is read from inside the check and the merge, with the
+    command line's hook installed, and the run files are what the code wrote."""
+
+    work, board_set, open_pr, deliver, sweep = (tk.KanbanRun.work, tk.KanbanRun.board_set, tk.KanbanRun.open_pr,
+                                                tk.KanbanRun.deliver, tk.KanbanRun.sweep)
+
+    def setUp(self):
+        tk.KanbanRun.setUp(self)
+        self.addCleanup(setattr, kanban_run, "STEP_HOOK", kanban_run.STEP_HOOK)
+        kanban_run.STEP_HOOK = run_steps.sync_title
+        self.seen = self.dir / "seen"
+        probe = self.dir / "probe.py"
+        probe.write_text("import json, os\n"
+                         "board = json.load(open(os.environ['FAKE_BOARD']))\n"
+                         f"open({str(self.seen)!r}, 'a').write(board['t_1']['task']['title'] + '\\n')\n")
+        self.project = replace(self.project, verify=f"{sys.executable} {probe} && test -f ok.flag")
+        self.s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.bare = self.title()
+
+    def title(self):
+        return json.loads(self.board.read_text())["t_1"]["task"]["title"]
+
+    def observed(self):
+        return self.seen.read_text().splitlines() if self.seen.exists() else []
+
+    def test_the_hook_is_what_the_command_line_installs(self):
+        from singlepane import cli
+        installed = []
+        kanban_run.STEP_HOOK = None
+        with mock.patch.object(cli, "run", lambda argv=None: installed.append(kanban_run.STEP_HOOK) or 0):
+            self.assertEqual(cli.main([]), 0)
+        self.assertEqual(installed, [run_steps.sync_title])
+        self.assertIsNone(kanban_run.STEP_HOOK)
+
+    def test_the_title_shows_verify_while_the_project_check_runs(self):
+        self.work(self.s)
+        self.board_set("t_1", "done")
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertEqual(self.observed(), [f"[verify] {self.bare}"])       # read by the check itself
+        self.assertEqual(self.title(), f"[pr_open] {self.bare}")
+
+    def test_the_title_shows_merging_while_the_merge_of_a_pr_runs(self):
+        self.work(self.s)
+        self.board_set("t_1", "done")
+        self.assertEqual(self.deliver(), "PR_OPEN")
+        s = kanban_run.load(self.state_dir, "nt-7")
+        info = {"number": 9, "baseRefName": "master", "headRefOid": "abc", "isDraft": False,
+                "reviewDecision": "APPROVED", "mergeStateStatus": "CLEAN"}
+        seen = []
+        merged = kanban_run.offer_merge(self.project, self.state_dir, s, info, self.sent.append,
+                                        lambda *a, **kw: "go", lambda *a: seen.append(self.title()), "master")
+        self.assertTrue(merged)
+        self.assertEqual(seen, [f"[merging] {self.bare}"])
+
+    def test_every_step_entered_stores_the_name_of_an_event(self):
+        self.work(self.s)
+        self.board_set("t_1", "done")
+        self.deliver()
+        stored = json.loads((kanban_run.runs_dir(self.state_dir) / "nt-7.json").read_text())
+        self.assertIn(stored["step"]["expect"], kanban_run.EXPECTS)
+        [row] = run_steps.rows("p", self.state_dir)
+        self.assertEqual((row["step"], row["expect"]), ("pr_open", "pr.merged"))
+
+    def test_a_prefix_left_when_the_board_was_down_is_taken_off_by_the_next_sweep(self):
+        self.work(self.s)
+        self.board_set("t_1", "done")
+        s = kanban_run.load(self.state_dir, "nt-7")
+        kanban_run.write(self.state_dir, s, step="verify", expect="check.finished")
+        self.assertEqual(self.title(), f"[verify] {self.bare}")
+        good = os.environ["HARNESS_HERMES"]
+        os.environ["HARNESS_HERMES"] = "/nonexistent/hermes"
+        kanban_run.write(self.state_dir, s, phase="NO_CHANGES", step="run_end")
+        os.environ["HARNESS_HERMES"] = good
+        self.assertEqual(self.title(), f"[verify] {self.bare}")           # the run is over and shows a step
+        kanban_run.STEP_HOOK = None                                        # a new process: nothing in memory
+        self.sweep()
+        self.assertEqual(self.title(), self.bare)
+        self.assertIsNone(kanban_run.load(self.state_dir, "nt-7")["titled"]["step"])
 
 
 class Expects(unittest.TestCase):

@@ -28,7 +28,7 @@ def row(s, project):
     attempt = last and {"attempt": last.get("attempt"), "role": last.get("role"), "state": last.get("state"),
                         "board_task": last.get("board_task")}
     return {"run": s["id"], "project": project, "card": s.get("card"), "step": step.get("name"),
-            "since": step.get("since"), "expect": step.get("expect"), "attempt": attempt}
+            "since": step.get("since"), "expect": kanban_run.expect_name(step.get("expect")), "attempt": attempt}
 
 
 def rows(project, state_dir):

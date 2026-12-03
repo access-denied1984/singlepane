@@ -257,6 +257,31 @@ def follow_runs(s, shown_tasks):
 # What a step waits for, as the name of the event or result that ends it (`step.expect`; `status` shows it).
 EXPECTS = ("board.task_done", "check.finished", "push.done", "pr.opened", "pr.merged", "pr.review_activity",
            "merge.done")
+# The texts earlier versions stored as `step.expect`, as the event they described: a run begun before the names kept
+# its text in the file, and `expect_name` reads it as the name.
+LEGACY_EXPECTS = {
+    "the board task's review": "board.task_done",
+    "the orchestrator's decision on the open findings": "board.task_done",
+    "the exit code of the project check": "check.finished",
+    "the fast-forward push of the merge": "push.done",
+    "the decision on the threads and the owner's Yes, then the push": "pr.review_activity",
+    "the PR's review and merge": "pr.merged",
+    "approval, green checks and the owner's Yes": "pr.merged",
+    "the forge to show the PR merged": "pr.merged",
+}
+LEGACY_EXPECT_PREFIXES = {"the owner's Yes or the live check, then the merge into ": "merge.done"}
+
+
+def expect_name(expect):
+    """`expect` of a stored step as the name of an event: a name stays, a text an earlier version stored becomes the
+    event it described, anything else is unknown (None)."""
+    if expect in EXPECTS or expect is None:
+        return expect
+    if expect in LEGACY_EXPECTS:
+        return LEGACY_EXPECTS[expect]
+    return next((name for prefix, name in LEGACY_EXPECT_PREFIXES.items() if str(expect).startswith(prefix)), None)
+
+
 # Called with `(state_dir, run)` after a write that changed the run's step (`run_steps.sync_title`, installed by the
 # command line); None: nothing follows a step.
 STEP_HOOK = None
