@@ -62,7 +62,7 @@ class Graph:
     def edge(self, what, method, path, payload, present, repository, sides):
         """One edge write through `send` between the issues `sides`, whose repository and ids are re-read before the
         request and after it. After a failed write the edge is read back and never sent again: it shows ->
-        `partial`; it does not and the effect is not ruled out -> `unknown`; a refused write (`none`) stays `none`."""
+        `partial`; it does not, or cannot be read -> `unknown`. Only a refusal before the request is `none`."""
         def holds():
             self.stable(sides, repository, what, "unknown")
             return present()
@@ -73,12 +73,11 @@ class Graph:
             try:
                 found = holds()
             except GitHubError:
-                raise error from None
+                raise GitHubError(f"GitHub Issues: {what} failed ({error}) and cannot be read back", error.status,
+                                  error.reason, "unknown") from None
             if found:
                 raise GitHubError(f"GitHub Issues: {what} failed ({error}) but the read-back shows it", error.status,
                                   error.reason, "partial") from None
-            if error.write != "unknown":
-                raise
             raise GitHubError(f"GitHub Issues: {what} has an unknown effect (the read-back does not show it, "
                               "and a late or repeated change is not ruled out)", error.status, error.reason,
                               "unknown") from None

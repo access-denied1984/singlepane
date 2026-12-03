@@ -343,13 +343,13 @@ def test_set_parent_removal_with_a_lost_answer_is_read_back():
     assert (error.write, server.subs[3], len(server.sent)) == ("partial", [], 1)
 
 
-def test_a_rejected_replace_changes_nothing():
+def test_a_rejected_replace_that_the_read_back_does_not_show_is_unknown():
     server = graph(1, 2, 3)
     server.subs[3] = [1]
     server.write = lambda method, path, payload: (server.sent.append((method, path, payload))
                                                   or (422, {}, b'{"message": "Validation Failed"}'))
     error = failure(lambda: make(server).set_parent(1, 2, replace=True))
-    assert (error.reason, error.write) == ("invalid", "none") and server.subs[3] == [1]
+    assert (error.reason, error.write) == ("invalid", "unknown") and server.subs[3] == [1]
     assert server.log[-1][0] == "GET" and server.log[-1][1].endswith(f"{ISSUES}/1/parent")    # read back, not replayed
 
 
@@ -502,13 +502,24 @@ def test_a_rejected_write_that_shows_in_the_read_back_is_partial():
     assert (error.write, server.blocked_by[1], len(server.sent)) == ("partial", [2], 1)
 
 
-def test_a_rejected_block_is_read_back_and_stays_none():
+def test_a_rejected_block_that_the_read_back_does_not_show_is_unknown():
     server = graph(1, 2)
     server.write = lambda method, path, payload: (server.sent.append((method, path, payload))
                                                   or (422, {}, b'{"message": "Validation Failed"}'))
     error = failure(lambda: make(server).block(2, 1))
-    assert (error.reason, error.write, len(server.sent)) == ("invalid", "none", 1)
+    assert (error.reason, error.write, len(server.sent)) == ("invalid", "unknown", 1)
     assert server.log[-1][0] == "GET" and f"{ISSUES}/1{DEPS}" in server.log[-1][1]
+
+
+def test_a_rejected_block_whose_read_back_fails_is_unknown():
+    server = graph(1, 2)
+    def reject_then_break(method, path, payload):
+        server.sent.append((method, path, payload))
+        server.fail[f"{ISSUES}/1{DEPS}"] = (500, "Server Error", {})
+        return 422, {}, b'{"message": "Validation Failed"}'
+    server.write = reject_then_break
+    error = failure(lambda: make(server).block(2, 1))
+    assert (error.write, len(server.sent)) == ("unknown", 1)
 
 
 # ---- partial rows are caught before the pages are deduplicated
