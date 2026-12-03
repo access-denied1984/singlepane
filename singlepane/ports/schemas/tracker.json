@@ -60,6 +60,7 @@
     "comment":{"input":{"type":"object","properties":{"number":{"type":"integer"},"text":{"type":"string"}},"required":["number","text"],"additionalProperties":false},"output":{"$ref":"#/$defs/Comment"}},
     "set_status":{"input":{"type":"object","properties":{"number":{"type":"integer"},"status":{"type":"string"}},"required":["number","status"],"additionalProperties":false},"output":{"type":"null"}},
     "block":{"input":{"type":"object","properties":{"blocker":{"type":"integer"},"blocked":{"type":"integer"}},"required":["blocker","blocked"],"additionalProperties":false},"output":{"type":"null"}},
+    "set_parent":{"input":{"type":"object","properties":{"child":{"type":"integer"},"parent":{"type":["integer","null"]},"replace":{"type":"boolean"}},"required":["child","parent"],"additionalProperties":false},"output":{"type":"null"}},
     "label":{"input":{"type":"object","properties":{"card_id":{"type":"string"},"name":{"type":"string"}},"required":["card_id","name"],"additionalProperties":false},"output":{"type":"null"}},
     "look":{"input":{"$ref":"#/$defs/Number"},"output":{"$ref":"#/$defs/Look"}},
     "claim":{"input":{"$ref":"#/$defs/Execution"},"output":{"type":"null"}},
