@@ -19,6 +19,8 @@ and the key in the message. Each effective value remembers the layer it came fro
     `queue.*`              core/queue_rule.py: the rule that picks what starts when a slot frees, and its kinds, tiebreak,
                            intake and sources
     `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
+    `stop.running`         cli.py: what the owner's Stop does to running runs of the project: `finish` lets them end, `stop`
+                           ends them through the single-card stop
     `stand.*`              core/stand_route.py: who hears of a stand lease the stand cannot confirm (`on_unknown`: a
                            workflow target; `owner` today, role targets come with the role routes)
 """
@@ -145,6 +147,7 @@ SCHEMA = {
     "merge.on_reset": on_reset,
     "merge.after_merge": role_names,
     "stand.on_unknown": choice("owner"),
+    "stop.running": choice("finish", "stop"),
 }
 PATHS = tuple(SCHEMA)
 SECTIONS = {".".join(path.split(".")[:n]) for path in PATHS for n in range(1, len(path.split(".")))}
@@ -175,7 +178,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "delivery", "grouping", "queue", "merge", "stand"):
+        for root in ("limits", "delivery", "grouping", "queue", "merge", "stand", "stop"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):

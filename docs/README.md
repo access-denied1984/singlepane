@@ -238,7 +238,7 @@ a production project's `projects/acme.toml` stays `preview`; the machine file re
 `controls.json` and the work mode; nothing else changes.
 
 - Back to the manual path: take the project's queue entries out of `controls.json` (or `singlepane stop`) and wait for the
-  active runs (`singlepane kanban list`) or stop them (`singlepane stop-all`, `singlepane start` to resume); the cards, the
+  active runs (`singlepane kanban list`) or stop them (`stop.running = "stop"` and `singlepane stop`); the cards, the
   claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,
   `kanban sweep`). A project of another delivery keeps its own path.
 - The push rules of a hook: `singlepane project-setting <project> remote` prints the remote's name (an empty line: none, a
@@ -403,9 +403,11 @@ project repository's events with `If-None-Match`; an unchanged feed answers 304,
 rate limit, and a changed one runs `singlepane hook board-done` (one tick under its lock). The interval is GitHub's
 `X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and
 spent the limit. Stop it with `systemctl --user disable --now harness-watch`.
-`singlepane stop` pauses new cards; `singlepane stop-all` also blocks every live board task with
-the owner's reason (no corkboard pin, no orchestrator wake-up) and `singlepane start` resumes exactly those and the
-mode before the stop. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
+`singlepane stop` sets `[queue] intake = off` in the machine file (the machine's `[defaults.workflow.queue]` and each
+project table of the file that sets `intake`) and `singlepane start` sets it back to `on`. What running work does is the
+project's `[stop] running`: `finish` (default) lets running runs end, `stop` ends them through the single-card stop
+(`core/workers.py`). There is no Stop all: a board task is never blocked by Stop. Tasks the old Stop all left blocked
+with its reason are unblocked once by the next tick (or `start`) and the `stopped` field of `controls.json` is dropped. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
 
 ## Work modes
 

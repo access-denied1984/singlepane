@@ -148,8 +148,8 @@ class Routes(unittest.TestCase):
         api = load(lambda name: None)
         with mock.patch.object(api, "_tick_now") as tick, \
                 mock.patch.object(api.core, "command", return_value=(True, "done")) as cmd:
-            result = asyncio.run(api.switch("stop-all"))
-            self.assertEqual(cmd.call_args.args, ("singlepane", ["stop-all"], 180))
+            result = asyncio.run(api.switch("stop"))
+            self.assertEqual(cmd.call_args.args, ("singlepane", ["stop"], 180))
             tick.assert_called_once()
             self.assertEqual(result, {"ok": True, "output": "done"})
             tick.reset_mock()
