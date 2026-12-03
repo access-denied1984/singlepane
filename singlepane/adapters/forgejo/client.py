@@ -52,11 +52,14 @@ class Forgejo(Transport):
         itself read; every other failure is `Unknown`."""
         try:
             issue = self.call("GET", f"/issues/{number}")
-            if not isinstance(issue, dict) or issue.get("pull_request"):
-                return self.absent(number)
-            deps = [int(item["number"]) for item in self.pages(f"/issues/{number}/dependencies")]
         except TrackerError as error:
             return self.absent(number) if error.status == 404 else Unknown(str(error))
+        if not isinstance(issue, dict) or issue.get("pull_request"):
+            return self.absent(number)
+        try:        # only the card's own 404 is an absence: a failing dependency read says nothing about the card
+            deps = [int(item["number"]) for item in self.pages(f"/issues/{number}/dependencies")]
+        except (TrackerError, KeyError, TypeError, ValueError) as error:
+            return Unknown(f"the dependencies of #{number} did not read: {error}")
         return Found(card_record(number, issue.get("state") or "", issue.get("title"), issue.get("body"),
                                  status=self.status_of(issue), updated=issue.get("updated_at"), depends_on=deps,
                                  labels=[label.get("name", "") for label in issue.get("labels") or []]))

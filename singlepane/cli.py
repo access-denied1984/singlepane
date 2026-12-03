@@ -537,16 +537,18 @@ def poll_cards(machine, mode_file, force=False, now=None):
     now = time.time() if now is None else now
     queue = controls.load(controls_path_of_mode(mode_file))["queue"]
     for project in machine.projects.values():
-        state_dir = state_dir_of(project.repo)
         try:
+            state_dir = state_dir_of(project.repo)
             client = tracker_for(project)
             if not (hasattr(client, "read_card") and hasattr(client, "planning_port")):
+                card_poll.report_unsupported(state_dir, project.name, project.tracker, alarms.report)
                 continue
             card_poll.run(project.name, state_dir, client.read_card, client.planning_port(project),
                           controls.project_queue(queue, project.name),
                           [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)],
                           every=project.poll_every, now=now, force=force)
-        except (planning.PortError, config.ConfigError, tracker.TrackerError, OSError, ValueError) as error:
+        except (planning.PortError, config.ConfigError, tracker.TrackerError, OSError, ValueError,
+                subprocess.SubprocessError) as error:
             alarms.report(f"card poll of {project.name} stopped: {error}")
 
 

@@ -90,14 +90,19 @@ def sha(text):
     return hashlib.sha256((text or "").encode()).hexdigest()
 
 
+def blocker_key(blocker):
+    """A blocker is a number of this repository or a string naming another one: numbers first, then the names."""
+    return (isinstance(blocker, str), 0 if isinstance(blocker, str) else blocker, str(blocker))
+
+
 def card_record(number, state, title, body, *, state_reason=None, status=None, labels=(), depends_on=(), order=None,
                 updated=None):
     """The normalized card every adapter's `read_card` returns and the poll snapshots: the title and the body as
-    digests, the label names and the blocker numbers sorted; `order` is the tracker's rank where it has one, else the
+    digests, the label names and the blockers sorted (local numbers first, then the names of other repositories' cards); `order` is the tracker's rank where it has one, else the
     number."""
     return {"number": number, "state": state, "state_reason": state_reason, "status": status,
             "title_sha": sha(title), "body_sha": sha(body), "labels": sorted(labels),
-            "depends_on": sorted(depends_on), "order": number if order is None else order, "updated": updated}
+            "depends_on": sorted(depends_on, key=blocker_key), "order": number if order is None else order, "updated": updated}
 
 
 def capability(client, name):

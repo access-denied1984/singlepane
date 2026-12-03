@@ -423,12 +423,13 @@ class WatchFire(unittest.TestCase):
             watch.fire("/etc/m.toml")
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(commands, [watch.HOOK, [sys.executable, "-m", "singlepane", "--config", "/etc/m.toml",
-                                                 "retro", "collect"]])
+                                                 "poll", "--force"],
+                                    [sys.executable, "-m", "singlepane", "--config", "/etc/m.toml", "retro", "collect"]])
 
     def test_without_a_configuration_collect_takes_the_default(self):
         with mock.patch.object(watch.subprocess, "run", return_value=self.done()) as run:
             watch.fire()
-        self.assertEqual(run.call_args_list[1].args[0], [sys.executable, "-m", "singlepane", "retro", "collect"])
+        self.assertEqual(run.call_args_list[2].args[0], [sys.executable, "-m", "singlepane", "retro", "collect"])
 
     def test_run_hands_its_configuration_to_the_collect(self):
         machine = mock.Mock(projects={})
@@ -440,7 +441,7 @@ class WatchFire(unittest.TestCase):
         self.assertIn("/etc/m.toml", run.call_args_list[-1].args[0])
 
     def test_a_failing_collect_is_reported_with_its_error_and_the_watch_goes_on(self):
-        with mock.patch.object(watch.subprocess, "run", side_effect=[self.done(), self.done(1, b"harness: gh failed: boom")]), \
+        with mock.patch.object(watch.subprocess, "run", side_effect=[self.done(), self.done(), self.done(1, b"harness: gh failed: boom")]), \
                 mock.patch("sys.stderr", new_callable=__import__("io").StringIO) as err:
             watch.fire()
         self.assertIn("retro collect exited 1", err.getvalue())
@@ -449,7 +450,7 @@ class WatchFire(unittest.TestCase):
     def test_a_collect_that_hangs_or_cannot_start_does_not_stop_the_watch(self):
         for error in (subprocess.TimeoutExpired(["x"], 1), OSError("no python")):
             with self.subTest(error=type(error).__name__):
-                with mock.patch.object(watch.subprocess, "run", side_effect=[self.done(), error]):
+                with mock.patch.object(watch.subprocess, "run", side_effect=[self.done(), self.done(), error]):
                     watch.fire()
 
 

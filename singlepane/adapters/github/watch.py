@@ -4,7 +4,9 @@ it against the rate limit; a new ETag means something happened (a comment, a rev
 `singlepane tick` runs for the pass (`singlepane hook board-done`, under its lock), a forced `singlepane poll` of the cards (core/card_poll.py) and so does an incremental
 `singlepane retro collect` (it takes the pull requests updated since its last run itself, so nothing here names the
 pull request that changed). The first look only learns the ETags. The
-interval is GitHub's X-Poll-Interval, never under a minute; the 15-minute tick timer stays as the reconcile.
+interval is GitHub's X-Poll-Interval, never under a minute; the 15-minute tick timer stays as the reconcile. The
+loop also runs the card poll on its own clock, every smallest `poll_every` of the projects (`singlepane poll`, which
+skips a project whose own `poll_every` has not passed), so the poll does not wait for the tick.
 """
 import subprocess
 import sys
@@ -102,8 +104,39 @@ def fire(config=None):
         print(f"singlepane watch: retro collect: {error}", file=sys.stderr)
 
 
+class Pace:
+    """When the feeds and the card poll are next due: they keep separate clocks (the feeds follow GitHub's
+    X-Poll-Interval, the poll the smallest `poll_every` of the projects)."""
+
+    def __init__(self, clock=time.time, every=300):
+        self.clock, self.every = clock, every
+        self.feeds_at = self.poll_at = 0.0
+
+
+def step(feeds, get, fire, poll, pace):
+    """One wake-up: checks the feeds when they are due, runs the card poll when it is due (a poll that fails is told
+    and the watch goes on); returns the seconds to sleep until the nearer of the two."""
+    now = pace.clock()
+    if now >= pace.feeds_at:
+        pace.feeds_at = now + feeds.check(get, fire)
+    if now >= pace.poll_at:
+        pace.poll_at = now + pace.every
+        try:
+            poll()
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"singlepane watch: poll: {error}", file=sys.stderr)
+    return max(min(pace.feeds_at, pace.poll_at) - now, 0)
+
+
+def scheduled_poll(config=None):
+    """The poll of the projects whose `poll_every` has passed: `singlepane poll` without `--force`."""
+    report("poll", subprocess.run([*COLLECT, *(["--config", str(config)] if config else []), "poll"],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=POLL_TIMEOUT))
+
+
 def run(machine, sleep=time.sleep, config=None):
     feeds = Feeds(urls(machine))
     get = github_get(gh_token)
+    pace = Pace(every=min((project.poll_every for project in machine.projects.values()), default=300))
     while True:
-        sleep(feeds.check(get, lambda: fire(config)))
+        sleep(step(feeds, get, lambda: fire(config), lambda: scheduled_poll(config), pace))

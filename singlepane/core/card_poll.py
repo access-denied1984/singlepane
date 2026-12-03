@@ -14,6 +14,11 @@ Files under `<state dir>`:
 
 The events of a poll are appended before the snapshot is replaced. An event's id is deterministic (events.event), so a
 poll that died between the two finds the same diff again and appends nothing twice.
+
+A card the snapshot knows but the listing of the epics no longer names is read by its number: a tracker lists the cards
+that exist, so a deleted card leaves the listing and only that read can tell a deletion from a card taken out of the
+epic. One lock per project (`locks/`) holds a whole poll (listing, reads, diff, appends, snapshot, mark), so the tick's
+poll and the watch's forced poll never replace the snapshot with an older read.
 """
 import json
 from pathlib import Path
@@ -22,7 +27,7 @@ from . import events, kanban_run
 from ..ports.tracker import Found, NotFound
 
 SOURCE = "tracker-poll"
-TRACKED = ("state", "state_reason", "status", "title_sha", "body_sha", "labels", "depends_on", "order")
+TRACKED = ("state", "state_reason", "status", "title_sha", "body_sha", "labels", "depends_on", "order", "updated")
 HELD = {"RUN", "WAITING_OWNER", "DONE", "PAUSED"}       # the groups of kanban_run.PHASES whose card its run still holds
 
 
@@ -64,7 +69,11 @@ def diff(project, old, number, result, is_new):
     """The event of one card between two polls, or None."""
     before = old.get(number)
     if isinstance(result, NotFound):
-        return events.event(SOURCE, "card.deleted", project, f"card:{number}", {"number": number}) if before else None
+        if not before:
+            return None
+        # the last state seen is in the id: a card that was restored and deleted again is a new deletion
+        return events.event(SOURCE, "card.deleted", project, f"card:{number}",
+                            {"number": number, "updated": before.get("updated"), "title_sha": before.get("title_sha")})
     if not isinstance(result, Found):
         return None
     record = result.record
@@ -78,19 +87,22 @@ def diff(project, old, number, result, is_new):
 
 
 def poll(project, state_dir, read, epic, held):
-    """One poll of the cards `epic | held` read with `read(number)`: appends the events of the diff, then replaces the
-    snapshot. Returns the events appended (a repeated one is not appended again). A `read` that raises leaves the
-    inbox and the snapshot as they were."""
+    """One poll of the cards `epic | held` and of the cards the last snapshot knew that are no longer named, read with
+    `read(number)`: appends the events of the diff, then replaces the snapshot. Returns the events appended (a repeated
+    one is not appended again). A `read` that raises leaves the inbox and the snapshot as they were."""
     old = load(state_dir)
-    results = {number: read(number) for number in sorted(epic | held)}
-    cards = {number: result.record for number, result in results.items() if isinstance(result, Found)}
+    watching = epic | held
+    results = {number: read(number) for number in sorted(watching | set(old or ()))}
+    cards = {number: result.record for number, result in results.items()
+             if isinstance(result, Found) and number in watching}
     if old is not None:
         cards.update({number: old[number] for number, result in results.items()
                       if not isinstance(result, (Found, NotFound)) and number in old})     # unknown: not seen again yet
     appended = []
     if old is not None:
         for number, result in results.items():
-            record = diff(project, old, number, result, number in epic)
+            record = diff(project, old, number, result, number in epic) if number in watching or isinstance(
+                result, NotFound) else None     # a card taken out of the watch is no change, only a deletion is told
             if record is not None and events.append(state_dir, record):
                 appended.append(record)
     save(state_dir, cards)
@@ -110,9 +122,21 @@ def mark(state_dir, now):
 def run(project, state_dir, read, port, entries, runs, *, every, now, force=False):
     """The poll of a project when `poll_every` has passed (or `force`: after a watch fire); the events appended, or
     None when it was not due. A poll that failed is due again at once."""
-    if not force and not due(state_dir, every, now):
-        return None
-    epic, held = watched(port, entries, runs)
-    appended = poll(project, state_dir, read, epic, held)
-    mark(state_dir, now)
-    return appended
+    with events.hold(state_dir, "card-poll"):
+        if not force and not due(state_dir, every, now):
+            return None
+        epic, held = watched(port, entries, runs)
+        appended = poll(project, state_dir, read, epic, held)
+        mark(state_dir, now)
+        return appended
+
+
+def report_unsupported(state_dir, project, tracker, report):
+    """A tracker whose client has no `read_card` or no planning port gives no card events: the owner is told once
+    (a marker in the state dir), never by a silent skip."""
+    marker = Path(state_dir) / "card-poll-unsupported"
+    if marker.exists():
+        return
+    report(f"card poll of {project} is off: the {tracker!r} tracker client offers no read_card(number) "
+           "(Found | NotFound | Unknown) or no planning_port, so no card.* event comes from it")
+    events.write_atomic(marker, tracker)

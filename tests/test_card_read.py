@@ -31,6 +31,11 @@ def test_the_record_has_exactly_the_snapshot_fields_and_hashes_title_and_body():
     assert (record["labels"], record["depends_on"], record["order"]) == (["a", "b"], [2, 3], 7)
 
 
+def test_mixed_local_and_external_blockers_sort_without_error():
+    record = card_record(7, "open", "T", "B", depends_on=[3, "o/other#1", 2, "a/b#9"])
+    assert record["depends_on"] == [2, 3, "a/b#9", "o/other#1"]
+
+
 def test_an_order_the_tracker_has_replaces_the_number():
     assert card_record(7, "open", "T", "B", order=2.5)["order"] == 2.5
 
@@ -186,3 +191,17 @@ def test_workflow_forgejo_status_is_the_card_process_status():
     labels = [{"id": 1, "name": f"{scope}ready"}, {"id": 2, "name": "other"}]
     client = Flow({("GET", "/issues/4"): forgejo_issue(labels=labels), ("GET", "/issues/4/dependencies"): []})
     assert client.read_card(4).record["status"] == "ready"
+
+
+def test_forgejo_404_of_the_dependencies_with_access_ok_is_unknown_not_absent():
+    answers = Answers({("GET", "/issues/4"): forgejo_issue(), ("GET", "/issues/4/dependencies"): not_found("/issues/4/dependencies"),
+                       ("GET", ""): {"id": 1}})
+    got = answers.read_card(4)
+    assert isinstance(got, Unknown) and got.reason
+
+
+def test_github_blockers_of_two_repositories_read_as_a_found_card():
+    server = Server().add(issue(1), issue(2, "Card"))
+    server.blocked_by[2] = [1, issue(5, repo="o/other")]
+    got = github(server).read_card(2)
+    assert isinstance(got, Found) and got.record["depends_on"] == [1, "o/other#5"]

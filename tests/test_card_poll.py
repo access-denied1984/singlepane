@@ -65,13 +65,14 @@ def test_reopening_a_card_is_a_change_of_state(tmp_path):
     run(tmp_path, seen(record(1, state="closed", state_reason="completed")), epic={1})
     run(tmp_path, seen(record(1, state="open", updated="u2")), epic={1})
     [(kind, _, data)] = kinds(tmp_path)
-    assert kind == "card.changed" and set(data["fields"]) == {"state", "state_reason"}
+    assert kind == "card.changed" and set(data["fields"]) == {"state", "state_reason", "updated"}
 
 
 @pytest.mark.parametrize("change, fields", [
-    ({"title": "T2"}, ["title_sha"]), ({"body": "B2"}, ["body_sha"]), ({"labels": ["a", "b"]}, ["labels"]),
-    ({"depends_on": [5]}, ["depends_on"]), ({"status": "working"}, ["status"]), ({"order": 1.5}, ["order"]),
-    ({"title": "T2", "body": "B2"}, ["title_sha", "body_sha"])])
+    ({"title": "T2"}, ["title_sha", "updated"]), ({"body": "B2"}, ["body_sha", "updated"]),
+    ({"labels": ["a", "b"]}, ["labels", "updated"]), ({"depends_on": [5]}, ["depends_on", "updated"]),
+    ({"status": "working"}, ["status", "updated"]), ({"order": 1.5}, ["order", "updated"]),
+    ({"title": "T2", "body": "B2"}, ["title_sha", "body_sha", "updated"])])
 def test_an_edit_is_card_changed_naming_what_differs(tmp_path, change, fields):
     run(tmp_path, seen(record(1)), epic={1})
     run(tmp_path, seen(record(1, updated="u2", **change)), epic={1})
@@ -80,9 +81,11 @@ def test_an_edit_is_card_changed_naming_what_differs(tmp_path, change, fields):
     assert data["status"] == change.get("status", "ready") and data["state"] == "open"
 
 
-def test_a_new_update_stamp_alone_is_no_change(tmp_path):
+def test_a_new_update_stamp_alone_is_card_changed_naming_updated(tmp_path):
     run(tmp_path, seen(record(1)), epic={1})
-    assert run(tmp_path, seen(record(1, updated="u2")), epic={1}) == []
+    run(tmp_path, seen(record(1, updated="u2")), epic={1})
+    [(kind, _, data)] = kinds(tmp_path)
+    assert (kind, data["fields"], data["updated"]) == ("card.changed", ["updated"], "u2")
 
 
 def test_a_new_card_of_a_queued_epic_is_card_changed_new(tmp_path):
@@ -128,10 +131,77 @@ def test_an_unknown_new_card_gives_no_event_now_and_new_when_it_reads(tmp_path):
     assert [(k, d["fields"]) for k, _, d in kinds(tmp_path)] == [("card.changed", ["new"])]
 
 
-def test_a_card_that_leaves_the_watch_leaves_the_snapshot_without_an_event(tmp_path):
+def test_a_card_that_leaves_the_watch_but_still_reads_leaves_the_snapshot_without_an_event(tmp_path):
     run(tmp_path, seen(record(1), record(2)), epic={1, 2})
-    run(tmp_path, seen(record(1)), epic={1})
+    tracker = seen(record(1), record(2))
+    run(tmp_path, tracker, epic={1})
     assert kinds(tmp_path) == [] and set(snapshot(tmp_path)) == {"1"}
+    assert 2 in tracker.asked                                   # it was asked about, not dropped unseen
+
+
+def test_a_card_gone_from_the_listing_and_absent_is_card_deleted(tmp_path):
+    run(tmp_path, seen(record(1), record(2)), epic={1, 2})
+    run(tmp_path, seen(record(1)), epic={1})                    # the epic no longer lists #2, the tracker has no #2
+    assert [(k, s) for k, s, _ in kinds(tmp_path)] == [("card.deleted", "card:2")]
+    assert set(snapshot(tmp_path)) == {"1"}
+
+
+def test_a_card_gone_from_the_listing_with_an_unknown_read_keeps_its_entry_and_gives_no_event(tmp_path):
+    run(tmp_path, seen(record(1), record(2)), epic={1, 2})
+    run(tmp_path, Tracker(c1=Found(record(1)), c2=Unknown("repository does not read")), epic={1})
+    assert kinds(tmp_path) == [] and set(snapshot(tmp_path)) == {"1", "2"}
+    run(tmp_path, Tracker(c1=Found(record(1))), epic={1})       # access is back and the card is not there
+    assert [(k, s) for k, s, _ in kinds(tmp_path)] == [("card.deleted", "card:2")]
+
+
+def test_a_card_deleted_again_after_it_came_back_is_a_new_event(tmp_path):
+    run(tmp_path, seen(record(1), record(2)), epic={1, 2})
+    run(tmp_path, seen(record(1)), epic={1, 2})
+    run(tmp_path, seen(record(1), record(2, updated="u7")), epic={1, 2})    # restored
+    run(tmp_path, seen(record(1)), epic={1, 2})
+    deleted = [e for e in events.read(tmp_path)[0] if e["kind"] == "card.deleted"]
+    assert len(deleted) == 2 and deleted[0]["id"] != deleted[1]["id"]
+
+
+def test_the_same_deletion_found_again_after_a_restart_is_one_event(tmp_path, monkeypatch):
+    run(tmp_path, seen(record(1), record(2)), epic={1, 2})
+    with monkeypatch.context() as crash:
+        crash.setattr(card_poll, "save", lambda *a: (_ for _ in ()).throw(OSError("killed")))
+        with pytest.raises(OSError):
+            run(tmp_path, seen(record(1)), epic={1, 2})
+    run(tmp_path, seen(record(1)), epic={1, 2})
+    assert [k for k, _, _ in kinds(tmp_path)] == ["card.deleted"]
+
+
+def test_two_polls_of_one_project_do_not_overlap(tmp_path):
+    import threading
+    run(tmp_path, seen(record(1)), epic={1})
+    entered, release, order = threading.Event(), threading.Event(), []
+
+    def slow(number):
+        order.append("old-read")
+        entered.set()
+        release.wait(5)
+        return Found(record(1, title="old", updated="u2"))
+
+    def fresh(number):
+        order.append("new-read")
+        return Found(record(1, title="new", updated="u3"))
+    port = Port(**{"10": [1]})
+    entries = [{"kind": "epic", "project": "p", "name": "10"}]
+    old = threading.Thread(target=card_poll.run, args=("p", tmp_path, slow, port, entries, []),
+                           kwargs=dict(every=1, now=1000, force=True))
+    new = threading.Thread(target=card_poll.run, args=("p", tmp_path, fresh, port, entries, []),
+                           kwargs=dict(every=1, now=1001, force=True))
+    old.start()
+    assert entered.wait(5)
+    new.start()
+    new.join(0.3)
+    assert order == ["old-read"]                                # the second poll waits for the first
+    release.set()
+    old.join(5), new.join(5)
+    assert order == ["old-read", "new-read"]
+    assert snapshot(tmp_path)["1"]["updated"] == "u3"           # the last read is the last saved
 
 
 def test_events_are_appended_before_the_snapshot_is_replaced(tmp_path, monkeypatch):
@@ -269,3 +339,42 @@ def test_the_cli_poll_reads_each_project_and_reports_one_that_fails(tmp_path, mo
     assert (tmp_path / "good" / "card-poll.json").exists()
     assert not (tmp_path / "bad" / "card-poll.json").exists()
     assert len(reports) == 1 and "bad" in reports[0]
+
+
+def test_the_cli_poll_names_a_tracker_without_read_card_once_and_polls_the_others(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    from singlepane import cli
+    from singlepane.core import alarms
+    reports = []
+    bare = NS(planning_port=lambda project: NS(epic=lambda name: []))          # no `read_card`
+    fine = NS(read_card=lambda n: NotFound(), planning_port=lambda project: NS(epic=lambda name: []))
+    clients = {"bare": bare, "fine": fine}
+    machine = NS(projects={n: NS(name=n, repo=str(tmp_path / n), poll_every=300, tracker=n) for n in clients})
+    monkeypatch.setattr(cli, "tracker_for", lambda project: clients[project.name])
+    monkeypatch.setattr(cli, "state_dir_of", lambda repo: tmp_path / repo.rsplit("/", 1)[-1])
+    monkeypatch.setattr(cli.controls, "load", lambda path: {"queue": []})
+    monkeypatch.setattr(alarms, "report", reports.append)
+    for name in clients:
+        (tmp_path / name).mkdir()
+    cli.poll_cards(machine, tmp_path / "mode.json", force=True, now=1000)
+    cli.poll_cards(machine, tmp_path / "mode.json", force=True, now=2000)
+    assert (tmp_path / "fine" / "card-poll.json").exists()
+    assert len(reports) == 1 and "bare" in reports[0] and "read_card" in reports[0]    # told, and told once
+
+
+def test_github_epic_member_deleted_before_the_run_is_card_deleted_through_the_real_listing(tmp_path):
+    """The epic lists its sub-issues; a deleted issue leaves that list, and only a read of the old number says why."""
+    from fakes.github_server import Server, issue
+    from singlepane.adapters.github import issues_client
+    from singlepane.settings import config
+    server = Server().add(issue(10, "Epic"), issue(11, "A"), issue(12, "B"))
+    server.subs[10] = [11, 12]
+    project = config.Project(name="p", repo="/nowhere", key="SP", tracker="github", delivery="preview")
+    client = issues_client.GitHubIssues(project, "o/r", lambda: "test-token", server)
+    entries = [{"kind": "epic", "project": "p", "name": "10"}]
+    card_poll.run("p", tmp_path, client.read_card, client.planning_port(project), entries, [], every=1, now=1)
+    del server.issues[12]
+    server.subs[10] = [11]
+    client = issues_client.GitHubIssues(project, "o/r", lambda: "test-token", server)
+    card_poll.run("p", tmp_path, client.read_card, client.planning_port(project), entries, [], every=1, now=2)
+    assert [(k, s) for k, s, _ in kinds(tmp_path)] == [("card.deleted", "card:12")]
