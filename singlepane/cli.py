@@ -801,18 +801,21 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
         settings={name: own if name in taking else dataclasses.replace(own, intake="off") for name, own in queue_settings.items()}, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
                         for name, limit in project_limits.items()})
-    filler = queue_dispatch.Filler(store, facts, launch_entry(machine, notify, mode_file), clock=clock)
-    handled = []
     foreign = set()     # the projects whose lock another process holds when the dispatch starts: before it, no handler of this one holds any
-
     for other in acting:
         with event_inbox.hold(state_dir_of(other.repo), f"project:{other.name}", wait=False) as owned:
             if not owned:
                 foreign.add(other.name)
+    by_name = {other.name: other for other in acting}
+    holders = queue_dispatch.Holders(lambda name: event_inbox.hold(state_dir_of(by_name[name].repo), f"project:{name}", wait=False),
+                                     expected=set(by_name) - foreign)
+    filler = queue_dispatch.Filler(store, facts, launch_entry(machine, notify, mode_file), clock=clock, protect=holders.protect)
+    handled = []
 
     def fill(record):
-        try:     # the lock a parallel handler of this dispatch holds is no one else's work: only the projects found held above are left out
-            handled.extend(filler.fill(foreign))
+        try:     # the handler holds its project's lock; the pick's project is locked for its start (`protect`), the ones found held above are left out
+            with holders.handling(record["project"]):
+                handled.extend(filler.fill(foreign))
         except Exception as error:     # the filler is halted: nothing more starts in this pass
             alarms.report(f"{record['project']}: planning or starting stopped: {type(error).__name__}: {error}")
     run_events.dispatch(acting, state_dir_of, run_events.queue_table(fill), notify, workers=machine.event_workers,

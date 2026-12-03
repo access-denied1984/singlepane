@@ -1,6 +1,7 @@
 """The tick starts work through the queue rule: kinds, tiebreak, sources, the owner's old priority, the events that carry
 it, and one project's lock that no other project waits for."""
 import dataclasses
+import functools
 import json
 import threading
 import time
@@ -273,3 +274,41 @@ def test_one_free_slot_goes_to_the_first_kind_while_both_handlers_hold_their_loc
         return fill(self, skip)
     with patch.object(queue_dispatch.Filler, 'fill', after_both_hold):
         assert tick.run(budget=1, real_sweep=True) == [('fix', fixes, 7)]
+
+
+def test_a_project_another_process_locks_after_the_dispatch_began_is_left_out_of_the_pick(tmp_path):
+    tick = Tick(tmp_path)
+    tick.machine = dataclasses.replace(tick.machine, event_workers=1)     # a's handler runs first
+    queue(tick, {'kind': 'card', 'number': 1})
+    tick.fix_numbers['b'] = [7]
+    fill = queue_dispatch.Filler.fill
+
+    def after_another_process_locks_b(self, skip=()):
+        with inbox.hold(tick.state('b'), 'project:b', wait=False):     # taken after the dispatch's first look, before the pick
+            return fill(self, skip)
+    holders = functools.partial(queue_dispatch.Holders, patience=0.05)
+    with patch.object(queue_dispatch.Filler, 'fill', after_another_process_locks_b), patch.object(queue_dispatch, 'Holders', holders):
+        found = tick.run(budget=1, real_sweep=True)
+    assert ('fix', 'b', 7) not in found
+    assert found == [('card', 'a', 1)]
+
+
+def test_a_project_without_a_handler_in_the_dispatch_is_locked_for_the_length_of_its_start(tmp_path):
+    state = tmp_path / 'b'
+    holders = queue_dispatch.Holders(lambda name: inbox.hold(state, f'project:{name}', wait=False))
+    with holders.protect('b') as owned:
+        assert owned
+        with inbox.hold(state, 'project:b', wait=False) as other:
+            assert not other          # another process finds the lock held while the start runs
+    with inbox.hold(state, 'project:b', wait=False) as after:
+        assert after                  # and free again when it ends
+
+
+def test_a_project_another_process_holds_is_refused_unless_a_handler_of_the_dispatch_holds_it(tmp_path):
+    state = tmp_path / 'b'
+    holders = queue_dispatch.Holders(lambda name: inbox.hold(state, f'project:{name}', wait=False), expected={'b'}, patience=0.05)
+    with inbox.hold(state, 'project:b'):
+        with holders.protect('b') as owned:
+            assert not owned
+        with holders.handling('b'), holders.protect('b') as owned:
+            assert owned              # the holder is a handler of this dispatch, idle behind the filler's guard

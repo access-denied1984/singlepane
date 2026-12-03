@@ -102,17 +102,21 @@ def next(queue, running, facts, skip=()):
     return RULES[facts.rule](candidates, facts)
 
 
-def reserve_next(store, facts, *, now, skip=()):
+def reserve_next(store, facts, *, now, skip=(), protect=None):
     """Picks with `next` and reserves the pick through the store; the reservation, or None when nothing may start. An entry
     another dispatcher reserved in between is left out and the next candidate is tried. `skip` leaves projects out of the pick
-    (`next`)."""
-    lost = set()
+    (`next`). `protect(project)`, when given, is called with the pick's project before it is reserved: false leaves that
+    project out of the picks that follow."""
+    lost, skip = set(), set(skip)
     while True:
         entries = store.entries()
         running = [e for e in entries if e["state"] == "running"]
         chosen = next([e for e in entries if e["id"] not in lost], running, facts, skip)
         if chosen is None:
             return None
+        if protect is not None and not protect(chosen["project"]):
+            skip.add(chosen["project"])
+            continue
         taken = store.reserve(chosen["id"], now=now, machine_limit=facts.machine_limit,
                               project_limit=facts.project_limits.get(chosen["project"]), outside=facts.outside,
                               project_outside=facts.project_outside.get(chosen["project"], 0))

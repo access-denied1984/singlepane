@@ -7,6 +7,7 @@ is taken off the facts, and the next pick follows until nothing may start. `laun
 could not start (the entry is `failed`, the slot stays free) and `AlreadyStarted` when its work has a run already (the
 entry is `done`); any other error ends the entry `failed`, stops every later start of this filler and is raised.
 """
+import contextlib
 import dataclasses
 import threading
 import time
@@ -23,6 +24,43 @@ def expire(store, now):
     store.reconcile(now=now, run_exists=lambda token, run: False, expiry=RESERVATION_EXPIRY, max_retries=0)
 
 
+class Holders:
+    """The project locks of one dispatch. A handler of the dispatch that holds its project's lock `handling` the fill is
+    idle unless it is the one filling (the filler's guard lets one fill at a time), so a start of its project is
+    safe under that lock. `protect(project)` is how a start is guarded: the lock of the project is taken without waiting
+    for the time of the start, or is the lock a handler of this dispatch holds; false when another process holds it. A
+    handler in `expected` has not entered `handling` yet maybe: it is waited for up to `patience` seconds."""
+    def __init__(self, take, expected=(), patience=2.0):
+        self.take, self.expected, self.patience = take, set(expected), patience
+        self.inside, self.entered = set(), threading.Condition()
+
+    @contextlib.contextmanager
+    def handling(self, project):
+        with self.entered:
+            self.inside.add(project)
+            self.entered.notify_all()
+        try:
+            yield
+        finally:
+            with self.entered:
+                self.inside.discard(project)
+
+    def within(self, project, patience=0.0):
+        with self.entered:
+            return self.entered.wait_for(lambda: project in self.inside, patience)
+
+    @contextlib.contextmanager
+    def protect(self, project):
+        if self.within(project):
+            yield True
+            return
+        with self.take(project) as owned:
+            if owned:
+                yield True
+                return
+        yield self.within(project, self.patience if project in self.expected else 0.0)
+
+
 class LaunchFailed(Exception):
     pass
 
@@ -32,35 +70,38 @@ class AlreadyStarted(Exception):
 
 
 class Filler:
-    def __init__(self, store, facts, launch, clock=time.time):
+    def __init__(self, store, facts, launch, clock=time.time, protect=None):
         self.store, self.facts, self.launch, self.clock = store, facts, launch, clock
+        self.protect = protect or (lambda project: contextlib.nullcontext(True))     # holds a project's lock for a start
         self.guard, self.halted = threading.Lock(), False
 
     def fill(self, skip=()):
-        """The entries started now, in order; the projects in `skip` (whose lock another process holds) are left out."""
+        """The entries started now, in order; the projects in `skip` are left out, and so is a project `protect` refuses."""
         started = []
         with self.guard:
             while not self.halted:
-                entry = queue_rule.reserve_next(self.store, self.facts, now=self.clock(), skip=skip)
-                if entry is None:
-                    break
-                token = entry["token"]
-                try:
-                    run = self.launch(entry)
-                except AlreadyStarted:
+                with contextlib.ExitStack() as held:     # the pick's project is protected from its reservation to the end of its start
+                    entry = queue_rule.reserve_next(self.store, self.facts, now=self.clock(), skip=skip,
+                                                    protect=lambda project: held.enter_context(self.protect(project)))
+                    if entry is None:
+                        break
+                    token = entry["token"]
+                    try:
+                        run = self.launch(entry)
+                    except AlreadyStarted:
+                        self.store.finish(entry["id"], ok=True, token=token)
+                        continue
+                    except LaunchFailed:
+                        self.store.finish(entry["id"], ok=False, token=token)
+                        continue
+                    except BaseException:
+                        self.halted = True
+                        self.store.finish(entry["id"], ok=False, token=token)
+                        raise
+                    self.store.start(entry["id"], lambda _: run, token=token)
                     self.store.finish(entry["id"], ok=True, token=token)
-                    continue
-                except LaunchFailed:
-                    self.store.finish(entry["id"], ok=False, token=token)
-                    continue
-                except BaseException:
-                    self.halted = True
-                    self.store.finish(entry["id"], ok=False, token=token)
-                    raise
-                self.store.start(entry["id"], lambda _: run, token=token)
-                self.store.finish(entry["id"], ok=True, token=token)
-                self.facts = self.took(entry["project"])
-                started.append(entry)
+                    self.facts = self.took(entry["project"])
+                    started.append(entry)
         return started
 
     def took(self, project):
