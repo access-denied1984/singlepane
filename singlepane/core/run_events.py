@@ -231,21 +231,31 @@ class Handlers:
             info = self.use("pr_view")(project.repo, kanban_run.pr_url(s))
         except (subprocess.CalledProcessError, OSError, ValueError):
             return
-        write, move = kanban_run.write, kanban_run.move
+        write = kanban_run.write
         if info.get("state") == "OPEN":
             if info.get("headRefOid") and (s.get("pr") or {}).get("head") != info["headRefOid"]:
                 write(state_dir, s, pr=kanban_run.with_head(s, info["headRefOid"]))        # a push the run did not make
             if (s.get("step") or {}).get("name") != "merge_wait":
                 write(state_dir, s, step="merge_wait", expect="approval, green checks and the owner's Yes")
+            merged = False
             try:
-                if kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
-                                             self.use("retarget")):
-                    kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"), self.use("merge"), latest)
+                merged = kanban_run.follow_release(project, state_dir, s, info, latest, notify, self.use("is_ancestor"),
+                                                   self.use("retarget")) \
+                    and kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"),
+                                               self.use("merge"), latest)
             except (subprocess.CalledProcessError, OSError) as error:
                 notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
+            if merged:        # our own merge is recorded and followed now, not by a later pass
+                self.finish_merge(project, state_dir, s, {**info, "state": "MERGED"}, latest, notify)
             return
         if info.get("state") != "MERGED":
             return
+        self.finish_merge(project, state_dir, s, info, latest, notify)
+
+    def finish_merge(self, project, state_dir, s, info, latest, notify):
+        """A merged PR of the run: the run ends `MERGED`, its card moves and the clone follows. Called right after
+        our own merge as well, so the clone does not wait for a later pass to see it."""
+        write, move = kanban_run.write, kanban_run.move
         if projection.applies(project) and not info.get("headRefOid") \
                 and projection.verified_merge({**info, "headRefOid": "-"}, s, (projection.final_target(s), latest)):
             alarms.report(f"{s['id']}: the merged PR shows no head yet, read again by the next sweep")
