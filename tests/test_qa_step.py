@@ -165,6 +165,11 @@ class Server:
             self.closed.add(alloc)
         return 200, {}
 
+    def expire(self):
+        """The server ran the lease out: it reads back `closed` with its cleanup done, as after a DELETE."""
+        self.closed |= self.alive
+        self.alive.clear()
+
     def verbs(self):
         return [(m, p) for m, p, *_ in self.calls]
 
@@ -480,7 +485,7 @@ class Voided(StepCase):
     def test_a_voided_step_does_not_leave_the_run_pointing_at_a_working_qa(self):
         step = self.step()
         step(HEAD, "before")
-        self.server.alive.clear()
+        self.server.expire()
         with self.assertRaises(qa_step.LeaseLost):
             step(HEAD, "before")
         self.assertNotEqual(self.state["step"]["name"], "agent:qa")
@@ -496,7 +501,7 @@ class Voided(StepCase):
     def test_a_lease_the_server_no_longer_knows_is_lost_and_the_next_call_starts_a_new_step(self):
         step = self.step()
         step(HEAD, "before")
-        self.server.alive.clear()                          # the lease expired on the server
+        self.server.expire()                          # the lease expired on the server
         with self.assertRaises(qa_step.LeaseLost):
             step(HEAD, "before")
         self.assertNotIn("qa", self.state)
@@ -507,7 +512,7 @@ class Voided(StepCase):
     def test_a_new_attempt_after_a_lost_lease_has_its_own_key_and_gets_a_live_allocation_not_the_dead_one(self):
         step = self.step()
         step(HEAD, "before")
-        self.server.alive.clear()
+        self.server.expire()
         with self.assertRaises(qa_step.LeaseLost):
             step(HEAD, "before")
         self.assertIsNone(step(HEAD, "before"))
@@ -538,7 +543,7 @@ class Voided(StepCase):
         step = self.step()
         step(HEAD, "before")
         self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
-        self.server.alive.clear()
+        self.server.expire()
         with self.assertRaises(qa_step.LeaseLost):
             step(HEAD, "before")
 

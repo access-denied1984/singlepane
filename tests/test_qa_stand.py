@@ -156,7 +156,7 @@ class Restart(StepCase):
 
     def test_a_lease_the_server_reports_closed_with_cleanup_confirmed_is_replaced_by_a_new_allocation_with_a_new_key(self):
         run = self.crashed()
-        self.server.alive.clear()           # `closed` keeps a-1: the server reports it closed, its cleanup done
+        self.server.expire()                # `closed` keeps a-1: the server reports it closed, its cleanup done
         self.assertIsNone(self.step(run=run)(HEAD, "before"))
         keys = [h["Idempotency-Key"] for (m, p, *_), h in zip(self.server.calls, self.server.headers)
                 if (m, p) == ("POST", "allocations")]
