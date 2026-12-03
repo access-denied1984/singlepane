@@ -1374,7 +1374,7 @@ class FixPr(KanbanRun):
         self.addCleanup(setattr, kanban_run, "git", real_git)
         return seen
 
-    def sync_run(self, merged=True):
+    def sync_run(self, merged=True, regenerate=False):
         (self.repo / "x.py").write_text("x = 4\n")
         git(self.repo, *ID, "commit", "-q", "-am", "master moves x")
         git(self.repo, "push", "-q", "origin", "master")
@@ -1384,9 +1384,15 @@ class FixPr(KanbanRun):
                                why="conflict", detail="x.py")
         tree = Path(s["worktree"])
         subprocess.run(["git", "-C", str(tree), *ID, "merge", "-q", "origin/master"], capture_output=True)
-        (tree / "x.py").write_text("x = 5\n")
+        if regenerate:      # the conflict is still open: the project's command resolves it, then the worker commits
+            self.assertTrue(git(tree, "ls-files", "--unmerged"))
+            self.regenerate(s)
+        else:
+            (tree / "x.py").write_text("x = 5\n")
         git(tree, "add", "x.py")
         git(tree, *ID, "commit", "-q", "--no-edit")
+        if regenerate:
+            self.mark_regenerated(s)
         if merged:
             (tree / "ok.flag").write_text("")
         self.board_set(s["tasks"][-1], "done")
@@ -1427,15 +1433,17 @@ class FixPr(KanbanRun):
         [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
         self.assertEqual((record["conflicts"], record["regenerated"]), (True, False))
 
-    def run_regeneration(self, s):
-        """What the sync worker does: run the project's regeneration command in the tree, then the mark command its
-        brief gives (the line is read from the brief, so the test follows the instruction the worker gets)."""
-        tree = s["worktree"]
-        subprocess.run(self.project.regenerate_on_conflict[0]["command"], shell=True, cwd=tree, check=True)
+    def regenerate(self, s):
+        """The project's regeneration command, run in the tree while the conflicted merge is open."""
+        subprocess.run(self.project.regenerate_on_conflict[0]["command"], shell=True, cwd=s["worktree"], check=True)
+        self.assertEqual((Path(s["worktree"]) / "x.py").read_text(), "x = 5\n")
+
+    def mark_regenerated(self, s):
+        """The mark command the worker's brief gives (read from the brief, so the test follows what the worker is told)."""
         pr = {"number": 9, "title": "t", "headRefName": "feat/nt-7/x", "baseRefName": "master"}
         brief = kanban_run.sync_brief(self.project, pr, s, "conflict", "x.py")
         [line] = [l for l in brief.splitlines() if "committing the merge:" in l]
-        subprocess.run(line.split("committing the merge: ")[1].split("`")[1], shell=True, cwd=tree, check=True)
+        subprocess.run(line.split("committing the merge: ")[1].split("`")[1], shell=True, cwd=s["worktree"], check=True)
 
     def regenerating_project(self):
         self.project = replace(self.project, regenerate_on_conflict=(
@@ -1444,8 +1452,7 @@ class FixPr(KanbanRun):
     def test_a_sync_merge_marked_by_the_worker_after_running_the_regeneration_is_recorded_as_regenerated(self):
         self.regenerating_project()
         self.pr_run()
-        s = self.sync_run()
-        self.run_regeneration(s)
+        s = self.sync_run(regenerate=True)
         kanban_run.deliver(self.project, self.state_dir, s["id"], self.tracker, self.sent.append)
         [record] = kanban_run.load(self.state_dir, "nt-pr9")["base_merges"]
         self.assertEqual((record["conflicts"], record["regenerated"]), (True, True))
@@ -1453,8 +1460,7 @@ class FixPr(KanbanRun):
     def test_a_regeneration_mark_of_a_merge_the_worker_redid_by_hand_is_stale_and_not_recorded(self):
         self.regenerating_project()
         self.pr_run()
-        s = self.sync_run()
-        self.run_regeneration(s)
+        s = self.sync_run(regenerate=True)
         tree = Path(s["worktree"])
         git(tree, "reset", "-q", "--hard", "HEAD^1")
         subprocess.run(["git", "-C", str(tree), *ID, "merge", "-q", "origin/master"], capture_output=True)
