@@ -146,7 +146,7 @@ def observe(machine, config=None, poll=None, tick=None):
 
 
 def run(machine, sleep=time.sleep, config=None, now=time.time, last=None, reconcile_now=None):
-    """Polls the feeds; before each poll, a gap of more than twice `reconcile_every` since the last reconcile (the
+    """Polls the feeds; at the start and right after each sleep, before any poll, a gap of more than twice `reconcile_every` since the last reconcile (the
     machine slept, the timer did not fire) runs one reconcile at once."""
     from ...core import reconcile
     outages, missing = {}, []
@@ -155,14 +155,18 @@ def run(machine, sleep=time.sleep, config=None, now=time.time, last=None, reconc
     machine_file = config or default_path()
     last = last or reconcile.last
     reconcile_now = reconcile_now or functools.partial(run_reconcile, config)
+    def gap():
+        if reconcile.overdue(last(machine_file), now(), machine.reconcile_every):
+            reconcile_now()
+
+    gap()                                          # before any network read
     interval = feeds.check(get, lambda: None)      # the ETags first: a change during the initial read is seen on the next pass
     feeds.armed = True
     feeds.repoll = lambda: pr_events.poll_all(machine, outages=outages)
     feeds.pending = not feeds.repoll()             # no cursor yet: every open PR of the owner is an event
     while True:
-        if reconcile.overdue(last(machine_file), now(), machine.reconcile_every):
-            reconcile_now()
         sleep(interval)
+        gap()                                      # right after the wake-up, before the poll
         if missing:
             missing.clear()
             feeds.add(urls(machine, missing))

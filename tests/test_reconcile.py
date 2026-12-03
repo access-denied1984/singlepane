@@ -338,6 +338,28 @@ class Sleep(base.Setup):
                           reconcile_now=lambda: fired.append(clock[0]))
         assert fired == [10_000.0 + 3 * 15 * 60]
 
+    def test_the_reconcile_after_a_gap_precedes_the_poll_of_the_wake_up(self):
+        clock, order = [10_000.0], []
+
+        def check(get, fire):
+            order.append("check")
+            return 60
+        feeds = SimpleNamespace(check=check)
+        with mock.patch.object(watch, "Feeds", return_value=feeds), mock.patch.object(watch, "urls", return_value=[]), \
+                mock.patch.object(watch, "github_get"), mock.patch.object(watch, "gh_token"), \
+                mock.patch.object(watch.pr_events, "poll_all", return_value=True):
+            def sleep(seconds):
+                order.append("sleep")
+                clock[0] += 3 * 15 * 60
+                if order.count("sleep") == 2:
+                    raise StopIteration
+            machine = SimpleNamespace(reconcile_every=15, projects={})
+            with pytest.raises(StopIteration):
+                watch.run(machine, sleep=sleep, config="/c/machine.toml", now=lambda: clock[0],
+                          last=lambda path: clock[0] if "reconcile" in order else 10_000.0,
+                          reconcile_now=lambda: order.append("reconcile"))
+        assert order[:4] == ["check", "sleep", "reconcile", "check"]
+
     def test_the_watch_does_not_reconcile_inside_the_interval(self):
         clock, fired = [10_000.0], []
         feeds = SimpleNamespace(check=lambda get, fire: 60)
