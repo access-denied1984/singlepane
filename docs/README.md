@@ -31,6 +31,7 @@ PR branch. Once the board task is done and the project check passes, the push, t
 request go out by themselves and the owner gets one line; a thread the writer left undecided waits for the
 orchestrator, which records its verdict and runs `singlepane kanban publish <run>`.
 `singlepane kanban list [--json]` lists the runs (the singlepane desktop plugin reads it); `show <run>` prints one.
+`singlepane kanban history <project> <N>` prints the card's ordered history as JSON, read-only (`singlepane/core/task_history.py`): board attempts, review requests and returns, completions, sessions, checks, PR, merge and QA verdicts, each with a stable id, evidence and safe details. Fix and sync runs join only by their saved PR URL, board tasks by task id, sessions by board, task and run; a missing or ambiguous source is listed under `incomplete`.
 
 Roles: `roles/worker.md`, `roles/reviewer.md` and `roles/qa.md`, section "On the Hermes Kanban board"; a profile reads the role
 its card names for it. A pool is a `[pools.<name>]` table in `harness.toml` with `profile = "<Hermes profile>"`; a

@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_sources, queue_store, report
+from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, task_history, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -1157,6 +1157,10 @@ def run_kanban_command(args, machine):
             if args.json:
                 print(json.dumps(views, ensure_ascii=False))
             return 0
+        if args.action == "history":
+            project = kanban_project(machine, args.project)
+            print(json.dumps(task_history.history(project, state_dir_of(project.repo), args.number), ensure_ascii=False))
+            return 0
         if args.action == "start":
             project = acting_project(kanban_project(machine, args.project))
             retry_outbox(machine)
@@ -1673,6 +1677,9 @@ def run(argv=None):
     kb_accept.add_argument("head", help="the full SHA of the PR head")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
+    kb_history = kb_actions.add_parser("history", help="the ordered history of a card and its fix, sync and QA runs (JSON, read-only)")
+    kb_history.add_argument("project")
+    kb_history.add_argument("number", type=int)
     sweep = kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
     sweep.add_argument("--lock", help="lock file path to clean up after the sweep")
     sweep.add_argument("--lock-fd", type=int, help="file descriptor to lock (held for sweep lifetime)")
