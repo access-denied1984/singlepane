@@ -531,17 +531,32 @@ def test_a_closed_pr_with_a_stored_open_item_is_not_fixed_on_a_later_tick(tmp_pa
     assert stored(tick) == []
 
 
+def github(comments):
+    """The outside boundary of the PR collection: `gh` answers the login and the repository, and the GraphQL query the
+    search and the pages of the PR."""
+    def gh(*args, cwd=None):
+        return 'acme/a' if args[0] == 'repo' else 'me'
+
+    def query(repo, document, **variables):
+        empty = {'nodes': [], 'pageInfo': {'hasNextPage': False, 'endCursor': None}}
+        if 'search(' in document:
+            return {'search': {**empty, 'nodes': [{'number': 7}]}}
+        field = next(f for f in ('reviewThreads', 'comments', 'reviews') if f'{f}(' in document)
+        page = {**empty, 'nodes': [{'databaseId': 1, 'url': 'u', 'author': {'login': 'colleague'}, 'body': 'please fix',
+                                    'createdAt': '2026-01-01T00:00:00Z'}]} if field == 'comments' and comments else empty
+        return {'repository': {'pullRequest': {field: page}}}
+    return gh, query
+
+
 def test_a_pr_that_needs_a_fix_stays_queued_and_unstarted_while_the_fix_job_is_off(tmp_path):
     tick = Tick(tmp_path, names=('a',))
+    tick.projects['a'] = dataclasses.replace(tick.projects['a'], delivery='pr')
+    tick.machine = config.Machine({}, {}, None, tick.projects)
+    tick.collect_fixes = cli.collect_pr_fixes      # the real collection of the PR items and of the fixes
     controls.update(tick.controls_file, jobs={'pr_fixes': False})
-
-    def collect_items(project, store):      # the real collection of the fixes runs on top of this read of the PR items
-        store.write('pr:7', {'items': [{'id': 'i1', 'status': 'open', 'source': 'review'}]})
-        return [7]
-    tick.collect_fixes = cli.collect_pr_fixes
-    with patch.object(cli, 'collect_project_items', collect_items):
+    gh, query = github(comments=True)
+    with patch.object(cli.kanban_run, 'gh', gh), patch.object(cli.item_collection, 'gh_query', query):
         assert tick.run() == []
-    assert stored(tick) == [('pr_fix:a:7', 'queued')]
-    controls.update(tick.controls_file, jobs={'pr_fixes': True})
-    with patch.object(cli, 'collect_project_items', collect_items):
+        assert stored(tick) == [('pr_fix:a:7', 'queued')]
+        controls.update(tick.controls_file, jobs={'pr_fixes': True})
         assert tick.run() == [('fix', 'a', 7)]

@@ -846,14 +846,12 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
             if new:
                 event_inbox.append(state_dir_of(project.repo), run_events.queue_event(kind, project.name, generation))
     taking = {project.name for project in acting}     # a project that takes no new work keeps its stored entries unstarted
-    def startable(name, own):     # a project that takes no new work, or whose `pr_fixes` job is off, keeps those entries stored but unstarted
-        if name not in taking:
-            return dataclasses.replace(own, intake="off")
-        if not controls.load(controls_file, name)["jobs"]["pr_fixes"]:
-            return dataclasses.replace(own, kinds=tuple(k for k in own.kinds if k != "pr_fix"))
-        return own
+    def startable(name, own):     # a project that takes no new work keeps its stored entries unstarted
+        return own if name in taking else dataclasses.replace(own, intake="off")
+    held = {name: frozenset({"pr_fix"}) for name in queue_settings      # `pr_fixes` off: the entries stay stored and unstarted, the ranking of the kinds is the same
+            if name in taking and not controls.load(controls_file, name)["jobs"]["pr_fixes"]}
     facts = queue_rule.Facts(
-        settings={name: startable(name, own) for name, own in queue_settings.items()}, machine_limit=budget, rule=machine.workflow.queue.rule,
+        settings={name: startable(name, own) for name, own in queue_settings.items()}, held=held, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
                         for name, limit in project_limits.items()})
     foreign = set()     # the projects whose lock another process holds when the dispatch starts: before it, no handler of this one holds any
