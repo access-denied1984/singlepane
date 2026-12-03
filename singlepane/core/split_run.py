@@ -5,18 +5,20 @@ a PR and nothing is blocked. `step` (called by `kanban_run.deliver` for a done t
 
 1. starts the architect on its own board task, with the card, the parts and the state of the branch;
 2. when the architect completes it with `verdict = done`, writes the narrowed card and the new cards to the tracker
-   (each new card is blocked by the narrowed card, and by the new cards it names), then starts a new worker task on the
+   (in the narrowed card's group, each blocked by it and by the new cards it names), then starts a new worker task on the
    narrowed card in the same worktree and branch;
 3. when the architect refuses (`no_go`: the card fits one PR), starts a new worker task with its reason;
 4. when the result is unusable, asks the architect again; past the role's round limit, or when a card keeps coming
    back too big, the owner is told (`WAITING_OWNER`).
 
-The record of the run keeps `split` (the current one: worker task, parts, architect task, what is written to the
-tracker so far) so that a pass that died halfway resumes without writing twice, `splits`, `architect_failures` and
-`architect_tasks`. No board task is blocked, unblocked or sent to triage on any path.
+The record of the run keeps `split` (the current one: worker task, parts, architect task), `splits`,
+`architect_failures` and `architect_tasks`. The tracker's write (`Tracker.split_card`) is one idempotent call keyed
+by the split, so a pass that died halfway, or whose answer was lost, repeats it safely; a tracker that cannot write a
+split, or that refuses a card, ends in an owner item. No board task is blocked, unblocked or sent to triage on any path.
 """
 from . import kanban_run as run
 from .language import say
+from ..ports.tracker import SplitRefused
 from ..settings import roles as role_data
 
 
@@ -122,12 +124,6 @@ def architect_task(project, s, tracker, parts, key, problem=None):
         "--max-runtime", "1h", "--max-retries", str(run.MAX_BOARD_RETRIES), "--idempotency-key", key, "--json"))
 
 
-def remember(state_dir, s, **changes):
-    """Stores the current split with `changes`; returns it."""
-    run.write(state_dir, s, split={**s["split"], **changes})
-    return s["split"]
-
-
 def owner_stuck(state_dir, s, notify, why):
     run.write(state_dir, s, phase="WAITING_OWNER", error=f"split: {why}",
               settle={"role": "worker", "state": "changes", "outcome": f"split: {why}"[:160]})
@@ -140,6 +136,9 @@ def begin(project, state_dir, s, tracker, parts, notify):
     if asked >= run.run_roles(project)[0].round_limit:
         return owner_stuck(state_dir, s, notify, f"the worker found the card too big {asked + 1} times, "
                                                   "the architect's split did not make it fit")
+    if not callable(getattr(tracker, "split_card", None)):
+        return owner_stuck(state_dir, s, notify, "the tracker of this project cannot write a split (it offers no "
+                                                  "`split_card`)")
     key = f"harness:{s['id']}:split{asked + 1}"
     made = architect_task(project, s, tracker, parts, key)
     run.write(state_dir, s, splits=asked + 1, architect_tasks=[*s.get("architect_tasks", []), made["id"]],
@@ -170,33 +169,11 @@ def go_on(project, state_dir, s, cur, lead, key, title=None):
     return s["phase"]
 
 
-def write_cards(state_dir, s, tracker, cur, narrowed, title, cards):
-    """The tracker writes of a split, each recorded as done: a pass that died halfway repeats none of them. The
-    narrowed card is edited, then the new cards are created, then every new card is blocked by the narrowed card
-    and by the earlier new cards it names. Returns the numbers of the new cards."""
-    for method in ("edit", "create", "block"):
-        if not callable(getattr(tracker, method, None)):
-            raise run.KanbanError(f"{s['id']}: the tracker cannot {method} a card, so a split cannot be written")
-    number = run.card_number(s)
-    written = cur.get("written") or {"edited": False, "created": [], "blocked": 0}
-    if not written["edited"]:
-        tracker.edit(number, narrowed)
-        if title and callable(getattr(tracker, "rename", None)):
-            tracker.rename(number, title)
-        written = {**written, "edited": True}
-        cur = remember(state_dir, s, written=written)
-    for index in range(len(written["created"]), len(cards)):
-        made = tracker.create(cards[index]["title"], cards[index]["body"])
-        written = {**written, "created": [*written["created"], made]}
-        cur = remember(state_dir, s, written=written)
-    created = written["created"]
-    pairs = [(blocker, created[index]) for index, card in enumerate(cards)
-             for blocker in (number, *(created[position - 1] for position in card["blocked_by"]))]
-    for done in range(written["blocked"], len(pairs)):
-        tracker.block(*pairs[done])
-        written = {**written, "blocked": done + 1}
-        cur = remember(state_dir, s, written=written)
-    return created
+def write_cards(s, tracker, cur, narrowed, title, cards):
+    """The tracker's one write of the split (`Tracker.split_card`): the narrowed card, the new cards in its group,
+    blocked by it. The tracker finds what it already made for the key, so a pass that died halfway, or whose answer
+    was lost, is repeated safely. Returns the numbers of the new cards."""
+    return tracker.split_card(run.card_number(s), title, narrowed, cards, f"harness:{s['id']}:split{cur['n']}")
 
 
 def follow(project, state_dir, s, tracker, notify):
@@ -241,7 +218,10 @@ def follow(project, state_dir, s, tracker, notify):
             f"{reason.strip()}\n\nImplement the whole card in this branch; the commits already there stay."),
             f"split{cur['n']}-worker")
     narrowed, title, cards = parsed
-    created = write_cards(state_dir, s, tracker, cur, narrowed, title, cards)
+    try:
+        created = write_cards(s, tracker, cur, narrowed, title, cards)
+    except SplitRefused as refusal:
+        return owner_stuck(state_dir, s, notify, f"the tracker refused the split: {refusal}")
     return go_on(project, state_dir, s, s["split"], (
         f"You ended your attempt asking for a split. The architect narrowed the card and moved the rest to new cards "
         f"({', '.join(f'#{number}' for number in created)}), each blocked by this one. Do only the narrowed card below; "

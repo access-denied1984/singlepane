@@ -4,7 +4,7 @@ import subprocess
 import urllib.parse
 from pathlib import Path
 
-from ...ports.tracker import TrackerError, register
+from ...ports.tracker import SplitRefused, TrackerError, register
 from . import workflow_data
 from .forgejo_transport import ConfigurationError, Transport, read_token
 
@@ -143,6 +143,59 @@ class WorkflowForgejo(Forgejo):
 
     def set_status(self, number, status):
         self.workflow().set_status(int(number), status)
+
+    OWNER_WORD = "{ref}: too big for one PR, split by the architect role (the harness rule for a card the worker cannot finish)"
+
+    def split_card(self, number, title, body, cards, key):
+        """The split of card `number` through the card process: its body (and title), then each new card made as a
+        card of the same epic, in the takeable status, blocked by `number` and the cards it names. A card already
+        made for `key` is found by its marker in the issues and reused; the relations of a found card are made again
+        (a made edge is a no-op), so a pass that died halfway is finished, not repeated."""
+        from .forgejo_issues import Refused
+        flow = self.workflow()
+        try:
+            task = flow.task(int(number))
+            flow.modules = {module: "" for module in task.modules}        # the new cards are of the same modules
+            flow.set_body(task.number, body)
+            if title:
+                flow.rename(task.number, title)
+            made = []
+            ids = self.next_ids(flow, task)
+            for index, card in enumerate(cards, 1):
+                found = self.find_action("tracker_task", f"{key}:{index}")
+                if found is not None:
+                    made.append(int(found["result"]))
+                else:
+                    text = f"{card['body'].rstrip()}\n\n<!-- harness:{key}:{index} -->"
+                    blockers = [task.number, *(made[position - 1] for position in card["blocked_by"])]
+                    made.append(flow.create(
+                        next(ids), card["title"], flow.takeable_status, text, task.modules,
+                        parent=f"#{task.parent}" if task.parent is not None else None,
+                        blocked_by=[f"#{blocker}" for blocker in blockers],
+                        owner_word=self.OWNER_WORD.format(ref=task.reference)).number)
+                self.relate(flow, task, made[-1], [task.number, *(made[p - 1] for p in card["blocked_by"])])
+            return made
+        except Refused as refusal:
+            raise SplitRefused(str(refusal)) from None
+
+    def next_ids(self, flow, task):
+        """The IDs after the highest one of the narrowed card's series (`ACME-12` gives `ACME-13`, `ACME-14`...)."""
+        series = re.fullmatch(r"(?P<head>.*?)(?P<number>[0-9]+)", task.task_id or "")
+        if series is None:
+            raise SplitRefused(f"#{task.number}: its ID {task.task_id!r} does not end with a number, so the IDs of new "
+                               "cards cannot be derived")
+        head, width = series.group("head"), len(series.group("number"))
+        used = [int(found.group("number")) for other in flow.tasks()
+                if (found := re.fullmatch(rf"{re.escape(head)}(?P<number>[0-9]+)", other.task_id or ""))]
+        return (f"{head}{value:0{width}d}" for value in range(max(used) + 1, max(used) + 1000))
+
+    def relate(self, flow, task, number, blockers):
+        """The parent and blocker edges of a new card, each made only when it is missing."""
+        relations = flow.relations
+        if task.parent is not None and number not in relations.dependencies_of(task.parent):
+            relations.edge(task.parent, number, True)
+        for blocker in blockers:
+            relations.add_blocker(number, blocker)
 
     def planning_port(self, project):
         from ...core.checkpoint import reader

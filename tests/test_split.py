@@ -7,6 +7,7 @@ import unittest
 
 import test_kanban_run as base
 from singlepane.core import kanban_run
+from singlepane.ports.tracker import SplitRefused
 
 PARTS = ["the cache", "the API that reads it"]
 NARROWED = "## Problem\nX is slow.\n\n## Scope\n- Cache X."
@@ -17,23 +18,33 @@ WRITES = {"edit", "create", "rename", "block"}
 
 
 class WritingTracker(base.FakeTracker):
+    """A tracker that offers `split_card` as `Tracker.split_card` says: a card made for a key is found again, so a
+    repeated call makes nothing twice. `made` is what it holds by `(key, position)`."""
+
     def __init__(self):
         super().__init__()
-        self.writes = []
+        self.writes, self.made, self.fail_once = [], {}, False
 
-    def edit(self, number, body):
+    def split_card(self, number, title, body, cards, key):
         self.writes.append(("edit", number, body))
+        if title:
+            self.writes.append(("rename", number, title))
+        numbers = []
+        for position, card in enumerate(cards, 1):
+            if (key, position) not in self.made:
+                if self.fail_once and position == 2:
+                    self.fail_once = False
+                    raise OSError("tracker down")
+                self.made[(key, position)] = 100 + len(self.made)
+                self.writes.append(("create", self.made[(key, position)], card["title"], card["body"]))
+            numbers.append(self.made[(key, position)])
+            for blocker in (number, *(numbers[p - 1] for p in card["blocked_by"])):
+                self.writes.append(("block", blocker, numbers[-1]))
+        return numbers
 
-    def rename(self, number, title):
-        self.writes.append(("rename", number, title))
 
-    def create(self, title, body, epic=None):
-        number = 100 + sum(1 for w in self.writes if w[0] == "create")
-        self.writes.append(("create", number, title, body))
-        return number
-
-    def block(self, blocker, blocked):
-        self.writes.append(("block", blocker, blocked))
+class MuteTracker(base.FakeTracker):
+    """A tracker that cannot write a split."""
 
 
 def asked_to_split(parts=PARTS, profile="worker"):
@@ -180,20 +191,41 @@ class Split(unittest.TestCase):
         self.start()
         self.split_asked()
         self.board_set("t_2", "done", runs=architect_said(SPLIT))
-        real, boom = self.tracker.create, [True]
-
-        def create(title, body, epic=None):
-            if title == "Document the cache" and boom:
-                boom.clear()
-                raise OSError("tracker down")
-            return real(title, body, epic)
-        self.tracker.create = create
+        self.tracker.fail_once = True
         with self.assertRaises(OSError):
             self.deliver()
         self.assertEqual(self.deliver(), "RUNNING")
-        self.assertEqual(len(self.writes_of("edit")), 1)
         self.assertEqual([w[2] for w in self.writes_of("create")], ["Expose the cache", "Document the cache"])
-        self.assertEqual(self.writes_of("block"), [("block", 7, 100), ("block", 7, 101), ("block", 100, 101)])
+
+    def test_the_write_is_keyed_by_the_run_and_the_split(self):
+        self.start()
+        self.split_asked()
+        self.board_set("t_2", "done", runs=architect_said(SPLIT))
+        self.deliver()
+        self.assertEqual(sorted(self.tracker.made), [("harness:nt-7:split1", 1), ("harness:nt-7:split1", 2)])
+
+    def test_a_tracker_that_refuses_a_card_ends_in_an_owner_item_not_a_block(self):
+        self.start()
+        self.split_asked()
+        self.board_set("t_2", "done", runs=architect_said(SPLIT))
+
+        def refuse(*args):
+            raise SplitRefused("N-9: the card form is not met")
+        self.tracker.split_card = refuse
+        self.assertEqual(self.deliver(), "WAITING_OWNER")
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertIn("the card form is not met", s["error"])
+        self.assertNoBlockNoTriage()
+
+    def test_a_tracker_that_cannot_write_a_split_does_not_start_the_architect(self):
+        self.tracker = MuteTracker()
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        count = len(self.creates())
+        self.assertEqual(self.split_asked(), "WAITING_OWNER")
+        self.assertEqual(len(self.creates()), count)
+        self.assertIn("cannot write a split", kanban_run.load(self.state_dir, "nt-7")["error"])
+        self.assertNoBlockNoTriage()
 
     # ---- a result the harness cannot use
 

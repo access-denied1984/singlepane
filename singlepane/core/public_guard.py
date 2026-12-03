@@ -26,9 +26,9 @@ READS = frozenset({
     "tagged", "find_action", "planning_port", "checkpoint_dependencies", "checkpoint_blockers", "checkpoint"})
 WRITES = frozenset({
     "create", "create_group", "edit", "rename", "close", "comment", "set_status", "block", "label", "claim",
-    "release", "finish", "settle"})
+    "release", "finish", "settle", "split_card"})
 # Writes whose adapter builds the outgoing text itself: they run only on a client that vets what it renders.
-RENDERED = frozenset({"set_status", "claim", "release", "finish", "settle", "close", "block"})
+RENDERED = frozenset({"set_status", "claim", "release", "finish", "settle", "close", "block", "split_card"})
 
 
 class Blocked(TrackerError):

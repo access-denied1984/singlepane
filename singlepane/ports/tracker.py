@@ -2,7 +2,7 @@
 
 A tracker is an object with `issue(n)`, `comment(n, text)`, `close(n)`, `create(title, body)`, `edit(n, body)`;
 optional: `rename(n, title)`, `block(blocker, blocked)`, `url(n)`, and `container(ref)` / `members(ref)` for a group of
-cards (an epic). A new tracker is a factory registered by name: `@register("name")` on a function
+cards (an epic), and `split_card(n, title, body, cards, key)`: the write of a split (see `Tracker.split_card`). A new tracker is a factory registered by name: `@register("name")` on a function
 `factory(project) -> tracker`, in a module the machine file lists under `trackers = [...]`; the core never
 names a tracker. The adapter shipped with the harness is listed in `BUILTIN` by name and module and imported on
 the first `build` that asks for it. A machine file that lists a plugin under `trackers` registers it first.
@@ -45,6 +45,15 @@ class Tracker(Protocol):
     def comment(self, number: int, text: str) -> dict[str, Any]: ...
     def set_status(self, number: int, status: str) -> None: ...
     def block(self, blocker: int, blocked: int) -> None: ...
+    def split_card(self, number: int, title: str | None, body: str, cards: list[dict[str, Any]],
+                   key: str) -> list[int]:
+        """Optional. Writes the split of card `number`: its body becomes `body` (and its title `title` when given),
+        and each of `cards` (`{title, body, blocked_by}`; `blocked_by` lists 1-based positions of earlier cards)
+        becomes a new card in the same group as `number`, blocked by `number` and by the cards it names. Returns the
+        numbers of the new cards in order. Safe to repeat after any failure: a card already made for `key` (found by
+        reading the tracker) is reused, never made twice. Raises `SplitRefused` when the tracker refuses the text of a
+        card; a client that cannot write a split has no such method."""
+        ...
     def label(self, card_id: str, name: str) -> None: ...
     def look(self, number: int) -> dict[str, Any]: ...
     def claim(self, number: int, executor: str) -> None: ...
@@ -63,6 +72,11 @@ class TrackerError(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+class SplitRefused(TrackerError):
+    """The tracker refused a card of a split (its rules for the text, the group or the blockers): repeating the same
+    split cannot help."""
 
 
 def capability(client, name):
