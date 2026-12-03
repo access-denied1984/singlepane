@@ -81,6 +81,17 @@ Rules that answer observed failures:
 
 ## Cards that start by themselves
 
+What starts first when a slot frees is the project's `[queue]` workflow table (`singlepane/core/queue_rule.py`,
+`singlepane workflow show`): `rule` (`kinds_then_order`), `kinds` (the order of the kinds, default `pr_fix,
+comment_reply, colleague_review, card, epic`; a kind left out never starts), `tiebreak` (`queue_order` | `oldest`),
+`intake` (`off` starts nothing new for the project) and `sources` (the kinds the detections may add entries for).
+The tick reads each project's sources (PRs to fix, ready cards of the queue's card and epic entries), syncs them into
+the machine's queue store (`queue.json` beside `controls.json`) and sends `queue.changed` / `slot.free` events; their
+handler starts what `queue_rule.next` picks, reserving through the store's lock, within the machine's and each
+project's `max_active`. Until a layer sets `[queue] kinds`, the owner's `policy.priority` of `controls.json` is the kind
+order. A project whose events wait on a lock another process holds, or that has reached its limit, leaves the others
+starting.
+
 `singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
 owner set them in the desktop tab (`controls.json` beside the machine config, `singlepane/core/controls.py`;
@@ -150,6 +161,13 @@ replaced by it, which is how a production project is enabled (a machine-file cha
   in the machine file (all five or none). These keys are the old form: the stand of the step is a `stand` table with the
   adapter's name (`adapter = "none"` or `"allocation_server"`) and its options (`url`, `token_file`, `policy`, `scope`,
   `resources`); when it is present the old keys are ignored.
+  The lease of the stand is kept by the port layer (`ports/stand_leases.py`), not by the step: it is stored on the run
+  attempt as `{idempotency_key, state: requested | allocated | released | unconfirmed, lease_id?, lease_until?, head}`, the
+  key and `requested` before the allocation request and the answer after it, so a restart repeats an unanswered request
+  under the same key and asks the stand for the status of a stored lease (active: used again; gone: released, then a new
+  key; unknown: routed). A release is `released` only on the stand's read-back; an unconfirmed one stays recorded and is
+  routed once. Both go to the workflow target `[workflow.stand] on_unknown` (`owner`, the default and only value now:
+  an open owner item of the run with the lease evidence, closed when the stand confirms the release).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
   journal and the remote's refs (it refuses a non-loopback API).
@@ -255,7 +273,10 @@ base = the parent's PR branch and the line `Stacked on <parent PR url>` in its t
 ## Limits
 
 `singlepane status [--json]` reads every pool's windows from the provider and says whether it is open (an endpoint pool shows `up` or `down` instead of percents), without
-spending a model turn:
+spending a model turn. `--json` is `{"pools": [...], "runs": [...]}`: `runs` has one row per live run
+`{run, project, card, step, since, expect, attempt}` (the step the run's record holds, what it waits for, its last
+attempt), and `status` prints a line for each. While no agent works on a run, its last board task's title starts with
+`[<step>]` (for example `[merge_wait] SP-21 ...`); the prefix goes when an agent starts or the run ends.
 
 - Claude Code: `CLAUDE_CONFIG_DIR=<account> claude -p "/usage" --output-format json`; parse "Current session:
   N% used" (5 hours) and "Current week (all models): N% used".

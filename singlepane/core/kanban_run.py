@@ -197,7 +197,7 @@ def begin_attempt(s, role, board_task, now=None):
     attempts = s.setdefault("attempts", [])
     attempts.append({"attempt": len(attempts) + 1, "role": role, "board_task": board_task, "board_run": None,
                      "state": "running", "pr_head": None, "outcome": None, "started_at": now, "ended_at": None})
-    s["step"] = {"name": f"agent:{role}", "since": now, "expect": "the board task's review"}
+    s["step"] = {"name": f"agent:{role}", "since": now, "expect": "board.task_done"}
 
 
 def set_step(s, name, expect=None, now=None):
@@ -248,9 +248,50 @@ def follow_runs(s, shown_tasks):
                 name = f"agent:{role or run.get('profile')}"
                 since = board_time(run.get("started_at")) or (s.get("step") or {}).get("since") or stamp()
                 if (s.get("step") or {}).get("name") != name or (s["step"].get("since") != since):
-                    s["step"] = {"name": name, "since": since, "expect": "the board task's review"}
+                    s["step"] = {"name": name, "since": since, "expect": "board.task_done"}
                     changed = True
     return changed
+
+
+# What a step waits for, as the name of the event or result that ends it (`step.expect`; `status` shows it).
+EXPECTS = ("board.task_done", "check.finished", "push.done", "pr.opened", "pr.merged", "pr.review_activity",
+           "merge.done")
+# The texts earlier versions stored as `step.expect`, as the event they described: a run begun before the names kept
+# its text in the file, and `expect_name` reads it as the name.
+LEGACY_EXPECTS = {
+    "the board task's review": "board.task_done",
+    "the orchestrator's decision on the open findings": "board.task_done",
+    "the exit code of the project check": "check.finished",
+    "the fast-forward push of the merge": "push.done",
+    "the decision on the threads and the owner's Yes, then the push": "pr.review_activity",
+    "the PR's review and merge": "pr.merged",
+    "approval, green checks and the owner's Yes": "pr.merged",
+    "the forge to show the PR merged": "pr.merged",
+    "the owner's Yes, then the push": "pr.opened",
+}
+# Texts that ended in a target or a batch branch.
+LEGACY_EXPECT_PREFIXES = {
+    "the owner's Yes or the live check, then the merge into ": "merge.done",
+    "the merge into the batch branch ": "merge.done",
+    "the merge of the batch into ": "merge.done",
+    "the merge into ": "merge.done",
+    "the live check after the merge into ": "check.finished",
+}
+
+
+def expect_name(expect):
+    """`expect` of a stored step as the name of an event: a name stays, a text an earlier version stored becomes the
+    event it described, anything else is unknown (None)."""
+    if expect in EXPECTS or expect is None:
+        return expect
+    if expect in LEGACY_EXPECTS:
+        return LEGACY_EXPECTS[expect]
+    return next((name for prefix, name in LEGACY_EXPECT_PREFIXES.items() if str(expect).startswith(prefix)), None)
+
+
+# Called with `(state_dir, run)` after a write that changed the run's step (`run_steps.sync_title`, installed by the
+# command line); None: nothing follows a step.
+STEP_HOOK = None
 
 
 def write(state_dir, s, *, step=None, expect=None, attempt=None, settle=None, pr=None, board=None, **fields):
@@ -262,6 +303,7 @@ def write(state_dir, s, *, step=None, expect=None, attempt=None, settle=None, pr
     identity (`IMMUTABLE`, a null one too) must equal the stored one; a schema 1 file fixes only the fields it had.
     One atomic `save`: a failure leaves the file, and `s`, as they were."""
     new = upgrade(copy.deepcopy(s))
+    before = (new.get("step") or {}).get("name")
     new.update(fields)
     if pr is not None:
         new["pr"] = pr
@@ -285,6 +327,11 @@ def write(state_dir, s, *, step=None, expect=None, attempt=None, settle=None, pr
                 raise KanbanError(f"{new['id']}: {key} of a run is fixed ({value!r}, not {new.get(key)!r})")
     save(state_dir, new)
     s.update(new)
+    if STEP_HOOK and (s.get("step") or {}).get("name") != before:
+        try:
+            STEP_HOOK(state_dir, s)
+        except Exception as error:      # showing the step is not the run's to stop
+            alarms.report(f"{s.get('id')}: the step was not shown on the board ({error})")
 
 
 def follow_board(state_dir, s, shown):
@@ -302,7 +349,7 @@ def shell(command, cwd, timeout=1800):
 
 def verified_by(state_dir, s, command, cwd):
     """The project check as a delivery action: the step is `verify` while it runs; `(exit code, output tail)`."""
-    write(state_dir, s, step="verify", expect="the exit code of the project check")
+    write(state_dir, s, step="verify", expect="check.finished")
     return shell(command, cwd)
 
 
@@ -1147,7 +1194,7 @@ def sync_ready(project, state_dir, s, notify):
                                           merge_condition.hand_made(worktree), regenerated_by_worker(worktree), stamp())
     if record:
         store_base_merge(state_dir, s["branch"], record)
-    write(state_dir, s, step="push", expect="the fast-forward push of the merge",
+    write(state_dir, s, step="push", expect="push.done",
           settle={"role": "worker", "pr_head": head})
     try:
         git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{s['branch']}")
@@ -1265,7 +1312,7 @@ def fix_ready(project, state_dir, s, notify, tracker=None, post=None, gate=no_ga
         s['verified_assessment'] = assessment
         if project.items['refusal_accepted_by'] == 'owner':
             item_gate.ask_refusals(items.Store(state_dir), s, [e['item'] for e in assessment if e['verdict'] == 'disagree'])
-    write(state_dir, s, step="push", expect="the decision on the threads and the owner's Yes, then the push",
+    write(state_dir, s, step="push", expect="pr.review_activity",
           settle={"role": "worker", "state": "done", "pr_head": head})
     if any(item.get("verdict") == "owner" for item in assessment):
         if 'items' in s:
@@ -1414,7 +1461,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
                 store.write(subject, data)
     s.update(phase="PUBLISHED", pushed=git(worktree, "rev-parse", "HEAD"), replies=posted)
     move(project, tracker, s, "published", state_dir=state_dir, gate=gate, head=s["pushed"])
-    write(state_dir, s, pr=with_head(s, s["pushed"]), step="pr_open", expect="the PR's review and merge",
+    write(state_dir, s, pr=with_head(s, s["pushed"]), step="pr_open", expect="pr.merged",
           settle={"role": "worker", "state": "done", "pr_head": s["pushed"]})
     again = say("pr_asked_again", reviewers=", ".join(s["reviewers"])) if s["reviewers"] else say("pr_replies")
     notify(say("pr_published", number=s["pr_number"], title=s["title"], fixed=fixed, declined=declined, again=again))
@@ -1750,7 +1797,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if batch:      # a member has no check of its own, the check task runs the final one on the batch head
         return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if project.verify and s.get("verified") != head:
-        write(state_dir, s, step="verify", expect="the exit code of the project check",
+        write(state_dir, s, step="verify", expect="check.finished",
               settle={"role": "worker", "pr_head": head})
         code, tail = shell(project.verify.replace("{base}", s["base_sha"]), worktree)
         s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
@@ -1758,8 +1805,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
             return verify_failed(project, state_dir, s, f"The project check failed at {head[:9]}:\n\n```\n{tail}\n```",
                                  notify)
     # a pass that waits for the owner's Yes below does not run the check again
-    name, expect = (("merging", f"the owner's Yes or the live check, then the merge into {s['target']}") if local
-                    else ("open_pr", "the owner's Yes, then the push"))
+    name, expect = (("merging", "merge.done") if local
+                    else ("open_pr", "pr.opened"))
     entering = (s.get("step") or {}).get("name") != name       # a waiting pass keeps its `since`
     write(state_dir, s, step=name if entering else None, expect=expect, verified=head,
           settle={"role": "worker", "state": "done", "pr_head": head})
@@ -1819,7 +1866,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
                   labels=pr_rules.labels(areas, project.labels),
                   reviewers=pr_rules.reviewers(areas, project.areas, author=None))
     write(state_dir, s, phase="PR_OPEN", pr=pr_ref(url, head), pushed=head, pr_link=link, pr_stacked=stacked,
-          step="pr_open", expect="the PR's review and merge")
+          step="pr_open", expect="pr.merged")
     move(project, tracker, s, "pr_open", state_dir=state_dir, gate=gate, head=head)
     notify(say("pr_open", ref=s["ref"], title=s["title"], url=url))
     return s["phase"]
@@ -2116,7 +2163,7 @@ def start_route(project, state_dir, s, role, source, findings, pick, tracker=Non
         "--idempotency-key", f"harness:{s['id']}:route:{role}:{source}:{attempt}", "--json"))
     write(state_dir, s, route_wait={"role": role, "task": created["id"], "source": source, "origin": s["tasks"][-1],
                                     "findings": findings},
-          step=f"route:{role}", expect=f"the {role}'s verdict on board task {created['id']}",
+          step=f"route:{role}", expect="board.task_done",
           attempt={"role": role, "board_task": created["id"]})
     return True
 
@@ -2196,7 +2243,7 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker
         write(state_dir, s, **base, phase="DECLINED", step="run_end")
         return True
     item = owner_item(project, state_dir, s, source, role.name, verdict or "no verdict", summary, go_on)
-    write(state_dir, s, **base, step="owner", expect="the owner's decision on the result of " + role.name)
+    write(state_dir, s, **base, step="owner")
     item_gate.to_owner(state_dir, s, notify, {"waiting": [item]},
                        f"{role.name} routed its result to the owner (board task {source})")
     return True
@@ -2444,7 +2491,7 @@ def reset_review(project, state_dir, s, flow, previous, head, number=None, pick=
           attempt={"role": role, "board_task": created["id"]}, step="merge_wait",
           **({"route_wait": {"role": role, "task": created["id"], "source": created["id"], "origin": created["id"],
                              "findings": None}} if found.trigger == "event" else {}),
-          expect="approval, green checks and the owner's Yes")
+          expect="pr.merged")
 
 
 def stand_gaps(project, flow, results, merges, info):
@@ -2621,7 +2668,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=
         if now.get("headRefOid") != sha:
             pr_approved(project, state_dir, s, now, flow, board, pick, tracker)        # `after_push` for the head that replaced it
             return
-    write(state_dir, s, step="merging", expect="the forge to show the PR merged")
+    write(state_dir, s, step="merging", expect="pr.merged")
     merge(project.repo, info["number"], sha)
     notify(say("pr_merged", ref=s["ref"], title=s["title"], number=info["number"], base=base))
     return True

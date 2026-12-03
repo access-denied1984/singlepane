@@ -177,6 +177,11 @@ RU = {
                   "исправить причину и запустить singlepane events run; событие будет обработано, а этот пункт закроется сам.",
     "role_owner_item": "{ref} «{title}»: роль {role} закончила вердиктом {verdict} и передала решение владельцу. Итог роли: {summary}.{findings} "
                        "Реши, как продолжить; закрой пункт, когда решение есть.",
+    "stand_item_status": "Прогон {ref} «{title}»: стенд не может сказать, жива ли его аренда после перезапуска, поэтому она не использована \
+повторно и не заменена: {evidence}. Что сделать: проверь аренду на стенде и закрой пункт; прогон продолжит, когда стенд ответит.",
+    "stand_item_release": "Прогон {ref} «{title}»: стенд не подтвердил освобождение аренды: {evidence}. Аренда остаётся записанной и не \
+считается освобождённой; освобождение повторяется на каждом проходе. Что сделать: освободи её на стенде вручную, если оно не пройдёт само.",
+    "stand_item_closed": "Стенд подтвердил освобождение: {evidence}.",
     "merge_reset_item": "PR #{number} {ref} «{title}»: головной коммит сменился на {head} после одобрения на {approved}, условие слияния "
                         "больше не выполнено. Нужна новая проверка (или решение оркестратора принять этот коммит); закрой пункт, когда она есть.",
     "status_item_stop": "Карточку {ref} «{title}» перевели в «{status}» во время прогона. Остановить прогон? Он сам не остановится "
@@ -317,6 +322,11 @@ EN = {
                   "fix the cause, run singlepane events run; the event is then handled and this item closes by itself.",
     "role_owner_item": "{ref} “{title}”: the role {role} ended with the verdict {verdict} and handed the decision to the owner. Its summary: {summary}.{findings} "
                        "Decide how to go on; close the item when you have.",
+    "stand_item_status": "Run {ref} “{title}”: the stand cannot say whether its lease is alive after a restart, so it is neither reused \
+nor replaced: {evidence}. What to do: check the lease on the stand and close the item; the run goes on once the stand answers.",
+    "stand_item_release": "Run {ref} “{title}”: the stand did not confirm the release of the lease: {evidence}. The lease stays recorded \
+and is not counted as released; the release is repeated on every pass. What to do: release it on the stand by hand if it does not clear by itself.",
+    "stand_item_closed": "The stand confirmed the release: {evidence}.",
     "merge_reset_item": "PR #{number} {ref} “{title}”: the head moved to {head} after the approval at {approved}, so the merge condition "
                         "no longer holds. It needs a new review (or the orchestrator's decision to accept this head); close the item when it has one.",
     "status_item_stop": "Card {ref} “{title}” was moved to “{status}” during the run. Stop the run? It does not stop by itself and "
@@ -402,7 +412,7 @@ AUDIENCE = {
     "q_remark": "owner", "q_owner_decides": "owner", "pr_replies": "info", "pr_asked_again": "info",
     "pr_published": "info", "no_commit": "owner", "declined": "info", "old_base": "owner", "pr_open": "info",
     "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "after_merge_failed": "owner", "clone_left": "owner",
-    "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "merge_reset_item": "owner", "role_owner_item": "owner", "status_item_stop": "owner", "status_item_no_intent": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
+    "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "stand_item_status": "owner", "stand_item_release": "owner", "stand_item_closed": "owner", "merge_reset_item": "owner", "role_owner_item": "owner", "status_item_stop": "owner", "status_item_no_intent": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
     "what_local": "info", "what_pr": "info", "ld_stop": "orchestrator", "ld_wait": "info",
     "ld_held": "orchestrator", "ld_nobody": "info", "ld_dirty": "orchestrator", "ld_wrong_branch": "orchestrator",
     "ld_detached": "info", "ld_live_failed": "orchestrator", "ld_lease_expired": "orchestrator",

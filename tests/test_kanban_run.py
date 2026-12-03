@@ -29,11 +29,15 @@ with open(log, "a") as f:
 tasks = json.load(open(board)) if os.path.exists(board) else {}
 if args[:2] == ["kanban", "create"]:
     task_id = f"t_{len(tasks) + 1}"
-    tasks[task_id] = {"task": {"id": task_id, "status": "ready"}, "runs": [], "events": []}
+    tasks[task_id] = {"task": {"id": task_id, "status": "ready", "title": args[2]}, "runs": [], "events": []}
     json.dump(tasks, open(board, "w"))
     print(json.dumps({"id": task_id}))
 elif args[:2] == ["kanban", "show"]:
     print(json.dumps(tasks[args[2]]))
+elif args[:2] == ["kanban", "edit"]:
+    assert args[3] == "--title", args
+    tasks[args[2]]["task"]["title"] = args[4]
+    json.dump(tasks, open(board, "w"))
 elif args[:2] == ["kanban", "unblock"]:
     tasks[args[2]]["task"]["status"] = "ready"
     json.dump(tasks, open(board, "w"))
@@ -143,7 +147,8 @@ class KanbanRun(unittest.TestCase):
             runs = [{'profile': 'worker', 'outcome': 'review_requested', 'summary': 'Done',
                      'metadata': {'pr_text': '## What changed\n- X is cached now.\n\n## Checks\n- Tests passed.'}}, *runs]
         tasks = json.loads(self.board.read_text())
-        tasks[task_id].update(task={"id": task_id, "status": status}, runs=list(runs), events=list(events))
+        tasks[task_id].update(task={**tasks[task_id]["task"], "id": task_id, "status": status}, runs=list(runs),
+                              events=list(events))
         self.board.write_text(json.dumps(tasks))
 
     def work(self, s, ok=True):

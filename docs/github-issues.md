@@ -2,7 +2,7 @@
 
 `tracker = "github"` reads a project's queue from the issues of its GitHub repository and hands it to the planner
 through `planning_port(project)`; `singlepane tracker epics|cards <project>` and `tick --dry-run` show it without
-starting work. Issue writes (create, edit, rename, close, comment, existing labels, status) are listed under
+starting work. Issue writes (create, edit, rename, close, assign, block, comment, existing labels, status) are listed under
 "Writes"; every other write method answers `unsupported` (`write=none`) before a request.
 
 Code: `singlepane/adapters/github/issues_client.py` (tracker client, factory), `issues_writes.py` (writes),
@@ -53,9 +53,11 @@ completed raises; it never yields a takeable card. `missing` (404) is reported o
 
 | Method | Request | Read-back |
 | --- | --- | --- |
-| `create(title, body)` -> number | `POST /repos/{r}/issues` with `title` and `body` only: no assignees, no labels | the issue is read: title, body, open, unassigned; else `partial` and no number is returned |
-| `create_group(title, body)` -> `"<n>"` | the same | the same |
-| `edit(n, body)`, `rename(n, title)` | `PATCH /issues/{n}` with that one field | the field is read back |
+| `create(title, body, labels=, assignee=, status=, blocked_by=)` -> number | one `POST /repos/{r}/issues` with `title`, `body`, `labels` (existing repository labels, never `status/*`), `assignees` and, in `labels` mode, the mapped status label. With no `status` the card is made ready: the ready status, the assignee when `issue_readiness` is `assigned_ready` (this login unless one is named) and, in `native` mode, the `issue_ready_label`; another status makes no readiness field. Then the native status mutation and one `block` per blocker. The whole payload, those generated values included, is vetted on a public tracker before the request | the issue is read: title, body, open, labels and assignee exactly as sent; a failure after the issue exists is `partial` and names its number |
+| `create_group(title, body)` -> `"<n>"` | `POST` with `title` and `body` only: a bare issue, unassigned, no labels | the issue is read: title, body, open, unassigned |
+| `edit(n, body=None, title=None)`, `rename(n, title)` | `PATCH /issues/{n}` with the named fields | the fields are read back |
+| `assign(n, login)` | `POST /issues/{n}/assignees` (adds the login) | the login is among the assignees |
+| `block(blocker, blocked)` | `POST /issues/{blocked}/dependencies/blocked_by` with `issue_id` of the blocker (REST "Add a dependency an issue is blocked by"); no request when the dependency exists | the dependency list of `blocked` |
 | `close(n, reason="completed")` | `PATCH /issues/{n}` `state=closed`, `state_reason` `completed` or `not_planned` | state and closure kind |
 | `comment(n, text)` -> `{id, body, url}` | `POST /issues/{n}/comments` | `GET /issues/comments/{id}`: id and body |
 | `label(n, name)` | `POST /issues/{n}/labels` for a label that already exists; `status/*` names are refused | the label is on the issue |
@@ -63,12 +65,11 @@ completed raises; it never yields a takeable card. `missing` (404) is reported o
 | `set_status(n, status)`, `native` mode | GraphQL `setIssueStatus(input:{issueId,statusId})`; the id is looked up in `Repository.planningStatuses` by the configured name or id | `node(id){... on Issue{status{id name}}}` |
 
 A `set_status` value outside `idea/ready/working/review/done/not_planned`, a status or label the repository does not
-have, an edit that changes assignees and a `create` into an epic are refused before any request. A person assigns issues in
-GitHub; `is_mine` reads the assignment from the issue itself, never from a cached list. `block`, parent edits,
+have, an edit that changes assignees and a `create` into an epic are refused before any request. `is_mine` reads the assignment from the issue itself, never from a cached list. Parent edits,
 `look`, `claim`, `release`, `finish`, `batch`, `scenario`, `settle`, `checkpoint*` and `team_docs` stay `unsupported`.
 
 The GraphQL names `planningStatuses` (`PlanningStatus{id name category}`), `setIssueStatus` and `Issue.status` were read
-from the schema of github.com (introspection, no write). No mutation was sent to GitHub: write behaviour is tested on
+from the schema of github.com (introspection, no write). The REST endpoints of `assign` and `block` were read from the GitHub REST documentation ("Add assignees to an issue", "Add a dependency an issue is blocked by"). No mutation was sent to GitHub: write behaviour is tested on
 the in-memory server, which answers with the documented shapes.
 
 **Uncertain effects.** A write with no usable answer (dropped connection, 5xx, an answer that is not JSON) is `unknown`.
@@ -176,5 +177,5 @@ merged = "done"
   only when it is read as closed as completed; closed with no reason stays `pending` with a diagnostic, closed as not
   planned or a duplicate is skipped. The run leaves `PR_OPEN` only after its merge projection is stored.
 - The PR names its issue by a plain `Issue #<n>` line; a closing keyword in the PR text (`Fixes #n`) (also `closes: <issue URL>`, `Resolves owner/repo#n`, `fix GH-n`) is rewritten to
-  `Refs`, in the text of a new PR and of an update, so no Development link and no automatic close bypass the gate. Ordinary writes never assign, and a person's
+  `Refs`, in the text of a new PR and of an update, so no Development link and no automatic close bypass the gate. Only `create` (a ready card) and `assign` assign, and a person's
   assignment in the GitHub UI does not make a native-mode issue takeable (it needs `issue_ready_label`).

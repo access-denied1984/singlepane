@@ -125,6 +125,16 @@ class Loaded(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.after_merge"):
                 self.load(a=f'[workflow.merge]\nafter_merge = {bad}\n')
 
+    def test_stand_on_unknown_defaults_to_the_owner_and_takes_no_other_target_yet(self):
+        document = self.load().projects["a"].workflow
+        self.assertEqual(document.stand.on_unknown, "owner")
+        self.assertEqual(document.layer("stand.on_unknown"), "preset default")
+        self.assertEqual(document.as_json()["stand.on_unknown"], {"value": "owner", "layer": "preset default"})
+        self.assertEqual(self.load(a='[workflow.stand]\non_unknown = "owner"\n').projects["a"].workflow.stand.on_unknown,
+                         "owner")
+        with self.assertRaisesRegex(config.ConfigError, r"project a.*stand\.on_unknown"):
+            self.load(a='[workflow.stand]\non_unknown = "qa"\n')
+
     def test_the_merge_table_is_validated_too(self):
         with self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.requires"):
             self.load(a='[workflow.merge]\nrequires = ["reviewer:go"]\n')
