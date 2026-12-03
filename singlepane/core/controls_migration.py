@@ -175,8 +175,9 @@ def migrate(machine_path, *, now):
                 replace(queue_file, before_queue)
         report["status"] = "failed"
         return report
-    replace(marker, json.dumps({key: report[key] for key in ("backup", "queue", "ignored", "settings", "kept", "left")},
-                               ensure_ascii=False, indent=2).encode())
+    done = {key: report[key] for key in ("backup", "queue", "ignored", "settings", "kept", "left")}
+    done["intents"] = done["queue"]      # already intents of the store: `upgrade` has nothing to turn
+    replace(marker, json.dumps(done, ensure_ascii=False, indent=2).encode())
     return report
 
 

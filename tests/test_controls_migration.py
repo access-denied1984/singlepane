@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane import cli  # noqa: E402
-from singlepane.core import controls_migration, queue_store  # noqa: E402
+from singlepane.core import controls_migration, queue_intents, queue_store  # noqa: E402
 from singlepane.settings import config  # noqa: E402
 
 LIVE = Path(__file__).resolve().parent / "fixtures" / "controls_live.json"   # a copy of the owner's real file, project renamed
@@ -247,6 +247,13 @@ class Once(Base):
         queue_store.Store(self.queue).drop_intent("card_intent:alpha:57")
         self.run_migration()
         self.assertNotIn("card_intent:alpha:57", self.ids())
+
+    def test_a_queue_opened_after_the_run_is_read_without_the_upgrade_touching_it(self):
+        self.run_migration()
+        before = self.ids()
+        store = queue_intents.of_machine(self.controls)
+        self.assertEqual(self.ids(), before)
+        self.assertEqual(len(queue_intents.load(store)), len(self.stored()["queue"]))
 
 
 class Command(Base):
