@@ -36,7 +36,6 @@ from . import review_cap
 from .handoff import HandoffError
 from ..adapters.github.git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
-LIMIT_DECISIONS = {"fix": "fix now", "accepted": "accepted", "separate": "separate card"}
 
 
 class KanbanError(Exception):
@@ -424,20 +423,23 @@ def graph_of(project):
 
 
 def run_roles(project):
-    """`(worker, reviewer)`: the roles of the project's preset a card run is made of (settings/roles.py). Other
-    roles of a preset are not run yet."""
-    graph, found = graph_of(project), []
-    for name in ("worker", "reviewer"):
-        role = graph.roles.get(name)
-        if role is None or not role.enabled:
-            raise KanbanError(f"project {getattr(project, 'name', '?')}: role preset {graph.name} has no enabled {name} "
-                              "role; a card run needs a worker and a reviewer")
-        found.append(role)
-    if role_data.ESCALATE not in found[1].verdicts:
-        raise KanbanError(f"project {getattr(project, 'name', '?')}: the reviewer role of preset {graph.name} cannot end "
-                          f"with `{role_data.ESCALATE}`: the review limit has no other way to reach the orchestrator, "
-                          f"add it to its verdicts")
-    return tuple(found)
+    """`(writer, reviewer)`: the first two enabled roles of the project's chain (settings/roles.py) a card run is made
+    of. The reviewer needs a verdict with a neutral effect: the one it ends with at the review limit."""
+    graph = graph_of(project)
+    chain = graph.enabled()
+    if len(chain) < 2:
+        raise KanbanError(f"project {getattr(project, 'name', '?')}: role preset {graph.name} has {len(chain)} enabled "
+                          "chain role(s); a card run needs a writer and a reviewer")
+    if limit_verdict(chain[1]) is None:
+        raise KanbanError(f"project {getattr(project, 'name', '?')}: the reviewer role {chain[1].name} of preset "
+                          f"{graph.name} has no verdict with a neutral effect: the review limit has no other way to "
+                          "leave the review")
+    return chain[0], chain[1]
+
+
+def limit_verdict(reviewer):
+    """The verdict the reviewer ends with at the round limit when a finding is open: its first neutral one."""
+    return next((verdict for verdict in reviewer.verdicts if reviewer.effect(verdict) == "neutral"), None)
 
 
 def brief_file(role):
@@ -459,7 +461,8 @@ def roles(project, s):
 
 def limit_line(project):
     """The review round limit of the project's reviewer role, in the form the hook `review_cap` reads from the body."""
-    return review_cap.limit_line(run_roles(project)[1].round_limit)
+    reviewer = run_roles(project)[1]
+    return review_cap.limit_line(reviewer.round_limit, limit_verdict(reviewer))
 
 
 AUDIENCES = (("owner", "Owner", "summaries, board comments, item evidence and reasons, `question.txt`, the assessment's "
@@ -1722,7 +1725,7 @@ def latest_of(project):
 
 
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
-            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, wake_review_limit=None):
+            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, pick=None):
     """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
     s = load(state_dir, run_id)
     from . import local_delivery
@@ -1755,7 +1758,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return s["phase"]
     if status != "done":
         return s["phase"]
-    if await_decision(project, state_dir, s, shown, wake_review_limit):
+    if follow_route(project, state_dir, s, shown, pick, notify):
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
@@ -1969,28 +1972,11 @@ def follow_up_task(project, s, title, lead, key):
                              "--idempotency-key", f"harness:{s['id']}:{key}", "--json"))
 
 
-# ---- the review limit: the reviewer's `escalate` result, decided by the orchestrator
-
-def escalation(project, s, shown):
-    """The open findings when the reviewer completed the run's board task `shown` with `verdict = escalate` (a role
-    result at the limit, never a block), else None. Findings are `metadata.findings`, else the run's summary."""
-    reviewer = run_roles(project)[1]
-    runs = [r for r in shown.get("runs") or [] if r.get("profile") == s["reviewer"] and r.get("outcome") == "completed"]
-    runs.sort(key=lambda r: int(r.get("started_at") or 0))
-    if not runs:
-        return None
-    meta = runs[-1].get("metadata") or {}
-    if "verdict" not in meta or role_data.decide(graph_of(project), reviewer.name, meta).kind != "escalate":
-        return None
-    listed = meta.get("findings")
-    findings = [str(f).strip() for f in listed if str(f).strip()] if isinstance(listed, list) else []
-    return findings or [(runs[-1].get("summary") or "see the board task").strip()]
-
+# ---- the routes: what a role's verdict leads to, from the workflow's `[roles]`
 
 @contextlib.contextmanager
 def run_lock(state_dir, run_id):
-    """One writer of a run's review-limit state at a time: the pass that records the wait and the orchestrator's
-    `decide` meet here, and each reads the state afresh under the lock."""
+    """One writer of a run's record at a time where two passes meet (`run_events`' ignored events and the like)."""
     path = runs_dir(state_dir) / f"{run_id}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as handle:
@@ -1998,91 +1984,222 @@ def run_lock(state_dir, run_id):
         yield
 
 
-def await_decision(project, state_dir, s, shown, wake):
-    """The run's task ended with an escalation: the wait is recorded first, then the orchestrator is woken once per
-    escalation, and the run waits for its decision. True when the run waits (the delivery goes no further), False when
-    the decision is made and the delivery goes on. The decision may arrive at any point after the record, even while
-    `wake` runs: `s` is refreshed from the record, never written over it."""
-    task = s["tasks"][-1]
-    asked = s.get("review_limit") or {}
-    if asked.get("task") == task and asked.get("decided"):
+def completion(shown, profile=None):
+    """The last completed board run of the task `shown` (of `profile` when given), or None."""
+    runs = [r for r in shown.get("runs") or [] if r.get("outcome") == "completed"
+            and (profile is None or r.get("profile") == profile)]
+    runs.sort(key=lambda r: int(r.get("started_at") or 0))
+    return runs[-1] if runs else None
+
+
+def findings_of(role, verdict, run):
+    """The open findings a result carries: `metadata.findings`, else the run's summary when the verdict does not have
+    a positive effect; a positive verdict with no findings carries none."""
+    meta = run.get("metadata") or {}
+    listed = meta.get("findings")
+    found = [str(f).strip() for f in listed if str(f).strip()] if isinstance(listed, list) else []
+    summary = (run.get("summary") or "").strip()
+    return found or ([summary or "see the board task"] if role.effect(verdict) != "positive" else [])
+
+
+def chain_result(project, s, shown):
+    """`(role, run)` of the result the last done board task of the chain holds: its last completion, read as the result
+    of the role whose profile made it (the reviewer's or the writer's). A completion with only `approved_commit` (the
+    review's own form of an approval) is the role's first positive verdict on that head. None when the task holds no
+    completion of the chain's profiles. Whether the verdict is the role's own is `apply_result`'s to decide."""
+    run = completion(shown)
+    if run is None:
+        return None
+    writer, reviewer = run_roles(project)
+    role = next((found for found, profile in ((reviewer, s["reviewer"]), (writer, s["worker"]))
+                 if run.get("profile") == profile), None)
+    if role is None:
+        return None
+    meta = dict(run.get("metadata") or {})
+    if not isinstance(meta.get("verdict"), str) and meta.get("approved_commit") and role.first("positive"):
+        meta.update(verdict=role.first("positive"), head=meta.get("head") or meta["approved_commit"])
+    return role, {**run, "metadata": meta}
+
+
+def route_brief(project, s, role, profile, source, findings, attempt):
+    """The body of the board task of a role the run routes to: the run, the previous result with its findings, and how
+    to finish."""
+    found = graph_of(project).roles[role]
+    previous = s["route"]
+    options = [f"`{verdict}` ({found.effect(verdict)}: leads to {found.on[verdict]})" for verdict in found.verdicts]
+    listed = [f"{number}. {finding}" for number, finding in enumerate(findings, 1)]
+    said = (f"with the verdict `{previous['verdict']}`" if previous["verdict"]
+            else "without a verdict of its role")
+    return "\n".join([
+        f"Repository worktree: {s['worktree']} (branch {s['branch']}). Follow AGENTS.md in that directory and the "
+        "guides its code guide table lists.",
+        "",
+        f"The card is {s['ref']} {s['title']}: its full brief is the body of the board task {s['tasks'][0]}.",
+        *([f"The change under review is `git diff {s['base_sha']}...HEAD` in the worktree."] if s.get("base_sha") else []),
+        "",
+        "## Who does what",
+        f"- {profile}: {role}, follow {brief_file(found)}, its section \"On the Hermes Kanban board\" included.",
+        "Your name is the Assignee of your task context: do the role listed for it.",
+        "",
+        *language_lines(project),
+        "## The previous result",
+        f"- Role {previous['role']} finished board task {source} {said}.",
+        f"- Its summary: {previous['summary'] or 'none'}",
+        *(["- Its open findings:", *[f"  {line}" for line in listed]] if listed else ["- It left no open findings."]),
+        "",
+        "## How to finish",
+        f"Complete this task with `kanban_complete`, a summary of your decision and `metadata={{\"verdict\": <one of: "
+        f"{', '.join(options)}>}}`. When only some findings go on to the role the verdict leads to, add "
+        "`\"route_findings\": [<numbers from 1>]`; the others become notes of the PR. Never block the task: a "
+        "verdict is the only way out."]) + (f"\n\nAttempt {attempt + 1}: the earlier one ended without a verdict of your role."
+                                           if attempt else "")
+
+
+def owner_item(project, state_dir, s, source, role, verdict, summary, findings):
+    """The owner's item for a result routed to `owner`, with its question: the role's own board task is complete and
+    the run waits for the answer (`item_gate.resume`). Returns the item."""
+    subject = f"run:{s['id']}"
+    ident = f"route:{source}"
+    listed = "; ".join(findings) if findings else ""
+    text = str(language.render(say("role_owner_item", ref=s["ref"], title=s["title"], role=role, verdict=verdict,
+                                   summary=summary or "-", findings=f" {listed}" if listed else ""),
+                               language.settings_of(project)["owner"]))
+    store = items.Store(state_dir)
+    store.collect(subject, [dict(id=ident, subject=subject, source="route", ref=pr_url(s) or "", thread=None,
+                                 author="singlepane", text=text, created_at=stamp())])
+    with store.locked(subject):
+        data = store.read(subject)
+        item = next(i for i in data["items"] if i["id"] == ident)
+        if not item_gate.unsettled(item, ("owner_question",)):
+            item_gate.ask(item, "owner_question", text)
+        store.write(subject, data)
+    return item
+
+
+def start_route(project, state_dir, s, role, source, findings, pick):
+    """Creates the board task of the role `role` for the result of `source`. False when no profile can run the role:
+    the owner gets the item instead."""
+    profile = role_profile(project, s, role, pick)
+    if profile is None:
         return False
-    findings = escalation(project, s, shown)
-    if findings is None:
-        return False
-    with run_lock(state_dir, s["id"]):
-        fresh = load(state_dir, s["id"])
-        asked = fresh.get("review_limit") or {}
-        if fresh["tasks"][-1] != task:         # a fix-now decision moved the run on to a new task
-            s.update(fresh)
-            return True
-        if asked.get("task") == task and asked.get("decided"):
-            s.update(fresh)
-            return False
-        if asked.get("task") != task:
-            write(state_dir, fresh, step="review_limit", expect="board.task_done",
-                  review_limit={"task": task, "findings": findings, "woken": False, "decided": False})
-            asked = fresh["review_limit"]
-        s.update(fresh)
-    if not asked.get("woken") and wake is not None:
-        wake(s, findings)
-        with run_lock(state_dir, s["id"]):
-            fresh = load(state_dir, s["id"])
-            now = fresh.get("review_limit") or {}
-            if now.get("task") == task and not now.get("decided"):
-                write(state_dir, fresh, review_limit=dict(now, woken=True))
-            s.update(fresh)
+    attempt = (s.get("rounds") or {}).get(role, 0)
+    created = json.loads(kanban(
+        "create", f"{s['ref']} {role}: decide on the result of {source}",
+        "--body", route_brief(project, s, role, profile, source, findings, attempt),
+        "--assignee", profile, "--workspace", f"dir:{s['worktree']}", "--completion-contract", "local-only",
+        "--max-runtime", "1h", "--max-retries", str(project.workflow.limits.board.max_retries),
+        "--idempotency-key", f"harness:{s['id']}:route:{role}:{source}:{attempt}", "--json"))
+    write(state_dir, s, route_wait={"role": role, "task": created["id"], "source": source, "origin": s["tasks"][-1],
+                                    "findings": findings},
+          step=f"route:{role}", expect="board.task_done",
+          attempt={"role": role, "board_task": created["id"]})
     return True
 
 
-def parse_decisions(count, **groups):
-    """`{finding number: decision}` of the groups `fix`, `accepted`, `separate` (numbers from 1): every finding
-    exactly once."""
-    seen = {}
-    for group, numbers in groups.items():
-        for number in numbers:
-            if not (type(number) is int and 1 <= number <= count):
-                raise KanbanError(f"finding {number} does not exist: the reviewer left {count}")
-            if number in seen:
-                raise KanbanError(f"finding {number} is decided twice ({LIMIT_DECISIONS[seen[number]]} and "
-                                  f"{LIMIT_DECISIONS[group]})")
-            seen[number] = group
-    missing = [n for n in range(1, count + 1) if n not in seen]
-    if missing:
-        raise KanbanError(f"finding {missing[0]} has no decision: each of the {count} findings is fix, accepted or "
-                          "separate")
-    return seen
+def apply_result(project, state_dir, s, role, run, source, pick, notify):
+    """Follows the result of `role` on board task `source` along the workflow: the verdict decides where the run goes,
+    a missing or foreign verdict is a failed attempt of the role (it runs again until its `round_limit`, then
+    `on_limit`). True when the run waits or has changed (the delivery goes no further this pass), False when the
+    delivery goes on. The verdict is stored as a decision on the head it was given for, so that the merge condition
+    reads it (`merge_condition`); the chain task the result came from is marked as handled."""
+    graph = graph_of(project)
+    meta = run.get("metadata") or {}
+    said = meta.get("verdict") if isinstance(meta.get("verdict"), str) else None
+    verdict = said if said in role.verdicts else None
+    rounds = dict(s.get("rounds") or {})
+    outcome = role_data.decide(graph, role.name, meta, rounds.get(role.name, 0))
+    if outcome.failed:
+        rounds[role.name] = rounds.get(role.name, 0) + 1
+    waiting = s.get("route_wait") or {}
+    carried = waiting.get("findings") if waiting.get("task") == source else None
+    origin = waiting.get("origin", source) if carried is not None else source
+    listed = meta.get("findings")
+    own = [str(f).strip() for f in listed if str(f).strip()] if isinstance(listed, list) else []
+    findings = carried if carried is not None and not own else findings_of(role, verdict, run)
+    summary = (run.get("summary") or "").strip()
+    if carried is not None and not own:
+        chosen = meta.get("route_findings")
+        picked = [n for n in chosen if type(n) is int and 1 <= n <= len(findings)] if isinstance(chosen, list) else None
+        go_on = [findings[n - 1] for n in picked] if picked is not None else list(findings)
+        left = [f for f in findings if f not in go_on]
+    else:
+        go_on, left = list(findings), []
+    noted = [{"finding": f, "decision": "noted"} for f in left]
+    # a reset's task is a result of the board already (`board_results`), not a decision stored on the run
+    reset_task = source in {r.get("task") for r in (s.get("resets") or {}).values()}
+    decided = [] if verdict is None or reset_task else [{"role": role.name, "verdict": verdict, "at": stamp(),
+                                           "head": meta["head"] if isinstance(meta.get("head"), str) and meta["head"]
+                                           else git(s["worktree"], "rev-parse", "HEAD")}]
+    base = {"rounds": rounds, "route_wait": None, "route": {"role": role.name, "verdict": verdict, "summary": summary},
+            "routed": [*(s.get("routed") or []), *dict.fromkeys([source, origin])],
+            "decisions": [*(s.get("decisions") or []), *decided],
+            "role_results": [*(s.get("role_results") or []), {"role": role.name, "verdict": verdict, "task": source,
+                                                              "at": stamp()}],
+            "limitations": [*(s.get("limitations") or []), *noted]}
+
+    def start(name, lead, sent):
+        """The role `name` starts on its own task, or as a new task of the writer. False: no profile to run it."""
+        if graph.role(name) is run_roles(project)[0]:
+            fixes = s.get("route_fixes", 0) + 1
+            created = follow_up_task(project, s, f"{s['ref']} fix: the result of {role.name} ({verdict or 'no verdict'})",
+                                     lead + "\n" + "\n".join(f"- {finding}" for finding in sent
+                                                              or [summary or "see the board task"]), f"route{fixes}")
+            s["tasks"].append(created["id"])
+            write(state_dir, s, **base, phase="RUNNING", route_fixes=fixes,
+                  settle={"role": "worker", "state": "changes", "outcome": f"{role.name}: {verdict or 'no verdict'}"},
+                  attempt={"role": "worker", "board_task": created["id"]})
+            return True
+        write(state_dir, s, **base)
+        return start_route(project, state_dir, s, name, source, sent, pick)
+
+    if outcome.kind == "retry":
+        if start(role.name, f"Your earlier result (board task {source}) ended without a verdict of your role "
+                            f"({', '.join(role.verdicts)}). Do the work again and finish with a verdict:", findings):
+            return True
+        outcome = role_data.Outcome("owner", failed=True)
+    if outcome.kind == "route":
+        if start(outcome.role, f"The {role.name} ended with the verdict `{verdict or 'none'}` and these findings go to you:",
+                 go_on):
+            return True
+        outcome = role_data.Outcome("owner", failed=True)
+    if outcome.kind == role_data.DELIVER:
+        notes = [{"finding": f, "decision": (verdict or "noted").replace("_", " ")} for f in go_on]
+        write(state_dir, s, **{**base, "limitations": [*base["limitations"], *notes]})
+        return False
+    if outcome.kind == role_data.END:
+        write(state_dir, s, **base, phase="DECLINED", step="run_end")
+        return True
+    item = owner_item(project, state_dir, s, source, role.name, verdict or "no verdict", summary, go_on)
+    write(state_dir, s, **base, step="owner")
+    item_gate.to_owner(state_dir, s, notify, {"waiting": [item]},
+                       f"{role.name} routed its result to the owner (board task {source})")
+    return True
 
 
-def decide_review_limit(project, state_dir, run_id, *, fix=(), accepted=(), separate=()):
-    """Applies the orchestrator's decision on the findings of an escalation: `fix now` is a new worker task with
-    those findings (as many times as the reviewer escalates), `accepted` and `separate card` go on to the PR Notes
-    when the delivery goes on. The done task is not unblocked or reopened."""
-    with run_lock(state_dir, run_id):
-        s = load(state_dir, run_id)
-        asked = s.get("review_limit") or {}
-        if not asked or asked.get("decided") or asked.get("task") != (s.get("tasks") or [None])[-1]:
-            raise KanbanError(f"{run_id}: no review limit waits for a decision")
-        findings = asked["findings"]
-        chosen = parse_decisions(len(findings), fix=list(fix), accepted=list(accepted), separate=list(separate))
-        limitations = [*(s.get("limitations") or []),
-                       *({"finding": findings[n - 1], "decision": LIMIT_DECISIONS[chosen[n]]}
-                         for n in sorted(chosen) if chosen[n] != "fix")]
-        decided = dict(asked, decided=True, decision={str(n): chosen[n] for n in sorted(chosen)})
-        to_fix = [findings[n - 1] for n in sorted(chosen) if chosen[n] == "fix"]
-        if not to_fix:
-            write(state_dir, s, review_limit=decided, limitations=limitations)
-            return s
-        fixes = s.get("limit_fixes", 0) + 1
-        created = follow_up_task(project, s, f"{s['ref']} fix: the reviewer's findings at the review limit",
-                                 "The reviewer reached the review limit with open findings; the orchestrator decided "
-                                 "to fix these now:\n" + "\n".join(f"- {finding}" for finding in to_fix),
-                                 f"limit{fixes}")
-        s["tasks"].append(created["id"])
-        write(state_dir, s, phase="RUNNING", review_limit=decided, limitations=limitations, limit_fixes=fixes,
-              settle={"role": "worker", "state": "changes", "outcome": "review limit: fix now"},
-              attempt={"role": "worker", "board_task": created["id"]})
-        return s
+def follow_route(project, state_dir, s, shown, pick, notify):
+    """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
+    result. True when the run waits or changed; False when the delivery goes on."""
+    waiting = s.get("route_wait")
+    if waiting:
+        routed = board_task(waiting["task"])
+        status = routed["task"]["status"]
+        if status == "archived":
+            write(state_dir, s, phase="WAITING_OWNER", route_wait=None,
+                  error=f"board task {waiting['task']} archived while the {waiting['role']} decided")
+            return True
+        if status != "done":
+            return True
+        found = graph_of(project).roles[waiting["role"]]
+        run = completion(routed) or {}
+        follow_board(state_dir, s, routed)
+        return apply_result(project, state_dir, s, found, run, waiting["task"], pick, notify)
+    last = s["tasks"][-1]
+    if last in (s.get("routed") or []):
+        return False
+    result = chain_result(project, s, shown)
+    if result is None:
+        return False
+    return apply_result(project, state_dir, s, result[0], result[1], last, pick, notify)
 
 
 PR_FIELDS = "state,isDraft,reviewDecision,reviews,mergeStateStatus,baseRefName,headRefOid,number"
@@ -2129,7 +2246,7 @@ def github_rejected(info):
     return any(r["state"] == "CHANGES_REQUESTED" for r in latest.values())
 
 
-def board_results(s, board=None, role="reviewer"):
+def board_results(s, board=None, role="reviewer", graph=None):
     """`[result]` of the run (core/merge_condition.py), oldest first: the completions of the run's board tasks that are
     attempts of a role, and the orchestrator's decisions stored on the run. A run is an attempt of the role the reset
     named when its task came from a reset, else of the role of the attempt that holds it (`board_run`, or the whole
@@ -2154,18 +2271,22 @@ def board_results(s, board=None, role="reviewer"):
                 runs.append((int(run.get("started_at") or 0), len(runs), task,
                              {**run, "role": who, "at": board_time(run.get("ended_at") or run.get("started_at"))}))
     runs.sort(key=lambda item: item[:2])
-    found = merge_condition.results_of(role, [(task, run) for _, _, task, run in runs], s.get("attempts") or [], resets)
-    decided = [merge_condition.result(d["role"], d["verdict"], d["head"], d["at"]) for d in s.get("decisions") or []]
+    found = merge_condition.results_of(role, [(task, run) for _, _, task, run in runs], s.get("attempts") or [], resets, graph)
+    decided = [merge_condition.result(d["role"], d["verdict"], d["head"], d["at"], graph=graph) for d in s.get("decisions") or []]
     return sorted([*found, *decided], key=lambda item: item["at"] or "")
 
 
-def run_approved(s, info, board=None):
-    """Whether the run's reviewer approved exactly this PR head: its latest result on the head is a `go`. A later
-    push, a later refusal or no review at all is not approved."""
+def run_approved(s, info, board=None, project=None):
+    """Whether the run's reviewer approved exactly this PR head: its latest result on the head is its positive verdict
+    (the project's reviewer role, else the shipped `default` one). A later push, a later refusal or no review at all is
+    not approved."""
     head = info.get("headRefOid")
-    results = board_results(s, board)
-    flow = SimpleNamespace(requires=(("reviewer:go",),), after_push="reset")
-    return bool(head) and results is not None and merge_condition.holds(flow, results, [], head, None)
+    graph = graph_of(project) if project is not None else None
+    reviewer = run_roles(project)[1].name if project is not None else "reviewer"
+    positive = merge_condition.bridged(reviewer, "positive", graph)
+    results = board_results(s, board, reviewer, graph)
+    flow = SimpleNamespace(requires=((f"{reviewer}:{positive}",),), after_push="reset")
+    return bool(head) and bool(positive) and results is not None and merge_condition.holds(flow, results, [], head, None)
 
 
 def accept_head(state_dir, run_id, head):
@@ -2195,10 +2316,11 @@ def store_base_merge(state_dir, branch, record):
             write(state_dir, s, base_merges=[*kept, record])
 
 
-def github_results(info, role):
+def github_results(info, role, graph=None):
     """`[result]` of GitHub's reviews of the PR as the reviewer's: the decision or each reviewer's latest review on the
-    head it names is a `go` on that head; a rejection is a `no_go` of no head in particular (it holds whatever the
-    head, as `github_rejected` has it). Rejections come last, so they cancel the approvals."""
+    head it names is the reviewer role's positive verdict on that head; a rejection is its negative verdict of no head
+    in particular (it holds whatever the head, as `github_rejected` has it). Rejections come last, so they cancel the
+    approvals. The verdict names are the role's own (`merge_condition.bridged`)."""
     head = info.get("headRefOid")
     latest = {}
     for review in info.get("reviews") or []:
@@ -2210,22 +2332,26 @@ def github_results(info, role):
     else:
         goes = [(r.get("commit") or {}).get("oid") for r in latest.values() if r["state"] == "APPROVED"]
         rejected = any(r["state"] == "CHANGES_REQUESTED" for r in latest.values())
-    return [*[merge_condition.result(role, "go", oid, "") for oid in goes if oid],
-            *([merge_condition.result(role, "no_go", None, "")] if rejected else [])]
+    positive = merge_condition.bridged(role, "positive", graph)
+    negative = merge_condition.bridged(role, "negative", graph)
+    return [*([merge_condition.result(role, positive, oid, "", graph=graph) for oid in goes if oid] if positive else []),
+            *([merge_condition.result(role, negative, None, "", graph=graph, effect="negative")] if rejected else [])]
 
 
 def role_profile(project, s, role, pick=None):
     """The board profile that runs `role` for this run: its own worker or reviewer, else an open pool of the machine
-    that is neither (`pick(taken, role=role)`, by default `local_delivery.choose_qa`); None when the role has no
-    profile to run it."""
+    (`pick(taken, role=role)`, by default `local_delivery.choose_qa`) chosen by the role's `pool_rule`: `least_busy`
+    leaves nobody out, `other_account` leaves out the writer's pool; None when the role has no profile to run it."""
     worker, reviewer = run_roles(project)
     if role == worker.name:
         return s["worker"]
     if role == reviewer.name:
         return s["reviewer"]
     from . import local_delivery
+    found = graph_of(project).roles.get(role)
+    taken = {s["worker"]} if found is not None and found.pool_rule == "other_account" else set()
     try:
-        return (pick or local_delivery.choose_qa)({s["worker"], s["reviewer"]}, role=role)
+        return (pick or local_delivery.choose_qa)(taken, role=role)
     except Exception as error:      # no open pool, or the machine's pools and limits could not be read
         alarms.report(f"{s['id']}: no profile for the role {role} of the reset ({error})")
         return None
@@ -2288,6 +2414,8 @@ def reset_review(project, state_dir, s, flow, previous, head, number=None, pick=
         "--idempotency-key", f"harness:{s['id']}:reset:{head[:12]}", "--json"))
     write(state_dir, s, resets={**resets, head: {**entry, "task": created["id"], "profile": profile}},
           attempt={"role": role, "board_task": created["id"]}, step="merge_wait",
+          **({"route_wait": {"role": role, "task": created["id"], "source": created["id"], "origin": created["id"],
+                             "findings": None}} if found.trigger == "event" else {}),
           expect="pr.merged")
 
 
@@ -2301,13 +2429,13 @@ def run_condition(project, state_dir, s, info, flow, board=None, pick=None):
         stored = {}
     s.update({key: stored[key] for key in ("decisions", "base_merges", "resets") if key in stored})
     reviewer = run_roles(project)[1].name
-    results = board_results(s, board, reviewer)
+    results = board_results(s, board, reviewer, graph_of(project))
     head = info.get("headRefOid")
     if results is None or not head:
         return False
     if flow.approver == "github":
         # the reviewer's own review tasks do not approve under GitHub's approval, but the attempt a reset made does
-        results = github_results(info, reviewer) + [r for r in results if r["role"] != reviewer or r.get("reset")]
+        results = github_results(info, reviewer, graph_of(project)) + [r for r in results if r["role"] != reviewer or r.get("reset")]
     if results != s.get("results"):
         write(state_dir, s, results=results)
     merges, base = s.get("base_merges") or [], info.get("baseRefName")
@@ -2358,7 +2486,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
-          qa=None, wake=None, wake_stopped=None, wake_review_limit=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1,
+          qa=None, wake=None, wake_stopped=None, pick=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1,
           schedule=None, queue=(), entry_closed=None, drop_entry=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. Appends a `reconcile.subject` event for each run and dispatches the inbox
@@ -2374,5 +2502,5 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
     return run_events.sweep(projects, state_dir_of, tracker_for, notify, workers=workers, stop=stop, schedule=schedule, queue=queue, open_pr=open_pr,
                             pr_view=pr_view, gate=gate, post=post, merge=merge, latest_release=latest_release,
                             is_ancestor=is_ancestor, retarget=retarget, qa=qa, wake=wake, wake_stopped=wake_stopped,
-                            wake_review_limit=wake_review_limit, fast_forward=fast_forward, entry_closed=entry_closed,
+                            pick=pick, fast_forward=fast_forward, entry_closed=entry_closed,
                             drop_entry=drop_entry)

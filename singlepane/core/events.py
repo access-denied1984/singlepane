@@ -212,6 +212,14 @@ def _pr_number(run):
     return number if number is not None else run.get("pr_number")
 
 
+def run_tasks(record):
+    """The board tasks of a run: its own, the one it waits on for a route and those of the head resets."""
+    tasks = list(record.get("tasks") or [])
+    waiting = (record.get("route_wait") or {}).get("task")
+    resets = [(r or {}).get("task") for r in (record.get("resets") or {}).values()]
+    return [t for t in dict.fromkeys([*tasks, waiting, *resets]) if isinstance(t, str) and t]
+
+
 def rebuild_index(state_dir):
     """The routing index from the run files: run → card, PR number → card, board task → card and run. A fix run
     has the card of its parent run."""
@@ -238,7 +246,7 @@ def rebuild_index(state_dir):
         number = _pr_number(record)
         if number is not None and card is not None:
             index["pr"][str(number)] = card
-        for task in record.get("tasks") or []:
+        for task in run_tasks(record):
             index["task_run"][task] = run_id
             if card is not None:
                 index["board"][task] = card

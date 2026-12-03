@@ -8,8 +8,9 @@ contract and the acceptance; the implementation inside the contract is yours.
 
 ## Boundaries
 - Write only in your worktree; run commands there. No tracker, no other branches, no merges.
-- Never change the card's contract, scope or goal; when one must change, block the task with the question, the
-  options and your recommendation.
+- Never change the card's contract, scope or goal; when one must change, complete the task with
+  `metadata={"verdict": "ask_owner"}` and the question, the options and your recommendation in the summary. Never
+  block the task: a verdict is the way out.
 
 ## Work
 1. List the cases the acceptance implies (usual, boundaries, failures). Write a test for each, run it and see it

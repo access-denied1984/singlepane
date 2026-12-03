@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import singlepane
 from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_sources, queue_store, report
-from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate, orchestrator_skill
+from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -161,8 +161,8 @@ def notifier(machine):
 def pick_pair(machine, args, project):
     """The writer and the reviewer profiles of a new run of `project`: named on the command line, else the least busy
     pools, related by the `pool_rule` of the project's reviewer role (settings/roles.py)."""
-    reviewer = kanban_run.graph_of(project).roles.get("reviewer")
-    rules = {"reviewer_rule": reviewer.pool_rule} if reviewer else {}
+    reviewer = kanban_run.run_roles(project)[1]
+    rules = {"reviewer_rule": reviewer.pool_rule}
     usage_of = {}
     if not (args.worker and args.reviewer):
         now = datetime.now(timezone.utc)
@@ -906,8 +906,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                       wake_review_limit=blocked_hook.wake_review_limit,
-                                                stop=moved if head_before is not None else None,
+                                                                                       stop=moved if head_before is not None else None,
                                                 queue=controls.load(controls_path_of_mode(mode_file))["queue"],
                                                 entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
@@ -1084,8 +1083,7 @@ def run_events_command(args, machine):
         gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
         acting = [p for p in projects if delivery.acts(p)]
         handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
-                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                       wake_review_limit=blocked_hook.wake_review_limit)
+                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
                                    schedule=event_scheduler(args.config), retry_given_up=True)
         for run, phase in handlers.changed.items():
@@ -1124,8 +1122,7 @@ def run_kanban_command(args, machine):
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                       wake_review_limit=blocked_hook.wake_review_limit,
-                                                workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
+                                                                                       workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
             # Clean up the lock file if one was passed (set by ``run_board_done``).
@@ -1188,13 +1185,6 @@ def run_kanban_command(args, machine):
         if args.action == "publish":
             print(kanban_run.publish(project, state_dir, args.run, notify, tracker=tracker_for(project), gate=gate))
             return 0
-        if args.action == "decide":
-            numbers = {name: [int(n) for n in getattr(args, name).split(",") if n.strip()]
-                       for name in ("fix", "accepted", "separate")}
-            s = kanban_run.decide_review_limit(project, state_dir, args.run, **numbers)
-            print(f"{s['id']} {s['phase']}: board task {s['tasks'][-1]}, "
-                  f"{len(s.get('limitations') or [])} limitation(s) for the PR Notes")
-            return 0
         if args.action == "accept":
             if not re.fullmatch(r"[0-9a-f]{40}", args.head):
                 raise kanban_run.KanbanError(f"{args.head!r} is not a full commit SHA")
@@ -1205,8 +1195,7 @@ def run_kanban_command(args, machine):
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
-                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped,
-                                 wake_review_limit=blocked_hook.wake_review_limit))
+                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
@@ -1435,21 +1424,7 @@ def run_install(args):
         print("harness: skipping plugins (--no-plugins)")
         return 0
     # link plugins
-    return (link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR))
-            or install_orchestrator_skill())
-
-
-def install_orchestrator_skill(skill=None):
-    """Installs the shipped `review_limit` entry into the orchestrator skill of this machine (doctor repeats it)."""
-    path = Path(skill or doctor.ORCHESTRATOR_SKILL)
-    try:
-        changed = orchestrator_skill.sync(path)
-    except OSError as error:
-        print(f"harness: {path} not updated: {error}", file=sys.stderr)
-        return 1
-    if changed:
-        print(f"updated: the review_limit entry of {path}")
-    return 0
+    return (link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR)))
 
 
 def link_gateway_hooks(hooks_dir):
@@ -1692,13 +1667,6 @@ def run(argv=None):
                         help="the reviewer's profile (default: the least busy pool of another family)")
     kb_actions.add_parser("publish", help="a verified fix run whose open threads the orchestrator decided: push the "
                           "fixes, post replies, ask reviewers again").add_argument("run")
-    kb_decide = kb_actions.add_parser("decide", help="the orchestrator's decision on the findings a reviewer left at the "
-                                      "review limit: every finding is --fix, --accepted or --separate")
-    kb_decide.add_argument("run")
-    for name, what in (("fix", "fix now: one new worker task with these findings"),
-                       ("accepted", "an accepted limitation: goes to the PR Notes"),
-                       ("separate", "a separate card: goes to the PR Notes")):
-        kb_decide.add_argument(f"--{name}", default="", metavar="N[,N]", help=f"finding numbers (from 1): {what}")
     kb_accept = kb_actions.add_parser("accept", help="the orchestrator's decision to accept a PR head: `orchestrator:accept` "
                                       "on that head, which `merge.requires` may list")
     kb_accept.add_argument("run")

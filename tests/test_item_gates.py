@@ -54,7 +54,7 @@ class Gates(unittest.TestCase):
         runs = [{'profile': 'worker', 'outcome': 'review_requested', 'summary': 'did it',
                  'metadata': {'items': list(worker), 'pr_text': PR_TEXT}}]
         if reviewer is not None:
-            runs.append({'profile': 'reviewer', 'outcome': 'completed', 'metadata': {'items': list(reviewer)}})
+            runs.append({'profile': 'reviewer', 'outcome': 'completed', 'metadata': {'verdict': 'go', 'items': list(reviewer)}})
         self.board_set(task, status, runs=runs)
 
     def last_create(self):
@@ -265,7 +265,7 @@ class Gates(unittest.TestCase):
         Path(s['assessment']).write_text(json.dumps(list(entries)))
         confirmed = [{'id': e['item'], 'confirmed': True} for e in entries] if reviewer is None else reviewer
         self.board_set(s['tasks'][-1], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer',
-                                                      'metadata': {'items': confirmed}}])
+                                                      'metadata': {'verdict': 'go', 'items': confirmed}}])
 
     def test_a_new_comment_between_the_review_and_the_publish_stops_the_publish(self):
         s = self.fix_with('comment:1')

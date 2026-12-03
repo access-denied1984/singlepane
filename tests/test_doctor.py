@@ -215,62 +215,6 @@ class TickPass(unittest.TestCase):
         self.assertEqual(sent, ["⛔ harness: tick timer: missing", "✅ harness: исправлено: tick timer"])
 
 
-class OrchestratorReviewLimit(unittest.TestCase):
-    OLD = ("By `extra.kind`:\n- `review_limit`: the reviewer stopped at the round limit.\n  Grant a round and unblock.\n"
-           "- `repeat`: the same block came back.\n")
-
-    def skill(self, text):
-        import tempfile
-        folder = tempfile.mkdtemp(prefix="harness-skill-")
-        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
-        path = Path(folder) / "SKILL.md"
-        path.write_text(text)
-        return path
-
-    def test_the_check_installs_the_shipped_entry_over_the_old_block_instruction(self):
-        skill = self.skill(self.OLD)
-        self.assertEqual(doctor.orchestrator_review_limit(skill), (True, ""))
-        text = skill.read_text()
-        self.assertIn("singlepane kanban decide <run> --fix N --accepted N --separate N", text)
-        self.assertNotIn("Grant a round and unblock", text)
-        self.assertIn("- `repeat`: the same block came back.", text)       # the neighbours stay
-        self.assertTrue(skill.with_name("SKILL.md.before-review-limit").is_file())
-        self.assertEqual(skill.with_name("SKILL.md.before-review-limit").read_text(), self.OLD)
-
-    def test_a_second_pass_changes_nothing(self):
-        skill = self.skill(self.OLD)
-        doctor.orchestrator_review_limit(skill)
-        once = skill.read_text()
-        self.assertEqual(doctor.orchestrator_review_limit(skill), (True, ""))
-        self.assertEqual(skill.read_text(), once)
-
-    def test_a_skill_with_no_review_limit_entry_gets_it_appended(self):
-        skill = self.skill("# Orchestrator\n\nSome text.\n")
-        self.assertEqual(doctor.orchestrator_review_limit(skill), (True, ""))
-        self.assertTrue(skill.read_text().startswith("# Orchestrator\n\nSome text.\n"))
-        self.assertIn("singlepane kanban decide", skill.read_text())
-
-    def test_install_puts_the_shipped_entry_into_the_skill(self):
-        from singlepane import cli
-        skill = self.skill(self.OLD)
-        self.assertEqual(cli.install_orchestrator_skill(skill), 0)
-        self.assertIn("singlepane kanban decide <run>", skill.read_text())
-        self.assertEqual(cli.install_orchestrator_skill("/nonexistent/SKILL.md"), 0)
-
-    def test_no_orchestrator_skill_on_this_machine_is_not_a_problem(self):
-        self.assertEqual(doctor.orchestrator_review_limit("/nonexistent/SKILL.md"), (True, ""))
-
-    def test_a_skill_that_cannot_be_written_is_reported(self):
-        skill = self.skill(self.OLD)
-        skill.parent.chmod(0o500)
-        self.addCleanup(skill.parent.chmod, 0o700)
-        if os.access(skill.parent, os.W_OK):
-            self.skipTest("the directory stays writable (root)")
-        ok, why = doctor.orchestrator_review_limit(skill)
-        self.assertFalse(ok)
-        self.assertIn("SKILL.md", why)
-
-
 class DeprecatedMergeKeys(unittest.TestCase):
     def project(self, name, approval, is_set=True):
         return SimpleNamespace(name=name, merge_approval=approval, merge_approval_set=is_set)
