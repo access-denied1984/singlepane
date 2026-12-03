@@ -43,9 +43,9 @@ exit 0
 
     def test_the_caller_returns_at_once_and_the_owner_hears_when_the_draft_is_written(self):
         draft = self.tmp / "s" / "split.md"
-        done, took = self.run_split(f"sh -c 'sleep 1; echo cards > {draft}' --")
+        done, _ = self.run_split(f"sh -c 'sleep 2; echo cards > {draft}' --")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertLess(took, 1.0)
+        self.assertFalse(draft.exists())
         self.assertIn("architect started for ACME-9", done.stdout)
         self.assertIn("Scope: a, b, c", (self.tmp / "s" / "card.md").read_text())
         self.assertIn("too many mechanisms", (self.tmp / "s" / "brief.md").read_text())
