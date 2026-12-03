@@ -47,8 +47,9 @@ def test_disabled_project_collects_items_without_spending_shared_budget(tmp_path
          patch.object(cli, 'tracker_for', return_value=None), \
          patch.object(cli.kanban_run, 'fix_pr', return_value={'items': ['comment:1']}) as fix, \
          patch.object(cli.modes, 'started'):
-        cli.feed_pr_fixes(machine, tmp_path / 'mode')
-        assert cli.start_pr_fixes(machine, 1, lambda _: None, tmp_path / 'mode') == 1
+        seen = {}
+        cli.feed_pr_fixes(machine, tmp_path / 'mode', seen=seen)
+        assert cli.start_pr_fixes(machine, 1, lambda _: None, tmp_path / 'mode', detected=seen) == 1
     assert [call.args[0].name for call in collected.call_args_list] == ['a', 'b']
     assert fix.call_args.args[0] is b
     assert items.Store(a.repo).read('pr:7')['items']
@@ -69,8 +70,9 @@ def test_disabled_project_does_not_recover_preparing_fix(tmp_path):
          patch.object(cli, 'collect_project_items', return_value=[]) as collect, \
          patch.object(cli, 'tracker_for', return_value=None), \
          patch.object(cli.kanban_run, 'recover_fix') as recover:
-        cli.feed_pr_fixes(machine, tmp_path / 'mode')
-        assert cli.start_pr_fixes(machine, 1, lambda _: None, tmp_path / 'mode') == 0
+        seen = {}
+        cli.feed_pr_fixes(machine, tmp_path / 'mode', seen=seen)
+        assert cli.start_pr_fixes(machine, 1, lambda _: None, tmp_path / 'mode', detected=seen) == 0
     collect.assert_called_once()
     recover.assert_not_called()
 
@@ -103,6 +105,7 @@ def test_start_fixes_schedules_open_conversation_item(tmp_path):
          patch.object(cli, 'tracker_for', return_value=None), \
          patch.object(cli.kanban_run, 'fix_pr', return_value={'items': ['comment:1']}) as fix, \
          patch.object(cli.modes, 'started'):
-        cli.feed_pr_fixes(machine, tmp_path / 'mode')
-        assert cli.start_pr_fixes(machine, 1, lambda _: None, tmp_path / 'mode') == 1
+        seen = {}
+        cli.feed_pr_fixes(machine, tmp_path / 'mode', seen=seen)
+        assert cli.start_pr_fixes(machine, 1, lambda _: None, tmp_path / 'mode', detected=seen) == 1
     assert fix.call_args.args[1] == 7

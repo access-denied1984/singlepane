@@ -502,10 +502,11 @@ def queue_store_of_mode(mode_file):
     return queue_store.Store(Path(mode_file).parent / "queue.json")
 
 
-def feed_pr_fixes(machine, mode_file, project=None):
+def feed_pr_fixes(machine, mode_file, project=None, seen=None):
     """The queue source of the pull requests that need a fix: reads the items of each PR project (every project, also
     one whose `pr_fixes` job is off) and adds a `pr_fix` entry per PR. A project that cannot be read is reported and
-    the others go on. Returns the entries that were new."""
+    the others go on. Returns the entries that were new; `seen`, when given, receives per project the PR numbers
+    detected on this pass (a project that could not be read gets none, so nothing of it starts)."""
     from .core.items import Store
     projects = pr_projects(machine)
     projects += [p for p in getattr(machine, 'projects', {}).values() if delivery.acts(p) and not delivery.uses_prs(p)]
@@ -514,10 +515,16 @@ def feed_pr_fixes(machine, mode_file, project=None):
     queue, added = queue_store_of_mode(mode_file), []
     for each in projects:
         store = Store(state_dir_of(each.repo))
-        source = queue_sources.PrFixSource(each.name, lambda each=each, store=store: item_collection.detect_fixes(
-            store, lambda: collect_project_items(each, store)))
+        found = []
+
+        def detect(each=each, store=store, found=found):
+            found[:] = item_collection.detect_fixes(store, lambda: collect_project_items(each, store))
+            return found
+        source = queue_sources.PrFixSource(each.name, detect)
         try:
             added += queue_sources.feed(queue, [source], now=time.time())
+            if seen is not None:
+                seen[each.name] = list(found)
         except (subprocess.SubprocessError, kanban_run.KanbanError, item_collection.ReadError,
                 OSError, ValueError) as error:
             alarms.report(f"PR fixes of {each.name} not started: {error}")
@@ -530,9 +537,12 @@ def feed_controls_queue(mode_file):
     return queue_sources.feed(queue_store_of_mode(mode_file), [source], now=time.time())
 
 
-def start_pr_fixes(machine, budget, notify, mode_file, project=None):
+def start_pr_fixes(machine, budget, notify, mode_file, project=None, detected=None):
     """Start the fix of the queued `pr_fix` entries of the PR projects, at most `budget`. It detects nothing (the queue
-    source does, `feed_pr_fixes`) and starts nothing that is not an entry."""
+    source does, `feed_pr_fixes`) and starts nothing that is not an entry. `detected` maps a project to the PR numbers
+    its source found on this pass: an entry of a PR not in it (closed or merged since, or its project could not be
+    read) is not started."""
+    detected = detected or {}
     from .core.items import Store
     started = 0
     projects = pr_projects(machine)
@@ -543,7 +553,10 @@ def start_pr_fixes(machine, budget, notify, mode_file, project=None):
     for project in projects:
         state_dir = state_dir_of(project.repo)
         store = Store(state_dir)
-        numbers = [e["ref"] for e in entries if e["kind"] == "pr_fix" and e["project"] == project.name and e["state"] == "queued"]
+        if project.name not in detected:
+            continue
+        numbers = [e["ref"] for e in entries if e["kind"] == "pr_fix" and e["project"] == project.name
+                   and e["state"] == "queued" and e["ref"] in detected[project.name]]
 
         def start(number):
             worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
@@ -744,6 +757,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     queue, waiting, titles = [], [], []
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode), language.settings_of(machine)['owner'])}")
+    if not dry_run:
+        feed_controls_queue(mode_file)
     queue_of = controls.load(controls_path_of_mode(mode_file))["queue"]
     project = None
     try:
@@ -754,8 +769,10 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
                 if work == 'pr_fixes':
                     limit = project_limits[project.name]
                     available = budget if limit is None else max(0, min(budget, limit - project_active[project.name]))
-                    feed_pr_fixes(machine, mode_file, project=project.name)
-                    started_fixes = start_pr_fixes(machine, available, notify, mode_file, project=project.name)
+                    detected = {}
+                    feed_pr_fixes(machine, mode_file, project=project.name, seen=detected)
+                    started_fixes = start_pr_fixes(machine, available, notify, mode_file, project=project.name,
+                                                   detected=detected)
                     budget -= started_fixes
                     project_active[project.name] += started_fixes
                     continue

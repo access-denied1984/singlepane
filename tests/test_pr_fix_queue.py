@@ -207,8 +207,9 @@ class FixCountsForTheInterval(unittest.TestCase):
                     mock.patch.object(cli, "pick_pair", return_value=("w", "r")), \
                     mock.patch.object(cli, "tracker_for"), \
                     mock.patch.object(modes, "started") as started:
-                cli.feed_pr_fixes(machine, Path(tmp) / "mode.json")
-                self.assertEqual(cli.start_pr_fixes(machine, 1, lambda text: None, Path(tmp) / "mode.json"), 1)
+                seen = {}
+                cli.feed_pr_fixes(machine, Path(tmp) / "mode.json", seen=seen)
+                self.assertEqual(cli.start_pr_fixes(machine, 1, lambda text: None, Path(tmp) / "mode.json", detected=seen), 1)
             self.assertEqual(started.call_count, 1)
 
 
