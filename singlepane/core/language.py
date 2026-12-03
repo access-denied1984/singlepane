@@ -163,6 +163,8 @@ RU = {
     "pr_open": "✅ {ref} «{title}»: PR открыт {url}\nОт тебя ничего не нужно; merge — только по твоей команде.",
     "verify_stuck": "❓ {ref} «{title}»: проверка проекта падает и после {fixes} исправлений, работа стоит.\n"
                     "Что сделать: спроси Hermes в чате, он покажет ошибку.",
+    "split_stuck": "❓ {ref} «{title}»: карточка слишком большая, а разбиение не получается: {why}.\n"
+                   "Что сделать: спроси Hermes в чате, он покажет задачи architect на доске.",
     "pr_moved": "ℹ️ {ref} «{title}»: PR #{number} перенесён с {base} на {latest}.",
     "pr_not_moved": "⛔ {ref} «{title}»: PR #{number} стоит на {base}, а новый релиз {latest} его не "
                     "содержит; не мержу и не переношу. Что сделать: скажи Hermes, как перебазировать.",
@@ -294,6 +296,8 @@ EN = {
     "pr_open": "✅ {ref} “{title}”: PR opened {url}\nNothing is needed from you; merge only on your command.",
     "verify_stuck": "❓ {ref} “{title}”: the project check still fails after {fixes} fixes, the work stands.\n"
                     "What to do: ask Hermes in the chat, it will show the error.",
+    "split_stuck": "❓ {ref} “{title}”: the card is too big and the split does not work out: {why}.\n"
+                   "What to do: ask Hermes in the chat, it will show the architect's tasks on the board.",
     "pr_moved": "ℹ️ {ref} “{title}”: PR #{number} moved from {base} to {latest}.",
     "pr_not_moved": "⛔ {ref} “{title}”: PR #{number} is on {base}, and the new release {latest} does not "
                     "contain it; not merging and not moving it. What to do: tell Hermes how to rebase.",
@@ -383,7 +387,7 @@ AUDIENCE = {
     "q_disputed": "owner", "q_none_disputed": "owner", "q_no_file": "owner", "q_reviewer_says": "owner",
     "q_remark": "owner", "q_owner_decides": "owner", "pr_replies": "info", "pr_asked_again": "info",
     "pr_published": "info", "no_commit": "owner", "declined": "info", "old_base": "owner", "pr_open": "info",
-    "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "clone_left": "owner",
+    "verify_stuck": "owner", "split_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "clone_left": "owner",
     "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
     "what_local": "info", "what_pr": "info", "ld_stop": "orchestrator", "ld_wait": "info",
     "ld_held": "orchestrator", "ld_nobody": "info", "ld_dirty": "orchestrator", "ld_wrong_branch": "orchestrator",

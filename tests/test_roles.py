@@ -66,7 +66,7 @@ class Roles(unittest.TestCase):
         worker, reviewer = graph.role("worker"), graph.role("reviewer")
         self.assertEqual((graph.first().name, graph.successor("worker").name, graph.successor("reviewer")),
                          ("worker", "reviewer", None))
-        self.assertEqual((worker.verdicts, worker.pool_rule), (("done",), "least_busy"))
+        self.assertEqual((worker.verdicts, worker.pool_rule), (("done", "split"), "least_busy"))
         self.assertEqual((reviewer.verdicts, reviewer.pool_rule), (("go", "no_go", "escalate"), "other_account"))
         self.assertEqual(reviewer.round_limit, review_cap.ROUNDS)
         self.assertEqual((reviewer.after, reviewer.on_limit, reviewer.enabled), ("worker", "owner_item", True))
@@ -277,6 +277,70 @@ verdicts = ["done"]
         for failures in (0, 5):
             outcome = self.decide("reviewer", {"verdict": "escalate"}, failures=failures)
             self.assertEqual((outcome.kind, outcome.role), ("escalate", None))
+
+    # --- the architect: started by a split result, outside the chain ---
+
+    ARCHITECT = '''
+[role_presets.p.architect]
+brief = "roles/architect.md"
+trigger = "split"
+pool_rule = "other_account"
+verdicts = ["done", "no_go"]
+on = { no_go = "worker" }
+round_limit = 2
+'''
+    SPLITTING_WORKER = WORKER.format(p="p").replace('["done"]', '["done", "split"]')
+
+    def test_the_default_has_an_architect_outside_the_chain_and_a_worker_that_can_split(self):
+        graph = self.machine().projects["a"].roles
+        architect = graph.role("architect")
+        self.assertEqual(list(graph.roles), ["worker", "reviewer"])
+        self.assertEqual([r.name for r in graph.enabled()], ["worker", "reviewer"])
+        self.assertEqual((architect.trigger, architect.after, architect.verdicts), ("split", None, ("done", "no_go")))
+        self.assertEqual(graph.role("worker").verdicts, ("done", "split"))
+        self.assertEqual(graph.route("architect", "no_go").name, "worker")
+        self.assertIsNone(graph.route("architect", "done"))
+        self.assertIsNone(graph.successor("architect"))
+        self.assertEqual(graph.triggered("split").name, "architect")
+
+    def test_the_shipped_architect_brief_resolves(self):
+        found = roles.brief_path(self.machine().projects["a"].roles.role("architect"), self.dir)
+        self.assertEqual(found, ROOT / "singlepane" / "defaults" / "roles" / "architect.md")
+        self.assertTrue(found.read_text().strip())
+
+    def test_a_split_result_leads_to_the_architect_at_any_count(self):
+        for failures in (0, 5):
+            outcome = self.decide("worker", {"verdict": "split", "parts": ["a", "b"]}, failures=failures)
+            self.assertEqual((outcome.kind, outcome.role), ("split", "architect"))
+
+    def test_the_architects_verdicts_route_by_the_graph(self):
+        self.assertEqual(self.decide("architect", {"verdict": "done"}).kind, "done")
+        refused = self.decide("architect", {"verdict": "no_go"})
+        self.assertEqual((refused.kind, refused.role, refused.failed), ("route", "worker", True))
+        self.assertEqual(self.decide("architect", {"verdict": "no_go"}, failures=2).kind, "owner_item")
+        self.assertEqual(self.decide("architect", {}).kind, "retry")
+
+    def test_a_preset_may_have_a_triggered_role_next_to_the_chain(self):
+        graph = self.graph(self.SPLITTING_WORKER + REVIEWER.format(p="p") + self.ARCHITECT)
+        self.assertEqual(list(graph.roles), ["worker", "reviewer"])
+        self.assertEqual(graph.triggered("split").name, "architect")
+
+    def test_split_has_no_route_in_on(self):
+        self.refused(WORKER.format(p="p").replace('verdicts = ["done"]', 'verdicts = ["done", "split"]\non = { split = "worker" }'),
+                     "split")
+
+    def test_a_trigger_names_a_known_trigger_and_no_predecessor(self):
+        self.refused(self.SPLITTING_WORKER + REVIEWER.format(p="p") + self.ARCHITECT.replace('"split"\npool', '"always"\npool'),
+                     "trigger")
+        self.refused(self.SPLITTING_WORKER + REVIEWER.format(p="p") + self.ARCHITECT.replace(
+            'trigger = "split"', 'trigger = "split"\nafter = "worker"'), "after")
+
+    def test_a_preset_whose_worker_splits_needs_a_role_triggered_by_it(self):
+        self.refused(self.SPLITTING_WORKER + REVIEWER.format(p="p"), "split")
+
+    def test_a_brief_of_a_triggered_role_found_nowhere_is_refused(self):
+        self.refused(self.SPLITTING_WORKER + REVIEWER.format(p="p") + self.ARCHITECT.replace("architect.md", "nowhere.md"),
+                     "nowhere.md")
 
 
 if __name__ == "__main__":

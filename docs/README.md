@@ -56,6 +56,16 @@ Rules that answer observed failures:
   (`defaults/orchestrator/review_limit.md`) and `singlepane install` and every `singlepane doctor` pass install it into the
   orchestrator skill in place of the old block-based entry (the previous file stays beside it as
   `SKILL.md.before-review-limit`).
+- A card too big for one PR is a role result too, never a block: the worker completes its task with
+  `metadata.verdict = "split"` and the parts it sees, and the attempt ends without a PR. `kanban_run.deliver` then
+  (`core/split_run.py`) starts the preset's role with `trigger = "split"` (the shipped `architect`, outside the
+  worker→reviewer chain) on its own board task, with the card, the parts and the commits on the branch. Its result
+  `done` (`narrowed.body`, optional `narrowed.title`, `cards` with `title`, `body`, `blocked_by`) is written to the
+  tracker through the port (`edit`, `rename`, `create`, `block`: every new card is blocked by the narrowed card and by
+  the earlier new cards it names), and the run goes on with a new worker task on the narrowed card in the same
+  worktree and branch. Its result `no_go` (the card fits one PR) starts a new worker task with its reason. An unusable
+  result asks the architect again; past the architect's `round_limit`, or when the worker asks for a split
+  `round_limit` times, the run waits for the owner. Nothing is blocked, unblocked or sent to triage.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves

@@ -377,6 +377,11 @@ def run_roles(project):
         raise KanbanError(f"project {getattr(project, 'name', '?')}: the reviewer role of preset {graph.name} cannot end "
                           f"with `{role_data.ESCALATE}`: the review limit has no other way to reach the orchestrator, "
                           f"add it to its verdicts")
+    if role_data.SPLIT not in found[0].verdicts or graph.triggered(role_data.SPLIT) is None:
+        raise KanbanError(f"project {getattr(project, 'name', '?')}: the worker role of preset {graph.name} cannot end "
+                          f"with `{role_data.SPLIT}` or the preset has no architect (a role with "
+                          f"`trigger = \"{role_data.SPLIT}\"`): a card too big for one PR has no other way to the "
+                          "architect, add them")
     return tuple(found)
 
 
@@ -480,8 +485,10 @@ def brief(project, issue, s):
         *language_lines(project),
         "## How to work",
         "- First check the size: when the card holds several independent mechanisms, so one PR would be hard to "
-        "review, stop before any code and call kanban_block with \"Split needed: <the parts you see>\" (the "
-        "architect splits cards, not you).",
+        "review, stop before any code and complete the task with kanban_complete, `metadata={\"verdict\": \"split\", "
+        "\"parts\": [\"<one independent part, one line>\", ...]}` and a summary; never kanban_block it. The attempt ends "
+        "without a PR: the harness hands the card to the architect, who splits cards, not you, and the run comes back "
+        "to you as a new task.",
         "- TDD as AGENTS.md says: list the cases, write the failing tests first, run them red, then the code.",
         *([f"- Project notes: {project.notes.strip()}"] if project.notes else []),
         *([tests_line(verify)] if verify else []),
@@ -1442,13 +1449,16 @@ def held_profiles(run_files, board=None):
     runs = [json.loads(Path(path).read_text()) for path in run_files]
     work = [r for r in runs if r.get("phase") in ACTIVE]
     qa = [r for r in runs if (r.get("qa") or {}).get("task") and r["qa"].get("profile") and not r["qa"].get("verdict")]
-    ids = [r["tasks"][-1] for r in work if r.get("tasks")] + [r["qa"]["task"] for r in qa]
+    splitting = [r for r in work if (r.get("split") or {}).get("architect_task") and not r["split"].get("applied")]
+    ids = ([r["tasks"][-1] for r in work if r.get("tasks")] + [r["qa"]["task"] for r in qa]
+           + [r["split"]["architect_task"] for r in splitting])
     status = {shown["task"]["id"]: shown["task"].get("status") for shown in (board(ids) if ids else [])}
     held = []
     for r in work:
         if not (r.get("tasks") and status.get(r["tasks"][-1]) in ENDED):
             held += {r.get("worker"), r.get("reviewer")} - {None}
     held += [r["qa"]["profile"] for r in qa if status.get(r["qa"]["task"]) not in ENDED]
+    held += [r["reviewer"] for r in splitting if status.get(r["split"]["architect_task"]) not in ENDED]
     return held
 
 
@@ -1607,6 +1617,7 @@ def board_blocks(state_dir, listed=None, board=None):
     for path in run_files(state_dir):
         s = json.loads(path.read_text())
         known.update(s.get("tasks", []))
+        known.update(s.get("architect_tasks", []))
     out = []
     for task in listed():
         if task["id"] in known:
@@ -1663,6 +1674,10 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return s["phase"]
     if status != "done":
         return s["phase"]
+    from . import split_run
+    stopped = split_run.step(project, state_dir, s, shown, tracker, notify)
+    if stopped is not None:         # a card too big for one PR is the architect's, not a delivery
+        return stopped
     if await_decision(project, state_dir, s, shown, wake_review_limit):
         return s["phase"]
     move_out_of_git(state_dir, s)

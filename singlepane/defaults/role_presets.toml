@@ -8,7 +8,7 @@
 [role_presets.default.worker]
 brief = "roles/worker.md"
 pool_rule = "least_busy"
-verdicts = ["done"]
+verdicts = ["done", "split"]
 on = { done = "next" }
 round_limit = 3
 
@@ -19,4 +19,16 @@ pool_rule = "other_account"
 verdicts = ["go", "no_go", "escalate"]
 on = { go = "next", no_go = "worker" }
 round_limit = 1
+on_limit = "owner_item"
+
+# architect: outside the chain, started only by a worker's `split` result (the card is too big for one PR). `done` is a
+# narrowed card plus the new cards written to the tracker, the run goes on with the worker on the narrowed card;
+# `no_go` is the refusal (the card fits one PR), the run goes back to the worker with the architect's reason.
+[role_presets.default.architect]
+brief = "roles/architect.md"
+trigger = "split"
+pool_rule = "other_account"
+verdicts = ["done", "no_go"]
+on = { no_go = "worker" }
+round_limit = 2
 on_limit = "owner_item"

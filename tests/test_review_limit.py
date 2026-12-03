@@ -326,6 +326,9 @@ class ReviewLimit(unittest.TestCase):
         self.assertEqual(pick.call_args_list[0].kwargs["reviewer_rule"], "least_busy")
         self.assertEqual(pick.call_args_list[1].kwargs["reviewer_rule"], "other_account")     # the default preset
 
+    ARCHITECT = {"brief": "roles/architect.md", "trigger": "split", "verdicts": ["done", "no_go"],
+                 "on": {"no_go": "worker"}}
+
     def project_with(self, preset):
         graph = role_data.parse_presets({"lean": preset})["lean"]
         return dataclasses.replace(self.project, role_preset="lean", roles=graph)
@@ -345,9 +348,9 @@ class ReviewLimit(unittest.TestCase):
 
     def test_the_briefs_and_the_round_limit_come_from_the_projects_roles(self):
         self.project = self.project_with({
-            "worker": {"brief": "roles/builder.md", "verdicts": ["done"]},
+            "worker": {"brief": "roles/builder.md", "verdicts": ["done", "split"]},
             "reviewer": {"brief": "roles/reviewer.md", "after": "worker", "verdicts": ["go", "no_go", "escalate"],
-                         "on": {"go": "next", "no_go": "worker"}, "round_limit": 3}})
+                         "on": {"go": "next", "no_go": "worker"}, "round_limit": 3}, "architect": self.ARCHITECT})
         kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w", reviewer="r")
         body = self.calls()[0][self.calls()[0].index("--body") + 1]
         self.assertIn("roles/builder.md", body)
@@ -357,15 +360,23 @@ class ReviewLimit(unittest.TestCase):
 
     def test_a_brief_the_config_repository_lacks_is_the_shipped_default_of_that_file_name(self):
         self.project = self.project_with({
-            "worker": {"brief": "elsewhere/worker.md", "verdicts": ["done"]},
+            "worker": {"brief": "elsewhere/worker.md", "verdicts": ["done", "split"]},
             "reviewer": {"brief": "roles/reviewer.md", "after": "worker", "verdicts": ["go", "no_go", "escalate"],
-                         "on": {"go": "next", "no_go": "worker"}}})
+                         "on": {"go": "next", "no_go": "worker"}}, "architect": self.ARCHITECT})
         worker = kanban_run.run_roles(self.project)[0]
         self.assertEqual(kanban_run.brief_file(worker), role_data.BRIEFS / "worker.md")
 
     def test_a_preset_without_a_reviewer_is_refused_for_a_card_run(self):
         self.project = self.project_with({"worker": {"brief": "roles/worker.md", "verdicts": ["done"]}})
         with self.assertRaisesRegex(kanban_run.KanbanError, "reviewer"):
+            kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w", reviewer="r")
+
+    def test_a_preset_whose_worker_cannot_split_is_refused_for_a_card_run(self):
+        self.project = self.project_with({
+            "worker": {"brief": "roles/worker.md", "verdicts": ["done"]},
+            "reviewer": {"brief": "roles/reviewer.md", "after": "worker", "verdicts": ["go", "no_go", "escalate"],
+                         "on": {"go": "next", "no_go": "worker"}}})
+        with self.assertRaisesRegex(kanban_run.KanbanError, "split"):
             kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w", reviewer="r")
 
     def test_a_preset_whose_reviewer_cannot_escalate_is_refused_for_a_card_run(self):

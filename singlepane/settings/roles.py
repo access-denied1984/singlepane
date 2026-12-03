@@ -11,7 +11,10 @@ own `[roles.<role>]` table. The presets that ship are in `defaults/role_presets.
     verdicts     the results the role may end with (`VERDICTS`); the board task's completion
                  `metadata.verdict` must be one of them, else the attempt failed
     on           where a verdict leads: `next` (the successor), a role's name; a `go`, `pass` or `done` with no entry
-                 leads to `next`, a `no_go` or `fail` needs one, `escalate` has none (it wakes the orchestrator)
+                 leads to `next`, a `no_go` or `fail` needs one, `escalate` and `split` have none (`escalate` wakes the
+                 orchestrator, `split` starts the role whose `trigger` is `split`)
+    trigger      a role outside the chain: it is started by a result of another role, never by `next`; `split` is
+                 the one trigger (the worker's result that the card is too big for one PR); such a role has no `after`
     round_limit  how many failed attempts or negative verdicts of the role are routed on before `on_limit`
     on_limit     `owner_item`: the owner gets an item
 
@@ -28,15 +31,19 @@ PRESETS_FILE = DEFAULTS / "role_presets.toml"
 BRIEFS = DEFAULTS / "roles"
 DEFAULT_PRESET = "default"
 
-VERDICTS = ("go", "no_go", "pass", "fail", "done", "escalate")
+VERDICTS = ("go", "no_go", "pass", "fail", "done", "escalate", "split")
 POSITIVE = ("go", "pass", "done")
 NEGATIVE = ("no_go", "fail")
 ESCALATE = "escalate"
+SPLIT = "split"
+TRIGGERS = (SPLIT,)               # a triggered role starts from the result of the same name
+NO_ROUTE = (ESCALATE, SPLIT)
 POOL_RULES = ("least_busy", "other_account")   # `assign.pick_pair`: the least busy pool; a pool other than the writer's
 ON_LIMITS = ("owner_item",)
 NEXT = "next"
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
-KEYS = {"brief", "pool_rule", "model", "effort", "enabled", "after", "verdicts", "on", "round_limit", "on_limit"}
+KEYS = {"brief", "pool_rule", "model", "effort", "enabled", "after", "verdicts", "on", "round_limit", "on_limit",
+        "trigger"}
 DEFAULT_ROUND_LIMIT = 3
 
 
@@ -57,12 +64,14 @@ class Role:
     on: dict = field(default_factory=dict)
     round_limit: int = DEFAULT_ROUND_LIMIT
     on_limit: str = "owner_item"
+    trigger: str | None = None
 
 
 @dataclass(frozen=True)
 class Outcome:
     """What a role's result leads to. `kind`: `route` (start `role`), `retry` (run `role` again), `done` (the graph is
-    finished), `escalate` (wake the orchestrator), `owner_item` (the owner decides). `failed`: the attempt counts
+    finished), `escalate` (wake the orchestrator), `split` (start the triggered role `role`, which splits the card),
+    `owner_item` (the owner decides). `failed`: the attempt counts
     against the role's round limit."""
     kind: str
     role: str | None = None
@@ -73,9 +82,14 @@ class Outcome:
 class Graph:
     name: str
     roles: dict   # role name -> Role, in the order of the chain of `after`
+    outside: dict = field(default_factory=dict)   # role name -> Role of the roles a result triggers, not in the chain
 
     def role(self, name):
-        return self.roles[name]
+        return self.roles[name] if name in self.roles else self.outside[name]
+
+    def triggered(self, trigger):
+        """The enabled role a result named `trigger` starts, None when the preset has none."""
+        return next((role for role in self.outside.values() if role.trigger == trigger and role.enabled), None)
 
     def enabled(self):
         return tuple(role for role in self.roles.values() if role.enabled)
@@ -86,6 +100,8 @@ class Graph:
     def successor(self, name):
         """The enabled role after `name` in the chain (skipping disabled ones), None at the end."""
         names = list(self.roles)
+        if name not in names:
+            return None
         for follower in names[names.index(name) + 1:]:
             if self.roles[follower].enabled:
                 return self.roles[follower]
@@ -93,13 +109,13 @@ class Graph:
 
     def resolved(self, name):
         """`name` itself when enabled, else the enabled role that takes its place (None: the graph ends there)."""
-        role = self.roles[name]
+        role = self.role(name)
         return role if role.enabled else self.successor(name)
 
     def route(self, name, verdict):
         """The role the verdict of role `name` starts: None ends the graph. A role with no `on` entry for a positive
         verdict leads to its successor; `escalate` leads nowhere (the caller wakes the orchestrator)."""
-        target = self.roles[name].on.get(verdict, NEXT)
+        target = self.role(name).on.get(verdict, NEXT)
         return self.successor(name) if target == NEXT else self.resolved(target)
 
 
@@ -133,6 +149,11 @@ def parse_role(preset, name, spec):
         raise role_error(preset, f"{where}: round_limit is a positive integer, not {limit!r}")
     if type(spec.get("enabled", True)) is not bool:
         raise role_error(preset, f"{where}: enabled is true or false, not {spec['enabled']!r}")
+    trigger = spec.get("trigger")
+    if trigger is not None and trigger not in TRIGGERS:
+        raise role_error(preset, f"{where}: trigger is one of {', '.join(TRIGGERS)}, not {trigger!r}")
+    if trigger is not None and "after" in spec:
+        raise role_error(preset, f"{where}: a role triggered by {trigger} is outside the chain and has no `after`")
     for key in ("model", "effort", "after"):
         if key in spec and not (isinstance(spec[key], str) and spec[key].strip()):
             raise role_error(preset, f"{where}: {key} is a non-empty string, not {spec[key]!r}")
@@ -142,8 +163,9 @@ def parse_role(preset, name, spec):
     for verdict, target in on.items():
         if verdict not in verdicts:
             raise role_error(preset, f"{where}: on names {verdict!r}, which is not one of its verdicts")
-        if verdict == ESCALATE:
-            raise role_error(preset, f"{where}: escalate has no route in `on`: it wakes the orchestrator")
+        if verdict in NO_ROUTE:
+            raise role_error(preset, f"{where}: {verdict} has no route in `on`: " + (
+                "it wakes the orchestrator" if verdict == ESCALATE else "it starts the role triggered by split"))
         if not (isinstance(target, str) and target.strip()):
             raise role_error(preset, f"{where}: on.{verdict} is `next` or a role's name, not {target!r}")
     for verdict in NEGATIVE:
@@ -151,16 +173,17 @@ def parse_role(preset, name, spec):
             raise role_error(preset, f"{where}: verdict {verdict} needs a route: on.{verdict} = <role>")
     return Role(name=name, brief=brief.strip(), verdicts=tuple(verdicts), pool_rule=pool_rule,
                 model=spec.get("model"), effort=spec.get("effort"), enabled=spec.get("enabled", True),
-                after=spec.get("after"), on=dict(on), round_limit=limit, on_limit=on_limit)
+                after=spec.get("after"), on=dict(on), round_limit=limit, on_limit=on_limit, trigger=trigger)
 
 
-def chain(preset, parsed):
-    """The roles in the order of `after`; refused: a missing role, a cycle, two roles after one predecessor."""
+def chain(preset, parsed, outside=()):
+    """The roles in the order of `after`; refused: a missing role, a cycle, two roles after one predecessor.
+    `outside` names the roles that are not in the chain: an `on` route may lead to them."""
     for role in parsed.values():
         if role.after is not None and role.after not in parsed:
             raise role_error(preset, f"role {role.name} comes after {role.after!r}, which is not a role of the preset")
         for verdict, target in role.on.items():
-            if target != NEXT and target not in parsed:
+            if target != NEXT and target not in parsed and target not in outside:
                 raise role_error(preset, f"role {role.name}: on.{verdict} names {target!r}, which is not a role of the preset")
     for role in parsed.values():
         seen, at = {role.name}, role.after
@@ -192,9 +215,18 @@ def parse_graph(preset, table):
     for name in table:
         if not NAME.fullmatch(name):
             raise role_error(preset, f"role name {name!r} is lowercase letters, digits, - and _")
-    graph = Graph(preset, chain(preset, {name: parse_role(preset, name, spec) for name, spec in table.items()}))
+    parsed = {name: parse_role(preset, name, spec) for name, spec in table.items()}
+    outside = {name: role for name, role in parsed.items() if role.trigger}
+    in_chain = {name: role for name, role in parsed.items() if name not in outside}
+    if not in_chain:
+        raise role_error(preset, "no role is in the chain: every role is triggered")
+    graph = Graph(preset, chain(preset, in_chain, outside), outside)
     if not graph.enabled():
         raise role_error(preset, "no role is enabled")
+    for role in parsed.values():
+        if SPLIT in role.verdicts and graph.triggered(SPLIT) is None:
+            raise role_error(preset, f"role {role.name} can end with `{SPLIT}`, but no enabled role has "
+                                     f'`trigger = "{SPLIT}"` to take the card on')
     return graph
 
 
@@ -222,7 +254,7 @@ def brief_path(role, repo):
 
 
 def check_briefs(graph, repo):
-    for role in graph.roles.values():
+    for role in (*graph.roles.values(), *graph.outside.values()):
         if brief_path(role, repo) is None:
             raise role_error(graph.name, f"role {role.name}: brief {role.brief} is neither in the config repository nor "
                                          "a shipped default")
@@ -242,6 +274,8 @@ def decide(graph, name, metadata, failures=0):
         return Outcome("retry", name, failed=True)
     if verdict == ESCALATE:
         return Outcome("escalate")
+    if verdict == SPLIT:
+        return Outcome(SPLIT, graph.triggered(SPLIT).name)
     negative = verdict in NEGATIVE
     if negative and failures + 1 > role.round_limit:
         return Outcome("owner_item", failed=True)
