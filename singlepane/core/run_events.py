@@ -77,14 +77,34 @@ class Handlers:
         return handled
 
     def hand_back(self, project, state_dir, s):
-        if s["phase"] not in ENDED or s.get("status_restored"):
+        """The writes a run still owes its card: the merge's, or the status of the claim of a run that ended without
+        a merge. A write that fails stays owed, and the next sweep of the run (`owes`) tries again."""
+        if not owes(project, s):
             return
         try:
             tracker = self.tracker_for(project)
-            if tracker is not None:
-                status_journal.restore(project, state_dir, tracker, s)
-        except Exception as error:      # the tracker is not the run's to stop; the next event tries again
-            alarms.report(f"{s['id']}: the card's status was not given back ({error})")
+            if tracker is None:
+                return
+            if s.get("status_owed"):
+                kanban_run.move(project, tracker, s, s["status_owed"]["event"], state_dir=state_dir)
+            else:
+                status_journal.restore(project, state_dir, tracker, s, restoring_setter(project, tracker, s),
+                                       self.restore_gate(project, tracker, s))
+        except Exception as error:      # the tracker is not the run's to stop; the next sweep tries again
+            alarms.report(f"{s['id']}: the card's status was not written ({error})")
+
+    def restore_gate(self, project, tracker, s):
+        """The owner's gate of a GitHub project's status writes (`tracker_move`) asks before the card is given back."""
+        if not projection.applies(project):
+            return None
+        gate, number = self.use("gate"), kanban_run.card_number(s)
+
+        def permit(status):
+            return gate(project.name, projection.ACTION, f"{project.name}/{s['id']}/restored@{status}",
+                        title=f"Move #{number} to {status}?",
+                        question=f"{s['id']}: the run ended without a merge; moving #{number} back to «{status}». "
+                                 "Yes writes it.", link=None)
+        return permit
 
     # ---- what every handler starts with
 
@@ -269,7 +289,7 @@ class Handlers:
         emit = lambda kind, subject, **data: events.append(state_dir, events.event(
             "reconcile", kind, project.name, subject, {**data, "generation": generation}, run=s["id"]))
         if s["phase"] in ENDED:
-            return
+            return                      # a write it still owes is made by `hand_back`, after this handler
         if s["phase"] == "MERGED":      # a finished run: only a projection of its merge that still waits is resumed
             if pending_projection(project, state_dir, s):
                 emit("run.resume", subject_of(s))
@@ -287,6 +307,24 @@ class Handlers:
             emit("board.task_done", f"board:{task}", task=task)
             return
         emit("run.resume", subject_of(s))
+
+
+def owes(project, s):
+    """Whether the run still owes its card a status write (see `Handlers.hand_back`)."""
+    return bool(s.get("status_owed")) or status_journal.owes_restore(project, s, s.get("phase") in ENDED)
+
+
+def restoring_setter(project, tracker, s):
+    """How a local delivery gives the card back: the executor's claim is released into the status of the claim."""
+    if project.delivery != "local":
+        return None
+    from . import handoff, local_delivery
+    port = handoff.build(tracker, project)
+    settle = getattr(port, "settle", None)
+    if settle is None:
+        return None
+    number, executor = kanban_run.card_number(s), s.get("executor") or local_delivery.executor_of(s["id"])
+    return lambda status: settle(number, status, executor)
 
 
 def subject_of(s):
@@ -320,7 +358,7 @@ def enqueue_reconcile(projects, state_dir_of, generation=None):
         state_dir = state_dir_of(project.repo)
         for path in kanban_run.run_files(state_dir):
             s = json.loads(path.read_text())
-            if s.get("phase") in ENDED:
+            if s.get("phase") in ENDED and not owes(project, s):
                 continue
             record = events.event("reconcile", "reconcile.subject", project.name, subject_of(s),
                                   {"generation": generation}, run=s.get("id") or path.stem)

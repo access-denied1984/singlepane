@@ -71,25 +71,34 @@ starts `events run` detached.
 A run keeps the writes of its card's status in its own file (`core/status_journal.py`), so singlepane's writes are told
 apart from changes made by people during the run:
 
-- `intent_at_claim`: the card's status at the claim. A run that ends without a merge (`DECLINED`, `NO_CHANGES`, `SYNCED`,
-  `PREPARE_FAILED`) puts the card back to it, once (`status_restored`). A run without it (started before the journal)
-  leaves the status untouched and opens the owner item `status:no-intent`.
+- `intent_at_claim`: the card's status at the claim (for a local delivery, read before the executor's claim moves the
+  card). A run that ends without a merge (`DECLINED`, `NO_CHANGES`, `SYNCED`, `PREPARE_FAILED`) puts the card back to
+  it, once (`status_restored`); a local delivery gives it back by releasing the executor into it. A run without it
+  (started before the journal) leaves the status untouched and opens the owner item `status:no-intent`.
 - `status_write`: `{pending_status, previous_status, event}`, stored before each write and cleared after it;
   `last_written_status` is set after. A marker still there belongs to an interrupted write, and the next write reads the
   tracker: it shows `pending_status` (the write landed: confirmed), `previous_status` (it did not: cleared, the status is
-  recomputed) or another status (a human change).
-- A human move to the intent (`ready`, `idea`, To Do, or the project's `takeable`/`idea` events) or a close opens the
-  owner item `status:<status>` ("stop run X?") and holds the run's status writes; the run never stops itself. The hold ends when
-  the item is closed or the card is moved again. A human move to another execution status is recorded and the next event's
-  status is written over it. The `merged` event (`statuses.events.merged`) is always written.
+  recomputed) or another status (a human change). A card that cannot be read at that moment is not written and its
+  marker is not replaced (`deferred`): the write waits until the tracker can be read.
+- A human move to the intent (`ready`, `idea`, To Do, or the project's `takeable`/`idea` events) or a close opens an
+  owner item `status:<status>:<n>` ("stop run X?"; `n` counts the run's human changes, so each one is a question of its
+  own) and holds the run's status writes; the run never stops itself. The hold ends when the item is closed, or the
+  card is moved again. A run that ended while held keeps its restore for the answer. A human move to another execution
+  status is recorded and the next event's status is written over it. The `merged` event (`statuses.events.merged`) is
+  always written.
+- A write that must land (the merge's, and the restore of a run that ended) is owed until the tracker has it: the run
+  keeps `status_owed` or stays unrestored, and the reconcile sweep includes it even when its phase is over, so a
+  restart or a tracker that was down does not drop it.
 - `history: [{at, event, before, after, by}]`, `by` being `singlepane`, `human` or `unknown`; an event name with a suffix
-  (`:confirmed`, `:lost`, `:human`, `:race`) is a decision about the write of that event. Human changes and races are listed
-  by `singlepane status` and in `singlepane kanban show <run>`.
+  (`:confirmed`, `:lost`, `:human`, `:race`) is a decision about the write of that event. Human changes and races are
+  listed by `singlepane status`.
 
-Known limit K1: the tracker has no conditional write ("set the status only if it is still X"). A card changed between our
-read and our write is overwritten. The read-back after each write catches it as an `unknown` entry (`:race`) in the history,
-and the next event sees the card differing from `last_written_status` and treats it as a human change. The change itself is
-not prevented.
+The journal covers every path that writes the card's status: the project's generic status move (`kanban_run.move`), the
+GitHub projection (`projection.process`, with its gate and stored state kept), and the local delivery (its claim stores the
+intent; its finish and the restore go through the handoff port, with the journal around them).
 
-The journal covers the project's generic status move (`kanban_run.move`). The GitHub projection keeps its own stored
-state (`projection.py`), and the local delivery's claim and finish go through the handoff port; neither writes this journal.
+Known limit K1: the tracker has no conditional write ("set the status only if it is still X"). A card changed by a human
+between our read and our write is overwritten, and nothing shows it afterwards: the read-back sees only our own status.
+What the journal can see is a change that lands after our write and before our read-back (`:race`, by `unknown`), and the
+next event, which finds the card differing from `last_written_status` and treats it as a human change. The change itself
+is not prevented.

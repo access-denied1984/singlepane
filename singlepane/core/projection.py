@@ -24,7 +24,7 @@ import json
 import re
 from pathlib import Path
 
-from . import alarms
+from . import alarms, status_journal
 from ..settings import config
 
 TRACKERS = ("github",)      # the trackers whose issues this module moves; the others keep `kanban_run.move` as it was
@@ -111,8 +111,10 @@ class UnconfirmedClose(Exception):
     """The issue is closed, but not shown to be closed as completed; read again before the next try."""
 
 
-def apply(tracker, record):
-    """Writes what the issue still lacks. Returns the state it ends in; a failure raises with `.step` named."""
+def apply(tracker, record, journal=None):
+    """Writes what the issue still lacks. Returns the state it ends in; a failure raises with `.step` named. With a
+    `journal` (status_journal.Projected) the status goes through the run's journal: a human change is told from ours
+    and the write is journaled, and a card the run's writes are held on (or that cannot be read now) stays pending."""
     number, status = record["issue"], record["status"]
     step = "read"
     try:
@@ -120,6 +122,8 @@ def apply(tracker, record):
         if issue.get("state") == "closed":
             reason = issue.get("state_reason")
             if status != TERMINAL:
+                if journal is not None:
+                    journal.closed()            # a human closed the card the run works on: the owner is asked
                 return SKIPPED                  # a late move never reopens
             if reason == "completed":
                 return DONE
@@ -128,7 +132,10 @@ def apply(tracker, record):
                                        "the terminal status")
             return SKIPPED                      # closed as not planned or a duplicate: not this projection's close
         step = "status"
-        if tracker.status(number) != status:
+        if journal is not None:
+            if journal.write(status) in (status_journal.HELD, status_journal.DEFERRED):
+                return PENDING
+        elif tracker.status(number) != status:
             tracker.set_status(number, status)
         if status == TERMINAL:
             step = "close"
@@ -153,9 +160,10 @@ def failed(project, state_dir, record, error):
     return PENDING
 
 
-def process(project, state_dir, tracker, number, gate):
+def process(project, state_dir, tracker, number, gate, run=None):
     """One step of the issue's stored projection: ask `tracker_move`, then write. Returns its state; `pending`
-    means it waits for an answer, a gate or a retry."""
+    means it waits for an answer, a gate or a retry. `run` is the run's record when the caller holds it (the journal
+    writes into that one), else it is read from its file."""
     record = load(state_dir, number)
     if record is None or record["state"] != PENDING:
         return record and record["state"]
@@ -184,7 +192,7 @@ def process(project, state_dir, tracker, number, gate):
     if verdict != "go":
         return PENDING
     try:
-        record["state"] = apply(tracker, record)
+        record["state"] = apply(tracker, record, status_journal.Projected.of(project, state_dir, tracker, record, run))
     except Exception as error:
         return failed(project, state_dir, record, error)
     record["diagnostic"] = None

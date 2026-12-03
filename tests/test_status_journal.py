@@ -19,8 +19,13 @@ class Tracker:
     def __init__(self, status="ready"):
         self.cards = {7: {"status": status, "state": "open"}}
         self.writes, self.lose, self.land, self.race = [], False, False, None
+        self.unread, self.on_read = False, None
 
     def status(self, number):
+        if self.unread:
+            raise OSError("tracker unreadable")
+        if self.on_read:
+            self.on_read()
         return self.cards[number]["status"]
 
     def issue(self, number):
@@ -43,7 +48,7 @@ class Tracker:
 
 @pytest.fixture
 def world(tmp_path):
-    project = config.Project(name="p", repo=str(tmp_path), key="SP", tracker="ctrln", delivery="pr",
+    project = config.Project(name="p", repo=str(tmp_path), key="SP", tracker="forgejo", delivery="pr",
                              statuses=dict(EVENTS))
     state = tmp_path / "state"
     run = {"id": "SP-7", "ref": "SP-7", "number": 7, "title": "T", "phase": "RUNNING", "tasks": []}
@@ -70,7 +75,7 @@ def write(world, tracker, event, run=None):
 
 
 def history(state):
-    return [(h["event"], h["before"], h["after"], h["by"]) for h in reload(state)["history"]]
+    return [(h["event"], h["before"], h["after"], h["by"]) for h in reload(state).get("history", [])]
 
 
 # ---- the claim and the journal of a write
@@ -189,7 +194,7 @@ def test_after_a_failed_write_and_a_human_move_to_the_intent_the_run_is_held(wor
         write(world, tracker, "started")
     tracker.human("idea")
     assert write(world, tracker, "pr_open") == "held"
-    assert tracker.writes == [] and [i["id"] for i in items(world[1])] == ["status:idea"]
+    assert tracker.writes == [] and [i["id"] for i in items(world[1])] == ["status:idea:1"]
 
 
 # ---- human changes
@@ -222,7 +227,7 @@ def test_a_human_close_asks_the_owner_and_writes_nothing(world):
     write(world, tracker, "started")
     tracker.human("working", state="closed")
     assert write(world, tracker, "pr_open") == "held"
-    assert tracker.writes == ["working"] and [i["id"] for i in items(world[1])] == ["status:closed"]
+    assert tracker.writes == ["working"] and [i["id"] for i in items(world[1])] == ["status:closed:1"]
     assert history(world[1])[-1] == ("pr_open:human", "working", "closed", "human")
 
 
@@ -240,7 +245,7 @@ def test_the_run_writes_again_once_the_owner_has_closed_the_item(world):
     write(world, tracker, "started")
     tracker.human("idea")
     write(world, tracker, "pr_open")
-    Store(world[1]).mark("run:SP-7", "status:idea", "not_doing", "keep going")
+    Store(world[1]).mark("run:SP-7", "status:idea:1", "not_doing", "keep going")
     assert write(world, tracker, "pr_open") == "written"
     assert tracker.cards[7]["status"] == "review"
 
@@ -262,6 +267,35 @@ def test_a_race_between_the_read_and_the_write_shows_in_the_history_as_unknown(w
                                  ("started:race", "working", "blocked", "unknown")]
 
 
+def test_a_change_between_our_read_and_our_write_is_overwritten_and_not_seen_known_limit_k1(world):
+    tracker = Tracker("ready")
+
+    def human_writes_between():
+        tracker.on_read = None
+        tracker.human("blocked")
+        return None
+    reads = []
+    real = tracker.status
+
+    def status(number):
+        shown = real(number)               # the card as we read it, then a human changes it before our write
+        if not reads:
+            reads.append(shown)
+            tracker.cards[7]["status"] = "blocked"
+        return shown
+    tracker.status = status
+    write(world, tracker, "started")
+    assert tracker.cards[7]["status"] == "working"
+    assert history(world[1]) == [("started", "ready", "working", "singlepane")]      # nothing shows the lost change
+
+
+def test_a_change_landing_after_our_write_is_seen_by_the_read_back_not_by_a_blind_zone(world):
+    tracker = Tracker("ready")
+    tracker.race = "blocked"
+    write(world, tracker, "started")
+    assert ("started:race", "working", "blocked", "unknown") in history(world[1])
+
+
 def test_the_merge_writes_the_merged_status_even_over_a_human_close(world):
     tracker = Tracker("ready")
     write(world, tracker, "started")
@@ -270,7 +304,7 @@ def test_the_merge_writes_the_merged_status_even_over_a_human_close(world):
     assert tracker.cards[7]["status"] == "done" and items(world[1]) == []
 
 
-def test_a_tracker_that_cannot_be_read_is_written_without_a_journal_of_what_it_showed(world):
+def test_a_tracker_with_no_status_read_is_written_without_a_journal_of_what_it_showed(world):
     class Blind:
         moves = []
 
@@ -279,6 +313,54 @@ def test_a_tracker_that_cannot_be_read_is_written_without_a_journal_of_what_it_s
 
     assert write(world, Blind(), "started") == "written"
     assert Blind.moves == ["working"] and history(world[1])[0][3] == "singlepane"
+
+
+# ---- a card that cannot be read
+
+def write_after_loss(world, how):
+    """A first write that failed ("pending": it landed, "previous": it did not, "other": a human moved the card
+    meanwhile), then a read that fails, then the restart that reads the card."""
+    tracker = Tracker("ready")
+    tracker.land, tracker.lose = how == "pending", how != "pending"
+    with pytest.raises(OSError):
+        write(world, tracker, "started")
+    if how == "other":
+        tracker.human("blocked")
+    marker = dict(reload(world[1])["status_write"])
+    tracker.unread = True
+    assert write(world, tracker, "pr_open") == "deferred"
+    assert reload(world[1])["status_write"] == marker and history(world[1]) == []     # nothing written, nothing decided
+    assert tracker.writes == (["working"] if how == "pending" else [])
+    tracker.unread = False
+    return tracker
+
+
+def test_an_unreadable_card_keeps_a_pending_marker_and_the_restart_confirms_it(world):
+    tracker = write_after_loss(world, "pending")
+    assert write(world, tracker, "pr_open") == "written"
+    assert history(world[1]) == [("started:confirmed", "ready", "working", "singlepane"),
+                                 ("pr_open", "working", "review", "singlepane")]
+
+
+def test_an_unreadable_card_keeps_a_previous_marker_and_the_restart_recomputes(world):
+    tracker = write_after_loss(world, "previous")
+    assert write(world, tracker, "pr_open") == "written"
+    assert history(world[1]) == [("started:lost", "ready", "ready", "singlepane"),
+                                 ("pr_open", "ready", "review", "singlepane")]
+
+
+def test_an_unreadable_card_keeps_an_other_marker_and_the_restart_sees_a_human_change(world):
+    tracker = write_after_loss(world, "other")
+    assert write(world, tracker, "pr_open") == "written"
+    assert history(world[1]) == [("started:human", "ready", "blocked", "human"),
+                                 ("pr_open", "blocked", "review", "singlepane")]
+
+
+def test_a_card_that_cannot_be_read_is_never_written_blind(world):
+    tracker = Tracker("ready")
+    tracker.unread = True
+    assert write(world, tracker, "started") == "deferred"
+    assert tracker.writes == [] and reload(world[1]).get("status_write") is None
 
 
 # ---- the end of a run without a merge
@@ -413,3 +495,126 @@ def test_the_status_command_prints_the_changes_of_each_project(world, monkeypatc
     lines = cli.card_status_lines(SimpleNamespace(projects={"p": project}))
     assert lines[0].startswith("p/SP-7: card status held at «idea»")
     assert any("pr_open:human working -> idea by human" in line for line in lines)
+
+
+# ---- the end of a run: old runs, holds, and a write that is owed
+
+def end(world, phase="DECLINED"):
+    kanban_run.write(world[1], reload(world[1]), phase=phase)
+
+
+def sweep(world, tracker):
+    """One reconcile sweep as the dispatcher runs it: an event for each run that is not over (or still owes a write),
+    handled by the real handlers."""
+    project, state, _ = world
+    handlers = run_events.Handlers([project], lambda repo: state, lambda p: tracker, lambda *a, **k: None)
+    sent = run_events.enqueue_reconcile([project], lambda repo: state)
+    for record in sent:
+        handlers.table()["reconcile.subject"](record)
+    return sent
+
+
+def test_a_run_file_of_before_the_journal_has_none_of_its_fields_and_asks_the_owner_when_it_ends(world):
+    project, state, s = world
+    tracker = Tracker("working")
+    assert not {"intent_at_claim", "last_written_status", "status_write", "history"} & set(reload(state))
+    end(world)
+    assert status_journal.restore(project, state, tracker, reload(state)) == "held"
+    assert tracker.cards[7]["status"] == "working" and tracker.writes == []
+    assert [i["id"] for i in items(state)] == ["status:no-intent"]
+
+
+def test_the_sweep_asks_the_owner_about_an_old_run_once(world):
+    tracker = Tracker("working")
+    end(world)
+    assert len(sweep(world, tracker)) == 1
+    assert [i["id"] for i in items(world[1])] == ["status:no-intent"] and tracker.writes == []
+    assert sweep(world, tracker) == []
+
+
+def test_a_run_that_ended_while_held_waits_for_the_owner_and_then_gives_the_intent_back(world):
+    project, state, s = world
+    tracker = Tracker("ready")
+    claimed(world, tracker)
+    tracker.human("idea")
+    assert write(world, tracker, "pr_open") == "held"
+    end(world)
+    assert status_journal.restore(project, state, tracker, reload(state)) == "held"
+    assert not reload(state).get("status_restored") and tracker.writes == ["working"]
+    assert len(sweep(world, tracker)) == 1                    # an ended run that is held is swept again
+    Store(state).mark("run:SP-7", "status:idea:1", "not_doing", "the card stays with the run")
+    assert status_journal.restore(project, state, tracker, reload(state)) == "written"
+    assert tracker.cards[7]["status"] == "ready" and reload(state)["status_restored"] is True
+    assert sweep(world, tracker) == []
+
+
+def test_a_run_that_ended_after_a_human_close_the_owner_answered_does_not_reopen_the_card(world):
+    project, state, s = world
+    tracker = Tracker("ready")
+    claimed(world, tracker)
+    tracker.human("working", state="closed")
+    write(world, tracker, "pr_open")
+    end(world)
+    Store(state).mark("run:SP-7", "status:closed:1", "not_doing", "closed on purpose")
+    assert status_journal.restore(project, state, tracker, reload(state)) == "unchanged"
+    assert tracker.writes == ["working"] and reload(state)["status_restored"] is True
+
+
+def test_a_new_change_to_a_status_the_owner_already_answered_for_is_a_new_question(world):
+    tracker = Tracker("ready")
+    write(world, tracker, "started")
+    tracker.human("idea")
+    write(world, tracker, "pr_open")
+    Store(world[1]).mark("run:SP-7", "status:idea:1", "not_doing", "go on")
+    assert write(world, tracker, "pr_open") == "written"
+    tracker.human("idea")
+    assert write(world, tracker, "fix") == "held"
+    assert [(i["id"], i["status"]) for i in items(world[1])] == [("status:idea:1", "not_doing"), ("status:idea:2", "open")]
+
+
+@pytest.mark.parametrize("how", ["pending", "previous", "other"])
+def test_a_restore_that_failed_is_tried_again_by_the_sweep_after_a_restart(world, how):
+    project, state, s = world
+    tracker = Tracker("ready")
+    claimed(world, tracker)
+    end(world)
+    tracker.land, tracker.lose = how == "pending", how != "pending"
+    sweep(world, tracker)                                       # the restore write fails: the run stays unrestored
+    assert not reload(state).get("status_restored") and reload(state)["status_write"]["event"] == "restored"
+    if how == "other":
+        tracker.human("blocked")
+    assert len(sweep(world, tracker)) == 1                      # after a restart the run is swept again
+    assert tracker.cards[7]["status"] == "ready" and reload(state)["status_restored"] is True
+    assert reload(state).get("status_write") is None
+    kinds = [h["event"] for h in reload(state)["history"]]
+    assert {"pending": "restored:confirmed", "previous": "restored:lost", "other": "restored:human"}[how] in kinds
+
+
+@pytest.mark.parametrize("how", ["pending", "previous", "other"])
+def test_a_merge_write_that_failed_is_owed_and_made_by_the_sweep_after_a_restart(world, how):
+    project, state, s = world
+    tracker = Tracker("ready")
+    claimed(world, tracker)
+    tracker.land, tracker.lose = how == "pending", how != "pending"
+    kanban_run.write(state, reload(state), phase="MERGED")
+    kanban_run.move(project, tracker, reload(state), "merged", state_dir=state)       # the failure is swallowed
+    assert reload(state)["status_owed"] == {"event": "merged", "slug": "done"}
+    if how == "other":
+        tracker.human("blocked")
+    assert len(sweep(world, tracker)) == 1
+    assert tracker.cards[7]["status"] == "done" and reload(state).get("status_owed") is None
+    kinds = [h["event"] for h in reload(state)["history"]]
+    assert {"pending": "merged:confirmed", "previous": "merged:lost", "other": "merged:human"}[how] in kinds
+
+
+def test_a_merge_whose_card_cannot_be_read_stays_owed_until_it_can(world):
+    project, state, s = world
+    tracker = Tracker("ready")
+    claimed(world, tracker)
+    kanban_run.write(state, reload(state), phase="MERGED")
+    tracker.unread = True
+    kanban_run.move(project, tracker, reload(state), "merged", state_dir=state)
+    assert reload(state)["status_owed"] and tracker.writes == ["working"]
+    tracker.unread = False
+    sweep(world, tracker)
+    assert tracker.cards[7]["status"] == "done" and reload(state).get("status_owed") is None

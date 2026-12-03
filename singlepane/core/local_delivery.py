@@ -29,9 +29,10 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import handoff, item_gate, kanban_run
+from . import handoff, item_gate, kanban_run, status_journal
 from .language import say
 from ..adapters.github.git_tools import git
+from ..settings import config
 
 LOCK_WAIT = 600          # seconds a merge waits for `integration.lock`, as the runbook's `flock -w 600`
 POLL = 0.1
@@ -159,10 +160,11 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
     with exclusive(kanban_run.runs_dir(state_dir) / f"{run_id}.start.lock", LOCK_WAIT):
         if (kanban_run.runs_dir(state_dir) / f"{run_id}.json").exists():
             raise kanban_run.KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
+        intent = status_journal.read(tracker, number)       # before the claim moves the card: the status to give back
         look, batch = take(project, number, run_id, port)
         made = {}              # filled by `worktree add` itself, once it succeeded: the only proof of ownership
         try:
-            return make(trailer=look.reference, executor=executor_of(run_id), made=made, batch=batch)
+            return make(trailer=look.reference, executor=executor_of(run_id), made=made, batch=batch, intent=intent)
         except BaseException as failure:
             give_back(project, state_dir, run_id, number, port, made, failure)
             raise
@@ -526,6 +528,18 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
     return settle(project, state_dir, s, tracker, notify, qa)
 
 
+def finish(project, state_dir, s, tracker, port, executor):
+    """The merge's write of the card, journaled: `port.finish` is the write and runs every time (it finishes what a
+    stopped one left); a card whose status cannot be read now stays pending like any other stopped write."""
+    merged = getattr(port, "merged", None) or config.status_event(project.statuses, "merged")
+    if not merged:
+        return port.finish(s["number"], executor)
+    outcome = status_journal.write_status(project, state_dir, tracker, s, "merged", merged,
+                                          setter=lambda _: port.finish(s["number"], executor))
+    if outcome == status_journal.DEFERRED:
+        raise handoff.HandoffError(f"#{s['number']}: the card's status cannot be read now, so nothing was written")
+
+
 def settle_live(project, state_dir, s, tracker, notify, qa):
     """The status of a merged card with a live step: `merged` once the step `qa` has passed: before the merge, or on
     the merged head after it. Until then the card stays with its executor."""
@@ -537,7 +551,7 @@ def settle_live(project, state_dir, s, tracker, notify, qa):
                                           step_of(project, state_dir, s, tracker, qa), s["branch"], s["merged"])
             if verdict is None:
                 return phase
-        port.finish(s["number"], executor)
+        finish(project, state_dir, s, tracker, port, executor)
     except handoff.HandoffError as error:
         if s.get("status_error") != str(error):
             s["status_error"] = str(error)
@@ -560,7 +574,7 @@ def settle(project, state_dir, s, tracker, notify, qa=None):
         return settle_live(project, state_dir, s, tracker, notify, qa)
     port = handoff.build(tracker, project)
     try:
-        port.finish(s["number"], s.get("executor") or executor_of(s["id"]))
+        finish(project, state_dir, s, tracker, port, s.get("executor") or executor_of(s["id"]))
     except handoff.HandoffError as error:
         if s.get("status_error") != str(error):
             s["status_error"] = str(error)
