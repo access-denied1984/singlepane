@@ -19,7 +19,7 @@ def test_tick_discards_pending_reviews_even_when_all_projects_are_off(tmp_path):
          patch.object(cli, 'doctor_pass', return_value={'stop': False, 'problems': []}), \
          patch.object(cli.modes, 'allowed', return_value=(0, '')), patch.object(cli, 'start_pr_fixes', return_value=0), \
          patch.object(cli.colleague_reviews, 'gh_head') as head:
-        cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json')
+        cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json', config_path=tmp_path / 'machine.toml')
     assert json.loads(drafts.read_text()) == []
     head.assert_not_called()
 
@@ -34,7 +34,7 @@ def test_tick_runs_colleague_reviews_when_any_project_enables_it(tmp_path):
          patch.object(cli.modes, 'allowed', return_value=(0, '')), \
          patch.object(cli, 'start_pr_fixes', return_value=0), \
          patch.object(cli.colleague_reviews, 'run') as run:
-        cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json')
+        cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json', config_path=tmp_path / 'machine.toml')
     run.assert_called_once()
 
 
@@ -53,7 +53,7 @@ def test_tick_reads_background_jobs_for_each_project(tmp_path):
          patch.object(cli, 'start_pr_fixes', return_value=0), \
          patch.object(cli, 'pin_comments', return_value=[]) as pin, \
          patch.object(cli, 'sync_stacks', return_value={}) as sync:
-        cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json')
+        cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json', config_path=tmp_path / 'machine.toml')
     assert [(call.args[0].name, call.args[1]) for call in pin.call_args_list] == [('a', False)]
     assert [call.args[1].name for call in sync.call_args_list] == ['b']
 
@@ -79,8 +79,10 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
         controls.update(controls_file, policy={'priority': ['cards', 'pr_fixes']})
     events = []
     counts = {'a': initial, 'b': 0}
-    def fixes(machine, budget, notify, mode, project=None):
+    def feed(machine, mode, project=None, seen=None):
         events.append(('collect', project))
+        return []
+    def fixes(machine, budget, notify, mode, project=None, detected=None):
         if budget:
             events.append(('fix', project))
             counts[project] += 1
@@ -99,7 +101,7 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
                (cli, 'state_dir_of', lambda repo: __import__('pathlib').Path(repo)),
                (cli, 'active_runs', lambda machine, project=None: sum(counts.values()) if project is None else counts[project]),
                (cli, 'doctor_pass', lambda *a: {'stop': False, 'problems': []}),
-               (cli, 'start_pr_fixes', fixes), (cli, 'tracker_for', lambda p: None),
+               (cli, 'start_pr_fixes', fixes), (cli, 'feed_pr_fixes', feed), (cli, 'tracker_for', lambda p: None),
                (cli, 'pick_pair', lambda *a: ('w', 'r')),
                (cli.planning, 'build_port', lambda p: object()),
                (cli.planning, 'plan', lambda *a, **kw: planned),
@@ -112,6 +114,6 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
     with ExitStack() as stack:
         for obj, name, value in patches:
             stack.enter_context(patch.object(obj, name, value))
-        cli.run_tick(machine, lambda text: None, False, tmp_path / 'mode.json')
+        cli.run_tick(machine, lambda text: None, False, tmp_path / 'mode.json', config_path=tmp_path / 'machine.toml')
     assert [event for event in events if event[0] != 'collect'] == expected
     assert {name for kind, name in events if kind == 'collect'} == {'a', 'b'}
