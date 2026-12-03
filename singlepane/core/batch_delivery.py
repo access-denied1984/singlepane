@@ -294,8 +294,10 @@ def require_order(view, order="epic"):
 
 
 def checker_of(view, order="epic"):
-    """The last card in the merge order: it delivers the batch."""
-    return in_order(view.members, order)[-1]
+    """The last open card in the merge order delivers the batch; a closed card cannot be taken, so it never does (when
+    every member is closed, the last one stands, as before)."""
+    ordered = in_order(view.members, order)
+    return next((member for member in reversed(ordered) if member.open), ordered[-1])
 
 
 def waiting_members(repo, view, branch, target, order="epic"):

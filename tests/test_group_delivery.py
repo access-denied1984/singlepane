@@ -103,6 +103,28 @@ class MemberOrder(GroupCase):
             project={"grouping": {"order": "number"}}, project_name="a"))
         self.assertEqual(local_delivery.batch_of(project, 1, "a-1", self.port)["branch"], BRANCH)
 
+    def test_the_batch_is_delivered_by_the_last_open_card_when_a_closed_blocker_is_the_last_by_number(self):
+        """Epic [3, 1]: 1 waits for 3, 3 is closed. By number the order is [1, 3]: the closed 3 cannot deliver, so the
+        open 1 does, from taking the card to the merge into the target."""
+        self.port.order = [3, 1]
+        self.port.cards[3].update(status="merged", open=False, holder=None)
+        for card in self.port.cards.values():
+            card["live"] = False        # no QA block: the plain delivery
+        project = SimpleNamespace(repo=self.repo, target="master", workflow=workflow.build(
+            project={"grouping": {"order": "number"}}, project_name="a"))
+        self.assertEqual(local_delivery.batch_of(project, 1, "a-1", self.port), {"branch": BRANCH, "checker": True})
+        tree = batch_delivery.open_checker(self.repo, self.port, 1, self.repo / ".worktrees" / "qa", branch=BRANCH,
+                                           target="master", order="number")
+        (tree / "x.py").write_text("x = 2\n")
+        git(tree, "add", "x.py")
+        git(tree, *ID, "commit", "-q", "-m", "feat: one\n\nTask: B.1 #1")
+        done = batch_delivery.deliver(self.repo, self.port, 1, branch=BRANCH, target="master", worktree=tree,
+                                      executor=EXECUTOR, identity=self.identity, utc=True, wait=0.3, order="number",
+                                      run_tests=lambda path: True, qa=self.check, gate=self.gate, deliveries={})
+        self.assertEqual(done.phase, "MERGED")
+        self.assertEqual(self.port.cards[1]["status"], "merged")
+        self.assertEqual(git(self.repo, "show", "master:x.py"), "x = 2")
+
     def test_a_card_is_not_taken_when_the_number_order_contradicts_the_blockers(self):
         self.port.order = [2, 1]
         project = SimpleNamespace(repo=self.repo, target="master", workflow=workflow.build(

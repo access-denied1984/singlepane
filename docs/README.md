@@ -150,8 +150,9 @@ other workflow keys: the shipped preset, `[defaults.workflow]`, the project's `[
   group branch. `none`: one card per delivery; no group, no group branch (`local_delivery.batch_of` returns no batch).
 - `[workflow.grouping] order = "epic" | "number"` (default `epic`): the order members merge into the group branch, the
   epic's order (its blockers, ties by number) or the card number. A member whose earlier open member is not in the group
-  yet waits; a closed member does not hold the next. With `number`, blockers that contradict the card numbers make the
-  members wait for each other: keep the two in agreement.
+  yet waits; a closed member does not hold the next. With `number`, blockers among the open cards that contradict the
+  card numbers would make the members wait for each other, so such a group is refused before any merge (a closed
+  blocker is not compared): keep the two in agreement. The open card last in the merge order delivers the group.
 
 The member merge (`group_delivery.merge_member`, run by `local_delivery.merge_into_group`) takes the group's own lock
 (`<git-common-dir>/group-locks/group-<branch>.lock`), then: the group head must be an ancestor of the member's head and
