@@ -15,7 +15,7 @@ from pathlib import Path
 
 import singlepane
 from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, report
-from .core import item_collection, language, run_events, status_journal, test_gate, orchestrator_skill
+from .core import item_collection, language, reconcile, run_events, status_journal, test_gate, orchestrator_skill
 from .core import events as event_inbox
 from .core.language import say
 from .accounts import assign, endpoint, usage
@@ -548,6 +548,64 @@ def repo_head(repo):
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
+def queue_closed(project, entry):
+    """True when the card of a queued card entry is closed in the tracker (the planning port reads it); a project whose
+    tracker cannot be planned from has nothing to say."""
+    try:
+        card = planning.build_port(project).card(entry["number"])
+    except planning.PortError:
+        return False
+    return not card.takeable and card.why == "closed"
+
+
+def queue_dropper(controls_file):
+    def drop(entry):
+        current = controls.load(controls_file)
+        controls.update(controls_file, queue=[e for e in current["queue"] if e != entry])
+    return drop
+
+
+def run_reconcile(machine, config_path, lock_fd=None):
+    """`singlepane reconcile`: what the timer runs. Under the tick's lock (a pass already running makes this one
+    unneeded), every live run and every queued entry gets a `reconcile.subject` of a new generation, the inbox is
+    dispatched, and then the rest of the pass the timer has always done: the ready cards start and the jobs run. The
+    pass stops and carries on in a new process when a delivery merged into this checkout (`run_tick`). The time it ran
+    is kept for the detection of a sleep."""
+    import fcntl
+    own = lock_fd is None
+    if own:
+        lock = _sweep_lock_path()
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("reconcile: a pass is already running")
+        return 0
+    try:
+        return run_tick(machine, notifier(machine), False, mode_path(config_path), lock_fd=lock_fd, config_path=config_path)
+    except Exception as error:
+        alarms.report(f"reconcile crashed: {type(error).__name__}: {error}")
+        return 1
+
+
+def run_timer(machine, show):
+    """`singlepane timer`: the cron job `harness-tick` on `reconcile_every` and the script that runs the reconcile;
+    with `--show`, the schedule it has now."""
+    wanted = reconcile.schedule_text(machine.reconcile_every)
+    try:
+        if show:
+            print(f"{reconcile.JOB}: {reconcile.current_schedule()} (wanted {wanted})")
+            return 0
+        reconcile.install_script()
+        reconcile.sync_timer(machine.reconcile_every)
+    except (reconcile.TimerError, OSError, subprocess.SubprocessError) as error:
+        print(f"harness: {error}", file=sys.stderr)
+        return 1
+    print(f"{reconcile.JOB}: {wanted}")
+    return 0
+
+
 def poll_cards(machine, mode_file, force=False, now=None):
     """The tracker poll of every project (core/card_poll.py): its `card.*` events go to the inbox when `poll_every` has
     passed since the last poll, or at once with `force` (after a watch fire). A project whose tracker cannot be read is
@@ -593,9 +651,12 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                        wake_review_limit=blocked_hook.wake_review_limit,
                                                 stop=moved if head_before is not None else None,
+                                                queue=controls.load(controls_path_of_mode(mode_file))["queue"],
+                                                entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
+            reconcile.record(config_path or config.default_path(), time.time())
         except Exception as error:
             alarms.report(f"delivery stopped: {type(error).__name__}: {error}")
             if not moved():
@@ -1313,6 +1374,11 @@ def main(argv=None):
     tick.add_argument("--dry-run", action="store_true", help="print what would start; deliver and start nothing")
     tick.add_argument("--json", action="store_true", help="with --dry-run: the queue as JSON, for the desktop tab")
     tick.add_argument("--lock-fd", type=int, help="file descriptor of a lock the caller took (held while the tick runs)")
+    reconcile_parser = commands.add_parser("reconcile", help="re-check every live run and queued entry through events, "
+                                           "dispatch them, then start the ready cards and run the jobs (what the timer runs)")
+    reconcile_parser.add_argument("--lock-fd", type=int, help="file descriptor of a lock the caller took (kept across a restart)")
+    timer = commands.add_parser("timer", help="set the cron job harness-tick to reconcile_every and the reconcile script")
+    timer.add_argument("--show", action="store_true", help="print the schedule the job has now")
     draft = commands.add_parser("review-draft", help="register a drafted review of a colleague's PR; it is posted "
                                 "after the owner's Yes (approval post_review)")
     draft.add_argument("--repo", required=True)
@@ -1550,6 +1616,10 @@ def main(argv=None):
             except Exception as error:
                 alarms.report(f"tick crashed: {type(error).__name__}: {error}")
                 return 1
+        if args.command == "reconcile":
+            return run_reconcile(machine, args.config, lock_fd=args.lock_fd)
+        if args.command == "timer":
+            return run_timer(machine, args.show)
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))
         if args.command == "controls":

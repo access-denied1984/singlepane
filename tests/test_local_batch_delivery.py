@@ -832,5 +832,82 @@ class Deliver(BatchCase):
         self.assertEqual(batch_delivery.classify(view(member(False), live=True), {"server"}), "before")      # the epic's QA block
 
 
+class StandStub:
+    """The stand adapter behind the real `BoardQa`: `release` answers from `answers`, one per call (the last repeats)."""
+
+    def __init__(self, *answers):
+        self.answers, self.released = list(answers), []
+
+    def release(self, id):
+        self.released.append(id)
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+class PassedQa(qa_step.BoardQa):
+    """The real BoardQa, its finalize and its stand included; only the live check itself answers `pass` at once."""
+
+    def __call__(self, head, stage):
+        return qa_step.Verdict(head, stage, "pass", "screens 1-3")
+
+
+class FinalizeThroughTheCaller(BatchCase):
+    """The stand's release after the merge, seen through `local_delivery.deliver_batch` -> `batch_delivery.deliver`:
+    an unconfirmed release is retried by the next pass, one that names cleanup blockers stops with the owner."""
+
+    def setUp(self):
+        from singlepane.core import kanban_run
+        from singlepane.settings import config
+
+        super().setUp()
+        self.both_in_batch()
+        tree = self.checker()
+        self.head = self.ref()
+        self.state_dir = batch_delivery.common_dir(self.repo) / "harness"
+        self.project = config.Project(name="acme", repo=self.repo, key="acme", commit_author=self.identity, utc=True,
+                                      deliveries=TABLE)
+        # the first member of the batch has a scenario of its own, so the check task's finalization runs; it holds no lease
+        kanban_run.save(self.state_dir, {"id": "acme-1", "number": 1, "worktree": str(tree), "qa": {}})
+        self.port.checkpoint = lambda number: "restore the data" if number == 1 else ""
+        self.run = {"id": "acme-3", "ref": "ACME-3", "title": "Check", "phase": "RUNNING", "number": 3,
+                    "worktree": str(tree), "target": "master", "executor": EXECUTOR,
+                    "batch": {"branch": BRANCH, "checker": True},
+                    "qa": {"sha": self.head, "stage": "after", "allocation": "a-1", "task": "t_qa"}}
+        kanban_run.save(self.state_dir, self.run)
+        self.notices = []
+
+    def pass_(self, stand):
+        def qa(project, state_dir, s):
+            return PassedQa(project, state_dir, s, scenario="", qa=None, stand=stand)
+
+        with (patch.object(local_delivery.handoff, "build", return_value=self.port),
+              patch.object(local_delivery.item_gate, "enforce", return_value=None)):
+            return local_delivery.deliver_batch(self.project, self.state_dir, self.run, None, self.notices.append,
+                                                self.head, gate=lambda *args, **kw: "go", qa=qa)
+
+    def test_an_unconfirmed_release_waits_settles_no_card_and_the_next_pass_finishes_without_a_second_merge(self):
+        stand = StandStub("unconfirmed", "released")
+        self.assertEqual(self.pass_(stand), "RUNNING")
+        self.assertEqual(stand.released, ["a-1"])
+        self.assertEqual((len(self.merges("master")), self.port.writes), (1, []))
+        self.assertIn("waiting", self.run)
+        self.assertNotIn("cleanup_blocked", self.run)
+        self.assertEqual(len(self.notices), 1)
+        merged = self.ref("master")
+        self.assertEqual(self.pass_(stand), "MERGED")
+        self.assertEqual(stand.released, ["a-1", "a-1"])
+        self.assertEqual((self.ref("master"), len(self.merges("master"))), (merged, 1))
+        self.assertEqual(sorted(number for number, status in self.port.writes if status == "merged"), [1, 2, 3])
+
+    def test_named_cleanup_blockers_stop_with_the_owner_once_and_settle_no_card(self):
+        stand = StandStub("blocked")
+        self.assertEqual(self.pass_(stand), "STATUS_PENDING")
+        self.assertEqual((len(self.merges("master")), self.port.writes), (1, []))
+        self.assertIn("cleanup blockers", self.run["cleanup_blocked"])
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(self.pass_(stand), "STATUS_PENDING")      # a repeat pass does not announce it again
+        self.assertEqual((len(self.notices), len(self.merges("master")), self.port.writes), (1, 1, []))
+        self.assertEqual(stand.released, ["a-1", "a-1"])
+
+
 if __name__ == "__main__":
     unittest.main()

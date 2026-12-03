@@ -100,7 +100,7 @@ class Tick:
     def move(self, repo):
         self.heads[str(Path(repo).resolve())] = 'h1'
 
-    def run(self, sweep, dry_run=False, lock_fd=None, **kw):
+    def run(self, sweep, dry_run=False, lock_fd=None, call=None, **kw):
         planned = SimpleNamespace(denied=False, ready=[1], prepared={}, titles={1: 'One'}, finished=[], waiting={}, cycles={})
 
         def build_port(project):
@@ -117,7 +117,8 @@ class Tick:
         def execv(path, argv):                  # the real call never returns
             self.execs.append((path, argv, list(self.inheritable_now())))
             raise Exec
-        patches = [(cli, 'poll_cards', lambda *a, **k: None),     # the card poll has its own tests (test_card_poll.py)
+        patches = [(cli.reconcile, 'record', lambda *a: None),       # never the real home's reconcile time
+                   (cli, 'poll_cards', lambda *a, **k: None),     # the card poll has its own tests (test_card_poll.py)
                    (cli, 'controls_path_of_mode', lambda mode: self.controls_file),
                    (cli, 'REVIEW_DRAFTS', self.tmp_path / 'pending.json'),   # never the real home's draft file
                    (cli, 'state_dir_of', lambda repo: self.tmp_path / 'state' / Path(repo).name),
@@ -138,7 +139,7 @@ class Tick:
             for obj, name, value in patches:
                 stack.enter_context(patch.object(obj, name, value))
             try:
-                return cli.run_tick(self.machine, lambda text: None, dry_run, self.tmp_path / 'mode.json', lock_fd=lock_fd, **kw)
+                return (call or cli.run_tick)(self.machine, lambda text: None, dry_run, self.tmp_path / 'mode.json', lock_fd=lock_fd, **kw)
             except Exec:
                 return None
 

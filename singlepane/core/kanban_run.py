@@ -1384,7 +1384,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
     body = pr_body(s['ref'], s.get('pr_link'), s['pr_text'], verify, s.get('pr_stacked'),
                    number=s.get('number') if projection.applies(project) else None,
-                   github=projection.applies(project))
+                   github=projection.applies(project), repo=project.repo)
     post("api", "-X", "PATCH", f"repos/{s['slug']}/pulls/{s['pr_number']}",
          "-f", f"body={body}", cwd=worktree)
     for login in s["reviewers"]:
@@ -1804,9 +1804,12 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     stacked = (", ".join(f"#{p['number']}" for p in s["stacked_prs"]) if s.get("stacked_prs")
                else pr_url(load(state_dir, s["parent"])) if s.get("parent") and base != latest_base else None)
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
-    body = pr_body(s["ref"], link, text, verify, stacked,
-                   number=s["number"] if projection.applies(project) else None,
-                   github=projection.applies(project), limitations=s.get("limitations") or ())
+    try:
+        body = pr_body(s["ref"], link, text, verify, stacked,
+                       number=s["number"] if projection.applies(project) else None,
+                   github=projection.applies(project), limitations=s.get("limitations") or (), repo=project.repo)
+    except KanbanError as error:
+        return verify_failed(project, state_dir, s, str(error), notify)
     changed = git(worktree, "diff", "--name-only", f"{s['base']}...HEAD").splitlines()
     areas = pr_rules.touched(changed, project.areas)
     url = open_pr(repo=worktree, base=base, head=s["branch"], title=title, body=body,
@@ -1826,10 +1829,39 @@ def pr_title(subject, ref):
     return f"{subject} [{ref}]"
 
 
-def pr_body(ref, link, summary, verify, stacked, number=None, github=False, limitations=()):
+OTHER_HOME_PATH = re.compile(r"/(?:home|Users)/[^/\s`'\")\]]+/")
+
+
+def paths_relative(text, repo):
+    """`text` with the clone's own path as the working directory (`.`) and the home directory as `~`."""
+    if repo:
+        repo = str(repo).rstrip("/")
+        text = re.sub(re.escape(repo) + r"/", "", text)
+        text = re.sub(re.escape(repo) + r"(?![\w-]|\.\w)", ".", text)
+    home = str(Path.home()).rstrip("/")
+    if home:
+        text = re.sub(re.escape(home) + r"(?![\w-]|[./]\w)", "~", text)
+    return text
+
+
+def local_paths_out(text, repo):
+    """`text` without the machine's paths (`paths_relative`); a path still under a home directory (another
+    project, another user) raises `KanbanError`: the PR text must not carry it."""
+    shortened = paths_relative(text, repo)
+    found = OTHER_HOME_PATH.search(shortened) or re.search(re.escape(str(Path.home()).rstrip("/")) + r"/", shortened)
+    if found:
+        raise KanbanError(f"The PR text carries a local path ({found.group(0)}…): write paths relative to the "
+                          "repository, not absolute ones.")
+    return shortened
+
+
+def pr_body(ref, link, summary, verify, stacked, number=None, github=False, limitations=(), repo=None):
     """The reviewed PR text with the harness's verified project check and stack notes. `number`: the issue the PR
     names by a plain mention. `github`: no closing keyword is left anywhere in the text (projection.mention),
-    whether or not the issue number is known."""
+    whether or not the issue number is known. `repo`: the project's clone; its path, the home directory and any
+    other local path are kept out of the text (`local_paths_out`)."""
+    summary = local_paths_out(summary, repo)
+    limitations = [{**note, "finding": local_paths_out(note["finding"], repo)} for note in limitations]
     summary = re.sub(r"\A\s*Title:[^\n]*\n", "", summary.strip() + "\n", count=1).strip()
     own = re.match(r"\[[^\]]*\]\(" + re.escape(link) + r"\)", summary) if link else None
     lines = [*([] if own else [f"[{ref}]({link})" if link else f"[{ref}]"]), *([f"Issue #{number}"] if number else []),
@@ -1843,6 +1875,7 @@ def pr_body(ref, link, summary, verify, stacked, number=None, github=False, limi
     if notes:
         lines += ["", "## Notes", *notes]
     body = "\n".join(lines)
+    body = paths_relative(body, repo)       # the project check may name a path of its own
     return projection.mention(body) if github or number else body
 
 
@@ -2250,7 +2283,8 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=
     """A PR of ours that GitHub would merge now (approved by `pr_approved`, checks and protection green, not a draft) and that sits
     on the release branch (the bottom of its stack): merged on the owner's Yes, or at once when merges are
     set to auto. The Yes holds for that head only. `reread()` is the PR as the forge shows it now: a head that moved while
-    the Yes was awaited is not merged, the approval is judged again for the new one (`merge.after_push`)."""
+    the Yes was awaited is not merged, the approval is judged again for the new one (`merge.after_push`). Returns True
+    when it merged the PR (the caller then records the merge)."""
     base = info.get("baseRefName") or ""
     flow = merge_condition.effective(project)
     if info.get("isDraft") or info.get("mergeStateStatus") != "CLEAN" or base != latest \
@@ -2272,12 +2306,13 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=
     write(state_dir, s, step="merging", expect="the forge to show the PR merged")
     merge(project.repo, info["number"], sha)
     notify(say("pr_merged", ref=s["ref"], title=s["title"], number=info["number"], base=base))
+    return True
 
 
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
           qa=None, wake=None, wake_stopped=None, wake_review_limit=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1,
-          schedule=None):
+          schedule=None, queue=(), entry_closed=None, drop_entry=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. Appends a `reconcile.subject` event for each run and dispatches the inbox
     (run_events.py): each run is handled by one dispatcher at a time, `workers` runs at once. `wake(run)` calls the
@@ -2285,9 +2320,12 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
     by the next sweep). `stop()` is asked after each event that was handled; when true the sweep returns at once with
     what it changed so far (the tick stops delivering with code a merge has replaced). `fast_forward(repo, branch)`
     brings the project's clone level with the remote after a verified merge into the target
-    (`clone_sync.fast_forward`)."""
+    (`clone_sync.fast_forward`). A `queue` entry (controls.json) of a project gets a `reconcile.subject` too:
+    `entry_closed(project, entry)` says whether the card of a queued card entry is closed, and `drop_entry(entry)` takes
+    such an entry out of the queue."""
     from . import run_events
-    return run_events.sweep(projects, state_dir_of, tracker_for, notify, workers=workers, stop=stop, schedule=schedule, open_pr=open_pr,
+    return run_events.sweep(projects, state_dir_of, tracker_for, notify, workers=workers, stop=stop, schedule=schedule, queue=queue, open_pr=open_pr,
                             pr_view=pr_view, gate=gate, post=post, merge=merge, latest_release=latest_release,
                             is_ancestor=is_ancestor, retarget=retarget, qa=qa, wake=wake, wake_stopped=wake_stopped,
-                            wake_review_limit=wake_review_limit, fast_forward=fast_forward)
+                            wake_review_limit=wake_review_limit, fast_forward=fast_forward, entry_closed=entry_closed,
+                            drop_entry=drop_entry)

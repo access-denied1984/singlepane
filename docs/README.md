@@ -126,7 +126,9 @@ replaced by it, which is how a production project is enabled (a machine-file cha
   (a remote's name or empty, the default: none; the local delivery never touches one). A hook reads both with
   `singlepane project-setting <project> remote|commit_author`; wiring a repository's own `.githooks/pre-push` to it is a change in
   that repository. A server for the step needs `allocations`, `allocation_policy`, `allocation_scope` and `allocation_resources` (the create request's `initialResources`)
-  in the machine file (all five or none).
+  in the machine file (all five or none). These keys are the old form: the stand of the step is a `stand` table with the
+  adapter's name (`adapter = "none"` or `"allocation_server"`) and its options (`url`, `token_file`, `policy`, `scope`,
+  `resources`); when it is present the old keys are ignored.
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
   journal and the remote's refs (it refuses a non-loopback API).
@@ -370,7 +372,8 @@ Every failure the harness gives up on reaches the owner as a ⛔ message through
 (`singlepane/core/alarms.py`); when the channel itself refuses, a desktop notification and
 `~/.hermes/logs/harness-alarms.log` take it. Each real `tick` runs `singlepane doctor` first
 (`singlepane/core/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
-GitHub login, worker hooks, tick timer, GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
+GitHub login, worker hooks, tick timer (the cron job `harness-tick`, which runs `singlepane reconcile` every
+`reconcile_every` minutes; `singlepane timer` sets it), GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
 15 minutes, tracker. A failed blocking check stops new cards; the tab shows the last pass.
 
 ## Tests

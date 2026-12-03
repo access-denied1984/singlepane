@@ -129,7 +129,7 @@ class Start(unittest.TestCase):
                 if (outcome := sleeps.pop(0)) is not None:
                     raise outcome
             with self.assertRaises(StopIteration), mock.patch.object(watch, "scheduled_poll"):
-                watch.run(machine, sleep=sleep, clock=lambda: now[0])
+                watch.run(machine, last=lambda path: None, sleep=sleep, clock=lambda: now[0])
         return order
 
     def test_the_etags_are_learned_before_the_initial_read(self):

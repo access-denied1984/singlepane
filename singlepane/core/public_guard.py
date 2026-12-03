@@ -23,7 +23,8 @@ from ..ports.tracker import TrackerError
 READS = frozenset({
     "reachable", "access", "issue", "status", "open_cards", "labelled", "labels", "columns", "members", "container",
     "me", "relations", "blockers", "is_mine", "notifications", "url", "epics", "epic_cards", "plan_epic", "card",
-    "tagged", "find_action", "planning_port", "checkpoint_dependencies", "checkpoint_blockers", "checkpoint"})
+    "tagged", "find_action", "planning_port", "checkpoint_dependencies", "checkpoint_blockers", "checkpoint", "read_card", "look", "batch", "scenario",
+    "team_docs"})
 WRITES = frozenset({
     "create", "create_group", "edit", "rename", "close", "comment", "set_status", "block", "label", "claim",
     "release", "finish", "settle"})

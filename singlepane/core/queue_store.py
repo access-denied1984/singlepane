@@ -1,0 +1,196 @@
+"""The work queue store: typed entries of any registered kind in one machine file (`queue.json` beside the machine
+config, not git), and the atomic reservation of a slot for an entry.
+
+An entry is `{id, kind, project, ref, payload, state, added_at, attempts, run, reserved_at, token}`; `state` is one of STATES.
+A reservation is an entry in `running`: it holds a slot from `reserve` until `finish`, and `run` is set by `start` once
+the run exists. `reserve` gives the reservation a `token`: the dispatcher names the run it creates by that token, `start`
+creates the run (calling `launch(token)` under the lock) and `finish` ends it, both only with the matching token: a
+dispatcher whose reservation was released (and maybe taken by another), or that passes none, is refused and creates no
+run. `reconcile` releases a reservation only when no run exists under its token. Every change happens under the machine queue lock (`queue.lock`, an exclusive `flock`), so two
+dispatchers that see one free slot cannot both take it, and the same entry id is stored once.
+
+A new kind of work is one entry of KINDS; the store never branches on a kind. The slot limits come from the caller
+(the work mode's `max_active` for the machine, the project's own for a project); runs the store does not track yet are
+passed as `outside` / `project_outside`.
+"""
+import fcntl
+import json
+import os
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+STATES = ("queued", "ignored", "running", "done", "failed")
+
+
+class QueueError(Exception):
+    pass
+
+
+def _number(ref):
+    return isinstance(ref, int) and not isinstance(ref, bool)
+
+
+@dataclass(frozen=True)
+class Kind:
+    valid_ref: Callable[[object], bool]
+
+
+KINDS = {
+    "card": Kind(_number),                                   # a card number
+    "epic": Kind(lambda ref: isinstance(ref, str) and bool(ref.strip())),   # an epic name
+    "pr_fix": Kind(_number),                                 # a pull request number
+}
+
+
+def path_of(machine_path):
+    return Path(machine_path).expanduser().parent / "queue.json"
+
+
+class Store:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.lock_path = self.path.with_name("queue.lock")
+
+    @contextmanager
+    def locked(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.lock_path, os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def _read(self):
+        try:
+            data = json.loads(self.path.read_text())
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as error:
+            raise QueueError(f"{self.path} cannot be read: {error}") from None
+        if not isinstance(data, list):
+            raise QueueError(f"{self.path} is not a list of entries")
+        return data
+
+    def _write(self, entries):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=2))
+        tmp.replace(self.path)
+
+    def _change(self, change):
+        """Runs `change(entries)` under the lock and stores the entries when it returns without raising."""
+        with self.locked():
+            entries = self._read()
+            result = change(entries)
+            self._write(entries)
+            return result
+
+    def entries(self):
+        with self.locked():
+            return self._read()
+
+    @staticmethod
+    def _find(entries, entry_id):
+        for entry in entries:
+            if entry["id"] == entry_id:
+                return entry
+        raise QueueError(f"no queue entry {entry_id!r}")
+
+    def add(self, kind, project, ref, payload=None, *, now):
+        """The new entry, or None when an entry with the same id is already stored (in any state)."""
+        if kind not in KINDS:
+            raise QueueError(f"unknown kind {kind!r}; registered: {', '.join(KINDS)}")
+        if not isinstance(project, str) or not project:
+            raise QueueError("an entry needs a project")
+        if not KINDS[kind].valid_ref(ref):
+            raise QueueError(f"{ref!r} is not a reference of kind {kind}")
+        entry = {"id": f"{kind}:{project}:{ref}", "kind": kind, "project": project, "ref": ref,
+                 "payload": payload or {}, "state": "queued", "added_at": now, "attempts": 0, "run": None,
+                 "reserved_at": None, "token": None}
+
+        def change(entries):
+            if any(e["id"] == entry["id"] for e in entries):
+                return None
+            entries.append(entry)
+            return entry
+        return self._change(change)
+
+    def _move(self, entry_id, allowed, state):
+        def change(entries):
+            entry = self._find(entries, entry_id)
+            if entry["state"] not in allowed:
+                raise QueueError(f"{entry_id} is {entry['state']}, not {' or '.join(allowed)}")
+            entry["state"] = state
+            return dict(entry)
+        return self._change(change)
+
+    def ignore(self, entry_id):
+        return self._move(entry_id, ("queued", "failed"), "ignored")
+
+    def unignore(self, entry_id):
+        return self._move(entry_id, ("ignored",), "queued")
+
+    def retry(self, entry_id):
+        return self._move(entry_id, ("failed",), "queued")
+
+    def reserve(self, entry_id, *, now, machine_limit, project_limit, outside=0, project_outside=0):
+        """Takes a slot for a queued entry; None when it is not queued or a limit is reached. The machine limit counts
+        every reserved or running entry plus `outside`; the project limit those of the entry's project plus
+        `project_outside` (None: only the machine limit applies)."""
+        def change(entries):
+            entry = self._find(entries, entry_id)
+            if entry["state"] != "queued":
+                return None
+            taken = [e for e in entries if e["state"] == "running"]
+            if len(taken) + outside >= machine_limit:
+                return None
+            if project_limit is not None and \
+                    sum(e["project"] == entry["project"] for e in taken) + project_outside >= project_limit:
+                return None
+            entry.update(state="running", attempts=entry["attempts"] + 1, reserved_at=now, run=None, token=uuid.uuid4().hex)
+            return dict(entry)
+        return self._change(change)
+
+    @staticmethod
+    def _held(entry, token):
+        if entry["state"] != "running":
+            raise QueueError(f"{entry['id']} holds no reservation")
+        if token is None or entry["token"] != token:
+            raise QueueError(f"{entry['id']} is reserved by another dispatcher")
+
+    def start(self, entry_id, launch, *, token):
+        """Creates the run and attaches it to the reservation `token` names. `launch(token)` makes the run (named by
+        the token) and returns its id; it is called under the queue lock only after the reservation is checked, so a
+        repeated start with the same token returns the attached run without launching again, and a
+        dispatcher whose reservation was released or re-taken, or that passes no token, creates no run."""
+        def change(entries):
+            entry = self._find(entries, entry_id)
+            self._held(entry, token)
+            if entry["run"] is None:
+                entry["run"] = launch(token)
+            return dict(entry)
+        return self._change(change)
+
+    def finish(self, entry_id, *, ok, token):
+        def change(entries):
+            entry = self._find(entries, entry_id)
+            self._held(entry, token)
+            entry["state"] = "done" if ok else "failed"
+            return dict(entry)
+        return self._change(change)
+
+    def reconcile(self, *, now, run_exists, expiry, max_retries):
+        """`run_exists(token, run)` tells whether a run exists for a reservation: by `run` once attached, else by the
+        reservation `token` the run was named with. Releases the reservations without one once `expiry` seconds have
+        passed (the start did not count as an attempt) and requeues failed entries that have retries left; `attempts - 1` retries are used."""
+        def change(entries):
+            for entry in entries:
+                if entry["state"] == "running":
+                    if not run_exists(entry["token"], entry["run"]) and now - entry["reserved_at"] > expiry:
+                        entry.update(state="queued", attempts=entry["attempts"] - 1, reserved_at=None, run=None, token=None)
+                elif entry["state"] == "failed" and entry["attempts"] <= max_retries:
+                    entry["state"] = "queued"
+        return self._change(change)

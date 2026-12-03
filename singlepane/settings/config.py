@@ -130,6 +130,8 @@ class Project:
     allocation_policy: str | None = None   # the policy id (UUID) an Allocation of the step is asked under
     allocation_scope: dict = field(default_factory=dict)   # `requestedScope` of that request: {resourceSelectors, actions}
     allocation_resources: list = field(default_factory=list)   # `initialResources` of that request: what the server hands out
+    stand: dict = field(default_factory=dict)   # the stand of the step `qa`: `adapter` (a name of port `stand`) and its options;
+    #                                             empty: the old `allocation*` keys above, read until they are migrated
     skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
     regenerate_on_conflict: tuple = ()   # [{paths: (glob, ...), command}]: a merge conflicting only in these generated files is
@@ -182,12 +184,20 @@ class Machine:
     event_workers: int = 2             # `event_workers`: events of different lock keys handled at once (machine only)
     workflow: workflow_doc.Workflow = field(default_factory=workflow_doc.build)   # the document where no project is in
     #                                    reach: the shipped preset under `[defaults.workflow]` (machine-wide stop, reconcile)
+    reconcile_every: int = 15          # `reconcile_every`: minutes between two reconciles of the timer (machine only)
 
 
 def check_event_workers(value):
     """`event_workers`: an int from 1 to 8; a fact of the machine (shared CPU), so only the machine file sets it."""
     if type(value) is not int or not 1 <= value <= 8:
         raise ConfigError(f"event_workers must be an int from 1 to 8, not {value!r}")
+    return value
+
+
+def check_reconcile_every(value):
+    """`reconcile_every`: minutes, an int from 1 to 1440; the timer of the machine, so only the machine file sets it."""
+    if type(value) is not int or not 1 <= value <= 1440:
+        raise ConfigError(f"reconcile_every must be an int from 1 to 1440 minutes, not {value!r}")
     return value
 
 
@@ -341,8 +351,25 @@ def regenerate_rules(name, value):
     return tuple(rules)
 
 
+def stand_settings(project):
+    """`(adapter, options, resources)` of the project's stand: the `stand` table (`adapter`, `resources` and the
+    adapter's own options), else the old `allocation*` keys, else no stand (`none`)."""
+    table = dict(getattr(project, "stand", None) or {})
+    if table:
+        return table.pop("adapter"), {k: v for k, v in table.items() if k != "resources"}, list(table.get("resources") or [])
+    if getattr(project, "allocations", None):
+        return ("allocation_server",
+                {"url": project.allocations, "token_file": getattr(project, "allocations_token_file", None),
+                 "policy": getattr(project, "allocation_policy", None), "scope": getattr(project, "allocation_scope", None)},
+                list(getattr(project, "allocation_resources", None) or []))
+    return "none", {}, []
+
+
 def checked_settings(name, spec):
     """`remote`, `commit_author` and `deliveries` of one project, validated; the table's lists become tuples."""
+    stand = spec.get("stand")
+    if stand is not None and not (isinstance(stand, dict) and isinstance(stand.get("adapter"), str) and stand["adapter"]):
+        raise ConfigError(f"project {name}: stand is a table with the `adapter` name and its options, not {stand!r}")
     if not isinstance(spec.get("remote", ""), str):
         raise ConfigError(f"project {name}: remote is a remote's name or empty, not {spec['remote']!r}")
     author = spec.get("commit_author")
@@ -474,6 +501,8 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         language_settings(shared_raw.get('language', {}))
         if "event_workers" in shared_raw:
             raise ConfigError("event_workers is a fact of the machine: set it in the machine file, not in the shared one")
+        if "reconcile_every" in shared_raw:
+            raise ConfigError("reconcile_every is a fact of the machine: set it in the machine file, not in the shared one")
         presets = {**shared_raw.get("role_presets", {}), **raw.get("role_presets", {})}
         raw = merged(shared_raw, raw)
         if presets:
@@ -483,7 +512,15 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         pools[name] = pool_of(name, spec)
     if not pools:
         raise ConfigError(f"{path}: no [pools]")
-    limits = Limits(**{k: int(v) for k, v in raw.get("limits", {}).items()})
+    limits_raw = dict(raw.get("limits", {}))
+    queue_raw = limits_raw.pop("queue", {})
+    if not isinstance(queue_raw, dict):
+        raise ConfigError(f"{path}: [limits] queue is a table of queue.reservation_expiry and queue.max_retries")
+    limits_raw.update({f"queue_{k}": v for k, v in queue_raw.items()})
+    try:
+        limits = Limits(**{k: int(v) for k, v in limits_raw.items()})
+    except (TypeError, ValueError) as error:
+        raise ConfigError(f"{path}: [limits] {error}") from None
     try:
         other_account = assign.check_other_account(raw.get("review", {}).get("other_account", assign.OTHER_ACCOUNT_DEFAULT))
     except ValueError as error:
@@ -519,6 +556,8 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
             raise ConfigError(f"project {name}: delivery must be 'push', 'pr', 'preview' or 'local', "
                               f"not {spec['delivery']!r}")
         spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file", "allocations_token_file")})
+        if isinstance(spec.get("stand"), dict) and spec["stand"].get("token_file"):
+            spec = dict(spec, stand={**spec["stand"], "token_file": expand(spec["stand"]["token_file"])})
         spec = dict(checked_settings(name, spec), merge_approval_set="merge_approval" in spec)
         if shared_spec.get("delivery") == "preview" and spec.get("delivery") not in ("preview", "local"):
             raise ConfigError(f"project {name}: projects/{name}.toml sets delivery = 'preview'; the machine file may "
@@ -552,4 +591,5 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
     return Machine(pools, dict(raw.get("tiers", {})), limits, projects, raw.get("owner", {}).get("channel"),
                    tuple(raw.get("trackers", ())), dict(raw.get("retro", {})), other_account,
                    language_settings(raw.get("language", {})), role_presets,
-                   check_event_workers(raw.get("event_workers", 2)), machine_document)
+                   check_event_workers(raw.get("event_workers", 2)), machine_document,
+                   check_reconcile_every(raw.get("reconcile_every", 15)))

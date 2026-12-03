@@ -4,6 +4,10 @@
 # Events of different cards handled at once (1-8, default 2); a fact of this machine, never set in a shared file.
 # event_workers = 2
 
+# Minutes between two reconciles of the timer: the Hermes cron job `harness-tick` (`singlepane timer` sets it), 1-1440,
+# default 15. After a gap over twice this, `singlepane watch` reconciles at once. A fact of this machine.
+# reconcile_every = 15
+
 [pools.claude-personal]
 client = "claude"
 env = { CLAUDE_CONFIG_DIR = "~/.claude" }
@@ -36,6 +40,8 @@ cheap = ["claude-work:haiku", "claude-personal:haiku", "codex:luna"]
 five_hour_max = 85
 weekly_max = 95
 weekly_buffer = 10
+queue.reservation_expiry = 600   # seconds before a queue reservation with no run is released
+queue.max_retries = 0            # times a failed queue entry is retried before `queue retry`
 
 [review]
 # "prefer": the reviewer is another open pool, else the writer's own (still inside the limits);

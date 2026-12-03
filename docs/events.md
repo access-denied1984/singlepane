@@ -72,6 +72,17 @@ any other torn line: the inbox is read as bytes.
 - Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
   not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
 
+## Reconcile timer
+`singlepane reconcile` is the pass the timer runs, under the tick's lock and with the tick's stop on a merge into its own checkout: it re-checks every live subject through events and then starts the ready cards and runs the jobs as the tick does, so the timer loses nothing by the change. It re-checks every live subject through events, so an event that was
+lost (a hook that did not fire, a machine that was off) is found from the state of the board and the forge. A new
+generation makes each `reconcile.subject` a new event, so every reconcile checks the same run again; the same generation
+is one event. The timer is the Hermes cron job `harness-tick`: the machine setting `reconcile_every` (minutes, 1–1440,
+default 15, machine file only) is its schedule (`every <n>m`) and its script `harness-reconcile.sh` runs
+`singlepane reconcile`; `singlepane timer` sets both (the job itself must exist; `timer --show` prints the schedule
+read back from `hermes cron list`). The time of each reconcile is kept in `reconcile.json` beside the machine file;
+`singlepane watch` runs one reconcile at once when that time is more than twice `reconcile_every` ago (the machine
+slept through the timer).
+
 ## GitHub as a source (`singlepane watch`)
 After a feed's ETag changes (and once at start) the watch reads, per GitHub repository, `gh pr list --state all
 --author @me --search "updated:>=<cursor>"` plus every PR a live run holds (a merged PR is not in an open list), and
@@ -89,8 +100,10 @@ lost. A repository that cannot be named at start is asked again and reconciled m
 
 ## Commands
 `singlepane events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
-`retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. The tick and
-`kanban sweep` append a `reconcile.subject` for each run that is not over and dispatch; `kanban deliver` appends its
+`retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. `singlepane reconcile`, the tick and
+`kanban sweep` append a `reconcile.subject` of a new generation for each run that is not over and, for the first two,
+each entry of the controls queue (subject `queue:card:<n>` or `queue:epic:<name>`, no run: the handler reads a card entry's card in the tracker and drops the entry from the queue when the card is closed;
+an unreachable tracker changes nothing; the planning decides what starts), and dispatch; `reconcile` and `tick` are the same pass (`tick` also takes `--dry-run`); `kanban deliver` appends its
 own `board.task_done` and dispatches the run's key only; the board hook appends the finished task's event and
 starts `events run` detached.
 
