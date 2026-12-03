@@ -197,9 +197,9 @@ class Forgejo(Transport):
 class WorkflowForgejo(Forgejo):
     """Forgejo of a project whose card process is data (a structured `[statuses]` table).
 
-    The process is run by `workflow()`; the ordinary write calls that would go around it (`close`, `create`, `edit`,
-    `rename`) are refused, a comment cannot forge the journal markers, and `set_status(number, status)` (the move of
-    a run's card) goes through the workflow's guards."""
+    The process is run by `workflow()`; `create`, `edit`, `rename` and `close` go through its guards, a comment cannot
+    forge the journal markers, and `set_status(number, status)` (the move of a run's card) goes through the same
+    guards."""
 
     vets_rendered_text = True       # its workflow hands every text it renders to `vet` before its first request
     vet = None                      # set by the guard of a public tracker: `vet(fields)` raises to stop the write
