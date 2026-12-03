@@ -1103,10 +1103,15 @@ class KanbanRun(unittest.TestCase):
         """The project's roles get a `qa` after the reviewer; the workflow's merge settings are as given."""
         from singlepane.settings import roles as role_data
         graph = role_data.parse_graph("qa", {
-            "worker": {"brief": "roles/worker.md", "verdicts": ["done"]},
-            "reviewer": {"brief": "roles/reviewer.md", "after": "worker", "verdicts": ["go", "no_go", "escalate"],
-                         "on": {"no_go": "worker"}},
-            "qa": {"brief": "roles/qa.md", "after": "reviewer", "verdicts": ["pass", "fail"], "on": {"fail": "worker"}}})
+            "worker": {"brief": "roles/worker.md", "verdicts": [{"name": "done", "effect": "positive"}],
+                       "on": {"done": "reviewer"}},
+            "reviewer": {"brief": "roles/reviewer.md", "after": "worker",
+                         "verdicts": [{"name": "go", "effect": "positive"}, {"name": "no_go", "effect": "negative"},
+                                      {"name": "escalate", "effect": "neutral"}],
+                         "on": {"go": "qa", "no_go": "worker", "escalate": "deliver"}},
+            "qa": {"brief": "roles/qa.md", "after": "reviewer",
+                   "verdicts": [{"name": "pass", "effect": "positive"}, {"name": "fail", "effect": "negative"}],
+                   "on": {"pass": "deliver", "fail": "worker"}}})
         self.condition(**merge)
         self.project = replace(self.project, roles=graph)
 

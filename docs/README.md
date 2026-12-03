@@ -47,15 +47,14 @@ Rules that answer observed failures:
 - The round limit is code: the shell hook `singlepane/core/review_cap.py` (`pre_tool_call`, matcher
   `kanban_request_changes`, in every worker profile) allows the task's rounds of changes (the project's reviewer role
   `round_limit`, written into the task body as `Review round limit: N`) and then tells the reviewer to complete the
-  task: GO, or `metadata.verdict = "escalate"` with its open findings. No role blocks its board task to reach the
-  orchestrator. `kanban_run.deliver` sees the escalation on the done task and wakes the orchestrator once (kind
-  `review_limit`); it decides each finding with `singlepane kanban decide <run> --fix N --accepted N --separate N`:
-  fix now is a new worker task with those findings (as often as the reviewer escalates; the new task carries the roles, the diff from the run's base commit and the languages), accepted and separate-card findings go on to
-  the PR Notes. The done task is never unblocked or reopened. The wake text is self-contained (the command and
-  the rule that the task is done); the entry for `review_limit` is owned by this repository
-  (`defaults/orchestrator/review_limit.md`) and `singlepane install` and every `singlepane doctor` pass install it into the
-  orchestrator skill in place of the old block-based entry (the previous file stays beside it as
-  `SKILL.md.before-review-limit`).
+  task: GO, or a verdict of the role's list with its open findings (`escalate` in the `default` preset). Where a
+  verdict leads is the workflow's `[roles]` table (`defaults/workflow.toml`): a role's `on.<verdict>` names a role,
+  `deliver`, `end` or `owner`. No step blocks a board task. A `route` role (the `orchestrator` of `default`) runs on a
+  board task of its own that `kanban_run.deliver` creates from the previous result: the run, the previous result and
+  its findings are in the body, and the role completes it with `metadata.verdict`. `owner` opens an owner item and
+  the run waits for the owner; `deliver` goes on to the PR with the findings in its Notes; a role target starts that
+  role's task (the writer gets a new task with the findings). `core/blocked_hook.py` reacts only to blocks made
+  outside the process.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves
@@ -213,9 +212,10 @@ printed and never stops a run; a tracker without `set_status` is skipped.
 
 A blocked board task fires the shell hook `kanban_task_blocked` (`singlepane/core/blocked_hook.py`), which wakes an
 agent with the skill `harness-orchestrator` through the gateway's webhook route `kanban-blocked`, with the kind of
-block (`question`, `repeat`); a reviewer's escalation at the review limit wakes it through the same route with the
-kind `review_limit`, from the completed task, not from a block. The agent answers the technical questions of writers, decides open
-review findings, gives a card it cannot finish to another account and unblocks it; splitting a card is the
+block (`question`, `repeat`): only blocks made outside the process reach it, since no role blocks its task. The open
+findings of a reviewer at the review limit go to the `orchestrator` role, a board task of its own that ends with a
+verdict. The agent answers the technical questions of writers, gives a card it cannot finish to another account and
+unblocks it; splitting a card is the
 architect's; the owner gets a message only for product meaning, money, keys or infrastructure. A run that crashed (a gateway restart) is
 restarted by `deliver` up to 3 times without any agent. `deliver` never forwards an agent's own question to the owner.
 
