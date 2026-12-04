@@ -8,6 +8,10 @@
 # default 15. After a gap over twice this, `singlepane watch` reconciles at once. A fact of this machine.
 # reconcile_every = 15
 
+# The Hermes profile a discussion draft with an orchestrator opens on (`singlepane discussion`) when the project names no
+# `discussion_profile` of its own (in its projects/<name>.toml or [projects.<name>]). No default: with neither, the draft says so.
+# discussion_profile = "orchestrator"
+
 [pools.claude-personal]
 client = "claude"
 env = { CLAUDE_CONFIG_DIR = "~/.claude" }
