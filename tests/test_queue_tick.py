@@ -563,3 +563,15 @@ def test_a_pr_that_needs_a_fix_stays_queued_and_unstarted_while_the_fix_job_is_o
         assert stored(tick) == [('pr_fix:a:7', 'queued')]
         controls.update(tick.controls_file, jobs={'pr_fixes': True})
         assert tick.run() == [('fix', 'a', 7)]
+
+
+def test_a_pass_with_unchanged_intents_sends_no_queue_changed_event(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1})
+    sent = []
+    real = cli.event_inbox.append
+    with patch.object(cli.event_inbox, 'append', lambda state, event: (sent.append(event['kind']), real(state, event))[1]):
+        tick.run(budget=0)
+        first = sent.count('queue.changed')
+        tick.run(budget=0)
+    assert first == 1 and sent.count('queue.changed') == 1       # the second pass changed nothing: no new event

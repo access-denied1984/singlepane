@@ -876,7 +876,8 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
             print(f"{project.name}: intake off, nothing new starts")
             continue
         try:
-            before = {e["id"] for e in store.entries() if e["project"] == project.name and e["state"] == "queued"}
+            before = {e["id"] for e in store.entries()      # what `sync` returns: the startable entries, never the owner's intents
+                      if e["project"] == project.name and e["state"] == "queued" and not queue_store.KINDS[e["kind"]].intent}
             queued = queue_rule.sync(store, settings, project.name,
                                      wanted_work(machine, project, settings, controls.project_queue(queue_of, project.name),
                                                  mode_file, titles, notify), now=clock())
