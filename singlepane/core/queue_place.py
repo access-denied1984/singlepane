@@ -12,11 +12,13 @@ def place(controls_path, project, number, placement, current):
         raise controls.ControlsError(f"a card is placed as one of {', '.join(PLACEMENTS)}, not {placement!r}")
     if placement == "none":
         return
-    queue = controls.load(controls_path)["queue"]
-    if any(e["kind"] == "card" and e["project"] == project and e["number"] == number for e in queue):
-        return
     entry = {"kind": "card", "project": project, "number": number}
-    at = next((i + 1 for i, e in enumerate(queue)
-               if placement == "after_current" and e["kind"] == "card" and e["project"] == project
-               and e["number"] == current), len(queue))
-    controls.update(controls_path, queue=[*queue[:at], entry, *queue[at:]])
+
+    def inserted(queue):      # read under the controls lock, so a parallel enqueue or place is not overwritten
+        if any(e["kind"] == "card" and e["project"] == project and e["number"] == number for e in queue):
+            return queue
+        at = next((i + 1 for i, e in enumerate(queue)
+                   if placement == "after_current" and e["kind"] == "card" and e["project"] == project
+                   and e["number"] == current), len(queue))
+        return [*queue[:at], entry, *queue[at:]]
+    controls.update(controls_path, queue=inserted)
