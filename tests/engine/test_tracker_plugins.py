@@ -1,0 +1,166 @@
+"""Trackers outside the core: an adapter registered under the entry-point group `singlepane.engine.trackers` is found
+by the `tracker` value of `[repositories.<name>]` and used through the engine's `Tracker` port, read-only to probe.
+
+The fake plugin is a real distribution: a temporary `dist-info` with an `entry_points.txt` on `sys.path`, found by
+`importlib.metadata` as an installed plugin is.
+"""
+import sys
+
+import pytest
+
+from singlepane import cli
+from singlepane.engine import ports, settings, trackers
+from singlepane.engine.adapters import github
+
+PLUGIN = '''
+from singlepane.engine.ports import Task
+
+CALLS = []
+
+
+class FakeTracker:
+    def __init__(self, repository):
+        self.repository = repository
+
+    def task(self, number):
+        CALLS.append(("task", number))
+        return Task(number, f"fake {number}", "open", "ready", f"fake://{number}", "body")
+
+    def queue_candidates(self):
+        CALLS.append(("queue_candidates",))
+        return [Task(1, "one", "open", "ready"), Task(2, "two", "open", "ready")]
+
+    def set_status(self, number, event):
+        CALLS.append(("set_status", number, event))
+        return True
+
+    def blockers(self, number):
+        CALLS.append(("blockers", number))
+        return [9]
+
+
+def connect(settings, repository):
+    return FakeTracker(repository)
+'''
+
+
+def install(tmp_path, monkeypatch, name="fakeplug", target="fake_engine_plugin:connect", module=PLUGIN, dist_name="fake_engine_plugin"):
+    (tmp_path / "fake_engine_plugin.py").write_text(module)
+    dist = tmp_path / f"{dist_name}-0.1.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {dist_name}\nVersion: 0.1\n")
+    (dist / "entry_points.txt").write_text(f"[singlepane.engine.trackers]\n{name} = {target}\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "fake_engine_plugin", raising=False)
+    return __import__("fake_engine_plugin") if module is PLUGIN else None
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "engine.toml").write_text('[repositories.outside]\ntracker = "fakeplug:project-x"\nbase = "master"\n'
+                                        '[repositories.inside]\ntracker = "github:o/r"\n'
+                                        '[repositories.missing]\ntracker = "nosuch:x"\n')
+    return config / "machine.toml"
+
+
+@pytest.fixture
+def plugin(tmp_path, monkeypatch):
+    plugin_dir = tmp_path / "site"
+    plugin_dir.mkdir()
+    module = install(plugin_dir, monkeypatch)
+    module.CALLS.clear()
+    return module
+
+
+def test_a_plugin_registered_through_the_entry_point_is_found_and_used(home, plugin):
+    loaded = settings.load("outside", home)
+    tracker = trackers.connect_tracker(loaded, "outside")
+    assert type(tracker).__name__ == "FakeTracker" and tracker.repository == "outside"
+    assert tracker.task(5) == ports.Task(5, "fake 5", "open", "ready", "fake://5", "body")
+    assert [task.number for task in tracker.queue_candidates()] == [1, 2]
+
+
+def test_the_plugin_is_found_by_the_name_before_the_colon(home, plugin):
+    assert trackers.tracker_name(settings.load("outside", home), "outside") == "fakeplug"
+    assert trackers.tracker_name(settings.load("inside", home), "inside") == "github"
+
+
+def test_a_github_tracker_does_not_need_a_plugin(home, monkeypatch):
+    monkeypatch.setattr(github, "token_of", lambda path: "t0ken")
+    tracker = trackers.connect_tracker(settings.load("inside", home), "inside")
+    assert isinstance(tracker, github.GitHubTracker) and tracker.repo == "o/r"
+
+
+def test_an_unknown_tracker_names_what_is_registered(home, plugin):
+    with pytest.raises(trackers.TrackerPluginError, match=r"nosuch.*fakeplug"):
+        trackers.connect_tracker(settings.load("missing", home), "missing")
+
+
+def test_no_plugin_registered_says_so(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(trackers, "entry_points_of", lambda: [])
+    with pytest.raises(trackers.TrackerPluginError, match="none registered"):
+        trackers.connect_tracker(settings.load("missing", home), "missing")
+
+
+def test_a_plugin_that_does_not_load_is_a_plugin_error(home, tmp_path, monkeypatch):
+    install(tmp_path, monkeypatch, target="fake_engine_plugin:nope")
+    with pytest.raises(trackers.TrackerPluginError, match="fakeplug.*cannot be loaded"):
+        trackers.connect_tracker(settings.load("outside", home), "outside")
+
+
+def test_a_plugin_that_returns_no_tracker_is_refused(home, tmp_path, monkeypatch):
+    install(tmp_path, monkeypatch, module="def connect(settings, repository):\n    return object()\n")
+    with pytest.raises(trackers.TrackerPluginError, match=r"fakeplug.*task, queue_candidates, set_status, blockers"):
+        trackers.connect_tracker(settings.load("outside", home), "outside")
+
+
+def test_two_plugins_with_one_name_are_refused(home, plugin, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    install(other, monkeypatch, module=PLUGIN + "\n# second\n", dist_name="other_plugin")
+    with pytest.raises(trackers.TrackerPluginError, match="more than one"):
+        trackers.connect_tracker(settings.load("outside", home), "outside")
+
+
+# ---- the read-only probe
+
+def test_the_probe_reads_the_list_one_task_and_blockers_and_writes_nothing(home, plugin):
+    result = trackers.probe(settings.load("outside", home), "outside", 7)
+    assert [task.number for task in result.queue] == [1, 2]
+    assert result.task.title == "fake 7" and result.blockers == [9]
+    assert plugin.CALLS == [("queue_candidates",), ("task", 7), ("blockers", 7)]
+
+
+def test_the_probe_hands_the_plugin_no_way_to_write(home, plugin):
+    guard = trackers.ReadOnly(trackers.connect_tracker(settings.load("outside", home), "outside"))
+    with pytest.raises(trackers.TrackerPluginError, match="read-only"):
+        guard.set_status(1, "taken")
+    assert ("set_status", 1, "taken") not in plugin.CALLS
+
+
+def test_the_probe_command_prints_the_three_reads(home, plugin, capsys):
+    code = cli.run(["--config", str(home), "engine", "tracker", "outside#7"])
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    assert "queue: #1 one, #2 two" in out.out
+    assert "task: #7 fake 7 (open, status ready)" in out.out
+    assert "blockers: #9" in out.out
+    assert all(call[0] != "set_status" for call in plugin.CALLS)
+
+
+def test_the_probe_command_with_an_unknown_tracker_fails_cleanly(home, plugin, capsys):
+    assert cli.run(["--config", str(home), "engine", "tracker", "missing#7"]) == 1
+    assert "nosuch" in capsys.readouterr().err
+
+
+def test_the_engine_is_built_on_a_plugin_tracker(home, plugin, monkeypatch):
+    from singlepane.engine import run as engine_run
+    monkeypatch.setattr(github, "token_of", lambda path: "t0ken")
+    monkeypatch.setattr(github, "slug_of", lambda loaded, repository: "o/r")
+    from singlepane.engine.adapters import git
+    monkeypatch.setattr(git, "connect", lambda loaded, repository, host=None: object())
+    engine = engine_run.connect(settings.load("outside", home), "outside")
+    assert type(engine.tracker).__name__ == "FakeTracker"

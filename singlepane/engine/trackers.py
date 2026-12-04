@@ -1,0 +1,95 @@
+"""Which tracker serves a repository: GitHub's, or a plugin registered under the entry-point group
+`singlepane.engine.trackers`. The plugin's name is the part of `[repositories.<name>] tracker = "<plugin>:<rest>"`
+before the colon; the core finds it by that name and never imports a plugin otherwise (contract: `docs/engine-trackers.md`).
+"""
+from dataclasses import dataclass
+from importlib import metadata
+
+from ..ports.tracker import TrackerError
+from .adapters import github
+
+GROUP = "singlepane.engine.trackers"
+BUILT_IN = "github"
+METHODS = ("task", "queue_candidates", "set_status", "blockers")      # the `ports.Tracker` port
+
+
+class TrackerPluginError(TrackerError):
+    """A tracker plugin is missing, broken, or does not keep the contract."""
+
+
+def entry_points_of():
+    """The registered tracker plugins (tests replace this)."""
+    return list(metadata.entry_points(group=GROUP))
+
+
+def tracker_name(settings, repository):
+    """The tracker kind of `repository`: the `tracker` setting up to its colon; GitHub when it is unset."""
+    value = settings.value(f"repositories.{repository}.tracker", "")
+    return value.partition(":")[0] or BUILT_IN
+
+
+def connect_tracker(settings, repository):
+    """The `Tracker` of `repository`: GitHub's, or the plugin registered under its tracker name."""
+    name = tracker_name(settings, repository)
+    if name == BUILT_IN:
+        return github.connect(settings, repository)[0]
+    found = [entry for entry in entry_points_of() if entry.name == name]
+    if not found:
+        known = ", ".join(sorted({entry.name for entry in entry_points_of()})) or "none registered"
+        raise TrackerPluginError(f"engine: repositories.{repository}.tracker names {name!r}, which is not a tracker plugin "
+                                 f"(group {GROUP}; known: {known})")
+    if len(found) > 1:
+        raise TrackerPluginError(f"engine: more than one tracker plugin is registered as {name!r}: "
+                                 + ", ".join(entry.value for entry in found))
+    try:
+        factory = found[0].load()
+    except Exception as error:      # a plugin may fail in any way while importing
+        raise TrackerPluginError(f"engine: the tracker plugin {name!r} cannot be loaded: {error!r}") from error
+    tracker = factory(settings, repository)
+    if not all(callable(getattr(tracker, method, None)) for method in METHODS):
+        raise TrackerPluginError(f"engine: the tracker plugin {name!r} returned no tracker: it needs {', '.join(METHODS)}")
+    return tracker
+
+
+def connect_host(settings, repository):
+    """The code host of `repository`: GitHub's (the only one so far), whichever tracker serves its tasks."""
+    return github.connect_host(settings, repository)
+
+
+def connect(settings, repository):
+    """The tracker and the code host of `repository`."""
+    if tracker_name(settings, repository) == BUILT_IN:
+        return github.connect(settings, repository)
+    return connect_tracker(settings, repository), connect_host(settings, repository)
+
+
+class ReadOnly:
+    """A tracker that only reads: a write is refused before it reaches the plugin."""
+
+    def __init__(self, tracker):
+        self.tracker = tracker
+
+    def task(self, number):
+        return self.tracker.task(number)
+
+    def queue_candidates(self):
+        return self.tracker.queue_candidates()
+
+    def blockers(self, number):
+        return self.tracker.blockers(number)
+
+    def set_status(self, number, event):
+        raise TrackerPluginError("engine: the tracker probe is read-only; a status is not set")
+
+
+@dataclass(frozen=True)
+class Probe:
+    queue: list
+    task: object
+    blockers: list
+
+
+def probe(settings, repository, number):
+    """The task list, one task and its blockers, read from the repository's tracker; nothing is written."""
+    tracker = ReadOnly(connect_tracker(settings, repository))
+    return Probe(tracker.queue_candidates(), tracker.task(number), tracker.blockers(number))
