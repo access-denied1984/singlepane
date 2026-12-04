@@ -1043,7 +1043,7 @@ def recover_fix(project, state_dir, s, tracker=None):
                                 fix_brief(project, s['brief_pr'], s), '--assignee', s['worker'],
                                 '--workspace', f"dir:{s['worktree']}", '--completion-contract', 'local-only',
                                 '--max-runtime', '2h', '--max-retries', str(project.workflow.limits.board.max_retries),
-                                '--idempotency-key', f"harness:{s['id']}:fix", '--json'))
+                                '--idempotency-key', f"harness:{s['id']}:fix:{run_head(s)}", '--json'))
     s['tasks'].append(created['id'])
     write(state_dir, s, phase='RUNNING', attempt={'role': 'worker', 'board_task': created['id']})
     move(project, tracker, s, 'fix', state_dir=state_dir)
@@ -1184,7 +1184,7 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
                                     sync_brief(project, pr, s, why, detail), "--assignee", worker,
                                     "--workspace", f"dir:{worktree}", "--completion-contract", "local-only",
                                     "--max-runtime", "2h", "--max-retries", str(project.workflow.limits.board.max_retries),
-                                    "--idempotency-key", f"harness:{run_id}:{s['base_sha']}", "--json"))
+                                    "--idempotency-key", f"harness:{run_id}:{s['base_sha']}:{s['base_head']}", "--json"))
     except KanbanError as error:
         s.update(phase="START_FAILED", error=str(error))      # no worker holds it; the next pass redoes it
         write(state_dir, s)
@@ -2029,15 +2029,27 @@ def verify_failed(project, state_dir, s, reason, notify):
         notify(say("verify_stuck", ref=s["ref"], title=s["title"], fixes=s["fixes"]))
         return s["phase"]
     s["fixes"] += 1
-    created = follow_up_task(project, s, f"{s['ref']} fix: the project check", reason, f"fix{s['fixes']}")
+    created = follow_up_task(project, s, f"{s['ref']} fix: the project check", reason)
     s["tasks"].append(created["id"])
     write(state_dir, s, phase="VERIFY_FIX", settle={"role": "worker", "state": "changes", "outcome": outcome},
           attempt={"role": "worker", "board_task": created["id"]})
     return s["phase"]
 
 
-def follow_up_task(project, s, title, lead, key):
+def run_head(s):
+    """The commit a run stands on: its worktree's HEAD, else the commit it started from. What makes a board task of the
+    run new is this head, so a step repeated on the same head returns the task it made."""
+    if s.get("worktree") and Path(s["worktree"]).exists():
+        try:
+            return git(s["worktree"], "rev-parse", "HEAD")
+        except (subprocess.CalledProcessError, OSError):
+            pass                            # a worktree that lost its git data: the commit the run started from
+    return s.get("base_sha") or "-"
+
+
+def follow_up_task(project, s, title, lead):
     """A new worker task of the run on its worktree, after the last task (its parent): `lead` says what to fix. The
+    task's key is the run and the head it fixes, so a later round on a new head is a new task. The
     body is the whole brief of a fresh worker and reviewer: the worktree and the card, the diff under review, the
     roles with their briefs and the round limit, the languages, and how the worker hands the task to the reviewer."""
     first = s["tasks"][0]
@@ -2062,7 +2074,7 @@ def follow_up_task(project, s, title, lead, key):
                              "--assignee", s["worker"], "--workspace", f"dir:{s['worktree']}",
                              "--parent", s["tasks"][-1], "--completion-contract", "local-only",
                              "--max-runtime", "1h", "--max-retries", str(project.workflow.limits.board.max_retries),
-                             "--idempotency-key", f"harness:{s['id']}:{key}", "--json"))
+                             "--idempotency-key", f"harness:{s['id']}:fix:{run_head(s)}", "--json"))
 
 
 # ---- the routes: what a role's verdict leads to, from the workflow's `[roles]`
@@ -2490,7 +2502,7 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker
             fixes = s.get("route_fixes", 0) + 1
             created = follow_up_task(project, s, f"{s['ref']} fix: the result of {role.name} ({verdict or 'no verdict'})",
                                      lead + "\n" + "\n".join(f"- {finding}" for finding in sent
-                                                              or [summary or "see the board task"]), f"route{fixes}")
+                                                              or [summary or "see the board task"]))
             s["tasks"].append(created["id"])
             write(state_dir, s, **base, phase="RUNNING", route_fixes=fixes,
                   settle={"role": "worker", "state": "changes", "outcome": f"{role.name}: {verdict or 'no verdict'}"},

@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import events  # noqa: E402
+from unittest import mock  # noqa: E402
+from singlepane.core import alarms, events  # noqa: E402
 from singlepane.settings import workflow  # noqa: E402
 
 T0 = 1_800_000_000.0
@@ -483,6 +484,66 @@ class Limits(EventCase):
         self.assertTrue(events.retries(self.state)[mine["id"]]["given_up"])
         row = events.retries(other)[theirs["id"]]
         self.assertEqual((row["attempts"], row["given_up"]), (4, False))
+
+    def test_an_event_failing_alarm_after_times_is_told_to_the_owner_once_while_it_keeps_retrying(self):
+        e = self.ev()
+        events.append(self.state, e)
+        handlers = self.failing_all()
+        now = T0
+        with mock.patch.object(alarms, "report") as alarm:
+            for wait in (60, 300):
+                self.dispatch(handlers, now=now)
+                now += wait
+            self.assertEqual(alarm.call_count, 1)              # the second failure
+            self.assertIn(e["id"], alarm.call_args.args[0])
+            self.dispatch(handlers, now=now)                     # the third failure
+            self.assertEqual(alarm.call_count, 1)
+        self.assertEqual(self.gave_up, [])
+        self.assertFalse(events.retries(self.state)[e["id"]]["given_up"])
+
+    def test_alarm_after_equal_to_max_failures_still_alarms(self):
+        e = self.ev()
+        events.append(self.state, e)
+        with mock.patch.object(alarms, "report") as alarm:
+            self.dispatch(self.failing_all(), now=T0, limits=limited(alarm_after=1, max_failures=1))
+        self.assertEqual(alarm.call_count, 1)
+
+    def test_alarm_after_beyond_max_failures_alarms_when_the_event_gives_up(self):
+        e = self.ev()
+        events.append(self.state, e)
+        limits = limited(max_failures=1, alarm_after=5)
+        self.assertEqual(limits.alarm_after, 5)             # accepted as written; max_failures is the effective bound
+        now = T0
+        with mock.patch.object(alarms, "report") as alarm:
+            self.dispatch(self.failing_all(), now=now, limits=limits)
+            self.assertEqual(alarm.call_count, 1)
+            self.assertTrue(events.retries(self.state)[e["id"]]["given_up"])
+            for _ in range(3):
+                now += 4000
+                self.dispatch(self.failing_all(), now=now, limits=limits, retry_given_up=True)
+            self.assertEqual(alarm.call_count, 1)
+
+    def test_an_event_is_told_once_across_retry_given_up(self):
+        e = self.ev()
+        events.append(self.state, e)
+        now = T0
+        with mock.patch.object(alarms, "report") as alarm:
+            for _ in range(8):
+                self.dispatch(self.failing_all(), now=now)
+                now += 4000
+            self.assertEqual(alarm.call_count, 1)
+            self.assertTrue(events.retries(self.state)[e["id"]]["given_up"])
+            for _ in range(4):
+                self.dispatch(self.failing_all(), now=now, retry_given_up=True)
+                now += 4000
+            self.assertEqual(alarm.call_count, 1)
+
+    def test_alarm_after_of_the_project_decides_the_failure_that_alarms(self):
+        e = self.ev()
+        events.append(self.state, e)
+        with mock.patch.object(alarms, "report") as alarm:
+            self.dispatch(self.failing_all(), now=T0, limits=limited(alarm_after=1))
+        self.assertEqual(alarm.call_count, 1)
 
     def test_the_backoff_is_the_projects(self):
         e = self.ev()

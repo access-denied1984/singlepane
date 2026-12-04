@@ -29,11 +29,16 @@ class Loaded(unittest.TestCase):
             f'[projects.{n}]\nrepo = "/r/{n}"\nkey = "{n.upper()}"\n' for n in names))
         return config.load(shared=None, projects_dir=self.dir / "projects", path=path)
 
+    def test_alarm_after_comes_from_the_project_file(self):
+        document = self.load(a='[workflow.limits.events]\nalarm_after = 3\n').projects["a"].workflow
+        self.assertEqual((document.limits.events.alarm_after, document.layer("limits.events.alarm_after")), (3, "project a"))
+
     def test_the_shipped_preset_has_today_s_numbers(self):
         document = self.load().projects["a"].workflow
         limits = document.limits
         self.assertEqual(list(limits.events.backoff), [60, 300, 900, 3600])
         self.assertEqual((limits.events.max_failures, limits.events.keep_done), (5, 86400))
+        self.assertEqual(limits.events.alarm_after, 2)
         self.assertEqual(limits.verify.max_fixes, 2)
         self.assertEqual((limits.board.max_crash_unblocks, limits.board.max_retries), (3, 3))
         self.assertEqual((limits.workers.grace, limits.workers.kill_wait), (10.0, 5.0))

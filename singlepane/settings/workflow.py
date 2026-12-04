@@ -160,6 +160,7 @@ def name_list(names, what, empty=False):
 SCHEMA = {
     "limits.events.backoff": backoff,
     "limits.events.max_failures": integer(1),
+    "limits.events.alarm_after": integer(1),
     "limits.events.keep_done": seconds(0),
     "limits.verify.max_fixes": integer(0),
     "limits.board.max_crash_unblocks": integer(0),
