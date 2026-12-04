@@ -14,6 +14,8 @@ Replay rules:
 - a result that `on` routes (`"reviewer: no_go" = "worker"`) sends the workflow back to that step: it and every later step
   are undone; a route forward marks the step done; `end` ends the workflow;
 - a result that passes nothing and routes nowhere (`escalate`, an owner's `no`) is a question for the owner;
+- the base moving on (`facts.base_ahead`) undoes `merge base` until the `merge` step is done: it is merged in again by
+  the engine itself (an agent only on a conflict), the new head then sends a `per_head` step back;
 - rounds are the entries of a step since the owner last answered its round limit; when a result routed back reaches a
   role's `rounds`, or a base conflict meets a step that has run its `limits` (`merge base`), the owner is asked with the
   options of `"<step>: round limit"` (none in settings: no options).
@@ -26,6 +28,7 @@ from .settings import END
 OWNER_YES = "owner yes on merge"
 LIMIT = "round limit"
 CONFLICT = "base conflict"
+MERGE_BASE = "merge base"
 RETRY, STOP = "retry", "stop"
 ACTIONS = (RETRY, STOP)         # an entry with `action` is the owner's: retry clears the step and what followed it, stop ends
 
@@ -174,6 +177,8 @@ def decide(workflow, facts, journal):
             return outcome
     for step in workflow.steps:
         found = state.done.get(step)
+        if found and step == MERGE_BASE and facts.base_ahead > 0 and "merge" not in state.done:
+            return Step(step)               # the base moved on: merged in again, until the task's PR is merged
         if found and (step not in workflow.per_head or found[0].get("head") == facts.head):
             if not found[1]:
                 return Ask(step, {})

@@ -303,8 +303,8 @@ class Daemon:
         """Whether the facts of the task differ from the last poll's; the first read changes nothing."""
         task = engine.tracker.task(known.number)
         base = self.loaded.value(f"repositories.{known.repository}.base")
-        facts = read_facts(engine.tracker, engine.host, known.number, engine.git.branch(task), base)
-        fingerprint = (task.state, task.status, facts.head, facts.pr, facts.checks)
+        facts = read_facts(engine.tracker, engine.host, known.number, engine.git.branch(task), base, engine.git)
+        fingerprint = (task.state, task.status, facts.head, facts.pr, facts.checks, facts.base_ahead, facts.conflict)
         before, known.fingerprint = known.fingerprint, fingerprint
         return before is not None and before != fingerprint
 

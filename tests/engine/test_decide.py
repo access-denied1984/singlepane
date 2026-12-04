@@ -135,6 +135,23 @@ def test_which_results_pass_comes_from_settings():
     assert decide(strict, facts(), EARLY + [e("reviewer", "approved", "h1")]) == Step("checks")
 
 
+BASE_MOVED = {
+    "base moved before the review: merged first": (facts(base_ahead=1), EARLY, Step("merge base")),
+    "base moved after the checks: merged again": (facts(base_ahead=2), CHECKED, Step("merge base")),
+    "base moved while the PR waits for the owner": (facts(base_ahead=1, **PR), CHECKED, Step("merge base")),
+    "base not moved: the owner is waited for": (facts(base_ahead=0, **PR), CHECKED, Wait("owner yes on merge")),
+    "base moved after the merge: nothing is merged into a merged branch": (
+        facts(base_ahead=1, **PR), CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1")],
+        Step("task status: done")),
+}
+
+
+@pytest.mark.parametrize("name", BASE_MOVED)
+def test_a_base_that_moved_is_merged_in_again_until_the_task_is_merged(name):
+    found, journal, expected = BASE_MOVED[name]
+    assert decide(WORKFLOW, found, journal) == expected
+
+
 def test_a_step_with_no_passing_result_in_settings_never_passes():
     bare = replace(WORKFLOW, passes={})
     assert decide(bare, facts(head=None), [e("take task", "ok")]) == Ask("take task", {})

@@ -67,8 +67,10 @@ class FakeHost:
 
 
 class FakeGit:
+    ahead = 0
+
     def branch(self, task): return f"feat/sp-{task.number}/x"
-    def base_ahead(self, branch): return 0
+    def base_ahead(self, branch): return self.ahead
     def conflict(self, branch): return False
 
 
@@ -251,6 +253,23 @@ def test_a_poll_wakes_only_the_task_that_changed(machine):
     machine.time += 10 ** 6
     found.tick()
     assert machine.calls == before + [2]
+
+
+def test_a_base_that_moved_wakes_the_task(machine):
+    machine.set("[queue]\nparallel = 3\n[daemon]\nsafety_interval = 100000000\n")
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    machine.finish(1)
+    found.tick()
+    before = list(machine.calls)
+    machine.time += 10 ** 6
+    found.tick()
+    assert machine.calls == before                  # nothing moved
+    machine.git.ahead = 1                           # the base got a commit the branch has not
+    machine.time += 10 ** 6
+    found.tick()
+    assert machine.calls == before + [1]
 
 
 def test_the_poll_waits_for_its_interval(machine):
