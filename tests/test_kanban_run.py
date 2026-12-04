@@ -3176,20 +3176,46 @@ class StoredStandRoute(unittest.TestCase):
             kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", record, self.project)
             self.assert_cleared_once()
 
-    def test_a_run_of_another_project_in_the_same_state_directory_keeps_its_route_on_load_accept_and_base_merge(self):
-        from dataclasses import replace
+    def other_project(self, *, qa_stand):
+        """A second project on the same repository (so the same state directory) whose `qa` holds a stand or not."""
+        graph = self.project.roles
+        return replace(self.project, name="other",
+                       roles=replace(graph, roles={**graph.roles, "qa": replace(graph.roles["qa"], stand=qa_stand)}))
+
+    def base_merge_record(self):
+        return {"commit": "c" * 40, "parents": ["p1", "b1"], "conflicts": False, "regenerated": False,
+                "base": "master", "base_head": "b1", "at": "2026-12-03T10:00:00Z"}
+
+    def test_a_project_without_a_stand_on_qa_leaves_the_route_of_a_run_of_another_project_alone(self):
+        self.shipped_roles()
+        route = self.stand_route()
+        self.stored(route_start=route)                      # the run of `self.project`, where qa holds a stand
+        other = self.other_project(qa_stand=False)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", other)["route_start"], route)
+        kanban_run.accept_head(self.state_dir, "nt-sync96", "a" * 40, other)
+        kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", self.base_merge_record(), other)
+        self.assertEqual((self.file()["route_start"], "history" in self.file()), (route, False))
+
+    def test_a_base_merge_of_a_project_with_a_stand_leaves_the_plain_qa_route_of_another_project_alone(self):
+        self.shipped_roles()
+        route = self.stand_route()
+        plain = self.other_project(qa_stand=False)
+        kanban_run.save(self.state_dir, {
+            **kanban_run.identity(plain, "sync", run_id="nt-sync96", branch="feat/nt-7/x", pr_number=9),
+            "id": "nt-sync96", "phase": "RUNNING", "tasks": ["t_0"], "routed": ["t_0"], "route_start": route})
+        kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", self.base_merge_record(), self.project)   # stand here
+        self.assertEqual((self.file()["route_start"], "history" in self.file()), (route, False))
+
+    def test_a_run_of_an_unknown_owner_is_not_judged_by_any_graph(self):
         self.shipped_roles()
         route = self.stand_route()
         self.stored(route_start=route)
-        other = replace(self.project, name="other")        # a second project on the same repository: the same state directory
-        self.assertNotEqual(other.name, self.file()["project"])
-        record = {"commit": "c" * 40, "parents": ["p1", "b1"], "conflicts": False, "regenerated": False,
-                  "base": "master", "base_head": "b1", "at": "2026-12-03T10:00:00Z"}
-        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", other)["route_start"], route)
-        kanban_run.accept_head(self.state_dir, "nt-sync96", "a" * 40, other)
-        kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", record, other)
         stored = self.file()
-        self.assertEqual((stored["route_start"], "history" in stored), (route, False))
+        del stored["project"]                               # a schema 1 file: `upgrade` sets the owner to None
+        (self.state_dir / "kanban" / "nt-sync96.json").write_text(json.dumps(stored))
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"], route)
+        kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", self.base_merge_record(), self.project)
+        self.assertEqual(("history" in self.file(), self.file()["route_start"]), (False, route))
 
 
 if __name__ == "__main__":

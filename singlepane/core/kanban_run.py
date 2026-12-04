@@ -167,8 +167,9 @@ def stand_route_fields(s, project):
     """The fields that clear a route of the run `s` to a role holding a stand in the graph of `project`, when the run
     ends no card (`replaces_with_delivery`: a sync or a fix run); empty when it holds none. A route of this kind
     written before that rule would start a check the run has no card for. The graph is the run's own: a run of another
-    project (two projects may share a repository, so a state directory) is not judged by this one's."""
-    if s.get("project") not in (None, project.name):
+    project (two projects may share a repository, so a state directory), or of an owner not recorded (a schema 1 file),
+    is not judged by this one's."""
+    if s.get("project") != project.name:
         return {}
     named = [key for key in ("route_start", "route_wait")
              if (s.get(key) or {}).get("role") and replaces_with_delivery(project, s, s[key]["role"])]
