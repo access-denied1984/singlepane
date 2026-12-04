@@ -829,6 +829,7 @@ def run_reconcile(machine, config_path, lock_fd=None):
         lock = _sweep_lock_path()
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock_fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT, 0o600)
+        invoked_with.extend(["--lock-fd", str(lock_fd)])        # a start over inherits this lock instead of opening a second one
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -1283,7 +1284,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             if lock_fd is not None:
                 os.set_inheritable(lock_fd, True)
             sys.stdout.flush()
-            os.execv(sys.executable, sys.orig_argv)
+            os.execv(sys.executable, [*sys.orig_argv, *(["--lock-fd", str(lock_fd)] if lock_fd is not None and "--lock-fd" not in sys.orig_argv else [])])
     now = datetime.now().astimezone()
     mode = modes.load(mode_file)
     holding = active_runs(machine)

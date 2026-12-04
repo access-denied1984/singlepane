@@ -350,6 +350,10 @@ class Reached(Exception):
     pass
 
 
+class Replaced(BaseException):
+    """What `os.execve` never returns, not caught by a pass's `except Exception`."""
+
+
 def test_run_tick_runs_the_update_pass_first(cli_world, monkeypatch):
     cli, world = cli_world
     passes = []
@@ -378,6 +382,35 @@ def test_a_tick_that_switched_starts_over_from_the_command(cli_world, monkeypatc
         cli.run_tick(machine_of(world), lambda text: None, False, world.root / "mode.json", lock_fd=9)
     link = str(world.bin / "singlepane")
     assert calls == [(link, [link, "--config", "/m.toml", "tick", "--lock-fd", "9"])]
+
+
+def test_a_reconcile_that_took_its_own_lock_passes_that_lock_on_when_it_switches(cli_world, monkeypatch, tmp_path):
+    cli, world = cli_world
+    world.install_first()
+    running = versions.current(world.root)
+    world.merge(apply="manual")
+    monkeypatch.setattr(versions, "own_version", lambda root=None: running)
+    monkeypatch.setattr(cli, "_sweep_lock_path", lambda: tmp_path / "locks" / "sweep.lock")
+    monkeypatch.setattr(cli, "invoked_with", ["--config", "/m.toml", "reconcile"])       # no --lock-fd: the pass opens the lock itself
+    calls = []
+    monkeypatch.setattr(cli.os, "execve", lambda path, argv, env: calls.append(argv) or (_ for _ in ()).throw(Replaced()))
+    monkeypatch.setattr(cli.workers, "reconcile", lambda *a, **k: pytest.fail("the old code went on"))
+    monkeypatch.setattr(cli, "notifier", lambda machine: (lambda text: None))
+    monkeypatch.setattr(cli.alarms, "report", lambda text: pytest.fail(text))
+    with pytest.raises(Replaced):
+        cli.run_reconcile(machine_of(world), "/m.toml")
+    argv = calls[0]
+    fd = int(argv[argv.index("--lock-fd") + 1])
+    assert argv[argv.index("--config") + 1] == "/m.toml" and os.get_inheritable(fd)
+    # the lock is the one the pass holds: a second open file description cannot take it
+    import fcntl
+    other = os.open(str(tmp_path / "locks" / "sweep.lock"), os.O_WRONLY)
+    with pytest.raises(BlockingIOError):
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.close(other)
+    # and the new process, given that fd, takes it again instead of reporting a running pass
+    monkeypatch.setattr(cli, "run_tick", lambda *a, **k: 0)
+    assert cli.run_reconcile(machine_of(world), "/m.toml", lock_fd=fd) == 0
 
 
 def test_a_tick_that_switched_nothing_goes_on_in_the_same_process(cli_world, monkeypatch):
