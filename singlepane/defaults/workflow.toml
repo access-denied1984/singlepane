@@ -55,6 +55,15 @@ after_push = "keep_if_clean_base_merge"                 # reset | keep_if_clean_
 on_reset = "reviewer:delta"                             # owner | <role>:delta | <role>:full
 after_merge = []                                        # event roles that run, in order, on the merged target
 
+# What a role's card edits do (core/card_edits.py). `split.mode`: ask | auto, the owner's Yes before they are written.
+# A `create` that names no `blocked_by` / `queue` takes these.
+[presets.default.split]
+mode = "ask"
+
+[presets.default.card_edits]
+blocked_by = "current"           # current: the card of the run blocks the new one | none
+queue = "after_current"          # after_current | end | none: where the new card goes in the owner's queue
+
 # The roles of a preset (settings/roles.py reads the format). A machine file's or harness.toml's
 # `[role_presets.<name>.<role>]` replaces the preset of the same name; a project with no preset of its own uses
 # `default`. Briefs: a path in the config repository (`roles/<role>.md`), else the shipped file of that name under
@@ -67,8 +76,9 @@ after_merge = []                                        # event roles that run, 
 brief = "roles/worker.md"
 pool_rule = "least_busy"
 trigger = "chain"
-verdicts = [{ name = "done", effect = "positive" }, { name = "ask_owner", effect = "neutral" }]
-on = { done = "reviewer", ask_owner = "owner" }
+verdicts = [{ name = "done", effect = "positive" }, { name = "ask_owner", effect = "neutral" },
+            { name = "split", effect = "neutral" }]
+on = { done = "reviewer", ask_owner = "owner", split = "architect" }
 round_limit = 3
 on_limit = "owner"
 
@@ -90,6 +100,19 @@ trigger = "route"
 verdicts = [{ name = "fix_now", effect = "neutral" }, { name = "accept", effect = "positive" },
             { name = "separate_card", effect = "neutral" }, { name = "ask_owner", effect = "neutral" }]
 on = { fix_now = "worker", accept = "deliver", separate_card = "deliver", ask_owner = "owner" }
+requires_edits = { separate_card = ["create"] }
+round_limit = 3
+on_limit = "owner"
+
+# The architect narrows a card that is too big and creates the next one (`card_edits` of its result); a worker's `split`
+# leads here.
+[roles.default.architect]
+brief = "roles/architect.md"
+pool_rule = "least_busy"
+trigger = "route"
+verdicts = [{ name = "split_done", effect = "positive" }, { name = "refuse_split", effect = "neutral" }]
+on = { split_done = "worker", refuse_split = "worker" }
+requires_edits = { split_done = ["narrow", "create"] }
 round_limit = 3
 on_limit = "owner"
 

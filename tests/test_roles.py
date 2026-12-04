@@ -82,8 +82,8 @@ class Roles(unittest.TestCase):
         worker, reviewer, orchestrator = graph.role("worker"), graph.role("reviewer"), graph.role("orchestrator")
         self.assertEqual((graph.first().name, graph.successor("worker").name, graph.successor("reviewer")),
                          ("worker", "reviewer", None))
-        self.assertEqual((worker.verdicts, worker.pool_rule), (("done", "ask_owner"), "least_busy"))
-        self.assertEqual(worker.on, {"done": "reviewer", "ask_owner": "owner"})
+        self.assertEqual((worker.verdicts, worker.pool_rule), (("done", "ask_owner", "split"), "least_busy"))
+        self.assertEqual(worker.on, {"done": "reviewer", "ask_owner": "owner", "split": "architect"})
         self.assertEqual((reviewer.verdicts, reviewer.pool_rule), (("go", "no_go", "escalate"), "other_account"))
         self.assertEqual(reviewer.on, {"go": "deliver", "no_go": "worker", "escalate": "orchestrator"})
         self.assertEqual(reviewer.round_limit, review_cap.ROUNDS)
@@ -96,20 +96,20 @@ class Roles(unittest.TestCase):
     def test_the_default_preset_is_in_the_roles_table_of_workflow_toml(self):
         with (ROOT / "singlepane" / "defaults" / "workflow.toml").open("rb") as handle:
             table = tomllib.load(handle)["roles"]
-        self.assertEqual(set(table["default"]), {"worker", "reviewer", "orchestrator"})
+        self.assertEqual(set(table["default"]), {"worker", "reviewer", "orchestrator", "architect"})
         self.assertFalse((ROOT / "singlepane" / "defaults" / "role_presets.toml").exists())
 
     def test_the_shipped_briefs_exist_and_resolve_when_the_config_repository_has_none(self):
         empty = self.dir / "empty"
         empty.mkdir()
-        for name in ("worker", "reviewer", "orchestrator"):
+        for name in ("worker", "reviewer", "orchestrator", "architect"):
             role = self.machine().projects["a"].roles.role(name)
             found = roles.brief_path(role, empty)
             self.assertEqual(found.parent, ROOT / "singlepane" / "defaults" / "roles")
             self.assertTrue(found.read_text().strip())
 
     def test_the_shipped_briefs_say_finish_with_a_verdict_and_never_block(self):
-        for name in ("worker", "reviewer", "orchestrator"):
+        for name in ("worker", "reviewer", "orchestrator", "architect"):
             text = (ROOT / "singlepane" / "defaults" / "roles" / f"{name}.md").read_text()
             self.assertIn("verdict", text)
             self.assertNotIn("block the task with", text)

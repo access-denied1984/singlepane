@@ -206,6 +206,15 @@ class History(unittest.TestCase):
         [record] = self.records()
         self.assertEqual((record["state"], record["found_head"], self.posted), ("stale_head", "def", []))
 
+    def test_a_stale_draft_is_reported_once_with_pr_author_stored_and_found_head(self):
+        self.add()
+        self.run_pass("go", head="def")
+        self.run_pass("go", head="def")
+        self.assertEqual(len(self.sent), 1)
+        for part in ("#7", "x", "abc", "def"):
+            self.assertIn(part, self.sent[0])
+        self.assertEqual(self.records()[0]["state"], "stale_head")
+
     def test_a_declined_review_is_kept(self):
         self.add()
         self.run_pass("stop")
@@ -271,6 +280,63 @@ class Payload(unittest.TestCase):
     def test_only_known_verdicts_are_posted(self):
         with self.assertRaises(ValueError):
             colleague_reviews.payload("abc", dict(REVIEW, event="MERGE"))
+
+
+class ReviewDraftCommand(unittest.TestCase):
+    """`singlepane review-draft` registers only a full 40-character SHA equal to the PR's current head."""
+    FULL, OTHER = "a" * 40, "b" * 40
+
+    def setUp(self):
+        import shutil
+        from unittest import mock
+        from singlepane import cli
+        self.cli = cli
+        self.dir = Path(tempfile.mkdtemp(prefix="review-draft-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.machine = self.dir / "machine.toml"
+        self.machine.write_text('[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "/nowhere"\nkey = "ACME"\n')
+        self.pending = self.dir / "pending.json"
+        self.review = self.dir / "r.json"
+        self.review.write_text(json.dumps(REVIEW))
+        for patch in (mock.patch.object(cli, "REVIEW_DRAFTS", self.pending),
+                      mock.patch.object(colleague_reviews, "gh_head", lambda repo, pr: self.FULL),
+                      mock.patch.object(cli.subprocess, "Popen")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def register(self, sha):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
+            code = self.cli.main(["--config", str(self.machine), "review-draft", "--repo", "/repo", "--pr", "7",
+                                  "--sha", sha, "--review", str(self.review), "--author", "x", "--title", "t",
+                                  "--summary", "s"])
+        return code, err.getvalue()
+
+    def test_a_short_sha_is_refused_and_nothing_is_stored(self):
+        code, said = self.register(self.FULL[:7])
+        self.assertNotEqual(code, 0)
+        self.assertIn("40", said)
+        self.assertEqual(colleague_reviews.load(self.pending), [])
+
+    def test_a_full_sha_that_is_not_the_head_is_refused(self):
+        code, said = self.register(self.OTHER)
+        self.assertNotEqual(code, 0)
+        self.assertIn(self.FULL, said)
+        self.assertEqual(colleague_reviews.load(self.pending), [])
+
+    def test_a_full_sha_equal_to_the_head_is_stored(self):
+        self.assertEqual(self.register(self.FULL)[0], 0)
+        self.assertEqual([i["sha"] for i in colleague_reviews.load(self.pending)], [self.FULL])
+
+    def test_a_head_that_cannot_be_read_refuses_too(self):
+        import subprocess
+        from unittest import mock
+        with mock.patch.object(colleague_reviews, "gh_head", side_effect=subprocess.CalledProcessError(1, "gh")):
+            code, _ = self.register(self.FULL)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(colleague_reviews.load(self.pending), [])
 
 
 if __name__ == "__main__":
