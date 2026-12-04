@@ -630,7 +630,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
                 git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base)
             return base
 
-        retirement_base = batch_delivery.locked(repo, batch_delivery.LOCK_WAIT, open_checked_branch)
+        retirement_base = batch_delivery.locked(repo, local_delivery.LOCK_WAIT, open_checked_branch)
     else:
         git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
     if made is not None:       # the proof that this call made them, for a cleanup after a later failure; the stamp

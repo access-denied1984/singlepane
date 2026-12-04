@@ -837,7 +837,7 @@ def refresh_checkpoint(project, state_dir, s, tracker, notify, qa):
     if not scenario or port.batch(s["number"]) is None:
         return
     head = group_delivery.ref_of(project.repo, branch)
-    if batch_delivery.merged_in(project.repo, s["target"], head):
+    if merged_in(project.repo, s["target"], head):
         return
     proof = s.get("checkpoint_proof") or {}
     for path in kanban_run.run_files(state_dir):
@@ -946,7 +946,7 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
             if not (retirement_base and s.get("retirement_reviewed_head") == head
                     and group_delivery.is_ancestor(project.repo, retirement_base, head)):
                 raise group_delivery.Refused("retirement head is not reviewed over the proved base")
-            if not batch_delivery.merged_in(project.repo, s["target"], head):
+            if not merged_in(project.repo, s["target"], head):
                 require_checkpoints(port, s["number"], s["id"], head=retirement_base)
         if not batch["checker"]:
             kanban_run.write(state_dir, s, step="merging", expect="merge.done")
