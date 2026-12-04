@@ -14,6 +14,7 @@ from singlepane.core import items, kanban_run, review_cap
 from singlepane.settings import roles as role_data
 
 PR_TEXT = "## What changed\n- X is cached now.\n\n## Checks\n- Tests passed."
+CARD = {"op": "create", "title": "NT-8 The rest", "body": "## Goal\nThe rest."}
 FINDINGS = ["x.py:1 the cache is never invalidated", "x.py:9 a second race", "x.py:20 naming"]
 
 
@@ -190,8 +191,9 @@ class Routes(unittest.TestCase):
 
     def test_accept_and_separate_card_go_on_to_the_pr_with_the_findings_in_its_notes(self):
         self.start()
+        self.tracker.create = lambda *args, **kwargs: 21        # `separate_card` carries the card it separates
         self.escalate()
-        self.assertEqual(self.orchestrator("t_2", "separate_card"), "PR_OPEN")
+        self.assertEqual(self.orchestrator("t_2", "separate_card", card_edits=[CARD]), "PR_OPEN")
         notes = self.opened[0]["body"]
         for finding in FINDINGS:
             self.assertIn(f"- Separate card: {finding}", notes)
