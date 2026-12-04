@@ -3217,6 +3217,28 @@ class StoredStandRoute(unittest.TestCase):
         kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", self.base_merge_record(), self.project)
         self.assertEqual(("history" in self.file(), self.file()["route_start"]), (False, route))
 
+    def stored_schema_1(self, **route):
+        """A schema 1 file of a sync run: no `schema`, no `project`, no `attempts`."""
+        s = {"id": "nt-sync96", "kind": "sync", "card": None, "branch": "feat/nt-7/x", "pr_number": 9, "phase": "RUNNING",
+             "tasks": ["t_0"], "routed": ["t_0"], "run_id": "nt-sync96", **route}
+        (self.state_dir / "kanban").mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "kanban" / "nt-sync96.json").write_text(json.dumps(s))
+
+    def test_a_schema_1_run_with_an_owed_stand_start_is_replaced_by_delivery_when_followed(self):
+        self.shipped_roles()
+        self.stored_schema_1(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []})
+        result, after = self.follow()
+        self.assertNotIn("project", after)
+        self.assertEqual((result, after.get("route_start"), self.created()), (False, None, []))
+
+    def test_a_schema_1_run_with_a_waiting_stand_role_is_replaced_by_delivery_when_followed(self):
+        self.shipped_roles()
+        self.stored_schema_1(route_wait={"role": "qa", "task": "stand:qa:abc", "source": "t_0", "origin": "t_0",
+                                         "findings": [], "stand": {"head": "abc", "stage": "before"}})
+        result, after = self.follow()
+        self.assertNotIn("project", after)
+        self.assertEqual((result, after.get("route_wait"), self.stand.calls), (False, None, []))
+
 
 if __name__ == "__main__":
     unittest.main()

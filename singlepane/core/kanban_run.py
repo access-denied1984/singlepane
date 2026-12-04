@@ -107,7 +107,7 @@ def load(state_dir, run_id, project=None):
     if not path.exists():
         raise KanbanError(f"no kanban run {run_id} in {runs_dir(state_dir)}")
     s = upgrade(json.loads(path.read_text()), board_tasks)
-    fields = stand_route_fields(s, project) if project is not None else {}
+    fields = stand_route_fields(s, project) if project is not None and s.get("project") == project.name else {}
     if fields:
         write(state_dir, s, **fields)
     return s
@@ -166,11 +166,10 @@ def identity(project, kind, *, run_id, branch, card=None, parent_run=None, pr_nu
 def stand_route_fields(s, project):
     """The fields that clear a route of the run `s` to a role holding a stand in the graph of `project`, when the run
     ends no card (`replaces_with_delivery`: a sync or a fix run); empty when it holds none. A route of this kind
-    written before that rule would start a check the run has no card for. The graph is the run's own: a run of another
-    project (two projects may share a repository, so a state directory), or of an owner not recorded (a schema 1 file),
-    is not judged by this one's."""
-    if s.get("project") != project.name:
-        return {}
+    written before that rule would start a check the run has no card for. The caller names the graph that governs the
+    run: a bulk load (`load`) first checks that the run is the project's own (two projects may share a repository, so
+    a state directory; a schema 1 file records no owner), while the run being executed (`follow_route`) is the
+    project's by construction and is never started on a stand."""
     named = [key for key in ("route_start", "route_wait")
              if (s.get(key) or {}).get("role") and replaces_with_delivery(project, s, s[key]["role"])]
     if not named:
