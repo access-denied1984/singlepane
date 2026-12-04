@@ -1,0 +1,25 @@
+# Glossary
+
+The words singlepane's documents, settings and messages use. A word that is not here is not used; a new word is
+added here first.
+
+| Word | Meaning | Example |
+|---|---|---|
+| **task** | one item of work in a tracker | task #127 |
+| **epic** | a task that groups other tasks: on GitHub a task of type Epic with sub-issues; in a tracker with its own epics, that epic | epic #126 |
+| **tracker** | where the tasks live | GitHub Issues, Forgejo, a tracker plugin |
+| **workflow** | the settings for one kind of work: what starts it, its steps, where each step result leads | the workflow "task → merged PR" |
+| **step** | one action inside a workflow | review, open the PR, merge |
+| **role** | who does a step. Everything about a role is settings: its instructions, the models it may use in order, effort, how many rounds it gets | reviewer: `roles/reviewer.md`, models `claude-personal:sonnet`, `codex:terra`, effort medium |
+| **provider** | where a model comes from: a subscription (Claude, Codex), an API key billed per token, a local model; each has its own limits, set in settings | `claude-personal` (subscription), `openrouter` (API key), `local-qwen` (local) |
+| **model** | a model at a provider, written `provider:model` | `codex:terra`, `local-qwen:qwen` |
+| **verdict** | the result of a role | reviewer: `go` (good), `no_go` (not good) |
+| **head** | the latest commit of a PR; a review or a check counts only for the head it was made on | |
+| **inbox** | everything waiting for the owner: questions, yes/no requests, "gave up" reports; each inbox entry has action buttons | |
+| **port / adapter** | a port is what singlepane can do with one kind of system (tracker, git, agent); an adapter does it for one system (GitHub, Forgejo, Hermes) | |
+| **daemon** | the background program of singlepane: notices changes, keeps the queue, starts workflows | |
+| **journal** | the ordered record of everything that happened in the workflow of one task | |
+| **settings** | all behaviour that changes without code; three layers: shipped < settings repository < the machine's file | |
+| **spec / plan** | a spec says what is built and how it works; a plan is the tasks that build it and their order | |
+| **part** | a stage of building singlepane that ends with a working result | |
+| **repository handover** | a repository stops being served by the old singlepane code and starts being served by the new one | one repository at a time |
