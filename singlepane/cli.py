@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, workers, modes, next_cards, planning, queue_dispatch, queue_place, queue_rule, queue_sources, queue_store, report
+from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, workers, modes, next_cards, planning, queue_dispatch, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -1112,6 +1112,19 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     return 0
 
 
+def run_history_command(args, machine):
+    """Read-only: prints one page as JSON; a subject, cursor or question that is not valid is `{"ok": false, ...}`."""
+    try:
+        project = kanban_project(machine, args.project)
+    except config.ConfigError:
+        print(json.dumps({"ok": False, "error": "unauthorised_subject", "detail": None}))
+        return 0
+    print(json.dumps(history_view.show(args.kind, project, args.ref, state_dir=state_dir_of(project.repo),
+                                        review_file=colleague_reviews.history_path(REVIEW_DRAFTS), after=args.after,
+                                        limit=args.limit, question=args.question), ensure_ascii=False))
+    return 0
+
+
 def kanban_project(machine, run_or_project):
     for name, project in machine.projects.items():
         if run_or_project in (name, project.key) or run_or_project.startswith(f"{project.key}-"):
@@ -1655,6 +1668,14 @@ def run(argv=None):
     draft.add_argument("--author", required=True)
     draft.add_argument("--title", required=True)
     draft.add_argument("--summary", required=True, help="verdict and blocker count, for the owner's question")
+    hist = commands.add_parser("history", help="one page of the read-only history of a task or a colleague PR review (JSON)")
+    hist.add_argument("kind", choices=history_view.KINDS)
+    hist.add_argument("project")
+    hist.add_argument("ref", type=int, help="the card number (task) or the PR number (review)")
+    hist.add_argument("--after", help="the cursor the previous page returned")
+    hist.add_argument("--limit", type=int, help=f"events per page (1 to {history_view.MAX_LIMIT})")
+    hist.add_argument("--question", help="show the events of exactly this owner question")
+    hist.add_argument("--json", action="store_true", help="accepted for the plugin API; the output is always JSON")
     flow = commands.add_parser("workflow", help="the workflow document: the limits and merge settings of a project")
     flow.add_argument("action", choices=("show",))
     flow.add_argument("project", nargs="?", help="a project of the machine config (default: the machine's own document)")
@@ -1838,6 +1859,8 @@ def run(argv=None):
             return run_kanban_command(args, machine)
         if args.command == "events":
             return run_events_command(args, machine)
+        if args.command == "history":
+            return run_history_command(args, machine)
         if args.command == "review-draft":
             problem = colleague_reviews.head_problem(args.repo, args.pr, args.sha)
             if problem:

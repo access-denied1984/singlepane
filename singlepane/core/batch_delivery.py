@@ -30,37 +30,11 @@ from pathlib import Path
 
 from . import qa_step, handoff
 from ..adapters.github.git_tools import git
+from .group_delivery import (BatchError, CheckerOpen, Foreign, NotReady, RefMoved, Refused, Stale, Waiting, branch_worktrees,
+                             clean, common_dir, env_of, in_batch, in_order, is_ancestor, ref_of, require_order)
 from .local_delivery import LOCK_WAIT, LockBusy, exclusive, merged_in, message_problems, worktrees
 
 MERGED = "merged"
-
-
-class BatchError(Exception):
-    """A failure of the delivery; `Refused` and its kin changed nothing."""
-
-
-class Refused(BatchError):
-    pass
-
-
-class Foreign(Refused):
-    """The card or the branch is not of this batch, or not the card this step is for."""
-
-
-class RefMoved(Refused):
-    """The batch ref is not the head the caller expected (or moved under the fence): nothing moved."""
-
-
-class Stale(Refused):
-    """The head the work was made on is not the head any more."""
-
-
-class CheckerOpen(Refused):
-    """The batch branch is checked out in a worktree: the batch does not change while it is."""
-
-
-class NotReady(Refused):
-    """A member is not in the batch or closed yet."""
 
 
 class TestsFailed(Refused):
@@ -101,10 +75,6 @@ class Conflict(Refused):
     """The merge conflicts; it was aborted and the target is as it was."""
 
 
-class Waiting(BatchError):
-    """A condition that clears by itself: the lock is busy, the main tree is dirty or off the target."""
-
-
 class StatusPending(BatchError):
     """The Git side is done (`merge`); a status write stopped. The same call again writes the rest."""
 
@@ -140,11 +110,6 @@ def changed(repo, base, head):
     return git(repo, "diff", "--name-only", base, head).splitlines()
 
 
-def is_ancestor(repo, old, new):
-    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", old, new],
-                          capture_output=True).returncode == 0
-
-
 def classify(view, touches):
     """`plain`: no QA block in the epic or a member. `before`: a QA block and a change in a delivery path: the step `qa`
     on the batch head before the merge. `after`: a QA block and no delivery touched: the merge waits for the owner's
@@ -157,14 +122,6 @@ def classify(view, touches):
 # -- the lock, the ref, the target ---------------------------------------------------------------------------
 
 
-def common_dir(repo):
-    return Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-
-
-def ref_of(repo, branch):
-    return git(repo, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
-
-
 def batch_of(port, number, branch, order="epic"):
     view = port.batch(number)
     if view is None or view.branch != branch:
@@ -174,45 +131,12 @@ def batch_of(port, number, branch, order="epic"):
     return view
 
 
-def env_of(identity, utc):
-    found = re.fullmatch(r"\s*(?P<name>.+?)\s*<(?P<email>[^>]+)>\s*", identity or "")
-    env = dict(os.environ)
-    if utc:
-        env["TZ"] = "UTC"
-    if found:
-        env.update(GIT_AUTHOR_NAME=found["name"], GIT_AUTHOR_EMAIL=found["email"],
-                   GIT_COMMITTER_NAME=found["name"], GIT_COMMITTER_EMAIL=found["email"])
-    return env
-
-
-def branch_worktrees(repo, branch):
-    return [path for path, name in worktrees(repo).items() if name == branch]
-
-
-def clean(path):
-    return git(path, "status", "--porcelain") == ""
-
-
 def locked(repo, wait, action):
     try:
         with exclusive(common_dir(repo) / "integration.lock", wait):
             return action()
     except LockBusy:
         raise Waiting("integration.lock is taken by another merge") from None
-
-
-def in_batch(repo, branch, target, reference):
-    """Whether the card `reference` ("<ID> #<N>") is merged into the batch branch above the target, or the batch is in
-    the target already. Read from Git only: the merge commit `integrate_member` makes names the card."""
-    ref = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
-                         capture_output=True, text=True)
-    if ref.returncode:
-        return False
-    if merged_in(repo, target, ref.stdout.strip()):
-        return True
-    log = subprocess.run(["git", "-C", str(repo), "log", "--first-parent", "--format=%s", f"{target}..{branch}"],
-                         capture_output=True, text=True)
-    return any(line.startswith(f"Merge {reference}: ") for line in log.stdout.splitlines())
 
 
 def open_of(port, number, branch, member_number):
@@ -275,22 +199,6 @@ def merge_into_batch(repo, branch, head, expected, member, identity, utc):
 
 
 # -- the check task ------------------------------------------------------------------------------------------
-
-
-def in_order(members, order="epic"):
-    """The members in the merge order: the epic's own, or by card number."""
-    return tuple(sorted(members, key=lambda member: member.number)) if order == "number" else tuple(members)
-
-
-def require_order(view, order="epic"):
-    """The number order is a merge order only when it keeps every blocker before the card it blocks, that is, when it is
-    the epic's own order among the open cards: a card that waits for a higher open number cannot be taken before that
-    card is in the batch, while the higher number waits for it as the last card. The setting then is a refusal, not a
-    batch that never starts. A closed card holds nobody (the guards allow a closed blocker), so it is not compared."""
-    pending = tuple(member for member in view.members if member.open)
-    if order == "number" and in_order(pending, order) != pending:
-        raise Refused(f"{view.branch}: the number order puts a card before its blocker (the epic's order is "
-                      + ", ".join(m.task_id for m in view.members) + "): use the epic order or remove the blocker")
 
 
 def checker_of(view, order="epic"):

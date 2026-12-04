@@ -2,7 +2,7 @@
 them may move.
 
 `forgejo_transport`, `workflow_data`, `Issues`, `Refused`, `ClaimLost`, `Neighbours`, `Task`, `Workflow`,
-`header_field` and `batch_delivery` serve a project's tracker command; `shell_command` (`PYTHON`,
+`header_field` and `group_delivery` serve a project's tracker command; `shell_command` (`PYTHON`,
 `PYTHON_VALUE_OPTIONS`, `SHELLS`, `UNDER_XARGS`, `Refused`, `positional`, `walk_command`, `walk_text`) serves a
 project's own command-gate hook.
 
@@ -22,7 +22,7 @@ from .adapters.forgejo.forgejo_issues import Issues, Refused
 from .adapters.forgejo.forgejo_relations import ClaimLost
 from .adapters.forgejo.forgejo_workflow import Neighbours, Task, Workflow, header_field
 from .client import shell_command
-from .core import batch_delivery, planning
+from .core import group_delivery, planning
 from .core.planning import Access, Blocker, Card, Member
 from .ports import tracker as _tracker
 from .ports.tracker import TrackerError
@@ -43,5 +43,5 @@ def build_tracker(project):
 
 
 __all__ = ["forgejo_transport", "workflow_data", "Issues", "Refused", "ClaimLost", "Neighbours", "Task", "Workflow",
-           "header_field", "batch_delivery", "shell_command", "load_config", "build_tracker",
+           "header_field", "group_delivery", "shell_command", "load_config", "build_tracker",
            "TrackerError", "register_tracker", "Access", "Blocker", "Card", "Member", "planning"]
