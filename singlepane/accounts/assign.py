@@ -11,7 +11,7 @@ The limit gate holds for every pool, the writer's included.
 from collections import Counter
 
 from . import endpoint
-from .governor import pressure, verdict
+from .governor import pool_verdict, pressure
 from ..settings.roles import POOL_RULES
 
 
@@ -34,7 +34,7 @@ def _verdict(reading, now, limits):
     """(open, reason) of a pool from what it reported: its windows, or whether its endpoint answered."""
     if isinstance(reading, endpoint.Reading):
         return reading.up, reading.reason
-    return verdict(*reading, now, limits)
+    return pool_verdict(reading, now, limits)
 
 
 def _pressure(reading, now, limits):

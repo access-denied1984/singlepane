@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ..adapters.forgejo import workflow_data
 from ..accounts import assign
-from ..accounts.governor import Limits
+from ..accounts.governor import CREDITS_DEFAULT, Limits, check_credits
 from ..core import actions, language as texts
 from . import roles as role_data, workflow as workflow_doc
 
@@ -98,6 +98,7 @@ class Pool:
     concurrency: int | None = None    # tasks the pool holds at once; none: no cap (an endpoint pool: 1 unless set)
     roles: tuple | None = None        # the roles the pool may take (ROLES); none: all
     by_name_only: bool = False       # this pool is selected only by an explicit profile name
+    credits: str = CREDITS_DEFAULT   # may the pool go on drawing paid credits past its plan limits: "deny" | "allow"
 
     def __post_init__(self):
         if self.kind == "endpoint" and self.concurrency is None:
@@ -434,7 +435,7 @@ def checked_settings(name, spec):
 _SHARED = object()
 
 
-def pool_of(name, spec):
+def pool_of(name, spec, credits=CREDITS_DEFAULT):
     kind = spec.get("kind", "subscription")
     if kind not in KINDS:
         raise ConfigError(f"pool {name}: kind must be one of {sorted(KINDS)}, not {kind!r}")
@@ -443,6 +444,10 @@ def pool_of(name, spec):
         raise ConfigError(f"pool {name}: roles must be a non-empty list of {sorted(ROLES)}, not {roles!r}")
     extra = dict(roles=tuple(roles) if roles is not None else None, profile=spec.get("profile"), kind=kind,
                  concurrency=spec.get("concurrency"), by_name_only=bool(spec.get("by_name_only", False)))
+    try:
+        extra["credits"] = check_credits(f"pool {name}", spec.get("credits", credits))
+    except ValueError as error:
+        raise ConfigError(str(error)) from None
     if kind == "endpoint":
         if not spec.get("check_url"):
             raise ConfigError(f"pool {name}: an endpoint pool needs check_url")
@@ -551,18 +556,22 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         raw = merged(shared_raw, raw)
         if presets:
             raw["role_presets"] = presets
+    limits_raw = dict(raw.get("limits", {}))
+    try:
+        credits = check_credits("[limits]", limits_raw.pop("credits", CREDITS_DEFAULT))
+    except ValueError as error:
+        raise ConfigError(f"{path}: {error}") from None
     pools = {}
     for name, spec in raw.get("pools", {}).items():
-        pools[name] = pool_of(name, spec)
+        pools[name] = pool_of(name, spec, credits)
     if not pools:
         raise ConfigError(f"{path}: no [pools]")
-    limits_raw = dict(raw.get("limits", {}))
     queue_raw = limits_raw.pop("queue", {})
     if not isinstance(queue_raw, dict):
         raise ConfigError(f"{path}: [limits] queue is a table of queue.reservation_expiry and queue.max_retries")
     limits_raw.update({f"queue_{k}": v for k, v in queue_raw.items()})
     try:
-        limits = Limits(**{k: int(v) for k, v in limits_raw.items()})
+        limits = Limits(credits=credits, **{k: int(v) for k, v in limits_raw.items()})
     except (TypeError, ValueError) as error:
         raise ConfigError(f"{path}: [limits] {error}") from None
     try:

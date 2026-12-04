@@ -22,6 +22,7 @@ env = { CLAUDE_CONFIG_DIR = "~/.claude-work" }
 
 [pools.codex]
 client = "codex"
+# credits = "deny"            # deny | allow: may the pool go on drawing paid credits past its plan limits (default: [limits] credits)
 # binary = "/path/to/codex"   # default: codex on PATH
 
 # A model with no limit windows (a local one) is an endpoint pool: open while GET <check_url>/models answers 200.
@@ -44,6 +45,7 @@ cheap = ["claude-work:haiku", "claude-personal:haiku", "codex:luna"]
 five_hour_max = 85
 weekly_max = 95
 weekly_buffer = 10
+credits = "deny"                 # deny | allow: paid credits past a plan's windows; a pool's own `credits` wins
 queue.reservation_expiry = 600   # seconds before a queue reservation with no run is released
 queue.max_retries = 0            # times a failed queue entry is retried before `queue retry`
 

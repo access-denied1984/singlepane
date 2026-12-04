@@ -11,9 +11,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane.accounts import usage  # noqa: E402
+from singlepane.settings.config import Pool  # noqa: E402
 
 NOW = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
 SUB = "You are currently using your subscription to power your Claude Code usage\n\n"
+
+# the reply a Codex account gives past its plan window: both windows filled in, credits still drawing
+LIVE_PAST_PLAN = {"ordinaryUsageAllowed": False, "rateLimits": {
+    "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1796370300},
+    "secondary": {"usedPercent": 58, "windowDurationMins": 10080, "resetsAt": 1796839200},
+    "rateLimitReachedType": "primary", "spendControlReached": False, "credits": {"hasCredits": True}}}
+
 
 class ClaudeUsageText(unittest.TestCase):
     def test_session_and_week_with_resets(self):
@@ -84,13 +92,24 @@ for line in sys.stdin:
         self.assertEqual((five.used_pct, week.used_pct), (38, 93))
         self.assertEqual(week.resets_at, datetime.fromtimestamp(1794741600, timezone.utc))
 
-    def test_codex_outside_ordinary_usage_is_an_error(self):
-        windows = {"primary": {"usedPercent": 1, "resetsAt": None}, "secondary": {"usedPercent": 2, "resetsAt": None}}
-        for reply in ({"ordinaryUsageAllowed": False, "rateLimits": windows},
-                      {"rateLimits": {**windows, "rateLimitReachedType": "primary"}},
-                      {"rateLimits": {**windows, "spendControlReached": True}}):
-            with self.subTest(reply=reply), self.assertRaises(usage.UsageError):
-                usage.codex_usage(self.fake_codex(reply))
+    def test_past_the_plan_limit_the_windows_and_the_credit_state_are_returned(self):
+        five, week = windows = usage.codex_usage(self.fake_codex(LIVE_PAST_PLAN))
+        self.assertEqual((five.used_pct, week.used_pct), (100, 58))
+        self.assertEqual(five.resets_at, datetime.fromtimestamp(1796370300, timezone.utc))
+        self.assertEqual(week.resets_at, datetime.fromtimestamp(1796839200, timezone.utc))
+        self.assertEqual(windows.credits, usage.Credits(ordinary_allowed=False, reached_type="primary",
+                                                       spend_control_reached=False, has_credits=True))
+
+    def test_a_reply_inside_the_plan_has_no_out_of_plan_state(self):
+        windows = usage.codex_usage(self.fake_codex({"ordinaryUsageAllowed": True, "rateLimits": {
+            "primary": {"usedPercent": 3, "resetsAt": None}, "secondary": {"usedPercent": 4, "resetsAt": None},
+            "rateLimitReachedType": None, "spendControlReached": False, "credits": {"hasCredits": True}}}))
+        self.assertFalse(windows.credits.out_of_plan)
+
+    def test_read_pool_carries_the_pools_credits_setting(self):
+        for value in ("deny", "allow"):
+            pool = Pool("codex", "codex", self.fake_codex(LIVE_PAST_PLAN), credits=value)
+            self.assertEqual(usage.read_pool(pool, NOW).policy, value)
 
     def test_reply_without_limits_is_an_error(self):
         with self.assertRaises(usage.UsageError):
