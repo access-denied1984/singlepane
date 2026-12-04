@@ -104,13 +104,13 @@ def mode_args(form):
     return args
 
 
-SWITCHES = ("stop", "stop-all", "start")
+SWITCHES = ("stop", "start")
 CONTROL_KEYS = {"queue", "jobs", "approvals", "policy", "skip", "project", "reset", "max_active"}
 PROJECT = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 
 
 def switch_args(button):
-    """The Stop / Stop all / Start buttons."""
+    """The Stop / Start buttons."""
     if button not in SWITCHES:
         raise ValueError(f"button is one of {', '.join(SWITCHES)}")
     return [button]
@@ -129,6 +129,46 @@ def tracker_args(project, what):
     if not (isinstance(project, str) and PROJECT.match(project)) or what not in ("epics", "cards"):
         raise ValueError("a project name and epics or cards")
     return ["tracker", what, project]
+
+
+HISTORY_KINDS = ("task", "review")
+CURSOR = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
+
+
+def history_args(kind, project, ref, after=None, limit=None, question=None):
+    """`history <kind> <project> <ref>` with the page, cursor and question: a read-only command. Every value is checked
+    here and passed as one `--name=value` argument, so nothing else reaches the command line."""
+    if kind not in HISTORY_KINDS:
+        raise ValueError(f"kind is one of {', '.join(HISTORY_KINDS)}")
+    if not (isinstance(project, str) and PROJECT.match(project)):
+        raise ValueError("a project name")
+    if not (isinstance(ref, str) and ref.isascii() and ref.isdigit()):
+        raise ValueError("a card or PR number")
+    args = ["history", kind, project, ref]
+    if after is not None:
+        if not (isinstance(after, str) and CURSOR.match(after)):
+            raise ValueError("a cursor as the history gave it")
+        args.append(f"--after={after}")
+    if limit is not None:
+        if not (str(limit).isascii() and str(limit).isdigit() and 1 <= int(limit) <= 200):
+            raise ValueError("a limit from 1 to 200")
+        args.append(f"--limit={int(limit)}")
+    if question is not None:
+        if not (isinstance(question, str) and 0 < len(question) <= 300 and question.isprintable()):
+            raise ValueError("a question id as the history gave it")
+        args.append(f"--question={question}")
+    return args
+
+
+def discussion_args(kind, project, ref):
+    """`discussion <kind> <project> <ref>`: the draft of a discussion with an orchestrator, a read-only command."""
+    if kind not in HISTORY_KINDS:
+        raise ValueError(f"kind is one of {', '.join(HISTORY_KINDS)}")
+    if not (isinstance(project, str) and PROJECT.match(project)):
+        raise ValueError("a project name")
+    if not (isinstance(ref, str) and ref.isascii() and ref.isdigit()):
+        raise ValueError("a card or PR number")
+    return ["discussion", kind, project, ref]
 
 
 def command(harness, args, timeout=30):

@@ -2,7 +2,7 @@ import hashlib
 import json
 import subprocess
 
-from . import batch_delivery, kanban_run, qa_role
+from . import kanban_run, qa_role, group_delivery
 
 STAGE = "pre-retirement"
 
@@ -32,10 +32,10 @@ def reader(project, *, read_board=None):
 
     def accepted(number, branch, scenario, *, head=None):
         try:
-            state_dir = batch_delivery.common_dir(project.repo) / "harness"
+            state_dir = group_delivery.common_dir(project.repo) / "harness"
             run = kanban_run.load(state_dir, f"{project.key}-{number}")
             proof = run.get("checkpoint_proof")
-            head = head or batch_delivery.ref_of(project.repo, branch)
+            head = head or group_delivery.ref_of(project.repo, branch)
             if not valid_proof(proof, number, branch, head, scenario):
                 return False
             record = run.get("qa") or {}

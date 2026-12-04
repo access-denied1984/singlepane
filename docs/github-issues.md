@@ -57,7 +57,8 @@ completed raises; it never yields a takeable card. `missing` (404) is reported o
 | `create_group(title, body)` -> `"<n>"` | `POST` with `title` and `body` only: a bare issue, unassigned, no labels | the issue is read: title, body, open, unassigned |
 | `edit(n, body=None, title=None)`, `rename(n, title)` | `PATCH /issues/{n}` with the named fields | the fields are read back |
 | `assign(n, login)` | `POST /issues/{n}/assignees` (adds the login) | the login is among the assignees |
-| `block(blocker, blocked)` | `POST /issues/{blocked}/dependencies/blocked_by` with `issue_id` of the blocker (REST "Add a dependency an issue is blocked by"); no request when the dependency exists | the dependency list of `blocked` |
+| `block(blocker, blocked)` | `POST /issues/{blocked}/dependencies/blocked_by` with `issue_id` of the blocker (REST "Add a dependency an issue is blocked by"); no request when the dependency exists. Refused before the request: a self link, a missing issue or pull request, an issue without an id, and a cycle (the blockers of the blocker, read over the dependency lists only, lead back to `blocked`); a blocker of another repository or a pull request in the list of `blocked` or on that walk, an unreadable list and an incomplete row or page (judged before the pages are deduplicated) are refused too; both issues and the repository are read again just before the request | the dependency list of `blocked` holds the exact issue (number and id); the repository and the ids of both issues are read again and must be the same. A failed write is read back and never sent again: the edge shows -> `partial`, it does not, or cannot be read -> `unknown`; only a refusal before the request is `none` |
+| `set_parent(child, parent, replace=False)` (`parent` an issue number, or `None` to remove the parent) | `POST /issues/{parent}/sub_issues` with `sub_issue_id` of the child (REST "Add sub-issue"; `replace_parent: true` only when the child has another parent and `replace` is true) or `DELETE /issues/{parent}/sub_issue` ("Remove sub-issue"); no request when the edge already holds. Refused before the request: a self link, a missing issue or pull request, another existing parent unless `replace`, and a cycle (the parents of the new parent, read with `GET /issues/{n}/parent` only, lead to `child`); a parent of another repository or a pull request on that walk and an unreadable or incomplete row are refused too; a 404 of `/parent` means "no parent" only when the issue itself reads; the ids of the child, the new (or removed) parent and the repository are read again just before the request | `GET /issues/{child}/parent` is the exact parent issue (number and id), or "no parent" after a removal; the repository and the ids are read again and must be the same; a failed write is read back and reported as for `block` |
 | `close(n, reason="completed")` | `PATCH /issues/{n}` `state=closed`, `state_reason` `completed` or `not_planned` | state and closure kind |
 | `comment(n, text)` -> `{id, body, url}` | `POST /issues/{n}/comments` | `GET /issues/comments/{id}`: id and body |
 | `label(n, name)` | `POST /issues/{n}/labels` for a label that already exists; `status/*` names are refused | the label is on the issue |
@@ -65,11 +66,10 @@ completed raises; it never yields a takeable card. `missing` (404) is reported o
 | `set_status(n, status)`, `native` mode | GraphQL `setIssueStatus(input:{issueId,statusId})`; the id is looked up in `Repository.planningStatuses` by the configured name or id | `node(id){... on Issue{status{id name}}}` |
 
 A `set_status` value outside `idea/ready/working/review/done/not_planned`, a status or label the repository does not
-have, an edit that changes assignees and a `create` into an epic are refused before any request. `is_mine` reads the assignment from the issue itself, never from a cached list. Parent edits,
-`look`, `claim`, `release`, `finish`, `batch`, `scenario`, `settle`, `checkpoint*` and `team_docs` stay `unsupported`.
+have, an edit that changes assignees and a `create` into an epic are refused before any request. `is_mine` reads the assignment from the issue itself, never from a cached list. `look`, `claim`, `release`, `finish`, `batch`, `scenario`, `settle`, `checkpoint*` and `team_docs` stay `unsupported`.
 
 The GraphQL names `planningStatuses` (`PlanningStatus{id name category}`), `setIssueStatus` and `Issue.status` were read
-from the schema of github.com (introspection, no write). The REST endpoints of `assign` and `block` were read from the GitHub REST documentation ("Add assignees to an issue", "Add a dependency an issue is blocked by"). No mutation was sent to GitHub: write behaviour is tested on
+from the schema of github.com (introspection, no write). The REST endpoints of `assign`, `block` and `set_parent` (also "Add sub-issue", "Remove sub-issue", "Get parent issue") were read from the GitHub REST documentation ("Add assignees to an issue", "Add a dependency an issue is blocked by"). No mutation was sent to GitHub: write behaviour is tested on
 the in-memory server, which answers with the documented shapes.
 
 **Uncertain effects.** A write with no usable answer (dropped connection, 5xx, an answer that is not JSON) is `unknown`.
@@ -108,7 +108,7 @@ project does not use are not reported.
 | `issue_statuses` | table `idea/ready/working/review/done/not_planned` -> name (native: status name or id), one name per status | `status/<name>`; native needs `ready` | status mapping |
 | `issue_ready_label` | label name | `ready-for-work` | native readiness |
 | `not_planned_settles` | bool | `false` | `GitHubPort.settled` |
-| `issue_graph_page_size` | integer 1..100 | `100` | every list read |
+| `issue_graph_page_size` | integer 1..100 | `100` | every list read, the dependency walk of `block` included |
 | `tracker_notifications` | `provider` \| `none` | `provider` | `ports.tracker.notification_events`, `doctor.tracker_capabilities` |
 | `tracker_public` | bool | `false` | `ports.tracker.build` wraps the client in `core/public_guard.Guarded`; `actions.perform_reply` |
 | `statuses.events` (for GitHub) | table `started`, `fix`, `published`, `pr_open`, `merged` -> semantic status | none: an event with no entry moves nothing | `core/projection.propose` |

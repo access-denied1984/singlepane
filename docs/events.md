@@ -63,14 +63,48 @@ any other torn line: the inbox is read as bytes.
 ## Handlers (Annex T)
 - `board.task_done`: the run's delivery in the phases `RUNNING`, `VERIFY_FIX`, `ITEMS_OPEN`, `STATUS_PENDING`; in any
   other phase the event is recorded on the run (`ignored_events`) and changes nothing.
-- `run.resume`: what a waiting run does by itself (items resume, orchestrator wake, publishing decided fixes, the batch
-  checkpoint, the watch of an open PR) and the delivery of a run whose board task is done.
+- `run.resume`: what a waiting run does by itself (items resume, orchestrator wake, publishing decided fixes, the group checkpoint, the watch of an open PR) and the delivery of a run whose board task is done.
 - `reconcile.subject`: reads the run's board task and emits `board.task_done` (done) or `run.resume`; it acts on
   nothing itself. An unreachable board emits nothing.
 - The effects a delivery repeats are checked first: `gh_open_pr` reuses the open PR of the branch, so a crash after the
   PR was opened and before the run stored it opens no second one.
 - Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
   not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
+
+## Reactions (`[[reactions]]`)
+What an event does to a run is a list of rows in the workflow (`core/reactions.py`; the shipped preset `default` in
+`defaults/workflow.toml`, the project's `[[workflow.reactions]]` on top). A row is `{event, phases, when, do}`:
+`event` is a kind of `core/events.py`; `phases` the run phases it applies in (`*` = any); `when` a list of predicates, all
+true (empty = always); `do` a list of actions, run in order. Rows are evaluated in file order; the first matching row
+wins; no row: the event is recorded on the run and nothing changes. A project's (or the machine's) rows for an event
+replace the rows of that event below them, the other events' rows stay. A predicate or action is written `name` or
+`name(arg)` (`not name` negates a predicate). An unknown predicate, action, event or phase, or an argument of the wrong
+type, refuses the workflow at load and names the layer and the row.
+
+| event | phases | when | do |
+| --- | --- | --- | --- |
+| `board.task_done` | `RUNNING`, `VERIFY_FIX`, `ITEMS_OPEN`, `STATUS_PENDING` | | `deliver` |
+| `board.task_done` | `*` | | `record` |
+| `run.resume` | `*` | | `resume` |
+| `reconcile.subject` | `*` | | `sync` |
+| `card.closed` | `*` | | `dequeue` |
+| `pr.merged` | `*` | `merged` | `follow_pr` |
+| `pr.closed` | `*` | `not merged` | `decline` |
+
+`pr.opened`, `pr.head_moved` and `pr.review_activity` have no row (recorded as handled).
+
+Predicates: `unanswered_threads(min:int)` open review threads whose last comment is not the owner's, count >= min;
+`live_run(kind:str)` a run of that kind is not over for the subject; `status_is(name:str)` the card's status equals the
+project's named status; `merged` the run's PR is merged; `merge_final` the merge was made by this run and no stacked merge
+is owed; `card_has_new_pr` the event's PR is not yet held by any run of the card; `base_equals_head` the PR's base and
+head commits are equal (nothing to merge); `human_change` the journal judged the card's last status change as made by a
+human.
+
+Actions (each does its named operation and chooses nothing): `deliver`, `record`, `follow_pr`, `decline`,
+`enqueue(kind:str)` (a queue kind), `dequeue`, `owner_item(reason:str)`, `cleanup`, `resume`, `retarget`, `sync`,
+`start_role(role:str)`, `status(op:str)` with `op` one of `write`, `recompute`, `restore_intent`, `hold`. The names and
+their callables are registered in `core/reactions.py`; the handlers bind the bodies, and an entry with no body bound
+fails when a row using it is evaluated.
 
 ## Reconcile timer
 `singlepane reconcile` is the pass the timer runs, under the tick's lock and with the tick's stop on a merge into its own checkout: it re-checks every live subject through events and then starts the ready cards and runs the jobs as the tick does, so the timer loses nothing by the change. It re-checks every live subject through events, so an event that was

@@ -501,8 +501,10 @@ class RoleOfTheStep(StepCase):
         self.assertEqual(self.server.alive, set())
 
     def test_the_local_delivery_makes_its_step_with_the_role(self):
+        from types import SimpleNamespace
         from singlepane.core import local_delivery
-        step = local_delivery.step_of(self.project, self.state_dir, self.state, None, None, scenario=CARD)
+        tracker = SimpleNamespace(handoff_port=lambda project: None)       # the run is in no group: the port is not read
+        step = local_delivery.step_of(self.project, self.state_dir, self.state, tracker, None, scenario=CARD)
         self.assertIsInstance(step, qa_role.RoleQa)
         self.assertEqual(step.role.name, "qa")
 

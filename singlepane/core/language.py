@@ -132,6 +132,7 @@ RU = {
     "review_unreadable": "⛔ Ревью PR #{pr} ({author}): черновик не читается ({error}); не отправлено.",
     "review_refused": "⛔ Ревью PR #{pr} ({author}) GitHub не принял ({error}); черновик: {file}.",
     "review_sent": "✅ Ревью PR #{pr} ({author}) отправлено.",
+    "review_stale": "⛔ Ревью PR #{pr} ({author}) не отправлено: head ушёл ({stored} → {found}); черновик остался в истории.",
     "task_done": "{client}: задача сделана",
     "retro_conflict": "⛔ retro: git rebase conflict — событие осталось в outbox.",
     # kanban_run
@@ -167,7 +168,6 @@ RU = {
     "pr_not_moved": "⛔ {ref} «{title}»: PR #{number} стоит на {base}, а новый релиз {latest} его не "
                     "содержит; не мержу и не переношу. Что сделать: скажи Hermes, как перебазировать.",
     "pr_merged": "✅ {ref} «{title}»: PR #{number} смержен в {base}.",
-    "after_merge_failed": "⛔ {ref} «{title}»: проверка {role} слитой цели {head} закончилась так: {verdict}. {evidence}",
     "clone_left": "ℹ️ {ref} «{title}»: клон проекта не обновлён после слияния в {base}: {why}. Что сделать: обнови его сам "
                   "(`git pull --ff-only`).",
     "no_release": "⛔ {project}: не найден релиз ({error}); PR не открываю и не мержу.",
@@ -224,21 +224,11 @@ RU = {
     "ld_dirty_tree": "pre-retirement QA: рабочее дерево не чистое на {head}",
     "ld_qa_running": "pre-retirement QA: проверка головы {head} ещё идёт",
     "ld_qa_no_result": "pre-retirement QA: результат без Allocation, задачи QA или действующего сценария",
-    "ld_merge_failed": "⛔ {ref} «{title}»: {error}. Повторю сам; второго вливания не будет.",
-    "ld_live_failed_batch": "живая проверка после вливания не прошла: {evidence}. Карточки влиты и остались у "
-                            "исполнителя; решает оркестратор.",
     "ld_cleanup_unconfirmed": "⛔ {ref} «{title}»: уборка QA не подтверждена: {error}. "
                               "Нужна сверка Allocation на сервере; повторного вливания не будет.",
     "ld_delete_unconfirmed": "стенд не подтвердил закрытие Allocation шага check: {error}; повторю DELETE сам",
     "ld_batch_refuses": "партия не принимает карточку: {error}.",
-    "ld_owner_word_batch": "слово владельца на вливание партии {branch} в {target} (голова {head}): ответь Yes или "
-                           "No на вопросе в corkboard",
-    "ld_batch_check": "проверка перед вливанием идёт: тестировщик проходит сценарий на голове {head} партии {branch}",
     "ld_in_batch": "✅ {ref} «{title}»: влито в партию {branch} ({merge}); карточка у прогона, пока партия не влита.",
-    "ld_batch_merged_waits": "партия влита в {target} ({merge}); проверка после вливания идёт на голове {head}",
-    "ld_batch_done": "✅ {ref} «{title}»: партия {branch} влита в локальный {target} ({merge}). {live}"
-                     "Remote не тронут; master отправляешь ты.",
-    "ld_batch_live": "Живая проверка пройдена на голове партии, карточки merged. ",
     # modes
     "mode_pause": "пауза: новые карточки не берутся",
     "mode_busy": "в работе {active} из {max}",
@@ -278,6 +268,7 @@ EN = {
     "review_unreadable": "⛔ Review of PR #{pr} ({author}): the draft cannot be read ({error}); not sent.",
     "review_refused": "⛔ Review of PR #{pr} ({author}) was refused by GitHub ({error}); draft: {file}.",
     "review_sent": "✅ Review of PR #{pr} ({author}) sent.",
+    "review_stale": "⛔ Review of PR #{pr} ({author}) not sent: the head moved ({stored} → {found}); the draft stays in the history.",
     "task_done": "{client}: the task is done",
     "retro_conflict": "⛔ retro: git rebase conflict — event left in outbox.",
     "publish_title": "PR #{number} “{name}”: send the fixes and replies to the reviewer?",
@@ -312,7 +303,6 @@ EN = {
     "pr_not_moved": "⛔ {ref} “{title}”: PR #{number} is on {base}, and the new release {latest} does not "
                     "contain it; not merging and not moving it. What to do: tell Hermes how to rebase.",
     "pr_merged": "✅ {ref} “{title}”: PR #{number} merged into {base}.",
-    "after_merge_failed": "⛔ {ref} “{title}”: the check by {role} of the merged target {head} ended with: {verdict}. {evidence}",
     "clone_left": "ℹ️ {ref} “{title}”: the project clone was not updated after the merge into {base}: {why}. What to do: "
                   "update it yourself (`git pull --ff-only`).",
     "no_release": "⛔ {project}: no release found ({error}); not opening or merging PRs.",
@@ -368,25 +358,13 @@ and is not counted as released; the release is repeated on every pass. What to d
     "ld_dirty_tree": "pre-retirement QA: the working tree is not clean at {head}",
     "ld_qa_running": "pre-retirement QA: the check of head {head} is still running",
     "ld_qa_no_result": "pre-retirement QA: the result has no Allocation, QA task or valid scenario",
-    "ld_merge_failed": "⛔ {ref} “{title}”: {error}. I will retry; there will be no second merge.",
-    "ld_live_failed_batch": "the live check after the merge failed: {evidence}. The cards are merged and stay with "
-                            "the executor; the orchestrator decides.",
     "ld_cleanup_unconfirmed": "⛔ {ref} “{title}”: the QA cleanup is not confirmed: {error}. "
                               "The Allocation must be reconciled on the server; there will be no second merge.",
     "ld_delete_unconfirmed": "the bench did not confirm closing the Allocation of the step check: {error}; "
                              "I will repeat the DELETE myself",
     "ld_batch_refuses": "the batch does not accept the card: {error}.",
-    "ld_owner_word_batch": "the owner's word on merging batch {branch} into {target} (head {head}): answer Yes or "
-                           "No on the question in corkboard",
-    "ld_batch_check": "the check before the merge is running: the tester walks the scenario on head {head} of "
-                      "batch {branch}",
     "ld_in_batch": "✅ {ref} “{title}”: merged into batch {branch} ({merge}); the card stays with the run until "
                    "the batch is merged.",
-    "ld_batch_merged_waits": "the batch is merged into {target} ({merge}); the check after the merge is running "
-                             "on head {head}",
-    "ld_batch_done": "✅ {ref} “{title}”: batch {branch} merged into the local {target} ({merge}). {live}"
-                     "The remote is untouched; you push master.",
-    "ld_batch_live": "The live check passed on the batch head, the cards are merged. ",
     "mode_pause": "paused: no new cards are taken",
     "mode_busy": "{active} of {max} running",
     "mode_outside": "outside the window {start}–{end}",
@@ -405,13 +383,13 @@ AUDIENCE = {
     "stack_sync": "info", "sync_started": "info", "sync_conflict": "info", "sync_check_fails": "info",
     "sync_done": "info", "doctor_fixed": "info", "item_waiting": "owner", "fix_started": "info",
     "health_stop": "orchestrator", "waiter_ready": "owner", "approval_message": "owner",
-    "split_ready": "owner", "split_failed": "owner", "review_unreadable": "owner", "review_refused": "owner",
+    "split_ready": "owner", "split_failed": "owner", "review_unreadable": "owner", "review_refused": "owner", "review_stale": "owner",
     "review_sent": "info", "task_done": "info", "retro_conflict": "owner", "publish_title": "owner", "yes_no_publish": "owner",
     "q_head": "owner", "remarks_one": "owner", "remarks_few": "owner", "remarks_many": "owner",
     "q_disputed": "owner", "q_none_disputed": "owner", "q_no_file": "owner", "q_reviewer_says": "owner",
     "q_remark": "owner", "q_owner_decides": "owner", "pr_replies": "info", "pr_asked_again": "info",
     "pr_published": "info", "no_commit": "owner", "declined": "info", "old_base": "owner", "pr_open": "info",
-    "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "after_merge_failed": "owner", "clone_left": "owner",
+    "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "clone_left": "owner",
     "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "stand_item_status": "owner", "stand_item_release": "owner", "stand_item_closed": "owner", "merge_reset_item": "owner", "role_owner_item": "owner", "status_item_stop": "owner", "status_item_no_intent": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
     "what_local": "info", "what_pr": "info", "ld_stop": "orchestrator", "ld_wait": "info",
     "ld_held": "orchestrator", "ld_nobody": "info", "ld_dirty": "orchestrator", "ld_wrong_branch": "orchestrator",
@@ -421,10 +399,8 @@ AUDIENCE = {
     "ld_lock_busy": "info", "ld_git_refused": "orchestrator", "ld_status_not_written": "info",
     "ld_merged_live": "info", "ld_merged": "info", "ld_no_allocation": "orchestrator",
     "ld_dirty_tree": "orchestrator", "ld_qa_running": "info", "ld_qa_no_result": "orchestrator",
-    "ld_merge_failed": "info", "ld_live_failed_batch": "orchestrator", "ld_cleanup_unconfirmed": "orchestrator",
-    "ld_delete_unconfirmed": "info", "ld_batch_refuses": "orchestrator", "ld_owner_word_batch": "owner",
-    "ld_batch_check": "info", "ld_in_batch": "info", "ld_batch_merged_waits": "info", "ld_batch_done": "info",
-    "ld_batch_live": "info", "mode_pause": "info", "mode_busy": "info", "mode_outside": "info",
+    "ld_cleanup_unconfirmed": "orchestrator", "ld_delete_unconfirmed": "info", "ld_batch_refuses": "orchestrator", "ld_in_batch": "info",
+    "mode_pause": "info", "mode_busy": "info", "mode_outside": "info",
     "mode_next": "info", "mode_nonstop": "info", "mode_window": "info", "mode_until": "info",
     "mode_running": "info", "mode_why": "info", "item_gate_question": "owner", "ask_hermes": "owner",
     "action_ask": "owner", "action_invalid": "owner", "action_failed": "owner", "action_off": "info",

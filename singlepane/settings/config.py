@@ -124,9 +124,9 @@ class Project:
     remote: str = ""                # the Git remote a push goes to (a hook reads it with `singlepane project-setting`): empty = none; a local
     #                                 delivery never touches one
     commit_author: str | None = None  # `Name <email>` the harness commits and merges as (falls back to `identity`)
-    deliveries: dict = field(default_factory=dict)   # name -> path prefixes: what a live check is for (batch_delivery.py)
+    deliveries: dict = field(default_factory=dict)   # name -> path prefixes: what a live check is for (group_delivery.delivery_of)
     stand: dict = field(default_factory=dict)   # the stand of the step `qa`: `adapter` (a name of port `stand`) and its options;
-    #                                             empty: the old `allocation*` keys above, read until they are migrated
+    #                                             empty: no stand (`none`)
     skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
     regenerate_on_conflict: tuple = ()   # [{paths: (glob, ...), command}]: a merge conflicting only in these generated files is
@@ -154,6 +154,8 @@ class Project:
     issue_graph_page_size: int = 100            # GitHub Issues: rows per page of a list read (1..100)
     tracker_notifications: str = "provider"     # "provider": the tracker's own notifications are an input | "none": not an input
     tracker_public: bool = False                # the tracker is public: outgoing text is checked against the private-name list
+    discussion_profile: str | None = None       # the Hermes profile an owner's discussion draft of this project opens on (core/discussion.py);
+    #                                             none: the machine's own `discussion_profile`
     poll_every: int = 300                       # seconds between two polls of the cards of the queued epics and the runs (core/card_poll.py)
     merge_approval: str = "github"              # deprecated, `[workflow.merge] approver` replaces it while it sets none: "github" | "run_review"
     merge_approval_set: bool = False            # the machine file or projects/<name>.toml sets `merge_approval` itself (the doctor reports it)
@@ -180,6 +182,17 @@ class Machine:
     workflow: workflow_doc.Workflow = field(default_factory=workflow_doc.build)   # the document where no project is in
     #                                    reach: the shipped preset under `[defaults.workflow]` (machine-wide stop, reconcile)
     reconcile_every: int = 15          # `reconcile_every`: minutes between two reconciles of the timer (machine only)
+    discussion_profile: str | None = None   # the machine's default profile of a discussion draft; a project's own wins
+
+
+PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def check_profile_name(where, value):
+    """A Hermes profile name as a discussion draft names it: a plain name, never a path or a command."""
+    if not (isinstance(value, str) and PROFILE_NAME.fullmatch(value)):
+        raise ConfigError(f"{where}: discussion_profile is a plain Hermes profile name, not {value!r}")
+    return value
 
 
 def check_event_workers(value):
@@ -366,6 +379,8 @@ def checked_settings(name, spec):
     if author is not None and not (isinstance(author, str) and re.fullmatch(r"\s*.+?\s*<[^>]+>\s*", author)):
         raise ConfigError(f"project {name}: commit_author is `Name <email>`, not {author!r}")
     check_issue_settings(name, spec)
+    if "discussion_profile" in spec:
+        check_profile_name(f"project {name}", spec["discussion_profile"])
     every = spec.get("poll_every", 300)
     if not (isinstance(every, int) and not isinstance(every, bool) and 1 <= every <= 86400):
         raise ConfigError(f"project {name}: poll_every is a number of seconds from 1 to 86400, not {every!r}")
@@ -450,6 +465,21 @@ def project_roles(name, spec, presets, repo):
     return {"role_preset": graph.name, "roles": graph}
 
 
+def check_after_merge(name, graph, document):
+    """Every role of `merge.after_merge` is an enabled role of the project that an event starts."""
+    where = f"project {name}: workflow: merge.after_merge ({document.layer('merge.after_merge')})"
+    for role in document.merge.after_merge:
+        found = graph.roles.get(role)
+        if found is None:
+            raise ConfigError(f"{where} names {role!r}, which is not a role of the preset {graph.name} "
+                              f"(the roles are {', '.join(graph.roles)})")
+        if found.trigger != "event":
+            raise ConfigError(f"{where} names {role!r}, a {found.trigger} role: only a role with trigger = \"event\" "
+                              "runs on a merge")
+        if not found.enabled:
+            raise ConfigError(f"{where} names {role!r}, which is disabled")
+
+
 def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
     """The machine, with the shared settings of the config repository below it. `shared=None` reads no shared file."""
     global _active
@@ -474,6 +504,9 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         language_settings(shared_raw.get('language', {}))
         if "event_workers" in shared_raw:
             raise ConfigError("event_workers is a fact of the machine: set it in the machine file, not in the shared one")
+        if "discussion_profile" in shared_raw:
+            raise ConfigError("discussion_profile of the machine is a fact of the machine: set it in the machine file, "
+                              "not in the shared one (a project's own is in its projects/<name>.toml)")
         if "reconcile_every" in shared_raw:
             raise ConfigError("reconcile_every is a fact of the machine: set it in the machine file, not in the shared one")
         presets = {**shared_raw.get("role_presets", {}), **raw.get("role_presets", {})}
@@ -554,6 +587,7 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
                 raise ConfigError(f"project {name}: {error}") from None
         spec = dict(spec, **project_roles(name, spec, role_presets, root),
                     workflow=project_workflow(name, raw, shared_spec, raw["projects"][name], workflow_presets))
+        check_after_merge(name, spec["roles"], spec["workflow"])
         spec.pop("team_docs", None)   # read by scripts/sync-team-docs.py, not by the harness
         known = {f.name for f in fields(Project)} - {"name"}
         unknown = sorted(set(spec) - known)
@@ -565,4 +599,5 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
                    tuple(raw.get("trackers", ())), dict(raw.get("retro", {})), other_account,
                    language_settings(raw.get("language", {})), role_presets,
                    check_event_workers(raw.get("event_workers", 2)), machine_document,
-                   check_reconcile_every(raw.get("reconcile_every", 15)))
+                   check_reconcile_every(raw.get("reconcile_every", 15)),
+                   check_profile_name("machine", raw["discussion_profile"]) if "discussion_profile" in raw else None)

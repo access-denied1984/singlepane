@@ -280,6 +280,31 @@ key = "P"
         self.assertEqual((machine.limits.five_hour_max, machine.limits.weekly_max), (70, 95))
         self.assertEqual(sorted(machine.projects), ["p"])
 
+    def test_discussion_profile_comes_from_the_project_file_or_the_machine_and_must_be_a_plain_name(self):
+        base = '[pools.c]\nclient = "claude"\n'
+        projects = self.dir / "projects"
+        projects.mkdir(exist_ok=True)
+        (projects / "a.toml").write_text('discussion_profile = "lead"\n')
+        load = lambda text: config.load(shared=None, projects_dir=projects, path=self.write(
+            text + base + '[projects.a]\nrepo = "/x"\nkey = "A"\n'))
+        machine = load("")
+        self.assertEqual((machine.discussion_profile, machine.projects["a"].discussion_profile), (None, "lead"))
+        machine = load('discussion_profile = "fallback"\n')
+        self.assertEqual((machine.discussion_profile, machine.projects["a"].discussion_profile), ("fallback", "lead"))
+        for bad in ('"a b"', '"x;rm"', '5', '""'):
+            with self.subTest(bad=bad), self.assertRaises(config.ConfigError):
+                load(f"discussion_profile = {bad}\n")
+        (projects / "a.toml").write_text('discussion_profile = "../x"\n')
+        with self.assertRaises(config.ConfigError):
+            load("")
+
+    def test_the_machine_default_discussion_profile_is_a_fact_of_the_machine_not_of_the_shared_file(self):
+        shared = self.dir / "shared.toml"
+        shared.write_text('discussion_profile = "lead"\n')
+        with self.assertRaises(config.ConfigError):
+            config.load(shared=shared, projects_dir=self.dir / "none", path=self.write(
+                '[pools.c]\nclient = "claude"\n[projects.a]\nrepo = "/x"\nkey = "A"\n'))
+
     def test_queue_limits_have_defaults_and_read_the_dotted_keys(self):
         base = '[pools.a]\nclient = "claude"\n[tiers]\nstandard = ["a:sonnet"]\n[projects.p]\nrepo = "/r"\nkey = "P"\n'
         machine = config.load(shared=None, projects_dir=self.dir / "none", path=self.write(base))

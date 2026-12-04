@@ -9,13 +9,13 @@ refuses anything that is not loopback, so the production tracker can never be th
 the harness's own card process (setup), a machine file for a `delivery = "local"` sandbox project is written to a
 temporary directory, and then everything under test is the harness's CLI as a subprocess: `harness tick --dry-run
 --json`, `harness kanban start`, `harness kanban sweep`, `harness kanban show`. The script imports nothing of the
-delivery (no batch_delivery, no kanban_run): it reads back Git (the batch ref, the first-parent merges, the remote's
+delivery (no group_delivery, no kanban_run): it reads back Git (the batch ref, the first-parent merges, the remote's
 refs) and the tracker (statuses, executor lines, the batch line). The Hermes board is a stand-in script (the board is
 not the subject), and the worker is played by this script: a commit in the run's worktree and the board task done.
 
 Two scenes: a `preview` project that never starts; `plain` (no live step; a status write fails after the merge and the
 next sweep finishes it without a second merge). The live-check modes need a QA on the board and an allocation
-server; they are covered by the unit tests on fakes (test_local_batch_delivery.py, test_batch_strategy.py,
+server; they are covered by the unit tests on fakes (test_batch_strategy.py, test_group_delivery.py,
 test_qa_role.py), not here. Nothing plays the game, talks to a stand server or takes a lease.
 Exit code 0 only when every check held.
 """

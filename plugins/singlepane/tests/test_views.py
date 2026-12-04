@@ -20,8 +20,20 @@ const ROUTES_AREA = 'routes', SIDEBAR_NAV_AREA = 'nav', TRANSCRIPT_DIRECTIVE_ARE
 const STATUSBAR_AREAS = {right: 'status-right'};
 const cn = (...a) => a.filter(Boolean).join(' ');
 const haptic = () => {};
+const SOURCES = {active: 'conn-1', agents: [
+  {connectionId: 'conn-1', connectionKind: 'ssh', profile: 'codex', targetProfile: 'codex', handle: '@codex'},
+  {connectionId: 'conn-1', connectionKind: 'ssh', profile: 'claude-personal', handle: '@c'},
+  {connectionId: 'conn-1', connectionKind: 'ssh', profile: 'down', reachable: false, handle: '@d'},
+  {connectionId: 'local', connectionKind: 'local', profile: 'codex', handle: '@codex-local'}], fail: null};
+const DRAFT = {text: null, fail: false, shown: true};   // the composer of the fresh chat draft
 const host = {navigate: p => calls.push(['navigate', p]), notify: n => notes.push(n),
-  composer: {submit: (s, text) => { calls.push(['submit', s, text]); return true }}};
+  newChat: route => calls.push(['newChat', route]),
+  composer: {submit: (s, text) => { calls.push(['submit', s, text]); return true },
+    setDraft: async (id, text) => { calls.push(['setDraft', id, text]); if (DRAFT.fail) return false; DRAFT.text = text; return true },
+    getDraft: async id => { calls.push(['getDraft', id]); return DRAFT.shown ? DRAFT.text : null },
+    insertText: async () => { calls.push(['insertText']); return true }},
+  activeConnectionId: () => SOURCES.active, agents: async () => ({agents: SOURCES.agents, sources: []}),
+  openSession: async (id, options) => { calls.push(['openSession', id, options]); if (SOURCES.fail) throw SOURCES.fail }};
 const QUERIES = {};          // queryKey[1] -> data
 const useQuery = o => ({data: QUERIES[o.queryKey[1]], isError: !!QUERIES.__error, refetch() {}});
 const useQueryClient = () => ({invalidateQueries() {}, setQueryData() {}});
@@ -148,12 +160,12 @@ QUERIES.mode = MODE; QUERIES.controls = CONTROLS;
 QUERIES.queue = {ok: true, queue: [{ref: 'a#1'}, {ref: 'a#2'}, {ref: 'a#3'}],
   problems: [{name: 'git', detail: 'down', blocking: true}, {name: 'gh', detail: 'slow', blocking: false}]};
 const buttons = find(at(Header), 'Button');
-assert.deepEqual(buttons.map(b => b.props.children), ['▶ Start', '⏸ Stop', '⏹ Stop all']);
+assert.deepEqual(buttons.map(b => b.props.children), ['▶ Start', '⏸ Stop']);
 const t = text(at(Header));
 assert(t.includes('next: a#1, a#2') && !t.includes('a#3'), t);
 assert(t.includes('⛔ no new cards — git: down') && t.includes('⚠ gh: slow'), t);
 for (const b of buttons) await b.props.onClick();
-assert.deepEqual(calls.map(c => c[0]), ['/switch/start', '/switch/stop', '/switch/stop-all']);
+assert.deepEqual(calls.map(c => c[0]), ['/switch/start', '/switch/stop']);
 assert(calls.every(c => c[1].method === 'POST'));
 ''')
 
@@ -321,3 +333,337 @@ QUERIES.epics = {epics: []}; assert(text(at(EpicDirective, {attrs: {id: 'all'}})
 QUERIES.epics = undefined; assert(text(at(EpicDirective, {attrs: {id: 'all'}})).includes('loading the epic'));
 QUERIES.__error = true; assert(text(at(EpicDirective, {attrs: {id: 'all'}})).includes('singlepane: backend unreachable'));
 ''')
+
+HISTORY = '''
+const ev = (id, extra = {}) => ({id, kind: 'attempt', at: '2026-12-01T10:00:00Z', run: 'P-7', source: {type: 'board_run'},
+  evidence: {type: 'board_run', task: 't_a', run: 10}, details: {profile: 'codex', outcome: 'blocked'}, session: {status: 'known', id: 'S-1'}, ...extra});
+const PAGE1 = {ok: true, kind: 'task', subject: {project: 'a', ref: 7}, complete: false, total: 3,
+  incomplete: [{source: 'board:default:t_x', reason: 'unreadable'}], focus: null, next: 'CUR1', events: [ev('e1'), ev('e2', {kind: 'board.blocked', question: 'e2', session: null})]};
+const PAGE2 = {...PAGE1, next: null, events: [ev('e3', {at: null})]};
+const view = (props = {}) => at(HistoryView, {kind: 'task', project: 'a', reference: '7', ...props});
+'''
+
+
+def test_history_view_lists_events_gaps_and_sessions_and_loads_the_next_page_by_cursor():
+    run(HISTORY + '''
+QUERIES.history = PAGE1;
+let t = text(view());
+assert(t.includes('Task a #7: 3 events, some data is missing'), t);
+assert(t.includes('Missing: board:default:t_x (unreadable)'), t);
+assert(t.includes('attempt') && t.includes('board.blocked') && t.includes('blocked · codex'), t);
+assert(!t.includes('session S-1'), t);                       // details stay closed until asked
+rest = async (path, options) => { calls.push([path, options]); return PAGE2 };
+const more = find(view(), 'Button', b => b.props.children === 'Load more');
+assert.equal(more.length, 1); await more[0].props.onClick();
+assert.deepEqual(calls, [['/history/task/a/7?after=CUR1', undefined]]);
+t = text(view());
+assert(t.includes('no time recorded'), t);
+assert.equal(find(view(), 'Button', b => b.props.children === 'Load more').length, 0);
+assert.equal(find(view(), 'li').length, 3);
+''')
+
+
+def test_history_details_expand_and_show_evidence_and_session_as_text():
+    run(HISTORY + '''
+QUERIES.history = PAGE1;
+view();
+find(view(), 'Button', b => b.props.children === 'Details')[0].props.onClick();
+const t = text(view());
+assert(t.includes('Hide details') && t.includes('session S-1') && t.includes('evidence:') && t.includes('"task":"t_a"'), t);
+assert.deepEqual(calls, []);                                  // opening details asks for nothing
+''')
+
+
+def test_history_text_is_never_markup_and_only_http_links_are_made():
+    run(HISTORY + '''
+const bad = '<img src=x onerror=alert(1)>';
+QUERIES.history = {...PAGE1, next: null, events: [ev('e1', {details: {title: bad, url: 'javascript:alert(1)'}}),
+  ev('e2', {details: {title: 'ok', url: 'https://forge.example/pull/1'}})]};
+view(); for (const b of find(view(), 'Button', b => b.props.children === 'Details')) b.props.onClick();
+const tree = view(), t = text(tree);
+assert(t.includes(bad), t);                                   // shown as the text it is
+assert.equal(find(tree, 'img').length, 0);
+assert.deepEqual(find(tree, 'a').map(a => a.props.href), ['https://forge.example/pull/1']);
+assert(walk(tree).every(n => !('dangerouslySetInnerHTML' in (n.props ?? {}))));
+''')
+
+
+def test_history_source_has_no_way_to_inject_markup():
+    source = JS
+    for bad in ("innerHTML", "dangerouslySetInnerHTML", "insertAdjacentHTML", "eval("):
+        assert bad not in source, bad
+
+
+def test_history_stale_cursor_is_explained_and_reload_starts_again():
+    run(HISTORY + '''
+QUERIES.history = PAGE1;
+view();
+rest = async () => ({ok: false, error: 'stale_cursor', detail: null});
+await find(view(), 'Button', b => b.props.children === 'Load more')[0].props.onClick();
+let t = text(view());
+assert(t.includes('The history changed while you were reading it'), t);
+find(view(), 'Button', b => b.props.children === 'Reload')[0].props.onClick();
+t = text(view());
+assert(!t.includes('The history changed'), t);
+''')
+
+
+def test_history_errors_and_unknown_subjects_are_shown_not_hidden():
+    run(HISTORY + '''
+QUERIES.history = {ok: false, error: 'unknown_subject', detail: null};
+assert(text(view()).includes('No history: unknown_subject'));
+QUERIES.history = undefined; assert(text(view()).includes('loading'));
+QUERIES.__error = true; assert(text(view()).includes('History could not be read.'));
+''')
+
+
+def test_history_focus_marks_exactly_the_events_of_the_question_and_sends_it():
+    run(HISTORY + '''
+QUERIES.history = {...PAGE1, focus: {question: 'e2', events: ['e2']}};
+const tree = view({question: 'e2'});
+assert.deepEqual(find(tree, 'li').map(li => li.props['aria-current']), [undefined, 'true']);
+assert(text(tree).includes('Showing from question e2'));
+rest = async (path, options) => { calls.push([path, options]); return PAGE2 };
+await find(tree, 'Button', b => b.props.children === 'Load more')[0].props.onClick();
+assert.deepEqual(calls, [['/history/task/a/7?after=CUR1&question=e2', undefined]]);
+''')
+
+
+def test_history_tab_asks_for_nothing_until_a_valid_subject_is_chosen():
+    run(HISTORY + '''
+QUERIES.controls = CONTROLS;
+const show = () => find(at(HistoryTab), 'Button', b => b.props.children === 'Show history')[0];
+assert.equal(show().props.disabled, true);
+find(at(HistoryTab), 'select')[0].props.onChange({currentTarget: {value: 'a'}});
+find(at(HistoryTab), 'input')[0].props.onChange({currentTarget: {value: '4x'}});
+assert.equal(show().props.disabled, true);
+find(at(HistoryTab), 'input')[0].props.onChange({currentTarget: {value: '489'}});
+find(at(HistoryTab), 'SegmentedControl')[0].props.onChange('review');
+find(at(HistoryTab), 'input')[1].props.onChange({currentTarget: {value: 'q:1'}});
+assert.equal(show().props.disabled, false);
+show().props.onClick();
+assert(!text(at(HistoryTab)).includes('Pick a task'));
+QUERIES.history = {...PAGE1, kind: 'review'};
+assert(text(at(HistoryTab)).includes('Colleague review a #489: 3 events'), text(at(HistoryTab)));
+assert.deepEqual(calls, []);
+''')
+
+
+def test_the_page_has_a_history_tab_and_registers_no_new_route():
+    run('''
+QUERIES.limits = POOLS; QUERIES.mode = MODE; QUERIES.queue = {ok: true, queue: []}; QUERIES.controls = CONTROLS;
+const tabs = find(at(Page), 'button').map(b => b.props.children?.[0]).filter(x => typeof x === 'string');
+assert(tabs.includes('History'), tabs);
+const registered = [];
+PLUGIN.register({rest, register: x => registered.push(x), registerMany: xs => registered.push(...xs)});
+assert.deepEqual(registered.map(r => r.id).sort(), ['chip', 'epic-card', 'limits-chip', 'nav', 'page']);
+''')
+
+
+OPEN = "find(view(), 'Button', b => b.props.children === 'Open session')"
+KNOWN = "{status: 'known', id: 'S-1', profile: 'codex'}"
+
+
+def test_history_opens_the_exact_stored_session_on_its_owning_connection_and_profile():
+    run(HISTORY + f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {KNOWN}}}), ev('e2', {{session: null}})]}};
+assert.equal({OPEN}.length, 1);                                // only the step with a known session and profile
+assert.deepEqual(calls, []);                                    // rendering opens and sends nothing
+await {OPEN}[0].props.onClick();
+assert.deepEqual(calls, [['openSession', 'S-1', {{route: {{connectionId: 'conn-1', mode: 'remote', profile: 'codex',
+  targetProfile: 'codex'}}, awaitHydration: true, forceResume: true, expectHistory: true}}]]);
+''')
+
+
+def test_two_attempts_of_one_profile_open_their_own_sessions():
+    run(HISTORY + f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {{status: 'known', id: 'S-A', profile: 'codex'}}}}),
+  ev('e2', {{session: {{status: 'known', id: 'S-B', profile: 'codex'}}}})]}};
+const open = {OPEN};
+await open[0].props.onClick(); await open[1].props.onClick();
+assert.deepEqual(calls.map(c => c[1]), ['S-A', 'S-B']);
+''')
+
+
+def test_the_local_connection_is_routed_as_local_and_no_active_connection_means_local():
+    run(HISTORY + f'''
+SOURCES.active = null;
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {KNOWN}}})]}};
+await {OPEN}[0].props.onClick();
+assert.deepEqual(calls[0][2].route, {{connectionId: 'local', mode: 'local', profile: 'codex', targetProfile: 'codex'}});
+''')
+
+
+def test_a_step_without_a_trusted_session_or_profile_has_no_button_and_says_why():
+    run(HISTORY + '''
+const cases = [[null, null], [{status: 'missing', id: null, profile: 'codex'}, 'session missing'],
+  [{status: 'ambiguous', id: null, profile: 'codex'}, 'session ambiguous'],
+  [{status: 'known', id: 'S-1', profile: null}, 'profile not recorded']];
+for (const [session, why] of cases) {
+  QUERIES.history = {...PAGE1, next: null, events: [ev('e1', {session})]};
+  slots = []; view(); find(view(), 'Button', b => b.props.children === 'Details')[0].props.onClick();
+  assert.equal(find(view(), 'Button', b => b.props.children === 'Open session').length, 0);
+  if (why) assert(text(view()).includes(why), text(view()));
+}
+assert.deepEqual(calls, []);
+''')
+
+
+def test_a_profile_the_connection_does_not_serve_is_never_replaced_by_the_same_name_elsewhere():
+    run(HISTORY + f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {{status: 'known', id: 'S-1', profile: 'down'}}}})]}};
+await {OPEN}[0].props.onClick();
+assert(text(view()).includes('not available on this gateway'), text(view()));
+SOURCES.active = 'conn-2';       // serves nothing: the local profile also named codex must not be used
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e3', {{session: {KNOWN}}})]}};
+await {OPEN}[0].props.onClick();
+assert.deepEqual(calls, []);
+assert(text(view()).includes('not available on this gateway'), text(view()));
+''')
+
+
+def test_an_open_that_fails_or_is_unsupported_keeps_the_step_and_opens_no_other_chat():
+    run(HISTORY + f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {KNOWN}}})]}};
+SOURCES.fail = new Error('Timed out loading S-1');
+await {OPEN}[0].props.onClick();
+const t = text(view());
+assert(t.includes('Could not open the session: Timed out loading S-1') && t.includes('attempt'), t);
+assert.deepEqual(calls.map(c => c[0]), ['openSession']);        // no navigate, no new chat, no submit
+delete host.openSession;
+await {OPEN}[0].props.onClick();
+assert(text(view()).includes('This Desktop cannot open a stored session'), text(view()));
+assert.deepEqual(calls.map(c => c[0]), ['openSession']);
+''')
+
+
+def test_a_stale_selection_does_not_report_over_the_newer_one():
+    run(HISTORY + '''
+QUERIES.history = {...PAGE1, next: null, events: [ev('e1', {session: {status: 'known', id: 'S-1', profile: 'codex'}}),
+  ev('e2', {session: {status: 'known', id: 'S-2', profile: 'codex'}})]};
+let release; const gate = new Promise(r => { release = r });
+let n = 0;
+host.openSession = async (id) => { calls.push(['openSession', id]); if (n++ === 0) { await gate; throw new Error('Session open was superseded by a newer selection.') } };
+const open = find(view(), 'Button', b => b.props.children === 'Open session');
+const first = open[0].props.onClick();
+await open[1].props.onClick();
+release(); await first;
+assert(!text(view()).includes('superseded'), text(view()));
+assert.deepEqual(calls.map(c => c[1]), ['S-1', 'S-2']);
+''')
+
+
+def test_the_history_code_sends_nothing_and_opens_no_new_chat():
+    start, end = JS.index("function HistoryEvent"), JS.index("// start a discussion")
+    for bad in ("composer", "navigate(", "newChat", "submit"):
+        assert bad not in JS[start:end], bad
+
+
+TALK = "find(view(), 'Button', b => b.props.children === 'Discuss with the orchestrator')"
+DRAFT_OK = "{ok: true, kind: 'task', subject: {project: 'a', ref: 7}, profile: 'codex', source: 'project', starter: 'Discuss P-7 please.'}"
+TALK_SETUP = f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: null}})]}};
+let asked = [];
+rest = async (path, options) => {{ asked.push([path, options]); return {DRAFT_OK} }};
+const writes = () => calls.filter(c => ['submit', 'navigate', 'openSession', 'insertText'].includes(c[0]) || c[0].startsWith('/'));
+'''
+
+
+def test_discussion_opens_one_draft_on_the_configured_profile_and_prefills_it_without_sending():
+    run(HISTORY + TALK_SETUP + f'''
+assert.equal({TALK}.length, 1);                       // offered although no orchestrator took part in the history
+assert.deepEqual(calls, []); assert.deepEqual(asked, []);   // rendering asks and opens nothing
+await {TALK}[0].props.onClick();
+assert.deepEqual(asked, [['/discussion/task/a/7', undefined]]);
+assert.deepEqual(calls, [['newChat', {{connectionId: 'conn-1', mode: 'remote', profile: 'codex', targetProfile: 'codex'}}],
+  ['setDraft', 'new', 'Discuss P-7 please.'], ['getDraft', 'new']]);
+assert(text(view()).includes('Draft opened'), text(view()));
+assert.deepEqual(writes(), []);
+''')
+
+
+def test_a_rapid_double_click_opens_one_draft():
+    run(HISTORY + TALK_SETUP + f'''
+const button = {TALK}[0];
+await Promise.all([button.props.onClick(), button.props.onClick(), button.props.onClick()]);
+assert.equal(calls.filter(c => c[0] === 'newChat').length, 1);
+assert.equal(asked.length, 1);
+await button.props.onClick();                           // a later, separate click is a new request
+assert.equal(calls.filter(c => c[0] === 'newChat').length, 2);
+''')
+
+
+def test_a_profile_the_gateway_does_not_serve_opens_nothing_and_says_why_with_no_fallback_to_the_active_chat():
+    run(HISTORY + TALK_SETUP + f'''
+rest = async () => ({{ok: true, profile: 'down', source: 'machine', starter: 'x'}});
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('Profile down is not available on this gateway'), text(view()));
+assert.deepEqual(calls, []);                            // no draft, no insert into the chat that is open
+rest = async () => ({{ok: true, profile: 'missing', source: 'machine', starter: 'x'}});
+await {TALK}[0].props.onClick();
+assert.deepEqual(calls, []);
+''')
+
+
+def test_a_missing_route_or_unreadable_subject_shows_the_reason_and_opens_nothing():
+    run(HISTORY + TALK_SETUP + f'''
+for (const [reply, shown] of [[{{ok: false, error: 'no_profile', detail: 'set discussion_profile'}}, 'no_profile'],
+    [{{ok: false, error: 'unauthorised_subject'}}, 'unauthorised_subject'], [{{ok: false, error: 'boom'}}, 'boom']]) {{
+  rest = async () => reply;
+  await {TALK}[0].props.onClick();
+  assert(text(view()).includes(shown), text(view()));
+}}
+rest = async () => {{ throw new Error('offline') }};
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('offline'), text(view()));
+assert.deepEqual(calls, []);
+''')
+
+
+def test_a_draft_that_cannot_be_verified_offers_the_starter_to_copy_and_still_sends_nothing():
+    run(HISTORY + TALK_SETUP + f'''
+DRAFT.fail = true;                                      // no fresh draft answers: nothing is prefilled
+await {TALK}[0].props.onClick();
+let t = text(view());
+assert(t.includes('Discuss P-7 please.') && t.includes('copy'), t);
+assert.deepEqual(writes(), []);
+DRAFT.fail = false; DRAFT.shown = false;                // written but not read back
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('Discuss P-7 please.'), text(view()));
+delete host.composer.setDraft;                          // an older Desktop
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('Discuss P-7 please.'), text(view()));
+assert.deepEqual(writes(), []);
+''')
+
+
+def test_a_desktop_that_cannot_open_a_chat_for_a_profile_opens_nothing():
+    run(HISTORY + TALK_SETUP + f'''
+delete host.newChat;
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('This Desktop cannot start a new chat'), text(view()));
+assert.deepEqual(calls, []);
+''')
+
+
+def test_the_copyable_starter_is_text_and_a_failed_copy_is_reported():
+    run(HISTORY + TALK_SETUP + f'''
+rest = async () => ({{ok: true, profile: 'codex', source: 'machine', starter: '<b>x</b>'}});
+DRAFT.fail = true;
+await {TALK}[0].props.onClick();
+const copy = find(view(), 'Button', b => b.props.children === 'Copy starter');
+assert.equal(copy.length, 1);
+Object.defineProperty(globalThis, 'navigator', {{configurable: true, value: {{clipboard: {{writeText: async v => {{ calls.push(['copy', v]) }}}}}}}});
+await copy[0].props.onClick();
+assert.deepEqual(calls.filter(c => c[0] === 'copy'), [['copy', '<b>x</b>']]);
+Object.defineProperty(globalThis, 'navigator', {{configurable: true, value: {{clipboard: {{writeText: async () => {{ throw new Error('denied') }}}}}}}});
+await find(view(), 'Button', b => b.props.children === 'Copy starter')[0].props.onClick();
+assert(text(view()).includes('Could not copy'), text(view()));
+assert(!JSON.stringify(view()).includes('dangerouslySetInnerHTML'));
+''')
+
+
+def test_the_discussion_code_never_sends_navigates_or_submits():
+    start, end = JS.index("// start a discussion"), JS.index("// choose a subject")
+    for bad in ("submit", "navigate(", "openSession", "insertText", "method: 'POST'"):
+        assert bad not in JS[start:end], bad

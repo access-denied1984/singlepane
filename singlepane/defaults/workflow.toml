@@ -43,7 +43,14 @@ rule = "kinds_then_order"        # the rule that picks the entry (the machine's 
 kinds = ["pr_fix", "comment_reply", "colleague_review", "card", "epic"]   # kind order; a kind left out never starts
 tiebreak = "queue_order"         # within a kind: queue_order | oldest
 intake = "on"                    # on | off: off starts nothing new for the project
-sources = ["card", "epic", "pr_fix"]   # kinds the detections add entries for
+sources = ["card", "epic", "pr_fix", "comment_reply"]   # kinds the detections add entries for; `comment_reply` pins the comments to the owner (the job no longer does)
+
+# Colleagues' PRs as queue entries (core/queue_sources.py): one `colleague_review` entry per PR head, when `sources` names the kind.
+[presets.default.colleague_review]
+select = "requested_reviewer"    # requested_reviewer | any_open_pr | team (a requested team the owner belongs to)
+on_head_change = "supersede"     # supersede: the queued entry of a PR is replaced by the one of its new head | keep: both stay
+profile = ""                     # the Hermes profile that reviews; empty: the least busy eligible account, as for cards
+role = ""                        # a file of the config repository with the review role text; empty: the prompt of the cron job `pr-review-colleagues`
 
 # The merge condition (core/merge_condition.py). `mode` and `approver` stay the project's old keys (`approvals.merge` of the
 # controls, `merge_approval`) until a layer sets them here; the preset's values below are only what `workflow show` prints.
@@ -51,9 +58,53 @@ sources = ["card", "epic", "pr_fix"]   # kinds the detections add entries for
 mode = "ask"                     # ask | auto: the owner's Yes before a merge
 approver = "run"                 # github: GitHub's reviews | run: the run's role results against `requires`
 requires = [["reviewer:go", "qa:pass"], ["orchestrator:accept", "qa:pass"]]   # OR of AND-groups of role:verdict
-after_merge = []                 # roles that run on the merged target once the PR is merged (data: ["qa"])
 after_push = "keep_if_clean_base_merge"                 # reset | keep_if_clean_base_merge
 on_reset = "reviewer:delta"                             # owner | <role>:delta | <role>:full
+after_merge = []                                        # event roles that run, in order, on the merged target (data: ["qa"])
+
+# The reactions (core/reactions.py): what an event does to a run. Rows are read in file order, the first whose event, phases
+# and `when` match wins; an event no row matches is only recorded on the run. `pr.opened`, `pr.head_moved` and
+# `pr.review_activity` have no row: they are recorded as handled. A project's rows for an event replace this preset's rows
+# of that event only.
+[[presets.default.reactions]]
+event = "board.task_done"
+phases = ["RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING"]
+do = ["deliver"]
+
+[[presets.default.reactions]]
+event = "board.task_done"
+do = ["record"]
+
+[[presets.default.reactions]]
+event = "run.resume"
+do = ["resume"]
+
+[[presets.default.reactions]]
+event = "reconcile.subject"
+do = ["sync"]
+
+[[presets.default.reactions]]
+event = "card.closed"
+do = ["dequeue"]
+
+[[presets.default.reactions]]
+event = "pr.merged"
+when = ["merged"]
+do = ["follow_pr"]
+
+[[presets.default.reactions]]
+event = "pr.closed"
+when = ["not merged"]
+do = ["decline"]
+
+# What a role's card edits do (core/card_edits.py). `split.mode`: ask | auto, the owner's Yes before they are written.
+# A `create` that names no `blocked_by` / `queue` takes these.
+[presets.default.split]
+mode = "ask"
+
+[presets.default.card_edits]
+blocked_by = "current"           # current: the card of the run blocks the new one | none
+queue = "after_current"          # after_current | end | none: where the new card goes in the owner's queue
 
 # The roles of a preset (settings/roles.py reads the format). A machine file's or harness.toml's
 # `[role_presets.<name>.<role>]` replaces the preset of the same name; a project with no preset of its own uses
@@ -64,14 +115,15 @@ on_reset = "reviewer:delta"                             # owner | <role>:delta |
 # default: the worker writes the change, the reviewer approves it or sends it back once; a second send-back is a round
 # past the limit and the orchestrator decides. A reviewer's `escalate` reaches the orchestrator at any count. An approval
 # (`go`, `accept`) goes to the qa, which checks the same head on a stand and passes or fails it. Whether the merge waits
-# for that is `[merge] requires`; a project that wants the check after the merge sets role qa `trigger = "route"`, the
+# for that is `[merge] requires`; a project that wants the check after the merge sets role qa `trigger = "event"`, the
 # approvals' `on` to `deliver`, a `requires` without `qa:pass` and `[merge] after_merge = ["qa"]`.
 [roles.default.worker]
 brief = "roles/worker.md"
 pool_rule = "least_busy"
 trigger = "chain"
-verdicts = [{ name = "done", effect = "positive" }, { name = "ask_owner", effect = "neutral" }]
-on = { done = "reviewer", ask_owner = "owner" }
+verdicts = [{ name = "done", effect = "positive" }, { name = "ask_owner", effect = "neutral" },
+            { name = "split", effect = "neutral" }]
+on = { done = "reviewer", ask_owner = "owner", split = "architect" }
 round_limit = 3
 on_limit = "owner"
 
@@ -102,9 +154,26 @@ trigger = "route"
 verdicts = [{ name = "fix_now", effect = "neutral" }, { name = "accept", effect = "positive" },
             { name = "separate_card", effect = "neutral" }, { name = "ask_owner", effect = "neutral" }]
 on = { fix_now = "worker", accept = "qa", separate_card = "deliver", ask_owner = "owner" }
+requires_edits = { separate_card = ["create"] }
+round_limit = 3
+on_limit = "owner"
+
+# The architect narrows a card that is too big and creates the next one (`card_edits` of its result); a worker's `split`
+# leads here.
+[roles.default.architect]
+brief = "roles/architect.md"
+pool_rule = "least_busy"
+trigger = "route"
+verdicts = [{ name = "split_done", effect = "positive" }, { name = "refuse_split", effect = "neutral" }]
+on = { split_done = "worker", refuse_split = "worker" }
+requires_edits = { split_done = ["narrow", "create"] }
 round_limit = 3
 on_limit = "owner"
 
 # What happens to a stand lease whose status or release the stand does not confirm (ports/stand_leases.py).
 [presets.default.stand]
 on_unknown = "owner"             # owner: an owner item with the lease evidence (role targets come with the role routes)
+
+# What the owner's Stop does to the runs that already work for the project (the queue's `intake` is set off either way).
+[presets.default.stop]
+running = "finish"               # finish: running runs end by themselves | stop: they are ended through the single-card stop

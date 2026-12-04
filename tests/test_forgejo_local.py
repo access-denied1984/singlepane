@@ -126,16 +126,16 @@ class BatchPort(FlowCase):
         """Real guards: 2 is blocked by 3, so the batch order is [3, 2]; 2 is not taken while 3 is open and not in the
         batch, and by number 3 would wait for 2 as the last card. The number order is refused for this view; the epic
         order is the one the guards allow."""
-        from singlepane.core import batch_delivery
+        from singlepane.core import group_delivery
         _, ids = self.batch("ready", "ready")
         self.server.deps[ids[0]] = [ids[1]]
         view = self.port().batch(ids[0])
         self.assertEqual([m.number for m in view.members], [ids[1], ids[0]])
         with self.assertRaises(handoff.HandoffError):
             self.port().claim(ids[0], EXECUTOR)
-        batch_delivery.require_order(view, "epic")
-        with self.assertRaisesRegex(batch_delivery.Refused, "number order puts a card before its blocker"):
-            batch_delivery.require_order(view, "number")
+        group_delivery.require_order(view, "epic")
+        with self.assertRaisesRegex(group_delivery.Refused, "number order puts a card before its blocker"):
+            group_delivery.require_order(view, "number")
 
     def test_a_member_holds_the_executor_that_took_it(self):
         _, ids = self.batch("ready", "ready")
@@ -267,6 +267,17 @@ class BatchPort(FlowCase):
         final = self.add("E-2", "ready", parent=epic, extra="\n## QA\nПроверить после удаления.\n")
         self.assertEqual(self.port().scenario(final), "### E-2\nПроверить после удаления.")
         view = self.port().batch(final)
+        assert view is not None
+        self.assertEqual([member.live for member in view.members], [False, True])
+
+    def test_the_group_head_checkpoint_stays_in_final_qa(self):
+        epic = self.add("E-0", "idea")
+        self.add("E-1", "ready", parent=epic,
+                 extra="\n## QA\nПроверить до удаления.\n\n## QA checkpoint\npre-retirement\n")
+        head = self.add("E-2", "ready", parent=epic,
+                        extra="\n## QA\nПроверить голову.\n\n## QA checkpoint\npre-retirement\n")
+        self.assertEqual(self.port().scenario(head), "### E-2\nПроверить голову.")
+        view = self.port().batch(head)
         assert view is not None
         self.assertEqual([member.live for member in view.members], [False, True])
 

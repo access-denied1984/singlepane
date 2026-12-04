@@ -24,11 +24,18 @@ def fixture_config_repo(monkeypatch):
 def fake_hermes_first_on_path(monkeypatch):
     """No test starts the real `hermes`: the stand-in of tests/fakes comes first on PATH, in this process and in every
     child it starts. A test that needs board answers sets FAKE_HERMES_BOARD (see tests/fakes/hermes). Only the
-    live run (HARNESS_LIVE=1: tests/live and the stop-all board tests) talks to the real command."""
+    live run (HARNESS_LIVE=1: tests/live) talks to the real command."""
     if os.environ.get("HARNESS_LIVE") == "1":
         return
     monkeypatch.setenv("PATH", f"{FAKES}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.delenv("FAKE_HERMES_BOARD", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_machine_cron_jobs(monkeypatch, tmp_path):
+    """No test reads the jobs file of the machine's Hermes (the state of the cron job `pr-review-colleagues`)."""
+    from singlepane import cli
+    monkeypatch.setattr(cli, "CRON_JOBS_FILE", tmp_path / "no-cron-jobs.json")
 
 
 @pytest.fixture(autouse=True)
