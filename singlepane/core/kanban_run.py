@@ -2565,6 +2565,7 @@ def board_results(s, board=None, role="reviewer", graph=None, state_dir=None):
     by_task = {a["board_task"]: a["role"] for a in held if a.get("board_task") and a["board_task"] not in own
                and a["board_task"] not in resets}
     reviewers = {task: src.get("reviewer") for src in sources[1:] for task in src.get("tasks", [])}
+    synced = set(reviewers) - set(s.get("tasks", []))
     ids = list(dict.fromkeys([*own, *resets, *by_task]))
     shown_tasks = (board or board_tasks)(ids)
     if len(shown_tasks) != len(ids):
@@ -2577,7 +2578,8 @@ def board_results(s, board=None, role="reviewer", graph=None, state_dir=None):
                    or (role if run.get("profile") == reviewers.get(task, s.get("reviewer")) else None))
             if who and run.get("outcome"):
                 runs.append((int(run.get("started_at") or 0), len(runs), task,
-                             {**run, "role": who, "at": board_time(run.get("ended_at") or run.get("started_at"))}))
+                             {**run, "role": who, "at": board_time(run.get("ended_at") or run.get("started_at")),
+                              **({"sync": True} if task in synced else {})}))
     runs.sort(key=lambda item: item[:2])
     found = merge_condition.results_of(role, [(task, run) for _, _, task, run in runs], s.get("attempts") or [], resets, graph)
     decided = [merge_condition.result(d["role"], d["verdict"], d["head"], d["at"], graph=graph) for d in s.get("decisions") or []]
@@ -2734,14 +2736,14 @@ def route_refused_reset(project, state_dir, s, head):
     graph = graph_of(project)
     for entry in (s.get("resets") or {}).values():
         task, found = entry.get("task"), graph.roles.get(entry.get("role"))
-        if not task or found is None or entry.get("to") != head or task in (s.get("routed") or []):
+        if not task or found is None or task in (s.get("routed") or []):
             continue
         shown = board_task(task)
         if shown["task"]["status"] != "done":
             continue
         meta = (completion(shown) or {}).get("metadata") or {}
         said = meta.get("verdict")
-        if not isinstance(said, str) or found.effect(said) != "negative" or meta.get("head") not in (None, head):
+        if not isinstance(said, str) or found.effect(said) != "negative" or (meta.get("head") or entry.get("to")) != head:
             continue
         write(state_dir, s, route_wait={"role": found.name, "task": task, "source": task, "origin": task,
                                         "findings": None})
@@ -2765,7 +2767,7 @@ def run_condition(project, state_dir, s, info, flow, board=None, pick=None):
         return False
     if flow.approver == "github":
         # the reviewer's own review tasks do not approve under GitHub's approval, but the attempt a reset made does
-        results = github_results(info, reviewer, graph_of(project)) + [r for r in results if r["role"] != reviewer or r.get("reset")]
+        results = github_results(info, reviewer, graph_of(project)) + [r for r in results if r["role"] != reviewer or r.get("reset") or r.get("sync")]
     if results != s.get("results"):
         write(state_dir, s, results=results)
     merges, base = s.get("base_merges") or [], info.get("baseRefName")

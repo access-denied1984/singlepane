@@ -110,7 +110,7 @@ def results_of(role, runs, attempts=(), resets=None, graph=None):
             for_head = head or (reset or {}).get("to")
             came_from = from_head if reset and for_head == reset.get("to") else None
             found.append({**result(who, verdict, for_head if reset else head, at, attempt, came_from, graph, effect),
-                          **({"reset": True} if reset else {})})
+                          **({"reset": True} if reset else {}), **({"sync": True} if run.get("sync") else {})})
         if run.get("outcome") == "completed" and isinstance(meta.get("verdict"), str):
             add(meta["verdict"], meta.get("head"))
         elif run.get("outcome") == "completed" and meta.get("approved_commit"):

@@ -1274,6 +1274,29 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(s["tasks"][-1], "t_3")
         self.assertIsNone(s.get("route_wait"))
 
+    def test_a_no_go_of_the_reset_review_on_a_later_head_goes_to_the_worker(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        approved = [self.verdict("go", "01d123def456", 10)]
+        self.condition_sweep(approved)
+        later = "7a7a7a7a7a7a"
+        self.board_set("t_2", "done", runs=[self.verdict("no_go", later, 30, findings=["b.py:9 drops a row"])])
+        self.assertEqual(self.condition_sweep(approved, head=later), [])
+        [fix] = self.creates_for("worker")[-1:]
+        self.assertIn("b.py:9 drops a row", fix[fix.index("--body") + 1])
+
+    def test_under_githubs_approval_the_reviewer_of_a_sync_run_on_the_pr_still_counts(self):
+        self.opened_run()
+        self.condition(approver="github", requires=[["reviewer:go"]])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        kanban_run.write(self.state_dir, {"id": "nt-sync1", "kind": "sync", "branch": s["branch"], "pr_number": 1,
+                                          "phase": "RUNNING", "tasks": ["t_s1"], "reviewer": "reviewer",
+                                          "worker": "worker", "title": "T", "ref": "NT-7"})
+        board = json.loads(self.board.read_text())
+        board["t_s1"] = {"task": {"id": "t_s1", "status": "done"}, "events": [], "runs": [self.verdict("go", self.HEAD, 10)]}
+        self.board.write_text(json.dumps(board))
+        self.assertEqual(self.sweep_with({"reviewDecision": "", "reviews": []}, "go"), [("merge", f"1@{self.HEAD}")])
+
     def test_a_project_of_the_old_github_approver_takes_the_workflow_condition(self):
         self.opened_run()                       # merge_approval = github: the old default
         self.assertEqual(self.condition_sweep(), [])
