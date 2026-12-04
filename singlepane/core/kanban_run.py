@@ -2186,14 +2186,16 @@ def owner_item(project, state_dir, s, source, role, verdict, summary, findings):
 
 def start_stand_role(project, state_dir, s, role, source, findings, pick, tracker=None, head=None, stage="before",
                      workspace=None):
-    """Starts the role `role` that holds a stand (qa_role.py) on `head` (the worktree's by default) in `workspace`
-    (else the tree `stand_tree` gives): its lease is taken and its board task made by the check, and the run waits for it. False when no profile or stand can run it: the owner
-    gets the item instead."""
+    """Starts the role `role` that holds a stand (qa_role.py) on `head` (the worktree's by default): its lease is
+    taken and its board task made by the check, and the run waits for it. It works in `workspace`; else in the
+    checkout of the merged target for the stage \"after\", else in the tree `stand_tree` gives. False when no profile
+    or stand can run it: the owner gets the item instead."""
     from . import qa_role, qa_step
     head = head or git(s["worktree"], "rev-parse", "HEAD")
     try:
         qa_role.step_of(project, state_dir, s, tracker, role, pick,
-                        workspace=workspace or stand_tree(project, s, head))(head, stage)
+                        workspace=workspace or (Path(workspace_of(s)) if stage == "after"
+                                                else stand_tree(project, s, head)))(head, stage)
     except (qa_step.QaError, KanbanError) as error:
         alarms.report(f"{s['id']}: no check by the role {role.name} ({error})")
         return False
@@ -2386,12 +2388,13 @@ def start_after_merge(project, state_dir, s, pick, notify, tracker=None):
     return True
 
 
-def start_route(project, state_dir, s, role, source, findings, pick, tracker=None, head=None):
-    """Creates the board task of the role `role` for the result of `source`. False when no profile can run the role:
-    the owner gets the item instead."""
+def start_route(project, state_dir, s, role, source, findings, pick, tracker=None, head=None, stage="before"):
+    """Creates the board task of the role `role` for the result of `source`. A role that holds a stand checks `head`
+    at `stage` (\"after\": in the checkout of the merged target). False when no profile can run the role: the owner
+    gets the item instead."""
     if graph_of(project).roles[role].stand:
         return start_stand_role(project, state_dir, s, graph_of(project).roles[role], source, findings, pick, tracker,
-                                head=head)
+                                head=head, stage=stage)
     profile = role_profile(project, s, role, pick)
     if profile is None:     # the route stays owed until the owner holds the item (the caller clears it)
         return False
@@ -2441,8 +2444,10 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker
             card_edits.apply(project, tracker, place, edits, card_number(s), kept.get(source, []),
                              lambda written: write(state_dir, s, card_edits={**kept, source: written}))
     waiting = s.get("route_wait") or {}
-    checked = (waiting.get("stand") or {}).get("head")      # the head a role that holds a stand was checking: it checks it again
     after_merge = s.get("after_merge") if s["phase"] == "MERGED" else None     # a role of the merged target (or its route)
+    held = waiting.get("stand") or {}       # what a role that holds a stand was checking: the next one checks it again
+    checked = held.get("head") or (after_merge or {}).get("at")
+    stage = held.get("stage") or ("after" if after_merge else "before")
     carried = waiting.get("findings") if waiting.get("task") == source else None
     origin = waiting.get("origin", source) if carried is not None else source
     listed = meta.get("findings")
@@ -2487,8 +2492,9 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker
             return True
         # the route is owed until its task exists (`route_start`): a failed or interrupted start is made again by the
         # next pass (`follow_route`), the idempotency key of the task keeps it to one
-        write(state_dir, s, **base, route_start={"role": name, "source": source, "findings": sent})
-        return start_route(project, state_dir, s, name, source, sent, pick, tracker, checked)
+        write(state_dir, s, **base, route_start={"role": name, "source": source, "findings": sent,
+                                                "head": checked, "stage": stage})
+        return start_route(project, state_dir, s, name, source, sent, pick, tracker, checked, stage)
 
     if outcome.kind == "retry":
         if start(role.name, f"Your earlier result (board task {source}) ended without a verdict of your role "
@@ -2538,7 +2544,8 @@ def follow_route(project, state_dir, s, shown, pick, notify, tracker=None, head=
     result. True when the run waits or changed; False when the delivery goes on."""
     owed = s.get("route_start")
     if owed:
-        if start_route(project, state_dir, s, owed["role"], owed["source"], owed["findings"], pick, tracker, head):
+        if start_route(project, state_dir, s, owed["role"], owed["source"], owed["findings"], pick, tracker,
+                       owed.get("head") or head, owed.get("stage", "before")):
             return True
         was = s.get("route") or {}
         due = s.get("after_merge") if s["phase"] == "MERGED" else None

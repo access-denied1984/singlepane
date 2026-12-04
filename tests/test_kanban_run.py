@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from dataclasses import replace
 from pathlib import Path
 
@@ -1495,6 +1496,46 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual((s["phase"], s.get("after_merge")), ("RUNNING", None))     # `fail` leads to the worker
         self.assertIn("the door stays shut", "".join(str(task) for task in self.creates_for("worker")[-1]))
         self.assertEqual(self.stand.released, ["s-1"])
+
+    def no_verdict_after_the_merge(self):
+        """A check of the merged target that ended with no verdict; returns the merged commit."""
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        target = self.advance_origin()
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.board_set("t_2", "done", runs=[{"id": 800, "profile": "qa-p", "outcome": "completed", "started_at": 30,
+                                             "summary": "I looked.", "metadata": {}}])
+        return target
+
+    def assert_checks_the_merged_target_again(self, target):
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], s.get("route_start"), s["route_wait"]["stand"]),
+                         ("MERGED", None, {"head": target, "stage": "after"}))
+        self.assertEqual(self.stand.calls.count(("allocate", target)), 2)
+        again = self.qa_tasks()[-1]
+        body = again[again.index("--body") + 1]
+        self.assertIn("after the merge into the target", body)
+        self.assertIn(target, body)
+
+    def test_a_check_after_the_merge_that_ends_with_no_verdict_runs_again_on_the_merged_target(self):
+        target = self.no_verdict_after_the_merge()
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.assert_checks_the_merged_target_again(target)
+
+    def test_a_route_to_the_check_owed_after_the_merge_keeps_its_stage_and_head(self):
+        target = self.no_verdict_after_the_merge()
+        with mock.patch.object(kanban_run, "start_route", side_effect=RuntimeError("interrupted")):
+            try:
+                self.sweep_with({"state": "MERGED"}, "go")
+            except RuntimeError:        # the sweep may let the interruption through or report it
+                pass
+        owed = kanban_run.load(self.state_dir, "nt-7")["route_start"]
+        self.assertEqual((owed["role"], owed["head"], owed["stage"]), ("qa", target, "after"))
+        kanban_run.follow_route(self.project, self.state_dir, kanban_run.load(self.state_dir, "nt-7"), None, self.pick,
+                                self.sent.append, self.tracker)     # the next pass makes the owed start
+        self.assert_checks_the_merged_target_again(target)
 
     def test_a_project_whose_roles_have_no_qa_keeps_the_shipped_requirement_without_it(self):
         self.opened_run()
