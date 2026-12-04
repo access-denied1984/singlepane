@@ -58,9 +58,14 @@ class Loaded(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.after_merge.*'ghost'"):
             self.load(ROLES + '[workflow.merge]\nafter_merge = ["auditor", "ghost"]\n')
 
-    def test_a_role_that_no_event_starts_is_refused_at_load(self):
-        with self.assertRaisesRegex(config.ConfigError, r"merge\.after_merge.*'checker'.*event"):
+    def test_a_chain_role_is_refused_at_load(self):
+        with self.assertRaisesRegex(config.ConfigError, r"merge\.after_merge.*'checker'.*chain"):
             self.load(ROLES + '[workflow.merge]\nafter_merge = ["checker"]\n')
+
+    def test_a_route_role_is_accepted_at_load(self):
+        routed = ROLES.replace('trigger = "event"', 'trigger = "route"')
+        a = self.load(routed + '[workflow.merge]\nafter_merge = ["auditor"]\n')
+        self.assertEqual(a.workflow.merge.after_merge, ("auditor",))
 
     def test_a_disabled_role_is_refused_at_load(self):
         off = ROLES.replace('trigger = "event"', 'trigger = "event"\nenabled = false')

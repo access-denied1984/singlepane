@@ -74,42 +74,56 @@ class Roles(unittest.TestCase):
     def test_a_project_with_no_preset_table_and_no_role_presets_uses_the_shipped_default(self):
         machine = self.machine()
         graph = machine.projects["a"].roles
-        self.assertEqual((graph.name, [r.name for r in graph.enabled()]), ("default", ["worker", "reviewer"]))
+        self.assertEqual((graph.name, [r.name for r in graph.enabled()]), ("default", ["worker", "reviewer", "qa"]))
         self.assertIs(graph, machine.role_presets["default"])
 
     def test_the_default_preset_has_the_routes_of_the_workflow(self):
         graph = self.machine().projects["a"].roles
         worker, reviewer, orchestrator = graph.role("worker"), graph.role("reviewer"), graph.role("orchestrator")
-        self.assertEqual((graph.first().name, graph.successor("worker").name, graph.successor("reviewer")),
-                         ("worker", "reviewer", None))
+        self.assertEqual((graph.first().name, graph.successor("worker").name, graph.successor("reviewer").name,
+                          graph.successor("qa")), ("worker", "reviewer", "qa", None))
         self.assertEqual((worker.verdicts, worker.pool_rule), (("done", "ask_owner", "split"), "least_busy"))
         self.assertEqual(worker.on, {"done": "reviewer", "ask_owner": "owner", "split": "architect"})
         self.assertEqual((reviewer.verdicts, reviewer.pool_rule), (("go", "no_go", "escalate"), "other_account"))
-        self.assertEqual(reviewer.on, {"go": "deliver", "no_go": "worker", "escalate": "orchestrator"})
+        self.assertEqual(reviewer.on, {"go": "qa", "no_go": "worker", "escalate": "orchestrator"})
         self.assertEqual(reviewer.round_limit, review_cap.ROUNDS)
         self.assertEqual((reviewer.after, reviewer.on_limit, reviewer.enabled), ("worker", "orchestrator", True))
         self.assertEqual(orchestrator.trigger, "route")
-        self.assertEqual(orchestrator.on, {"fix_now": "worker", "accept": "deliver", "separate_card": "deliver",
+        self.assertEqual(orchestrator.on, {"fix_now": "worker", "accept": "qa", "separate_card": "deliver",
                                            "ask_owner": "owner"})
         self.assertEqual([reviewer.effect(v) for v in reviewer.verdicts], ["positive", "negative", "neutral"])
+
+    def test_the_default_preset_has_the_role_qa_that_takes_a_stand(self):
+        qa = self.machine().projects["a"].roles.role("qa")
+        self.assertEqual((qa.trigger, qa.after, qa.stand), ("chain", "reviewer", True))
+        self.assertEqual(qa.verdicts, ("pass", "fail"))
+        self.assertEqual([qa.effect(v) for v in qa.verdicts], ["positive", "negative"])
+        self.assertEqual(qa.on, {"pass": "deliver", "fail": "worker"})
+
+    def test_the_other_default_roles_take_no_stand(self):
+        graph = self.machine().projects["a"].roles
+        self.assertEqual([graph.role(n).stand for n in ("worker", "reviewer", "orchestrator")], [False] * 3)
+
+    def test_stand_is_true_or_false(self):
+        self.refused(WORKER.format(p="p").replace('on = { done = "deliver" }', 'on = { done = "deliver" }\nstand = "yes"'), "stand is true or false")
 
     def test_the_default_preset_is_in_the_roles_table_of_workflow_toml(self):
         with (ROOT / "singlepane" / "defaults" / "workflow.toml").open("rb") as handle:
             table = tomllib.load(handle)["roles"]
-        self.assertEqual(set(table["default"]), {"worker", "reviewer", "orchestrator", "architect"})
+        self.assertEqual(set(table["default"]), {"worker", "reviewer", "qa", "orchestrator", "architect"})
         self.assertFalse((ROOT / "singlepane" / "defaults" / "role_presets.toml").exists())
 
     def test_the_shipped_briefs_exist_and_resolve_when_the_config_repository_has_none(self):
         empty = self.dir / "empty"
         empty.mkdir()
-        for name in ("worker", "reviewer", "orchestrator", "architect"):
+        for name in ("worker", "reviewer", "qa", "orchestrator", "architect"):
             role = self.machine().projects["a"].roles.role(name)
             found = roles.brief_path(role, empty)
             self.assertEqual(found.parent, ROOT / "singlepane" / "defaults" / "roles")
             self.assertTrue(found.read_text().strip())
 
     def test_the_shipped_briefs_say_finish_with_a_verdict_and_never_block(self):
-        for name in ("worker", "reviewer", "orchestrator", "architect"):
+        for name in ("worker", "reviewer", "qa", "orchestrator", "architect"):
             text = (ROOT / "singlepane" / "defaults" / "roles" / f"{name}.md").read_text()
             self.assertIn("verdict", text)
             self.assertNotIn("block the task with", text)

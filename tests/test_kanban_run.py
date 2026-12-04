@@ -9,12 +9,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane.core import events, kanban_run  # noqa: E402
-from singlepane.settings import workflow  # noqa: E402
+from singlepane.settings import roles as role_data, workflow  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
@@ -43,12 +44,45 @@ elif args[:2] == ["kanban", "unblock"]:
     json.dump(tasks, open(board, "w"))
 '''
 
+def plain_graph():
+    """The shipped `default` roles without the stand's role: the reviewer's `go` delivers. The tests of the mechanisms that
+    do not concern the check on a stand (items, review rounds, the merge offer) run on it; the check is tested on the
+    shipped graph itself."""
+    shipped = role_data.shipped()[role_data.DEFAULT_PRESET]
+    roles = {name: role for name, role in shipped.roles.items() if name != "qa"}
+    roles["reviewer"] = replace(roles["reviewer"], on={**roles["reviewer"].on, "go": "deliver"})
+    roles["orchestrator"] = replace(roles["orchestrator"], on={**roles["orchestrator"].on, "accept": "deliver"})
+    return replace(shipped, roles=roles)
+
+
 CARD = "## Problem\nX is slow.\n\n## Intended result\nX is fast.\n\n## Scope\n- Make X fast."
 
 
 def git(cwd, *args):
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True,
                           env=ENV).stdout.strip()
+
+
+class FakeStand:
+    """Port `stand` as the adapter of a project answers it: a lease per allocate, released on the stand's word."""
+
+    def __init__(self):
+        self.calls, self.released, self.count = [], [], 0
+
+    def allocate(self, run, head, resources):
+        self.calls.append(("allocate", head))
+        self.count += 1
+        return {"id": f"s-{self.count}", "lease_until": None}
+
+    def extend(self, id):
+        self.calls.append(("extend", id))
+
+    def release(self, id):
+        self.released.append(id)
+        return "released"
+
+    def status(self, id):
+        return "active"
 
 
 class FakeTracker:
@@ -93,6 +127,7 @@ class KanbanRun(unittest.TestCase):
         self.state_dir = self.dir / "state"
         self.project = Project(name="p", repo=str(self.repo), key="nt", target="master", delivery="pr",
                                branch_type="feat", prepare="touch prepared.flag", verify="test -f ok.flag",
+                               roles=plain_graph(),
                                notes="Run the tests with make test.",
                                areas=({"name": "backend", "paths": ["x.py"], "reviewers": ["alice"]},),
                                labels=({"label": "backend only", "requires": ["backend"]},),
@@ -785,7 +820,8 @@ class KanbanRun(unittest.TestCase):
         kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker, self.sent.append,
                          open_pr=self.open_pr, pr_view=lambda repo, url: info, gate=ask,
                          merge=lambda repo, number, sha: self.merged.append((number, sha)),
-                         fast_forward=fast_forward or (lambda repo, branch: ("current", "")))
+                         fast_forward=fast_forward or (lambda repo, branch: ("current", "")),
+                         pick=getattr(self, "pick", None))
         return asked
 
     def test_an_own_merge_is_followed_by_the_clone_in_the_same_pass(self):
@@ -1367,6 +1403,386 @@ class KanbanRun(unittest.TestCase):
         self.condition(approver="github", requires=[["reviewer:go"]], on_reset="reviewer:delta")
         self.board_set("t_1", "done", runs=[self.verdict("go", self.HEAD, 10)])
         self.assertEqual(self.sweep_with({"reviewDecision": "", "reviews": []}, "go"), [])
+
+    # ---- the role `qa` of the shipped preset: a check of one head on a stand
+
+    def shipped_roles(self, **merge):
+        """The project on the shipped `default` roles and its shipped `[merge]`, with a stand the test can watch."""
+        from singlepane.ports import stand as stand_port
+        self.stand = FakeStand()
+        stand_port.register("test-stand")(lambda options: self.stand)
+        self.addCleanup(stand_port.FACTORIES.pop, "test-stand", None)
+        self.pick = lambda taken, role="qa": "qa-p"
+        if (self.state_dir / "kanban" / "nt-7.json").exists():
+            self.HEAD = git(kanban_run.load(self.state_dir, "nt-7")["worktree"], "rev-parse", "HEAD")    # a head the clone has
+        document = workflow.build(project={"merge": {"approver": "run", **merge}}, project_name="p")
+        self.project = replace(self.project, roles=role_data.shipped()[role_data.DEFAULT_PRESET], workflow=document,
+                               stand={"adapter": "test-stand"})
+
+    def qa_done(self, task, verdict, head, started=30, **meta):
+        """The board task of the role `qa` (the run's current check when `task` is None) ends the way the brief asks."""
+        task = task or kanban_run.load(self.state_dir, "nt-7")["qa"]["task"]
+        self.board_set(task, "done", runs=[{"id": 700 + started, "profile": "qa-p", "outcome": "completed",
+                                             "started_at": started, "ended_at": started + 1,
+                                             "summary": f"{verdict} on {head[:9]}",
+                                             "metadata": {"verdict": verdict, "head": head, "sha": head,
+                                                          "evidence": ["step 1: seen"], **meta}}])
+
+    def qa_tasks(self):
+        return [c for c in self.creates_for("qa-p")]
+
+    def test_a_pass_for_an_older_head_does_not_satisfy_the_requirement_and_the_check_runs_on_the_current_head(self):
+        self.opened_run()
+        self.shipped_roles()
+        self.qa_attempt("t_q1", [self.qa_run("pass", "01d123def456")])
+        approval = [self.verdict("go", self.HEAD, 10)]
+        self.assertEqual(self.condition_sweep(approval), [])
+        self.assertEqual(self.merged, [])
+        [created] = self.qa_tasks()
+        self.assertIn(self.HEAD, created[created.index("--body") + 1])
+        self.assertEqual(self.stand.calls, [("allocate", self.HEAD)])
+        self.assertEqual(self.condition_sweep(approval), [])           # one check at a time, not one per pass
+        self.assertEqual(len(self.qa_tasks()), 1)
+        self.qa_done(None, "pass", self.HEAD)
+        self.assertEqual(self.condition_sweep(approval), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def test_after_an_orchestrator_accept_the_check_runs_and_its_pass_merges(self):
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.assertEqual(self.condition_sweep(), [])
+        self.assertEqual(len(self.qa_tasks()), 1)
+        self.assertEqual(self.merged, [])
+        self.qa_done(None, "pass", self.HEAD)
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(self.merged, [(1, self.HEAD)])
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def test_a_fail_after_the_accept_is_not_a_pass_and_the_run_goes_back_to_the_worker(self):
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        self.qa_done(None, "fail", self.HEAD, evidence=["the door stays shut"])
+        self.assertEqual(self.condition_sweep(), [])
+        self.assertEqual(self.merged, [])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual(s["phase"], "RUNNING")
+        self.assertEqual(len(self.creates_for("worker")), 2)             # the fix task of the worker
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.assertEqual([r["verdict"] for r in s["decisions"] if r["role"] == "qa"], ["fail"])
+
+    def test_a_check_that_ends_with_no_verdict_releases_the_stand_and_is_a_failed_attempt(self):
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        self.board_set("t_2", "done", runs=[{"id": 800, "profile": "qa-p", "outcome": "completed", "started_at": 30,
+                                             "summary": "I looked.", "metadata": {}}])
+        self.assertEqual(self.condition_sweep(), [])
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.assertEqual(self.merged, [])
+        self.assertEqual(len(self.qa_tasks()), 2)                       # the role runs again, on a stand of its own
+        self.assertEqual(self.stand.calls.count(("allocate", self.HEAD)), 2)
+
+    def test_a_result_that_names_another_head_is_dropped_and_the_check_starts_again_on_the_current_head(self):
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        self.qa_done(None, "pass", "01d123def456")
+        self.assertEqual(self.condition_sweep(), [])
+        self.assertEqual(self.merged, [])
+        self.assertEqual(len(self.qa_tasks()), 2)
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def test_after_the_reviewers_go_the_pre_pr_flow_waits_for_the_check_of_the_worktree_head(self):
+        self.shipped_roles()
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        self.board_set("t_1", "done", runs=[self.verdict("go", head, 10)])
+        self.assertEqual(self.deliver_with_pick(), "RUNNING")
+        self.assertEqual(self.opened, [])
+        [created] = self.qa_tasks()
+        self.assertIn(head, created[created.index("--body") + 1])
+        self.qa_done(None, "pass", head)
+        self.assertEqual(self.deliver_with_pick(), "PR_OPEN")
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.assertEqual(len(self.opened), 1)
+
+    def deliver_with_pick(self, run_id="nt-7"):
+        return kanban_run.deliver(self.project, self.state_dir, run_id, self.tracker, self.sent.append,
+                                  open_pr=self.open_pr, pick=self.pick)
+
+    def test_a_fail_before_the_pr_routes_to_the_worker(self):
+        self.shipped_roles()
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        head = git(s["worktree"], "rev-parse", "HEAD")
+        self.board_set("t_1", "done", runs=[self.verdict("go", head, 10)])
+        self.deliver_with_pick()
+        self.qa_done(None, "fail", head, evidence=["the page is blank"])
+        self.assertEqual(self.deliver_with_pick(), "RUNNING")
+        self.assertEqual(self.opened, [])
+        self.assertEqual(len(self.creates_for("worker")), 2)
+        body = self.creates_for("worker")[1]
+        self.assertIn("the page is blank", body[body.index("--body") + 1])
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def after_merge_roles(self):
+        """What the card says a project sets for a check after the merge: data only."""
+        self.shipped_roles(requires=[["reviewer:go"], ["orchestrator:accept"]], after_merge=["qa"])
+        graph = self.project.roles
+        roles = {**graph.roles}
+        roles["qa"] = replace(roles["qa"], trigger="route", after=None)
+        roles["reviewer"] = replace(roles["reviewer"], on={**roles["reviewer"].on, "go": "deliver"})
+        roles["orchestrator"] = replace(roles["orchestrator"], on={**roles["orchestrator"].on, "accept": "deliver"})
+        self.project = replace(self.project, roles=role_data.Graph(graph.name, roles))
+
+    def test_in_the_after_merge_variant_an_accept_merges_without_a_check_before_the_merge(self):
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual(self.qa_tasks(), [])
+        self.assertEqual(self.stand.calls, [])
+
+    def test_after_merge_checks_the_merged_target_and_releases_the_stand(self):
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        target = self.advance_origin()
+        self.sweep_with({"state": "MERGED"}, "go")
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], s["after_merge"]["base"], s["after_merge"]["at"]), ("MERGED", "master", target))
+        [created] = self.qa_tasks()
+        body = created[created.index("--body") + 1]
+        self.assertIn(target, body)
+        self.assertIn("after the merge into the target", body)
+        self.assertEqual(self.stand.calls, [("allocate", target)])
+        self.qa_done(None, "pass", target)
+        self.sweep_with({"state": "MERGED"}, "go")
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], s["step"]["name"], s.get("after_merge"), s.get("route_wait")), ("MERGED", "run_end", None, None))
+        self.assertEqual([d["verdict"] for d in s["decisions"] if d["role"] == "qa"], ["pass"])
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.assertEqual(len(self.qa_tasks()), 1)                       # nothing is checked twice
+
+    def test_a_fail_after_the_merge_follows_the_role_and_the_stand_is_released(self):
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        target = self.advance_origin()
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.qa_done(None, "fail", target, evidence=["the door stays shut"])
+        self.sweep_with({"state": "MERGED"}, "go")
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], s.get("after_merge")), ("RUNNING", None))     # `fail` leads to the worker
+        self.assertIn("the door stays shut", "".join(str(task) for task in self.creates_for("worker")[-1]))
+        self.assertEqual(self.stand.released, ["s-1"])
+
+    def no_verdict_after_the_merge(self):
+        """A check of the merged target that ended with no verdict; returns the merged commit."""
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        target = self.advance_origin()
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.board_set("t_2", "done", runs=[{"id": 800, "profile": "qa-p", "outcome": "completed", "started_at": 30,
+                                             "summary": "I looked.", "metadata": {}}])
+        return target
+
+    def assert_checks_the_merged_target_again(self, target):
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], s.get("route_start"), s["route_wait"]["stand"]),
+                         ("MERGED", None, {"head": target, "stage": "after"}))
+        self.assertEqual(self.stand.calls.count(("allocate", target)), 2)
+        again = self.qa_tasks()[-1]
+        body = again[again.index("--body") + 1]
+        self.assertIn("after the merge into the target", body)
+        self.assertIn(target, body)
+
+    def test_a_check_after_the_merge_that_ends_with_no_verdict_runs_again_on_the_merged_target(self):
+        target = self.no_verdict_after_the_merge()
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.assert_checks_the_merged_target_again(target)
+
+    def test_a_route_to_the_check_owed_after_the_merge_keeps_its_stage_and_head(self):
+        target = self.no_verdict_after_the_merge()
+        with mock.patch.object(kanban_run, "start_route", side_effect=RuntimeError("interrupted")):
+            try:
+                self.sweep_with({"state": "MERGED"}, "go")
+            except RuntimeError:        # the sweep may let the interruption through or report it
+                pass
+        owed = kanban_run.load(self.state_dir, "nt-7")["route_start"]
+        self.assertEqual((owed["role"], owed["head"], owed["stage"]), ("qa", target, "after"))
+        kanban_run.follow_route(self.project, self.state_dir, kanban_run.load(self.state_dir, "nt-7"), None, self.pick,
+                                self.sent.append, self.tracker)     # the next pass makes the owed start
+        self.assert_checks_the_merged_target_again(target)
+
+    def test_a_project_whose_roles_have_no_qa_keeps_the_shipped_requirement_without_it(self):
+        self.opened_run()
+        graph = role_data.parse_graph("two", {
+            "worker": {"brief": "roles/worker.md", "verdicts": [{"name": "done", "effect": "positive"}],
+                       "on": {"done": "reviewer"}},
+            "reviewer": {"brief": "roles/reviewer.md", "after": "worker",
+                         "verdicts": [{"name": "go", "effect": "positive"}, {"name": "escalate", "effect": "neutral"}],
+                         "on": {"go": "deliver", "escalate": "owner"}}})
+        self.project = replace(self.project, roles=graph, merge_approval="run_review")
+        self.assertEqual(self.condition_sweep([self.verdict("go", self.HEAD)]), [("merge", f"1@{self.HEAD}")])
+
+    def qa_workspace(self, created):
+        return created[created.index("--workspace") + 1].removeprefix("dir:")
+
+    def test_a_clean_base_merge_does_not_carry_a_pass_to_the_new_head(self):
+        self.opened_run()
+        self.shipped_roles(after_push="keep_if_clean_base_merge")
+        self.base_merge()
+        self.qa_attempt("t_q1", [self.qa_run("pass", "p1p1p1")])
+        before = len(self.delta_creates())
+        self.assertEqual(self.condition_sweep([self.verdict("go", "p1p1p1")]), [])
+        self.assertEqual(self.merged, [])
+        [created] = self.qa_tasks()                                         # QA runs again, on the merge
+        self.assertIn(self.HEAD, created[created.index("--body") + 1])
+        self.assertEqual(self.stand.calls, [("allocate", self.HEAD)])
+        self.assertEqual(len(self.delta_creates()), before)                 # the reviewer's approval is carried: no re-review
+
+    def push_during_check(self):
+        """The run's check of HEAD works when the PR gets a commit from another clone: its head, as the remote has it."""
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        self.assertEqual(self.stand.calls, [("allocate", self.HEAD)])
+        branch = kanban_run.load(self.state_dir, "nt-7")["branch"]
+        self.push_elsewhere(branch, "pushed.py", "y = 1\n")
+        return git(self.dir / "origin.git", "rev-parse", f"refs/heads/{branch}")
+
+    def qa_task_id(self):
+        return kanban_run.load(self.state_dir, "nt-7")["qa"]["task"]
+
+    def checked_tree(self):
+        """The directory the last QA board task was made to work in."""
+        created = self.qa_tasks()[-1]
+        return Path(created[created.index("--workspace") + 1].removeprefix("dir:"))
+
+    def test_a_fail_of_the_check_of_a_replaced_head_is_ignored_and_its_stand_released(self):
+        newer = self.push_during_check()
+        self.qa_done(None, "fail", self.HEAD, evidence=["the door stays shut"])
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual(s["phase"], "PR_OPEN")                              # not sent back to the worker
+        self.assertEqual(len(self.creates_for("worker")), 1)
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.assertIsNone(s.get("route_wait"))
+        self.assertEqual([r for r in s.get("decisions", []) if r["role"] == "qa"], [])
+        kanban_run.accept_head(self.state_dir, "nt-7", newer)
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        self.assertEqual(self.stand.calls, [("allocate", self.HEAD), ("allocate", newer)])    # a check of the current head
+        self.assertEqual(len(self.qa_tasks()), 2)
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)      # in a tree that is on it
+
+    def test_a_check_that_still_works_on_a_replaced_head_gives_up_its_stand(self):
+        newer = self.push_during_check()
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.assertIsNone(kanban_run.load(self.state_dir, "nt-7").get("route_wait"))
+        kanban_run.accept_head(self.state_dir, "nt-7", newer)
+        self.condition_sweep(head=newer)
+        self.assertEqual(self.stand.calls, [("allocate", self.HEAD), ("allocate", newer)])
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)
+        self.assertIn(f"Check the head `{newer}`", self.qa_tasks()[-1][self.qa_tasks()[-1].index("--body") + 1])
+        self.qa_done(None, "pass", newer)
+        self.assertEqual(self.condition_sweep(head=newer), [("merge", f"1@{newer}")])
+        self.assertEqual(self.stand.released, ["s-1", "s-2"])
+
+    def test_a_retry_of_the_check_of_a_replaced_head_works_in_the_tree_on_that_head(self):
+        from singlepane.ports import stand as stand_port
+        newer = self.push_during_check()
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        kanban_run.accept_head(self.state_dir, "nt-7", newer)
+        self.condition_sweep(head=newer)
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)
+        self.qa_done(None, "pass", "01d123def456")                          # a result for another head: voided, again
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        self.assertEqual(len(self.qa_tasks()), 3)
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)
+        self.stand.extend = lambda id: (_ for _ in ()).throw(stand_port.StandError("refused", "gone"))
+        self.stand.status = lambda id: "gone"                              # the lease is lost while the check works
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        self.stand.extend = lambda id: self.stand.calls.append(("extend", id))
+        self.stand.status = lambda id: "active"
+        self.assertEqual(self.condition_sweep(head=newer), [])
+        self.assertEqual(len(self.qa_tasks()), 4)
+        self.assertEqual(git(self.checked_tree(), "rev-parse", "HEAD"), newer)
+
+    def test_a_check_whose_board_task_was_archived_releases_the_stand_and_is_a_failed_attempt(self):
+        self.opened_run()
+        self.shipped_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        self.board_set("t_2", "archived", runs=[])
+        self.assertEqual(self.condition_sweep(), [])
+        self.assertEqual(self.stand.released, ["s-1"])
+        self.assertEqual(self.merged, [])
+        self.assertEqual(len(self.qa_tasks()), 2)                           # the role runs again on a stand of its own
+        self.assertEqual(self.stand.calls.count(("allocate", self.HEAD)), 2)
+
+    def advance_origin(self):
+        """A commit on the remote's target that the project's clone does not have: what the PR's merge made."""
+        other = self.dir / "other"
+        git(self.dir, "clone", "-q", str(self.dir / "origin.git"), str(other))
+        git(other, *ID, "merge", "-q", "--no-ff", "-m", "merge of the PR", self.HEAD)
+        (other / "x.py").write_text("x = 3\n")
+        git(other, "add", "x.py")
+        git(other, *ID, "commit", "-q", "-m", "after the merge of the PR")
+        git(other, "push", "-q", "origin", "master")
+        return git(other, "rev-parse", "HEAD")
+
+    def test_after_merge_checks_the_fetched_target_in_a_tree_on_exactly_that_commit(self):
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        target = self.advance_origin()
+        clone_head = git(self.repo, "rev-parse", "HEAD")
+        self.assertNotEqual(clone_head, target)
+        self.sweep_with({"state": "MERGED"}, "go")
+        [created] = self.qa_tasks()
+        tree = self.qa_workspace(created)
+        self.assertEqual(git(tree, "rev-parse", "HEAD"), target)            # the tree the check walks is on the target
+        self.assertEqual(self.stand.calls, [("allocate", target)])
+        self.assertIn(target, created[created.index("--body") + 1])
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), clone_head)  # the clone is left as it was
+        self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "master")
+        self.qa_done(None, "pass", target)
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["phase"], "MERGED")
+        self.assertFalse(Path(tree).exists())                               # the tree goes with the check
+
+    def test_after_merge_does_not_check_a_target_it_could_not_fetch(self):
+        self.opened_run()
+        self.after_merge_roles()
+        kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
+        self.condition_sweep()
+        target = self.advance_origin()
+        origin = git(self.repo, "remote", "get-url", "origin")
+        git(self.repo, "remote", "set-url", "origin", str(self.dir / "gone.git"))
+        self.sweep_with({"state": "MERGED"}, "go")
+        self.assertEqual(self.qa_tasks(), [])
+        self.assertEqual(self.stand.calls, [])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], s["after_merge"]["at"]), ("MERGED", None))
+        git(self.repo, "remote", "set-url", "origin", origin)
+        self.sweep_with({"state": "MERGED"}, "go")                          # tried again by the next pass
+        [created] = self.qa_tasks()
+        self.assertEqual(git(self.qa_workspace(created), "rev-parse", "HEAD"), target)
 
     # ---- the clone follows a merge
 

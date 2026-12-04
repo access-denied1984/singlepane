@@ -146,19 +146,28 @@ class BoardQa:
                                "offer": record.get("answer") or {}}
         return record
 
+    def mark(self, record, **fields):
+        """Sets `fields` on the step. The lease store saves the run while a release is confirmed, and a save may replace
+        the run's own copy of the step: the flags go on that copy too, or the saved step would stay open."""
+        record.update(fields)
+        live = self.run.get("qa")
+        if live is not None and live is not record and (live.get("sha"), live.get("stage"), live.get("task")) == (
+                record.get("sha"), record.get("stage"), record.get("task")):
+            live.update(fields)
+
     def close(self, record):
         """Releases the lease of a step (once). `closed` is written only after the stand confirmed the release; an
         unconfirmed one is `AllocationOpen` and the step stays open, so the next pass releases again."""
         if self.upgrade(record).get("lease") and not record.get("closed"):
             self.confirm(record)
-            record["closed"] = True
+            self.mark(record, closed=True)
             self.save(self.run)
 
     def finalize(self, record):
         if not self.upgrade(record).get("lease") or record.get("cleanup_verified"):
             return
         self.confirm(record)
-        record["closed"] = record["cleanup_verified"] = True
+        self.mark(record, closed=True, cleanup_verified=True)
         self.save(self.run)
 
     # -- the QA
@@ -174,6 +183,13 @@ class BoardQa:
         busy = {self.run.get("worker"), self.run.get("reviewer"), *self.taken} - {None}
         return self.choose_qa(busy)
 
+    def brief_file(self):
+        return config.config_repo() / "roles" / "qa.md"
+
+    def head_fields(self, head):
+        """The fields of the QA's metadata that name the head it checked."""
+        return f'"sha": "{head}", '
+
     def brief(self, head, stage, answer):
         from . import kanban_run
         where = {"before": "before the merge: the head is only on its branch", "after": "after the merge into the target",
@@ -181,7 +197,7 @@ class BoardQa:
         report_identity = (f'"stage": "{stage}", "allocationId": '
                            f'{json.dumps((answer.get("allocation") or {}).get("id"))}, ' if self.retain else "")
         return "\n".join([
-            f"You are the QA of {self.run['ref']} «{self.run['title']}»: follow {config.config_repo() / 'roles' / 'qa.md'}, "
+            f"You are the QA of {self.run['ref']} «{self.run['title']}»: follow {self.brief_file()}, "
             "its section \"On the Hermes Kanban board\" included. You are neither its author nor its reviewer; "
             "you change no code and merge nothing.",
             "", f"Check the head `{head}` ({where}). The worktree {self.workspace} is on it; if `git rev-parse HEAD` "
@@ -191,7 +207,7 @@ class BoardQa:
             "", "## The scenario and the criterion of success (from the card)", "", self.scenario.strip(), "",
             "## How to finish",
             "Walk the scenario step by step and judge it by the criterion. End with `kanban_complete`, a summary of what you "
-            f"saw and `metadata={{\"verdict\": \"pass\" | \"fail\", \"sha\": \"{head}\", {report_identity}"
+            f"saw and `metadata={{\"verdict\": \"pass\" | \"fail\", {self.head_fields(head)}{report_identity}"
             "\"evidence\": [<what you saw, "
             "step by step, with paths of screenshots or logs>]}`. A `pass` needs evidence for every step; a doubt is a "
             "`fail`. The orchestrator decides what follows.",
@@ -317,7 +333,7 @@ class BoardQa:
                         raise LeaseLost(f"allocation {record['allocation']} expired")
             return Verdict(**record["verdict"])
         shown = self.board_task(record["task"])
-        finished = shown["task"]["status"] == "done"
+        finished = shown["task"]["status"] in ("done", "archived")      # an archived task is an end with no verdict
         if record.get("allocation") and not record.get("closed"):
             # a result is taken only on a heartbeat the server answered: a DELETE that succeeds does not show the lease
             # was alive (the server deletes an expired Allocation of the user too). Once the QA is done, a heartbeat

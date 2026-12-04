@@ -26,7 +26,8 @@ and the key in the message. Each effective value remembers the layer it came fro
                            (empty: the least busy eligible account, as for cards) and `role` names the file of the
                            config repository that holds the review role text (empty: the prompt of the cron job
                            `pr-review-colleagues`)
-    `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
+    `merge.*`              core/merge_condition.py: the merge condition, what a new push does to an approval and the roles
+                           that run on the merged target (`after_merge`)
     `split.mode`           core/kanban_run.py: `ask` waits for the owner's Yes before the card edits of a result are written
                            through the tracker port (`approvals.gate`, action `split`); `auto` writes them at once
     `card_edits.*`         core/card_edits.py: what a `create` that names no `blocked_by` / `queue` takes: `blocked_by`
@@ -50,6 +51,7 @@ from ..core import orphan_route, queue_rule, queue_sources, reactions
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 PRESETS_FILE = DEFAULTS / "workflow.toml"
 DEFAULT_PRESET = "default"
+NAME = re.compile(r"[a-z][a-z0-9_-]*")
 PRESET_LAYER = "preset {name}"
 MACHINE_LAYER = "machine defaults"
 PROJECT_LAYER = "project {name}"
@@ -118,6 +120,14 @@ def requires(value):
     return tuple(rows)
 
 
+def role_names(value):
+    bad = ValueError(f"a list of role names (lowercase letters, digits, - and _) without repeats, not {value!r}")
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) and NAME.fullmatch(item) for item in value) \
+            or len(set(value)) != len(value):
+        raise bad
+    return tuple(value)
+
+
 def on_reset(value):
     if not (isinstance(value, str) and re.fullmatch(r"owner|[a-z][a-z0-9_-]*:(delta|full)", value)):
         raise ValueError(f"owner, <role>:delta or <role>:full, not {value!r}")
@@ -125,10 +135,11 @@ def on_reset(value):
 
 
 def role_names(value):
-    """The roles of a list (`merge.after_merge`), in order; their existence is the configuration's check
+    """The distinct roles of a list (`merge.after_merge`), in order; their existence is the configuration's check
     (`config.check_after_merge`), the roles of the project being unknown here."""
-    bad = ValueError(f"a list of role names such as [\"auditor\"], not {value!r}")
-    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) and item.strip() for item in value):
+    bad = ValueError(f"a list of distinct role names such as [\"auditor\"], not {value!r}")
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) and item.strip() for item in value) \
+            or len(set(value)) != len(value):
         raise bad
     return tuple(value)
 
@@ -172,9 +183,9 @@ SCHEMA = {
     "merge.mode": choice("ask", "auto"),
     "merge.approver": choice("github", "run"),
     "merge.requires": requires,
+    "merge.after_merge": role_names,
     "merge.after_push": choice("reset", "keep_if_clean_base_merge"),
     "merge.on_reset": on_reset,
-    "merge.after_merge": role_names,
     "split.mode": choice("ask", "auto"),
     "card_edits.blocked_by": choice("current", "none"),
     "card_edits.queue": choice("after_current", "end", "none"),

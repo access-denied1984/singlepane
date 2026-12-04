@@ -67,6 +67,21 @@ Rules that answer observed failures:
   run starts with the first two enabled chain roles; the roles after them, `route` roles and `event` roles start where
   a verdict or an event names them (the merge condition's `on_reset` is an event today). `core/blocked_hook.py` reacts
   only to blocks made outside the process.
+- The role `qa` of `default` (worker → reviewer → qa; `stand = true`, `qa_role.py`): the reviewer's `go` and the
+  orchestrator's `accept` lead to it. Its check takes a lease from port `stand` through `qa_step.BoardQa` (the lease store
+  and the recovery after a restart, unchanged), makes the board task with the scenario, and releases the lease when the
+  task ends with a `pass`, a `fail` or no verdict; it completes with `metadata={"verdict": "pass"|"fail", "head": <head>,
+  "evidence": [...]}`. The result counts for that head: one for another head is dropped and the check starts again on the
+  current one. `fail` goes to the worker. Whether `pass` gates the merge is `[merge] requires`: the shipped value is
+  `[["reviewer:go", "qa:pass"], ["orchestrator:accept", "qa:pass"]]` (a pair that names a role the project's roles lack
+  is dropped from the shipped value only). A PR whose group lacks only such a role's result on its head starts that check
+  (an `accept` given on the open PR, a push). A project that wants the check after the merge sets role `qa`
+  `trigger = "route"` (no `after`), the reviewer's `on.go` and the orchestrator's `on.accept` to `deliver`, a `requires`
+  without `qa:pass` and `[merge] after_merge = ["qa"]`: once the PR is merged the run stays `MERGED` while each listed
+  role checks the merged target, in the detached checkout of exactly that commit that goes with the list; a role that
+  holds a stand takes its lease for the check and releases it when the check ends, and a negative verdict follows the
+  role's `on`. A clean merge of the base that keeps the other roles' approval carries no result of this role to the new
+  head, and a push while its check works gives that check up (the lease is released, its result is never applied).
 - A result may change cards: `metadata.card_edits` is a list of `{"op": ...}` tables, written through the tracker port
   (`core/card_edits.py`; any role may return them): `narrow {card, title?, body}`, `create {title, body, labels?,
   blocked_by?, queue?}`, `link {card, blocked_by: [card]}`, `close {card, reason: completed | not_planned}`. A role's

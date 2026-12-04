@@ -361,7 +361,8 @@ class Handlers:
         if info.get("state") == "OPEN" and (s.get("route_wait") or s.get("route_start")):
             # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
             try:
-                waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify, **self.edit_writers(project))
+                waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify, head=info.get("headRefOid"),
+                                                **self.edit_writers(project))
             except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
                 alarms.report(f"{s['id']}: the result of the role of the reset not followed: {error}")
                 return
@@ -381,7 +382,8 @@ class Handlers:
                                                    self.use("retarget")) \
                     and kanban_run.offer_merge(project, state_dir, s, info, notify, self.use("gate"),
                                                self.use("merge"), latest,
-                                               reread=lambda: self.use("pr_view")(project.repo, kanban_run.pr_url(s)))
+                                               reread=lambda: self.use("pr_view")(project.repo, kanban_run.pr_url(s)),
+                                               pick=self.pick, tracker=self.tracker_for(project))
             except (subprocess.CalledProcessError, OSError) as error:
                 notify(say("merge_failed", ref=s["ref"], title=s["title"], error=error))
             if merged:        # our own merge is recorded and followed now, not by a later pass
@@ -435,7 +437,7 @@ class Handlers:
             if s.get("route_wait") or s.get("route_start"):
                 kanban_run.follow_route(project, state_dir, s, None, self.pick, notify, **self.edit_writers(project))
             else:
-                kanban_run.start_after_merge(project, state_dir, s, self.pick, notify)
+                kanban_run.start_after_merge(project, state_dir, s, self.pick, notify, self.tracker_for(project))
         except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
             alarms.report(f"{s['id']}: the roles after the merge not followed: {error}")
             return
@@ -468,7 +470,7 @@ class Handlers:
             "reconcile", kind, project.name, subject, {**data, "generation": generation}, run=s["id"]))
         if s["phase"] in ENDED:
             return                      # a write it still owes is made by `hand_back`, after this handler
-        if s["phase"] == "MERGED":      # a finished run: only a projection of its merge that still waits is resumed
+        if s["phase"] == "MERGED":      # a finished run: only a projection or a check after its merge that still waits is resumed
             if pending_projection(project, state_dir, s) or s.get("after_merge"):
                 emit("run.resume", subject_of(s))
             return

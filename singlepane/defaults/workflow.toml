@@ -61,10 +61,10 @@ role = ""                        # a file of the config repository with the revi
 [presets.default.merge]
 mode = "ask"                     # ask | auto: the owner's Yes before a merge
 approver = "run"                 # github: GitHub's reviews | run: the run's role results against `requires`
-requires = [["reviewer:go"], ["orchestrator:accept"]]   # OR of AND-groups of role:verdict
+requires = [["reviewer:go", "qa:pass"], ["orchestrator:accept", "qa:pass"]]   # OR of AND-groups of role:verdict
 after_push = "keep_if_clean_base_merge"                 # reset | keep_if_clean_base_merge
 on_reset = "reviewer:delta"                             # owner | <role>:delta | <role>:full
-after_merge = []                                        # event roles that run, in order, on the merged target
+after_merge = []                                        # event roles that run, in order, on the merged target (data: ["qa"])
 
 # The reactions (core/reactions.py): what an event does to a run. Rows are read in file order, the first whose event, phases
 # and `when` match wins; an event no row matches is only recorded on the run. `pr.opened`, `pr.head_moved` and
@@ -145,7 +145,10 @@ queue = "after_current"          # after_current | end | none: where the new car
 # `owner`); a role finishes with a verdict and never blocks its board task.
 
 # default: the worker writes the change, the reviewer approves it or sends it back once; a second send-back is a round
-# past the limit and the orchestrator decides. A reviewer's `escalate` reaches the orchestrator at any count.
+# past the limit and the orchestrator decides. A reviewer's `escalate` reaches the orchestrator at any count. An approval
+# (`go`, `accept`) goes to the qa, which checks the same head on a stand and passes or fails it. Whether the merge waits
+# for that is `[merge] requires`; a project that wants the check after the merge sets role qa `trigger = "route"`, the
+# approvals' `on` to `deliver`, a `requires` without `qa:pass` and `[merge] after_merge = ["qa"]`.
 [roles.default.worker]
 brief = "roles/worker.md"
 pool_rule = "least_busy"
@@ -163,9 +166,18 @@ trigger = "chain"
 after = "worker"
 verdicts = [{ name = "go", effect = "positive" }, { name = "no_go", effect = "negative" },
             { name = "escalate", effect = "neutral" }]
-on = { go = "deliver", no_go = "worker", escalate = "orchestrator" }
+on = { go = "qa", no_go = "worker", escalate = "orchestrator" }
 round_limit = 1
 on_limit = "orchestrator"
+
+[roles.default.qa]
+brief = "roles/qa.md"
+pool_rule = "least_busy"
+trigger = "chain"
+after = "reviewer"
+stand = true
+verdicts = [{ name = "pass", effect = "positive" }, { name = "fail", effect = "negative" }]
+on = { pass = "deliver", fail = "worker" }
 
 [roles.default.orchestrator]
 brief = "roles/orchestrator.md"
@@ -173,7 +185,7 @@ pool_rule = "least_busy"
 trigger = "route"
 verdicts = [{ name = "fix_now", effect = "neutral" }, { name = "accept", effect = "positive" },
             { name = "separate_card", effect = "neutral" }, { name = "ask_owner", effect = "neutral" }]
-on = { fix_now = "worker", accept = "deliver", separate_card = "deliver", ask_owner = "owner" }
+on = { fix_now = "worker", accept = "qa", separate_card = "deliver", ask_owner = "owner" }
 requires_edits = { separate_card = ["create"] }
 round_limit = 3
 on_limit = "owner"
