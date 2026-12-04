@@ -62,6 +62,41 @@ after_push = "keep_if_clean_base_merge"                 # reset | keep_if_clean_
 on_reset = "reviewer:delta"                             # owner | <role>:delta | <role>:full
 after_merge = []                                        # event roles that run, in order, on the merged target
 
+# The reactions (core/reactions.py): what an event does to a run. Rows are read in file order, the first whose event, phases
+# and `when` match wins; an event no row matches is only recorded on the run. `pr.opened`, `pr.head_moved` and
+# `pr.review_activity` have no row: they are recorded as handled. A project's rows for an event replace this preset's rows
+# of that event only.
+[[presets.default.reactions]]
+event = "board.task_done"
+phases = ["RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING"]
+do = ["deliver"]
+
+[[presets.default.reactions]]
+event = "board.task_done"
+do = ["record"]
+
+[[presets.default.reactions]]
+event = "run.resume"
+do = ["resume"]
+
+[[presets.default.reactions]]
+event = "reconcile.subject"
+do = ["sync"]
+
+[[presets.default.reactions]]
+event = "card.closed"
+do = ["dequeue"]
+
+[[presets.default.reactions]]
+event = "pr.merged"
+when = ["merged"]
+do = ["follow_pr"]
+
+[[presets.default.reactions]]
+event = "pr.closed"
+when = ["not merged"]
+do = ["decline"]
+
 # What a role's card edits do (core/card_edits.py). `split.mode`: ask | auto, the owner's Yes before they are written.
 # A `create` that names no `blocked_by` / `queue` takes these.
 [presets.default.split]
