@@ -17,8 +17,8 @@ class AgentResult(TypedDict):
 
 
 class Agent(Protocol):
-    def start(self, role: str, model: str, folder: str, prompt: str) -> str:
-        """Starts `role` on `model` (`provider:model`) in `folder`; returns the handle."""
+    def start(self, role: str, model: str, folder: str, prompt: str, effort: str = "medium") -> str:
+        """Starts `role` on `model` (`provider:model`) with `effort` in `folder`; returns the handle."""
         ...
 
     def poll(self, handle: str) -> str:

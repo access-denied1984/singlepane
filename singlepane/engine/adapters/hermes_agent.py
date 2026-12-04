@@ -15,7 +15,7 @@ from pathlib import Path
 
 from ..agent import FAILED, FINISHED, RESULT_FILE, RUNNING, AgentResult
 
-DEFAULTS = Path(__file__).resolve().parents[2] / "defaults" / "engine.toml"
+DEFAULTS = Path(__file__).resolve().parents[1] / "defaults.toml"
 STATE = Path.home() / ".local" / "state" / "singlepane" / "agents"
 WRAPPER = 'rc=0; "$@" || rc=$?; printf %s "$rc" > "$AGENT_DIR/exit.tmp" && mv "$AGENT_DIR/exit.tmp" "$AGENT_DIR/exit"'
 
@@ -38,17 +38,17 @@ def process_start(pid):
 class HermesAgent:
     def __init__(self, profile_of=lambda provider: provider, command=None, state=None):
         """`profile_of(provider)` is the Hermes profile of a provider's settings; `command` is the command line as
-        settings data (default: `defaults/engine.toml`)."""
+        settings data (default: `engine/defaults.toml`)."""
         self.profile_of = profile_of
         self.command = command or default_command()
         self.state = Path(state) if state else STATE
         self.children = {}      # the processes this engine started: reaped on poll, so a finished one is no zombie
 
-    def start(self, role, model, folder, prompt):
+    def start(self, role, model, folder, prompt, effort="medium"):
         provider = model.partition(":")[0]
         folder = str(Path(folder).resolve())
         words = {"profile": self.profile_of(provider), "provider": provider, "model": model.partition(":")[2],
-                 "folder": folder, "prompt": prompt, "role": role}
+                 "folder": folder, "prompt": prompt, "role": role, "effort": effort}
         argv = [word.format(**words) for word in shlex.split(self.command)]
         (Path(folder) / RESULT_FILE).unlink(missing_ok=True)    # an old file is no answer to this run
         handle = uuid.uuid4().hex

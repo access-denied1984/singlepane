@@ -18,10 +18,19 @@ def brief_text(role):
     return path.read_text() if path.is_file() else f"You are the {role} role."
 
 
-def run(role, model, folder, profile_of, command=None, state=None, timeout=900, out=print):
+def role_effort(role):
+    """The effort the shipped role settings give the role, else medium."""
+    for graph in roles.shipped().values():
+        if role in graph.roles and graph.roles[role].effort:
+            return graph.roles[role].effort
+    return "medium"
+
+
+def run(role, model, folder, profile_of, effort=None, command=None, state=None, timeout=900, out=print):
     adapter = HermesAgent(profile_of=profile_of, command=command, state=state)
     verdicts = {"reviewer": "go, no_go"}.get(role, "done")
-    handle = adapter.start(role, model, folder, PROMPT.format(brief=brief_text(role), verdicts=verdicts))
+    handle = adapter.start(role, model, folder, PROMPT.format(brief=brief_text(role), verdicts=verdicts),
+                           effort or role_effort(role))
     out(f"agent {handle} started")
     deadline = time.monotonic() + timeout
     while adapter.poll(handle) != FINISHED:

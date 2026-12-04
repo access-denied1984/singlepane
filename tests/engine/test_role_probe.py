@@ -18,3 +18,25 @@ def test_role_probe_prints_verdict_and_session(tmp_path, monkeypatch, capsys):
                     "--model", "claude-personal:sonnet", "--folder", str(folder)])
     assert code == 0
     assert '"verdict": "go"' in capsys.readouterr().out
+
+
+def probe_args(tmp_path, monkeypatch, *extra):
+    monkeypatch.setenv("PATH", f"{FIXTURES}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_RESULT", '{"verdict": "go", "data": {}}')
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "log"))
+    monkeypatch.setattr("singlepane.engine.adapters.hermes_agent.STATE", tmp_path / "state")
+    folder = tmp_path / "f"
+    folder.mkdir()
+    cli.run(["--config", str(tmp_path / "none.toml"), "engine", "role-probe", "--role", "reviewer",
+             "--model", "claude-personal:sonnet", "--folder", str(folder), *extra])
+    return (tmp_path / "log").read_text().split()
+
+
+def test_model_and_default_effort_reach_the_command(tmp_path, monkeypatch):
+    argv = probe_args(tmp_path, monkeypatch)
+    assert argv[argv.index("-m") + 1] == "sonnet" and argv[argv.index("--reasoning") + 1] == "medium"
+
+
+def test_effort_option_reaches_the_command(tmp_path, monkeypatch):
+    argv = probe_args(tmp_path, monkeypatch, "--effort", "high")
+    assert argv[argv.index("--reasoning") + 1] == "high"

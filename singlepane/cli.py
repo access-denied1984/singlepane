@@ -1970,7 +1970,8 @@ def run_engine_command(args):
         print(f"engine: --model is provider:model, not {args.model!r}", file=sys.stderr)
         return 2
     return probe.run(args.role, args.model, args.folder,
-                     lambda name: (pools[name].profile if name in pools and pools[name].profile else name))
+                     lambda name: (pools[name].profile if name in pools and pools[name].profile else name),
+                     effort=args.effort)
 
 
 def run(argv=None):
@@ -2134,6 +2135,7 @@ def run(argv=None):
     probe.add_argument("--role", required=True)
     probe.add_argument("--model", required=True, metavar="PROVIDER:MODEL")
     probe.add_argument("--folder", required=True)
+    probe.add_argument("--effort", default=None, help="reasoning effort (default: the role's setting, else medium)")
     kb = commands.add_parser("kanban", help="one tracker card on the Hermes Kanban board: worker, reviewer, then PR")
     kb_actions = kb.add_subparsers(dest="action", required=True)
     kb_start = kb_actions.add_parser("start", help="worktree on the PR branch, prepare, the board task")

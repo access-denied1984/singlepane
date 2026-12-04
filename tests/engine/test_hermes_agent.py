@@ -38,11 +38,12 @@ def test_verdict_and_session_are_read(env, monkeypatch):
     tmp_path, folder = env
     monkeypatch.setenv("FAKE_RESULT", '{"verdict": "go", "data": {"n": 1}}')
     adapter = agent(tmp_path)
-    handle = adapter.start("reviewer", "claude-personal:sonnet", str(folder), "say go")
+    handle = adapter.start("reviewer", "claude-personal:sonnet", str(folder), "say go", effort="high")
     wait_finished(adapter, handle)
     assert adapter.result(handle) == {"verdict": "go", "data": {"n": 1}, "session": SESSION}
     argv = (tmp_path / "log").read_text().split()
-    assert argv[:7] == ["-p", "profile-of-claude-personal", "chat", "-Q", "--in", str(folder), "--format"]
+    assert argv == ["-p", "profile-of-claude-personal", "chat", "-Q", "--in", str(folder), "--format", "stream-json",
+                    "-m", "sonnet", "--reasoning", "high", "-q", "say", "go"]
 
 
 def test_prompt_with_spaces_and_quotes_is_one_argument(env, monkeypatch):
@@ -125,4 +126,5 @@ def test_engine_restart_mid_run_reads_the_result_once(env, monkeypatch):
 
 def test_default_command_comes_from_settings():
     from singlepane.engine.adapters.hermes_agent import default_command
-    assert default_command() == "hermes -p {profile} chat -Q --in {folder} --format stream-json -q {prompt}"
+    assert default_command() == ("hermes -p {profile} chat -Q --in {folder} --format stream-json -m {model} "
+                                  "--reasoning {effort} -q {prompt}")
