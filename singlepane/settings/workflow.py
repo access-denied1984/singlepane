@@ -2,7 +2,8 @@
 
     shipped preset  <  the machine's `[defaults.workflow]`  <  the project's `[workflow]`
 
-A layer is a table of `limits.<group>.<key>`, `delivery.<key>`, `grouping.<key>` and `merge.<key>` values; the project's (and the machine's) table may also
+A layer is a table of `limits.<group>.<key>`, `delivery.<key>`, `grouping.<key>` and `merge.<key>` values and `[[reactions]]` rows
+(core/reactions.py; a layer's rows replace the rows of the same events in the layers below, no other); the project's (and the machine's) table may also
 name `preset = "<name>"`, the shipped preset the layers above it override. The presets are `defaults/workflow.toml`.
 Every key has one entry in `SCHEMA` (its check); an unknown key or a value of the wrong type stops the load with the layer
 and the key in the message. Each effective value remembers the layer it came from (`Workflow.layer`).
@@ -39,7 +40,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..core import queue_rule, queue_sources
+from ..core import queue_rule, queue_sources, reactions
 
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 PRESETS_FILE = DEFAULTS / "workflow.toml"
@@ -174,6 +175,7 @@ SCHEMA = {
     "stop.running": choice("finish", "stop"),
 }
 PATHS = tuple(SCHEMA)
+REACTIONS = "reactions"     # the `[[reactions]]` rows (core/reactions.py): a list of tables, not a value of `SCHEMA`
 SECTIONS = {".".join(path.split(".")[:n]) for path in PATHS for n in range(1, len(path.split(".")))}
 
 
@@ -184,7 +186,9 @@ def flatten(table, layer, prefix=""):
     found = {}
     for key, value in table.items():
         path = f"{prefix}.{key}" if prefix else key
-        if path in SECTIONS:
+        if path == REACTIONS:
+            found[path] = reactions.parse(value, layer)
+        elif path in SECTIONS:
             found.update(flatten(value, layer, path))
         elif path in SCHEMA:
             try:
@@ -202,6 +206,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
+        self.reactions = self.values.pop(REACTIONS, ())
         for root in ("limits", "delivery", "grouping", "queue", "colleague_review", "merge", "split", "card_edits", "stand", "stop"):
             setattr(self, root, self._tree(root))
 
@@ -276,6 +281,8 @@ def build(machine=None, project=None, project_name=None, presets=None):
     layers = dict.fromkeys(values, PRESET_LAYER.format(name=named))
     for layer, table in ((machine_layer, machine), *(((project_layer, project),) if project_name else ())):
         found = flatten({key: value for key, value in table.items() if key != "preset"}, layer)
+        if REACTIONS in found:      # a layer's rows replace the rows of the same events only
+            found[REACTIONS] = reactions.overlay(values.get(REACTIONS, ()), found[REACTIONS])
         values.update(found)
         layers.update(dict.fromkeys(found, layer))
     short = values["limits.events.max_failures"] - 1 - len(values["limits.events.backoff"])
