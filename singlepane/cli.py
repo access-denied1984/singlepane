@@ -663,12 +663,30 @@ def queue_dropper(controls_file):
 
 
 def queue_enqueuer(controls_file):
-    """The queue the action `enqueue` of a reaction adds to: an entry of the kind for the project, none twice. It is
-    marked as the reaction's, so the next sync of the sources keeps it until it starts."""
+    """The queue the action `enqueue` of a reaction adds to. A card goes into the owner's queue (`controls.json`), none
+    twice: the planning pass of the tick then reads its readiness (dependencies, waits, closing) and stores it with
+    its number, stack and title like every other card. Another kind is an entry of the queue store marked as the
+    reaction's, so the next sync of the sources keeps it until it starts."""
     def enqueue(project, kind, ref):
+        if kind == "card":
+            current = controls.load(controls_file)["queue"]
+            if not any(e.get("kind") == "card" and e["project"] == project.name and e.get("number") == ref for e in current):
+                controls.update(controls_file, queue=current + [{"kind": "card", "project": project.name, "number": ref}])
+            return
         queue_store.Store(queue_store.path_of(controls_file)).add(
             kind, project.name, ref, {"origin": queue_store.REACTION}, now=time.time())
     return enqueue
+
+
+def queue_to_reconcile(controls_file):
+    """The entries a reconcile pass asks the tracker about: the owner's queue and the cards the queue store holds that
+    the owner's queue does not (a card a closed-card check would otherwise never see)."""
+    owned = controls.load(controls_file)["queue"]
+    seen = {(e["project"], e["number"]) for e in owned if e.get("kind") == "card"}
+    stored = [e for e in queue_store.Store(queue_store.path_of(controls_file)).entries()
+              if e["kind"] == "card" and e["state"] in ("queued", "ignored", "failed")
+              and (e["project"], e["ref"]) not in seen]
+    return owned + stored
 
 
 def queue_reader(controls_file):
@@ -953,7 +971,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                                                        stop=moved if head_before is not None else None,
-                                                queue=controls.load(controls_path_of_mode(mode_file))["queue"],
+                                                queue=queue_to_reconcile(controls_path_of_mode(mode_file)),
                                                 **queue_hooks(controls_path_of_mode(mode_file)),
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
@@ -1170,6 +1188,7 @@ def run_kanban_command(args, machine):
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                                queue=queue_to_reconcile(controls_path(args.config)),
                                                 **queue_hooks(controls_path(args.config)),
                                                 workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):

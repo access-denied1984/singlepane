@@ -32,6 +32,7 @@ class Tick:
         self.fix_numbers = {name: [] for name in names}
         self.ready = {}
         self.unreadable = set()      # the projects whose PR items cannot be read
+        self.closed = set()          # the cards the tracker has closed
 
     def state(self, name):
         return self.tmp_path / 'state' / name
@@ -54,7 +55,8 @@ class Tick:
 
         def fix(project, number, state, **kwargs):
             self.events.append(('fix', project.name, number))
-        port = SimpleNamespace(card=lambda number: SimpleNamespace(takeable=True, why=None))
+        port = SimpleNamespace(card=lambda number: SimpleNamespace(takeable=number not in self.closed,
+                                                                   why='closed' if number in self.closed else None))
         patches = [(cli.reconcile, 'record', lambda *a: None), (cli, 'poll_cards', lambda *a, **k: None),
                    (cli, 'controls_path_of_mode', lambda mode: self.controls_file),
                    (cli, 'REVIEW_DRAFTS', self.tmp_path / 'pending.json'),
@@ -569,3 +571,33 @@ def test_a_pr_that_needs_a_fix_stays_queued_and_unstarted_while_the_fix_job_is_o
         assert stored(tick) == [('pr_fix:a:7', 'queued')]
         controls.update(tick.controls_file, jobs={'pr_fixes': True})
         assert tick.run() == [('fix', 'a', 7)]
+
+
+def test_a_card_a_reaction_queued_is_planned_and_starts_with_its_payload_when_the_source_lists_nothing_else(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick)
+    enqueue = cli.queue_hooks(tick.controls_file)['enqueue']
+    enqueue(tick.projects['a'], 'card', 5)
+    enqueue(tick.projects['a'], 'card', 5)                 # a retried event adds it once
+    assert [e['number'] for e in controls.load(tick.controls_file)['queue']] == [5]
+    assert tick.run() == [('card', 'a', 5)]
+    assert not tick.alarms
+    assert tick.run() == [('card', 'a', 5)]                # its run exists now: nothing starts twice
+
+
+def test_a_card_a_reaction_queued_waits_for_the_readiness_of_the_planner(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick)
+    cli.queue_hooks(tick.controls_file)['enqueue'](tick.projects['a'], 'card', 5)
+    tick.ready = {5: []}                                    # the planner finds it not ready (a dependency, a wait)
+    assert tick.run() == []
+    assert stored(tick) == []
+
+
+def test_a_closed_card_only_the_store_holds_is_dropped_by_the_real_sweep_of_the_tick(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick)
+    queue_store.Store(queue_store.path_of(tick.controls_file)).add('card', 'a', 9, {'origin': queue_store.REACTION}, now=1.0)
+    tick.closed = {9}
+    tick.run(budget=0, real_sweep=True)
+    assert stored(tick) == []
