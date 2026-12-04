@@ -88,7 +88,7 @@ What starts first when a slot frees is the project's `[queue]` workflow table (`
 comment_reply, colleague_review, card, epic`; a kind left out never starts), `tiebreak` (`queue_order` | `oldest`),
 `intake` (`off` starts nothing new for the project) and `sources` (the kinds the detections may add entries for).
 The tick reads each project's sources (PRs to fix, ready cards of the queue's card and epic entries), syncs them into
-the machine's queue store (`queue.json` beside `controls.json`) and sends `queue.changed` / `slot.free` events; their
+the machine's queue store (`queue.json` beside `controls.json`, which also holds the owner's queue as `card_intent` / `epic_intent` entries that a sync never removes) and sends `queue.changed` / `slot.free` events; their
 handler starts what `queue_rule.next` picks, reserving through the store's lock, within the machine's and each
 project's `max_active`. Until a layer sets `[queue] kinds`, the owner's `policy.priority` of `controls.json` is the kind
 order. A project whose events wait on a lock another process holds, or that has reached its limit, leaves the others
@@ -315,7 +315,7 @@ decision. The enabling is a machine-file change (`delivery = "local"` for an iso
 a production project's `projects/acme.toml` stays `preview`; the machine file replaces it with `local` only, config.py) together with the queue in
 `controls.json` and the work mode; nothing else changes.
 
-- Back to the manual path: take the project's queue entries out of `controls.json` (or `singlepane stop`) and wait for the
+- Back to the manual path: take the project's queue intents out of the queue store (`singlepane controls set '{"queue": [...]}'`, or `singlepane stop`) and wait for the
   active runs (`singlepane kanban list`) or stop them (`stop.running = "stop"` and `singlepane stop`); the cards, the
   claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,
   `kanban sweep`). A project of another delivery keeps its own path.
@@ -459,7 +459,7 @@ with such a comment after its latest block, and the worker reads the answer.
 
 ## Owner controls
 
-`controls.json` (machine file, not git) holds what the singlepane tab sets: the queue, the jobs the agents do by
+`controls.json` (machine file, not git) holds what the singlepane tab sets (the owner's queue lives in the queue store; `doctor` reports a `queue` key still left in the file): the jobs the agents do by
 themselves (`review_colleagues` switches the `colleague_review` entries of the queue; on a machine that still has the cron job `pr-review-colleagues` it is also paused and resumed with the switch unless the project's `sources` name `colleague_review`, then it stays paused, and `queue adopt colleague-reviews` removes it;
 `pr_fixes`, `comments_to_me`, `stack_sync`) and per action `ask` or `auto` (merge, post a review, publish fixes,
 open a PR, move a card). `ask` pins a Yes/No question on the corkboard and the action waits for the next pass

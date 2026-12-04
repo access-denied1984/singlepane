@@ -12,7 +12,7 @@ ROOT = str(Path(__file__).resolve().parent.parent)
 sys.path.insert(0, ROOT)
 from singlepane import cli  # noqa: E402
 from singlepane.settings import config  # noqa: E402
-from singlepane.core import controls  # noqa: E402
+from singlepane.core import queue_intents  # noqa: E402
 
 
 def card(number):
@@ -25,7 +25,8 @@ class PlanCardsBesideReactions(unittest.TestCase):
         self.controls_file = self.dir / "controls.json"
         self.mode_file = self.dir / "mode.json"
         self.project = config.Project(name="p", repo=str(self.dir / "p"), key="P", tracker="acme", delivery="local")
-        controls.update(self.controls_file, queue=[card(1), card(2)])
+        self.store = queue_intents.of_machine(self.controls_file)
+        queue_intents.save(self.store, [card(1), card(2)], now=0.0)
 
     def plan_with(self, during_plan):
         """plan_cards where card 1 is closed; `during_plan` runs inside the planning call, between the planner's
@@ -38,10 +39,10 @@ class PlanCardsBesideReactions(unittest.TestCase):
                 patch.object(cli.planning, "plan", plan), \
                 patch.object(cli.delivery, "uses_prs", lambda project: False), \
                 patch.object(cli.delivery, "for_project", lambda *a: SimpleNamespace(busy=lambda: set())):
-            return cli.plan_cards(None, self.project, controls.load(self.controls_file)["queue"], self.mode_file, [], False)
+            return cli.plan_cards(None, self.project, queue_intents.load(self.store), self.mode_file, [], False)
 
     def queue(self):
-        return [e["number"] for e in controls.load(self.controls_file)["queue"]]
+        return [e["number"] for e in queue_intents.load(self.store)]
 
     def test_a_card_enqueued_mid_plan_stays(self):
         enqueue = cli.queue_enqueuer(self.controls_file)
