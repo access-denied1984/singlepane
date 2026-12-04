@@ -184,5 +184,7 @@ def _conflict(workflow, state):
         at = workflow.on.get(f"{route}: {LIMIT}")
         if at == END:
             return End(f"{route}: {LIMIT}")
+        if isinstance(at, str):                 # a step: followed, as the replay follows it
+            return Step(at)
         return _asked(f"{route}: {LIMIT}", at)
     return Step(route)

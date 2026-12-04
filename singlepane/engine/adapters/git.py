@@ -65,6 +65,8 @@ class GitAdapter:
         return str(folder)
 
     def base_ahead(self, branch):
+        if not self._exists(f"refs/heads/{branch}"):      # no branch yet: nothing to be behind
+            return 0
         run_git(self.repo, "fetch", self.remote)
         return int(run_git(self.repo, "rev-list", "--count", f"{branch}..{self.remote}/{self.base}"))
 

@@ -64,7 +64,7 @@ def task_of(row, number, prefix):
         raise GitHubError(f"GitHub: #{number} is not an issue with the fields a task needs", 404, "missing")
     names = [label["name"] for label in row["labels"] if label["name"].startswith(prefix)]
     status = names[0][len(prefix):] if len(names) == 1 and row["state"] == "open" else None
-    return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "")
+    return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "", row.get("body") or "")
 
 
 class GitHubTracker:

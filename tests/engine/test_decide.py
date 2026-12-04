@@ -216,3 +216,8 @@ def test_a_round_limit_route_that_is_a_step_or_end_is_followed_not_asked():
 def test_the_merge_base_limit_route_that_is_end_ends():
     workflow = replace(WORKFLOW, on={**WORKFLOW.on, "merge base: round limit": "end"})
     assert decide(workflow, facts(conflict=True), EARLY[:1] + MERGES) == End("merge base: round limit")
+
+
+def test_a_merge_base_limit_route_that_is_a_step_is_followed_not_asked():
+    workflow = replace(WORKFLOW, on={**WORKFLOW.on, "merge base: round limit": "worker"})
+    assert decide(workflow, facts(conflict=True), EARLY[:1] + MERGES) == Step("worker")

@@ -1984,12 +1984,31 @@ def run_engine_facts(args):
     return 0
 
 
+def run_engine_step(args):
+    """`engine step <repository>#<task>`: one step of the task's workflow, recorded in its journal."""
+    from .engine import run as engine_run, settings
+    from .ports.tracker import TrackerError
+    repository, hash_, number = args.reference.rpartition("#")
+    if not (repository and hash_ and number.isdigit()):
+        print(f"engine: {args.reference!r} is not <repository>#<task>", file=sys.stderr)
+        return 2
+    try:
+        engine = engine_run.connect(settings.load(repository, args.config), repository)
+        print(engine_run.render(engine_run.step(engine, int(number))))
+    except (settings.SettingsError, TrackerError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def run_engine_command(args):
-    """`engine role-probe`, `engine settings show` and `engine facts`: all read the engine's layered settings."""
+    """`engine role-probe`, `engine settings show`, `engine facts` and `engine step`: all read the engine's layered settings."""
     from .engine import probe, settings
     try:
         if args.action == "facts":
             return run_engine_facts(args)
+        if args.action == "step":
+            return run_engine_step(args)
         if args.action == "providers":
             from .engine import providers
             loaded = settings.load(args.repository, args.config)
@@ -2179,6 +2198,8 @@ def run(argv=None):
     eng_facts = eng_actions.add_parser("facts", help="read the facts of a task and its PR from GitHub (read-only)")
     eng_facts.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_facts.add_argument("--branch", default=None, help="the task's branch: its PR, head and checks are read too")
+    eng_step = eng_actions.add_parser("step", help="read the facts and the journal, decide, do one step of the task and record it")
+    eng_step.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_providers = eng_actions.add_parser("providers", help="for each role, which model is within its provider's limits (read-only)")
     eng_providers.add_argument("--role", default=None, help="one role (default: every role)")
     eng_providers.add_argument("--repository", default=None, help="the settings repository's layer to read too")

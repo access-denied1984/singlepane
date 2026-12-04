@@ -357,3 +357,9 @@ def test_engine_facts_with_a_missing_token_file_is_a_message_and_exit_1(home, ca
         f'[repositories.singlepane]\ntracker = "github:{REPO}"\ntoken_file = "{home.parent}/nope"\n')
     assert cli.run(["--config", str(home), "engine", "facts", "singlepane#158"]) == 1
     assert "nope" in capsys.readouterr().err
+
+
+def test_a_task_carries_its_text_for_the_role_that_works_on_it():
+    row = {"number": 5, "title": "calc: add power", "state": "open", "labels": [], "body": "with tests", "html_url": "u"}
+    assert github.task_of(row, 5, "status/").body == "with tests"
+    assert github.task_of({**row, "body": None}, 5, "status/").body == ""

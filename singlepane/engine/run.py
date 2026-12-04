@@ -1,0 +1,399 @@
+"""`singlepane engine step <repository>#<task>`: read the facts and the journal, decide, do one step, record it.
+
+Nothing but the facts (tracker, code host, git) and the journal holds state; a step is one call and the engine may die
+between any two lines of it. So:
+- an outside action is recorded before (`{started, head, source}`) and after (`{step, result, head, source}`, the entry
+  `decide.py` replays); a role also records its agent's handle right after starting it;
+- a step found started but not finished is checked against the facts, not repeated: a role by its handle (running: wait;
+  finished: read its result), an action by what it changed (a PR open, a PR merged); an action with nothing to look at
+  is repeated, because every port action first looks whether it is done;
+- one lock per task: a second `step` of the same task meanwhile does nothing and says so.
+
+A step kind is a registry entry: `KINDS` (kind -> `Kind`) and `KIND_OF` (step -> kind; a role is the kind `role`). The
+kinds: `role` (an agent), `git`, `codehost` and `tracker` actions, and `ask` (a question for the owner; the entry
+`{asked, options, head}` is what an inbox reads). What flows where (counts, orders, what a result leads to) is the
+workflow of the settings; this module only does the step `decide` names.
+
+Known limit: an agent started and the engine killed before its handle is journalled leaves an agent nobody knows.
+"""
+import fcntl
+import json
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..adapters.github.git_tools import git as run_git
+from . import probe, providers
+from .agent import FAILED, FINISHED, RESULT_FILE
+from .decide import Ask, End, Step, Wait, Workflow, decide
+from .journal import Journal
+from .ports import RemoteMoved, StaleHead, read_facts
+
+
+@dataclass
+class Engine:
+    loaded: object              # the settings
+    repository: str
+    tracker: object
+    host: object
+    git: object
+    agent: object
+    state: object = None        # the journal's root (None: the user's state directory)
+    choose: object = providers.choose
+    now: object = providers.now
+    workflow: object = None     # None: the repository's workflow `task` of the settings
+
+
+@dataclass(frozen=True)
+class Outcome:
+    decision: object            # Step (done or started), Wait, Ask or End
+    result: str | None = None   # the journalled result of a step that ran
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class Done:
+    result: str
+    data: dict | None = None
+    head: str | None = None     # the head the result counts for (None: read now)
+    source: str = "engine"
+    session: str | None = None
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class Pending:
+    note: str
+    started: bool = False       # the step has just begun and goes on without the engine (an agent)
+
+
+@dataclass(frozen=True)
+class Aborted:
+    reason: str                 # the action was refused, nothing happened
+
+
+@dataclass(frozen=True)
+class Kind:
+    run: object                 # (ctx, step) -> Done | Pending | Aborted
+    recover: object = None      # (ctx, step, started) -> Done | Pending | None (None: nothing to look at, run it again)
+    ready: object = None        # (ctx, step) -> Pending | None; a Pending stops before anything is recorded or done
+
+
+class Ctx:
+    def __init__(self, engine, number, journal, entries, facts):
+        self.engine, self.number, self.journal, self.entries, self.facts = engine, number, journal, entries, facts
+        self.loaded, self.tracker, self.host, self.git, self.agent = (
+            engine.loaded, engine.tracker, engine.host, engine.git, engine.agent)
+        self.task, self.branch, self.model = facts.task, engine.git.branch(facts.task), None
+
+    def fresh_head(self):
+        pr = self.host.pr_for_branch(self.branch)
+        return pr.head if pr else self.host.branch_head(self.branch)
+
+
+# ---- tracker actions
+
+TRACKER = {"take task": "taken", "task status: done": "done"}      # step -> the event of the settings' statuses
+
+
+def tracker_run(ctx, step):
+    ctx.tracker.set_status(ctx.number, TRACKER[step])
+    return Done("ok")
+
+
+# ---- git actions
+
+def git_branch(ctx, step):
+    ctx.git.prepare(ctx.task)
+    return Done("ok")
+
+
+def git_merge_base(ctx, step):
+    folder = ctx.git.prepare(ctx.task)
+    if ctx.git.merge_base(folder) == "conflict":        # left in the folder
+        return Done("conflict")
+    try:
+        ctx.git.push(folder, ctx.host.branch_head(ctx.branch))
+    except RemoteMoved as error:
+        return Done(FAILED, {"reason": str(error)})
+    return Done("ok")
+
+
+GIT = {"branch": git_branch, "merge base": git_merge_base}
+
+
+def git_run(ctx, step):
+    return GIT[step](ctx, step)
+
+
+# ---- code host actions
+
+def host_checks(ctx, step):
+    head = ctx.facts.head
+    result = ctx.host.checks(head) if head else "none"
+    return Pending("checks are pending") if result == "pending" else Done(result, head=head)
+
+
+def host_open_pr(ctx, step):
+    task = ctx.task
+    pr = ctx.host.open_pr(ctx.branch, ctx.facts.base, task.title, f"{task.title}\n\nTask: {task.url}")
+    return Done("ok", head=pr.head)
+
+
+def host_merge(ctx, step):
+    if ctx.facts.pr is None:
+        return Aborted("there is no PR to merge")
+    try:
+        ctx.host.merge(ctx.facts.pr, ctx.facts.head)
+    except StaleHead as error:                          # the head moved: the owner's yes no longer counts
+        return Aborted(str(error))
+    return Done("ok", head=ctx.facts.head)
+
+
+HOST = {"checks": host_checks, "open PR": host_open_pr, "merge": host_merge}
+
+
+def host_run(ctx, step):
+    return HOST[step](ctx, step)
+
+
+def host_recover(ctx, step, started):
+    if step == "open PR" and ctx.facts.pr is not None:
+        return Done("ok", head=ctx.facts.head, note=f"found PR #{ctx.facts.pr}")
+    if step == "merge":
+        pr = ctx.host.pr_for_branch(ctx.branch)
+        if pr is not None and pr.state == "merged":
+            return Done("ok", head=pr.head, note=f"PR #{pr.number} is merged")
+    return None
+
+
+# ---- the owner
+
+def question(ctx, step, options):
+    """Record a question for the owner once: not again while nothing has happened since the same one."""
+    entry = {"asked": step, "options": options, "head": ctx.facts.head}
+    asked = [i for i, e in enumerate(ctx.entries) if "asked" in e]
+    if asked:
+        last = ctx.entries[asked[-1]]
+        if {key: last.get(key) for key in entry} == entry and not any("step" in e for e in ctx.entries[asked[-1] + 1:]):
+            return
+    ctx.journal.append({**entry, "source": "engine"})
+
+
+def ask_run(ctx, step):
+    question(ctx, step, {})
+    return Pending("waiting for the owner")
+
+
+# ---- roles
+
+PROMPT = """{brief}
+
+You are run by the singlepane engine, not by a board: where the instructions above speak of boards, cards or
+metadata, the task and the answer below are what count.
+
+Task #{number}: {title}
+{url}
+{body}
+
+Your folder is {folder}, on the branch {branch}; the base is {remote}/{base}. {work}
+{history}
+When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
+{{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file."""
+WORKS = "Commit your work in the folder; do not push it and do not touch the tracker."
+READS = "Change nothing: the change is the commits of the branch against the base (git diff {remote}/{base}...HEAD)."
+
+
+def history(entries, role):
+    """What the other steps recorded since this role last ran: its findings and reasons."""
+    mine = [i for i, e in enumerate(entries) if e.get("step") == role]
+    seen = entries[mine[-1] + 1:] if mine else entries
+    lines = [f"- {e['step']}: {e['result']} {json.dumps(e['data'], ensure_ascii=False)}" for e in seen
+             if e.get("step") and e.get("data")]
+    return "Recorded since you last ran:\n" + "\n".join(lines) + "\n" if lines else ""
+
+
+def role_prompt(ctx, role, folder):
+    loaded, task = ctx.loaded, ctx.task
+    remote = loaded.repository_value(ctx.engine.repository, "remote")
+    words = {"remote": remote, "base": ctx.facts.base}
+    work = (WORKS if loaded.value(f"roles.{role}.writes_code") else READS).format(**words)
+    return PROMPT.format(brief=probe.brief_text(role, loaded), number=task.number, title=task.title, url=task.url,
+                         body=task.body, folder=folder, branch=ctx.branch, work=work, history=history(ctx.entries, role),
+                         result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])), **words)
+
+
+def role_ready(ctx, step):
+    pick = ctx.engine.choose(step, ctx.loaded, ctx.engine.now())
+    if isinstance(pick, providers.Wait):
+        until = f"; reopens {providers.when(pick.until)}" if pick.until else ""
+        return Pending("no model is open: " + "; ".join(pick.reasons) + until)
+    ctx.model = pick.model
+    return None
+
+
+def keep_result_out_of_git(folder):
+    exclude = Path(folder) / run_git(folder, "rev-parse", "--git-path", "info/exclude")
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    text = exclude.read_text() if exclude.exists() else ""
+    if ".singlepane/" not in text.split():
+        exclude.write_text(text + ("" if text.endswith("\n") or not text else "\n") + ".singlepane/\n")
+
+
+def role_run(ctx, step):
+    folder = ctx.git.prepare(ctx.task)
+    keep_result_out_of_git(folder)
+    remote = ctx.host.branch_head(ctx.branch)
+    handle = ctx.agent.start(step, ctx.model, folder, role_prompt(ctx, step, folder),
+                             ctx.loaded.value(f"roles.{step}.effort", "medium"))
+    ctx.journal.append({"started": step, "handle": handle, "model": ctx.model, "folder": folder, "remote": remote,
+                        "head": ctx.facts.head, "source": "engine"})
+    return Pending(f"agent {handle} on {ctx.model}", started=True)
+
+
+def role_recover(ctx, step, started):
+    begun = [e for e in started if e.get("handle")]
+    if not begun:
+        return None             # the engine died before the agent's handle was kept
+    info = begun[-1]
+    if ctx.agent.poll(info["handle"]) != FINISHED:
+        return Pending(f"agent {info['handle']} is running")
+    found = ctx.agent.result(info["handle"])
+    verdict, data, head = found["verdict"], found["data"], info.get("head")
+    if ctx.loaded.value(f"roles.{step}.writes_code") and verdict in ctx.loaded.value(f"roles.{step}.passes", []):
+        try:
+            ctx.git.push(info["folder"], info.get("remote"))
+        except RemoteMoved as error:
+            verdict, data = FAILED, {"reason": str(error)}
+        head = ctx.fresh_head()
+    return Done(verdict, data, head, "role", found.get("session"))
+
+
+KINDS = {
+    "role": Kind(role_run, role_recover, role_ready),
+    "git": Kind(git_run),
+    "codehost": Kind(host_run, host_recover),
+    "tracker": Kind(tracker_run),
+    "ask": Kind(ask_run),
+}
+KIND_OF = {**{step: "tracker" for step in TRACKER}, **{step: "git" for step in GIT}, **{step: "codehost" for step in HOST},
+           "owner yes on merge": "ask"}
+
+
+def kind_of(ctx, step):
+    kind = KIND_OF.get(step) or ("role" if step in ctx.loaded.names("roles") else None)
+    if kind is None:
+        raise ValueError(f"engine: no step kind for {step!r}")
+    return kind
+
+
+# ---- one step
+
+@contextmanager
+def locked(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def unfinished(entries):
+    """`{step: its started entries}` of the steps begun and neither finished nor aborted, in the order they began."""
+    begun = {}
+    for entry in entries:
+        if "started" in entry:
+            begun.setdefault(entry["started"], []).append(entry)
+        elif entry.get("step") in begun or entry.get("aborted") in begun:
+            begun.pop(entry.get("step") or entry.get("aborted"), None)
+    return begun
+
+
+def record(ctx, step, done):
+    head = done.head if done.head is not None else ctx.fresh_head()
+    entry = {"step": step, "result": done.result, "head": head, "source": done.source}
+    if done.data:
+        entry["data"] = done.data
+    if done.session:
+        entry["session"] = done.session
+    ctx.journal.append(entry)
+    return Outcome(Step(step), done.result, done.note)
+
+
+def settle(ctx, step, found):
+    """The outcome of a step's `Done`, `Pending` or `Aborted`, journalled."""
+    if isinstance(found, Done):
+        return record(ctx, step, found)
+    if isinstance(found, Aborted):
+        ctx.journal.append({"aborted": step, "reason": found.reason, "source": "engine"})
+        return Outcome(Step(step), None, found.reason)
+    return Outcome(Step(step), "started", found.note) if found.started else Outcome(Wait(step), None, found.note)
+
+
+def run_step(ctx, step):
+    kind = KINDS[kind_of(ctx, step)]
+    if kind.ready and (stop := kind.ready(ctx, step)):
+        return Outcome(Wait(step), None, stop.note)
+    ctx.journal.append({"started": step, "head": ctx.facts.head, "source": "engine"})
+    return settle(ctx, step, kind.run(ctx, step))
+
+
+def recover(ctx):
+    """Look at every step found started and not finished; the outcome of the first that the facts settle."""
+    for step, started in unfinished(ctx.entries).items():
+        kind = KINDS[kind_of(ctx, step)] if step in ctx.loaded.names("roles") or step in KIND_OF else None
+        found = kind.recover(ctx, step, started) if kind and kind.recover else None
+        if found is not None:
+            outcome = settle(ctx, step, found)
+            return outcome
+    return None
+
+
+def step(engine, number):
+    """One step of task `number`; returns an `Outcome`."""
+    journal = Journal(engine.repository, number, engine.state)
+    with locked(journal.path.with_suffix(".lock")) as free:
+        if not free:
+            return Outcome(Wait("busy"), None, "another step of this task is running")
+        workflow = engine.workflow or Workflow.from_settings(engine.loaded, "task")
+        entries = journal.read()
+        branch = engine.git.branch(engine.tracker.task(number))
+        base = engine.loaded.value(f"repositories.{engine.repository}.base")
+        facts = read_facts(engine.tracker, engine.host, number, branch, base, engine.git)
+        ctx = Ctx(engine, number, journal, entries, facts)
+        if (found := recover(ctx)) is not None:
+            return found
+        decision = decide(workflow, facts, entries)
+        if isinstance(decision, Step):
+            return run_step(ctx, decision.name)
+        if isinstance(decision, (Ask, Wait)):
+            options = decision.options if isinstance(decision, Ask) else {}
+            if isinstance(decision, Ask) or KIND_OF.get(decision.step) == "ask":
+                question(ctx, decision.step, options)
+            note = "options: " + ", ".join(options) if options else ""
+            return Outcome(decision, None, note)
+        return Outcome(decision)
+
+
+def render(outcome):
+    decision, tail = outcome.decision, f" ({outcome.note})" if outcome.note else ""
+    if isinstance(decision, Step):
+        return f"step {decision.name}: {outcome.result or 'not done'}{tail}"
+    if isinstance(decision, Wait):
+        return f"wait {decision.step}{tail}"
+    if isinstance(decision, Ask):
+        return f"ask {decision.step}{tail}"
+    return f"end: {decision.reason}"
+
+
+def connect(loaded, repository):
+    """The engine of `repository` on its real adapters, all built from the settings."""
+    from .adapters import git, github
+    from .adapters.hermes_agent import HermesAgent
+    tracker, host = github.connect(loaded, repository)
+    agent = HermesAgent(profile_of=lambda name: loaded.value(f"providers.{name}.profile") or name,
+                        command=loaded.value("agent.command"))
+    return Engine(loaded, repository, tracker, host, git.connect(loaded, repository, host), agent)

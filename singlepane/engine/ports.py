@@ -25,6 +25,7 @@ class Task:
     state: str                  # open | closed
     status: str | None          # the tracker status of an open task (e.g. ready), None when it has none
     url: str = ""
+    body: str = ""              # the task's text
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,8 @@ class CodeHost(Protocol):
 
 
 class Git(Protocol):
+    def branch(self, task: Task) -> str: ...                          # the name of the task's branch
+    def folder(self, task: Task) -> str: ...                          # the folder of the task's worktree
     def prepare(self, task: Task) -> str: ...                         # the folder of the task's worktree on its branch; created only when missing
     def base_ahead(self, branch: str) -> int: ...                     # how many commits the base has that `branch` has not
     def merge_base(self, folder: str) -> str: ...                     # merged | conflict (the conflict is left in the folder for an agent)
