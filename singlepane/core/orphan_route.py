@@ -62,7 +62,7 @@ class OrchestratorRoute:
             "create", f"{run['ref']} orchestrator: the run {run['id']} was not cleaned up", "--body", body,
             "--assignee", profile, "--workspace", f"dir:{workspace}", "--completion-contract", "local-only",
             "--max-runtime", "1h", "--max-retries", str(project.workflow.limits.board.max_retries),
-            "--idempotency-key", f"harness:{run['id']}:orphan", "--json")
+            "--idempotency-key", f"harness:{run['id']}:orphan:{kanban_run.run_head(run)}", "--json")
 
 
 TARGETS = {"owner": OwnerRoute, "orchestrator": OrchestratorRoute}

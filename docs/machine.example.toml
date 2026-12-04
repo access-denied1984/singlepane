@@ -91,6 +91,7 @@ colleagues = "en"     # PR texts and replies
 # [defaults.workflow.limits.events]
 # backoff = [60, 300, 900, 3600]   # seconds before the 2nd..5th try of a failed event
 # max_failures = 5                 # then the event is given up and told to the owner
+# alarm_after = 2                  # failures in a row after which the owner hears of the event, once, while it retries; above max_failures it tells when the event gives up
 # keep_done = 86400                # seconds a handled event stays in the inbox
 # [defaults.workflow.limits.verify]
 # max_fixes = 2                    # fix tasks a failed project check gets before the owner is asked

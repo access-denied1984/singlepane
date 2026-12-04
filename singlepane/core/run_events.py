@@ -27,7 +27,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 
-from . import alarms, events, item_gate, kanban_run, language, orphans, projection, reactions, run_end, run_steps, status_journal
+from . import alarms, events, item_gate, kanban_run, language, orphans, projection, reactions, run_end, run_steps, status_journal, versions
 from .handoff import HandoffError
 from .items import Store
 from ..settings import config
@@ -62,12 +62,12 @@ class Handlers:
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
                  wake_stopped=None, pick=None, fast_forward=None, manual=False, entry_closed=None, drop_entry=None,
-                 enqueue=None, queue_entries=None, place=None):
+                 enqueue=None, queue_entries=None, place=None, update=None):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
                                   latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
-                                  fast_forward=fast_forward, place=place)
+                                  fast_forward=fast_forward, place=place, update=update)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
         self.entry_closed, self.drop_entry, self.enqueue = entry_closed, drop_entry, enqueue
         self.queue_entries = queue_entries      # `queue_entries(project name)`: the queue entries of the project
@@ -84,7 +84,8 @@ class Handlers:
                 "gate": lambda: kanban_run.no_gate, "post": lambda: None, "merge": lambda: kanban_run.gh_merge,
                 "latest_release": lambda: kanban_run.latest_of, "is_ancestor": lambda: kanban_run.git_is_ancestor,
                 "retarget": lambda: kanban_run.gh_retarget,
-                "fast_forward": lambda: kanban_run.clone_sync.fast_forward, "place": lambda: None}[name]()
+                "fast_forward": lambda: kanban_run.clone_sync.fast_forward, "place": lambda: None,
+                "update": lambda: self.install_next}[name]()
 
     def table(self):
         return {kind: self.then_hand_back(handler) for kind, handler in
@@ -100,7 +101,7 @@ class Handlers:
             return None
         state_dir = self.state_dir_of(project.repo)
         run_id = self.run_of(state_dir, record)
-        run = kanban_run.load(state_dir, run_id) if run_id else None
+        run = kanban_run.load(state_dir, run_id, project) if run_id else None
         notify = language.localized(self.told, language.settings_of(project)["owner"], project)
         return Context(self, record, project, state_dir, notify, run)
 
@@ -165,7 +166,7 @@ class Handlers:
     def settle_end(self, project, state_dir, s):
         """What a run that ended still owes the worktree: the stages of its end (`run_end.step`), and a cleanup of a
         deleted card's run that waited for them. Both go on from what the run records, so any pass may do it."""
-        s = kanban_run.load(state_dir, s["id"])
+        s = kanban_run.load(state_dir, s["id"], project)
         if orphans.continuing(s):
             orphans.settle(project, state_dir, s, self.pick)
         elif run_end.pending(s):
@@ -229,7 +230,7 @@ class Handlers:
         if run_id is None:
             return None
         notify = language.localized(self.told, language.settings_of(project)["owner"], project)
-        return project, state_dir, notify, kanban_run.load(state_dir, run_id)
+        return project, state_dir, notify, kanban_run.load(state_dir, run_id, project)
 
     def latest(self, project, notify):
         """The release a PR goes to now, resolved once per pass for the project; `TargetError` (told to the owner
@@ -304,7 +305,7 @@ class Handlers:
                     projection.resume(project, state_dir, self.tracker_for(project), self.use("gate"))
                 except Exception as error:
                     alarms.report(f"{project.name}: pending tracker moves not resumed: {error}")
-            s = kanban_run.load(state_dir, s["id"])
+            s = kanban_run.load(state_dir, s["id"], project)
         if s["phase"] in ("PR_OPEN", "PUBLISHED") and kanban_run.pr_url(s):
             self.watch_pr(project, state_dir, s, latest, notify)
         elif s["phase"] == "MERGED" and s.get("after_merge"):
@@ -357,7 +358,7 @@ class Handlers:
                 kanban_run.route_refused_reset(project, state_dir, s, info.get("headRefOid"))
             except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
                 alarms.report(f"{s['id']}: the result of the review of the reset not read: {error}")
-            s = kanban_run.load(state_dir, s["id"])
+            s = kanban_run.load(state_dir, s["id"], project)
         if info.get("state") == "OPEN" and (s.get("route_wait") or s.get("route_start")):
             # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
             try:
@@ -366,7 +367,7 @@ class Handlers:
             except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
                 alarms.report(f"{s['id']}: the result of the role of the reset not followed: {error}")
                 return
-            s = kanban_run.load(state_dir, s["id"])
+            s = kanban_run.load(state_dir, s["id"], project)
             if s["phase"] != "PR_OPEN":
                 self.changed[s["id"]] = s["phase"]
             if waits:
@@ -430,7 +431,7 @@ class Handlers:
         """The roles of `merge.after_merge` run on the merged target one by one. What the merge owes is in the run
         (`after_merge`), so every pass does the one thing that is due: starts the role that is not started, or follows
         the result of the role (or of the role its route leads to) that is. A failure is told; the next pass repeats."""
-        s = kanban_run.load(state_dir, s["id"])
+        s = kanban_run.load(state_dir, s["id"], project)
         if s["phase"] != "MERGED" or not s.get("after_merge"):
             return
         try:
@@ -441,7 +442,7 @@ class Handlers:
         except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
             alarms.report(f"{s['id']}: the roles after the merge not followed: {error}")
             return
-        phase = kanban_run.load(state_dir, s["id"])["phase"]
+        phase = kanban_run.load(state_dir, s["id"], project)["phase"]
         if phase != "MERGED":
             self.changed[s["id"]] = phase
 
@@ -456,6 +457,16 @@ class Handlers:
             state, why = "left", str(error)
         if state == "left":
             notify(say("clone_left", ref=s["ref"], title=s["title"], base=base, why=why))
+            return
+        try:
+            self.use("update")(project)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            notify(say("version_failed", ref=s["ref"], title=s["title"], why=str(error)[-300:]))
+
+    def install_next(self, project):
+        """After a merge into the target: when the clone is the one singlepane is installed from, the next version is
+        installed beside the running one and switched to when `update.apply` and idleness allow (`core/versions.py`)."""
+        versions.after_merge(project.repo, list(self.projects.values()), self.state_dir_of, project.workflow.update.apply)
 
     # ---- reconcile.subject
 
@@ -913,7 +924,7 @@ def deliver(project, state_dir_of, tracker_for, notify, run_id, *, workers=1, no
     run's phase. A delivery that failed, or that waits behind an earlier event of the run that waits for its retry,
     raises `KanbanError`: the event stays in the inbox and a retry is asked for at the earliest time (`schedule`)."""
     state_dir = state_dir_of(project.repo)
-    record = deliver_event(project, kanban_run.load(state_dir, run_id))
+    record = deliver_event(project, kanban_run.load(state_dir, run_id, project))
     events.append(state_dir, record)
     key = events.route(events.rebuild_index(state_dir), record)[0]
     handlers = Handlers([project], state_dir_of, tracker_for, notify, manual=True, **collaborators)
@@ -927,7 +938,7 @@ def deliver(project, state_dir_of, tracker_for, notify, run_id, *, workers=1, no
                          if not row.get("given_up") and row["next_at"] > (now or time.time)())
         raise kanban_run.KanbanError(f"the delivery waits behind event {waiting[0][1] if waiting else '?'}, which waits for "
                                      f"its retry; the event {record['id']} stays in the inbox")
-    return kanban_run.load(state_dir, run_id)["phase"]
+    return kanban_run.load(state_dir, run_id, project)["phase"]
 
 
 def sweep(projects, state_dir_of, tracker_for, notify, *, workers=1, stop=None, schedule=None, queue=(), **collaborators):

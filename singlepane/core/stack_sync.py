@@ -148,4 +148,4 @@ class RealGit:
         run_git(self.tree, "push", "-q", "origin", f"{pushed}:refs/heads/{pr['headRefName']}")
         record = self.merges.pop(pr["number"], None)
         if record and record["commit"] == pushed:        # the approval of the first parent may carry to this head
-            kanban_run.store_base_merge(kanban_run.state_dir_of(self.repo), pr["headRefName"], record)
+            kanban_run.store_base_merge(kanban_run.state_dir_of(self.repo), pr["headRefName"], record, self.project)

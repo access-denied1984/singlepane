@@ -33,7 +33,7 @@ def reader(project, *, read_board=None):
     def accepted(number, branch, scenario, *, head=None):
         try:
             state_dir = group_delivery.common_dir(project.repo) / "harness"
-            run = kanban_run.load(state_dir, f"{project.key}-{number}")
+            run = kanban_run.load(state_dir, f"{project.key}-{number}", project)
             proof = run.get("checkpoint_proof")
             head = head or group_delivery.ref_of(project.repo, branch)
             if not valid_proof(proof, number, branch, head, scenario):

@@ -161,7 +161,7 @@ def test_a_merge_into_the_running_package_stops_the_pass_and_reexecs_with_the_lo
             tick.move(tick.own_repo)
             return {'r0': 'MERGED'}
         tick.run(sweep, lock_fd=lock)
-        assert tick.execs == [(sys.executable, sys.orig_argv, [lock])]
+        assert tick.execs == [(sys.executable, [*sys.orig_argv, '--lock-fd', str(lock)], [lock])]
         assert [e for e in tick.events if e[0] in ('plan', 'card')] == []
     finally:
         os.close(lock)

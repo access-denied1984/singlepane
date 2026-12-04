@@ -131,7 +131,7 @@ def unproved_members(project, state_dir, port, view, order):
         if member is last or not member.open or not checkpoint(member.number):
             continue
         try:
-            run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
+            run = kanban_run.load(state_dir, f"{project.key}-{member.number}", project)
         except kanban_run.KanbanError:
             run = {}
         if run.get("phase") not in ("IN_BATCH", "MERGED") or (run.get("checkpoint_proof") or {}).get("verdict") != "pass":
@@ -622,7 +622,19 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None, 
     if has_live_step(port, s, look) or s.get("live_mode"):
         s["live_mode"] = s.get("live_mode") or "after"
     kanban_run.write(state_dir, s)
+    install_next(project, s, notify)
     return settle(project, state_dir, s, tracker, notify, qa)
+
+
+def install_next(project, s, notify):
+    """After a merge into the target: when the clone is the one singlepane is installed from, the next version is
+    installed beside the running one. The run holds its lock now, so singlepane is not idle: the next tick switches
+    (`cli.update_pass`). A failure is told once and never undoes the merge."""
+    from . import versions
+    try:
+        versions.install_after_merge(project.repo)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        notify(say("version_failed", ref=s["ref"], title=s["title"], why=str(error)[-300:]))
 
 
 def finish(project, state_dir, s, tracker, port, executor):
@@ -658,7 +670,7 @@ def release_checkpoints(project, state_dir, s, tracker, notify, qa):
         for member in port.batch(s["number"]).members:
             if member.number == s["number"] or not port.checkpoint(member.number):
                 continue
-            run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
+            run = kanban_run.load(state_dir, f"{project.key}-{member.number}", project)
             client = qa_role.RoleQa(project, state_dir, run, role=qa_role_of(project), scenario="", qa=choose_qa)
             for record in [*run.get("qa_history", []), run.get("qa", {})]:
                 client.finalize(record)

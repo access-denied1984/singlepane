@@ -38,6 +38,8 @@ and the key in the message. Each effective value remembers the layer it came fro
                            safety check holds, `ask` only routes it to `orphans.on_unsafe`
     `orphans.on_unsafe`    core/orphans.py: where a run goes that is not removed (a check failed, `ask`, an end that kept
                            failing): a workflow target, `owner` | `orchestrator`
+    `update.apply`         core/versions.py: when a version of singlepane installed after a merge into its own repository becomes
+                           the one the command runs: `between_runs` (when singlepane is idle) | `manual` (`singlepane update --switch`)
     `stand.*`              core/stand_route.py: who hears of a stand lease the stand cannot confirm (`on_unknown`: a
                            workflow target; `owner` today, role targets come with the role routes)
 """
@@ -158,6 +160,7 @@ def name_list(names, what, empty=False):
 SCHEMA = {
     "limits.events.backoff": backoff,
     "limits.events.max_failures": integer(1),
+    "limits.events.alarm_after": integer(1),
     "limits.events.keep_done": seconds(0),
     "limits.verify.max_fixes": integer(0),
     "limits.board.max_crash_unblocks": integer(0),
@@ -193,6 +196,7 @@ SCHEMA = {
     "stop.running": choice("finish", "stop"),
     "reconcile.orphans": choice("ask", "remove"),
     "orphans.on_unsafe": choice(*orphan_route.TARGETS),
+    "update.apply": choice("between_runs", "manual"),
 }
 PATHS = tuple(SCHEMA)
 REACTIONS = "reactions"     # the `[[reactions]]` rows (core/reactions.py): a list of tables, not a value of `SCHEMA`
@@ -227,7 +231,7 @@ class Workflow:
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
         self.reactions = self.values.pop(REACTIONS, ())
-        for root in ("limits", "delivery", "grouping", "queue", "colleague_review", "merge", "split", "card_edits", "stand", "stop", "reconcile", "orphans"):
+        for root in ("limits", "delivery", "grouping", "queue", "colleague_review", "merge", "split", "card_edits", "stand", "stop", "reconcile", "orphans", "update"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):

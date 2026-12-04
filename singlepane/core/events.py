@@ -28,6 +28,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import alarms
+
 KINDS = ("board.task_done", "board.task_blocked", "pr.opened", "pr.head_moved", "pr.merged", "pr.closed",
          "pr.review_activity", "card.changed", "card.closed", "card.deleted", "queue.changed", "slot.free",
          "run.resume", "reconcile.subject")
@@ -297,8 +299,17 @@ def _failed(state_dir, record, error, now, limits):
         result.update(attempts=attempts, error=error, given_up=over, next_at=None if over else now + limits.backoff[attempts - 1])
         if before.get("recovering"):
             result["recovering"] = True       # the owner's item of this event stays linked through every attempt
+        told = bool(before.get("alarmed"))
+        due = not told and attempts >= min(limits.alarm_after, limits.max_failures)   # giving up always counts as the last chance
+        result["alarmed"] = told or due        # the owner hears of one event once, also after a later retry_given_up
+        alarm.append(due)
         rows[record["id"]] = dict(result)
+    alarm = []
     _update_retries(state_dir, change)
+    if alarm[0]:
+        keeps = "it gave up" if result["given_up"] else "it keeps retrying"
+        alarms.report(f"event {record['id']} ({record['kind']}) failed {result['attempts']} times in a row, "
+                      f"{keeps}: {error}")
     return result
 
 
@@ -382,7 +393,8 @@ def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None,
                 if again and not retry_given_up:
                     continue
                 if again:                                       # the backoff starts over, the item stays linked
-                    row = {"attempts": 0, "next_at": 0, "error": row.get("error"), "given_up": False, "recovering": True}
+                    row = {"attempts": 0, "next_at": 0, "error": row.get("error"), "given_up": False, "recovering": True,
+                           "alarmed": bool(row.get("alarmed"))}
                     _update_retries(state_dir, lambda rows, new=row: rows.__setitem__(record["id"], dict(new)))
                 if row and row["next_at"] > clock():
                     return                                      # the events after it wait their turn
