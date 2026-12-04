@@ -219,6 +219,22 @@
             "type": "string",
             "minLength": 1
           },
+          "branch": {
+            "type": "string",
+            "minLength": 1
+          },
+          "folder": {
+            "type": "string",
+            "minLength": 1
+          },
+          "worktrees": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remote": {
+            "type": "string",
+            "minLength": 1
+          },
           "statuses": {
             "type": "object",
             "additionalProperties": {

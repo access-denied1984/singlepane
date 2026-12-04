@@ -91,6 +91,10 @@ SPEC = Table({
         "token_file": Leaf("str", machine=True),
         "merge_method": _text(enum=("merge", "squash", "rebase")),     # shipped: merge
         "status_prefix": _text(),       # the label prefix that encodes a status on GitHub; shipped: "status/"
+        "branch": _text(),              # the task's branch name, with {number} and {slug}; shipped: "feat/sp-{number}/{slug}"
+        "folder": _text(),              # the task's worktree folder name, with {number}; shipped: "sp-{number}"
+        "worktrees": Leaf("str", machine=True),   # the directory of the worktrees; shipped: "<repository folder>-worktrees" beside it
+        "remote": _text(),              # the git remote the base is read from and branches are pushed to; shipped: "origin"
         "statuses": Each(_text()),      # workflow event (queue, taken, done, ...) -> the tracker's status name
     })),
 })

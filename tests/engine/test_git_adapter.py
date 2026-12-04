@@ -140,3 +140,55 @@ def test_facts_carry_base_ahead_and_conflict(world):
     facts = ports.read_facts(Tracker(), Host(), 161, git.branch(TASK), git=git)
     assert facts.conflict is True
     assert ports.read_facts(Tracker(), Host(), 161, None, git=git).base_ahead == 0
+
+
+# ---- the adapter is built from the repository settings
+
+def load(tmp_path, monkeypatch, engine, machine=""):
+    from singlepane.engine import settings
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    (tmp_path / "engine.toml").write_text(machine + engine.replace("[repositories.demo]\n", ""))   # the machine layer
+    return settings.load("demo", tmp_path / "machine.toml")
+
+
+def test_connect_reads_path_base_root_templates_and_remote_from_settings(world, tmp_path, monkeypatch):
+    from singlepane.engine.adapters import git as git_module
+    repo = world[0]
+    loaded = load(tmp_path, monkeypatch,
+                  '[repositories.demo]\nbase = "master"\nbranch = "work/{number}-{slug}"\nfolder = "t{number}"\n'
+                  'remote = "origin"\n',
+                  f'[repositories.demo]\npath = "{repo}"\nworktrees = "{tmp_path / "trees"}"\n')
+    git = git_module.connect(loaded, "demo")
+    assert git.repo == repo and git.base == "master" and git.remote == "origin"
+    assert git.branch(TASK) == "work/161-engine-git-adapter"
+    assert git.folder(TASK) == tmp_path / "trees" / "t161"
+    assert Path(git.prepare(TASK)) == tmp_path / "trees" / "t161"
+
+
+def test_connect_defaults_are_the_shipped_values_and_base_falls_back_to_the_code_host(world, tmp_path, monkeypatch):
+    from singlepane.engine.adapters import git as git_module
+    repo = world[0]
+    loaded = load(tmp_path, monkeypatch, "", f'[repositories.demo]\npath = "{repo}"\n')
+
+    class Host:
+        def default_branch(self): return "trunk"
+
+    git = git_module.connect(loaded, "demo", Host())
+    assert git.base == "trunk" and git.remote == "origin"
+    assert git.branch(TASK) == "feat/sp-161/engine-git-adapter"
+    assert git.folder(TASK) == repo.parent / "repo-worktrees" / "sp-161"
+
+
+def test_connect_without_a_base_and_a_host_is_refused(world, tmp_path, monkeypatch):
+    from singlepane.engine.adapters import git as git_module
+    loaded = load(tmp_path, monkeypatch, "", f'[repositories.demo]\npath = "{world[0]}"\n')
+    with pytest.raises(ValueError, match="base"):
+        git_module.connect(loaded, "demo")
+
+
+def test_a_branch_template_without_the_task_number_is_refused(world, tmp_path, monkeypatch):
+    from singlepane.engine.adapters import git as git_module
+    loaded = load(tmp_path, monkeypatch, '[repositories.demo]\nbase = "master"\nbranch = "work/{slug}"\n',
+                  f'[repositories.demo]\npath = "{world[0]}"\n')
+    with pytest.raises(ValueError, match="repositories.demo.branch"):
+        git_module.connect(loaded, "demo")

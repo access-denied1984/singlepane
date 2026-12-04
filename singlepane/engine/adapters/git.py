@@ -10,18 +10,38 @@ from pathlib import Path
 from ...adapters.github.git_tools import git as run_git, slug
 from ..ports import RemoteMoved
 
+BRANCH = "feat/sp-{number}/{slug}"     # shipped value of `repositories.<name>.branch`
+FOLDER = "sp-{number}"                 # shipped value of `repositories.<name>.folder`
+REMOTE = "origin"                      # shipped value of `repositories.<name>.remote`
 IDENTITY = ("-c", "user.name=singlepane", "-c", "user.email=singlepane@localhost")   # only when git has none
 
 
+def connect(settings, repository, host=None):
+    """The `Git` port of `repository`: its path, base (else the code host's default branch), worktree directory, branch
+    and folder templates and remote, all from the settings (shipped values above)."""
+    key = lambda name: f"repositories.{repository}.{name}"
+    path = Path(settings.value(key("path"), ".")).expanduser()
+    base = settings.value(key("base")) or (host.default_branch() if host else None)
+    if not base:
+        raise ValueError(f"engine: repository {repository!r} has no base: set {key('base')} or give the code host")
+    branch = settings.value(key("branch"), BRANCH)
+    if "{number}" not in branch:
+        raise ValueError(f"engine: {key('branch')} must contain {{number}}: {branch!r}")
+    root = settings.value(key("worktrees")) or path.resolve().parent / f"{path.resolve().name}-worktrees"
+    return GitAdapter(path, base, Path(root).expanduser(), settings.value(key("remote"), REMOTE), branch,
+                      settings.value(key("folder"), FOLDER))
+
+
 class GitAdapter:
-    def __init__(self, repo, base, root, remote="origin"):
+    def __init__(self, repo, base, root, remote=REMOTE, branch=BRANCH, folder=FOLDER):
         self.repo, self.base, self.root, self.remote = Path(repo), base, Path(root), remote
+        self.branch_template, self.folder_template = branch, folder
 
     def branch(self, task):
-        return f"feat/sp-{task.number}/{slug(task.title)}"
+        return self.branch_template.format(number=task.number, slug=slug(task.title))
 
     def folder(self, task):
-        return self.root / f"sp-{task.number}"
+        return self.root / self.folder_template.format(number=task.number)
 
     def _worktrees(self):
         found, current = {}, None
