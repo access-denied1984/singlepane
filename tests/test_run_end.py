@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_kanban_run as base  # noqa: E402
 import test_run_events as events_base  # noqa: E402
-from singlepane.core import events, kanban_run  # noqa: E402
+from singlepane.core import events, kanban_run, run_end  # noqa: E402
 from singlepane.core.items import Store  # noqa: E402
 from singlepane.settings import config, workflow  # noqa: E402
 
@@ -383,3 +383,10 @@ class Settings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_run_with_no_worktree_on_disk_owes_no_end(tmp_path):
+    assert not run_end.pending({"phase": "DECLINED"})                          # no worktree recorded: "" is not the cwd
+    assert not run_end.pending({"phase": "DECLINED", "worktree": str(tmp_path / "gone")})
+    assert run_end.pending({"phase": "DECLINED", "worktree": str(tmp_path)})
+    assert run_end.run_commands(None, "") is None

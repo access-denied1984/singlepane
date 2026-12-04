@@ -22,9 +22,10 @@ TAIL = 500
 
 def pending(s):
     """The run ended (or is being removed) and its end is not done: what the reconcile pass still owes it. The roles
-    after a merge work on the merged target, so the end waits for them."""
+    after a merge work on the merged target, so the end waits for them. A run whose worktree is gone has nothing to
+    run commands in or to stop, so it owes nothing."""
     return s.get("phase") in kanban_run.RUN_END_PHASES and not s.get("after_merge") \
-        and (s.get("run_end") or {}).get("state") != "done"
+        and bool(s.get("worktree")) and Path(s["worktree"]).is_dir() and (s.get("run_end") or {}).get("state") != "done"
 
 
 def run_command(command, worktree, timeout):
@@ -49,7 +50,7 @@ def run_command(command, worktree, timeout):
 def run_commands(project, worktree):
     """The first error of the project's `on_run_end` commands (the rest do not run), None when all succeeded or the
     run has no worktree any more."""
-    if not Path(worktree or "").is_dir():
+    if not worktree or not Path(worktree).is_dir():
         return None
     for command in project.on_run_end:
         error = run_command(command, worktree, project.workflow.limits.run_end.timeout)
