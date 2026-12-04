@@ -171,7 +171,7 @@ class Controls(unittest.TestCase):
     """The tab's buttons become harness arguments; anything else is refused before a call."""
 
     def test_switches_are_the_three_buttons(self):
-        self.assertEqual(harness_core.switch_args("stop-all"), ["stop-all"])
+        self.assertEqual(harness_core.switch_args("stop"), ["stop"])
         with self.assertRaises(ValueError):
             harness_core.switch_args("rm")
 

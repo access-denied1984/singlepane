@@ -104,13 +104,13 @@ def mode_args(form):
     return args
 
 
-SWITCHES = ("stop", "stop-all", "start")
+SWITCHES = ("stop", "start")
 CONTROL_KEYS = {"queue", "jobs", "approvals", "policy", "skip", "project", "reset", "max_active"}
 PROJECT = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 
 
 def switch_args(button):
-    """The Stop / Stop all / Start buttons."""
+    """The Stop / Start buttons."""
     if button not in SWITCHES:
         raise ValueError(f"button is one of {', '.join(SWITCHES)}")
     return [button]

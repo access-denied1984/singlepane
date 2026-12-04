@@ -208,8 +208,6 @@ function Header() {
         onClick: () => press('start', 'Started: cards are taken from the queue'), children: busy === 'start' ? '…' : '▶ Start' }),
       jsx(Button, { size: 'sm', variant: 'outline', disabled: !!busy || kind === 'pause',
         onClick: () => press('stop', 'Stopped: no new cards; started ones finish'), children: busy === 'stop' ? '…' : '⏸ Stop' }),
-      jsx(Button, { size: 'sm', variant: 'outline', disabled: !!busy,
-        onClick: () => press('stop-all', 'Stopped all: no new cards, running ones paused'), children: busy === 'stop-all' ? '…' : '⏹ Stop all' }),
       jsx('span', { className: 'ml-auto text-xs text-(--ui-text-secondary)', children: line }),
       ...(queue?.problems ?? []).map(p => jsx('div', {
         key: p.name,
