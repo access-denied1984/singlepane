@@ -579,7 +579,7 @@ def finish(project, state_dir, s, tracker, port, executor):
     """The merge's write of the card, journaled: `port.finish` is the write and runs every time (it finishes what a
     stopped one left); a card whose status cannot be read now stays pending like any other stopped write."""
     if grouped(s):
-        settle_group(project, port, s, executor)
+        settle_group(project, state_dir, tracker, port, s, executor)
     merged = getattr(port, "merged", None) or config.status_event(project.statuses, "merged")
     if not merged:
         return port.finish(s["number"], executor)
@@ -662,20 +662,63 @@ def has_live_step(port, s, look):
     return look.live
 
 
-def settle_group(project, port, s, executor):
-    """The members of the group other than the head's own card are finished in the group's order, each read back, as the
-    merge of the group head says they are in the target; a failed write stays a stopped status write of the run (the
-    next pass repeats it, no second merge)."""
+def settle_group(project, state_dir, tracker, port, s, executor):
+    """The members of the group other than the head's own card finish with the group's one merge: each card's status
+    is written in the group's order through the journal of the member's own run (a card with no run is written by the
+    port), each read back, and the member's run ends `MERGED`. A failed write stays a stopped status write of the head's
+    run: the next pass repeats it from Git and the tracker, writes only what is left and makes no second merge."""
     from . import batch_delivery
     view = port.batch(s["number"])
     if view is None:
         return
+    branch = s["batch"]["branch"]
     others = tuple(member for member in view.members if member.number != s["number"])
+    runs = member_runs(state_dir, branch, {member.number for member in others})
+    slug = getattr(port, "merged", None) or config.status_event(project.statuses, "merged")
+
+    def write(member, status, holder):
+        run = runs.get(member.number)
+
+        def setter(_):
+            port.settle(member.number, status, holder)
+        if run is None or not slug:
+            return setter(status)
+        if status_journal.write_status(project, state_dir, tracker, run, "merged", slug, setter=setter) \
+                == status_journal.DEFERRED:
+            raise handoff.HandoffError(f"#{member.number}: the card's status cannot be read now, so nothing was written")
     try:
-        batch_delivery.settle_members(port, s["number"], s["batch"]["branch"], others, batch_delivery.MERGED, executor,
-                                      s["merged"])
+        batch_delivery.settle_members(port, s["number"], branch, others, batch_delivery.MERGED, executor, s["merged"],
+                                      write=write)
     except batch_delivery.StatusPending as error:
         raise handoff.HandoffError(str(error)) from error
+    finally:        # a member whose card reads back closed has its run ended, also when a later member stopped the call
+        now = port.batch(s["number"])
+        holding = {m.number for m in now.members if m.open} if now is not None and now.branch == branch else set()
+        for number, run in runs.items():
+            if number not in holding:
+                kanban_run.write(state_dir, run, phase="MERGED", merged=s["merged"], merged_head=s.get("merged_head"),
+                                 step="run_end")
+
+
+def member_runs(state_dir, branch, numbers):
+    """The runs that hold their members in the group `branch` (`IN_BATCH`), by card number."""
+    found = {}
+    for path in kanban_run.run_files(state_dir):
+        try:
+            run = kanban_run.load(state_dir, path.stem)
+        except (kanban_run.KanbanError, OSError, ValueError):
+            continue
+        if run.get("phase") == "IN_BATCH" and (run.get("batch") or {}).get("branch") == branch \
+                and kanban_run.card_number(run) in numbers:
+            found[kanban_run.card_number(run)] = run
+    return found
+
+
+def mark_old_path(state_dir, s):
+    """Records that the run is delivered by the old batch path (`deliver_batch` with `batch_delivery.deliver` or a
+    member's checkpoint), for `doctor`."""
+    if not s.get("old_batch_path"):
+        kanban_run.write(state_dir, s, old_batch_path=True)
 
 
 def checkpointed(port, s):
@@ -912,11 +955,13 @@ def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=No
                 return s["phase"]
             scenario = getattr(port, "checkpoint", lambda number: "")(s["number"])
             if scenario:
+                mark_old_path(state_dir, s)
                 pending = member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa)
                 if pending is not None:
                     return pending
             result = None
         else:
+            mark_old_path(state_dir, s)
             checkpoint_read = getattr(port, "checkpoint", lambda number: "")
             view = port.batch(s["number"])
             retained = bool(view and any(checkpoint_read(member.number) for member in view.members

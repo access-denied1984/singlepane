@@ -190,8 +190,12 @@ The merge is one `--no-ff` merge of the checked SHA under `integration.lock`, wi
 ref that moved merges nothing and the new head is checked. A negative result of a checking role (not the writer or the
 reviewer, whose results are routed when their board task is read) follows that role's `on.<verdict>` route with the group
 head and its cards as findings, once per result. After the merge the roles of `merge.after_merge` run as for any run, and
-the cards are finished in the group's order. A group that keeps checkpoints of retired members is still delivered by
-`local_delivery.deliver_batch`.
+the cards are finished in the group's order (`local_delivery.settle_group`): each member's status goes through the
+journal of the member's own run and is read back, the run of a member whose card reads back closed ends `MERGED`, and a
+stop in the middle is finished by the next pass from Git and the tracker (the head found merged, only the missing
+statuses written, no second merge or check); a merge that awaits its step `qa` finishes the cards after the step passes.
+A group that keeps checkpoints of retired members is still delivered by `local_delivery.deliver_batch`; a live run on
+that path is marked (`old_batch_path`) and `singlepane doctor` lists it as a warning (`old batch path`).
 
 ## Local delivery of a batch
 
@@ -438,7 +442,7 @@ Every failure the harness gives up on reaches the owner as a ⛔ message through
 (`singlepane/core/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
 GitHub login, worker hooks, tick timer (the cron job `harness-tick`, which runs `singlepane reconcile` every
 `reconcile_every` minutes; `singlepane timer` sets it), GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
-15 minutes, tracker. A failed blocking check stops new cards; the tab shows the last pass.
+15 minutes, live runs on the old batch path (a warning), tracker. A failed blocking check stops new cards; the tab shows the last pass.
 
 ## Tests
 
