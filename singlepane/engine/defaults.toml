@@ -34,6 +34,9 @@ five_hour_max = 85
 weekly_max = 95
 weekly_buffer = 10
 
+[models]
+banned = []                      # provider:model never used
+
 [roles.worker]
 instruction = "roles/worker.md"  # a file of the settings repository, else the shipped one of that name
 models = ["claude:sonnet", "codex:terra"]   # the first one within its limits

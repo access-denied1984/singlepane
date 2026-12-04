@@ -14,8 +14,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from ..accounts import endpoint, usage
-from ..accounts.governor import CREDITS_DEFAULT, Limits, _blocking_window, pool_verdict
-from ..settings.config import Pool
+from ..accounts.governor import Limits, _blocking_window, pool_verdict
 from .settings import SettingsError
 
 READERS = {"claude": usage.claude_usage, "codex": usage.codex_usage, "local": endpoint.check}
@@ -79,7 +78,7 @@ def _subscription(loaded, provider, now_, read):
     if client == "claude":
         reading = read(provider, client, _need(loaded, provider, "config_dir", "where the Claude account's files are"))
     else:
-        reading = read(provider, client).under(loaded.value(f"providers.{provider}.credits", CREDITS_DEFAULT))
+        reading = read(provider, client).under(_need(loaded, provider, "credits", "whether a codex account may draw paid credits past its plan"))
     is_open, reason = pool_verdict(reading, now_, limits)
     return is_open, reason, None if is_open else _reopening(reading, limits)
 
@@ -87,14 +86,14 @@ def _subscription(loaded, provider, now_, read):
 def _local(loaded, provider, read):
     pool = SimpleNamespace(check_url=_need(loaded, provider, "url", "where the local model answers"),
                            check_key_file=loaded.value(f"providers.{provider}.key_file"),
-                           check_timeout=loaded.value(f"providers.{provider}.timeout", Pool.check_timeout))
+                           check_timeout=_need(loaded, provider, "timeout", "seconds the endpoint check may take"))
     reading = read(provider, "local", pool)
     return reading.up, reading.reason, None
 
 
 def _api_key(loaded, provider):
     budget = _need(loaded, provider, "budget", "an api_key provider needs a spend budget")
-    spent = loaded.value(f"providers.{provider}.spent", 0)
+    spent = _need(loaded, provider, "spent", "the spend so far, entered by hand")
     if spent >= budget:
         return False, f"spend {spent} reached the budget {budget}", None
     return True, f"spend {spent} of {budget}", None
@@ -105,7 +104,7 @@ def status(role, loaded, now_, readers=None):
     if role not in loaded.names("roles"):
         raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
     readers = READERS if readers is None else readers
-    banned = loaded.value("models.banned", [])
+    banned = loaded.value("models.banned")
     cache = {}
 
     def read(provider, client, *args):

@@ -103,7 +103,7 @@ def test_the_config_dir_of_a_claude_provider_is_a_setting(tmp_path):
     assert seen == ["~/.claude-alt"]
 
 
-LOCAL = '[providers.qwen]\nkind = "local"\nprofile = "local-qwen"\nurl = "http://127.0.0.1:1/v1"\n' \
+LOCAL = '[providers.qwen]\nkind = "local"\nprofile = "local-qwen"\ntimeout = 5\nurl = "http://127.0.0.1:1/v1"\n' \
         '[roles.worker]\nmodels = ["qwen:q", "codex:terra"]\n'
 
 
@@ -117,7 +117,7 @@ def test_a_local_provider_is_open_while_its_endpoint_answers(tmp_path):
 
 def test_the_local_check_gets_the_url_and_timeout_of_the_settings(tmp_path):
     seen = []
-    loaded = load(tmp_path, LOCAL.replace("profile", "timeout = 2\nprofile"))
+    loaded = load(tmp_path, LOCAL.replace("timeout = 5", "timeout = 2"))
     providers.choose("worker", loaded, NOW, readers(local=lambda pool: seen.append(pool) or endpoint.Reading(True, "ok"),
                                                        codex=windows(0, 0)))
     assert seen[0].check_url == "http://127.0.0.1:1/v1" and seen[0].check_timeout == 2
@@ -226,3 +226,28 @@ def test_a_model_of_an_undefined_provider_is_a_settings_error(tmp_path):
 
 def test_the_schema_says_spent_is_entered_by_hand():
     assert "by hand" in settings.schema()["properties"]["providers"]["additionalProperties"]["properties"]["spent"]["description"]
+
+
+def test_a_local_provider_without_a_timeout_is_a_settings_error(tmp_path):
+    loaded = load(tmp_path, LOCAL.replace("timeout = 5\n", ""))
+    with pytest.raises(settings.SettingsError, match="providers.qwen.timeout"):
+        providers.choose("worker", loaded, NOW, readers(local=endpoint.Reading(True, "ok"), codex=windows(0, 0)))
+
+
+def test_an_api_key_provider_without_spent_is_a_settings_error(tmp_path):
+    loaded = load(tmp_path, API.replace("spent = {spent}\n", "").format())
+    with pytest.raises(settings.SettingsError, match="providers.router.spent"):
+        providers.choose("worker", loaded, NOW, readers(codex=windows(0, 0)))
+
+
+def test_a_codex_provider_without_credits_is_a_settings_error(tmp_path):
+    loaded = load(tmp_path, '[providers.plus]\nkind = "subscription"\nprofile = "p"\nclient = "codex"\n'
+                            '[providers.plus.limits]\nfive_hour_max = 85\nweekly_max = 95\nweekly_buffer = 10\n'
+                            '[roles.worker]\nmodels = ["plus:m"]\n')
+    with pytest.raises(settings.SettingsError, match="providers.plus.credits"):
+        providers.choose("worker", loaded, NOW, readers(codex=windows(0, 0)))
+
+
+def test_nothing_is_banned_by_a_shipped_setting_and_an_empty_ban_list_is_valid(tmp_path):
+    assert load(tmp_path).value("models.banned") == []
+    assert load(tmp_path, "[models]\nbanned = []\n").value("models.banned") == []

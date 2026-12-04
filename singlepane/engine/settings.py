@@ -38,6 +38,7 @@ class Leaf:
     enum: tuple = ()
     minimum: int | None = None
     description: str = ""        # shown in the JSON Schema
+    empty: bool = False          # a list may be empty
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ SPEC = Table({
             "weekly_buffer": Leaf("int", minimum=0),
         }),
     })),
-    "models": Table({"banned": Leaf("list")}),          # provider:model never used
+    "models": Table({"banned": Leaf("list", empty=True)}),          # provider:model never used
     "queue": Table({
         "parallel": Leaf("int", minimum=1),
         "mode": _text(enum=("always", "schedule", "pause")),
@@ -129,8 +130,8 @@ def _leaf_problem(leaf, value):
         if not isinstance(value, bool):
             return "must be true or false"
     elif leaf.kind == "list":
-        if not isinstance(value, list) or not value or not all(isinstance(item, str) and item for item in value):
-            return "must be a non-empty list of strings"
+        if not isinstance(value, list) or not (value or leaf.empty) or not all(isinstance(item, str) and item for item in value):
+            return "must be a list of strings" if leaf.empty else "must be a non-empty list of strings"
     elif leaf.kind == "on":
         if isinstance(value, str) and value:
             return None
@@ -180,7 +181,7 @@ def schema():
         if item.kind == "bool":
             return {"type": "boolean"}
         if item.kind == "list":
-            return {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+            return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": {"type": "string", "minLength": 1}}
         return {"oneOf": [{"type": "string", "minLength": 1},
                           {"type": "object", "required": ["ask"], "additionalProperties": False,
                            "properties": {"ask": {"type": "object", "minProperties": 1,
