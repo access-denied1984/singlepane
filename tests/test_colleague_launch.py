@@ -493,6 +493,29 @@ class TestCronJobAndEntries(Launching):
         assert self.reviews == [] and self.alarms
         assert colleague_reviews.claim(drafts, self.project.repo, 7, SHA, "cron")
 
+    def two_projects(self, cron_project_on=True):
+        """Project a has the entries, project b keeps its reviews with the cron job (one global job for both)."""
+        self.own_reviews()
+        self.machine.projects["b"] = project_in(self.tmp_path, "b")
+        path = self.controls_file()
+        controls.update(path, project="b", jobs={"review_colleagues": cron_project_on})
+        return path
+
+    def test_a_cron_job_another_project_keeps_on_fails_the_start_of_an_entry_and_holds_no_head(self, drafts):
+        self.cron_state("scheduled")
+        self.two_projects()
+        with pytest.raises(queue_dispatch.LaunchFailed, match="another project"):
+            self.launch("colleague_review", REF, PR)
+        assert self.reviews == [] and self.alarms and self.cron_calls == []
+        assert cli.cron_scheduled("pr-review-colleagues")      # the project on the cron job keeps working
+        assert colleague_reviews.claim(drafts, self.project.repo, 7, SHA, "cron")
+
+    def test_the_entry_starts_once_the_other_project_gives_the_cron_job_up(self):
+        self.cron_state("scheduled")
+        self.two_projects(cron_project_on=False)
+        assert self.launch("colleague_review", REF, PR) == f"review:{REF}"
+        assert not cli.cron_scheduled("pr-review-colleagues")
+
     def test_a_paused_cron_job_is_not_touched(self):
         self.own_reviews()
         self.controls_file()

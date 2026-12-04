@@ -110,7 +110,9 @@ The cron job `pr-review-colleagues` and the entries review the same heads, so on
 names `colleague_review` in its `[queue] sources`, its entries do the review and the cron job stays paused: the switch
 `review_colleagues` resumes the job only for a project that does not name the kind, every tick pauses a job that is on
 while nobody wants it (it never resumes one the owner paused), and a `colleague_review` start pauses it first and fails
-when the pause did not take, before the head is claimed. A head is taken once besides: a start claims it (`claims.json`
+when the pause did not take, before the head is claimed. The job is one for all projects: while any project keeps its reviews
+with it (the job on for that project, the kind not in its `sources`), the job stays on and the entries of every other project
+fail their start (the alarm names it) and are tried again; the project on the cron job keeps working. A head is taken once besides: a start claims it (`claims.json`
 beside the pending drafts, under a lock) and is refused when a live draft of the head is registered, when the cron job
 already writes its draft files (`<PR>-<sha>.md|.json`), or when another start holds it; the run's own draft files are
 `<PR>-<sha>-board`. The one overlap left is a cron run that was already going when the owner named the kind in `sources`:

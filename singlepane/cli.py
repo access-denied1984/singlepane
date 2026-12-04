@@ -962,9 +962,13 @@ def launch_colleague_review(machine, project, entry, notify, mode_file):
     registers with `review-draft`; the tick's `colleague_reviews.run` asks the owner and posts after his Yes."""
     pr, state_dir, own = entry["payload"], state_dir_of(project.repo), project.workflow.colleague_review
     run_id = kanban_run.review_run_id(project, pr)
-    if pause_taken_over_crons(controls_path_of_mode(mode_file), machine.projects):     # the cron job reviews the same heads: only one of the two may be on
-        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: the cron job {CRON_JOBS['review_colleagues']} is still on")
-        raise queue_dispatch.LaunchFailed(f"cron job {CRON_JOBS['review_colleagues']} could not be paused")
+    job_name, controls_path = CRON_JOBS["review_colleagues"], controls_path_of_mode(mode_file)
+    if pause_taken_over_crons(controls_path, machine.projects):     # the cron job reviews the same heads: only one of the two may be on
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: the cron job {job_name} is still on")
+        raise queue_dispatch.LaunchFailed(f"cron job {job_name} could not be paused")
+    if cron_scheduled(job_name):      # one global job: it stays on while another project keeps its reviews with it, and reviews this head too
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: the cron job {job_name} is kept on by another project")
+        raise queue_dispatch.LaunchFailed(f"cron job {job_name} is kept on by another project")
     if kanban_run.review_run_exists(project, state_dir, pr) or \
             not colleague_reviews.claim(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"], run_id):
         raise queue_dispatch.AlreadyStarted()     # the head has its run, its draft, the cron job's files, or a start that holds it
