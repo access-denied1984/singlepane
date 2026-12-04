@@ -111,3 +111,4 @@ status_prefix = "status/"            # the label prefix that encodes a task stat
 merge_method = "merge"               # merge | squash | rebase
 close_reason = "completed"           # why a merged task is closed (step `close task`); GitHub: completed | not_planned
 stack_on_blockers = true          # a task whose blocker has an open PR branches from it, and is retargeted when the blocker merges
+checks_from = "codehost"           # codehost: the code host's checks | command: the repository's `check` command run in the task's worktree | both

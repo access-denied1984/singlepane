@@ -98,7 +98,7 @@ def stacking(tracker, host, git, number, default):
     return (offered[min(offered)] if offered else default), waiting
 
 
-def read_facts(tracker, host, number, branch, base=None, git=None, stack=False):
+def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, host_checks=True):
     """The facts of task `number` and of the PR of `branch` (None: the task has no branch yet), read now. `stack`: a task
     whose blocker has an open PR is based on that PR's branch (the setting `stack_on_blockers`)."""
     task = tracker.task(number)
@@ -108,7 +108,7 @@ def read_facts(tracker, host, number, branch, base=None, git=None, stack=False):
     wanted, blocked = stacking(tracker, host, git, number, default) if stack and git is not None else (default, ())
     own = pr.base if pr else wanted
     return Facts(task=task, head=head, base=own,
-                 pr=pr.number if pr else None, checks=host.checks(head) if head else "none",
+                 pr=pr.number if pr else None, checks=host.checks(head) if head and host_checks else "none",
                  task_closed=task.state == "closed",
                  base_ahead=git.base_ahead(branch, own) if git and branch else 0,
                  conflict=git.conflict(branch) if git and branch else False, wanted=wanted, blocked=blocked)
