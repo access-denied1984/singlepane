@@ -115,7 +115,7 @@ queue = "after_current"          # after_current | end | none: where the new car
 # default: the worker writes the change, the reviewer approves it or sends it back once; a second send-back is a round
 # past the limit and the orchestrator decides. A reviewer's `escalate` reaches the orchestrator at any count. An approval
 # (`go`, `accept`) goes to the qa, which checks the same head on a stand and passes or fails it. Whether the merge waits
-# for that is `[merge] requires`; a project that wants the check after the merge sets role qa `trigger = "event"`, the
+# for that is `[merge] requires`; a project that wants the check after the merge sets role qa `trigger = "route"`, the
 # approvals' `on` to `deliver`, a `requires` without `qa:pass` and `[merge] after_merge = ["qa"]`.
 [roles.default.worker]
 brief = "roles/worker.md"

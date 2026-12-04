@@ -76,7 +76,7 @@ Rules that answer observed failures:
   `[["reviewer:go", "qa:pass"], ["orchestrator:accept", "qa:pass"]]` (a pair that names a role the project's roles lack
   is dropped from the shipped value only). A PR whose group lacks only such a role's result on its head starts that check
   (an `accept` given on the open PR, a push). A project that wants the check after the merge sets role `qa`
-  `trigger = "event"` (no `after`), the reviewer's `on.go` and the orchestrator's `on.accept` to `deliver`, a `requires`
+  `trigger = "route"` (no `after`), the reviewer's `on.go` and the orchestrator's `on.accept` to `deliver`, a `requires`
   without `qa:pass` and `[merge] after_merge = ["qa"]`: once the PR is merged the run stays `MERGED` while each listed
   role checks the merged target, in the detached checkout of exactly that commit that goes with the list; a role that
   holds a stand takes its lease for the check and releases it when the check ends, and a negative verdict follows the

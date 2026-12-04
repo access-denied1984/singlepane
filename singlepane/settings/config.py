@@ -493,16 +493,16 @@ def project_roles(name, spec, presets, repo):
 
 
 def check_after_merge(name, graph, document):
-    """Every role of `merge.after_merge` is an enabled role of the project that an event starts."""
+    """Every role of `merge.after_merge` is an enabled role of the project that no chain starts."""
     where = f"project {name}: workflow: merge.after_merge ({document.layer('merge.after_merge')})"
     for role in document.merge.after_merge:
         found = graph.roles.get(role)
         if found is None:
             raise ConfigError(f"{where} names {role!r}, which is not a role of the preset {graph.name} "
                               f"(the roles are {', '.join(graph.roles)})")
-        if found.trigger != "event":
-            raise ConfigError(f"{where} names {role!r}, a {found.trigger} role: only a role with trigger = \"event\" "
-                              "runs on a merge")
+        if found.trigger not in ("route", "event"):
+            raise ConfigError(f"{where} names {role!r}, a {found.trigger} role: only a role with trigger = \"route\" "
+                              "or \"event\" runs on a merge")
         if not found.enabled:
             raise ConfigError(f"{where} names {role!r}, which is disabled")
 
