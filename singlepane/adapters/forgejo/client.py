@@ -343,13 +343,13 @@ class WorkflowForgejo(Forgejo):
     def batch_probe(self, project):
         """`probe(flow, task, tasks)`: whether the card's work is in the batch branch of its epic, asked of the project's
         repository; a project with no local repository has no card in a batch."""
-        from ...core import batch_delivery
+        from ...core import group_delivery
 
         def probe(flow, task, tasks=None):
             epic = flow.epic_of(task, tasks)
             if epic is None or task.task_id is None or not project.repo:
                 return False
-            return batch_delivery.in_batch(project.repo, flow.batch_branch(epic), project.target,
+            return group_delivery.in_batch(project.repo, flow.batch_branch(epic), project.target,
                                            f"{task.task_id} #{task.number}")
         return probe
 

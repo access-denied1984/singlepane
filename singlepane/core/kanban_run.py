@@ -617,13 +617,13 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     else:
         retirement = False
     if batch and (batch["checker"] or retirement):
-        from . import batch_delivery, local_delivery
+        from . import batch_delivery, local_delivery, group_delivery
         if batch["checker"]:
             branch = batch["branch"]
 
         def open_checked_branch():
             local_delivery.require_checkpoints(port, number, run_id)
-            base = batch_delivery.ref_of(repo, batch["branch"]) if retirement else None
+            base = group_delivery.ref_of(repo, batch["branch"]) if retirement else None
             if batch["checker"]:
                 batch_delivery.add_checker(repo, branch, worktree)
             else:
