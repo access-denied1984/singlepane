@@ -22,7 +22,7 @@ from test_usage import LIVE_PAST_PLAN, CodexRateLimits  # noqa: E402
 
 NOW = datetime(2026, 12, 4, 6, 0, tzinfo=timezone.utc)
 LIMITS = Limits()
-CLOSED_DENY = "plan limit used, resets 07:45; credits not allowed"
+CLOSED_DENY = "plan limit used, resets 07:45 UTC; credits not allowed"
 
 _fake = CodexRateLimits("fake_codex")
 _dirs = []

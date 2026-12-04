@@ -395,7 +395,7 @@ the writer and the reviewer of an active run each holding one; `roles` limits it
 Past its plan window a Codex account goes on drawing paid credits, with both windows still filled in. The setting
 `credits = "deny" | "allow"` (shipped default `deny`; `[limits] credits` for the machine, `credits` in a `[pools.<name>]`
 table for one pool, the pool's own winning) decides whether such a pool may run: `deny` closes it until the used window
-resets (`closed: plan limit used, resets 07:45; credits not allowed`), `allow` keeps it open while credits remain
+resets (`closed: plan limit used, resets 07:45 UTC; credits not allowed`), `allow` keeps it open while credits remain
 (`open on credits`). A reached spend control closes the pool under both values; an unknown value stops the settings
 load. `status`, the limits widget and the pool choice show the windows, their reset times and this state; none of it
 is an alarm. A reply without rate limits stays an error and an alarm. Claude accounts' extra usage is unchanged.

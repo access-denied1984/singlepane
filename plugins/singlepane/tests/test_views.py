@@ -135,9 +135,9 @@ QUERIES.limits = {...POOLS, pools: [
   {pool: 'codex', label: 'C', tone: 'warn', five_hour: 100, week: 58, open: true, reason: 'on credits',
    five_hour_resets: '2026-12-04T07:45:00+00:00', week_resets: null},
   {pool: 'codex2', label: 'D', tone: 'bad', five_hour: 100, week: 58, open: false,
-   reason: 'plan limit used, resets 07:45; credits not allowed', five_hour_resets: null, week_resets: null}]};
+   reason: 'plan limit used, resets 07:45 UTC; credits not allowed', five_hour_resets: null, week_resets: null}]};
 const t = text(at(LimitsPanel));
-assert(t.includes('open on credits'), t); assert(t.includes('plan limit used, resets 07:45; credits not allowed'), t);
+assert(t.includes('open on credits'), t); assert(t.includes('plan limit used, resets 07:45 UTC; credits not allowed'), t);
 const chip = text(at(LimitsChip));
 assert(chip.includes('open on credits'), chip);
 ''')
