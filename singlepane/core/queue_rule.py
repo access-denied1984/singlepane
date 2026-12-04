@@ -140,8 +140,10 @@ def add(store, settings, kind, project, ref, payload=None, *, now):
 
 def sync(store, settings, project, wanted, *, now):
     """Makes the store's entries of `project` what the sources list now (`store.sync`), the kinds `settings.sources`
-    leave out dropped. `wanted`: `[(kind, ref, payload)]` in the source's order."""
-    return store.sync(project, tuple(queue_store.KINDS), [item for item in wanted if accepts(settings, item[0])], now=now)
+    leave out dropped, but an item a reaction asked for (`payload.origin` REACTION) is kept. `wanted`: `[(kind, ref, payload)]` in the source's order."""
+    return store.sync(project, tuple(queue_store.KINDS),
+                      [item for item in wanted if accepts(settings, item[0]) or (item[2] or {}).get("origin") == queue_store.REACTION],
+                      now=now)
 
 
 WORK_KINDS = {"pr_fixes": ("pr_fix", "comment_reply", "colleague_review"), "cards": ("card", "epic")}   # the kinds of a `controls.WORKS` entry
