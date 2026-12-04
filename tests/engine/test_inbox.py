@@ -2,12 +2,29 @@
 
 The outside is the fakes of test_run.py; the journal is a real one in a temporary folder.
 """
+import importlib.util
+import sys
+from pathlib import Path
+
 import pytest
 
 from singlepane.engine import decide, inbox, run
 from singlepane.engine.decide import Ask, Step, Workflow
 from singlepane.engine.ports import read_facts
-from test_run import LOADED, NUMBER, REPOSITORY, SCRIPT, build, drive, engine_step, journal, label
+
+def shared_fakes():
+    """The fakes of test_run.py, loaded by path: tests/engine is no package."""
+    name = "engine_test_run_fakes"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("test_run.py"))
+        sys.modules[name] = module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+fakes = shared_fakes()
+LOADED, NUMBER, REPOSITORY, SCRIPT = fakes.LOADED, fakes.NUMBER, fakes.REPOSITORY, fakes.SCRIPT
+build, drive, engine_step, journal, label = fakes.build, fakes.drive, fakes.engine_step, fakes.journal, fakes.label
 
 LIMIT_SCRIPT = {"worker": [("done", {"summary": "round %d" % i}) for i in range(4)],
                 "reviewer": [("no_go", {"findings": ["still wrong"]})] * 3}
