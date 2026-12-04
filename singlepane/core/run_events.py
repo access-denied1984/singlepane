@@ -138,6 +138,13 @@ class Handlers:
             row = without_status(row)       # the status a run that ended owes its card: `end_card`, after the handler
             if not row.do:
                 return
+            ended = context.s is not None and context.phase in ENDED
+            if ended and context.s.get("end_row_ran") == context.phase:
+                return                  # a retry of the status that is still owed: the other actions ran once
+            reactions.run(row, context)
+            if ended:
+                status_journal.save(context.state_dir, context.s, end_row_ran=context.phase)
+            return
         reactions.run(row, context)
 
     def reacted(self, record):

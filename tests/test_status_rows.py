@@ -146,9 +146,10 @@ def test_a_retry_of_a_deferred_restore_repeats_the_status_and_not_the_other_acti
     world = world_of(tmp_path, rows, phase="DECLINED", intent_at_claim="ready", last_written_status="working")
     sweep(world, Gone(gone=False))
     assert calls == ["DECLINED"] and not reload(world[1]).get("status_restored") and run_events.owes(*owed(world))
+    sweep(world, Gone(gone=False))                                    # a second sweep, the restore still deferred
+    assert calls == ["DECLINED"] and run_events.owes(*owed(world))
     tracker = Tracker("working")
-    handlers = run_events.Handlers([world[0]], lambda repo: world[1], lambda p: tracker, lambda *a, **k: None)
-    handlers.hand_back(world[0], world[1], reload(world[1]))
+    sweep(world, tracker)
     assert calls == ["DECLINED"]                                      # the restore alone was retried
     assert tracker.cards[7]["status"] == "ready" and not run_events.owes(*owed(world))
 
