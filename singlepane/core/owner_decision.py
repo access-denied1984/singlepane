@@ -15,7 +15,7 @@ import json
 import subprocess
 import sys
 
-from . import approvals, blocked_hook
+from . import approvals
 
 MARK = "Owner decision:"
 
@@ -41,7 +41,7 @@ def kanban(*args):
     return json.loads(done.stdout or "null") if json_out else done.stdout
 
 
-def run(kanban=kanban, response=approvals.response, wake=blocked_hook.post_wake):
+def run(kanban=kanban, response=approvals.response):
     """Unblocks the answered tasks; returns their ids."""
     out = []
     for item in kanban("list") or []:
@@ -53,29 +53,15 @@ def run(kanban=kanban, response=approvals.response, wake=blocked_hook.post_wake)
         blocks = [e.get("created_at") or 0 for e in shown.get("events", [])
                   if e.get("kind") in ("blocked", "block_loop_detected")]
         since = max(blocks, default=0)
-        for kind in ("split", "blocked"):
-            key = f"harness:{kind}:{item['id']}"
-            result = response(key)
-            if not result:
-                continue
-            value, note, at, link = result
-            if not at or at < since:
-                continue
+        key = f"harness:blocked:{item['id']}"
+        result = response(key)
+        if result:
+            value, note, at, _link = result
             marker = f"({key} @{at})"
-            if any(marker in (c.get("body") or "") for c in shown.get("comments", [])):
-                continue
-            if kind == "split":
-                body = (f"Split approved by owner {marker}: tracker write pending {link or ''}" if value.lower() == "yes"
-                        else f"Split declined by owner: {note or 'No reason given'} {marker}")
-                if value.lower() == "yes":
-                    wake({"event_type": blocked_hook.EVENT, "profile": (shown.get("task") or {}).get("assignee"),
-                          "extra": {"task_id": item["id"], "kind": "question", "reason": body,
-                                    "assignee": (shown.get("task") or {}).get("assignee"),
-                                    "run_id": (shown.get("task") or {}).get("current_run_id")}})
-            else:
+            if at and at >= since and not any(marker in (c.get("body") or "") for c in shown.get("comments", [])):
                 body = f"{MARK} {value.lower()}{' — ' + note if note else ''} {marker}"
-            if kanban("comment", item["id"], body) is not None:
-                shown.setdefault("comments", []).append({"body": body, "created_at": at})
+                if kanban("comment", item["id"], body) is not None:
+                    shown.setdefault("comments", []).append({"body": body, "created_at": at})
         if shown and answered(shown):
             kanban("unblock", item["id"])
             out.append(item["id"])

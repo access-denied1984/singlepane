@@ -15,6 +15,8 @@ A preset is a table of roles, `[roles.<preset>.<role>]` in `defaults/workflow.to
     verdicts     the results the role may end with, `[{name, effect}]`, `effect` positive | negative | neutral; the
                  board task's completion `metadata.verdict` must be one of them, else the attempt failed
     on           where each verdict leads: a role's name, `deliver`, `end` or `owner`; every verdict has an entry
+    requires_edits  per verdict, the card edit operations (`settings/card_edits.py`) its result must carry,
+                 `{verdict = ["narrow", "create"]}`; a result without them fails the attempt like a missing verdict
     round_limit  how many failed attempts or negative verdicts of the role are routed on before `on_limit`
     on_limit     the target after the limit, like an `on` target
 
@@ -26,6 +28,8 @@ import re
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+from . import card_edits
 
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 WORKFLOW_FILE = DEFAULTS / "workflow.toml"
@@ -40,7 +44,7 @@ ENDS = (DELIVER, END, OWNER)             # targets that are no role
 POOL_RULES = ("least_busy", "other_account")   # `assign.pick_pair`: the least busy pool; a pool other than the writer's
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
 KEYS = {"brief", "pool_rule", "model", "effort", "enabled", "stand", "trigger", "after", "verdicts", "on", "round_limit",
-        "on_limit"}
+        "on_limit", "requires_edits"}
 DEFAULT_ROUND_LIMIT = 3
 
 
@@ -64,6 +68,7 @@ class Role:
     on: dict = field(default_factory=dict)
     round_limit: int = DEFAULT_ROUND_LIMIT
     on_limit: str = OWNER
+    requires: dict = field(default_factory=dict)    # verdict -> the card edit operations its result must carry
 
     def effect(self, verdict):
         """`positive`, `negative` or `neutral`; a verdict the role does not have is neutral."""
@@ -155,6 +160,21 @@ def parse_verdicts(preset, where, verdicts):
     return tuple(names), effects
 
 
+def parse_requires(preset, where, table, verdicts):
+    """`{verdict: (operation, ...)}` of a role's `requires_edits` table."""
+    if not isinstance(table, dict):
+        raise role_error(preset, f"{where}: requires_edits is a table of verdict = [operations], not {table!r}")
+    found = {}
+    for verdict, ops in table.items():
+        if verdict not in verdicts:
+            raise role_error(preset, f"{where}: requires_edits names {verdict!r}, which is not one of its verdicts")
+        try:
+            found[verdict] = card_edits.requirement(ops)
+        except card_edits.CardEditError as error:
+            raise role_error(preset, f"{where}: requires_edits.{verdict} is {error}") from None
+    return found
+
+
 def parse_role(preset, name, spec):
     if not isinstance(spec, dict):
         raise role_error(preset, f"role {name} is a table, not {spec!r}")
@@ -197,11 +217,12 @@ def parse_role(preset, name, spec):
         if verdict not in on:
             raise role_error(preset, f"{where}: verdict {verdict} needs a route: on.{verdict} = <role> | "
                                      f"{' | '.join(ENDS)}")
+    requires = parse_requires(preset, where, spec.get("requires_edits", {}), verdicts)
     return Role(name=name, brief=brief.strip(), verdicts=verdicts, effects=effects, pool_rule=pool_rule,
                 model=spec.get("model"), effort=spec.get("effort"), enabled=spec.get("enabled", True),
                 stand=spec.get("stand", False),
                 trigger=trigger, after=spec.get("after"), on=dict(on), round_limit=limit,
-                on_limit=spec.get("on_limit", OWNER))
+                on_limit=spec.get("on_limit", OWNER), requires=requires)
 
 
 def chain(preset, parsed):
@@ -288,15 +309,27 @@ def check_briefs(graph, repo):
                                          "a shipped default")
 
 
+def edits_problem(role, verdict, metadata):
+    """Why the card edits of a result do not serve the verdict (malformed, or lacking an operation the verdict
+    requires), or None."""
+    try:
+        edits = card_edits.parse(metadata)
+    except card_edits.CardEditError as error:
+        return str(error)
+    lacking = card_edits.missing(role.requires.get(verdict, ()), edits)
+    return f"the verdict {verdict} needs card edits: {', '.join(lacking)}" if lacking else None
+
+
 def decide(graph, name, metadata, failures=0):
     """What the result of role `name` leads to. `metadata` is the completion's metadata; `failures` how many earlier
     attempts of this role failed or came back negative. A missing verdict, or one the role does not have, fails the
-    attempt: the role runs again until `round_limit` attempts have failed; the attempt that reaches it goes to the
+    attempt, and so does a result whose card edits are malformed or lack what the verdict requires
+    (`requires_edits`): the role runs again until `round_limit` attempts have failed; the attempt that reaches it goes to the
     role's `on_limit`. A verdict whose effect is negative counts as a round and routes on until the limit; every
     other verdict goes where the role's `on` says, at any count."""
     role = graph.role(name)
     verdict = metadata.get("verdict") if isinstance(metadata, dict) else None
-    if not isinstance(verdict, str) or verdict not in role.verdicts:
+    if not isinstance(verdict, str) or verdict not in role.verdicts or edits_problem(role, verdict, metadata):
         if failures + 1 >= role.round_limit:
             return replace(graph.limit(name), failed=True)
         return Outcome("retry", name, failed=True)

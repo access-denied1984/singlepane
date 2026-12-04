@@ -2,7 +2,8 @@
 
     shipped preset  <  the machine's `[defaults.workflow]`  <  the project's `[workflow]`
 
-A layer is a table of `limits.<group>.<key>`, `delivery.<key>`, `grouping.<key>` and `merge.<key>` values; the project's (and the machine's) table may also
+A layer is a table of `limits.<group>.<key>`, `delivery.<key>`, `grouping.<key>` and `merge.<key>` values and `[[reactions]]` rows
+(core/reactions.py; a layer's rows replace the rows of the same events in the layers below, no other); the project's (and the machine's) table may also
 name `preset = "<name>"`, the shipped preset the layers above it override. The presets are `defaults/workflow.toml`.
 Every key has one entry in `SCHEMA` (its check); an unknown key or a value of the wrong type stops the load with the layer
 and the key in the message. Each effective value remembers the layer it came from (`Workflow.layer`).
@@ -18,8 +19,20 @@ and the key in the message. Each effective value remembers the layer it came fro
     `grouping.order`       core/group_delivery.py: the order members merge into a group branch: `epic` (the epic's blocker order) | `number`
     `queue.*`              core/queue_rule.py: the rule that picks what starts when a slot frees, and its kinds, tiebreak,
                            intake and sources
+    `colleague_review.*`   core/queue_sources.py: which open PRs of colleagues become `colleague_review` entries (`select`:
+                           `requested_reviewer` | `any_open_pr` | `team`) and what a new head does to the queued entry of
+                           its PR (`on_head_change`: `supersede` | `keep`); `profile` pins the Hermes profile of the review run
+                           (empty: the least busy eligible account, as for cards) and `role` names the file of the
+                           config repository that holds the review role text (empty: the prompt of the cron job
+                           `pr-review-colleagues`)
     `merge.*`              core/merge_condition.py: the merge condition, what a new push does to an approval and the roles
                            that run on the merged target (`after_merge`)
+    `split.mode`           core/kanban_run.py: `ask` waits for the owner's Yes before the card edits of a result are written
+                           through the tracker port (`approvals.gate`, action `split`); `auto` writes them at once
+    `card_edits.*`         core/card_edits.py: what a `create` that names no `blocked_by` / `queue` takes: `blocked_by`
+                           (`current`: the card of the run | `none`) and `queue` (`after_current` | `end` | `none`)
+    `stop.running`         cli.py: what the owner's Stop does to running runs of the project: `finish` lets them end, `stop`
+                           ends them through the single-card stop
     `stand.*`              core/stand_route.py: who hears of a stand lease the stand cannot confirm (`on_unknown`: a
                            workflow target; `owner` today, role targets come with the role routes)
 """
@@ -28,7 +41,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..core import queue_rule
+from ..core import queue_rule, queue_sources, reactions
 
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 PRESETS_FILE = DEFAULTS / "workflow.toml"
@@ -77,6 +90,13 @@ def text(value):
     return value
 
 
+def optional_text(value):
+    """A text, or the empty one: the setting is not set."""
+    if not isinstance(value, str):
+        raise ValueError(f"a text (empty: not set), not {value!r}")
+    return value.strip()
+
+
 def backoff(value):
     if not isinstance(value, (list, tuple)) or not value or not all(_number(item) and item > 0 for item in value):
         raise ValueError(f"a non-empty list of numbers of seconds above 0, not {value!r}")
@@ -109,6 +129,16 @@ def on_reset(value):
     return value
 
 
+def role_names(value):
+    """The distinct roles of a list (`merge.after_merge`), in order; their existence is the configuration's check
+    (`config.check_after_merge`), the roles of the project being unknown here."""
+    bad = ValueError(f"a list of distinct role names such as [\"auditor\"], not {value!r}")
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) and item.strip() for item in value) \
+            or len(set(value)) != len(value):
+        raise bad
+    return tuple(value)
+
+
 def name_list(names, what, empty=False):
     """A list of distinct names out of `names` (non-empty unless `empty`)."""
     def check(value):
@@ -139,15 +169,24 @@ SCHEMA = {
     "queue.tiebreak": choice(*queue_rule.TIEBREAKS),
     "queue.intake": choice(*queue_rule.INTAKES),
     "queue.sources": name_list(queue_rule.KIND_NAMES, "kinds", empty=True),
+    "colleague_review.select": choice(*queue_sources.SELECTS),
+    "colleague_review.on_head_change": choice(*queue_sources.HEAD_CHANGES),
+    "colleague_review.profile": optional_text,
+    "colleague_review.role": optional_text,
     "merge.mode": choice("ask", "auto"),
     "merge.approver": choice("github", "run"),
     "merge.requires": requires,
     "merge.after_merge": role_names,
     "merge.after_push": choice("reset", "keep_if_clean_base_merge"),
     "merge.on_reset": on_reset,
+    "split.mode": choice("ask", "auto"),
+    "card_edits.blocked_by": choice("current", "none"),
+    "card_edits.queue": choice("after_current", "end", "none"),
     "stand.on_unknown": choice("owner"),
+    "stop.running": choice("finish", "stop"),
 }
 PATHS = tuple(SCHEMA)
+REACTIONS = "reactions"     # the `[[reactions]]` rows (core/reactions.py): a list of tables, not a value of `SCHEMA`
 SECTIONS = {".".join(path.split(".")[:n]) for path in PATHS for n in range(1, len(path.split(".")))}
 
 
@@ -158,7 +197,9 @@ def flatten(table, layer, prefix=""):
     found = {}
     for key, value in table.items():
         path = f"{prefix}.{key}" if prefix else key
-        if path in SECTIONS:
+        if path == REACTIONS:
+            found[path] = reactions.parse(value, layer)
+        elif path in SECTIONS:
             found.update(flatten(value, layer, path))
         elif path in SCHEMA:
             try:
@@ -176,7 +217,8 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "delivery", "grouping", "queue", "merge", "stand"):
+        self.reactions = self.values.pop(REACTIONS, ())
+        for root in ("limits", "delivery", "grouping", "queue", "colleague_review", "merge", "split", "card_edits", "stand", "stop"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):
@@ -250,6 +292,8 @@ def build(machine=None, project=None, project_name=None, presets=None):
     layers = dict.fromkeys(values, PRESET_LAYER.format(name=named))
     for layer, table in ((machine_layer, machine), *(((project_layer, project),) if project_name else ())):
         found = flatten({key: value for key, value in table.items() if key != "preset"}, layer)
+        if REACTIONS in found:      # a layer's rows replace the rows of the same events only
+            found[REACTIONS] = reactions.overlay(values.get(REACTIONS, ()), found[REACTIONS])
         values.update(found)
         layers.update(dict.fromkeys(found, layer))
     short = values["limits.events.max_failures"] - 1 - len(values["limits.events.backoff"])

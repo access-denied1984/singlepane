@@ -132,12 +132,30 @@ class Loaded(unittest.TestCase):
         a = self.load(a='[workflow.merge]\non_reset = "qa:full"\nafter_push = "reset"\n').projects["a"].workflow
         self.assertEqual((a.merge.on_reset, a.merge.after_push), ("qa:full", "reset"))
 
+    EVENT_ROLES = """
+[roles.writer]
+brief = "roles/worker.md"
+verdicts = [{ name = "done", effect = "positive" }]
+on = { done = "checker" }
+[roles.checker]
+brief = "roles/reviewer.md"
+after = "writer"
+verdicts = [{ name = "go", effect = "positive" }]
+on = { go = "deliver" }
+[roles.qa]
+brief = "roles/qa.md"
+stand = true
+trigger = "event"
+verdicts = [{ name = "pass", effect = "positive" }, { name = "fail", effect = "negative" }]
+on = { pass = "deliver", fail = "owner" }
+"""
+
     def test_after_merge_is_a_list_of_role_names_and_may_be_empty(self):
-        a = self.load(a='[workflow.merge]\nafter_merge = ["qa"]\n').projects["a"].workflow
+        a = self.load(a=self.EVENT_ROLES + '[workflow.merge]\nafter_merge = ["qa"]\n').projects["a"].workflow
         self.assertEqual((a.merge.after_merge, a.layer("merge.after_merge")), (("qa",), "project a"))
         for bad in ('"qa"', '[1]', '["QA"]', '[""]', '["qa", "qa"]'):
             with self.subTest(bad=bad), self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.after_merge"):
-                self.load(a=f'[workflow.merge]\nafter_merge = {bad}\n')
+                self.load(a=self.EVENT_ROLES + f'[workflow.merge]\nafter_merge = {bad}\n')
 
     def test_stand_on_unknown_defaults_to_the_owner_and_takes_no_other_target_yet(self):
         document = self.load().projects["a"].workflow

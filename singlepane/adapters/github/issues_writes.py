@@ -229,29 +229,6 @@ class Writes:
         self.change(number, "POST", f"/issues/{number}/assignees", {"assignees": [assignee]},
                     lambda r: mine in {a["login"].lower() for a in r["assignees"]}, "assign")
 
-    def block(self, blocker, blocked):
-        """`blocker` blocks `blocked` (GitHub issue dependencies); repeating the call writes nothing."""
-        blocker, blocked = self.number_of(blocker), self.number_of(blocked)
-        if blocker == blocked:
-            raise refusal(f"#{blocked} cannot block itself")
-        blocking = self.read(blocker)
-        self.read(blocked)
-        self.forget()
-        if blocker in [row["number"] for row in self.deps(blocked) if self.local(row)]:
-            return
-        what = f"the dependency of #{blocked} on #{blocker}"
-        try:
-            self.send("POST", f"/issues/{blocked}/dependencies/blocked_by", {"issue_id": blocking["id"]})
-        except GitHubError as error:
-            if error.write != "unknown":
-                raise
-            if blocker not in [row["number"] for row in self.deps(blocked) if self.local(row)]:
-                raise GitHubError(f"GitHub Issues: {what} has an unknown effect (the read-back does not show it)",
-                                  error.status, error.reason, "unknown") from None
-            return
-        if blocker not in [row["number"] for row in self.deps(blocked) if self.local(row)]:
-            raise mismatch(f"{what} was accepted but the read-back differs")
-
     def rename(self, number, title):
         number = self.number_of(number)
         self.text(title=title)

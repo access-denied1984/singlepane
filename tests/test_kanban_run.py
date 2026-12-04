@@ -197,7 +197,8 @@ class KanbanRun(unittest.TestCase):
         self.assertIn("## Scope\n- Make X fast.", body)
         self.assertIn('reviewer "reviewer"', body)
         self.assertIn("Never push", body)
-        self.assertIn("Split needed:", body)          # a too big card stops before code, for the architect
+        self.assertIn("verdict `split`", body)          # a too big card stops before code, for the architect
+        self.assertIn("never block it", body)
         self.assertIn("Run the tests with make test.", body)
         self.assertEqual((s["phase"], s["tasks"]), ("RUNNING", ["t_1"]))
 
@@ -1445,7 +1446,7 @@ class KanbanRun(unittest.TestCase):
         self.shipped_roles(requires=[["reviewer:go"], ["orchestrator:accept"]], after_merge=["qa"])
         graph = self.project.roles
         roles = {**graph.roles}
-        roles["qa"] = replace(roles["qa"], trigger="route", after=None)
+        roles["qa"] = replace(roles["qa"], trigger="event", after=None)
         roles["reviewer"] = replace(roles["reviewer"], on={**roles["reviewer"].on, "go": "deliver"})
         roles["orchestrator"] = replace(roles["orchestrator"], on={**roles["orchestrator"].on, "accept": "deliver"})
         self.project = replace(self.project, roles=role_data.Graph(graph.name, roles))
@@ -1463,10 +1464,10 @@ class KanbanRun(unittest.TestCase):
         self.after_merge_roles()
         kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
         self.condition_sweep()
-        target = git(self.repo, "rev-parse", "refs/remotes/origin/master")
+        target = self.advance_origin()
         self.sweep_with({"state": "MERGED"}, "go")
         s = kanban_run.load(self.state_dir, "nt-7")
-        self.assertEqual((s["phase"], s["merged_into"]), ("MERGED", "master"))
+        self.assertEqual((s["phase"], s["after_merge"]["base"], s["after_merge"]["at"]), ("MERGED", "master", target))
         [created] = self.qa_tasks()
         body = created[created.index("--body") + 1]
         self.assertIn(target, body)
@@ -1475,22 +1476,24 @@ class KanbanRun(unittest.TestCase):
         self.qa_done(None, "pass", target)
         self.sweep_with({"state": "MERGED"}, "go")
         s = kanban_run.load(self.state_dir, "nt-7")
-        self.assertEqual((s["after_merge"]["qa"]["verdict"], s["after_merge"]["qa"]["head"]), ("pass", target))
+        self.assertEqual((s["phase"], s["step"]["name"], s.get("after_merge"), s.get("route_wait")), ("MERGED", "run_end", None, None))
+        self.assertEqual([d["verdict"] for d in s["decisions"] if d["role"] == "qa"], ["pass"])
         self.assertEqual(self.stand.released, ["s-1"])
         self.sweep_with({"state": "MERGED"}, "go")
         self.assertEqual(len(self.qa_tasks()), 1)                       # nothing is checked twice
 
-    def test_a_fail_after_the_merge_is_told_to_the_owner_and_the_stand_is_released(self):
+    def test_a_fail_after_the_merge_follows_the_role_and_the_stand_is_released(self):
         self.opened_run()
         self.after_merge_roles()
         kanban_run.accept_head(self.state_dir, "nt-7", self.HEAD)
         self.condition_sweep()
-        target = git(self.repo, "rev-parse", "refs/remotes/origin/master")
+        target = self.advance_origin()
         self.sweep_with({"state": "MERGED"}, "go")
         self.qa_done(None, "fail", target, evidence=["the door stays shut"])
         self.sweep_with({"state": "MERGED"}, "go")
-        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["after_merge"]["qa"]["verdict"], "fail")
-        self.assertEqual([text for text in self.sent if "the door stays shut" in str(text)].__len__(), 1)
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual((s["phase"], s.get("after_merge")), ("RUNNING", None))     # `fail` leads to the worker
+        self.assertIn("the door stays shut", "".join(str(task) for task in self.creates_for("worker")[-1]))
         self.assertEqual(self.stand.released, ["s-1"])
 
     def test_a_project_whose_roles_have_no_qa_keeps_the_shipped_requirement_without_it(self):
@@ -1605,9 +1608,10 @@ class KanbanRun(unittest.TestCase):
         """A commit on the remote's target that the project's clone does not have: what the PR's merge made."""
         other = self.dir / "other"
         git(self.dir, "clone", "-q", str(self.dir / "origin.git"), str(other))
+        git(other, *ID, "merge", "-q", "--no-ff", "-m", "merge of the PR", self.HEAD)
         (other / "x.py").write_text("x = 3\n")
         git(other, "add", "x.py")
-        git(other, *ID, "commit", "-q", "-m", "merge of the PR")
+        git(other, *ID, "commit", "-q", "-m", "after the merge of the PR")
         git(other, "push", "-q", "origin", "master")
         return git(other, "rev-parse", "HEAD")
 
@@ -1629,7 +1633,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(git(self.repo, "rev-parse", "--abbrev-ref", "HEAD"), "master")
         self.qa_done(None, "pass", target)
         self.sweep_with({"state": "MERGED"}, "go")
-        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["after_merge"]["qa"]["verdict"], "pass")
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-7")["phase"], "MERGED")
         self.assertFalse(Path(tree).exists())                               # the tree goes with the check
 
     def test_after_merge_does_not_check_a_target_it_could_not_fetch(self):
@@ -1644,7 +1648,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.qa_tasks(), [])
         self.assertEqual(self.stand.calls, [])
         s = kanban_run.load(self.state_dir, "nt-7")
-        self.assertEqual((s["phase"], s.get("after_merge_head")), ("MERGED", None))
+        self.assertEqual((s["phase"], s["after_merge"]["at"]), ("MERGED", None))
         git(self.repo, "remote", "set-url", "origin", origin)
         self.sweep_with({"state": "MERGED"}, "go")                          # tried again by the next pass
         [created] = self.qa_tasks()

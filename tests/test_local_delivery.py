@@ -31,7 +31,7 @@ from singlepane import cli  # noqa: E402
 from singlepane.settings import config  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 from test_qa_step import RESOURCES, SCOPE, POLICY, Board as QaBoard, Server as AllocationServer  # noqa: E402
-from test_kanban_run import FAKE_HERMES, ID, git  # noqa: E402
+from test_kanban_run import FAKE_HERMES, ID, git, plain_graph  # noqa: E402
 
 REFERENCE = "ACME-TRACKER-HARNESS.7 #7"
 CARD = "## Problem\nX is slow.\n\n## Intended result\nX is fast."
@@ -148,7 +148,7 @@ class LocalCase(unittest.TestCase):
         self.state_dir = self.dir / "state"
         self.project = Project(name="p", repo=str(self.repo), key="acme", target="master", delivery="local",
                                prepare="touch prepared.flag", verify="test -f ok.flag",
-                               identity="anon <anon@localhost>", utc=True)
+                               identity="anon <anon@localhost>", utc=True, roles=plain_graph())
         self.port = FakeHandoff()
         self.tracker = FakeTracker(self.port)
         self.sent = []
