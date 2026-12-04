@@ -17,7 +17,16 @@ actions = ["retry", "stop"]
 
 [queue]
 parallel = 2                     # tasks running at once
-mode = "always"                  # always | schedule | pause
+mode = "always"                  # always | schedule | pause: pause starts nothing new and lets a running task finish its step
+schedule = []                    # mode schedule: the windows work may start in, local time, e.g. ["22:00-07:00"]
+order = []                       # the owner's order, e.g. ["acme/app#12", "acme/app#9"]: tasks and epics; the others follow as the tracker lists them
+
+# The daemon (`singlepane engine daemon`): what it reads and when. Seconds.
+[daemon]
+poll_interval = 60               # the trackers and code hosts are read; a task whose facts changed is woken
+safety_interval = 3600           # the rare pass that wakes every task, whatever changed
+watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at
+failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries
 
 [providers.claude]
 kind = "subscription"            # subscription | api_key | local

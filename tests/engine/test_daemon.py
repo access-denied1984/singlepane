@@ -1,0 +1,512 @@
+"""`engine daemon`: the queue, the changes that wake one task, the modes, and the give-up after N failures of one step.
+
+The outside is fakes (a tracker with a task list, an agent whose processes the test ends); the steps are a script that
+writes the journal the way `run.step` does; the journal is a real one in a temporary folder.
+"""
+import fcntl
+import itertools
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from singlepane import cli
+from singlepane.engine import daemon, inbox, run, settings
+from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
+from singlepane.engine.decide import Wait, Step
+from singlepane.engine.journal import Journal
+from singlepane.engine.ports import Task
+from singlepane.engine.run import Outcome
+
+REPOSITORY = "demo"
+
+
+class Inline:
+    """A pool that runs a step at once, in the caller."""
+
+    def submit(self, function, *args):
+        from concurrent.futures import Future
+        future = Future()
+        try:
+            future.set_result(function(*args))
+        except BaseException as error:      # the future carries it, as a thread pool's does
+            future.set_exception(error)
+        return future
+
+
+class FakeAgent:
+    def __init__(self):
+        self.state = {}
+
+    def poll(self, handle):
+        return self.state.get(handle, UNKNOWN)
+
+
+class FakeTracker:
+    def __init__(self):
+        self.tasks = {}                 # number -> Task
+
+    def add(self, number, status="queue", state="open"):
+        self.tasks[number] = Task(number, f"task {number}", state, status, f"https://t/{number}", "")
+
+    def task(self, number):
+        return self.tasks[number]
+
+    def queue_candidates(self):
+        return [t for t in self.tasks.values() if t.state == "open" and t.status == "queue"]
+
+
+class FakeHost:
+    def pr_for_branch(self, branch): return None
+    def branch_head(self, branch): return None
+    def default_branch(self): return "main"
+    def checks(self, head): return "none"
+
+
+class FakeGit:
+    def branch(self, task): return f"feat/sp-{task.number}/x"
+    def base_ahead(self, branch): return 0
+    def conflict(self, branch): return False
+
+
+class Machine:
+    """A temporary machine: its machine.toml, its engine.toml, the daemon's state and the world the fakes share."""
+
+    def __init__(self, root, engine_toml=""):
+        self.root, self.state = root, root / "state"
+        self.machine = root / "machine.toml"
+        self.machine.write_text("")
+        self.engine_file = root / "engine.toml"
+        self.set(engine_toml)
+        self.tracker, self.agent, self.host, self.git = FakeTracker(), FakeAgent(), FakeHost(), FakeGit()
+        self.calls, self.time = [], 1000.0
+        self.clock_now = datetime(2026, 12, 4, 12, 0)
+        self.behaviour = self.script
+
+    def set(self, text):
+        self.engine_file.write_text(f'[repositories.{REPOSITORY}]\ntracker = "github:acme/demo"\n' + text)
+        stamp = os.stat(self.engine_file).st_mtime_ns + 10 ** 9      # a rewrite within one clock tick still shows
+        os.utime(self.engine_file, ns=(stamp, stamp))
+
+    def connect(self, loaded, repository):
+        return run.Engine(loaded, repository, self.tracker, self.host, self.git, self.agent, state=self.state)
+
+    def step(self, engine, number):
+        self.calls.append(number)
+        return self.behaviour(engine, number)
+
+    def script(self, engine, number):
+        """A task: a worker agent starts, runs, is recorded `done`; then the owner is waited for."""
+        journal = Journal(engine.repository, number, engine.state)
+        entries = journal.read()
+        begun = run.unfinished(entries)
+        if "worker" in begun:
+            handle = begun["worker"][-1]["handle"]
+            if self.agent.poll(handle) == RUNNING:
+                return Outcome(Wait("worker"), None, f"agent {handle} is running")
+            journal.append({"step": "worker", "result": "done", "head": "h1", "source": "role"})
+            return Outcome(Step("worker"), "done")
+        if any(e.get("step") == "worker" for e in entries):
+            return Outcome(Wait("owner yes on merge"))
+        handle = f"agent-{number}"
+        journal.append({"started": "worker", "handle": handle, "source": "engine"})
+        self.agent.state[handle] = RUNNING
+        return Outcome(Step("worker"), "started")
+
+    def daemon(self, **options):
+        found = daemon.Daemon(self.machine, state=self.state, connect=self.connect, step=self.step, pool=Inline(),
+                              clock=lambda: self.time, now=lambda: self.clock_now, log=lambda text: None, **options)
+        return found
+
+    def journal(self, number):
+        return Journal(REPOSITORY, number, self.state)
+
+    def finish(self, number):
+        self.agent.state[f"agent-{number}"] = FINISHED
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    return Machine(tmp_path, "[queue]\nparallel = 1\n")
+
+
+# ---- the queue: parallel
+
+def test_two_queued_tasks_with_parallel_one_the_second_starts_after_the_first_ends(machine):
+    machine.tracker.add(1)
+    machine.tracker.add(2)
+    found = machine.daemon()
+    found.tick()
+    assert machine.calls == [1]                     # the first one runs; the second waits for the slot
+    found.tick()
+    found.tick()
+    assert machine.calls == [1]
+    machine.finish(1)
+    found.tick()                                    # the agent exit wakes task 1: it is recorded, then it waits for the owner
+    assert machine.calls == [1, 1, 1, 2]            # task 1 left the slot: task 2 starts
+    assert [e["step"] for e in machine.journal(1).read() if "step" in e] == ["worker"]
+
+
+def test_parallel_two_starts_both_at_once(machine):
+    machine.set("[queue]\nparallel = 2\n")
+    machine.tracker.add(1)
+    machine.tracker.add(2)
+    machine.tracker.add(3)
+    machine.daemon().tick()
+    assert machine.calls == [1, 2]
+
+
+def test_the_queue_goes_in_the_owners_order(machine):
+    machine.set('[queue]\nparallel = 1\norder = ["demo#3", "demo#1"]\n')
+    for number in (1, 2, 3):
+        machine.tracker.add(number)
+    found = machine.daemon()
+    found.tick()
+    assert machine.calls == [3]
+    assert found.order() == ["demo#3", "demo#1", "demo#2"]      # the listed ones first, the rest as the tracker gives them
+
+
+def test_a_task_already_begun_goes_before_a_queued_one_whatever_the_order(machine):
+    machine.set("[queue]\nparallel = 1\n")
+    for number in (1, 2):
+        machine.tracker.add(number)
+    found = machine.daemon()
+    found.tick()                                    # task 1 runs
+    machine.finish(1)
+    machine.set('[queue]\nparallel = 1\norder = ["demo#2", "demo#1"]\n')
+    found.tick()
+    assert machine.calls[:3] == [1, 1, 1]           # it is finished before the owner's first queued one is started
+    assert machine.calls[3] == 2
+
+
+# ---- the queue: modes
+
+def test_pause_starts_nothing_new(machine):
+    machine.set('[queue]\nmode = "pause"\n')
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    found.tick()
+    assert machine.calls == []
+    machine.set('[queue]\nmode = "always"\n')
+    found.tick()
+    assert machine.calls == [1]
+
+
+def test_pause_lets_a_running_task_finish_its_step_and_no_more(machine):
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()                                    # the worker agent runs
+    machine.set('[queue]\nmode = "pause"\n')
+    found.tick()
+    assert machine.calls == [1]                     # the settings changed; the agent runs on, nothing is touched
+    machine.finish(1)
+    found.tick()
+    assert machine.calls == [1, 1]                  # its step is finished and recorded ...
+    assert [e["step"] for e in machine.journal(1).read() if "step" in e] == ["worker"]
+    found.tick()
+    assert machine.calls == [1, 1]                  # ... and the next step is not begun
+    machine.set('[queue]\nmode = "always"\n')
+    found.tick()
+    assert machine.calls == [1, 1, 1]
+
+
+@pytest.mark.parametrize("hour, started", [(23, True), (3, True), (12, False)])
+def test_schedule_starts_work_only_inside_a_window(machine, hour, started):
+    machine.set('[queue]\nmode = "schedule"\nschedule = ["22:00-07:00"]\n')
+    machine.clock_now = datetime(2026, 12, 4, hour, 30)
+    machine.tracker.add(1)
+    machine.daemon().tick()
+    assert (machine.calls == [1]) is started
+
+
+def test_a_schedule_window_must_be_hours_and_minutes(machine):
+    machine.set('[queue]\nschedule = ["night"]\n')
+    with pytest.raises(settings.SettingsError, match="schedule"):
+        settings.load(None, machine.machine)
+
+
+# ---- the changes that wake a task
+
+def test_a_poll_wakes_only_the_task_that_changed(machine):
+    machine.set("[queue]\nparallel = 3\n[daemon]\nsafety_interval = 100000000\n")
+    for number in (1, 2):
+        machine.tracker.add(number)
+    found = machine.daemon()
+    found.tick()
+    machine.finish(1)
+    machine.finish(2)
+    found.tick()
+    before = list(machine.calls)
+    found.tick()
+    assert machine.calls == before                  # nothing changed: no step
+    machine.time += 10 ** 6
+    found.tick()
+    assert machine.calls == before                  # a poll that finds the same facts wakes nobody
+    machine.tracker.add(2, status="blocked")        # task 2's status changes on GitHub
+    machine.time += 10 ** 6
+    found.tick()
+    assert machine.calls == before + [2]
+
+
+def test_the_poll_waits_for_its_interval(machine):
+    machine.set("[queue]\nparallel = 2\n[daemon]\npoll_interval = 60\n")
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    machine.tracker.add(2)
+    machine.time += 59
+    found.tick()
+    assert machine.calls == [1]                     # the new task is not seen yet
+    machine.time += 2
+    found.tick()
+    assert machine.calls == [1, 2]
+
+
+def test_an_agent_that_exits_wakes_its_task(machine):
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    assert machine.calls == [1]
+    machine.finish(1)
+    found.tick()
+    assert machine.calls[1] == 1 and machine.journal(1).read()[-1]["step"] == "worker"
+
+
+def test_an_inbox_answer_signals_the_daemon_which_wakes_that_task_only(machine):
+    machine.set("[queue]\nparallel = 3\n")
+    for number in (1, 2):
+        machine.tracker.add(number)
+    found = machine.daemon()
+    found.tick()
+    machine.finish(1)
+    machine.finish(2)
+    found.tick()
+    before = list(machine.calls)
+    daemon.wake(machine.state, f"{REPOSITORY}#2")
+    found.tick()
+    assert machine.calls == before + [2]
+    found.tick()
+    assert machine.calls == before + [2]            # the signal is used once
+
+
+def test_a_changed_settings_file_wakes_the_tasks_with_the_new_settings(machine):
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    machine.finish(1)
+    found.tick()
+    before = len(machine.calls)
+    machine.set("[queue]\nparallel = 5\n")
+    found.tick()
+    assert len(machine.calls) == before + 1 and found.loaded.value("queue.parallel") == 5
+
+
+def test_broken_settings_keep_the_old_ones_and_are_logged(machine):
+    machine.tracker.add(1)
+    lines = []
+    found = machine.daemon()
+    found.log = lines.append
+    found.tick()
+    machine.set("[queue]\nparallel = 0\n")
+    found.tick()
+    assert found.loaded.value("queue.parallel") == 1 and any("parallel" in line for line in lines)
+
+
+def test_the_safety_pass_wakes_every_task_after_its_interval(machine):
+    machine.set("[queue]\nparallel = 2\n[daemon]\nsafety_interval = 600\n")
+    for number in (1, 2):
+        machine.tracker.add(number)
+    found = machine.daemon()
+    found.tick()
+    machine.finish(1)
+    machine.finish(2)
+    found.tick()
+    before = list(machine.calls)
+    machine.time += 599
+    found.tick()
+    assert machine.calls == before
+    machine.time += 2
+    found.tick()
+    assert sorted(machine.calls[len(before):]) == [1, 2]
+
+
+# ---- failing the same step again and again
+
+def failing(machine, kind):
+    def behaviour(engine, number):
+        journal = Journal(engine.repository, number, engine.state)
+        journal.append({"started": "merge", "source": "engine"})
+        if kind == "raise":
+            raise OSError("GitHub is down")
+        journal.append({"aborted": "merge", "reason": "the head moved", "source": "engine"})
+        return Outcome(Step("merge"), None, "the head moved")
+    machine.behaviour = behaviour
+
+
+@pytest.mark.parametrize("kind", ["aborted", "raise"])
+def test_the_same_step_failing_n_times_is_an_inbox_entry_not_a_retry_loop(machine, kind):
+    machine.set("[daemon]\nfailures = 3\n")
+    machine.tracker.add(1)
+    failing(machine, kind)
+    found = machine.daemon()
+    for _ in range(10):
+        found.tick()
+        machine.time += 61                          # a failed step is tried again at the next poll
+    assert machine.calls == [1, 1, 1]
+    asked = inbox.open_ask(machine.journal(1).read())
+    assert asked["asked"] == "merge: gave up" and asked["source"] == "daemon" and asked["reason"]
+    machine.time += 10 ** 6
+    found.tick()                                    # not even a poll or a safety pass makes it try again
+    assert machine.calls == [1, 1, 1]
+
+
+def test_the_entry_offers_retry_and_stop_and_a_retry_answer_lets_the_daemon_go_on(machine):
+    machine.set("[daemon]\nfailures = 2\n")
+    machine.tracker.add(1)
+    failing(machine, "aborted")
+    found = machine.daemon()
+    for _ in range(5):
+        found.tick()
+        machine.time += 61
+    engine = machine.connect(found.loaded, REPOSITORY)
+    item = inbox.find(engine, 1)
+    assert item.step == "merge: gave up" and item.options == ["retry", "stop"]
+    machine.behaviour = machine.script
+    inbox.record(engine, 1, "retry")
+    daemon.wake(machine.state, f"{REPOSITORY}#1")
+    found.tick()
+    assert machine.calls[-1] == 1 and len(machine.calls) == 3
+
+
+def test_a_success_between_failures_starts_the_count_again(machine):
+    entries = [{"aborted": "merge"}, {"step": "merge", "result": "ok"}, {"aborted": "merge"}, {"started": "merge"}]
+    assert daemon.failures(entries, "merge") == 1
+    assert daemon.failures(entries + [{"error": "merge"}], "merge") == 2
+    assert daemon.failures(entries + [{"step": "merge", "result": "failed"}], "merge") == 2
+    assert daemon.failures(entries + [{"step": "x", "result": "answer", "source": "owner"}], "merge") == 0
+
+
+def test_one_task_failing_does_not_stop_the_others(machine):
+    machine.set("[queue]\nparallel = 2\n[daemon]\nfailures = 2\n")
+    for number in (1, 2):
+        machine.tracker.add(number)
+    broken = machine.script
+
+    def behaviour(engine, number):
+        if number == 1:
+            raise OSError("down")
+        return broken(engine, number)
+    machine.behaviour = behaviour
+    found = machine.daemon()
+    for _ in range(4):
+        found.tick()
+        machine.time += 61
+    assert 2 in machine.calls and machine.journal(2).read()
+
+
+# ---- the commands
+
+def test_the_unit_runs_the_daemon_of_this_machines_settings():
+    text = daemon.unit_text(Path("/home/x/machine.toml"), python="/usr/bin/python3", path="/home/x/.local/bin:/usr/bin")
+    assert "ExecStart=/usr/bin/python3 -m singlepane --config /home/x/machine.toml engine daemon" in text
+    assert "Restart=on-failure" in text and "WantedBy=default.target" in text
+    assert "PATH=/home/x/.local/bin:/usr/bin" in text           # the agents' commands (hermes) are found
+
+
+def test_install_writes_the_unit_and_installs_nothing(machine, tmp_path, capsys, monkeypatch):
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a))
+    code = cli.run(["--config", str(machine.machine), "engine", "install", "--unit-dir", str(tmp_path / "units")])
+    unit = tmp_path / "units" / "singlepane-engine.service"
+    assert code == 0 and unit.is_file() and "engine daemon" in unit.read_text()
+    assert calls == [] and "systemctl --user" in capsys.readouterr().out
+
+
+def test_the_answer_signals_the_daemon_instead_of_running_a_step_when_it_runs(machine, monkeypatch, capsys):
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    machine.finish(1)
+    found.tick()
+    machine.journal(1).append({"asked": "owner yes on merge", "options": {}, "head": "h1", "source": "engine"})
+    monkeypatch.setattr(cli, "engine_of", lambda args: (machine.connect(found.loaded, REPOSITORY), 1))
+    monkeypatch.setattr(run, "step", lambda *a: pytest.fail("the answer ran a step itself"))
+    with daemon.serving(machine.state):             # the daemon holds its lock
+        assert daemon.running(machine.state)
+        code = cli.run(["--config", str(machine.machine), "engine", "answer", f"{REPOSITORY}#1", "yes"])
+    assert code == 0 and "daemon" in capsys.readouterr().out
+    assert machine.journal(1).read()[-1]["result"] == "yes"
+    assert not daemon.running(machine.state)
+    assert daemon.wakes(machine.state) == [f"{REPOSITORY}#1"]
+
+
+def test_a_second_daemon_is_refused(machine):
+    with daemon.serving(machine.state):
+        with pytest.raises(daemon.AlreadyRunning):
+            with daemon.serving(machine.state):
+                pass
+
+
+def test_tasks_show_the_step_since_when_the_last_agent_output_and_the_pr(machine):
+    machine.tracker.add(1)
+    machine.tracker.add(2)
+    found = machine.daemon()
+    found.tick()                                    # parallel 1: task 1 runs, task 2 waits in the queue
+    journal = machine.journal(1)
+    journal.append({"step": "reviewer", "result": "no_go", "data": {"findings": ["a"]}, "head": "h1", "source": "role"})
+    rows = daemon.task_rows(found.loaded, found.engines(), machine.state)
+    by_ref = {row.reference: row for row in rows}
+    one, two = by_ref[f"{REPOSITORY}#1"], by_ref[f"{REPOSITORY}#2"]
+    assert one.last_output.startswith("reviewer: no_go") and "findings" in one.last_output
+    assert one.since and one.pr == "none" and two.step == "queued" and two.since == ""
+    text = "\n".join(daemon.render_tasks(rows))
+    assert f"{REPOSITORY}#1" in text and "since" in text and "pr:" in text
+
+
+def test_the_queue_lists_tasks_in_order_with_the_mode_and_parallel(machine):
+    machine.set('[queue]\nparallel = 1\norder = ["demo#2"]\n')
+    for number in (1, 2):
+        machine.tracker.add(number)
+    found = machine.daemon()
+    found.tick()
+    lines = daemon.render_queue(found.loaded, daemon.task_rows(found.loaded, found.engines(), machine.state))
+    assert lines[0] == "mode: always  parallel: 1  running: 1"
+    assert lines[1].split()[:2] == ["1.", "demo#2"] and lines[2].split()[:2] == ["2.", "demo#1"]
+    assert "running" in lines[1]
+
+
+def test_the_shipped_settings_hold_every_number_the_daemon_uses():
+    loaded = settings.load(None, "/nonexistent/machine.toml")
+    for key in ("daemon.poll_interval", "daemon.safety_interval", "daemon.watch_interval", "daemon.failures"):
+        assert isinstance(loaded.value(key), int) and loaded.value(key) >= 1
+    assert loaded.value("queue.schedule") == [] and loaded.value("queue.order") == []
+
+
+# ---- with the real step: a queued task moves to an open PR and stops at the merge question
+
+def test_a_queued_task_moves_to_the_merge_question_with_no_command(tmp_path, monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("engine_test_run_fakes", Path(__file__).with_name("test_run.py"))
+    fakes = importlib.util.module_from_spec(spec)
+    sys.modules["engine_test_run_fakes"] = fakes
+    spec.loader.exec_module(fakes)
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    world, agent, engine = fakes.build(tmp_path, fakes.SCRIPT, running=1)
+    engine.tracker.queue_candidates = lambda: [engine.tracker.task(fakes.NUMBER)]
+    (tmp_path / "machine.toml").write_text("")
+    (tmp_path / "engine.toml").write_text(f'[repositories.{fakes.REPOSITORY}]\ntracker = "github:acme/demo"\n')
+    found = daemon.Daemon(tmp_path / "machine.toml", state=tmp_path / "state", connect=lambda loaded, repository: engine,
+                          pool=Inline(), log=lambda text: None)
+    for _ in range(40):
+        found.tick()
+        if world.created:
+            break
+    assert world.created == 1 and world.status == "taken"          # the PR is open, nobody ran a command
+    found.tick()
+    assert fakes.journal(tmp_path).read()[-1].get("asked") == "owner yes on merge" and not world.merged
+    assert [m["role"] for m in agent.started] == ["worker", "reviewer", "worker", "reviewer"]

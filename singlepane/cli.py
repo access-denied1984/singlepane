@@ -2063,7 +2063,13 @@ def run_engine_answer(args):
         engine, number = engine_of(args)
         if engine is None:
             return 2
-        print(engine_run.render(inbox.answer(engine, number, args.option, args.text)))
+        from .engine import daemon
+        if daemon.running(engine.state):        # the daemon moves the task on, under its queue
+            inbox.record(engine, number, args.option, args.text)
+            daemon.wake(engine.state, args.reference)
+            print(f"answered {args.reference}: the daemon moves it on")
+        else:
+            print(engine_run.render(inbox.answer(engine, number, args.option, args.text)))
     except inbox.AnswerError as error:
         print(f"engine: {error}", file=sys.stderr)
         return 2
@@ -2091,6 +2097,43 @@ def run_engine_chat(args):
     return subprocess.run(argv).returncode
 
 
+def run_engine_daemon(args):
+    """`engine daemon`: keep the queue, notice changes and move workflows on, in the foreground until stopped."""
+    from .engine import daemon, settings
+    from .ports.tracker import TrackerError
+    try:
+        daemon.run_daemon(args.config)
+    except daemon.AlreadyRunning as error:
+        print(error, file=sys.stderr)
+        return 1
+    except (settings.SettingsError, TrackerError, OSError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def run_engine_install(args):
+    """`engine install`: write the user systemd unit `singlepane-engine.service`; nothing is enabled or started."""
+    from .engine import daemon
+    file = daemon.install(args.config, args.unit_dir)
+    print(f"wrote {file}\nstart it with: systemctl --user daemon-reload && systemctl --user enable --now {daemon.UNIT}")
+    return 0
+
+
+def run_engine_tasks(args):
+    """`engine queue` and `engine tasks`: the tasks of the queue and of the journals, read from the trackers and journals."""
+    from .engine import daemon, journal, settings
+    from .ports.tracker import TrackerError
+    try:
+        found = daemon.Daemon(args.config, log=lambda text: print(text, file=sys.stderr))
+        rows = daemon.task_rows(found.loaded, found.engines(), found.state)
+    except (settings.SettingsError, TrackerError, OSError, ValueError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    print("\n".join(daemon.render_queue(found.loaded, rows) if args.action == "queue" else daemon.render_tasks(rows)))
+    return 0
+
+
 def run_engine_command(args):
     """`engine role-probe`, `engine settings show`, `engine facts` and `engine step`: all read the engine's layered settings."""
     from .engine import probe, settings
@@ -2103,6 +2146,12 @@ def run_engine_command(args):
             return run_engine_step(args)
         if args.action == "inbox":
             return run_engine_inbox(args)
+        if args.action == "daemon":
+            return run_engine_daemon(args)
+        if args.action == "install":
+            return run_engine_install(args)
+        if args.action in ("queue", "tasks"):
+            return run_engine_tasks(args)
         if args.action == "answer":
             return run_engine_answer(args)
         if args.action == "chat":
@@ -2300,6 +2349,11 @@ def run(argv=None):
     eng_tracker.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_step = eng_actions.add_parser("step", help="read the facts and the journal, decide, do one step of the task and record it")
     eng_step.add_argument("reference", metavar="REPOSITORY#TASK")
+    eng_actions.add_parser("daemon", help="keep the queue, notice changes and move workflows on (foreground; the unit runs this)")
+    eng_install = eng_actions.add_parser("install", help="write the user systemd unit singlepane-engine.service (nothing is started)")
+    eng_install.add_argument("--unit-dir", default=None, help="where to write it (default: ~/.config/systemd/user)")
+    eng_actions.add_parser("queue", help="the queue: mode, parallel and the tasks in the owner's order")
+    eng_actions.add_parser("tasks", help="each task: its step, since when, the last agent output, its PR")
     eng_actions.add_parser("inbox", help="what the engine asks of the owner: task, step, question, options, PR, last output")
     eng_answer = eng_actions.add_parser("answer", help="answer a task's question, then run one step of it")
     eng_answer.add_argument("reference", metavar="REPOSITORY#TASK")

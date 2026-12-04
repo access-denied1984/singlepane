@@ -124,6 +124,12 @@ def render(items):
 
 def answer(engine, number, option, text=None):
     """Write the owner's answer to the open question of task `number` into its journal and run one step; its `Outcome`."""
+    record(engine, number, option, text)
+    return run.step(engine, number)
+
+
+def record(engine, number, option, text=None):
+    """Write the owner's answer into the journal of task `number` (the daemon, when one runs, moves the task on)."""
     journal = Journal(engine.repository, number, engine.state)
     asked = open_ask(journal.read())
     if asked is None:
@@ -144,7 +150,6 @@ def answer(engine, number, option, text=None):
     if data:
         entry["data"] = data
     journal.append(entry)
-    return run.step(engine, number)
 
 
 def chat_argv(engine, number):
