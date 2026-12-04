@@ -62,12 +62,12 @@ class Handlers:
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
                  wake_stopped=None, pick=None, fast_forward=None, manual=False, entry_closed=None, drop_entry=None,
-                 enqueue=None, queue_entries=None):
+                 enqueue=None, queue_entries=None, place=None):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
                                   latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
-                                  fast_forward=fast_forward)
+                                  fast_forward=fast_forward, place=place)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
         self.entry_closed, self.drop_entry, self.enqueue = entry_closed, drop_entry, enqueue
         self.queue_entries = queue_entries      # `queue_entries(project name)`: the queue entries of the project
@@ -84,7 +84,7 @@ class Handlers:
                 "gate": lambda: kanban_run.no_gate, "post": lambda: None, "merge": lambda: kanban_run.gh_merge,
                 "latest_release": lambda: kanban_run.latest_of, "is_ancestor": lambda: kanban_run.git_is_ancestor,
                 "retarget": lambda: kanban_run.gh_retarget,
-                "fast_forward": lambda: kanban_run.clone_sync.fast_forward}[name]()
+                "fast_forward": lambda: kanban_run.clone_sync.fast_forward, "place": lambda: None}[name]()
 
     def table(self):
         return {kind: self.then_hand_back(handler) for kind, handler in
@@ -167,6 +167,10 @@ class Handlers:
         except Exception as error:      # the tracker is not the run's to stop; the next sweep tries again
             alarms.report(f"{s['id']}: the card's status was not written ({error})")
 
+    def edit_writers(self, project):
+        """What a result's card edits are written with: the project's tracker, the owner's gate and the queue."""
+        return dict(tracker=self.tracker_for(project), gate=self.use("gate"), place=self.use("place"))
+
     def restore_gate(self, project, tracker, s):
         """The owner's gate of a GitHub project's status writes (`tracker_move`) asks before the card is given back."""
         if not projection.applies(project):
@@ -246,7 +250,7 @@ class Handlers:
         phase = kanban_run.deliver(project, state_dir, s["id"], self.tracker_for(project), notify,
                                    open_pr=self.use("open_pr"), post=self.use("post"), gate=self.use("gate"),
                                    latest=latest, is_ancestor=self.use("is_ancestor"), qa=self.qa,
-                                   wake_stopped=self.wake_stopped, pick=self.pick)
+                                   wake_stopped=self.wake_stopped, pick=self.pick, place=self.use("place"))
         if phase != s["phase"]:
             self.changed[s["id"]] = phase
         if phase == "MERGED":           # a local merge: the roles it owes start now
@@ -318,7 +322,7 @@ class Handlers:
         if info.get("state") == "OPEN" and (s.get("route_wait") or s.get("route_start")):
             # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
             try:
-                waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
+                waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify, **self.edit_writers(project))
             except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
                 alarms.report(f"{s['id']}: the result of the role of the reset not followed: {error}")
                 return
@@ -390,7 +394,7 @@ class Handlers:
             return
         try:
             if s.get("route_wait") or s.get("route_start"):
-                kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
+                kanban_run.follow_route(project, state_dir, s, None, self.pick, notify, **self.edit_writers(project))
             else:
                 kanban_run.start_after_merge(project, state_dir, s, self.pick, notify)
         except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:

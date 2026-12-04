@@ -90,6 +90,15 @@ event = "pr.closed"
 when = ["not merged"]
 do = ["decline"]
 
+# What a role's card edits do (core/card_edits.py). `split.mode`: ask | auto, the owner's Yes before they are written.
+# A `create` that names no `blocked_by` / `queue` takes these.
+[presets.default.split]
+mode = "ask"
+
+[presets.default.card_edits]
+blocked_by = "current"           # current: the card of the run blocks the new one | none
+queue = "after_current"          # after_current | end | none: where the new card goes in the owner's queue
+
 # The roles of a preset (settings/roles.py reads the format). A machine file's or harness.toml's
 # `[role_presets.<name>.<role>]` replaces the preset of the same name; a project with no preset of its own uses
 # `default`. Briefs: a path in the config repository (`roles/<role>.md`), else the shipped file of that name under
@@ -102,8 +111,9 @@ do = ["decline"]
 brief = "roles/worker.md"
 pool_rule = "least_busy"
 trigger = "chain"
-verdicts = [{ name = "done", effect = "positive" }, { name = "ask_owner", effect = "neutral" }]
-on = { done = "reviewer", ask_owner = "owner" }
+verdicts = [{ name = "done", effect = "positive" }, { name = "ask_owner", effect = "neutral" },
+            { name = "split", effect = "neutral" }]
+on = { done = "reviewer", ask_owner = "owner", split = "architect" }
 round_limit = 3
 on_limit = "owner"
 
@@ -125,9 +135,26 @@ trigger = "route"
 verdicts = [{ name = "fix_now", effect = "neutral" }, { name = "accept", effect = "positive" },
             { name = "separate_card", effect = "neutral" }, { name = "ask_owner", effect = "neutral" }]
 on = { fix_now = "worker", accept = "deliver", separate_card = "deliver", ask_owner = "owner" }
+requires_edits = { separate_card = ["create"] }
+round_limit = 3
+on_limit = "owner"
+
+# The architect narrows a card that is too big and creates the next one (`card_edits` of its result); a worker's `split`
+# leads here.
+[roles.default.architect]
+brief = "roles/architect.md"
+pool_rule = "least_busy"
+trigger = "route"
+verdicts = [{ name = "split_done", effect = "positive" }, { name = "refuse_split", effect = "neutral" }]
+on = { split_done = "worker", refuse_split = "worker" }
+requires_edits = { split_done = ["narrow", "create"] }
 round_limit = 3
 on_limit = "owner"
 
 # What happens to a stand lease whose status or release the stand does not confirm (ports/stand_leases.py).
 [presets.default.stand]
 on_unknown = "owner"             # owner: an owner item with the lease evidence (role targets come with the role routes)
+
+# What the owner's Stop does to the runs that already work for the project (the queue's `intake` is set off either way).
+[presets.default.stop]
+running = "finish"               # finish: running runs end by themselves | stop: they are ended through the single-card stop
