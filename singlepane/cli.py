@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, workers, modes, next_cards, planning, queue_dispatch, queue_place, queue_rule, queue_sources, queue_store, report
+from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, workers, modes, next_cards, planning, queue_dispatch, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -771,16 +771,73 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
                            state_dir=state_dir, skipped=skipped, skip_file=skip_file, active=active)
 
 
-def wanted_work(machine, project, settings, entries, mode_file, titles, notify):
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+UNLAUNCHED_KINDS = frozenset({"comment_reply", "colleague_review"})     # detected into the queue, but nothing launches them yet: they stay queued
+GITHUB_ERRORS = (subprocess.SubprocessError, OSError, ValueError, KeyError)
+
+
+FIRST_LOOKBACK = timedelta(days=1)     # how far back the first pass reads the comments written to the owner
+
+
+def new_replies(project, pr_fixes, now, commits):
+    """The comments written to the owner since the last pass of the project, `[{ref, payload}]`. The cursor
+    (`comment-replies.json`: the start of the last pass and the refs found then) moves only when the function appended to
+    `commits` runs, which the tick does once the entries are in the store: a failure in between reads the comments again.
+    The first pass reads FIRST_LOOKBACK back."""
+    file = state_dir_of(project.repo) / "comment-replies.json"
+    state = json.loads(file.read_text()) if file.exists() else {
+        "since": (datetime.strptime(now, TIME_FORMAT) - FIRST_LOOKBACK).strftime(TIME_FORMAT), "last": []}
+    gh = comments_to_me.GhApi(project.repo)
+    found = [r for r in comments_to_me.replies(gh, colleague_reviews.gh_me(project.repo), pr_fixes, state["since"])
+             if r["ref"] not in state.get("last", ())]
+
+    def commit():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"since": now, "last": [r["ref"] for r in found]}))
+    commits.append(commit)
+    return found
+
+
+def colleague_work(project, settings, pr_fixes, stored, now, commits):
+    """What the sources of colleagues' work list for one project, `[(kind, ref, payload)]`: its `colleague_review` entries
+    (the open PRs `[colleague_review] select` takes, one per head) and `comment_reply` entries (one per comment). A
+    source that cannot read GitHub is reported and keeps the project's queued entries of its kind."""
+    own, wanted = project.workflow.colleague_review, []
+
+    def prs():
+        me = colleague_reviews.gh_me(project.repo)
+        teams = colleague_reviews.gh_teams(project.repo) if own.select == "team" else set()
+        return colleague_reviews.selected(colleague_reviews.gh_open_prs(project.repo), me, own.select, teams)
+    sources = {"colleague_review": queue_sources.ColleagueReviewSource(project.name, prs, own.on_head_change, stored),
+               "comment_reply": queue_sources.CommentReplySource(project.name, lambda: new_replies(project, pr_fixes, now, commits), stored)}
+    for kind, source in sources.items():
+        if not queue_rule.accepts(settings, kind):     # `sources` says what is detected; `kinds` only what may start
+            continue
+        try:
+            wanted += [(d.kind, d.ref, d.payload) for d in source.detect()]
+        except GITHUB_ERRORS as error:
+            alarms.report(f"{kind} of {project.name} not read: {error}")
+            wanted += [(e["kind"], e["ref"], e["payload"]) for e in stored if e["kind"] == kind]
+    return wanted
+
+
+def wanted_work(machine, project, settings, entries, mode_file, titles, notify, stored=(), commits=None):
     """What the sources of one project list as startable now, `[(kind, ref, payload)]` in the order of the queue store's
-    entries: the PRs to fix, the ready cards of the queue's card entries and, entry by entry, of its epics (an epic's
-    card has the ref `<epic>#<number>`). A kind the project's `kinds` or `sources` leave out is not read at all."""
+    entries: the PRs to fix, the PRs of colleagues to review and the comments to reply to (`stored`: the queued entries the
+    store holds, which `keep` and the replies carry on), the ready cards of the queue's card entries and, entry by entry, of its epics (an epic's
+    card has the ref `<epic>#<number>`). A kind the project's `sources` leave out is not read at all; the colleagues' kinds are
+    read whatever its `kinds` say (`kinds` is what may start). `commits` collects what is to run once the entries are stored
+    (the comment cursor)."""
     wanted, cycles = [], {}
     if "pr_fix" in settings.kinds and queue_rule.accepts(settings, "pr_fix") and project in pr_fix_projects(machine):
         try:
             wanted += [("pr_fix", number, {}) for number in collect_pr_fixes(machine, project, mode_file)]
         except FIX_ERRORS as error:
             alarms.report(f"PR fixes of {project.name} not started: {error}")
+    if project in pr_projects(machine):
+        wanted += colleague_work(project, settings, controls.load(controls_path_of_mode(mode_file), project.name)["jobs"]["pr_fixes"],
+                                 [e for e in stored if e["project"] == project.name and e["state"] == "queued"],
+                                 datetime.now(timezone.utc).strftime(TIME_FORMAT), [] if commits is None else commits)
     state_dir, speak = state_dir_of(project.repo), owner_in(notify, project)
     planned_any = False
     groups = [("card", [e for e in entries if e["kind"] == "card"])] + \
@@ -871,9 +928,12 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
             continue
         try:
             before = {e["id"] for e in store.entries() if e["project"] == project.name and e["state"] == "queued"}
+            commits = []
             queued = queue_rule.sync(store, settings, project.name,
                                      wanted_work(machine, project, settings, controls.project_queue(queue_of, project.name),
-                                                 mode_file, titles, notify), now=clock())
+                                                 mode_file, titles, notify, stored=store.entries(), commits=commits), now=clock())
+            for commit in commits:     # the sources' cursors move once their entries are stored
+                commit()
         except Exception as error:     # no project after this one is read: nothing later starts either
             alarms.report(f"{project.name}: planning or starting stopped: {type(error).__name__}: {error}")
             break
@@ -885,8 +945,8 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
     taking = {project.name for project in acting}     # a project that takes no new work keeps its stored entries unstarted
     def startable(name, own):     # a project that takes no new work keeps its stored entries unstarted
         return own if name in taking else dataclasses.replace(own, intake="off")
-    held = {name: frozenset({"pr_fix"}) for name in queue_settings      # `pr_fixes` off: the entries stay stored and unstarted, the ranking of the kinds is the same
-            if name in taking and not controls.load(controls_file, name)["jobs"]["pr_fixes"]}
+    held = {name: UNLAUNCHED_KINDS | (frozenset() if controls.load(controls_file, name)["jobs"]["pr_fixes"] else frozenset({"pr_fix"}))
+            for name in queue_settings if name in taking}      # `pr_fixes` off, and the kinds nothing launches yet: the entries stay stored and unstarted, the ranking of the kinds is the same
     facts = queue_rule.Facts(
         settings={name: startable(name, own) for name, own in queue_settings.items()}, held=held, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
@@ -1190,6 +1250,10 @@ def run_kanban_command(args, machine):
                         print(f"{s['id']:<16}{s['phase']:<15}{kanban_run.pr_url(s) or (s['tasks'] or ['-'])[-1]}  {s['title']}")
             if args.json:
                 print(json.dumps(views, ensure_ascii=False))
+            return 0
+        if args.action == "history":
+            project = kanban_project(machine, args.project)
+            print(json.dumps(task_history.history(project, state_dir_of(project.repo), args.number), ensure_ascii=False))
             return 0
         if args.action == "start":
             project = acting_project(kanban_project(machine, args.project))
@@ -1708,6 +1772,9 @@ def run(argv=None):
     kb_accept.add_argument("head", help="the full SHA of the PR head")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
+    kb_history = kb_actions.add_parser("history", help="the ordered history of a card and its fix, sync and QA runs (JSON, read-only)")
+    kb_history.add_argument("project")
+    kb_history.add_argument("number", type=int)
     sweep = kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
     sweep.add_argument("--lock", help="lock file path to clean up after the sweep")
     sweep.add_argument("--lock-fd", type=int, help="file descriptor to lock (held for sweep lifetime)")

@@ -31,6 +31,7 @@ PR branch. Once the board task is done and the project check passes, the push, t
 request go out by themselves and the owner gets one line; a thread the writer left undecided waits for the
 orchestrator, which records its verdict and runs `singlepane kanban publish <run>`.
 `singlepane kanban list [--json]` lists the runs (the singlepane desktop plugin reads it); `show <run>` prints one.
+`singlepane kanban history <project> <N>` prints the card's ordered history as JSON, read-only (`singlepane/core/task_history.py`): board attempts, review requests and returns, completions, sessions, checks, PR, merge and QA verdicts, each with a stable id, evidence and safe details. Fix and sync runs join only by their saved PR URL, board tasks by task id, sessions by board, task and run; a missing or ambiguous source is listed under `incomplete`.
 
 Roles: `roles/worker.md`, `roles/reviewer.md` and `roles/qa.md`, section "On the Hermes Kanban board"; a profile reads the role
 its card names for it. A pool is a `[pools.<name>]` table in `harness.toml` with `profile = "<Hermes profile>"`; a
@@ -88,6 +89,16 @@ handler starts what `queue_rule.next` picks, reserving through the store's lock,
 project's `max_active`. Until a layer sets `[queue] kinds`, the owner's `policy.priority` of `controls.json` is the kind
 order. A project whose events wait on a lock another process holds, or that has reached its limit, leaves the others
 starting.
+
+Colleagues' work is detected into the same store (`singlepane/core/queue_sources.py`) when `sources` names the kind;
+nothing launches these entries yet, they stay queued. `colleague_review`: one entry per head of an open PR of a colleague,
+ref `<PR>@<full head SHA>`, so a head is never queued twice. The project's `[colleague_review]` workflow table sets
+`select` (`requested_reviewer`, the default: the owner is a requested reviewer | `any_open_pr` | `team`: a requested team
+the owner belongs to; his own PRs, a bot's and drafts are never taken) and `on_head_change` (`supersede`, the default: the
+queued entry of a PR is replaced by the one of its new head | `keep`: the old one stays and the new one is added).
+`comment_reply`: one entry per comment written to the owner (the rules of `comments_to_me`), ref
+`<number>#<comment id>` (`#r<id>` for a review comment); the first pass of a project only sets the starting point
+(`comment-replies.json` in its state directory).
 
 `singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
