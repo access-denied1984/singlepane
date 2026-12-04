@@ -99,6 +99,14 @@ def test_a_pr_body_with_a_forbidden_word_is_refused_and_the_owner_asked(tmp_path
     assert "quuxbert" not in str(asked).lower()                         # the word itself is not repeated
 
 
+def test_a_pr_body_alone_with_a_forbidden_word_is_refused(tmp_path):
+    world, agent, engine = public(tmp_path)         # the body is the title and the task's URL: only the URL holds the word
+    engine.tracker.inner.task = lambda number: Task(number, "calc: add power", "open", world.status, "https://t/quuxbert", "")
+    runs.drive(engine, 12)
+    outcome = runs.engine_step(engine)
+    assert outcome.result is None and "PR body" in outcome.note and world.opened is None
+
+
 def test_a_pr_body_without_one_is_written(tmp_path):
     world, agent, engine = public(tmp_path)
     runs.drive(engine, 13)
