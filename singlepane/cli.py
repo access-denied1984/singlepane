@@ -266,6 +266,7 @@ def run_queue_adopt(config_path):
     job_name = CRON_JOBS["review_colleagues"]
     return queue_adopt.adopt(config_path or config.default_path(), job=job_name, cron_state=lambda: cron_state(job_name),
                              pause=lambda: switch_cron(job_name, False), remove=lambda: remove_cron(job_name),
+                             role_of=lambda setting: colleague_reviews.role_text(setting, CRON_JOBS_FILE, config.config_repo()),
                              say=lambda text: print(text, file=sys.stderr if "nothing is changed" in text else sys.stdout))
 
 

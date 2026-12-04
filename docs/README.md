@@ -115,10 +115,12 @@ The cron job `pr-review-colleagues` and the entries review the same heads, so on
 adopt colleague-reviews` moves a machine over once (`singlepane/core/queue_adopt.py`): it pauses the job and reads back
 that it is `paused`, then names `colleague_review` in `[queue] sources` of the machine file (read back through a fresh
 load), then removes the job. A crash before the read-back leaves the source off; a crash after it leaves the job paused
-and the next run finishes. A pause that does not read back, an unreadable jobs file, a project whose `[colleague_review]
-role` is empty (the role text would be the removed job's prompt) stop the command with exit 1 before the job is touched
-or the source named; a project whose own settings in the config repository still do not name the kind stops it with the
-job paused and not removed. A second run on an adopted machine does
+and the next run finishes. A pause that does not read back, an unreadable jobs file, or a review role text that cannot be read (a `role` file that
+is missing, or an empty `role` while the job has no prompt) stop the command with exit 1 before anything is changed. An
+empty `role` means the job's prompt is the role text: the command saves the prompt unchanged as
+`colleague-review-role.md` beside the machine file and names it as `role`, so the removal loses nothing. A project
+that sets its own `sources` (in the machine file or in the config repository) keeps its other sources and gets
+`colleague_review` added in a machine override; a multi-line `sources` array is replaced whole. A second run on an adopted machine does
 nothing and says so. Pending drafts in the review drafts file are kept and are posted after the owner's Yes as before.
 Before the move, and for a machine that has the job: while a project
 names `colleague_review` in its `[queue] sources`, its entries do the review and the cron job stays paused: the switch
