@@ -27,7 +27,7 @@ from .retro import collect, events, workflow
 from .retro.registry import make_store
 from .settings import config, names as command_names
 from .ports import tracker
-from .accounts.governor import verdict
+from .accounts.governor import pool_verdict
 
 
 read_pool = usage.read_pool
@@ -47,7 +47,7 @@ def pool_status(machine, now):
             rows.append({**row, "state": "up" if reading.up else "down", "open": reading.up, "reason": reading.reason})
             continue
         five_hour, week = reading
-        is_open, reason = verdict(five_hour, week, now, machine.limits)
+        is_open, reason = pool_verdict(reading, now, machine.limits)
         rows.append({**row, "five_hour": five_hour.used_pct, "week": week.used_pct,
                      "five_hour_resets": five_hour.resets_at and five_hour.resets_at.isoformat(),
                      "week_resets": week.resets_at and week.resets_at.isoformat(),
@@ -88,7 +88,7 @@ def print_table(rows):
 
     print(f"{'pool':<18}{'5h':>5}  {'resets':<12}{'week':>6}  {'resets':<12} state")
     for r in rows:
-        state = "open" if r["open"] else f"closed: {r['reason']}"
+        state = ("open" if r["reason"] == "ok" else f"open {r['reason']}") if r["open"] else f"closed: {r['reason']}"
         if r.get("state"):      # an endpoint pool: up/down in place of the windows
             print(f"{r['pool']:<18}{r['state']:>5}  {'-':<12}{'-':>6}  {'-':<12} {state}")
             continue

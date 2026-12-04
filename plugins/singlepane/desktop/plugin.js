@@ -824,6 +824,7 @@ function useLimits() {
 
 const pct = value => (value === null || value === undefined ? '?' : `${value}`)
 const when = iso => (iso ? new Date(iso).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '–')
+const poolState = p => (p.open ? (p.reason === 'ok' ? 'open' : `open ${p.reason}`) : p.reason)
 const ago = s => (s === null || s === undefined ? 'never' : s < 90 ? `${s}s ago` : `${Math.round(s / 60)} min ago`)
 
 function LimitsChip() {
@@ -832,7 +833,7 @@ function LimitsChip() {
   const tip = isError
     ? 'singlepane: backend unreachable (is the plugin enabled on the gateway?)'
     : (data?.error ? `${data.error}\n` : '') +
-      pools.map(p => `${p.pool}: 5h ${pct(p.five_hour)}%, week ${pct(p.week)}% — ${p.open ? 'open' : p.reason}`).join('\n') +
+      pools.map(p => `${p.pool}: 5h ${pct(p.five_hour)}%, week ${pct(p.week)}% — ${poolState(p)}`).join('\n') +
       `\nupdated ${ago(data?.age_s)}`
   return jsx(Tip, {
     label: tip || 'singlepane: loading limits',
@@ -880,7 +881,7 @@ function PoolsTable({ pools }) {
             jsx(Cell, { className: 'text-(--ui-text-tertiary)', children: when(p.five_hour_resets) }),
             jsx(Cell, { children: `${pct(p.week)}%` }),
             jsx(Cell, { className: 'text-(--ui-text-tertiary)', children: when(p.week_resets) }),
-            jsx(Cell, { className: 'text-(--ui-text-secondary)', children: p.open ? 'open' : p.reason })
+            jsx(Cell, { className: 'text-(--ui-text-secondary)', children: poolState(p) })
           ]
         }, p.pool))
       })

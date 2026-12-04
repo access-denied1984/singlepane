@@ -78,8 +78,30 @@ def _codex_window(raw):
     return Window(int(raw["usedPercent"]), datetime.fromtimestamp(reset, timezone.utc) if reset else None)
 
 
-class OutsideSubscription(UsageError):
-    """The account draws on paid credits (or would): the pool is closed and a turn there stops the harness."""
+@dataclass(frozen=True)
+class Credits:
+    """What `account/rateLimits/read` says about the plan and the paid credits behind it."""
+    ordinary_allowed: bool = True        # false: the plan's windows are used and ordinary usage is over
+    reached_type: str | None = None      # `rateLimitReachedType`: which limit was reached, if any
+    spend_control_reached: bool = False  # the account's spend cap is reached: no credits may be drawn
+    has_credits: bool = False
+
+    @property
+    def out_of_plan(self):
+        return not self.ordinary_allowed or bool(self.reached_type)
+
+
+class Windows(tuple):
+    """(five_hour, week) of a pool, with what a provider adds: Codex's `credits` state, and the pool's `policy`
+    (`credits` setting, "deny" | "allow") that decides whether a pool past its plan may go on."""
+
+    def __new__(cls, five_hour, week, credits=None, policy="deny"):
+        self = super().__new__(cls, (five_hour, week))
+        self.credits, self.policy = credits, policy
+        return self
+
+    def under(self, policy):
+        return Windows(*self, credits=self.credits, policy=policy)
 
 
 def _codex_rpc(binary, requests, timeout=30):
@@ -119,17 +141,18 @@ def _codex_rpc(binary, requests, timeout=30):
 
 
 def codex_usage(binary="codex", timeout=30):
+    """Both windows and the out-of-plan state of the account. Past its plan Codex goes on drawing paid credits with
+    the windows still filled in: that is a state to judge (`governor.pool_verdict`), not an error."""
     [result] = _codex_rpc(binary, [("account/rateLimits/read", None)], timeout)
     limits = result.get("rateLimits")
     if not isinstance(limits, dict):
         raise UsageError("codex app-server returned no rate limits")
-    # Past the plan's limits Codex draws on credits, which cost money: the pool closes.
-    if result.get("ordinaryUsageAllowed") is False or limits.get("rateLimitReachedType") \
-            or limits.get("spendControlReached"):
-        raise OutsideSubscription(f"codex outside ordinary usage: allowed={result.get('ordinaryUsageAllowed')}, "
-                                  f"reached={limits.get('rateLimitReachedType')}, "
-                                  f"spend control={limits.get('spendControlReached')}")
-    return _codex_window(limits.get("primary")), _codex_window(limits.get("secondary"))
+    credits = limits.get("credits") if isinstance(limits.get("credits"), dict) else {}
+    state = Credits(ordinary_allowed=result.get("ordinaryUsageAllowed") is not False,
+                    reached_type=limits.get("rateLimitReachedType") or None,
+                    spend_control_reached=bool(limits.get("spendControlReached")),
+                    has_credits=bool(credits.get("hasCredits")))
+    return Windows(_codex_window(limits.get("primary")), _codex_window(limits.get("secondary")), credits=state)
 
 
 def codex_models(binary="codex", timeout=30):
@@ -139,9 +162,9 @@ def codex_models(binary="codex", timeout=30):
 
 
 def read_pool(pool, now):
-    """(five_hour, week) of a pool, read from its provider; an endpoint pool has no windows: its `endpoint.Reading`."""
+    """(five_hour, week) of a pool, read from its provider (a Codex pool's carries its credit state and policy); an endpoint pool has no windows: its `endpoint.Reading`."""
     if pool.kind == "endpoint":
         return endpoint.check(pool)
     if pool.client == "claude":
         return claude_usage(pool.env.get("CLAUDE_CONFIG_DIR", "~/.claude"), now, binary=pool.binary)
-    return codex_usage(pool.binary)
+    return codex_usage(pool.binary).under(pool.credits)

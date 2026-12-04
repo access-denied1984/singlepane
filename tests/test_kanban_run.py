@@ -2003,6 +2003,14 @@ class FixPr(KanbanRun):
         [attempt] = disk["attempts"]
         self.assertEqual((attempt["state"], attempt["pr_head"], bool(attempt["ended_at"])), ("done", head, True))
 
+    def test_a_sync_run_whose_reviewer_says_go_delivers_without_the_check_of_a_stand(self):
+        self.shipped_roles()
+        s = self.sync_run()
+        self.board_set(s["tasks"][-1], "done", runs=[self.verdict("go", git(s["worktree"], "rev-parse", "HEAD"), 10)])
+        self.assertEqual(self.deliver_with_pick(s["id"]), "SYNCED")
+        self.assertEqual(self.qa_tasks(), [])
+        self.assertEqual(self.stand.calls, [])
+
     def pr_run(self):
         kanban_run.save(self.state_dir, {"id": "nt-pr9", "phase": "PR_OPEN", "tasks": [], "branch": "feat/nt-7/x"})
 

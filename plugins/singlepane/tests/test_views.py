@@ -129,6 +129,20 @@ QUERIES.__error = true; QUERIES.limits = undefined; assert(text(at(LimitsChip)).
 ''')
 
 
+def test_limits_panel_says_when_a_pool_is_on_credits_or_past_its_plan():
+    run('''
+QUERIES.limits = {...POOLS, pools: [
+  {pool: 'codex', label: 'C', tone: 'warn', five_hour: 100, week: 58, open: true, reason: 'on credits',
+   five_hour_resets: '2026-12-04T07:45:00+00:00', week_resets: null},
+  {pool: 'codex2', label: 'D', tone: 'bad', five_hour: 100, week: 58, open: false,
+   reason: 'plan limit used, resets 07:45 UTC; credits not allowed', five_hour_resets: null, week_resets: null}]};
+const t = text(at(LimitsPanel));
+assert(t.includes('open on credits'), t); assert(t.includes('plan limit used, resets 07:45 UTC; credits not allowed'), t);
+const chip = text(at(LimitsChip));
+assert(chip.includes('open on credits'), chip);
+''')
+
+
 def test_limits_panel_lists_every_pool_and_refresh_reads_the_providers_now():
     run('''
 QUERIES.limits = {...POOLS, refreshing: true};
