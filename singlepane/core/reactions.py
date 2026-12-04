@@ -23,8 +23,9 @@ ANY = "*"
 # The phases of a run (core/kanban_run.py `PHASES` and the outcomes a run ends in).
 PHASES = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION", "STATUS_PENDING", "WAITING_OWNER",
           "NO_CHANGES", "PREPARE_FAILED", "START_FAILED", "PR_OPEN", "PUBLISHED", "IN_BATCH", "MERGED", "PAUSED",
-          "DECLINED", "SYNCED", "REVIEWED")
+          "REVIEWED", "DECLINED", "SYNCED")
 STATUS_OPS = ("write", "recompute", "restore_intent", "hold")
+PHASE_CHANGING = ("deliver", "follow_pr", "decline")        # the actions that move the run to another phase
 
 
 class ReactionError(Exception):
@@ -84,6 +85,7 @@ ACTIONS = _registry(
     Entry("dequeue", doc="drop the subject's entry from the queue"),
     Entry("owner_item", ("str",), doc="open an owner item with the reason"),
     Entry("cleanup", doc="clean up what the run left"),
+    Entry("orphans", doc="the runs of a deleted card: clean up or route, as `reconcile.orphans` says"),
     Entry("resume", doc="resume what the run does by itself"),
     Entry("retarget", doc="retarget the run's PR"),
     Entry("sync", doc="sync the run with its PR"),
@@ -234,10 +236,20 @@ def match(rows, event, phase, context=None):
     return None
 
 
+def in_order(row):
+    """The actions of `row` as they run: in the row's order, except that `status(...)` goes before the first action that
+    changes the run's phase (the status is written for the phase the run is in)."""
+    calls = list(row.do)
+    first = next((i for i, call in enumerate(calls) if call.name in PHASE_CHANGING), None)
+    if first is None:
+        return calls
+    return calls[:first] + [c for c in calls[first:] if c.name == "status"] + [c for c in calls[first:] if c.name != "status"]
+
+
 def run(row, context=None):
-    """Runs the actions of `row` in order; returns the results of their callables."""
+    """Runs the actions of `row` in order (`in_order`); returns the results of their callables."""
     results = []
-    for call in row.do:
+    for call in in_order(row):
         body = ACTIONS[call.name].body
         if body is None:
             raise ReactionError(f"action {call.name!r} has no callable bound")

@@ -22,12 +22,12 @@ import json
 import subprocess
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 
-from . import alarms, events, item_gate, kanban_run, language, projection, reactions, run_steps, status_journal
+from . import alarms, events, item_gate, kanban_run, language, orphans, projection, reactions, run_end, run_steps, status_journal
 from .handoff import HandoffError
 from .items import Store
 from ..settings import config
@@ -39,7 +39,7 @@ ENDED = run_steps.ENDED
 UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, kanban_run.KanbanError)
 OPEN_PHASES = ("PR_OPEN", "PUBLISHED")      # the phases of a run that follows an open pull request
 # The kinds a row can react to besides the three with a handler of their own: recorded when no row matches.
-REACTED = ("pr.opened", "pr.head_moved", "pr.merged", "pr.closed", "pr.review_activity", "card.closed")
+REACTED = ("pr.opened", "pr.head_moved", "pr.merged", "pr.closed", "pr.review_activity", "card.closed", "card.deleted")
 # What a queue entry names, by its kind (queue_rule.KIND_NAMES): the card whose closing takes it out of the queue
 # (`number` of an entry of the owner's queue, `ref` of one of the store's), and the reference of an entry the action
 # `enqueue` adds, from the event: a PR for the kinds of pull requests, the card of the run for a card.
@@ -134,6 +134,17 @@ class Handlers:
             if context.s is not None:
                 self.ignore(context.project, context.state_dir, context.s, record)
             return
+        if context.event == "reconcile.subject":
+            row = without_status(row)       # the status a run that ended owes its card: `end_card`, after the handler
+            if not row.do:
+                return
+            ended = context.s is not None and context.phase in ENDED
+            if ended and context.s.get("end_row_ran") == context.phase:
+                return                  # a retry of the status that is still owed: the other actions ran once
+            reactions.run(row, context)
+            if ended:
+                status_journal.save(context.state_dir, context.s, end_row_ran=context.phase)
+            return
         reactions.run(row, context)
 
     def reacted(self, record):
@@ -148,7 +159,17 @@ class Handlers:
             if found is not None:
                 run_steps.sync_title(found[1], found[3])
                 self.hand_back(*found[:2], found[3])
+                self.settle_end(*found[:2], found[3])
         return handled
+
+    def settle_end(self, project, state_dir, s):
+        """What a run that ended still owes the worktree: the stages of its end (`run_end.step`), and a cleanup of a
+        deleted card's run that waited for them. Both go on from what the run records, so any pass may do it."""
+        s = kanban_run.load(state_dir, s["id"])
+        if orphans.continuing(s):
+            orphans.settle(project, state_dir, s, self.pick)
+        elif run_end.pending(s):
+            run_end.step(project, state_dir, s, self.pick)
 
     def hand_back(self, project, state_dir, s):
         """The writes a run still owes its card: the merge's, or the status of the claim of a run that ended without
@@ -162,10 +183,22 @@ class Handlers:
             if s.get("status_owed"):
                 kanban_run.move(project, tracker, s, s["status_owed"]["event"], state_dir=state_dir)
             else:
-                status_journal.restore(project, state_dir, tracker, s, restoring_setter(project, tracker, s),
-                                       self.restore_gate(project, tracker, s))
+                self.end_card(project, s)
         except Exception as error:      # the tracker is not the run's to stop; the next sweep tries again
             alarms.report(f"{s['id']}: the card's status was not written ({error})")
+
+    def end_card(self, project, s):
+        """What a run that ended gives its card is the `status(...)` actions of the project's row for the event of its
+        end (`reconcile.subject` in the phase the run ended in): only they are repeated while the run owes them, the
+        other actions of the row ran once with the event. A row that does not give the status (its predicates do not
+        hold now) settles what the run owed."""
+        context = self.context({"id": f"end:{s['id']}", "kind": "reconcile.subject", "project": project.name,
+                                "run": s["id"], "subject": subject_of(s), "data": {}})
+        row = reactions.match(project.workflow.reactions, context.event, context.phase, context)
+        if row is not None and restores(row):
+            reactions.run(replace(row, do=tuple(call for call in row.do if call.name == "status")), context)
+        else:
+            status_journal.save(context.state_dir, s, status_restored=True)
 
     def edit_writers(self, project):
         """What a result's card edits are written with: the project's tracker, the owner's gate and the queue."""
@@ -319,6 +352,12 @@ class Handlers:
         except (subprocess.CalledProcessError, OSError, ValueError):
             return
         write = kanban_run.write
+        if info.get("state") == "OPEN" and not (s.get("route_wait") or s.get("route_start")):
+            try:        # a refused review of the head's reset goes the way of its role's route
+                kanban_run.route_refused_reset(project, state_dir, s, info.get("headRefOid"))
+            except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+                alarms.report(f"{s['id']}: the result of the review of the reset not read: {error}")
+            s = kanban_run.load(state_dir, s["id"])
         if info.get("state") == "OPEN" and (s.get("route_wait") or s.get("route_start")):
             # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
             try:
@@ -500,6 +539,19 @@ class Context:
     def latest(self):
         return self.handlers.latest(self.project, self.notify)
 
+    @property
+    def tracker(self):
+        return self.handlers.tracker_for(self.project)
+
+    @property
+    def setter(self):
+        """How a restore writes the card of this run's project (see `restoring_setter`)."""
+        return restoring_setter(self.project, self.tracker, self.s)
+
+    @property
+    def permit(self):
+        return self.handlers.restore_gate(self.project, self.tracker, self.s)
+
     def info(self):
         """The run's PR as the forge shows it now, or None (no run, no PR). A forge that does not answer is no answer
         about the PR: it raises, so the event is retried and nothing is decided from a guess."""
@@ -619,6 +671,12 @@ def do_cleanup(context):
         kanban_run.discard_worktree(context.project.repo, s["worktree"])
 
 
+def do_orphans(context):
+    number = context.data.get("number")
+    if number is not None:
+        orphans.card_deleted(context.project, context.state_dir, number, context.handlers.pick)
+
+
 def do_enqueue(context, kind):
     """Adds an entry of `kind` for what the event is about to the queue (kept until it starts or is dropped, see
     `queue_store.Store.sync`). A kind with no reference in the event (an epic) is a row that cannot run."""
@@ -667,14 +725,29 @@ for _name, _body in (("merged", is_merged), ("merge_final", is_merge_final), ("c
     reactions.bind_predicate(_name, _body)
 for _name, _body in (("deliver", do_deliver), ("record", do_record), ("resume", do_resume), ("sync", do_sync),
                      ("follow_pr", do_follow_pr), ("decline", do_decline), ("retarget", do_retarget),
-                     ("cleanup", do_cleanup), ("enqueue", do_enqueue), ("dequeue", do_dequeue),
+                     ("cleanup", do_cleanup), ("orphans", do_orphans), ("enqueue", do_enqueue), ("dequeue", do_dequeue),
                      ("start_role", do_start_role)):
     reactions.bind_action(_name, _body)
 
 
+def restores(row):
+    """Whether the row gives the card its status of the claim back."""
+    return any(call.name == "status" and call.args == ("restore_intent",) for call in row.do)
+
+
+def without_status(row):
+    return replace(row, do=tuple(call for call in row.do if call.name != "status")) if any(
+        call.name == "status" for call in row.do) else row
+
+
 def owes(project, s):
-    """Whether the run still owes its card a status write (see `Handlers.hand_back`)."""
-    return bool(s.get("status_owed")) or status_journal.owes_restore(project, s, s.get("phase") in ENDED)
+    """Whether the run still owes its card a status write (see `Handlers.hand_back`): the merge's, or the status of the
+    claim of a run that ended, when the project has a row of `reconcile.subject` for the phase it ended in that gives
+    it back."""
+    phase = s.get("phase")
+    return bool(s.get("status_owed")) or status_journal.owes_restore(project, s, phase in ENDED) and any(
+        row.event == "reconcile.subject" and row.matches_phase(phase) and restores(row)
+        for row in project.workflow.reactions)
 
 
 def restoring_setter(project, tracker, s):
@@ -735,7 +808,7 @@ def enqueue_reconcile(projects, state_dir_of, generation=None, queue=()):
                     appended.append(record)
         for path in kanban_run.run_files(state_dir):
             s = json.loads(path.read_text())
-            if s.get("phase") in ENDED and not owes(project, s) and not run_steps.owes_title(s):
+            if s.get("phase") in ENDED and not owes(project, s) and not run_steps.owes_title(s) and not run_end.pending(s):
                 continue
             record = events.event("reconcile", "reconcile.subject", project.name, subject_of(s),
                                   {"generation": generation}, run=s.get("id") or path.stem)

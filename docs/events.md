@@ -77,7 +77,8 @@ any other torn line: the inbox is read as bytes.
   ended run is removed), `enqueue(kind)` (the project's queue gets an entry of the kind for the event's PR, or the
   run's card. A card goes into the owner's queue once, marked as the reaction's (the project's `queue.sources` keep it), and is planned and started like any queued card; another kind is
   an entry of the queue store marked as the reaction's, so the sync of the queue's sources keeps it until it starts),
-  `dequeue` (the queue entry of the event leaves the queue store and the owner's queue) and `record` (the event is noted in `ignored_events`).
+  `dequeue` (the queue entry of the event leaves the queue store and the owner's queue), `orphans` (the runs of a deleted card:
+  see "Run end and deleted cards" below) and `record` (the event is noted in `ignored_events`).
   `board.task_done` first follows the route of a verdict (a role the head's reset started, a role after the merge); the
   rows decide what that does not. `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed`, `pr.review_activity` and
   `card.closed` have a handler that only reads the rows.
@@ -94,6 +95,38 @@ any other torn line: the inbox is read as bytes.
 - Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
   not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
 
+## Run end and deleted cards
+**Run end** (`core/run_end.py`). A run that ends `MERGED` or `DECLINED` (or is removed, below) gets its end stage from
+every handler that follows an event of the run and from every reconcile pass until it is done: the project's
+`on_run_end` commands (a list of shell commands, default none) run in the run's worktree, each for at most
+`limits.run_end.timeout` seconds (default 120), then every process that lives in the worktree (an Nx daemon, a compose
+stand) is stopped. The stage is recorded on the run as `run_end {state: started | commands_done | processes_stopped |
+done, failures, error}` and goes on from the recorded state after a restart, so the **commands run at least once:
+each must be safe to run twice.** The first failing command ends the pass (the later ones do not run); a failed or
+timed-out command is recorded, the processes are stopped anyway, and the next reconcile pass tries the stage again.
+After `limits.run_end.retries` failed passes (default 3) the stage is `done` with `failed`, it is not tried again, and
+the run is routed to `orphans.on_unsafe`. A run waiting for the roles of `merge.after_merge` ends after them; a run that
+goes back to work loses its record. A run with no worktree on disk runs no commands.
+
+**Deleted card** (`card.deleted`, the row `orphans`). For each run of the card, `reconcile.orphans` decides: `ask`
+(the default) routes the run to `orphans.on_unsafe`; `remove` first checks the whole set below and deletes nothing when
+one fails (the run is routed instead, with the failed checks as reasons):
+
+- the worktree is clean (no uncommitted or untracked file);
+- the branch is not ahead of its upstream;
+- the branch head is reachable from the project's target or from a remote-tracking ref (refs the cleanup keeps);
+- every board task of the run is done, archived, blocked or in triage (none runs or waits to run);
+- no run that is not over was started from this one.
+
+A check that cannot be made counts as failed. The checks are invariants, not settings. When all hold, the cleanup runs
+the stages `cleanup {archive_board, run_end, remove_worktree, delete_branch}`, each recorded in the run (`cleanup.done`);
+a repeat of the event, or a reconcile pass, goes on from the first stage that is missing and checks the set again. A
+stage that cannot finish (the run end is retried by the next pass) holds the later ones; a run end that fails for good
+is routed and nothing after it is deleted. The run ends in the phase `REMOVED`.
+
+`orphans.on_unsafe` is a workflow target: `owner` opens an owner item `orphan:<run>` on the run; `orchestrator` creates
+a board task for the orchestrator's profile (the worktree and branch stay for it). A run is routed once.
+
 ## Reactions (`[[reactions]]`)
 What an event does to a run is a list of rows in the workflow (`core/reactions.py`; the shipped preset `default` in
 `defaults/workflow.toml`, the project's `[[workflow.reactions]]` on top). A row is `{event, phases, when, do}`:
@@ -109,23 +142,43 @@ type, refuses the workflow at load and names the layer and the row.
 | `board.task_done` | `RUNNING`, `VERIFY_FIX`, `ITEMS_OPEN`, `STATUS_PENDING` | | `deliver` |
 | `board.task_done` | `*` | | `record` |
 | `run.resume` | `*` | | `resume` |
+| `reconcile.subject` | `DECLINED`, `NO_CHANGES`, `PREPARE_FAILED` | `not merged` | `status(restore_intent)` |
 | `reconcile.subject` | `*` | | `sync` |
+| `card.changed` | `*` | `human_change`, `status_is(intent)` | `owner_item(stop_run)`, `status(hold)` |
+| `card.changed` | `*` | `human_change`, `status_is(closed)` | `owner_item(stop_run)`, `status(hold)` |
+| `card.changed` | `*` | `human_change` | `status(recompute)` |
 | `card.closed` | `*` | | `dequeue` |
+| `card.deleted` | `*` | | `orphans` |
 | `pr.merged` | `*` | `merged` | `follow_pr` |
 | `pr.closed` | `*` | `not merged` | `decline` |
 
 `pr.opened`, `pr.head_moved` and `pr.review_activity` have no row (recorded as handled).
 
+The rows of `card.changed` are not run by a poll event: the status journal (`core/status_journal.py`) evaluates them when
+a write or a restore finds the card's status changed by a human (the change is recorded in the run's history first, so
+a project that drops these rows still has it recorded). The other actions of a `reconcile.subject` row run with the
+event, once; its `status(...)` actions run after the handlers of a run that owes its card a status, and only they are
+repeated while it is owed, so a write that fails stays owed. A run owes the restore only while the project has a row
+for the phase it ended in with `status(restore_intent)`; when that row's predicates no longer hold, the debt is
+settled. `status(restore_intent)` does nothing until the run has ended (a row that also ends the run does it with the
+phase change first: its restore waits for the row of `reconcile.subject`). In a row's `do`, `status(...)` runs before
+the first action that changes the run's phase (`deliver`, `follow_pr`, `decline`).
+
 Predicates: `unanswered_threads(min:int)` open review threads whose last comment is not the owner's, count >= min;
 `live_run(kind:str)` a run of that kind is not over for the subject; `status_is(name:str)` the card's status equals the
-project's named status; `merged` the run's PR is merged; `merge_final` the merge was made by this run and no stacked merge
+project's named status (`intent`: any status of a card nobody works on yet; `closed`: the card is closed); `merged` the run's PR is merged; `merge_final` the merge was made by this run and no stacked merge
 is owed; `card_has_new_pr` the event's PR is not yet held by any run of the card; `base_equals_head` the PR's base and
 head commits are equal (nothing to merge; `origin/<base>` is read in the project clone); `human_change` the journal judged the card's last status change as made by a
 human.
 
 Actions (each does its named operation and chooses nothing): `deliver`, `record`, `follow_pr`, `decline`,
-`enqueue(kind:str)` (a queue kind), `dequeue`, `owner_item(reason:str)`, `cleanup`, `resume`, `retarget`, `sync`,
-`start_role(role:str)`, `status(op:str)` with `op` one of `write`, `recompute`, `restore_intent`, `hold`. The names and
+`enqueue(kind:str)` (a queue kind), `dequeue`, `owner_item(reason:str)` (`stop_run`: the question about a human change of the status; `no_intent`: a run that ended
+and has no status to give back), `cleanup`, `resume`, `retarget`, `sync`,
+`start_role(role:str)`, `status(op:str)` with `op` one of `write` (the event's status goes over the human change), `recompute` (the run takes the
+card as it shows; the next event's status goes over it), `restore_intent` (the run that ended gives the card the
+status of the claim back) and `hold` (the run's status writes wait until the item is closed or the card moves again;
+the merge is never held, it recomputes). `write`, `recompute` and `hold` act on a human change, so only a row the
+journal evaluates (`card.changed`) has them. The names and
 their callables are registered in `core/reactions.py`; the handlers bind the bodies, and an entry with no body bound
 fails when a row using it is evaluated.
 
@@ -159,7 +212,7 @@ lost. A repository that cannot be named at start is asked again and reconciled m
 `singlepane events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
 `retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. `singlepane reconcile`, the tick and
 `kanban sweep` append a `reconcile.subject` of a new generation for each run that is not over and, for the first two,
-each entry of the controls queue (subject `queue:card:<n>` or `queue:epic:<name>`, no run: the handler reads a card entry's card in the tracker and drops the entry from the queue when the card is closed;
+each intent of the owner's queue in the queue store (subject `queue:card:<n>` or `queue:epic:<name>`, no run: the handler reads a card entry's card in the tracker and drops the entry from the queue when the card is closed;
 an unreachable tracker changes nothing; the planning decides what starts), and dispatch; `reconcile` and `tick` are the same pass (`tick` also takes `--dry-run`); `kanban deliver` appends its
 own `board.task_done` and dispatches the run's key only; the board hook appends the finished task's event and
 starts `events run` detached.
@@ -171,7 +224,10 @@ apart from changes made by people during the run:
 - `intent_at_claim`: the card's status at the claim (for a local delivery, read before the executor's claim moves the
   card). A run that ends without a merge (`DECLINED`, `NO_CHANGES`, `SYNCED`, `PREPARE_FAILED`) puts the card back to
   it, once (`status_restored`); a local delivery gives it back by releasing the executor into it. A run without it
-  (started before the journal) leaves the status untouched and opens the owner item `status:no-intent`.
+  (started before the journal) leaves the status untouched and opens the owner item `status:no-intent`. Only a card's
+  own run ends its card: a sync or a fix run of an open pull request (`kind` `sync`, `fix`) gets neither the restore nor
+  that item. A status write or restore to a card the tracker confirmed deleted (`read_card` says `NotFound`) is
+  skipped (`skipped`); a card that cannot be read and is not confirmed deleted is `deferred` as before.
 - `status_write`: `{pending_status, previous_status, event}`, stored before each write and cleared after it;
   `last_written_status` is set after. A marker still there belongs to an interrupted write, and the next write reads the
   tracker: it shows `pending_status` (the write landed: confirmed), `previous_status` (it did not: cleared, the status is
@@ -181,8 +237,8 @@ apart from changes made by people during the run:
   claim and judged the same way by the next start (confirmed, lost, or a human change); the run takes the decision into
   its history. The merge write is owed (`status_owed`) in the same write as `phase=MERGED`, and a human change that
   came before the merge is recorded and asked about too, without holding the merge.
-- A human move to the intent (`ready`, `idea`, To Do, or the project's `takeable`/`idea` events) or a close opens an
-  owner item `status:<status>:<n>` ("stop run X?"; `n` counts the run's human changes, so each one is a question of its
+- A human move to the intent (`ready`, `idea`, To Do, or the project's `takeable`/`idea` events) or a close (rows of
+  `card.changed`, above) opens an owner item `status:<status>:<n>` ("stop run X?"; `n` counts the run's human changes, so each one is a question of its
   own) and holds the run's status writes; the run never stops itself. The hold ends when the item is closed, or the
   card is moved again. A run that ended while held keeps its restore for the answer. A human move to another execution
   status is recorded and the next event's status is written over it. The `merged` event (`statuses.events.merged`) is

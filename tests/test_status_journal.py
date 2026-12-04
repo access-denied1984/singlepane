@@ -526,6 +526,21 @@ def test_a_run_file_of_before_the_journal_has_none_of_its_fields_and_asks_the_ow
     assert [i["id"] for i in items(state)] == ["status:no-intent"]
 
 
+@pytest.mark.parametrize("kind", ["sync", "fix"])
+def test_a_sync_or_fix_run_that_ends_asks_nothing_about_the_card_status(world, kind):
+    # these runs never change the card status: no intent was stored, and none is owed
+    project, state, s = world
+    kanban_run.write(state, {"id": "SP-sync9", "ref": "SP-7", "number": 7, "title": "T", "phase": "SYNCED",
+                             "tasks": [], "kind": kind})
+    run = kanban_run.load(state, "SP-sync9")
+    tracker = Tracker("working")
+    assert status_journal.owes_restore(project, run, True) is False
+    assert status_journal.restore(project, state, tracker, run) == "unchanged"
+    with pytest.raises(KeyError):
+        Store(state).read("run:SP-sync9")           # no item was opened
+    assert tracker.writes == []
+
+
 def test_the_sweep_asks_the_owner_about_an_old_run_once(world):
     tracker = Tracker("working")
     end(world)

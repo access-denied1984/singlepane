@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_dispatch, queue_place, queue_rule, queue_sources, queue_store, report
+from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_adopt, queue_dispatch, queue_intents, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -239,6 +239,37 @@ def cron_scheduled(job_name):
     return bool(job) and job.get("enabled", True) is not False and job.get("state") != "paused"
 
 
+def cron_state(job_name):
+    """`absent` (no such job), `paused`, `scheduled` or `unreadable`, as Hermes' jobs file says now."""
+    try:
+        data = json.loads(Path(CRON_JOBS_FILE).read_text())
+    except (OSError, ValueError):
+        return "unreadable"
+    jobs = data.get("jobs", []) if isinstance(data, dict) else data
+    job = next((j for j in jobs if isinstance(j, dict) and j.get("name") == job_name), None)
+    if job is None:
+        return "absent"
+    return "paused" if job.get("state") == "paused" else "scheduled"
+
+
+def remove_cron(job_name):
+    """`hermes cron remove`; False (and a line on stderr) when it did not take."""
+    done = subprocess.run(["hermes", "cron", "remove", job_name], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        print(f"harness: cron job {job_name} not removed: {(done.stderr or done.stdout).strip()[-200:]}", file=sys.stderr)
+    return not done.returncode
+
+
+def run_queue_adopt(config_path):
+    """`queue adopt colleague-reviews`: pause the cron job, read the pause back, name `colleague_review` in the sources,
+    remove the job (`queue_adopt.adopt`); 0 when done or done before, 1 when it stopped."""
+    job_name = CRON_JOBS["review_colleagues"]
+    return queue_adopt.adopt(config_path or config.default_path(), job=job_name, cron_state=lambda: cron_state(job_name),
+                             pause=lambda: switch_cron(job_name, False), remove=lambda: remove_cron(job_name),
+                             role_of=lambda setting: colleague_reviews.role_text(setting, CRON_JOBS_FILE, config.config_repo()),
+                             say=lambda text: print(text, file=sys.stderr if "nothing is changed" in text else sys.stdout))
+
+
 def switch_cron(job_name, on):
     """`hermes cron resume|pause`; False (and a line on stderr) when it did not take."""
     done = subprocess.run(["hermes", "cron", "resume" if on else "pause", job_name], capture_output=True, text=True, timeout=60)
@@ -295,12 +326,26 @@ def set_controls(path, change, projects=None):
     project = change.get("project")
     if project is not None and (not isinstance(project, str) or projects is None or project not in projects):
         raise controls.ControlsError(f"unknown project: {project!r}")
-    out = controls.update(path, queue=change.get("queue"), jobs=change.get("jobs"), approvals=change.get("approvals"),
-                          policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"),
-                          max_active=change.get("max_active"))
+    if project is not None and change.get("queue") is not None:
+        raise controls.ControlsError("queue, stopped and skip are not per-project controls")
+    store, before, written = None, None, None
+    if change.get("queue") is not None:       # the owner's queue lives in the queue store; it is written first, so a store that cannot be used stops the change before any setting is
+        try:
+            store = queue_intents.of_machine(path)
+            _, before, written = queue_intents.save(store, change["queue"], now=time.time())
+        except queue_store.QueueError as error:
+            raise controls.ControlsError(f"queue not written, nothing changed: {error}") from error
+    try:
+        out = controls.update(path, jobs=change.get("jobs"), approvals=change.get("approvals"),
+                              policy=change.get("policy"), skip=change.get("skip"), project=project, reset=change.get("reset"),
+                              max_active=change.get("max_active"))
+    except BaseException:
+        if store is not None:       # the settings were refused: the queue goes back as it was
+            store.restore_intents(before, written)
+        raise
     changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
     for name in changed_jobs:
-        if name in CRON_JOBS:
+        if name in CRON_JOBS and cron_state(CRON_JOBS[name]) != "absent":     # an adopted machine has no job: the entries do the work
             switch_cron(CRON_JOBS[name], cron_wanted(name, path, projects))
     return out
 
@@ -439,7 +484,7 @@ def sync_stacks(machine, project, notify):
 DOCTOR_LAST = Path.home() / ".hermes" / "harness-doctor-last.json"
 
 
-def doctor_pass(machine, dry_run):
+def doctor_pass(machine, dry_run, controls_file=None):
     """The live checks (doctor.py) on a real pass, each problem reported to the owner; a dry run (the desktop tab,
     every few seconds) shows the last real pass instead of probing again."""
     if dry_run:
@@ -451,7 +496,7 @@ def doctor_pass(machine, dry_run):
         before = {p["name"]: p["detail"] for p in json.loads(DOCTOR_LAST.read_text())["problems"]}
     except (OSError, ValueError, KeyError):
         before = {}
-    result = doctor.run(doctor.checks(machine))
+    result = doctor.run(doctor.checks(machine, controls_file))
     for problem in result["problems"]:          # once per problem: a pass every 15 minutes must not repeat it
         if before.get(problem["name"]) != problem["detail"]:
             alarms.report(f"{problem['name']}: {problem['detail']}")
@@ -626,12 +671,6 @@ def feed_pr_fixes(machine, mode_file, project=None, seen=None):
     return added
 
 
-def feed_controls_queue(mode_file):
-    """The queue source of the owner's queue in `controls.json`: its cards and epics become entries."""
-    source = queue_sources.ControlsSource(controls.load(controls_path_of_mode(mode_file))["queue"])
-    return queue_sources.feed(queue_store_of_mode(mode_file), [source], now=time.time())
-
-
 def collect_pr_fixes(machine, project, mode_file):
     """Collects the open PR items of a project under its collection lock and returns the PRs that need a fix, also
     when the job `pr_fixes` is off (they are queued but not started, see `start_queued`); none when another process
@@ -713,14 +752,17 @@ def queue_closed(project, entry):
 
 def queue_dropper(controls_file):
     """`drop_entry(entry)` of the handlers: the card of the entry leaves the queue store (a reservation stays) and the
-    owner's queue in `controls.json`, so the next sync of the sources does not bring it back."""
+    owner's queue (the intents of the store), so the next sync of the sources does not bring it back."""
+    store = queue_intents.of_machine(controls_file)
+
     def drop(entry):
         kind, project, ref = entry.get("kind"), entry.get("project"), entry.get("ref", entry.get("number"))
         if kind in queue_store.KINDS and project and ref is not None:
-            queue_store.Store(queue_store.path_of(controls_file)).drop(f"{kind}:{project}:{ref}")
-        same = lambda e: e == entry or (kind == "card" and e.get("kind") == "card" and e.get("project") == project
-                                        and e.get("number") == ref)
-        controls.update(controls_file, queue=lambda current: [e for e in current if not same(e)])
+            store.drop(f"{kind}:{project}:{ref}")
+        if kind == "card" and project and ref is not None:
+            queue_intents.drop(store, {"kind": "card", "project": project, "number": ref})
+        elif kind == "epic" and project and entry.get("name") is not None:
+            queue_intents.drop(store, entry)
     return drop
 
 
@@ -730,13 +772,15 @@ def queue_enqueuer(controls_file):
     readiness (dependencies, waits, closing) and stores it with its number, stack and title like every other card.
     Another kind is an entry of the queue store marked as the reaction's, so the next sync of the sources keeps it
     until it starts."""
+    store = queue_intents.of_machine(controls_file)
+
     def enqueue(project, kind, ref):
         if kind == "card":
             asked = {"kind": "card", "project": project.name, "number": ref, "origin": queue_store.REACTION}
             same = lambda e: e.get("kind") == "card" and e["project"] == project.name and e.get("number") == ref
             # the owner's own entry of the card becomes the reaction's, where it stands
-            controls.update(controls_file, queue=lambda current: [asked if same(e) else e for e in current]
-                            if any(same(e) for e in current) else current + [asked])
+            queue_intents.update(store, lambda current: [asked if same(e) else e for e in current]
+                                 if any(same(e) for e in current) else current + [asked], now=time.time())
             return
         queue_store.Store(queue_store.path_of(controls_file)).add(
             kind, project.name, ref, {"origin": queue_store.REACTION}, now=time.time())
@@ -746,9 +790,10 @@ def queue_enqueuer(controls_file):
 def queue_to_reconcile(controls_file):
     """The entries a reconcile pass asks the tracker about: the owner's queue and the cards the queue store holds that
     the owner's queue does not (a card a closed-card check would otherwise never see)."""
-    owned = controls.load(controls_file)["queue"]
+    store = queue_intents.of_machine(controls_file)
+    owned = queue_intents.load(store)
     seen = {(e["project"], e["number"]) for e in owned if e.get("kind") == "card"}
-    stored = [e for e in queue_store.Store(queue_store.path_of(controls_file)).entries()
+    stored = [e for e in store.entries()
               if e["kind"] == "card" and e["state"] in ("queued", "ignored", "failed")
               and (e["project"], e["ref"]) not in seen]
     return owned + stored
@@ -758,9 +803,10 @@ def queue_reader(controls_file):
     """`queue_entries(project name)` of the handlers: the entries of the project in the owner's queue and the ones the
     queue store holds that a reservation does not (a card closed in the tracker leaves both)."""
     def read(name):
-        stored = [e for e in queue_store.Store(queue_store.path_of(controls_file)).entries()
-                  if e["project"] == name and e["state"] in ("queued", "ignored", "failed")]
-        return controls.project_queue(controls.load(controls_file)["queue"], name) + stored
+        store = queue_intents.of_machine(controls_file)
+        stored = [e for e in store.entries()
+                  if e["project"] == name and e["state"] in ("queued", "ignored", "failed") and not queue_store.KINDS[e["kind"]].intent]
+        return controls.project_queue(queue_intents.load(store), name) + stored
     return read
 
 
@@ -817,7 +863,7 @@ def poll_cards(machine, mode_file, force=False, now=None):
     passed since the last poll, or at once with `force` (after a watch fire). A project whose tracker cannot be read is
     reported and the others go on."""
     now = time.time() if now is None else now
-    queue = controls.load(controls_path_of_mode(mode_file))["queue"]
+    queue = queue_intents.load(queue_intents.of_machine(controls_path_of_mode(mode_file)))
     for project in machine.projects.values():
         try:
             state_dir = state_dir_of(project.repo)
@@ -873,9 +919,9 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
 def drop_finished(controls_file, project_name, done):
     """The cards of the project that are closed in the tracker leave the owner's queue; the queue is read, filtered and
     written under one lock, so a card a reaction enqueued meanwhile stays and one it dropped does not come back."""
-    controls.update(controls_file, queue=lambda current: [
+    queue_intents.update(queue_intents.of_machine(controls_file), lambda current: [
         e for e in current
-        if not (e["kind"] == "card" and e["project"] == project_name and e["number"] in done)])
+        if not (e["kind"] == "card" and e["project"] == project_name and e["number"] in done)], now=time.time())
 
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -1093,7 +1139,8 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
             print(f"{project.name}: intake off, nothing new starts")
             continue
         try:
-            before = {e["id"] for e in store.entries() if e["project"] == project.name and e["state"] == "queued"}
+            before = {e["id"] for e in store.entries()      # what `sync` returns: the startable entries, never the owner's intents
+                      if e["project"] == project.name and e["state"] == "queued" and not queue_store.KINDS[e["kind"]].intent}
             commits = []
             queued = queue_rule.sync(store, settings, project.name,
                                      wanted_work(machine, project, settings, controls.project_queue(queue_of, project.name),
@@ -1183,7 +1230,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     mode = modes.load(mode_file)
     holding = active_runs(machine)
     budget, why = modes.allowed(mode, now, holding, modes.last_start(mode))
-    health = doctor_pass(machine, dry_run)
+    health = doctor_pass(machine, dry_run, controls_path_of_mode(mode_file))
     if health["stop"]:
         budget, why = 0, say("health_stop", names="; ".join(p["name"] for p in health["problems"] if p["blocking"]))
     controls_file = controls_path_of_mode(mode_file)
@@ -1228,7 +1275,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     queue, waiting, titles = [], [], []
     if not as_json:
         print(f"mode: {modes.describe(mode, now, holding, modes.last_start(mode), language.settings_of(machine)['owner'])}")
-    queue_of = controls.load(controls_file)["queue"]
+    queue_of = queue_intents.load(queue_intents.of_machine(controls_file))
     project = None
     try:
         for project in machine.projects.values():      # what a preview shows: every queued card of a project that is not acted on
@@ -1929,6 +1976,10 @@ def run(argv=None):
                            "{\"approvals\": {...}}").add_argument("change")
     ctl_actions.add_parser("migrate", help="move the queue, skip, policy.priority and approvals.merge of controls.json into "
                            "the queue store and the workflow settings, once (the rest stays in the file)")
+    queue = commands.add_parser("queue", help="the work queue's one-time moves")
+    queue_actions = queue.add_subparsers(dest="action", required=True)
+    queue_adopt_parser = queue_actions.add_parser("adopt", help="hand a job's work to the queue entries and remove the job")
+    queue_adopt_parser.add_argument("what", choices=["colleague-reviews"])
     commands.add_parser("stop", help="take no new cards (`[queue] intake = off`); running runs end as the project's `stop.running` says")
     commands.add_parser("start", help="take new cards again (`[queue] intake = on`)")
     item = commands.add_parser('item', help='list and settle open items')
@@ -2102,6 +2153,8 @@ def run(argv=None):
             return run_timer(machine, args.show)
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))
+        if args.command == "queue":
+            return run_queue_adopt(args.config)
         if args.command == "controls" and args.action == "migrate":
             return run_controls_migrate(args.config)
         if args.command == "controls":
@@ -2111,7 +2164,7 @@ def run(argv=None):
             except controls.ControlsError as error:
                 print(f"harness: {error}", file=sys.stderr)
                 return 2
-            current = dict(current, projects=list(machine.projects), per_project=controls.overrides(path), max_active_limit=modes.MAX_ACTIVE,
+            current = dict(current, queue=queue_intents.load(queue_intents.of_machine(path)), projects=list(machine.projects), per_project=controls.overrides(path), max_active_limit=modes.MAX_ACTIVE,
                            effective={name: {key: value for key, value in controls.load(path, name).items()
                                              if key in ("jobs", "approvals", "policy", "max_active")} for name in machine.projects})
             print(json.dumps(current, ensure_ascii=False) if getattr(args, "json", False) or args.action == "set"

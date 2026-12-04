@@ -96,7 +96,7 @@ class Results(unittest.TestCase):
 
 
 class ResetResults(unittest.TestCase):
-    """The result of a task a reset made counts for the head the reset named, whatever head the task reports."""
+    """The result of a task a reset made counts for the head it names, else for the head the reset named."""
     RESETS = {"t2": {"role": "reviewer", "from": "A", "to": "B"}}
 
     def found(self, outcome="completed", **meta):
@@ -109,9 +109,9 @@ class ResetResults(unittest.TestCase):
     def test_a_result_with_no_head_is_for_the_target_head(self):
         self.assertEqual(self.found(verdict="go"), [("go", "B", "A")])
 
-    def test_a_result_for_another_head_is_not_taken(self):
-        self.assertEqual(self.found(verdict="go", head="C"), [])
-        self.assertEqual(self.found(verdict="no_go", head="C"), [])
+    def test_a_result_for_another_head_counts_for_the_head_it_names_and_has_no_origin(self):
+        self.assertEqual(self.found(verdict="go", head="C"), [("go", "C", None)])
+        self.assertEqual(self.found(verdict="no_go", head="C"), [("no_go", "C", None)])
 
     def test_a_refusal_of_the_task_is_a_no_go_of_the_target_head_only(self):
         self.assertEqual(self.found(outcome="changes_requested"), [("no_go", "B", "A")])

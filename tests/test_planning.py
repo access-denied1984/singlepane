@@ -17,7 +17,7 @@ from conftest import CONFIG_REPO
 from singlepane.adapters.forgejo import client as forgejo_client
 from singlepane import cli
 from singlepane.settings import config, workflow as workflow_doc
-from singlepane.core import controls, delivery, planning
+from singlepane.core import controls, delivery, planning, queue_intents
 from singlepane.ports import tracker
 from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort
 from fakes.acme_tracker import Acme, AcmePort
@@ -281,7 +281,8 @@ class Tick(ForgejoGraph):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         mode, controls_file = work / "mode.json", work / "controls.json"
-        controls.update(controls_file, queue=[{"kind": "epic", "project": "acme", "name": "1"}],
+        queue_intents.save(queue_intents.of_machine(controls_file), [{"kind": "epic", "project": "acme", "name": "1"}], now=0.0)
+        controls.update(controls_file,
                         jobs={"comments_to_me": True, "stack_sync": True}, skip=[
             {"project": "acme", "number": 5}])
         project = config.Project(name="acme", repo=str(work), key="ACME", tracker="forgejo", api=self.api,
@@ -371,7 +372,7 @@ class PullRequestQueue(unittest.TestCase):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(work, ignore_errors=True))
         controls_file = self.controls_file = work / "controls.json"
-        controls.update(controls_file, queue=queue or [{"kind": "epic", "project": "acmes", "name": "E"}])
+        queue_intents.save(queue_intents.of_machine(controls_file), queue or [{"kind": "epic", "project": "acmes", "name": "E"}], now=0.0)
         if project_limit is not None:
             controls.update(controls_file, project='acmes', max_active=project_limit)
         project = config.Project(name="acmes", repo=str(work), key="NOO", tracker="acme", delivery="pr")
@@ -462,11 +463,11 @@ class PullRequestQueue(unittest.TestCase):
 
     def test_a_real_tick_drops_a_card_closed_in_the_tracker_from_the_queue(self):
         self.run_tick([], dry_run=False, queue=self.QUEUE)
-        self.assertEqual(controls.load(self.controls_file)["queue"], self.QUEUE[1:])
+        self.assertEqual(queue_intents.load(queue_intents.of_machine(self.controls_file)), self.QUEUE[1:])
 
     def test_a_dry_tick_leaves_the_queue_as_it_is(self):
         self.run_tick([], dry_run=True, queue=self.QUEUE)
-        self.assertEqual(controls.load(self.controls_file)["queue"], self.QUEUE)
+        self.assertEqual(queue_intents.load(queue_intents.of_machine(self.controls_file)), self.QUEUE)
 
     def test_a_dry_tick_gives_the_title_of_every_queued_card(self):
         shown, _ = self.run_tick([], dry_run=True, queue=self.QUEUE)

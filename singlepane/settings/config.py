@@ -119,6 +119,8 @@ class Project:
     #                                 "preview": the tick shows the plan and acts on nothing (delivery.py)
     review_free: tuple = ()         # path prefixes: a task whose changes all lie under them needs no review
     prepare: str | None = None      # shell command the harness runs once in a new task worktree before its worker starts
+    on_run_end: tuple = ()          # shell commands run, in order, in the worktree of a run that ended (merged, declined,
+    #                                 removed): at least once, so each must be safe to run again (core/run_end.py)
     card_forbidden: tuple = ()      # words a card must not contain (the project's tracker rules), checked before the critic
     card_max_lines: int | None = 40  # a card longer than this goes back to the architect (None: no limit)
     remote: str = ""                # the Git remote a push goes to (a hook reads it with `singlepane project-setting`): empty = none; a local
@@ -342,6 +344,13 @@ def check_issue_settings(name, spec):
                           "(an unset status keeps `status/<name>`), so a status cannot be read unambiguously")
 
 
+def command_list(name, key, value):
+    """`on_run_end` of one project: a list of non-empty shell commands, as a tuple."""
+    if not isinstance(value, (list, tuple)) or not all(isinstance(c, str) and c.strip() for c in value):
+        raise ConfigError(f"project {name}: {key} is a list of shell commands, not {value!r}")
+    return tuple(value)
+
+
 def regenerate_rules(name, value):
     """`regenerate_on_conflict` of one project: a list of `{paths: [glob, ...], command}`, as a tuple of such tables."""
     bad = f"project {name}: regenerate_on_conflict is a list of {{paths = [globs], command = \"...\"}}, not {value!r}"
@@ -385,6 +394,8 @@ def checked_settings(name, spec):
     if not (isinstance(every, int) and not isinstance(every, bool) and 1 <= every <= 86400):
         raise ConfigError(f"project {name}: poll_every is a number of seconds from 1 to 86400, not {every!r}")
     spec = dict(spec, regenerate_on_conflict=regenerate_rules(name, spec.get("regenerate_on_conflict", ())))
+    if "on_run_end" in spec:
+        spec = dict(spec, on_run_end=command_list(name, "on_run_end", spec["on_run_end"]))
     table = spec.get("deliveries", {})
     if not isinstance(table, dict) or any(
             not isinstance(prefixes, list) or not prefixes or not all(isinstance(p, str) and p for p in prefixes)

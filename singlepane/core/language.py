@@ -182,6 +182,8 @@ RU = {
     "stand_item_release": "Прогон {ref} «{title}»: стенд не подтвердил освобождение аренды: {evidence}. Аренда остаётся записанной и не \
 считается освобождённой; освобождение повторяется на каждом проходе. Что сделать: освободи её на стенде вручную, если оно не пройдёт само.",
     "stand_item_closed": "Стенд подтвердил освобождение: {evidence}.",
+    "orphan_item": "Прогон {ref} «{title}» не убран, ничего не удалено: {reasons}. Что сделать: посмотри ветку и рабочую копию прогона, \
+убери их вручную или верни карточку; закрой пункт, когда решение есть.",
     "merge_reset_item": "PR #{number} {ref} «{title}»: головной коммит сменился на {head} после одобрения на {approved}, условие слияния "
                         "больше не выполнено. Нужна новая проверка (или решение оркестратора принять этот коммит); закрой пункт, когда она есть.",
     "status_item_stop": "Карточку {ref} «{title}» перевели в «{status}» во время прогона. Остановить прогон? Он сам не остановится "
@@ -317,6 +319,8 @@ nor replaced: {evidence}. What to do: check the lease on the stand and close the
     "stand_item_release": "Run {ref} “{title}”: the stand did not confirm the release of the lease: {evidence}. The lease stays recorded \
 and is not counted as released; the release is repeated on every pass. What to do: release it on the stand by hand if it does not clear by itself.",
     "stand_item_closed": "The stand confirmed the release: {evidence}.",
+    "orphan_item": "Run {ref} “{title}” was not cleaned up and nothing was deleted: {reasons}. What to do: look at the run's branch and \
+worktree, remove them by hand or restore the card; close the item when it is settled.",
     "merge_reset_item": "PR #{number} {ref} “{title}”: the head moved to {head} after the approval at {approved}, so the merge condition "
                         "no longer holds. It needs a new review (or the orchestrator's decision to accept this head); close the item when it has one.",
     "status_item_stop": "Card {ref} “{title}” was moved to “{status}” during the run. Stop the run? It does not stop by itself and "
@@ -390,7 +394,7 @@ AUDIENCE = {
     "q_remark": "owner", "q_owner_decides": "owner", "pr_replies": "info", "pr_asked_again": "info",
     "pr_published": "info", "no_commit": "owner", "declined": "info", "old_base": "owner", "pr_open": "info",
     "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "clone_left": "owner",
-    "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "stand_item_status": "owner", "stand_item_release": "owner", "stand_item_closed": "owner", "merge_reset_item": "owner", "role_owner_item": "owner", "status_item_stop": "owner", "status_item_no_intent": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
+    "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "stand_item_status": "owner", "stand_item_release": "owner", "stand_item_closed": "owner", "orphan_item": "owner", "merge_reset_item": "owner", "role_owner_item": "owner", "status_item_stop": "owner", "status_item_no_intent": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
     "what_local": "info", "what_pr": "info", "ld_stop": "orchestrator", "ld_wait": "info",
     "ld_held": "orchestrator", "ld_nobody": "info", "ld_dirty": "orchestrator", "ld_wrong_branch": "orchestrator",
     "ld_detached": "info", "ld_live_failed": "orchestrator", "ld_lease_expired": "orchestrator",

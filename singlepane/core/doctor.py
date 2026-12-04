@@ -295,6 +295,21 @@ def old_qa_step(projects, state_dir_of=None):
     return check
 
 
+def controls_queue(controls_file):
+    """The owner's queue lives in the queue store; a `queue` key still in the controls file is read by nothing, so a
+    wish kept only there is silently ignored until it is moved (`controls migrate`) and the key removed."""
+    def check():
+        try:
+            stored = json.loads(Path(controls_file).read_text()) if controls_file else {}
+        except (OSError, ValueError):
+            stored = {}
+        if not isinstance(stored, dict) or "queue" not in stored:
+            return True, ""
+        return False, ("controls.json still has a `queue` key, which nothing reads any more: run `controls migrate` "
+                       "if it has not run yet (a queue it moved is in the queue store already), then remove the key")
+    return check
+
+
 def orchestrator_answers():
     code, tasks = run_json("hermes", "kanban", "list", "--json")
     if code:
@@ -347,6 +362,7 @@ def checks(machine, controls_file=None):
            ("project rules", True, project_rules(list(machine.projects.values()))),
            ("deprecated merge keys", False, deprecated_merge_keys(list(machine.projects.values()), controls_file)),
            ("old QA step", False, old_qa_step(list(machine.projects.values()))),
+           ("controls queue", False, controls_queue(controls_file)),
            ("tick timer", False, tick_timer),
            ("GitHub watch", False, user_service("harness-watch")),
            ("desktop tab", False, desktop_copy),

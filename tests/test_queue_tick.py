@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from singlepane import cli
-from singlepane.core import controls, events as inbox, queue_dispatch, queue_store, run_events
+from singlepane.core import controls, events as inbox, queue_dispatch, queue_intents, queue_store, run_events
 from singlepane.settings import config, workflow
 
 OLD_PRIORITY = ['pr_fix', 'comment_reply', 'colleague_review', 'card', 'epic']
@@ -83,7 +83,8 @@ class Tick:
 
 
 def queue(tick, *entries):
-    controls.update(tick.controls_file, queue=[{**e, 'project': e.get('project', 'a')} for e in entries], jobs={'pr_fixes': True})
+    queue_intents.save(queue_intents.of_machine(tick.controls_file), [{**e, 'project': e.get('project', 'a')} for e in entries], now=0.0)
+    controls.update(tick.controls_file, jobs={'pr_fixes': True})
 
 
 def test_the_epic_kind_is_a_kind_of_its_own_and_one_the_list_leaves_out_never_starts(tmp_path):
@@ -508,7 +509,9 @@ def test_the_first_kind_is_picked_when_the_other_project_s_handler_arrives_in_th
 
 
 def stored(tick):
-    return [(e['id'], e['state']) for e in queue_store.Store(queue_store.path_of(tick.controls_file)).entries()]
+    """The startable entries of the queue store; the owner's intents (`card_intent`, `epic_intent`) share the store."""
+    return [(e['id'], e['state']) for e in queue_store.Store(queue_store.path_of(tick.controls_file)).entries()
+            if e['kind'] not in queue_intents.OWNED]
 
 
 def test_a_real_pass_stores_the_ready_cards_of_the_controls_queue_as_entries_and_a_dry_run_does_not(tmp_path):
@@ -573,13 +576,25 @@ def test_a_pr_that_needs_a_fix_stays_queued_and_unstarted_while_the_fix_job_is_o
         assert tick.run() == [('fix', 'a', 7)]
 
 
+def test_a_pass_with_unchanged_intents_sends_no_queue_changed_event(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1})
+    sent = []
+    real = cli.event_inbox.append
+    with patch.object(cli.event_inbox, 'append', lambda state, event: (sent.append(event['kind']), real(state, event))[1]):
+        tick.run(budget=0)
+        first = sent.count('queue.changed')
+        tick.run(budget=0)
+    assert first == 1 and sent.count('queue.changed') == 1       # the second pass changed nothing: no new event
+
+
 def test_a_card_a_reaction_queued_is_planned_and_starts_with_its_payload_when_the_source_lists_nothing_else(tmp_path):
     tick = Tick(tmp_path, names=('a',))
     queue(tick)
     enqueue = cli.queue_hooks(tick.controls_file)['enqueue']
     enqueue(tick.projects['a'], 'card', 5)
     enqueue(tick.projects['a'], 'card', 5)                 # a retried event adds it once
-    assert [e['number'] for e in controls.load(tick.controls_file)['queue']] == [5]
+    assert [e['number'] for e in queue_intents.load(queue_intents.of_machine(tick.controls_file))] == [5]
     assert tick.run() == [('card', 'a', 5)]
     assert not tick.alarms
     assert tick.run() == [('card', 'a', 5)]                # its run exists now: nothing starts twice
@@ -614,7 +629,7 @@ def test_a_card_the_owner_queued_and_a_reaction_enqueues_is_the_reaction_s(tmp_p
     tick = Tick(tmp_path, {'a': {'sources': ['pr_fix']}}, names=('a',))
     queue(tick, {'kind': 'card', 'number': 5})
     cli.queue_hooks(tick.controls_file)['enqueue'](tick.projects['a'], 'card', 5)
-    assert len(controls.load(tick.controls_file)['queue']) == 1
+    assert len(queue_intents.load(queue_intents.of_machine(tick.controls_file))) == 1
     assert tick.run() == [('card', 'a', 5)]
 
 
