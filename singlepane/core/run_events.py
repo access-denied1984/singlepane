@@ -134,6 +134,8 @@ class Handlers:
             if context.s is not None:
                 self.ignore(context.project, context.state_dir, context.s, record)
             return
+        if context.event == "reconcile.subject" and any(call.name == "status" for call in row.do):
+            return          # the status a run that ended owes its card: `end_card`, after the handler, keeps it owed
         reactions.run(row, context)
 
     def reacted(self, record):
@@ -162,10 +164,18 @@ class Handlers:
             if s.get("status_owed"):
                 kanban_run.move(project, tracker, s, s["status_owed"]["event"], state_dir=state_dir)
             else:
-                status_journal.restore(project, state_dir, tracker, s, restoring_setter(project, tracker, s),
-                                       self.restore_gate(project, tracker, s))
+                self.end_card(project, s)
         except Exception as error:      # the tracker is not the run's to stop; the next sweep tries again
             alarms.report(f"{s['id']}: the card's status was not written ({error})")
+
+    def end_card(self, project, s):
+        """What a run that ended gives its card is the status effect of the project's row for the event of its end
+        (`reconcile.subject` in the phase the run ended in); another row of the event is not run here."""
+        context = self.context({"id": f"end:{s['id']}", "kind": "reconcile.subject", "project": project.name,
+                                "run": s["id"], "subject": subject_of(s), "data": {}})
+        row = reactions.match(project.workflow.reactions, context.event, context.phase, context)
+        if row is not None and any(call.name == "status" for call in row.do):
+            reactions.run(row, context)
 
     def edit_writers(self, project):
         """What a result's card edits are written with: the project's tracker, the owner's gate and the queue."""
@@ -497,6 +507,19 @@ class Context:
 
     def latest(self):
         return self.handlers.latest(self.project, self.notify)
+
+    @property
+    def tracker(self):
+        return self.handlers.tracker_for(self.project)
+
+    @property
+    def setter(self):
+        """How a restore writes the card of this run's project (see `restoring_setter`)."""
+        return restoring_setter(self.project, self.tracker, self.s)
+
+    @property
+    def permit(self):
+        return self.handlers.restore_gate(self.project, self.tracker, self.s)
 
     def info(self):
         """The run's PR as the forge shows it now, or None (no run, no PR). A forge that does not answer is no answer
