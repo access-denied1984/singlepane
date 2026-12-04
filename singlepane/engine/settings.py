@@ -7,8 +7,9 @@ something else (a step, a model's provider) is checked on the merged result, and
 the value came from.
 """
 import json
-import string
 import os
+import re
+import string
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,7 @@ REPOSITORY_FOLDER = "engine"
 ENV_CONFIG = "SINGLEPANE_CONFIG"
 SHIPPED, REPOSITORY, MACHINE = "shipped", "repository", "machine"
 END = "end"
+WINDOW = re.compile(r"\d\d:\d\d-\d\d:\d\d")
 # Steps that are not roles: the actions the engine itself does (workflow `task`).
 ACTIONS = ("take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done")
 
@@ -100,6 +102,14 @@ SPEC = Table({
     "queue": Table({
         "parallel": Leaf("int", minimum=1),
         "mode": _text(enum=("always", "schedule", "pause")),
+        "schedule": Leaf("list", machine=True, empty=True),     # mode `schedule`: the windows "HH:MM-HH:MM" (local time) work may start in
+        "order": Leaf("list", machine=True, empty=True),        # the owner's order: "<repository>#<task>", tasks and epics; the rest follow
+    }),
+    "daemon": Table({
+        "poll_interval": Leaf("int", minimum=1),        # seconds between two reads of the trackers and code hosts
+        "safety_interval": Leaf("int", minimum=1),      # seconds between two passes over every task, the rare safety net
+        "watch_interval": Leaf("int", minimum=1),       # seconds between two looks at what the machine itself shows (agents, answers, settings files)
+        "failures": Leaf("int", minimum=1),             # the same step failing this many times in a row goes to the inbox
     }),
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
         "branch": _text(),              # the task's branch name, with {number} and {slug}
@@ -292,9 +302,15 @@ class Settings:
             if "number" not in names:
                 self.fail(path, f"must contain {{number}}: {template!r}")
 
+    def check_schedule(self):
+        for window in self.value("queue.schedule", []):
+            if not WINDOW.fullmatch(window) or any(int(h) > 23 or int(m) > 59 for h, m in re.findall(r"(\d\d):(\d\d)", window)):
+                self.fail("queue.schedule", f"has {window!r}, which is not a window of hours and minutes like \"22:00-07:00\"")
+
     def check(self):
-        """What refers to something else: a workflow's steps and `on`, a role's models; the templates."""
+        """What refers to something else: a workflow's steps and `on`, a role's models; the templates, the schedule."""
         self.check_templates()
+        self.check_schedule()
         providers = self.names("providers")
         for role in self.names("roles"):
             path = f"roles.{role}.models"

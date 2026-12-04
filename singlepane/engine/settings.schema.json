@@ -233,11 +233,11 @@
         }
       }
     },
-    "inbox": {
+    "models": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "actions": {
+        "banned": {
           "type": "array",
           "items": {
             "type": "string",
@@ -246,11 +246,11 @@
         }
       }
     },
-    "models": {
+    "inbox": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "banned": {
+        "actions": {
           "type": "array",
           "items": {
             "type": "string",
@@ -275,6 +275,42 @@
             "schedule",
             "pause"
           ]
+        },
+        "schedule": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "daemon": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "poll_interval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "safety_interval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "watch_interval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "failures": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

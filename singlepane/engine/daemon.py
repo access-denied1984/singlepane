@@ -1,0 +1,553 @@
+"""`singlepane engine daemon`: a separate process that keeps the queue, notices changes and moves workflows on.
+
+It adds no second state store. What a task is doing is its journal and the facts (tracker, code host, git); the daemon
+only decides *when* to call `run.step` for one task, which then decides under the task's own lock. What it keeps in memory
+(which tasks it knows, which are woken, what it last saw) is rebuilt from the trackers and the journals when it starts. On
+disk it keeps two small things under `<state>/daemon/` (`~/.local/state/singlepane/daemon/`): `lock` (held while a daemon
+runs: the second one is refused, and `engine answer` finds out whether to signal) and `wake/` (one empty file per task
+named by an answer: the signal). The queue's order, mode and numbers are settings (`queue.*`, `daemon.*`).
+
+Changes that wake a task, each naming one task:
+- the poll (every `daemon.poll_interval`): a task of the tracker's queue not yet known, or a known task whose facts (its
+  status, state, head, PR, checks) differ from the last read;
+- an agent finished: its process is gone (looked at every `daemon.watch_interval`);
+- an inbox answer: `engine answer` writes the answer and a wake file instead of running a step when a daemon runs;
+- a settings file changed: the settings are read again and every task is woken once, one after the other;
+- the safety pass (every `daemon.safety_interval`): every task, whatever changed.
+
+A woken task is stepped one step at a time: a step that did something wakes the task again, a wait or a question parks it,
+a started agent holds its slot until the process exits. A slot is one of `queue.parallel`: a task holds one while a step
+runs or its agent runs. Tasks already begun go before queued ones; each group goes in `queue.order`, then as listed by the
+tracker. `queue.mode`: `always`; `pause` (nothing new starts: a running task finishes the step it is in, i.e. its agent's
+result is recorded, and the next step waits); `schedule` (`always` inside the windows of `queue.schedule`, else `pause`).
+
+A task whose step fails (is refused, or raises) `daemon.failures` times in a row gets one inbox entry (`<step>: gave up`,
+options retry and stop) and no more tries; before that, a failure is tried again at the next poll, not at once.
+"""
+import fcntl
+import os
+import re
+import shlex
+import signal
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from itertools import count
+from pathlib import Path
+from urllib.parse import quote, unquote
+
+from . import inbox, run, settings
+from .agent import FAILED, RUNNING
+from .decide import Ask, End, Step, Wait, Workflow, decide
+from .journal import Journal, state_root
+from .ports import read_facts
+
+UNIT = "singlepane-engine.service"
+GAVE_UP = "gave up"
+STEPS_AT_MOST = 1000        # one tick never loops longer than this (a step that always leads to another)
+
+
+class AlreadyRunning(Exception):
+    """Another daemon holds the lock of this state."""
+
+
+# ---- what is on disk: the lock and the wake files
+
+def folder(state):
+    return (Path(state) if state is not None else state_root()) / "daemon"
+
+
+@contextmanager
+def serving(state):
+    """Hold the daemon's lock; `AlreadyRunning` when another daemon holds it."""
+    path = folder(state) / "lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise AlreadyRunning(f"engine: a daemon is already running (lock {path})") from None
+        yield
+
+
+def running(state):
+    """Whether a daemon holds the lock now."""
+    path = folder(state) / "lock"
+    if not path.exists():
+        return False
+    with path.open("w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+def wake(state, reference):
+    """Signal the daemon that task `reference` (`<repository>#<task>`) has something new: an answer."""
+    path = folder(state) / "wake" / quote(reference, safe="")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+
+def wakes(state):
+    """The tasks signalled and not yet taken, oldest first."""
+    found = sorted((file.stat().st_mtime_ns, file.name) for file in (folder(state) / "wake").glob("*"))
+    return [unquote(name) for _, name in found]
+
+
+def take_wakes(state):
+    names = wakes(state)
+    for name in names:
+        (folder(state) / "wake" / quote(name, safe="")).unlink(missing_ok=True)
+    return names
+
+
+# ---- the rules the daemon applies
+
+def failures(entries, step):
+    """How many times in a row `step` has failed at the end of the journal: refused (`aborted`), raised (`error`) or a
+    `failed` result. Any other result, or an answer of the owner, starts the count again."""
+    found = 0
+    for entry in reversed(entries):
+        if entry.get("source") == "owner":
+            break
+        if entry.get("aborted") == step or entry.get("error") == step or (entry.get("step") == step and entry.get("result") == FAILED):
+            found += 1
+        elif "step" in entry:
+            break
+    return found
+
+
+def gave_up(entries):
+    """The daemon's own open question (`<step>: gave up`): nothing is stepped until the owner answers it."""
+    asked = inbox.open_ask(entries)
+    return asked is not None and asked.get("source") == "daemon"
+
+
+def in_window(now, windows):
+    """Whether the time of `now` is inside one of the windows "HH:MM-HH:MM" (a window may pass midnight)."""
+    minute = now.hour * 60 + now.minute
+    for window in windows:
+        (a, b), (c, d) = (map(int, part.split(":")) for part in window.split("-"))
+        start, end = a * 60 + b, c * 60 + d
+        if (start <= minute < end) if start <= end else (minute >= start or minute < end):
+            return True
+    return False
+
+
+def rank(order, discovered):
+    """`{reference: position}`: the owner's `order` first, then the others as discovered."""
+    place = {reference: index for index, reference in enumerate(order)}
+    return {reference: place.get(reference, len(order) + index) for index, reference in enumerate(discovered)}
+
+
+def reference_of(repository, number):
+    return f"{repository}#{number}"
+
+
+def split(reference):
+    repository, _, number = reference.rpartition("#")
+    return repository, int(number)
+
+
+def agent_running(engine, entries):
+    """Whether the agent of a started and unfinished role step still runs, by its handle."""
+    for started in run.unfinished(entries).values():
+        handles = [e["handle"] for e in started if e.get("handle")]
+        if handles and engine.agent.poll(handles[-1]) == RUNNING:
+            return True
+    return False
+
+
+# ---- the daemon
+
+@dataclass
+class Known:
+    repository: str
+    number: int
+    fingerprint: object = None      # the facts as last read by the poll
+    ended: bool = False
+    retry: bool = False             # try again at the next poll (a failure, or a wait that nothing outside will end)
+
+
+class Daemon:
+    def __init__(self, machine_file, *, state=None, connect=run.connect, step=run.step, pool=None, clock=time.time,
+                 now=datetime.now, log=print, load=settings.load):
+        self.machine_file, self.state, self.connect, self.step = Path(machine_file), state, connect, step
+        self.pool = pool or ThreadPoolExecutor(max_workers=32)
+        self.clock, self.now, self.log, self.load = clock, now, log, load
+        self.loaded = load(None, self.machine_file)
+        self.known, self.woken, self.busy, self.flying = {}, {}, {}, set()
+        self.cache, self.discovered = {}, count()
+        self.sequence = {}
+        self.next_poll = 0.0
+        self.next_safety = self.clock() + self.loaded.value("daemon.safety_interval")
+        self.seen = self.signature()
+        self.kick = threading.Event()
+
+    # settings
+
+    def signature(self):
+        """The modification time of every settings file that counts."""
+        repo = settings.settings_repo(self.machine_file)
+        files = [self.machine_file, self.machine_file.parent / settings.ENGINE_FILE]
+        if repo is not None:
+            files += [repo / settings.REPOSITORY_FOLDER / f"{name}.toml" for name in self.loaded.names("repositories")]
+        return {str(file): file.stat().st_mtime_ns if file.exists() else None for file in files}
+
+    def reload(self):
+        found = self.signature()
+        if found == self.seen:
+            return
+        self.seen = found
+        try:
+            loaded = self.load(None, self.machine_file)
+            for repository in loaded.names("repositories"):
+                self.load(repository, self.machine_file)
+        except (settings.SettingsError, OSError) as error:
+            self.log(f"engine: the settings changed but are not valid, the old ones stay: {error}")
+            return
+        self.loaded, self.cache = loaded, {}
+        self.log("settings changed: every task is woken")
+        self.wake_all("settings changed")
+
+    def engine(self, repository):
+        if repository not in self.cache:
+            try:
+                self.cache[repository] = self.connect(self.load(repository, self.machine_file), repository)
+            except Exception as error:      # a repository that cannot be reached must not stop the others
+                self.log(f"engine: {repository}: {error}")
+                return None
+        return self.cache[repository]
+
+    def engines(self):
+        found = {repository: self.engine(repository) for repository in self.loaded.names("repositories")}
+        return {repository: engine for repository, engine in found.items() if engine is not None}
+
+    def value(self, key):
+        return self.loaded.value(key)
+
+    # what is known
+
+    def add(self, repository, number, why):
+        reference = reference_of(repository, number)
+        if reference not in self.known:
+            self.known[reference] = Known(repository, number)
+            self.sequence[reference] = next(self.discovered)
+            self.wake(reference, why)
+        return self.known[reference]
+
+    def wake(self, reference, why):
+        if reference in self.known and not self.known[reference].ended:
+            self.woken.setdefault(reference, why)
+
+    def wake_all(self, why):
+        for reference in list(self.known):
+            self.wake(reference, why)
+
+    def journal(self, engine, number):
+        return Journal(engine.repository, number, engine.state)
+
+    def order(self):
+        """The references of the tasks not ended, in the owner's order."""
+        live = [r for r in self.known if not self.known[r].ended]
+        place = rank(self.value("queue.order"), sorted(live, key=self.sequence.get))
+        return sorted(live, key=place.get)
+
+    # the changes
+
+    def poll(self):
+        for repository, engine in self.engines().items():
+            try:
+                self.poll_repository(repository, engine)
+            except Exception as error:      # a tracker may fail in any way: the others are still read
+                self.log(f"engine: {repository}: the poll failed: {error}")
+
+    def poll_repository(self, repository, engine):
+        queued = [task.number for task in engine.tracker.queue_candidates()]
+        begun = [number for name, number in Journal.tasks(self.state) if name == repository and number not in queued]
+        for number in queued:
+            if reference_of(repository, number) not in self.known:
+                self.add(repository, number, "queued")
+        for number in begun:
+            reference = reference_of(repository, number)
+            if reference not in self.known:
+                self.add_begun(repository, engine, number)
+        for reference, known in list(self.known.items()):
+            if known.repository != repository or known.ended or reference in self.busy or reference in self.flying:
+                continue
+            if self.changed(engine, known):
+                self.wake(reference, "changed on the host")
+            elif known.retry and not gave_up(self.journal(engine, known.number).read()):
+                self.wake(reference, "tried again")
+            known.retry = False
+
+    def add_begun(self, repository, engine, number):
+        """A task with a journal the daemon has not met (it started): closed and cleaned up ones are left alone."""
+        entries = self.journal(engine, number).read()
+        cleaned = any(e.get("step") == "cleanup" and e.get("result") == "ok" for e in entries)
+        found = self.add(repository, number, "journal")
+        if cleaned and engine.tracker.task(number).state == "closed":
+            found.ended = True
+            self.woken.pop(reference_of(repository, number), None)
+
+    def changed(self, engine, known):
+        """Whether the facts of the task differ from the last poll's; the first read changes nothing."""
+        task = engine.tracker.task(known.number)
+        base = self.loaded.value(f"repositories.{known.repository}.base")
+        facts = read_facts(engine.tracker, engine.host, known.number, engine.git.branch(task), base)
+        fingerprint = (task.state, task.status, facts.head, facts.pr, facts.checks)
+        before, known.fingerprint = known.fingerprint, fingerprint
+        return before is not None and before != fingerprint
+
+    def read_wakes(self):
+        for reference in take_wakes(self.state):
+            repository, number = split(reference)
+            if repository in self.loaded.names("repositories"):
+                self.add(repository, number, "answered")
+                self.known[reference].ended = False
+                self.woken[reference] = "inbox answer"
+
+    def watch_agents(self):
+        """A task whose agent was running and is not any more is woken: the agent's exit."""
+        now = set()
+        for reference, known in self.known.items():
+            engine = self.engine(known.repository)
+            if known.ended or reference in self.busy or engine is None:
+                continue
+            if agent_running(engine, self.journal(engine, known.number).read()):
+                now.add(reference)
+        for reference in sorted(self.flying - now - set(self.busy)):
+            self.wake(reference, "agent finished")
+        self.flying = now | (self.flying & set(self.busy))
+
+    # the steps
+
+    def may_start(self):
+        mode = self.value("queue.mode")
+        return mode == "always" or (mode == "schedule" and in_window(self.now(), self.value("queue.schedule")))
+
+    def dispatch(self):
+        """Start the steps the queue lets start now; how many were started."""
+        slots = self.value("queue.parallel") - len(set(self.busy) | self.flying)
+        allowed = self.may_start()
+        for reference in [r for r in self.woken if r in self.flying]:
+            del self.woken[reference]       # its agent runs: the step would only wait
+        entries = {}
+        for reference in self.woken:
+            known = self.known[reference]
+            engine = self.engine(known.repository)
+            if engine is not None:
+                entries[reference] = self.journal(engine, known.number).read()
+        place = rank(self.value("queue.order"), sorted(self.known, key=self.sequence.get))
+        started = 0
+        for reference in sorted(entries, key=lambda r: (not entries[r], place[r])):
+            known = self.known[reference]
+            if known.ended or gave_up(entries[reference]):
+                del self.woken[reference]
+            elif reference not in self.busy and slots > 0 and (allowed or run.unfinished(entries[reference])):
+                self.log(f"{reference}: step ({self.woken.pop(reference)})")
+                future = self.pool.submit(self.step, self.cache[known.repository], known.number)
+                future.add_done_callback(lambda _: self.kick.set())
+                self.busy[reference] = future
+                slots -= 1
+                started += 1
+        return started
+
+    def harvest(self):
+        for reference, future in list(self.busy.items()):
+            if future.done():
+                del self.busy[reference]
+                try:
+                    self.settle(reference, future.result())
+                except Exception as error:      # the step raised: not an outcome
+                    self.failed(reference, error)
+
+    def settle(self, reference, outcome):
+        known = self.known[reference]
+        engine = self.engine(known.repository)
+        decision = outcome.decision
+        self.log(f"{reference}: {run.render(outcome)}")
+        if isinstance(decision, End):
+            known.ended = True
+            return
+        if agent_running(engine, self.journal(engine, known.number).read()):
+            self.flying.add(reference)
+            return
+        if isinstance(decision, (Ask, Wait)):
+            known.retry = isinstance(decision, Wait) and bool(outcome.note)      # a wait for a model, or for a busy lock
+        elif outcome.result is None:                                              # the step was refused
+            self.fail(reference, decision.name, outcome.note or "refused")
+        else:
+            self.wake(reference, "next step")
+
+    def failed(self, reference, error):
+        known = self.known[reference]
+        engine = self.engine(known.repository)
+        journal = self.journal(engine, known.number)
+        begun = list(run.unfinished(journal.read()))
+        self.log(f"engine: {reference}: the step raised: {error!r}")
+        if begun:
+            journal.append({"error": begun[-1], "reason": repr(error), "source": "daemon"})
+            self.fail(reference, begun[-1], repr(error))
+        else:
+            known.retry = True      # before any step began (a read failed): tried again at the next poll
+
+    def fail(self, reference, step, reason):
+        """A step failed: tried again at the next poll, until it has failed `daemon.failures` times in a row."""
+        known = self.known[reference]
+        engine = self.engine(known.repository)
+        journal = self.journal(engine, known.number)
+        entries = journal.read()
+        if failures(entries, step) >= self.value("daemon.failures") and not gave_up(entries):
+            head = next((e["head"] for e in reversed(entries) if e.get("head")), None)
+            journal.append({"asked": f"{step}: {GAVE_UP}", "options": {}, "head": head, "reason": reason, "source": "daemon"})
+            self.log(f"{reference}: {step} failed {failures(entries, step)} times in a row: in the inbox")
+        else:
+            known.retry = True
+
+    # one pass
+
+    def tick(self):
+        """Notice every change once and start the steps the queue lets start."""
+        self.reload()
+        now = self.clock()
+        if now >= self.next_poll:
+            self.next_poll = now + self.value("daemon.poll_interval")
+            self.poll()
+        if now >= self.next_safety:
+            self.next_safety = now + self.value("daemon.safety_interval")
+            self.wake_all("safety pass")
+        self.read_wakes()
+        self.watch_agents()
+        for _ in range(STEPS_AT_MOST):
+            self.harvest()
+            if not self.dispatch():
+                break
+
+    def serve(self, stop):
+        while not stop.is_set():
+            try:
+                self.tick()
+            except Exception as error:      # the daemon outlives any one failing pass
+                self.log(f"engine: {error!r}")
+            self.kick.wait(self.value("daemon.watch_interval"))
+            self.kick.clear()
+        self.pool.shutdown(wait=True)
+
+
+# ---- the commands
+
+def unit_text(machine_file, python=None, path=None):
+    """The user systemd unit: the daemon of this machine's settings, restarted on failure. Agents run in their own
+    session and outlive a restart (`KillMode=process`): the new daemon finds them by their handles."""
+    python = python or sys.executable
+    path = (os.environ.get("PATH", "") if path is None else path).replace("%", "%%")
+    command = " ".join(shlex.quote(word) for word in (python, "-m", "singlepane", "--config", str(machine_file), "engine", "daemon"))
+    return "\n".join([
+        "[Unit]", "Description=singlepane engine daemon: keeps the queue and moves workflows on", "After=network-online.target", "",
+        "[Service]", "Type=simple", f"Environment=PATH={path}", f"ExecStart={command.replace('%', '%%')}",
+        "Restart=on-failure", "RestartSec=10", "KillMode=process", "",
+        "[Install]", "WantedBy=default.target", ""])
+
+
+def unit_dir():
+    base = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(base) if base else Path.home() / ".config") / "systemd" / "user"
+
+
+def install(machine_file, directory=None):
+    """Write the unit file; nothing is enabled or started. Returns the file."""
+    file = Path(directory) / UNIT if directory else unit_dir() / UNIT
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(unit_text(Path(machine_file).expanduser().resolve()))
+    return file
+
+
+def run_daemon(machine_file, log=print):
+    """Serve in the foreground until SIGTERM or SIGINT; AlreadyRunning when another daemon holds the lock."""
+    found = Daemon(machine_file, log=lambda text: log(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}"))
+    stop = threading.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, lambda *_: (stop.set(), found.kick.set()))
+    with serving(found.state):
+        found.log(f"daemon started: mode {found.value('queue.mode')}, parallel {found.value('queue.parallel')}, "
+                  f"repositories {', '.join(found.loaded.names('repositories')) or 'none'}")
+        found.serve(stop)
+        found.log("daemon stopped")
+
+
+@dataclass(frozen=True)
+class Row:
+    reference: str
+    title: str
+    step: str                   # queued | what the workflow is at
+    state: str                  # running | asks the owner | waiting | queued
+    since: str                  # when the task's journal last changed ("" before it has one)
+    last_output: str
+    pr: str
+
+
+def at_text(entries):
+    stamp = entries[-1].get("at") if entries else None
+    return datetime.fromisoformat(stamp).astimezone().strftime("%Y-%m-%d %H:%M") if stamp else ""
+
+
+def step_of(engine, number, entries):
+    """What the task's workflow is at, from the facts and the journal (the same replay a step does)."""
+    if not entries:
+        return "queued"
+    asked = inbox.open_ask(entries)
+    if asked is not None and asked.get("source") == "daemon":
+        return f"asks: {asked['asked']}"
+    task = engine.tracker.task(number)
+    branch = engine.git.branch(task)
+    facts = read_facts(engine.tracker, engine.host, number, branch, engine.loaded.value(f"repositories.{engine.repository}.base"),
+                       engine.git)
+    decision = decide(engine.workflow or Workflow.from_settings(engine.loaded, "task"), facts, entries)
+    if isinstance(decision, Step):
+        return decision.name
+    if isinstance(decision, End):
+        return f"ended: {decision.reason}"
+    return ("asks: " if isinstance(decision, Ask) else "waits: ") + decision.step
+
+
+def task_rows(loaded, engines, state):
+    """A row for each task of the trackers' queues and the journals that is not closed, in the owner's order."""
+    found = {}
+    for repository, engine in engines.items():
+        numbers = [task.number for task in engine.tracker.queue_candidates()]
+        numbers += [n for name, n in Journal.tasks(state) if name == repository and n not in numbers]
+        for number in numbers:
+            task = engine.tracker.task(number)
+            if task.state == "closed":
+                continue
+            entries = Journal(repository, number, engine.state).read()
+            pr = engine.host.pr_for_branch(engine.git.branch(task))
+            asked = inbox.open_ask(entries)
+            state_name = ("running" if agent_running(engine, entries) else "asks the owner" if asked and asked.get("source") == "daemon"
+                          else "waiting" if entries else "queued")
+            found[reference_of(repository, number)] = (bool(entries), Row(
+                reference_of(repository, number), task.title, step_of(engine, number, entries), state_name, at_text(entries),
+                inbox.last_output(engine, entries), pr.url if pr else "none"))
+    place = rank(loaded.value("queue.order"), list(found))
+    return [found[r][1] for r in sorted(found, key=lambda r: (not found[r][0], place[r]))]
+
+
+def render_tasks(rows):
+    lines = []
+    for row in rows:
+        lines += [f"{row.reference}  {row.title}", f"  step: {row.step}", f"  since: {row.since or '-'}",
+                  f"  last output: {row.last_output or 'none'}", f"  pr: {row.pr}"]
+    return lines or ["no tasks"]
+
+
+def render_queue(loaded, rows):
+    head = (f"mode: {loaded.value('queue.mode')}  parallel: {loaded.value('queue.parallel')}  "
+            f"running: {sum(row.state == 'running' for row in rows)}")
+    return [head] + [f"{index}. {row.reference}  {row.title}  {row.state}" for index, row in enumerate(rows, 1)]
