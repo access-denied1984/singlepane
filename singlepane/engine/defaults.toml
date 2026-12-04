@@ -12,9 +12,9 @@ command = "hermes -p {profile} chat -Q --in {folder} --format stream-json -m {mo
 parallel = 2                     # tasks running at once
 mode = "always"                  # always | schedule | pause
 
-[providers.claude-personal]
+[providers.claude]
 kind = "subscription"            # subscription | api_key | local
-profile = "claude-personal"      # the Hermes profile that runs it
+profile = "claude"              # the Hermes profile that runs it
 
 [providers.codex]
 kind = "subscription"
@@ -22,7 +22,7 @@ profile = "codex"
 
 [roles.worker]
 instruction = "roles/worker.md"  # a file of the settings repository, else the shipped one of that name
-models = ["claude-personal:sonnet", "codex:terra"]   # the first one within its limits
+models = ["claude:sonnet", "codex:terra"]   # the first one within its limits
 effort = "medium"
 writes_code = true
 verdicts = ["done", "split", "ask_owner"]
@@ -30,7 +30,7 @@ rounds = 3
 
 [roles.reviewer]
 instruction = "roles/reviewer.md"
-models = ["claude-personal:sonnet", "codex:terra"]
+models = ["claude:sonnet", "codex:terra"]
 effort = "medium"
 writes_code = false
 verdicts = ["go", "no_go", "escalate"]
