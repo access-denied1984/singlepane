@@ -20,6 +20,10 @@ The engine names an agent's handle and journals it before the agent starts, so a
 A base conflict is left in the worktree by `merge base` (recorded as an aborted step, not a result); the settings route
 `base conflict` to a role (shipped: the worker), whose prompt then says it resolves the unfinished merge; `merge base`
 goes on after it. A write refused for a forbidden word (guard.py) aborts the step and asks the owner (`<step>: forbidden word`).
+A task whose blocker has an open PR is stacked on it (`ports.stacking`): its branch starts from the blocker's branch and its PR
+is opened against it; when the blocker's PR is no longer open the engine retargets the task's PR onto the repository's base
+(step `retarget`) and merges the base in. A role's verdict `split` with `data.tasks` is asked of the owner (`worker: split`); on
+yes the step `split task` creates them as sub-tasks through the tracker and the task ends.
 When the task ends (any `End`), the engine's own work on it is cleaned up once (`cleanup`, a git action).
 """
 import fcntl
@@ -32,7 +36,7 @@ from pathlib import Path
 from ..adapters.github.git_tools import git as run_git
 from . import guard, probe, providers, settings
 from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
-from .decide import Ask, End, Step, Wait, Workflow, decide
+from .decide import RETARGET, SPLIT_TASK, Ask, End, Step, Wait, Workflow, decide
 from .journal import Journal
 from .ports import RemoteMoved, StaleHead, read_facts
 
@@ -104,7 +108,24 @@ TRACKER = {"take task": "taken", "task status: done": "done"}      # step -> the
 CLOSE = "close task"        # closes the merged task in the tracker, with the reason of the setting `close_reason`
 
 
+def split_tasks(entries):
+    """The tasks the last `split` verdict listed: `[{title, body}]` (a plain string is a title); [] when it listed none."""
+    for entry in reversed(entries):
+        found = (entry.get("data") or {}).get("tasks") if entry.get("result") == "split" else None
+        if isinstance(found, list):
+            tasks = [{"title": item, "body": ""} if isinstance(item, str) else
+                     {"title": item.get("title"), "body": item.get("body") or ""} for item in found
+                     if isinstance(item, str) or isinstance(item, dict)]
+            return [task for task in tasks if isinstance(task["title"], str) and task["title"].strip()]
+    return []
+
+
 def tracker_run(ctx, step):
+    if step == SPLIT_TASK:
+        tasks = split_tasks(ctx.entries)
+        if not tasks:
+            return Aborted("the split lists no tasks: data.tasks of the role's verdict is empty")
+        return Done("ok", {"tasks": ctx.tracker.split(ctx.number, tasks)})
     if step == CLOSE:
         ctx.tracker.close(ctx.number, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
     else:
@@ -115,13 +136,13 @@ def tracker_run(ctx, step):
 # ---- git actions
 
 def git_branch(ctx, step):
-    ctx.git.prepare(ctx.task)
+    ctx.git.prepare(ctx.task, ctx.facts.base)
     return Done("ok")
 
 
 def git_merge_base(ctx, step):
-    folder = ctx.git.prepare(ctx.task)
-    if ctx.git.merge_base(folder) == "conflict":        # left in the folder for the role that the settings route it to
+    folder = ctx.git.prepare(ctx.task, ctx.facts.base)
+    if ctx.git.merge_base(folder, ctx.facts.base) == "conflict":        # left in the folder for the role that the settings route it to
         return Aborted("the base conflicts: the merge is left unfinished in the worktree")
     try:
         ctx.git.push(folder, ctx.host.branch_head(ctx.branch))
@@ -167,7 +188,12 @@ def host_merge(ctx, step):
     return Done("ok", head=ctx.facts.head)
 
 
-HOST = {"checks": host_checks, "open PR": host_open_pr, "merge": host_merge}
+def host_retarget(ctx, step):
+    ctx.host.retarget(ctx.facts.pr, ctx.facts.wanted)
+    return Done("ok", head=ctx.facts.head)
+
+
+HOST = {"checks": host_checks, "open PR": host_open_pr, "merge": host_merge, RETARGET: host_retarget}
 
 
 def host_run(ctx, step):
@@ -216,12 +242,16 @@ Task #{number}: {title}
 Your folder is {folder}, on the branch {branch}; the base is {remote}/{base}. {work}
 {history}
 When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
-{{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file."""
+{{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file.{split}"""
 MERGE = ("The worktree holds an unfinished merge of the base with conflicts: resolve it. Edit the conflicting files so the "
          "task's change and the base's both stay, `git add` them and commit the merge (`git commit --no-edit`); do not "
          "abort the merge. ")
 WORKS = "Commit your work in the folder; do not push it and do not touch the tracker."
 READS = "Change nothing: the change is the commits of the branch against the base (git diff {remote}/{base}...HEAD)."
+
+
+SPLIT_NOTE = (' With the verdict "split" the data is {{"tasks": [{{"title": "...", "body": "..."}}, ...]}}: the parts, each a '
+              "task of its own; the owner is asked, and on yes they are created as sub-tasks of this one.")
 
 
 def history(entries, role):
@@ -241,7 +271,8 @@ def role_prompt(ctx, role, folder):
     work = ((MERGE if ctx.facts.conflict else "") + WORKS if writes else READS).format(**words)
     return PROMPT.format(brief=probe.brief_text(role, loaded), number=task.number, title=task.title, url=task.url,
                          body=task.body, folder=folder, branch=ctx.branch, work=work, history=history(ctx.entries, role),
-                         result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])), **words)
+                         result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
+                         split=SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "", **words)
 
 
 def role_ready(ctx, step):
@@ -262,7 +293,7 @@ def keep_result_out_of_git(folder):
 
 
 def role_run(ctx, step):
-    folder = ctx.git.prepare(ctx.task)
+    folder = ctx.git.prepare(ctx.task, ctx.facts.base)
     keep_result_out_of_git(folder)
     remote = ctx.host.branch_head(ctx.branch)
     handle = uuid.uuid4().hex
@@ -301,7 +332,7 @@ KINDS = {
     "tracker": Kind(tracker_run),
     "ask": Kind(ask_run),
 }
-KIND_OF = {**{step: "tracker" for step in (*TRACKER, CLOSE)}, **{step: "git" for step in GIT}, **{step: "codehost" for step in HOST},
+KIND_OF = {**{step: "tracker" for step in (*TRACKER, CLOSE, SPLIT_TASK)}, **{step: "git" for step in GIT}, **{step: "codehost" for step in HOST},
            "owner yes on merge": "ask"}      # `cleanup` is a git action run when the task ends
 
 
@@ -392,6 +423,13 @@ def recover(ctx):
     return None
 
 
+def read(engine, number, branch=None):
+    """The facts of task `number` now: stacked on its blocker's PR when the setting `stack_on_blockers` says so."""
+    branch = branch or engine.git.branch(engine.tracker.task(number))
+    return read_facts(engine.tracker, engine.host, number, branch, engine.loaded.value(f"repositories.{engine.repository}.base"),
+                      engine.git, engine.loaded.repository_value(engine.repository, "stack_on_blockers"))
+
+
 def step(engine, number):
     """One step of task `number`; returns an `Outcome`."""
     journal = Journal(engine.repository, number, engine.state)
@@ -401,8 +439,7 @@ def step(engine, number):
         workflow = engine.workflow or Workflow.from_settings(engine.loaded, "task")
         entries = journal.read()
         branch = engine.git.branch(engine.tracker.task(number))
-        base = engine.loaded.value(f"repositories.{engine.repository}.base")
-        facts = read_facts(engine.tracker, engine.host, number, branch, base, engine.git)
+        facts = read(engine, number, branch)
         ctx = Ctx(engine, number, journal, entries, facts)
         if (found := recover(ctx)) is not None:
             return found

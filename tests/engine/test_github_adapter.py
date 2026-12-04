@@ -380,3 +380,33 @@ def test_a_task_carries_its_text_for_the_role_that_works_on_it():
     row = {"number": 5, "title": "calc: add power", "state": "open", "labels": [], "body": "with tests", "html_url": "u"}
     assert github.task_of(row, 5, "status/").body == "with tests"
     assert github.task_of({**row, "body": None}, 5, "status/").body == ""
+
+
+# ---- stacking, epics, splitting
+
+def pull(number, base):
+    return {**pr_row(number, HEAD), "base": {"ref": base}}
+
+
+def test_retarget_moves_the_pr_to_the_new_base_and_writes_nothing_when_it_is_there():
+    _, host, replay = make({("GET", url("/pulls/170")): (200, pull(170, "feat/sp-1/x")),
+                            ("PATCH", url("/pulls/170")): (200, pull(170, "master"))})
+    assert host.retarget(170, "master") is True
+    assert replay.writes == [("PATCH", url("/pulls/170"), {"base": "master"})]
+    _, host, replay = make({("GET", url("/pulls/170")): (200, pull(170, "master"))})
+    assert host.retarget(170, "master") is False and not replay.writes
+
+
+def test_epic_tasks_are_the_sub_issues():
+    tracker, _, _ = make({("GET", url("/issues/9/sub_issues?per_page=100")): (200, [issue(1, []), issue(2, [])])})
+    assert tracker.epic_tasks(9) == [1, 2]
+
+
+def test_split_creates_the_missing_sub_issues_and_not_those_already_there():
+    created = {"id": 555, "number": 31}
+    tracker, _, replay = make({("GET", url("/issues/9/sub_issues?per_page=100")): (200, [{**issue(30, []), "title": "part one"}]),
+                               ("POST", url("/issues")): (201, created),
+                               ("POST", url("/issues/9/sub_issues")): (201, {})})
+    assert tracker.split(9, [{"title": "part one", "body": ""}, {"title": "part two", "body": "b"}]) == [30, 31]
+    assert replay.writes == [("POST", url("/issues"), {"title": "part two", "body": "b"}),
+                             ("POST", url("/issues/9/sub_issues"), {"sub_issue_id": 555})]

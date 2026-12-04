@@ -29,6 +29,8 @@ HANDED = "new"            # the value of `repositories.<name>.engine` that hands
 WINDOW = re.compile(r"\d\d:\d\d-\d\d:\d\d")
 # Steps that are not roles: the actions the engine itself does (workflow `task`).
 ACTIONS = ("take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task")
+# What the engine does by itself when the workflow routes to it (`on`), though it is no step of the workflow's list.
+EFFECTS = ("split task",)
 
 
 class SettingsError(Exception):
@@ -123,6 +125,7 @@ SPEC = Table({
         "status_prefix": _text(),       # the label prefix that encodes a status on GitHub
         "merge_method": _text(enum=("merge", "squash", "rebase")),
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
+        "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
@@ -137,6 +140,7 @@ SPEC = Table({
         "token_file": Leaf("str", machine=True),
         "merge_method": _text(enum=("merge", "squash", "rebase")),
         "close_reason": _text(),
+        "stack_on_blockers": Leaf("bool"),
         "status_prefix": _text(),
         "branch": _text(),
         "folder": _text(),
@@ -363,7 +367,7 @@ class Settings:
                 value = self.values[path][0]
                 targets = value["ask"].values() if isinstance(value, dict) else [value]
                 for target in targets:
-                    if target != END and target not in steps:
+                    if target != END and target not in steps and target not in EFFECTS:
                         self.fail(path, f"leads to {target!r}, which is not in the steps of {workflow} (or {END!r})")
 
     def lines(self):

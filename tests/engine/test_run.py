@@ -53,6 +53,8 @@ class Tracker:
         return Task(number, "calc: add power", "closed" if self.w.closed else "open", self.w.status, "https://t/7", "the body")
 
     def closing_reference(self, number): return f"Closes #{number}"
+    def blockers(self, number): return []
+    def epic_tasks(self, number): return []
 
     def close(self, number, reason):
         if self.w.closed:
@@ -107,16 +109,16 @@ class Git:
     def branch(self, task): return self.w.branch
     def folder(self, task): return str(self.w.tmp / "sp-7")
 
-    def prepare(self, task):
+    def prepare(self, task, base=None):
         Path(self.folder(task)).mkdir(exist_ok=True)
         subprocess.run(["git", "init", "-q", self.folder(task)], check=True)
         return self.folder(task)
 
-    def base_ahead(self, branch): return 0
+    def base_ahead(self, branch, base=None): return 0
     def conflict(self, branch): return self.w.conflict
     def outgoing(self, folder, expected_remote_head): return [self.w.branch, "calc: add power"]
 
-    def merge_base(self, folder):
+    def merge_base(self, folder, base=None):
         if self.w.merge_conflict:
             self.w.conflict = True
             return "conflict"

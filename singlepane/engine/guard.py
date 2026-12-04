@@ -48,6 +48,10 @@ class Tracker(Wrapped):
         self.guard.check("the closing reason", reason)
         return self.inner.close(number, reason)
 
+    def split(self, number, tasks):
+        self.guard.check("a sub-task", *(text for task in tasks for text in (task["title"], task.get("body", ""))))
+        return self.inner.split(number, tasks)
+
 
 class Host(Wrapped):
     def open_pr(self, branch, base, title, body):

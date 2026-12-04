@@ -317,3 +317,9 @@ def test_a_workflow_that_merges_without_the_owner_keeps_the_shipped_owner_routes
     loaded = home.load()
     assert "owner yes on merge" not in loaded.value("workflows.task.steps")
     assert loaded.value("workflows.task.on.owner yes on merge: no") == "worker"
+
+
+def test_stack_on_blockers_is_shipped_on_and_a_repository_may_turn_it_off(home):
+    assert home.load().repository_value("singlepane", "stack_on_blockers") is True
+    home.repository_layer("[repositories.singlepane]\nstack_on_blockers = false\n")
+    assert home.load().repository_value("singlepane", "stack_on_blockers") is False

@@ -43,6 +43,14 @@ The returned object has these methods (`ports.Task` is the value they exchange):
 - `closing_reference(number) -> str`: the words the engine adds to a PR body so that the tracker itself closes the task when the
   PR merges (GitHub: `Closes #<number>`); `""` when the tracker has no such words.
 
+- `epic_tasks(number) -> list[int]`: the numbers of the tasks an epic groups (GitHub: its sub-issues), open or closed; `[]` for a task
+  that is not an epic. The engine queues an epic as its open tasks in the order `blockers` gives.
+- `split(number, tasks) -> list[int]`: create `tasks` (`{title, body}`) as sub-tasks of `number` and return their numbers; a sub-task
+  with the same title is not made again. Look before writing.
+
+A task whose blocker has an open PR is stacked on it (setting `stack_on_blockers`, shipped true): the engine reads the blocker's
+branch from the code host, so the plugin holds nothing for it.
+
 A failure is raised as a subclass of `singlepane.ports.tracker.TrackerError`, so the commands report it instead of
 failing with a traceback.
 

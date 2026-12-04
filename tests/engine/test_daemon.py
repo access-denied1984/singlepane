@@ -58,6 +58,12 @@ class FakeTracker:
     def queue_candidates(self):
         return [t for t in self.tasks.values() if t.state == "open" and t.status == "queue"]
 
+    def blockers(self, number):
+        return []
+
+    def epic_tasks(self, number):
+        return []
+
 
 class FakeHost:
     def pr_for_branch(self, branch): return None
@@ -70,7 +76,7 @@ class FakeGit:
     ahead = 0
 
     def branch(self, task): return f"feat/sp-{task.number}/x"
-    def base_ahead(self, branch): return self.ahead
+    def base_ahead(self, branch, base=None): return self.ahead
     def conflict(self, branch): return False
 
 

@@ -99,6 +99,7 @@ per_head = ["reviewer", "checks", "owner yes on merge"]
 "reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
 "owner yes on merge: no" = "worker"          # the owner's text reaches the worker with what the journal holds since it last ran
 "owner yes on merge: stop" = "end"
+"worker: split" = { ask = { yes = "split task", no = "worker" } }   # the worker's `split` lists tasks in its data; yes creates them as sub-tasks and ends this task
 "worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 
 # The shipped value of each setting a repository may override as `[repositories.<name>]` (read by Settings.repository_value).
@@ -109,3 +110,4 @@ remote = "origin"                    # the git remote the base is read from and 
 status_prefix = "status/"            # the label prefix that encodes a task status on GitHub
 merge_method = "merge"               # merge | squash | rebase
 close_reason = "completed"           # why a merged task is closed (step `close task`); GitHub: completed | not_planned
+stack_on_blockers = true          # a task whose blocker has an open PR branches from it, and is retargeted when the blocker merges
