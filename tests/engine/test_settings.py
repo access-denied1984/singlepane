@@ -1,0 +1,271 @@
+"""Engine settings: the three layers, what each layer may hold, and `singlepane engine settings show`."""
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from singlepane import cli
+from singlepane.engine import settings
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+class Home:
+    """A temporary machine: machine.toml naming a settings repository, and the three layer files."""
+
+    def __init__(self, root):
+        self.root = root
+        self.machine = root / "machine.toml"
+        self.engine = root / "engine.toml"
+        self.repo = root / "cfg"
+        (self.repo / "engine").mkdir(parents=True)
+        self.machine.write_text(f'config_repo = "{self.repo}"\n')
+
+    def repository_layer(self, text, name="singlepane"):
+        (self.repo / "engine" / f"{name}.toml").write_text(text)
+        return self.repo / "engine" / f"{name}.toml"
+
+    def machine_layer(self, text):
+        self.engine.write_text(text)
+        return self.engine
+
+    def show(self, capsys, name="singlepane"):
+        code = cli.run(["--config", str(self.machine), "engine", "settings", "show", name])
+        out = capsys.readouterr()
+        return code, out.out, out.err
+
+    def load(self, name="singlepane"):
+        return settings.load(name, machine_file=self.machine)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("HARNESS_CONFIG", raising=False)
+    return Home(tmp_path)
+
+
+def line_of(out, key):
+    return next(line for line in out.splitlines() if line.startswith(f"{key} "))
+
+
+def test_repository_layer_overriding_reviewer_models_is_shown_as_repository(home, capsys):
+    home.repository_layer('[roles.reviewer]\nmodels = ["codex:terra"]\n')
+    code, out, _ = home.show(capsys)
+    assert code == 0
+    line = line_of(out, "roles.reviewer.models")
+    assert '["codex:terra"]' in line and line.endswith("(repository)")
+
+
+def test_shipped_values_are_shown_as_shipped(home, capsys):
+    _, out, _ = home.show(capsys)
+    assert line_of(out, "roles.worker.rounds").endswith("(shipped)")
+    assert "= 3" in line_of(out, "roles.worker.rounds")
+    assert "= 2" in line_of(out, "queue.parallel")
+    assert line_of(out, "roles.reviewer.models").endswith("(shipped)")
+
+
+def test_machine_layer_wins_over_repository_and_shipped(home, capsys):
+    home.repository_layer("[queue]\nparallel = 3\n")
+    home.machine_layer("[queue]\nparallel = 4\n")
+    _, out, _ = home.show(capsys)
+    line = line_of(out, "queue.parallel")
+    assert "= 4" in line and line.endswith("(machine)")
+    assert home.load().value("queue.parallel") == 4
+
+
+def test_a_layer_replaces_a_list_and_keeps_the_other_keys(home):
+    home.repository_layer('[roles.reviewer]\nmodels = ["codex:terra"]\n')
+    loaded = home.load()
+    assert loaded.value("roles.reviewer.models") == ["codex:terra"]
+    assert loaded.layer("roles.reviewer.verdicts") == "shipped"
+
+
+def test_on_entries_merge_one_by_one(home):
+    home.repository_layer('[workflows.task.on]\n"checks: failed" = "reviewer"\n')
+    loaded = home.load()
+    assert loaded.value('workflows.task.on.checks: failed') == "reviewer"
+    assert loaded.layer('workflows.task.on.checks: failed') == "repository"
+    assert loaded.layer("workflows.task.on.reviewer: no_go") == "shipped"
+
+
+def test_shipped_workflow_task_follows_the_epic(home):
+    loaded = home.load()
+    steps = loaded.value("workflows.task.steps")
+    assert steps[:3] == ["take task", "branch", "merge base"] and steps[-1] == "task status: done"
+    assert loaded.value("workflows.task.starts_from") == "tracker: queue"
+    ask = loaded.value("workflows.task.on.reviewer: round limit")
+    assert ask == {"ask": {"one more round": "worker", "accept": "checks", "stop": "end"}}
+
+
+def test_no_repository_file_and_no_machine_file_is_shipped_only(tmp_path, monkeypatch):
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    loaded = settings.load("singlepane", machine_file=tmp_path / "none.toml")
+    assert loaded.layer("queue.parallel") == "shipped"
+
+
+@pytest.mark.parametrize("text,key", [
+    ('[repositories.singlepane]\ndelivery = "push"\n', "repositories.singlepane.delivery"),
+    ("[repositories.singlepane]\nmerge_without_owner = true\n", "repositories.singlepane.merge_without_owner"),
+    ('[repositories.singlepane]\ntoken_file = "/x"\n', "repositories.singlepane.token_file"),
+    ('[repositories.singlepane]\npath = "/x"\n', "repositories.singlepane.path"),
+    ('[providers.codex]\ntoken_file = "/x"\n', "providers.codex.token_file"),
+    ('[agent]\ncommand = "rm"\n', "agent.command"),
+])
+def test_machine_only_keys_are_refused_from_the_repository(home, text, key):
+    file = home.repository_layer(text)
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert key in str(error.value) and str(file) in str(error.value) and "machine" in str(error.value)
+
+
+def test_machine_only_keys_are_allowed_in_the_machine_layer(home):
+    home.machine_layer('[repositories.singlepane]\npath = "/x"\ndelivery = "push"\nmerge_without_owner = true\n')
+    assert home.load().layer("repositories.singlepane.delivery") == "machine"
+
+
+@pytest.mark.parametrize("text,key", [
+    ("[roles.reviewer]\nmodle = 1\n", "roles.reviewer.modle"),
+    ("[bogus]\nx = 1\n", "bogus"),
+    ("[queue]\nparallel = 0\n", "queue.parallel"),
+    ('[queue]\nmode = "sometimes"\n', "queue.mode"),
+    ('[providers.codex]\nkind = "free"\n', "providers.codex.kind"),
+    ("[roles.reviewer]\nwrites_code = 1\n", "roles.reviewer.writes_code"),
+])
+def test_an_unknown_key_or_a_bad_value_names_the_file_and_key(home, text, key):
+    file = home.repository_layer(text)
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert key in str(error.value) and str(file) in str(error.value)
+
+
+def test_the_machine_layer_is_checked_the_same_way(home):
+    file = home.machine_layer("[roles.reviewer]\nmodle = 1\n")
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "roles.reviewer.modle" in str(error.value) and str(file) in str(error.value)
+
+
+def test_a_step_that_is_not_defined_is_refused(home):
+    file = home.repository_layer('[workflows.task]\nsteps = ["take task", "worker", "dance"]\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "workflows.task.steps" in str(error.value) and "dance" in str(error.value) and str(file) in str(error.value)
+
+
+def test_a_workflow_step_may_be_a_role_defined_in_a_layer(home):
+    home.repository_layer('[roles.qa]\nmodels = ["codex:terra"]\n[workflows.task]\n'
+                          'steps = ["take task", "branch", "merge base", "worker", "reviewer", "qa", "checks", "merge"]\n')
+    assert "qa" in home.load().value("workflows.task.steps")
+
+
+def test_on_naming_a_missing_step_is_refused(home):
+    file = home.repository_layer('[workflows.task.on]\n"checks: failed" = "nowhere"\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    message = str(error.value)
+    assert 'workflows.task.on.checks: failed' in message and "nowhere" in message and str(file) in message
+
+
+def test_an_ask_option_naming_a_missing_step_is_refused(home):
+    home.repository_layer('[workflows.task.on."reviewer: round limit".ask]\n"stop" = "nowhere"\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "nowhere" in str(error.value) and "round limit" in str(error.value)
+
+
+def test_on_naming_a_step_that_is_not_in_the_workflow_is_refused(home):
+    home.repository_layer('[workflows.task.on]\n"qa: fail" = "worker"\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "qa" in str(error.value)
+
+
+def test_a_model_of_an_unknown_provider_is_refused(home):
+    file = home.repository_layer('[roles.reviewer]\nmodels = ["nowhere:big"]\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "roles.reviewer.models" in str(error.value) and "nowhere" in str(error.value) and str(file) in str(error.value)
+
+
+def test_a_model_without_provider_is_refused(home):
+    home.repository_layer('[roles.reviewer]\nmodels = ["sonnet"]\n')
+    with pytest.raises(settings.SettingsError):
+        home.load()
+
+
+def test_show_reports_an_error_with_exit_2(home, capsys):
+    file = home.repository_layer("[queue]\nbogus = 1\n")
+    code, out, err = home.show(capsys)
+    assert code == 2 and out == "" and "queue.bogus" in err and str(file) in err
+
+
+def test_the_schema_file_is_the_one_the_code_describes_and_accepts_the_defaults():
+    jsonschema = pytest.importorskip("jsonschema")
+    import tomllib
+    on_disk = json.loads(settings.SCHEMA_FILE.read_text())
+    assert on_disk == settings.schema()
+    with settings.DEFAULTS.open("rb") as handle:
+        jsonschema.validate(tomllib.load(handle), on_disk)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"queue": {"bogus": 1}}, on_disk)
+
+
+def test_the_shipped_role_instructions_exist(home):
+    loaded = home.load()
+    for role in ("worker", "reviewer"):
+        assert settings.instruction_path(loaded.value(f"roles.{role}.instruction"), home.repo).is_file()
+
+
+def test_a_repository_instruction_file_wins_over_the_shipped_one(home):
+    (home.repo / "roles").mkdir()
+    (home.repo / "roles" / "reviewer.md").write_text("mine")
+    assert settings.instruction_path("roles/reviewer.md", home.repo).read_text() == "mine"
+
+
+# role-probe reads the role and the provider from the settings
+
+def probe(home, tmp_path, monkeypatch, *args):
+    monkeypatch.setenv("PATH", f"{FIXTURES}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_RESULT", '{"verdict": "go", "data": {}}')
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "log"))
+    monkeypatch.setattr("singlepane.engine.adapters.hermes_agent.STATE", tmp_path / "state")
+    folder = tmp_path / "f"
+    folder.mkdir(exist_ok=True)
+    code = cli.run(["--config", str(home.machine), "engine", "role-probe", "--model", "claude:sonnet",
+                    "--folder", str(folder), *args])
+    log = tmp_path / "log"
+    return code, (log.read_text().split() if log.exists() else [])
+
+
+def test_probe_takes_effort_and_profile_from_the_settings(home, tmp_path, monkeypatch):
+    home.machine_layer('[roles.reviewer]\neffort = "high"\n[providers.claude]\nprofile = "alt"\n')
+    code, argv = probe(home, tmp_path, monkeypatch, "--role", "reviewer")
+    assert code == 0
+    assert argv[argv.index("--reasoning") + 1] == "high" and argv[argv.index("-p") + 1] == "alt"
+
+
+def test_probe_of_a_role_the_settings_lack_is_refused(home, tmp_path, monkeypatch, capsys):
+    code, argv = probe(home, tmp_path, monkeypatch, "--role", "nobody")
+    assert code == 2 and argv == [] and "nobody" in capsys.readouterr().err
+
+
+def test_probe_of_a_provider_the_settings_lack_is_refused(home, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", f"{FIXTURES}{os.pathsep}{os.environ['PATH']}")
+    code = cli.run(["--config", str(home.machine), "engine", "role-probe", "--role", "reviewer",
+                    "--model", "ghost:big", "--folder", str(tmp_path)])
+    assert code == 2 and "ghost" in capsys.readouterr().err
+
+
+def test_the_shipped_layer_names_no_private_profile():
+    text = settings.DEFAULTS.read_text()
+    assert "personal" not in text and "claude-work" not in text
+
+
+def test_shipped_models_resolve_to_shipped_providers_with_their_own_name_as_profile(home):
+    loaded = home.load()
+    for role in ("worker", "reviewer"):
+        assert loaded.value(f"roles.{role}.models") == ["claude:sonnet", "codex:terra"]
+    for provider in ("claude", "codex"):
+        assert loaded.value(f"providers.{provider}.profile") == provider

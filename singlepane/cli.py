@@ -1959,19 +1959,27 @@ def main(argv=None):
 
 
 def run_engine_command(args):
-    """`engine role-probe`: the provider's profile is the pool of that name in the settings, else the name itself."""
-    from .engine import probe
+    """`engine role-probe` and `engine settings show`: both read the engine's layered settings."""
+    from .engine import probe, settings
     try:
-        pools = config.load(args.config).pools
-    except (config.ConfigError, OSError):
-        pools = {}
-    provider = args.model.partition(":")[0]
-    if not args.model.partition(":")[2]:
+        if args.action == "settings":
+            print("\n".join(settings.load(args.repository, args.config).lines()))
+            return 0
+        loaded = settings.load(None, args.config)
+    except settings.SettingsError as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 2
+    provider, _, name = args.model.partition(":")
+    if not name:
         print(f"engine: --model is provider:model, not {args.model!r}", file=sys.stderr)
         return 2
-    return probe.run(args.role, args.model, args.folder,
-                     lambda name: (pools[name].profile if name in pools and pools[name].profile else name),
-                     effort=args.effort)
+    if args.role not in loaded.names("roles"):
+        print(f"engine: no role {args.role!r} in the settings (known: {', '.join(loaded.names('roles'))})", file=sys.stderr)
+        return 2
+    if provider not in loaded.names("providers"):
+        print(f"engine: no provider {provider!r} in the settings (known: {', '.join(loaded.names('providers'))})", file=sys.stderr)
+        return 2
+    return probe.run(args.role, args.model, args.folder, loaded, effort=args.effort)
 
 
 def run(argv=None):
@@ -2136,6 +2144,9 @@ def run(argv=None):
     probe.add_argument("--model", required=True, metavar="PROVIDER:MODEL")
     probe.add_argument("--folder", required=True)
     probe.add_argument("--effort", default=None, help="reasoning effort (default: the role's setting, else medium)")
+    eng_settings = eng_actions.add_parser("settings", help="the engine's settings")
+    eng_settings.add_argument("settings_action", choices=["show"], help="show: every value with its layer")
+    eng_settings.add_argument("repository")
     kb = commands.add_parser("kanban", help="one tracker card on the Hermes Kanban board: worker, reviewer, then PR")
     kb_actions = kb.add_subparsers(dest="action", required=True)
     kb_start = kb_actions.add_parser("start", help="worktree on the PR branch, prepare, the board task")

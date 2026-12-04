@@ -1,0 +1,288 @@
+"""The engine's settings: shipped < settings repository (`engine/<repository>.toml`) < the machine's `engine.toml`.
+
+A layer is a TOML file. Its keys are checked against `SPEC` (an unknown key or a wrong value is an error naming the file
+and the key); keys marked `machine` are refused outside the machine layer. The layers merge key by key: a list or a
+scalar of a later layer replaces the earlier one, and each entry of a workflow's `on` is one key. What refers to
+something else (a step, a model's provider) is checked on the merged result, and the error names the file of the layer
+the value came from.
+"""
+import json
+import os
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DEFAULTS = HERE / "defaults.toml"
+SCHEMA_FILE = HERE / "settings.schema.json"
+SHIPPED_ROLES = HERE
+ENGINE_FILE = "engine.toml"
+REPOSITORY_FOLDER = "engine"
+ENV_CONFIG = "SINGLEPANE_CONFIG"
+SHIPPED, REPOSITORY, MACHINE = "shipped", "repository", "machine"
+END = "end"
+# Steps that are not roles: the actions the engine itself does (workflow `task`).
+ACTIONS = ("take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done")
+
+
+class SettingsError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Leaf:
+    kind: str                    # str | int | bool | list | on
+    machine: bool = False        # allowed only in the machine layer
+    enum: tuple = ()
+    minimum: int | None = None
+
+
+@dataclass(frozen=True)
+class Table:
+    keys: dict                   # name -> Leaf | Table | Each
+
+
+@dataclass(frozen=True)
+class Each:
+    """A table whose keys are names chosen by the owner (`[roles.<name>]`), each holding `value`."""
+    value: object
+
+
+def _text(machine=False, enum=()):
+    return Leaf("str", machine, enum)
+
+
+SPEC = Table({
+    "agent": Table({"command": Leaf("str", machine=True)}),
+    "workflows": Each(Table({
+        "starts_from": _text(),
+        "steps": Leaf("list"),
+        "on": Each(Leaf("on")),
+    })),
+    "roles": Each(Table({
+        "instruction": _text(),
+        "models": Leaf("list"),
+        "effort": _text(enum=("low", "medium", "high", "xhigh")),
+        "writes_code": Leaf("bool"),
+        "verdicts": Leaf("list"),
+        "rounds": Leaf("int", minimum=1),
+    })),
+    "providers": Each(Table({
+        "kind": _text(enum=("subscription", "api_key", "local")),
+        "profile": _text(),
+        "token_file": Leaf("str", machine=True),
+        "limits": Table({
+            "five_hour_max": Leaf("int", minimum=1),
+            "weekly_max": Leaf("int", minimum=1),
+            "weekly_buffer": Leaf("int", minimum=0),
+        }),
+    })),
+    "queue": Table({
+        "parallel": Leaf("int", minimum=1),
+        "mode": _text(enum=("always", "schedule", "pause")),
+    }),
+    "repositories": Each(Table({
+        "path": Leaf("str", machine=True),
+        "tracker": _text(),
+        "check": _text(),
+        "base": _text(),
+        "delivery": Leaf("str", machine=True),
+        "merge_without_owner": Leaf("bool", machine=True),
+        "token_file": Leaf("str", machine=True),
+    })),
+})
+
+
+def join(path, key):
+    return f"{path}.{key}" if path else key
+
+
+def _leaf_problem(leaf, value):
+    """Why `value` does not fit `leaf`, or None."""
+    if leaf.kind == "str":
+        if not isinstance(value, str) or not value:
+            return "must be a non-empty string"
+        if leaf.enum and value not in leaf.enum:
+            return f"must be one of {', '.join(leaf.enum)}"
+    elif leaf.kind == "int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            return "must be a whole number"
+        if leaf.minimum is not None and value < leaf.minimum:
+            return f"must be at least {leaf.minimum}"
+    elif leaf.kind == "bool":
+        if not isinstance(value, bool):
+            return "must be true or false"
+    elif leaf.kind == "list":
+        if not isinstance(value, list) or not value or not all(isinstance(item, str) and item for item in value):
+            return "must be a non-empty list of strings"
+    elif leaf.kind == "on":
+        if isinstance(value, str) and value:
+            return None
+        ask = value.get("ask") if isinstance(value, dict) and set(value) == {"ask"} else None
+        if not (isinstance(ask, dict) and ask and all(isinstance(key, str) and isinstance(target, str) and target
+                                                      for key, target in ask.items())):
+            return "must be a step name or {ask = {option = step}}"
+    return None
+
+
+def flatten(table, spec, layer, file, path="", out=None):
+    """The `{path: value}` leaves of one layer's table, checked against `spec`."""
+    out = {} if out is None else out
+    if not isinstance(table, dict):
+        raise SettingsError(f"{file}: {path} must be a table")
+    for key, value in table.items():
+        here = join(path, key)
+        if isinstance(spec, Each):
+            sub = spec.value
+        elif key in spec.keys:
+            sub = spec.keys[key]
+        else:
+            raise SettingsError(f"{file}: unknown key {here}")
+        if isinstance(sub, Leaf):
+            if sub.machine and layer == REPOSITORY:
+                raise SettingsError(f"{file}: {here} is allowed only in the machine's {ENGINE_FILE}, not in the settings repository")
+            problem = _leaf_problem(sub, value)
+            if problem:
+                raise SettingsError(f"{file}: {here} {problem}")
+            out[here] = value
+        else:
+            flatten(value, sub, layer, file, here, out)
+    return out
+
+
+def schema():
+    """The JSON Schema of one layer file, derived from `SPEC` (`settings.schema.json` is this, written out)."""
+    def leaf(item):
+        if item.kind == "str":
+            return {"type": "string", "minLength": 1, **({"enum": list(item.enum)} if item.enum else {})}
+        if item.kind == "int":
+            return {"type": "integer", **({"minimum": item.minimum} if item.minimum is not None else {})}
+        if item.kind == "bool":
+            return {"type": "boolean"}
+        if item.kind == "list":
+            return {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+        return {"oneOf": [{"type": "string", "minLength": 1},
+                          {"type": "object", "required": ["ask"], "additionalProperties": False,
+                           "properties": {"ask": {"type": "object", "minProperties": 1,
+                                                  "additionalProperties": {"type": "string", "minLength": 1}}}}]}
+
+    def node(item):
+        if isinstance(item, Leaf):
+            return leaf(item)
+        if isinstance(item, Each):
+            return {"type": "object", "additionalProperties": node(item.value)}
+        return {"type": "object", "additionalProperties": False,
+                "properties": {name: node(sub) for name, sub in item.keys.items()}}
+
+    body = node(SPEC)
+    return {"$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "singlepane engine settings (one layer)",
+            "description": "Keys marked in settings.py as machine-only are valid here but refused outside the machine's engine.toml.",
+            **body}
+
+
+def instruction_path(instruction, repo=None):
+    """The file of a role's `instruction`: in the settings repository, else the shipped one of that name."""
+    if repo is not None and (Path(repo) / instruction).is_file():
+        return Path(repo) / instruction
+    return SHIPPED_ROLES / instruction
+
+
+def _read(path):
+    try:
+        with path.open("rb") as handle:
+            return tomllib.load(handle)
+    except tomllib.TOMLDecodeError as error:
+        raise SettingsError(f"{path}: not valid TOML: {error}") from error
+
+
+def settings_repo(machine_file):
+    """The settings repository: `SINGLEPANE_CONFIG`, else `config_repo` of the machine file; None when neither names one."""
+    value = os.environ.get(ENV_CONFIG)
+    if not value and Path(machine_file).is_file():
+        value = _read(Path(machine_file)).get("config_repo")
+    return Path(value).expanduser() if isinstance(value, (str, os.PathLike)) and value else None
+
+
+class Settings:
+    def __init__(self, values, files, repo):
+        self.values = values        # {path: (value, layer)}
+        self.files = files          # {layer: the file}
+        self.repo = repo
+
+    def value(self, path, default=None):
+        return self.values[path][0] if path in self.values else default
+
+    def layer(self, path):
+        return self.values[path][1]
+
+    def names(self, table):
+        """The names under `[<table>]` (roles, providers, workflows, repositories), in first-seen order."""
+        seen = []
+        for path in self.values:
+            head, _, rest = path.partition(".")
+            name = rest.split(".")[0] if rest else None
+            if head == table and name not in seen:
+                seen.append(name)
+        return seen
+
+    def where(self, path):
+        return self.files[self.layer(path)]
+
+    def fail(self, path, message):
+        raise SettingsError(f"{self.where(path)}: {path} {message}")
+
+    def check(self):
+        """What refers to something else: a workflow's steps and `on`, a role's models."""
+        providers = self.names("providers")
+        for role in self.names("roles"):
+            path = f"roles.{role}.models"
+            for model in self.value(path, []):
+                provider, _, name = model.partition(":")
+                if not name:
+                    self.fail(path, f"{model!r} is not provider:model")
+                if provider not in providers:
+                    self.fail(path, f"{model!r}: unknown provider {provider!r} (known: {', '.join(providers)})")
+        roles = self.names("roles")
+        for workflow in self.names("workflows"):
+            base = f"workflows.{workflow}"
+            steps = self.value(f"{base}.steps", [])
+            steps_path = f"{base}.steps"
+            for step in steps:
+                if step not in ACTIONS and step not in roles:
+                    self.fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(ACTIONS)}")
+            for path in [p for p in self.values if p.startswith(f"{base}.on.")]:
+                key = path[len(f"{base}.on."):]
+                step, colon, _ = key.partition(":")
+                if colon and step not in steps:
+                    self.fail(path, f"names {step!r}, which is not in the steps of {workflow}")
+                value = self.values[path][0]
+                targets = value["ask"].values() if isinstance(value, dict) else [value]
+                for target in targets:
+                    if target != END and target not in steps:
+                        self.fail(path, f"leads to {target!r}, which is not in the steps of {workflow} (or {END!r})")
+
+    def lines(self):
+        return [f"{path} = {json.dumps(value)}  ({layer})" for path, (value, layer) in self.values.items()]
+
+
+def load(repository=None, machine_file=None):
+    """The merged settings for `repository` (None: no repository layer)."""
+    if machine_file is None:
+        machine_file = Path.home() / ".config" / "singlepane" / "machine.toml"
+    machine_file = Path(machine_file)
+    repo = settings_repo(machine_file)
+    layers = [(SHIPPED, DEFAULTS)]
+    if repository and repo is not None:
+        layers.append((REPOSITORY, repo / REPOSITORY_FOLDER / f"{repository}.toml"))
+    layers.append((MACHINE, machine_file.parent / ENGINE_FILE))
+    values, files = {}, {}
+    for layer, file in layers:
+        files[layer] = file
+        if not file.is_file():
+            continue
+        for path, value in flatten(_read(file), SPEC, layer, file).items():
+            values[path] = (value, layer)
+    found = Settings(values, files, repo)
+    found.check()
+    return found

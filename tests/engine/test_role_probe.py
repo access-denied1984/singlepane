@@ -15,7 +15,7 @@ def test_role_probe_prints_verdict_and_session(tmp_path, monkeypatch, capsys):
     folder = tmp_path / "f"
     folder.mkdir()
     code = cli.run(["--config", str(tmp_path / "none.toml"), "engine", "role-probe", "--role", "reviewer",
-                    "--model", "claude-personal:sonnet", "--folder", str(folder)])
+                    "--model", "claude:sonnet", "--folder", str(folder)])
     assert code == 0
     assert '"verdict": "go"' in capsys.readouterr().out
 
@@ -28,7 +28,7 @@ def probe_args(tmp_path, monkeypatch, *extra):
     folder = tmp_path / "f"
     folder.mkdir()
     cli.run(["--config", str(tmp_path / "none.toml"), "engine", "role-probe", "--role", "reviewer",
-             "--model", "claude-personal:sonnet", "--folder", str(folder), *extra])
+             "--model", "claude:sonnet", "--folder", str(folder), *extra])
     return (tmp_path / "log").read_text().split()
 
 
