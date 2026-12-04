@@ -217,6 +217,12 @@ class Controls(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 harness_core.history_args(*bad)
 
+    def test_discussion_args_are_a_read_only_command_with_every_value_checked(self):
+        self.assertEqual(harness_core.discussion_args("review", "acme-cc", "489"), ["discussion", "review", "acme-cc", "489"])
+        for bad in (("rm", "acme-cc", "1"), ("task", "x; rm", "1"), ("task", "acme-cc", "1a"), ("task", "acme-cc", "-1")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                harness_core.discussion_args(*bad)
+
 
 if __name__ == "__main__":
     unittest.main()

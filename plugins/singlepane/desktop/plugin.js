@@ -598,17 +598,22 @@ function sessionText(session) {
   return session.profile ? `session ${session.id} · profile ${session.profile}` : `session ${session.id} · profile not recorded`
 }
 
-// The route of a recorded session: the gateway this plugin is served from and the profile that ran it, taken from the
-// Desktop's own agent roster. A profile that roster does not list (or marks unreachable) on this gateway is refused;
-// it is never looked up by name on another connection.
-async function sessionRoute(session) {
-  if (typeof host.openSession !== 'function' || typeof host.agents !== 'function') return { error: 'This Desktop cannot open a stored session.' }
+// The route of a profile: the gateway this plugin is served from and the profile, taken from the Desktop's own agent
+// roster. A profile that roster does not list (or marks unreachable) on this gateway is refused; it is never looked up
+// by name on another connection.
+async function profileRoute(profile) {
+  if (typeof host.agents !== 'function') return { error: 'This Desktop does not list its profiles.' }
   const connectionId = (typeof host.activeConnectionId === 'function' && host.activeConnectionId()) || 'local'
   const roster = await host.agents()
-  const agent = (roster?.agents ?? []).find(a => a.connectionId === connectionId && a.profile === session.profile && a.reachable !== false)
-  if (!agent) return { error: `Profile ${session.profile} is not available on this gateway.` }
+  const agent = (roster?.agents ?? []).find(a => a.connectionId === connectionId && a.profile === profile && a.reachable !== false)
+  if (!agent) return { error: `Profile ${profile} is not available on this gateway.` }
   return { route: { connectionId, mode: agent.connectionKind === 'local' ? 'local' : 'remote', profile: agent.profile,
     targetProfile: agent.targetProfile || agent.profile } }
+}
+
+async function sessionRoute(session) {
+  if (typeof host.openSession !== 'function' || typeof host.agents !== 'function') return { error: 'This Desktop cannot open a stored session.' }
+  return profileRoute(session.profile)
 }
 
 let openGeneration = 0   // the newest click owns the report; an older open that ends later says nothing
@@ -675,6 +680,7 @@ function HistoryView({ kind, project, reference, question }) {
     jsx('div', { className: 'text-sm', children: `${KIND_NAMES[kind]} ${project} #${reference}: ${data.total} event${data.total === 1 ? '' : 's'}${data.complete ? '' : ', some data is missing'}` }),
     ...(data.incomplete ?? []).map((m, i) => jsx('div', { className: muted, children: `Missing: ${m.source} (${m.reason})` }, `m${i}`)),
     data.focus && jsx('div', { className: muted, children: `Showing from question ${data.focus.question}` }),
+    jsx(DiscussButton, { kind, project, reference }),
     events.length === 0 && jsx('div', { className: muted, children: 'No events recorded.' }),
     jsx('ul', { className: 'flex flex-col', children: events.map(e => jsx(HistoryEvent, { event: e, open: !!open[e.id], focused: focus.has(e.id),
       notice: notice?.id === e.id ? notice.text : null, onOpen: openSession,
@@ -683,6 +689,60 @@ function HistoryView({ kind, project, reference, question }) {
       jsx(Button, { size: 'sm', variant: 'outline', onClick: reload, children: 'Reload' })] }),
     last.next && jsx(Button, { size: 'sm', variant: 'outline', onClick: load, children: 'Load more' })
   ] })
+}
+
+// start a discussion: an explicit click opens a fresh chat draft on the profile the harness names for the subject (the
+// project's, else the machine's) and puts a short starter in it; the owner reads it and sends it himself. Nothing is
+// sent, no history is copied, no existing chat is touched, and the chat that is open is never the fallback: a profile
+// this gateway does not serve opens nothing. The starter is placed only when it reads back from the fresh draft,
+// otherwise it is shown to copy.
+let discussing = false   // one request at a time: a rapid double click makes one draft
+
+async function startDiscussion(kind, project, reference, say) {
+  if (discussing) return
+  discussing = true
+  try {
+    say(null)
+    let draft
+    try { draft = await rest(`/discussion/${kind}/${encodeURIComponent(project)}/${encodeURIComponent(reference)}`) }
+    catch (error) { return say({ text: `Could not read the discussion draft: ${error?.message ?? error}` }) }
+    if (!draft?.ok) return say({ text: `No discussion: ${draft?.error}${draft?.detail ? ` (${draft.detail})` : ''}` })
+    if (typeof draft.profile !== 'string' || typeof draft.starter !== 'string') return say({ text: 'No discussion: the draft is incomplete.' })
+    const found = await profileRoute(draft.profile)
+    if (found.error) return say({ text: found.error })
+    if (typeof host.newChat !== 'function') return say({ text: 'This Desktop cannot start a new chat on a profile.' })
+    host.newChat(found.route)
+    let placed = false
+    try {
+      const composer = host.composer
+      if (typeof composer?.setDraft === 'function' && typeof composer?.getDraft === 'function') {
+        placed = (await composer.setDraft('new', draft.starter)) === true && (await composer.getDraft('new')) === draft.starter
+      }
+    } catch { placed = false }
+    say(placed
+      ? { text: `Draft opened on profile ${draft.profile}. Nothing is sent: read it and send it yourself.` }
+      : { text: `Draft opened on profile ${draft.profile}, but the starter could not be placed in it. Nothing is sent; copy it:`, starter: draft.starter })
+  } catch (error) {
+    say({ text: `Could not start the discussion: ${error?.message ?? error}` })
+  } finally {
+    discussing = false
+  }
+}
+
+function DiscussButton({ kind, project, reference }) {
+  const [notice, setNotice] = useState(null)
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(notice.starter) }
+    catch (error) { setNotice({ ...notice, copied: `Could not copy: ${error?.message ?? error}` }); return }
+    setNotice({ ...notice, copied: 'Copied.' })
+  }
+  return jsxs('div', { className: 'flex flex-col gap-1', children: [
+    jsx(Button, { size: 'sm', variant: 'outline', onClick: () => startDiscussion(kind, project, reference, setNotice),
+      children: 'Discuss with the orchestrator' }),
+    notice && jsx('div', { className: muted, role: 'status', children: notice.text }),
+    notice?.starter && jsx('code', { className: 'whitespace-pre-wrap text-sm', children: notice.starter }),
+    notice?.starter && jsx(Button, { size: 'sm', variant: 'ghost', onClick: copy, children: 'Copy starter' }),
+    notice?.copied && jsx('div', { className: muted, role: 'status', children: notice.copied })] })
 }
 
 // choose a subject; the history of a finished task or review stays here

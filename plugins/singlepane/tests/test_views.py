@@ -25,8 +25,13 @@ const SOURCES = {active: 'conn-1', agents: [
   {connectionId: 'conn-1', connectionKind: 'ssh', profile: 'claude-personal', handle: '@c'},
   {connectionId: 'conn-1', connectionKind: 'ssh', profile: 'down', reachable: false, handle: '@d'},
   {connectionId: 'local', connectionKind: 'local', profile: 'codex', handle: '@codex-local'}], fail: null};
+const DRAFT = {text: null, fail: false, shown: true};   // the composer of the fresh chat draft
 const host = {navigate: p => calls.push(['navigate', p]), notify: n => notes.push(n),
-  composer: {submit: (s, text) => { calls.push(['submit', s, text]); return true }},
+  newChat: route => calls.push(['newChat', route]),
+  composer: {submit: (s, text) => { calls.push(['submit', s, text]); return true },
+    setDraft: async (id, text) => { calls.push(['setDraft', id, text]); if (DRAFT.fail) return false; DRAFT.text = text; return true },
+    getDraft: async id => { calls.push(['getDraft', id]); return DRAFT.shown ? DRAFT.text : null },
+    insertText: async () => { calls.push(['insertText']); return true }},
   activeConnectionId: () => SOURCES.active, agents: async () => ({agents: SOURCES.agents, sources: []}),
   openSession: async (id, options) => { calls.push(['openSession', id, options]); if (SOURCES.fail) throw SOURCES.fail }};
 const QUERIES = {};          // queryKey[1] -> data
@@ -549,6 +554,116 @@ assert.deepEqual(calls.map(c => c[1]), ['S-1', 'S-2']);
 
 
 def test_the_history_code_sends_nothing_and_opens_no_new_chat():
-    start, end = JS.index("function HistoryEvent"), JS.index("// choose a subject")
+    start, end = JS.index("function HistoryEvent"), JS.index("// start a discussion")
     for bad in ("composer", "navigate(", "newChat", "submit"):
+        assert bad not in JS[start:end], bad
+
+
+TALK = "find(view(), 'Button', b => b.props.children === 'Discuss with the orchestrator')"
+DRAFT_OK = "{ok: true, kind: 'task', subject: {project: 'a', ref: 7}, profile: 'codex', source: 'project', starter: 'Discuss P-7 please.'}"
+TALK_SETUP = f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: null}})]}};
+let asked = [];
+rest = async (path, options) => {{ asked.push([path, options]); return {DRAFT_OK} }};
+const writes = () => calls.filter(c => ['submit', 'navigate', 'openSession', 'insertText'].includes(c[0]) || c[0].startsWith('/'));
+'''
+
+
+def test_discussion_opens_one_draft_on_the_configured_profile_and_prefills_it_without_sending():
+    run(HISTORY + TALK_SETUP + f'''
+assert.equal({TALK}.length, 1);                       // offered although no orchestrator took part in the history
+assert.deepEqual(calls, []); assert.deepEqual(asked, []);   // rendering asks and opens nothing
+await {TALK}[0].props.onClick();
+assert.deepEqual(asked, [['/discussion/task/a/7', undefined]]);
+assert.deepEqual(calls, [['newChat', {{connectionId: 'conn-1', mode: 'remote', profile: 'codex', targetProfile: 'codex'}}],
+  ['setDraft', 'new', 'Discuss P-7 please.'], ['getDraft', 'new']]);
+assert(text(view()).includes('Draft opened'), text(view()));
+assert.deepEqual(writes(), []);
+''')
+
+
+def test_a_rapid_double_click_opens_one_draft():
+    run(HISTORY + TALK_SETUP + f'''
+const button = {TALK}[0];
+await Promise.all([button.props.onClick(), button.props.onClick(), button.props.onClick()]);
+assert.equal(calls.filter(c => c[0] === 'newChat').length, 1);
+assert.equal(asked.length, 1);
+await button.props.onClick();                           // a later, separate click is a new request
+assert.equal(calls.filter(c => c[0] === 'newChat').length, 2);
+''')
+
+
+def test_a_profile_the_gateway_does_not_serve_opens_nothing_and_says_why_with_no_fallback_to_the_active_chat():
+    run(HISTORY + TALK_SETUP + f'''
+rest = async () => ({{ok: true, profile: 'down', source: 'machine', starter: 'x'}});
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('Profile down is not available on this gateway'), text(view()));
+assert.deepEqual(calls, []);                            // no draft, no insert into the chat that is open
+rest = async () => ({{ok: true, profile: 'missing', source: 'machine', starter: 'x'}});
+await {TALK}[0].props.onClick();
+assert.deepEqual(calls, []);
+''')
+
+
+def test_a_missing_route_or_unreadable_subject_shows_the_reason_and_opens_nothing():
+    run(HISTORY + TALK_SETUP + f'''
+for (const [reply, shown] of [[{{ok: false, error: 'no_profile', detail: 'set discussion_profile'}}, 'no_profile'],
+    [{{ok: false, error: 'unauthorised_subject'}}, 'unauthorised_subject'], [{{ok: false, error: 'boom'}}, 'boom']]) {{
+  rest = async () => reply;
+  await {TALK}[0].props.onClick();
+  assert(text(view()).includes(shown), text(view()));
+}}
+rest = async () => {{ throw new Error('offline') }};
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('offline'), text(view()));
+assert.deepEqual(calls, []);
+''')
+
+
+def test_a_draft_that_cannot_be_verified_offers_the_starter_to_copy_and_still_sends_nothing():
+    run(HISTORY + TALK_SETUP + f'''
+DRAFT.fail = true;                                      // no fresh draft answers: nothing is prefilled
+await {TALK}[0].props.onClick();
+let t = text(view());
+assert(t.includes('Discuss P-7 please.') && t.includes('copy'), t);
+assert.deepEqual(writes(), []);
+DRAFT.fail = false; DRAFT.shown = false;                // written but not read back
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('Discuss P-7 please.'), text(view()));
+delete host.composer.setDraft;                          // an older Desktop
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('Discuss P-7 please.'), text(view()));
+assert.deepEqual(writes(), []);
+''')
+
+
+def test_a_desktop_that_cannot_open_a_chat_for_a_profile_opens_nothing():
+    run(HISTORY + TALK_SETUP + f'''
+delete host.newChat;
+await {TALK}[0].props.onClick();
+assert(text(view()).includes('This Desktop cannot start a new chat'), text(view()));
+assert.deepEqual(calls, []);
+''')
+
+
+def test_the_copyable_starter_is_text_and_a_failed_copy_is_reported():
+    run(HISTORY + TALK_SETUP + f'''
+rest = async () => ({{ok: true, profile: 'codex', source: 'machine', starter: '<b>x</b>'}});
+DRAFT.fail = true;
+await {TALK}[0].props.onClick();
+const copy = find(view(), 'Button', b => b.props.children === 'Copy starter');
+assert.equal(copy.length, 1);
+Object.defineProperty(globalThis, 'navigator', {{configurable: true, value: {{clipboard: {{writeText: async v => {{ calls.push(['copy', v]) }}}}}}}});
+await copy[0].props.onClick();
+assert.deepEqual(calls.filter(c => c[0] === 'copy'), [['copy', '<b>x</b>']]);
+Object.defineProperty(globalThis, 'navigator', {{configurable: true, value: {{clipboard: {{writeText: async () => {{ throw new Error('denied') }}}}}}}});
+await find(view(), 'Button', b => b.props.children === 'Copy starter')[0].props.onClick();
+assert(text(view()).includes('Could not copy'), text(view()));
+assert(!JSON.stringify(view()).includes('dangerouslySetInnerHTML'));
+''')
+
+
+def test_the_discussion_code_never_sends_navigates_or_submits():
+    start, end = JS.index("// start a discussion"), JS.index("// choose a subject")
+    for bad in ("submit", "navigate(", "openSession", "insertText", "method: 'POST'"):
         assert bad not in JS[start:end], bad

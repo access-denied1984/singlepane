@@ -104,7 +104,8 @@ class Routes(unittest.TestCase):
             ("GET", "/epics"), ("POST", "/refresh"), ("POST", "/publish/{run}"), ("GET", "/publish/{run}"),
             ("GET", "/queue"), ("GET", "/controls"), ("POST", "/controls"), ("POST", "/switch/{button}"),
             ("GET", "/tracker/{project}/{what}"), ("GET", "/mode"), ("POST", "/mode"),
-            ("GET", "/limits"), ("POST", "/limits/refresh"), ("GET", "/history/{kind}/{project}/{ref}")})
+            ("GET", "/limits"), ("POST", "/limits/refresh"), ("GET", "/history/{kind}/{project}/{ref}"),
+            ("GET", "/discussion/{kind}/{project}/{ref}")})
 
     def test_epics_are_read_off_the_event_loop(self):
         source = (DASHBOARD / "plugin_api.py").read_text()
@@ -196,6 +197,23 @@ class Routes(unittest.TestCase):
     def test_history_is_a_get_route_and_no_history_route_writes(self):
         api = load(lambda name: None)
         self.assertEqual([m for m, p in api.router.routes if "history" in p], ["GET"])
+
+    def test_discussion_asks_the_read_only_command_and_runs_nothing_for_a_malformed_subject(self):
+        api = load(lambda name: None)
+        draft = {"ok": True, "profile": "lead", "starter": "x"}
+        with mock.patch.object(api.core, "query", return_value=(True, draft)) as query:
+            self.assertEqual(asyncio.run(api.discussion("review", "acme-cc", "489")), draft)
+            self.assertEqual(query.call_args.args, ("singlepane", "discussion", "review", "acme-cc", "489"))
+            query.reset_mock()
+            for bad in (("rm", "acme-cc", "1"), ("task", "x; rm", "1"), ("task", "acme-cc", "1a")):
+                self.assertEqual(asyncio.run(api.discussion(*bad))["error"], "bad_request")
+            query.assert_not_called()
+        with mock.patch.object(api.core, "query", return_value=(False, "boom")):
+            self.assertEqual(asyncio.run(api.discussion("task", "acme-cc", "1")), {"ok": False, "error": "boom"})
+
+    def test_discussion_is_a_get_route_and_no_discussion_route_writes(self):
+        api = load(lambda name: None)
+        self.assertEqual([m for m, p in api.router.routes if "discussion" in p], ["GET"])
 
     def test_epics_and_refresh_answer_with_the_command_name(self):
         api = load(lambda name: None)

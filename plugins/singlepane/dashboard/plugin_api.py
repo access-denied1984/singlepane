@@ -14,6 +14,8 @@ POST /switch/{stop|stop-all|start}   the header buttons
 GET  /tracker/{project}/{epics|cards}   the queue picker's lists (cached 5 min; ?fresh=true reads now)
 GET  /history/{task|review}/{project}/{number}   one page of the read-only history of a card or a colleague PR
                       (?after=<cursor>&limit=<n>&question=<id>); sends nothing, runs no model, writes nothing
+GET  /discussion/{task|review}/{project}/{number}   the draft of a discussion with an orchestrator about it (the profile
+                      and a short starter, or why there is none); sends nothing, runs no model, writes nothing
 GET  /limits           limit windows of every subscription pool (cached, see singlepane_core)
 POST /limits/refresh   read the providers now
 
@@ -134,6 +136,16 @@ async def tracker_list(project: str, what: str, fresh: bool = False):
 async def history(kind: str, project: str, ref: str, after: str = None, limit: int = None, question: str = None):
     try:
         args = core.history_args(kind, project, ref, after, limit, question)
+    except ValueError as error:
+        return {"ok": False, "error": "bad_request", "detail": str(error)}
+    ok, data = await run_in_threadpool(core.query, HARNESS, *args, timeout=60)
+    return data if ok else {"ok": False, "error": data}
+
+
+@router.get("/discussion/{kind}/{project}/{ref}")
+async def discussion(kind: str, project: str, ref: str):
+    try:
+        args = core.discussion_args(kind, project, ref)
     except ValueError as error:
         return {"ok": False, "error": "bad_request", "detail": str(error)}
     ok, data = await run_in_threadpool(core.query, HARNESS, *args, timeout=60)
