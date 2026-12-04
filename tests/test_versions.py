@@ -742,28 +742,28 @@ def test_a_tick_from_an_installed_version_does_not_restart_when_the_clone_moves(
     assert cli.own_checkout(None) is None
 
 
-# ─── the real CtrlN adapter and a real start over ───────────────────────────
+# ─── a real tracker adapter and a real start over ───────────────────────────
 
-def ctrln_source():
-    """The checkout of the CtrlN adapter package: `SINGLEPANE_CTRLN_SRC`, else `singlepane-ctrln` beside this repository
-    (or beside the main checkout when this is a worktree)."""
-    named = os.environ.get("SINGLEPANE_CTRLN_SRC")
-    found = [Path(named)] if named else [base / "singlepane-ctrln" for base in REPO.parents[:3]]
-    return next((path for path in found if (path / "singlepane_ctrln" / "__init__.py").is_file()), None)
+def adapter_package():
+    """The folder of an external tracker adapter package, or None: `SINGLEPANE_ADAPTER_SRC` (the package folder) and
+    `SINGLEPANE_ADAPTER_KIND` (the tracker kind it registers) name it."""
+    named, kind = os.environ.get("SINGLEPANE_ADAPTER_SRC"), os.environ.get("SINGLEPANE_ADAPTER_KIND")
+    path = Path(named) if named else None
+    return (path, kind) if path and kind and (path / "__init__.py").is_file() else None
 
 
-CTRLN_BUILD = (
+ADAPTER_BUILD = (
     "import sys, json; from pathlib import Path; from types import SimpleNamespace; import singlepane\n"
     "from singlepane.ports import tracker\n"
     "tracker.load_plugins([sys.argv[1]])\n"
     "Path(sys.argv[2]).write_text('key')\n"
-    "found = tracker.build(SimpleNamespace(name='p', tracker='ctrln', token_file=sys.argv[2], project_id='x', api='http://127.0.0.1:1', tracker_public=False))\n"
+    "found = tracker.build(SimpleNamespace(name='p', tracker=sys.argv[3], token_file=sys.argv[2], project_id='x', api='http://127.0.0.1:1', tracker_public=False))\n"
     "print(json.dumps([type(found).__name__, type(found).__module__, singlepane.__file__, found.project_id]))\n")
 
 
-def build_ctrln_in(root, commit, tmp_path, source):
+def build_adapter_in(root, commit, tmp_path, package, kind):
     version = Path(root) / "versions" / commit
-    done = subprocess.run([str(version / "venv" / "bin" / "python"), "-P", "-c", CTRLN_BUILD, str(source / "singlepane_ctrln"), str(tmp_path / "key")],
+    done = subprocess.run([str(version / "venv" / "bin" / "python"), "-P", "-c", ADAPTER_BUILD, str(package), str(tmp_path / "key"), kind],
                           capture_output=True, text=True, cwd=tmp_path, env={"PATH": os.environ["PATH"], "PYTHONPATH": str(version / "src")})
     assert done.returncode == 0, done.stderr
     import json
@@ -783,16 +783,17 @@ def install_two_versions(tmp_path, root=None):
     return root, bin_dir, first, second
 
 
-def test_the_real_ctrln_adapter_is_built_by_the_installed_version_and_by_the_next_one_after_the_switch(tmp_path):
-    source = ctrln_source()
-    if source is None:
-        pytest.skip("the CtrlN adapter checkout is not here: set SINGLEPANE_CTRLN_SRC to its folder")
+def test_a_real_tracker_adapter_is_built_by_the_installed_version_and_by_the_next_one_after_the_switch(tmp_path):
+    found = adapter_package()
+    if found is None:
+        pytest.skip("no adapter package here: set SINGLEPANE_ADAPTER_SRC to its folder and SINGLEPANE_ADAPTER_KIND to its tracker kind")
+    package, kind = found
     root, bin_dir, first, second = install_two_versions(tmp_path)
     for commit in (first, second):
         if commit == second:
             versions.switch(root, second, bin_dir, "singlepane")
-        name, module, where, project_id = build_ctrln_in(root, commit, tmp_path, source)
-        assert (name, module, project_id) == ("Ctrln", "singlepane_ctrln.client", "x")
+        name, module, where, project_id = build_adapter_in(root, commit, tmp_path, package, kind)
+        assert (name, module.split(".")[0], project_id) == (kind.capitalize(), package.name, "x")
         assert where.startswith(str(root / "versions" / commit))
 
 
