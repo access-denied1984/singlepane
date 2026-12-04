@@ -58,6 +58,9 @@ SPEC = Table({
     "workflows": Each(Table({
         "starts_from": _text(),
         "steps": Leaf("list"),
+        "per_head": Leaf("list"),
+        "passes": Each(Leaf("list")),
+        "limits": Each(Leaf("int", minimum=1)),
         "on": Each(Leaf("on")),
     })),
     "roles": Each(Table({
@@ -66,6 +69,7 @@ SPEC = Table({
         "effort": _text(enum=("low", "medium", "high", "xhigh")),
         "writes_code": Leaf("bool"),
         "verdicts": Leaf("list"),
+        "passes": Leaf("list"),
         "rounds": Leaf("int", minimum=1),
     })),
     "providers": Each(Table({
@@ -282,6 +286,11 @@ class Settings:
                 if provider not in providers:
                     self.fail(path, f"{model!r}: unknown provider {provider!r} (known: {', '.join(providers)})")
         roles = self.names("roles")
+        for role in roles:
+            path = f"roles.{role}.passes"
+            for result in self.value(path, []):
+                if result not in self.value(f"roles.{role}.verdicts", []):
+                    self.fail(path, f"names {result!r}, which is not one of the role's verdicts")
         for workflow in self.names("workflows"):
             base = f"workflows.{workflow}"
             steps = self.value(f"{base}.steps", [])
@@ -289,6 +298,16 @@ class Settings:
             for step in steps:
                 if step not in ACTIONS and step not in roles:
                     self.fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(ACTIONS)}")
+            for step in steps:
+                if f"roles.{step}.passes" not in self.values and f"{base}.passes.{step}" not in self.values:
+                    self.fail(steps_path, f"names the step {step!r}, which has no passes: set roles.{step}.passes or {base}.passes.{step}")
+            for table in ("passes", "limits"):
+                for path in [p for p in self.values if p.startswith(f"{base}.{table}.")]:
+                    if path[len(f"{base}.{table}."):] not in steps and self.layer(path) != SHIPPED:   # the shipped ones may outlive a replaced `steps`
+                        self.fail(path, f"names a step that is not in the steps of {workflow}")
+            for step in self.value(f"{base}.per_head", []):
+                if step not in steps and self.layer(f"{base}.per_head") != SHIPPED:   # the shipped list may outlive a replaced `steps`
+                    self.fail(f"{base}.per_head", f"names {step!r}, which is not in the steps of {workflow}")
             for path in [p for p in self.values if p.startswith(f"{base}.on.")]:
                 key = path[len(f"{base}.on."):]
                 step, colon, _ = key.partition(":")
