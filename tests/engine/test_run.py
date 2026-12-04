@@ -490,3 +490,35 @@ def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_workers_r
     asked = engine_step(engine)
     assert asked.decision == Ask("worker: round limit", {"one more round": "worker", "stop": "end"})
     assert len(agent.started) == 3                  # and no retry loop of the git step
+
+
+def merging_without_the_owner(tmp_path, script=SCRIPT):
+    (tmp_path / "engine.toml").write_text(f'[repositories.{REPOSITORY}]\npath = "/x"\nmerge_without_owner = true\n')
+    world, agent, engine = build(tmp_path, script)
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    return world, agent, engine
+
+
+def test_merge_without_owner_passes_the_owner_step_by_itself_with_no_inbox_entry(tmp_path):
+    world, agent, engine = merging_without_the_owner(tmp_path)
+    drive(engine, 13)
+    assert label(engine_step(engine)) == ("owner yes on merge", "yes")
+    assert label(engine_step(engine)) == ("merge", "ok") and world.merged
+    entries = journal(tmp_path).read()
+    owner = [{k: v for k, v in e.items() if k != "at"} for e in entries if e.get("step") == "owner yes on merge"]
+    assert owner == [{"step": "owner yes on merge", "result": "yes", "head": world.remote[world.branch], "source": "setting"}]
+    assert not any("asked" in e for e in entries)
+
+
+def test_merge_without_owner_off_waits_for_the_owner(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 13)
+    assert engine_step(engine).decision == Wait("owner yes on merge") and not world.merged
+
+
+def test_merge_without_owner_does_not_skip_review_and_checks_on_a_new_head(tmp_path):
+    world, agent, engine = merging_without_the_owner(tmp_path, {**SCRIPT, "reviewer": SCRIPT["reviewer"] + [("go", {})]})
+    drive(engine, 13)
+    assert label(engine_step(engine)) == ("owner yes on merge", "yes")
+    world.remote[world.branch] = "newhead"          # a push after the setting's yes
+    assert label(engine_step(engine)) == ("reviewer", "started") and not world.merged

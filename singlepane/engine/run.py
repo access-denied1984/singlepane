@@ -36,7 +36,7 @@ from pathlib import Path
 from ..adapters.github.git_tools import git as run_git
 from . import guard, probe, providers, settings
 from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
-from .decide import RETARGET, SPLIT_TASK, Ask, End, Step, Wait, Workflow, decide
+from .decide import OWNER_YES, RETARGET, SPLIT_TASK, Ask, End, Step, Wait, Workflow, decide
 from .journal import Journal
 from .ports import RemoteMoved, StaleHead, read_facts
 
@@ -446,6 +446,8 @@ def step(engine, number):
         decision = decide(workflow, facts, entries)
         if isinstance(decision, Step):
             return run_step(ctx, decision.name)
+        if decision == Wait(OWNER_YES) and engine.loaded.repository_value(engine.repository, "merge_without_owner"):
+            return pass_owner_yes(ctx)
         if isinstance(decision, (Ask, Wait)):
             options = decision.options if isinstance(decision, Ask) else {}
             if isinstance(decision, Ask) or KIND_OF.get(decision.step) == "ask":
@@ -453,6 +455,12 @@ def step(engine, number):
             note = "options: " + ", ".join(options) if options else ""
             return Outcome(decision, None, note)
         return ended(ctx, decision)
+
+
+def pass_owner_yes(ctx):
+    """The machine setting `merge_without_owner`: the review and the checks are done on this head, so the owner's yes is
+    recorded by the setting, for this head only (`per_head` asks for it again on a new one)."""
+    return record(ctx, OWNER_YES, Done("yes", head=ctx.facts.head, source="setting"))
 
 
 def ended(ctx, decision):
