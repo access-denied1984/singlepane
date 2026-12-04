@@ -62,7 +62,7 @@ def run_commands(project, worktree):
 def step(project, state_dir, s, pick=None):
     """Takes the run's end as far as it goes now and returns the record. A failed pass leaves the stage to the next
     one (see the module)."""
-    s = kanban_run.load(state_dir, s["id"])
+    s = kanban_run.load(state_dir, s["id"], project)
     retries = project.workflow.limits.run_end.retries
 
     def save(**fields):

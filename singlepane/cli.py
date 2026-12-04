@@ -1534,7 +1534,7 @@ def run_kanban_command(args, machine):
             print(f"{args.run}: orchestrator:accept on {args.head}")
             return 0
         if args.action == "show":
-            print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
+            print(json.dumps(kanban_run.load(state_dir, args.run, project), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
                                  schedule=event_scheduler(args.config), gate=gate, place=place, wake_stopped=blocked_hook.wake_stopped,

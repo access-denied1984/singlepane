@@ -159,7 +159,7 @@ STAGES = {"archive_board": archive_board, "run_end": end_run, "remove_worktree":
 def cleanup(project, state_dir, s, pick=None):
     """Goes on from the first stage the run has no record of; a stage that is not done (the end of the run is tried
     again by the next pass) leaves the rest for it. The run is `REMOVED` when all four are done."""
-    s = kanban_run.load(state_dir, s["id"])
+    s = kanban_run.load(state_dir, s["id"], project)
     done = list((s.get("cleanup") or {}).get("done") or [])
     for name, stage in STAGES.items():
         if name in done:
@@ -167,7 +167,7 @@ def cleanup(project, state_dir, s, pick=None):
         if not stage(project, state_dir, s, pick):
             return
         done.append(name)
-        s = kanban_run.load(state_dir, s["id"])         # a stage writes the run too (the record of its end)
+        s = kanban_run.load(state_dir, s["id"], project)         # a stage writes the run too (the record of its end)
         kanban_run.write(state_dir, s, cleanup={"done": done})
     kanban_run.write(state_dir, s, phase=REMOVED, step="run_end")
 

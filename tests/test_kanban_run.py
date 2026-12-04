@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """A card run on the Hermes Kanban board: start makes the worktree and the board task; deliver verifies, pushes and
 opens the PR, or hands a failed check back to the worker; sweep delivers what the board finished."""
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -3134,6 +3136,20 @@ class StoredStandRoute(unittest.TestCase):
         self.stored(route_start={"role": "worker", "source": "t_0", "findings": []})
         self.assertIsNone(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"])
         self.assertIsNone(self.file()["route_start"])
+
+    def test_kanban_show_clears_the_stored_stand_route_in_the_file(self):
+        from types import SimpleNamespace
+        from singlepane import cli
+        self.shipped_roles()
+        self.stored(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []})
+        args = SimpleNamespace(command="kanban", action="show", run="nt-sync96", config=None)
+        with mock.patch.object(cli, "notifier"), mock.patch.object(cli, "controls_path"), \
+                mock.patch.object(cli, "kanban_project", return_value=self.project), \
+                mock.patch.object(cli, "state_dir_of", return_value=self.state_dir), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.run_kanban_command(args, None), 0)
+        self.assertIsNone(json.loads(out.getvalue())["route_start"])
+        self.assertEqual((self.file()["route_start"], len(self.file()["history"])), (None, 1))
 
 
 if __name__ == "__main__":

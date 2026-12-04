@@ -623,7 +623,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     target, source = resolve_target(repo, project.target)
     base_ref, parent = (batch["branch"] if batch else source), None     # a batch member is cut from its batch's head
     if on:
-        parent = load(state_dir, on)
+        parent = load(state_dir, on, project)
         if parent.get("phase") != "PR_OPEN":
             raise KanbanError(f"{on} has no open PR to stack on (phase {parent.get('phase')})")
         git(repo, "fetch", "origin", parent["branch"])
@@ -1042,7 +1042,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
         if original.get('stacked_prs'):
             s['pr_stacked'] = ', '.join(f"#{p['number']}" for p in original['stacked_prs'])
         elif original.get('parent'):
-            parent = load(state_dir, original['parent'])
+            parent = load(state_dir, original["parent"], project)
             if pr['baseRefName'] == parent.get('branch'):
                 s['pr_stacked'] = pr_url(parent)
     if open_items is not None:
@@ -1962,7 +1962,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if s.get("stacked_prs"):
         base = s["stacked_prs"][0]["branch"]
     if s.get("parent"):
-        parent = load(state_dir, s["parent"])
+        parent = load(state_dir, s["parent"], project)
         if parent.get("phase") == "PR_OPEN":
             base = parent["branch"]
     # the card's own first commit (its subject ends with the ref); merged stacked PRs bring commits of their own
@@ -1971,7 +1971,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     title = pr_title(subject, s["ref"])
     link = getattr(tracker, "url", lambda number: "")(s["number"])
     stacked = (", ".join(f"#{p['number']}" for p in s["stacked_prs"]) if s.get("stacked_prs")
-               else pr_url(load(state_dir, s["parent"])) if s.get("parent") and base != latest_base else None)
+               else pr_url(load(state_dir, s["parent"], project)) if s.get("parent") and base != latest_base else None)
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
     try:
         body = pr_body(s["ref"], link, text, verify, stacked,
