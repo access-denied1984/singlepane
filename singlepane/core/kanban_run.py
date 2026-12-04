@@ -2431,6 +2431,9 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker
     verdict = said if said in role.verdicts else None
     rounds = dict(s.get("rounds") or {})
     outcome = role_data.decide(graph, role.name, meta, rounds.get(role.name, 0))
+    if outcome.kind == "route" and graph.role(outcome.role).stand and not status_journal.ends_card(s):
+        # a sync or a fix run of an open PR has no card of its own for a stand role to check: it delivers
+        outcome = role_data.Outcome(role_data.DELIVER, failed=outcome.failed)
     if outcome.failed:
         rounds[role.name] = rounds.get(role.name, 0) + 1
     edits = card_edits_of(role, verdict, meta)
