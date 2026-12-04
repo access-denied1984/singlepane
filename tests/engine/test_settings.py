@@ -155,7 +155,7 @@ def test_a_step_that_is_not_defined_is_refused(home):
 
 
 def test_a_workflow_step_may_be_a_role_defined_in_a_layer(home):
-    home.repository_layer('[roles.qa]\nmodels = ["codex:terra"]\n[workflows.task]\n'
+    home.repository_layer('[roles.qa]\nmodels = ["codex:terra"]\nverdicts = ["fine"]\npasses = ["fine"]\n[workflows.task]\n'
                           'steps = ["take task", "branch", "merge base", "worker", "reviewer", "qa", "checks", "merge"]\n')
     assert "qa" in home.load().value("workflows.task.steps")
 
@@ -269,3 +269,43 @@ def test_shipped_models_resolve_to_shipped_providers_with_their_own_name_as_prof
         assert loaded.value(f"roles.{role}.models") == ["claude:sonnet", "codex:terra"]
     for provider in ("claude", "codex"):
         assert loaded.value(f"providers.{provider}.profile") == provider
+
+
+def test_per_head_must_name_steps_of_the_workflow(home):
+    home.repository_layer('[workflows.task]\nper_head = ["nonsense"]\n')
+    with pytest.raises(settings.SettingsError, match="per_head names 'nonsense'"):
+        home.load()
+
+
+def test_passes_and_limits_are_settings(home):
+    found = home.load()
+    assert found.value("roles.reviewer.passes") == ["go"]
+    assert found.value("workflows.task.passes.checks") == ["passed"]
+    assert found.value("workflows.task.limits.merge base") == 3
+    assert found.value("workflows.task.on.merge base: round limit") == {"ask": {"one more try": "merge base", "stop": "end"}}
+
+
+def test_a_role_passes_only_its_own_verdicts(home):
+    home.repository_layer('[roles.reviewer]\npasses = ["approved"]\n')
+    with pytest.raises(settings.SettingsError, match="roles.reviewer.passes names 'approved'"):
+        home.load()
+
+
+def test_a_limit_names_a_step_of_the_workflow(home):
+    home.repository_layer('[workflows.task.limits]\nnonsense = 2\n')
+    with pytest.raises(settings.SettingsError, match="limits.nonsense names a step"):
+        home.load()
+
+
+def test_every_step_needs_a_passes_entry(home):
+    layer = home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "inspect"]\n[roles.inspect]\ninstruction = "roles/x.md"\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    text = str(error.value)
+    assert str(layer) in text and "workflows.task" in text and "'inspect'" in text and "passes" in text
+
+
+def test_a_passes_entry_at_workflow_level_is_enough(home):
+    home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "inspect"]\n[workflows.task.passes]\ninspect = ["fine"]\n'
+                          '[roles.inspect]\ninstruction = "roles/x.md"\n')
+    assert home.load().value("workflows.task.passes.inspect") == ["fine"]

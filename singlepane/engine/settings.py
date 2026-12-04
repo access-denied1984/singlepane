@@ -7,6 +7,7 @@ something else (a step, a model's provider) is checked on the merged result, and
 the value came from.
 """
 import json
+import string
 import os
 import tomllib
 from dataclasses import dataclass
@@ -61,6 +62,9 @@ SPEC = Table({
     "workflows": Each(Table({
         "starts_from": _text(),
         "steps": Leaf("list"),
+        "per_head": Leaf("list"),
+        "passes": Each(Leaf("list")),
+        "limits": Each(Leaf("int", minimum=1)),
         "on": Each(Leaf("on")),
     })),
     "roles": Each(Table({
@@ -69,6 +73,7 @@ SPEC = Table({
         "effort": _text(enum=("low", "medium", "high", "xhigh")),
         "writes_code": Leaf("bool"),
         "verdicts": Leaf("list"),
+        "passes": Leaf("list"),
         "rounds": Leaf("int", minimum=1),
     })),
     "providers": Each(Table({
@@ -95,6 +100,13 @@ SPEC = Table({
         "parallel": Leaf("int", minimum=1),
         "mode": _text(enum=("always", "schedule", "pause")),
     }),
+    "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
+        "branch": _text(),              # the task's branch name, with {number} and {slug}
+        "folder": _text(),              # the task's worktree folder name, with {number}
+        "remote": _text(),              # the git remote the base is read from and branches are pushed to
+        "status_prefix": _text(),       # the label prefix that encodes a status on GitHub
+        "merge_method": _text(enum=("merge", "squash", "rebase")),
+    }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
         "tracker": _text(),
@@ -103,8 +115,12 @@ SPEC = Table({
         "delivery": Leaf("str", machine=True),
         "merge_without_owner": Leaf("bool", machine=True),
         "token_file": Leaf("str", machine=True),
-        "merge_method": _text(enum=("merge", "squash", "rebase")),     # shipped: merge
-        "status_prefix": _text(),       # the label prefix that encodes a status on GitHub; shipped: "status/"
+        "merge_method": _text(enum=("merge", "squash", "rebase")),
+        "status_prefix": _text(),
+        "branch": _text(),
+        "folder": _text(),
+        "worktrees": Leaf("str", machine=True),   # the directory of the worktrees; unset: "<repository folder>-worktrees" beside it
+        "remote": _text(),
         "statuses": Each(_text()),      # workflow event (queue, taken, done, ...) -> the tracker's status name
     })),
 })
@@ -234,6 +250,10 @@ class Settings:
     def value(self, path, default=None):
         return self.values[path][0] if path in self.values else default
 
+    def repository_value(self, repository, key):
+        """`repositories.<name>.<key>`, else the shipped `repository_defaults.<key>`."""
+        return self.value(f"repositories.{repository}.{key}", self.value(f"repository_defaults.{key}"))
+
     def layer(self, path):
         return self.values[path][1]
 
@@ -253,8 +273,27 @@ class Settings:
     def fail(self, path, message):
         raise SettingsError(f"{self.where(path)}: {path} {message}")
 
+    def check_templates(self):
+        """The branch and folder templates: each needs `{number}` (else tasks collide) and only its own placeholders."""
+        allowed = {"branch": {"number", "slug"}, "folder": {"number"}}
+        for path in list(self.values):
+            head, _, rest = path.partition(".")
+            key = rest.rpartition(".")[2]
+            if key not in allowed or head not in ("repositories", "repository_defaults"):
+                continue
+            template = self.values[path][0]
+            try:
+                names = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
+            except ValueError as error:
+                self.fail(path, f"is not a valid template ({error}): {template!r}")
+            if names - allowed[key]:
+                self.fail(path, f"has unknown placeholders {sorted(names - allowed[key])}; allowed: {sorted(allowed[key])}")
+            if "number" not in names:
+                self.fail(path, f"must contain {{number}}: {template!r}")
+
     def check(self):
-        """What refers to something else: a workflow's steps and `on`, a role's models."""
+        """What refers to something else: a workflow's steps and `on`, a role's models; the templates."""
+        self.check_templates()
         providers = self.names("providers")
         for role in self.names("roles"):
             path = f"roles.{role}.models"
@@ -265,6 +304,11 @@ class Settings:
                 if provider not in providers:
                     self.fail(path, f"{model!r}: unknown provider {provider!r} (known: {', '.join(providers)})")
         roles = self.names("roles")
+        for role in roles:
+            path = f"roles.{role}.passes"
+            for result in self.value(path, []):
+                if result not in self.value(f"roles.{role}.verdicts", []):
+                    self.fail(path, f"names {result!r}, which is not one of the role's verdicts")
         for workflow in self.names("workflows"):
             base = f"workflows.{workflow}"
             steps = self.value(f"{base}.steps", [])
@@ -272,6 +316,16 @@ class Settings:
             for step in steps:
                 if step not in ACTIONS and step not in roles:
                     self.fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(ACTIONS)}")
+            for step in steps:
+                if f"roles.{step}.passes" not in self.values and f"{base}.passes.{step}" not in self.values:
+                    self.fail(steps_path, f"names the step {step!r}, which has no passes: set roles.{step}.passes or {base}.passes.{step}")
+            for table in ("passes", "limits"):
+                for path in [p for p in self.values if p.startswith(f"{base}.{table}.")]:
+                    if path[len(f"{base}.{table}."):] not in steps and self.layer(path) != SHIPPED:   # the shipped ones may outlive a replaced `steps`
+                        self.fail(path, f"names a step that is not in the steps of {workflow}")
+            for step in self.value(f"{base}.per_head", []):
+                if step not in steps and self.layer(f"{base}.per_head") != SHIPPED:   # the shipped list may outlive a replaced `steps`
+                    self.fail(f"{base}.per_head", f"names {step!r}, which is not in the steps of {workflow}")
             for path in [p for p in self.values if p.startswith(f"{base}.on.")]:
                 key = path[len(f"{base}.on."):]
                 step, colon, _ = key.partition(":")
