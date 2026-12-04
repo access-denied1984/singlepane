@@ -69,3 +69,11 @@ per_head = ["reviewer", "checks", "owner yes on merge"]
 "base conflict" = "merge base"
 "reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
 "merge base: round limit" = { ask = { "one more try" = "merge base", "stop" = "end" } }
+
+# The shipped value of each setting a repository may override as `[repositories.<name>]` (read by Settings.repository_value).
+[repository_defaults]
+branch = "feat/sp-{number}/{slug}"   # the task's branch: {number} and {slug} (of the title)
+folder = "sp-{number}"               # the task's worktree folder under the worktrees directory
+remote = "origin"                    # the git remote the base is read from and branches are pushed to
+status_prefix = "status/"            # the label prefix that encodes a task status on GitHub
+merge_method = "merge"               # merge | squash | rebase

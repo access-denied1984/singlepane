@@ -207,6 +207,37 @@
         }
       }
     },
+    "repository_defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "folder": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remote": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status_prefix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "merge_method": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "merge",
+            "squash",
+            "rebase"
+          ]
+        }
+      }
+    },
     "repositories": {
       "type": "object",
       "additionalProperties": {
@@ -250,6 +281,22 @@
             ]
           },
           "status_prefix": {
+            "type": "string",
+            "minLength": 1
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1
+          },
+          "folder": {
+            "type": "string",
+            "minLength": 1
+          },
+          "worktrees": {
+            "type": "string",
+            "minLength": 1
+          },
+          "remote": {
             "type": "string",
             "minLength": 1
           },

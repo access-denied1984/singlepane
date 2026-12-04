@@ -46,7 +46,7 @@ class Replay:
 def make(extra=None, statuses=None):
     replay = Replay(extra)
     http = Transport(lambda: "t0ken", replay)
-    return github.GitHubTracker(REPO, http, statuses or {}), github.GitHubCodeHost(REPO, http), replay
+    return github.GitHubTracker(REPO, http, statuses or {}, "status/"), github.GitHubCodeHost(REPO, http, "merge"), replay
 
 
 def url(path):
