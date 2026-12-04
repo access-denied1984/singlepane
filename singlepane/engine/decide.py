@@ -18,23 +18,12 @@ Replay rules:
 """
 from dataclasses import dataclass, field
 
+from .ports import Facts
 from .settings import END
 
 OWNER_YES = "owner yes on merge"
 LIMIT = "round limit"
 CONFLICT = "base conflict"
-
-
-@dataclass(frozen=True)
-class Facts:
-    """What is true now, read by adapters: the task, the PR's head, and what git, the checks and the tracker say."""
-    task: str
-    head: str | None = None
-    base_ahead: int = 0
-    conflict: bool = False
-    checks: str | None = None          # "running" while the checks of the head run
-    pr: object = None                  # the PR's number once one is open
-    task_closed: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,70 +73,116 @@ class End:
     reason: str
 
 
+class _Replay:
+    """What the journal says: `done` {step: (entry, passed)}, the owner's open `question`, the `end` reason, `counts` of
+    runs per step and the `conflict_answer` (the target the step the owner chose for a base conflict, until that step has run)."""
+
+    def __init__(self):
+        self.done, self.counts = {}, {}
+        self.question = self.end = self.conflict_answer = None
+
+
+def _asked(key, route):
+    return Ask(key, dict(route["ask"])) if isinstance(route, dict) else Ask(key, {})
+
+
 def _replay(workflow, journal):
-    """(done, pending, ended, counts): `done` is {step: (entry, passed)}, `pending` an Ask the owner has not answered."""
     steps = list(workflow.steps)
-    done, counts, pending = {}, {}, None
-    for entry in journal:
-        step, result = entry.get("step"), entry.get("result")
-        if step not in steps:
-            continue
-        key = f"{step}: {result}"
-        route = workflow.on.get(key)
-        if result == LIMIT:
-            counts[step] = 0
-        else:
-            counts[step] = counts.get(step, 0) + 1
-        if pending and pending.step == key:
-            pending = None
-        if isinstance(route, dict):
-            options = route["ask"]
-            if entry.get("answer") not in options:
-                pending = Ask(key, dict(options))
-                continue
-            route = options[entry["answer"]]
+    state = _Replay()
+    done, counts = state.done, state.counts
+
+    def go(route, entry, step, reason=None):
+        """Follow a route target (a step, or `end`) taken after `step`'s entry."""
         if route == END:
-            return done, None, entry.get("answer") or key, counts
-        if route is None:
-            done[step] = (entry, result in workflow.passes.get(step, ()))
+            state.end = entry.get("answer") or reason or f"{entry.get('step')}: {entry.get('result')}"
         elif steps.index(route) <= steps.index(step):
             for later in steps[steps.index(route):]:
                 done.pop(later, None)
-            limit = workflow.rounds.get(step)
-            if limit is not None and counts[step] >= limit:
-                options = workflow.on.get(f"{step}: {LIMIT}")
-                pending = Ask(f"{step}: {LIMIT}", dict(options["ask"]) if isinstance(options, dict) else {})
         else:                                   # a route forward: the steps up to it are skipped
             for skipped in steps[:steps.index(route)]:
                 if skipped not in done:
                     done[skipped] = (entry, True)
-    return done, pending, None, counts
+
+    for entry in journal:
+        step, result = entry.get("step"), entry.get("result")
+        if step == CONFLICT:
+            route = workflow.on.get(CONFLICT)
+            options = route["ask"] if isinstance(route, dict) else {}
+            if entry.get("answer") in options:
+                state.conflict_answer = options[entry["answer"]]
+                if state.conflict_answer == END:
+                    state.end = entry["answer"]
+                    break
+            continue
+        if step not in steps:
+            continue
+        if step == state.conflict_answer:
+            state.conflict_answer = None
+        key = f"{step}: {result}"
+        route = workflow.on.get(key)
+        counts[step] = 0 if result == LIMIT else counts.get(step, 0) + 1
+        if state.question and state.question.step == key:
+            state.question = None
+        if isinstance(route, dict):
+            if entry.get("answer") not in route["ask"]:
+                state.question = Ask(key, dict(route["ask"]))
+                continue
+            route = route["ask"][entry["answer"]]
+        if route is None:
+            done[step] = (entry, result in workflow.passes.get(step, ()))
+            continue
+        go(route, entry, step)
+        if state.end:
+            break
+        limit = workflow.rounds.get(step)
+        if route != END and steps.index(route) <= steps.index(step) and limit is not None and counts[step] >= limit:
+            at = workflow.on.get(f"{step}: {LIMIT}")
+            if isinstance(at, str):
+                go(at, entry, step, f"{step}: {LIMIT}")
+                if state.end:
+                    break
+            else:
+                state.question = _asked(f"{step}: {LIMIT}", at)
+    return state
 
 
 def decide(workflow, facts, journal):
     if facts.task_closed:
         return End("task closed")
-    done, pending, ended, counts = _replay(workflow, journal)
-    if ended:
-        return End(ended)
-    if pending:
-        return pending
-    target = workflow.on.get(CONFLICT)
-    if facts.conflict and isinstance(target, str) and target != END:
-        limit = workflow.rounds.get(target)
-        if limit is not None and counts.get(target, 0) >= limit:
-            options = workflow.on.get(f"{target}: {LIMIT}")
-            return Ask(f"{target}: {LIMIT}", dict(options["ask"]) if isinstance(options, dict) else {})
-        return Step(target)
+    state = _replay(workflow, journal)
+    if state.end:
+        return End(state.end)
+    if state.question:
+        return state.question
+    if facts.conflict:
+        outcome = _conflict(workflow, state)
+        if outcome:
+            return outcome
     for step in workflow.steps:
-        found = done.get(step)
+        found = state.done.get(step)
         if found and (step not in workflow.per_head or found[0].get("head") == facts.head):
             if not found[1]:
                 return Ask(step, {})
             continue
         if step == "open PR" and facts.pr is not None:
             continue
-        if step == OWNER_YES or (step == "checks" and facts.checks == "running"):
+        if step == OWNER_YES or (step == "checks" and facts.checks == "pending"):
             return Wait(step)
         return Step(step)
     return End("done")
+
+
+def _conflict(workflow, state):
+    """What a base conflict leads to, by the `base conflict` route of settings; none in settings: the owner is asked."""
+    route = state.conflict_answer or workflow.on.get(CONFLICT)
+    if route == END:
+        return End("base conflict")
+    if not isinstance(route, str):
+        return _asked(CONFLICT, route)
+    limit = workflow.rounds.get(route)
+    if limit is not None and state.counts.get(route, 0) >= limit:
+        at = workflow.on.get(f"{route}: {LIMIT}")
+        if at == END:
+            return End(f"{route}: {LIMIT}")
+        return _asked(f"{route}: {LIMIT}", at)
+    return Step(route)

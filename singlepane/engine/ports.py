@@ -41,6 +41,8 @@ class Facts:
     pr: int | None              # the PR's number
     checks: str                 # one of CHECKS, for `head`
     task_closed: bool
+    conflict: bool = False      # the head does not merge cleanly into the base (filled by the git adapter; decide.py reads it)
+    base_ahead: int = 0         # commits the base has that the head has not
 
 
 class Tracker(Protocol):

@@ -155,7 +155,7 @@ def test_a_step_that_is_not_defined_is_refused(home):
 
 
 def test_a_workflow_step_may_be_a_role_defined_in_a_layer(home):
-    home.repository_layer('[roles.qa]\nmodels = ["codex:terra"]\n[workflows.task]\n'
+    home.repository_layer('[roles.qa]\nmodels = ["codex:terra"]\nverdicts = ["fine"]\npasses = ["fine"]\n[workflows.task]\n'
                           'steps = ["take task", "branch", "merge base", "worker", "reviewer", "qa", "checks", "merge"]\n')
     assert "qa" in home.load().value("workflows.task.steps")
 
@@ -295,3 +295,17 @@ def test_a_limit_names_a_step_of_the_workflow(home):
     home.repository_layer('[workflows.task.limits]\nnonsense = 2\n')
     with pytest.raises(settings.SettingsError, match="limits.nonsense names a step"):
         home.load()
+
+
+def test_every_step_needs_a_passes_entry(home):
+    layer = home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "inspect"]\n[roles.inspect]\ninstruction = "roles/x.md"\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    text = str(error.value)
+    assert str(layer) in text and "workflows.task" in text and "'inspect'" in text and "passes" in text
+
+
+def test_a_passes_entry_at_workflow_level_is_enough(home):
+    home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "inspect"]\n[workflows.task.passes]\ninspect = ["fine"]\n'
+                          '[roles.inspect]\ninstruction = "roles/x.md"\n')
+    assert home.load().value("workflows.task.passes.inspect") == ["fine"]

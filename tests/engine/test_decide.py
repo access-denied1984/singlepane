@@ -4,15 +4,17 @@ from dataclasses import replace
 
 import pytest
 
-from singlepane.engine import settings
-from singlepane.engine.decide import Ask, End, Facts, Step, Wait, Workflow, decide
+from singlepane.engine import decide as decide_module
+from singlepane.engine import ports, settings
+from singlepane.engine.decide import Ask, End, Step, Wait, Workflow, decide
+from singlepane.engine.ports import Facts, Task
 
 WORKFLOW = Workflow.from_settings(settings.load(None, machine_file="/nonexistent/machine.toml"), "task")
 ROUND_LIMIT = {"one more round": "worker", "accept": "checks", "stop": "end"}
 
 
 def facts(**kw):
-    base = dict(task="SP-1", head="h1", base_ahead=0, conflict=False, checks=None, pr=None, task_closed=False)
+    base = dict(task=Task(1, "a task", "open", None), head="h1", base="master", pr=None, checks="none", task_closed=False)
     return Facts(**{**base, **kw})
 
 
@@ -30,7 +32,7 @@ CASES = {
     "worker next after the actions": (facts(head=None), EARLY[:3], Step("worker")),
     "review next": (facts(), EARLY, Step("reviewer")),
     "review go then checks": (facts(), REVIEWED, Step("checks")),
-    "checks running": (facts(checks="running"), REVIEWED, Wait("checks")),
+    "checks running": (facts(checks="pending"), REVIEWED, Wait("checks")),
     "checks passed then open PR": (facts(), CHECKED, Step("open PR")),
     "pr exists skips open PR, waits for the owner": (facts(**PR), CHECKED, Wait("owner yes on merge")),
     "owner yes present": (facts(**PR), CHECKED + [e("owner yes on merge", "yes", "h1", "owner")], Step("merge")),
@@ -161,6 +163,56 @@ def test_the_conflict_route_and_per_head_are_settings_not_code():
     bare = Workflow(name="w", steps=WORKFLOW.steps)
     assert bare.per_head == () and bare.on == {}
     no_route = replace(WORKFLOW, on={k: v for k, v in WORKFLOW.on.items() if k != "base conflict"})
-    assert decide(no_route, facts(conflict=True), CHECKED) == Step("open PR")
+    assert decide(no_route, facts(conflict=True), CHECKED) == Ask("base conflict", {})
     elsewhere = replace(WORKFLOW, on={**WORKFLOW.on, "base conflict": "worker"})
     assert decide(elsewhere, facts(conflict=True), CHECKED) == Step("worker")
+
+
+def test_there_is_one_facts_and_it_is_the_one_of_ports():
+    assert decide_module.Facts is ports.Facts
+    assert ports.Facts(task=Task(1, "t", "open", None), head=None, base="m", pr=None, checks="none",
+                       task_closed=False).conflict is False
+
+
+def route_of(workflow, route):
+    return replace(workflow, on={**WORKFLOW.on, "base conflict": route})
+
+
+def test_a_conflict_with_no_route_in_settings_asks_the_owner():
+    no_route = replace(WORKFLOW, on={k: v for k, v in WORKFLOW.on.items() if k != "base conflict"})
+    assert decide(no_route, facts(conflict=True), CHECKED) == Ask("base conflict", {})
+
+
+def test_a_conflict_route_to_end_ends():
+    assert decide(route_of(WORKFLOW, "end"), facts(conflict=True), CHECKED) == End("base conflict")
+
+
+ON_CONFLICT = {"ask": {"merge it": "merge base", "give up": "end"}}
+
+
+def test_a_conflict_route_that_asks_asks_with_its_options():
+    workflow = route_of(WORKFLOW, ON_CONFLICT)
+    assert decide(workflow, facts(conflict=True), CHECKED) == Ask("base conflict", ON_CONFLICT["ask"])
+
+
+def test_the_owners_answer_to_a_conflict_question_is_followed():
+    workflow = route_of(WORKFLOW, ON_CONFLICT)
+    merge = CHECKED + [e("base conflict", "ask", None, "owner", answer="merge it")]
+    assert decide(workflow, facts(conflict=True), merge) == Step("merge base")
+    assert decide(workflow, facts(conflict=True), merge + [e("merge base", "ok")]) == Ask("base conflict", ON_CONFLICT["ask"])
+    stop = CHECKED + [e("base conflict", "ask", None, "owner", answer="give up")]
+    assert decide(workflow, facts(conflict=True), stop) == End("give up")
+
+
+def test_a_round_limit_route_that_is_a_step_or_end_is_followed_not_asked():
+    journal = EARLY + [e("reviewer", "no_go", "h1")]
+    limited = replace(WORKFLOW, rounds={**WORKFLOW.rounds, "reviewer": 1})
+    to_step = replace(limited, on={**WORKFLOW.on, "reviewer: round limit": "worker"})
+    to_end = replace(limited, on={**WORKFLOW.on, "reviewer: round limit": "end"})
+    assert decide(to_step, facts(), journal) == Step("worker")
+    assert decide(to_end, facts(), journal) == End("reviewer: round limit")
+
+
+def test_the_merge_base_limit_route_that_is_end_ends():
+    workflow = replace(WORKFLOW, on={**WORKFLOW.on, "merge base: round limit": "end"})
+    assert decide(workflow, facts(conflict=True), EARLY[:1] + MERGES) == End("merge base: round limit")

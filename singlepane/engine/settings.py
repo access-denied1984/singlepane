@@ -263,6 +263,9 @@ class Settings:
             for step in steps:
                 if step not in ACTIONS and step not in roles:
                     self.fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(ACTIONS)}")
+            for step in steps:
+                if f"roles.{step}.passes" not in self.values and f"{base}.passes.{step}" not in self.values:
+                    self.fail(steps_path, f"names the step {step!r}, which has no passes: set roles.{step}.passes or {base}.passes.{step}")
             for table in ("passes", "limits"):
                 for path in [p for p in self.values if p.startswith(f"{base}.{table}.")]:
                     if path[len(f"{base}.{table}."):] not in steps and self.layer(path) != SHIPPED:   # the shipped ones may outlive a replaced `steps`
