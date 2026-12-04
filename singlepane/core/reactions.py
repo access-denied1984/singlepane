@@ -22,7 +22,7 @@ from . import events, queue_rule
 ANY = "*"
 # The phases of a run (core/kanban_run.py `PHASES` and the outcomes a run ends in).
 PHASES = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION", "STATUS_PENDING", "WAITING_OWNER",
-          "NO_CHANGES", "PREPARE_FAILED", "START_FAILED", "PR_OPEN", "PUBLISHED", "IN_BATCH", "MERGED", "PAUSED",
+          "NO_CHANGES", "PREPARE_FAILED", "START_FAILED", "PR_OPEN", "PUBLISHED", "REVIEWED", "IN_BATCH", "MERGED", "PAUSED",
           "DECLINED", "SYNCED")
 STATUS_OPS = ("write", "recompute", "restore_intent", "hold")
 
