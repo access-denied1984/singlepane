@@ -7,7 +7,7 @@ from typing import Protocol, TypedDict
 
 RESULT_FILE = ".singlepane/result.json"
 FAILED = "failed"
-RUNNING, FINISHED = "running", "finished"
+RUNNING, FINISHED, UNKNOWN = "running", "finished", "unknown"
 
 
 class AgentResult(TypedDict):
@@ -17,12 +17,14 @@ class AgentResult(TypedDict):
 
 
 class Agent(Protocol):
-    def start(self, role: str, model: str, folder: str, prompt: str, effort: str = "medium") -> str:
-        """Starts `role` on `model` (`provider:model`) with `effort` in `folder`; returns the handle."""
+    def start(self, role: str, model: str, folder: str, prompt: str, effort: str = "medium", handle: str | None = None) -> str:
+        """Starts `role` on `model` (`provider:model`) with `effort` in `folder`; returns the handle. The engine may choose the
+        handle (and journal it before it starts): the agent then runs under it, and a handle already used is refused."""
         ...
 
     def poll(self, handle: str) -> str:
-        """`running` or `finished`; it answers after the engine's own restart too."""
+        """`running` or `finished`; it answers after the engine's own restart too. `unknown` for a handle that was never
+        started: the adapter keeps its state before the process begins, so nothing runs under an unknown handle."""
         ...
 
     def result(self, handle: str) -> AgentResult:

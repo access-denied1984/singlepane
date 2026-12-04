@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from singlepane.engine import decide, providers, run, settings
-from singlepane.engine.agent import FINISHED, RUNNING
+from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decide import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Pr, RemoteMoved, StaleHead, Task
@@ -35,6 +35,8 @@ class World:
         self.pr_number, self.created, self.checks_result = None, 0, "passed"
         self.statuses, self.merges, self.crash = [], 0, None
         self.commits = 0
+        self.merge_conflict = self.conflict = False
+        self.cleanups = 0
         self.branch, self.opened = "feat/sp-7/calc-add-power", None
 
     def pr(self, branch):
@@ -101,8 +103,15 @@ class Git:
         return self.folder(task)
 
     def base_ahead(self, branch): return 0
-    def conflict(self, branch): return False
-    def merge_base(self, folder): return "merged"
+    def conflict(self, branch): return self.w.conflict
+
+    def merge_base(self, folder):
+        if self.w.merge_conflict:
+            self.w.conflict = True
+            return "conflict"
+        return "merged"
+
+    def cleanup(self, task): self.w.cleanups += 1
 
     def push(self, folder, expected_remote_head):
         remote = self.w.remote.get(self.w.branch)
@@ -121,10 +130,14 @@ class Agent:
         self.w, self.script, self.running = world, {k: list(v) for k, v in script.items()}, running
         self.started, self.waiting, self.done = [], {}, {}
 
-    def start(self, role, model, folder, prompt, effort="medium"):
-        handle = f"h{len(self.started) + 1}"
-        self.started.append({"role": role, "model": model, "folder": folder, "prompt": prompt, "effort": effort})
+    def start(self, role, model, folder, prompt, effort="medium", handle=None):
+        if self.w.crash == "before_agent_start":
+            raise Crash()
+        self.started.append({"role": role, "model": model, "folder": folder, "prompt": prompt, "effort": effort,
+                             "handle": handle})
         verdict, data = self.script[role].pop(0)
+        if role == "worker" and self.w.conflict and verdict == "done":      # the worker resolves the merge and commits it
+            self.w.conflict = self.w.merge_conflict = False
         if role == "worker" and verdict == "done":
             self.w.commits += 1
             self.w.local = f"c{self.w.commits}"
@@ -135,6 +148,8 @@ class Agent:
         return handle
 
     def poll(self, handle):
+        if handle not in self.waiting:
+            return UNKNOWN
         if self.waiting[handle] > 0:
             self.waiting[handle] -= 1
             return RUNNING
@@ -196,6 +211,9 @@ def test_a_task_goes_from_take_to_done_through_a_no_go_review(tmp_path):
     assert engine_step(engine).decision == End("task closed")
     assert [m["role"] for m in agent.started] == ["worker", "reviewer", "worker", "reviewer"]
     assert world.statuses == ["taken", "done"]
+    assert engine_step(engine).decision == End("task closed") and world.cleanups == 1       # once, and no failure again
+    assert [e["result"] for e in journal(tmp_path).read() if e.get("step") == "cleanup"] == ["ok"]
+    assert any(e.get("started") == "cleanup" for e in journal(tmp_path).read())
 
 
 def test_every_step_is_recorded_before_and_after_with_the_head(tmp_path):
@@ -208,7 +226,7 @@ def test_every_step_is_recorded_before_and_after_with_the_head(tmp_path):
     assert names.index("take task") < names.index("branch") and entries[0] == take[0]       # the start comes first
     worker = [e for e in entries if e.get("step") == "worker"][0]
     assert worker["result"] == "done" and worker["head"] == world.remote[world.branch] == "c1"
-    assert worker["source"] == "role" and worker["session"] == "s-h1"
+    assert worker["source"] == "role" and worker["session"] == "s-" + agent.started[0]["handle"]
 
 
 def test_the_next_worker_is_told_what_the_reviewer_found(tmp_path):
@@ -359,3 +377,86 @@ def test_the_cli_refuses_a_reference_without_a_task(capsys):
     from singlepane import cli
     assert cli.run(["engine", "step", "demo"]) == 2
     assert "not <repository>#<task>" in capsys.readouterr().err
+
+
+def test_a_finished_task_has_its_worktree_cleaned_up_once(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 13)
+    journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": world.remote[world.branch], "source": "owner"})
+    drive(engine, 2)
+    assert world.cleanups == 0
+    ended = engine_step(engine)
+    assert ended.decision == End("done") and world.cleanups == 1
+
+
+def test_a_task_closed_by_someone_midway_has_its_worktree_cleaned_up_too(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 3)
+    world.closed = True
+    assert engine_step(engine).decision == End("task closed") and world.cleanups == 1
+
+
+def test_a_task_the_engine_never_touched_has_nothing_to_clean_up(tmp_path):
+    world, agent, engine = build(tmp_path)
+    world.closed = True
+    assert engine_step(engine).decision == End("task closed") and world.cleanups == 0
+
+
+def test_the_handle_is_journalled_before_the_agent_starts(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 4)
+    handles = [e["handle"] for e in journal(tmp_path).read() if e.get("handle")]
+    assert handles == [agent.started[0]["handle"]] and handles[0]
+
+
+def test_a_crash_between_the_agent_start_and_the_journal_does_not_start_a_second_agent(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 3)
+    world.crash = "after_agent_start"
+    with pytest.raises(Crash):
+        engine_step(engine)
+    world.crash = None
+    assert label(engine_step(engine)) == ("worker", "done") and len(agent.started) == 1
+
+
+def test_a_crash_before_the_agent_knew_its_handle_starts_one_agent_under_a_new_handle(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 3)
+    world.crash = "before_agent_start"
+    with pytest.raises(Crash):
+        engine_step(engine)
+    world.crash = None
+    assert label(engine_step(engine)) == ("worker", "started")
+    assert len(agent.started) == 1 and label(engine_step(engine)) == ("worker", "done")
+    assert len([e for e in journal(tmp_path).read() if e.get("handle")]) == 2
+
+
+def test_a_base_conflict_is_resolved_by_the_worker_in_the_worktree_and_then_merge_base_goes_on(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    world.merge_conflict = True
+    seen = [label(o) for o in drive(engine, 7)]
+    assert seen == [("take task", "ok"), ("branch", "ok"), ("merge base", None), ("worker", "started"),
+                    ("worker", "done"), ("merge base", "ok"), ("reviewer", "started")]
+    resolver = agent.started[0]
+    assert resolver["role"] == "worker" and resolver["folder"] == str(tmp_path / "sp-7")
+    assert "unfinished merge" in resolver["prompt"] and "conflict" in resolver["prompt"]
+    assert world.remote[world.branch] == "c1"                       # the resolution is pushed
+    assert any(e.get("aborted") == "merge base" for e in journal(tmp_path).read())
+
+
+def test_an_ordinary_worker_is_not_told_about_a_merge(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 4)
+    assert "unfinished merge" not in agent.started[0]["prompt"]
+
+
+def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_workers_round_limit(tmp_path):
+    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "no"})] * 3})
+    world.merge_conflict = True
+    drive(engine, 3)
+    for _ in range(3):
+        assert label(engine_step(engine)) == ("worker", "started")
+        assert label(engine_step(engine)) == ("worker", "failed")
+    asked = engine_step(engine)
+    assert asked.decision == Ask("worker: round limit", {"one more round": "worker", "stop": "end"})
+    assert len(agent.started) == 3                  # and no retry loop of the git step

@@ -14,17 +14,23 @@ kinds: `role` (an agent), `git`, `codehost` and `tracker` actions, and `ask` (a 
 `{asked, options, head}` is what an inbox reads). What flows where (counts, orders, what a result leads to) is the
 workflow of the settings; this module only does the step `decide` names.
 
-Known limit: an agent started and the engine killed before its handle is journalled leaves an agent nobody knows.
+The engine names an agent's handle and journals it before the agent starts, so a kill at any point leaves either no agent
+(the adapter says `unknown` for the handle: the step starts again under a new one) or one known by its handle.
+
+A base conflict is left in the worktree by `merge base` (recorded as an aborted step, not a result); the settings route
+`base conflict` to a role (shipped: the worker), whose prompt then says it resolves the unfinished merge; `merge base`
+goes on after it. When the task ends (any `End`), the engine's own work on it is cleaned up once (`cleanup`, a git action).
 """
 import fcntl
 import json
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
 from . import probe, providers
-from .agent import FAILED, FINISHED, RESULT_FILE
+from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
 from .decide import Ask, End, Step, Wait, Workflow, decide
 from .journal import Journal
 from .ports import RemoteMoved, StaleHead, read_facts
@@ -110,8 +116,8 @@ def git_branch(ctx, step):
 
 def git_merge_base(ctx, step):
     folder = ctx.git.prepare(ctx.task)
-    if ctx.git.merge_base(folder) == "conflict":        # left in the folder
-        return Done("conflict")
+    if ctx.git.merge_base(folder) == "conflict":        # left in the folder for the role that the settings route it to
+        return Aborted("the base conflicts: the merge is left unfinished in the worktree")
     try:
         ctx.git.push(folder, ctx.host.branch_head(ctx.branch))
     except RemoteMoved as error:
@@ -119,7 +125,12 @@ def git_merge_base(ctx, step):
     return Done("ok")
 
 
-GIT = {"branch": git_branch, "merge base": git_merge_base}
+def git_cleanup(ctx, step):
+    ctx.git.cleanup(ctx.task)
+    return Done("ok")
+
+
+GIT = {"branch": git_branch, "merge base": git_merge_base, "cleanup": git_cleanup}
 
 
 def git_run(ctx, step):
@@ -200,6 +211,9 @@ Your folder is {folder}, on the branch {branch}; the base is {remote}/{base}. {w
 {history}
 When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
 {{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file."""
+MERGE = ("The worktree holds an unfinished merge of the base with conflicts: resolve it. Edit the conflicting files so the "
+         "task's change and the base's both stay, `git add` them and commit the merge (`git commit --no-edit`); do not "
+         "abort the merge. ")
 WORKS = "Commit your work in the folder; do not push it and do not touch the tracker."
 READS = "Change nothing: the change is the commits of the branch against the base (git diff {remote}/{base}...HEAD)."
 
@@ -217,7 +231,8 @@ def role_prompt(ctx, role, folder):
     loaded, task = ctx.loaded, ctx.task
     remote = loaded.repository_value(ctx.engine.repository, "remote")
     words = {"remote": remote, "base": ctx.facts.base}
-    work = (WORKS if loaded.value(f"roles.{role}.writes_code") else READS).format(**words)
+    writes = loaded.value(f"roles.{role}.writes_code")
+    work = ((MERGE if ctx.facts.conflict else "") + WORKS if writes else READS).format(**words)
     return PROMPT.format(brief=probe.brief_text(role, loaded), number=task.number, title=task.title, url=task.url,
                          body=task.body, folder=folder, branch=ctx.branch, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])), **words)
@@ -244,19 +259,23 @@ def role_run(ctx, step):
     folder = ctx.git.prepare(ctx.task)
     keep_result_out_of_git(folder)
     remote = ctx.host.branch_head(ctx.branch)
-    handle = ctx.agent.start(step, ctx.model, folder, role_prompt(ctx, step, folder),
-                             ctx.loaded.value(f"roles.{step}.effort", "medium"))
+    handle = uuid.uuid4().hex
     ctx.journal.append({"started": step, "handle": handle, "model": ctx.model, "folder": folder, "remote": remote,
-                        "head": ctx.facts.head, "source": "engine"})
+                        "head": ctx.facts.head, "source": "engine"})        # known before the agent exists
+    ctx.agent.start(step, ctx.model, folder, role_prompt(ctx, step, folder),
+                    ctx.loaded.value(f"roles.{step}.effort", "medium"), handle=handle)
     return Pending(f"agent {handle} on {ctx.model}", started=True)
 
 
 def role_recover(ctx, step, started):
     begun = [e for e in started if e.get("handle")]
     if not begun:
-        return None             # the engine died before the agent's handle was kept
+        return None
     info = begun[-1]
-    if ctx.agent.poll(info["handle"]) != FINISHED:
+    state = ctx.agent.poll(info["handle"])
+    if state == UNKNOWN:
+        return None             # the engine died before the agent was started: nothing runs under this handle
+    if state != FINISHED:
         return Pending(f"agent {info['handle']} is running")
     found = ctx.agent.result(info["handle"])
     verdict, data, head = found["verdict"], found["data"], info.get("head")
@@ -277,7 +296,7 @@ KINDS = {
     "ask": Kind(ask_run),
 }
 KIND_OF = {**{step: "tracker" for step in TRACKER}, **{step: "git" for step in GIT}, **{step: "codehost" for step in HOST},
-           "owner yes on merge": "ask"}
+           "owner yes on merge": "ask"}      # `cleanup` is a git action run when the task ends
 
 
 def kind_of(ctx, step):
@@ -375,7 +394,16 @@ def step(engine, number):
                 question(ctx, decision.step, options)
             note = "options: " + ", ".join(options) if options else ""
             return Outcome(decision, None, note)
+        return ended(ctx, decision)
+
+
+def ended(ctx, decision):
+    """The task has ended: what the engine made for it is cleaned up, once (nothing to clean when it never worked on it)."""
+    cleaned = any(e.get("step") == "cleanup" and e.get("result") == "ok" for e in ctx.entries)
+    if not ctx.entries or cleaned:
         return Outcome(decision)
+    done = run_step(ctx, "cleanup")
+    return Outcome(decision, done.result, done.note)
 
 
 def render(outcome):
