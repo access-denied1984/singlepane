@@ -58,6 +58,10 @@ class BatchHandoff(FakeHandoff):
         """1 once every member is closed: the epic is closed by its subtasks and the batch is gone."""
         return int(all(not card["open"] for card in self.cards.values()))
 
+    def finish(self, number, executor):
+        super().finish(number, executor)
+        self.settle(number, "merged", executor)
+
     def settle(self, number, status, executor, hold=False):
         if self.settle_fails.get(number):
             self.settle_fails[number] -= 1
@@ -132,11 +136,28 @@ class BatchCase(LocalCase):
         self.assertEqual(self.sweep(), {"acme-8": "IN_BATCH"})
 
     def checker(self):
-        """The check task's run, its worker done: the check file stands in the worktree (the project check)."""
+        """The check task's run, its worker done and its reviewer's go on the group head: the check file stands in the
+        worktree (the project check)."""
         s = self.start(9)
         (Path(s["worktree"]) / "ok.flag").write_text("")
-        self.board_set(s["tasks"][-1], "done")
+        self.worker_done(s, self.review(s["tasks"][-1], "go", self.ref()))
         return s
+
+    def answer_of(self, task, runs):
+        tasks = json.loads(self.board.read_text())
+        tasks[task] = {**tasks.get(task, {"task": {"id": task, "title": task}, "events": []}),
+                       "runs": runs}
+        tasks[task]["task"]["status"] = "done"
+        self.board.write_text(json.dumps(tasks))
+
+    def review(self, task, verdict, head, started=10):
+        return {"id": started, "profile": "r", "outcome": "completed", "started_at": started, "ended_at": started + 1,
+                "metadata": {"verdict": verdict, "head": head}}
+
+    def worker_done(self, s, *reviews):
+        self.answer_of(s["tasks"][-1], [{"profile": "w", "outcome": "review_requested", "summary": "Done",
+                                         "metadata": {"pr_text": "## What changed\n- X.\n\n## Checks\n- Tests passed."}},
+                                        *reviews])
 
     def statuses(self):
         return [self.port.status[n] for n in (7, 8, 9)]
@@ -319,7 +340,7 @@ class Checker(BatchCase):
         self.assertEqual(seen, ["verify"])
         run = self.run_of(9)
         self.assertEqual(run["step"]["name"], "run_end")
-        [attempt] = run["attempts"]
+        [attempt] = [a for a in run["attempts"] if a["role"] == "worker"]
         self.assertEqual((attempt["state"], attempt["pr_head"]), ("done", head))
 
     def test_a_failing_final_check_settles_the_attempt_and_asks_the_worker_again(self):
@@ -327,18 +348,18 @@ class Checker(BatchCase):
         s = self.checker()
         (Path(s["worktree"]) / "ok.flag").unlink()
         self.assertEqual(self.sweep(), {"acme-9": "VERIFY_FIX"})
-        first, second = self.run_of(9)["attempts"]
+        first, second = [a for a in self.run_of(9)["attempts"] if a["role"] == "worker"]
         self.assertEqual((first["state"], second["state"]), ("changes", "running"))
 
     def merge_steps(self):
         """The step the run has at the moment the batch is merged into the target."""
         seen = []
-        real = batch_delivery.merge_into_target
+        real = local_delivery.merge_locked
 
         def spy(*args, **kw):
             seen.append(self.run_of(9)["step"]["name"])
             return real(*args, **kw)
-        return seen, mock.patch.object(batch_delivery, "merge_into_target", spy)
+        return seen, mock.patch.object(local_delivery, "merge_locked", spy)
 
     def test_a_project_with_no_check_still_writes_merging_just_before_the_merge(self):
         self.project = dataclasses.replace(self.project, verify=None)
@@ -436,12 +457,12 @@ class Live(BatchCase):
                           run["verified"]), ("agent:qa", "qa", "running", head))
         board.finish("t_1", verdict="pass", sha=head, evidence="seen")
         seen, tests = [], []
-        real, shell = batch_delivery.merge_into_target, kanban_run.shell
+        real, shell = local_delivery.merge_locked, kanban_run.shell
 
         def spy(*args, **kw):
             seen.append(self.run_of(9)["step"]["name"])
             return real(*args, **kw)
-        with mock.patch.object(batch_delivery, "merge_into_target", spy), \
+        with mock.patch.object(local_delivery, "merge_locked", spy), \
                 mock.patch.object(kanban_run, "shell", lambda *a, **k: tests.append(a) or shell(*a, **k)):
             self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
         self.assertEqual((seen, tests), (["merging"], []))                   # the check of this head is not run again
@@ -555,6 +576,144 @@ class Live(BatchCase):
         self.assertEqual(git(self.repo, "rev-list", "--merges", "--first-parent", "master").splitlines(), merges)
         self.assertEqual(self.statuses(), ["merged"] * 3)
         self.assertEqual(self.port.dropped, 1)
+
+
+class GroupHead(BatchCase):
+    """The group head goes through the ordinary delivery (`kanban_run.deliver`): the project check on the head, the
+    workflow's merge condition on the head, one merge of the checked SHA, the roles of `after_merge`."""
+
+    def setUp(self):
+        super().setUp()
+        self.shell_calls = []
+        real = kanban_run.shell
+
+        def spy(command, cwd, timeout=1800):
+            if command == self.project.verify:
+                self.shell_calls.append(str(cwd))
+            return real(command, cwd, timeout)
+        patcher = mock.patch.object(kanban_run, "shell", spy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        old = mock.patch.object(batch_delivery, "deliver", side_effect=AssertionError("the old batch path delivered"))
+        old.start()
+        self.addCleanup(old.stop)
+
+    def condition(self, graph=None, **merge):
+        document = workflow.build(project={"merge": {"approver": "run", **merge}}, project_name="p")
+        self.project = dataclasses.replace(self.project, workflow=document, **({"roles": graph} if graph else {}))
+
+    def first_parent_merges(self):
+        return git(self.repo, "rev-list", "--merges", "--first-parent", "master").splitlines()
+
+    def test_a_two_card_group_is_delivered_once(self):
+        self.members_in()
+        s = self.start(9)
+        (Path(s["worktree"]) / "ok.flag").write_text("")
+        head = self.ref()
+        self.worker_done(s, self.review(s["tasks"][-1], "go", head))
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        [merge] = self.first_parent_merges()
+        self.assertEqual(git(self.repo, "rev-parse", f"{merge}^2"), head)
+        self.assertEqual(self.shell_calls, [s["worktree"]])
+        self.assertEqual(self.sweep(), {})
+        self.assertEqual((self.first_parent_merges(), self.shell_calls), ([merge], [s["worktree"]]))
+        self.assert_remote_untouched()
+
+    def test_the_merge_condition_is_read_on_the_group_head_only(self):
+        self.members_in()
+        s = self.start(9)
+        (Path(s["worktree"]) / "ok.flag").write_text("")
+        head = self.ref()
+        self.worker_done(s, self.review(s["tasks"][-1], "go", "0" * 40))      # a go for another head
+        self.sweep()
+        self.assertEqual(self.first_parent_merges(), [])
+        self.assertEqual(self.run_of(9)["phase"], "RUNNING")
+        self.worker_done(s, self.review(s["tasks"][-1], "go", "0" * 40), self.review(s["tasks"][-1], "go", head, 20))
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+
+    def test_a_moved_group_head_is_checked_again_and_asks_the_role_of_on_reset(self):
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta", after_push="reset")
+        self.members_in()
+        s = self.start(9)
+        tree = Path(s["worktree"])
+        (tree / "ok.flag").write_text("")
+        first = self.ref()
+        self.worker_done(s, self.review(s["tasks"][-1], "go", first))
+        (tree / "y.py").write_text("y = 3\n")
+        git(tree, "add", "y.py")
+        git(tree, *ID, "commit", "-q", "-m", "feat: more\n\nTask: B.3 #9")
+        moved = self.ref()
+        self.assertNotEqual(first, moved)
+        self.sweep()
+        self.assertEqual(self.first_parent_merges(), [])
+        created = [c for c in (json.loads(line) for line in self.log.read_text().splitlines())
+                   if c[:2] == ["kanban", "create"] and "r" == c[c.index("--assignee") + 1]]
+        self.assertEqual(len(created), 1)
+        self.assertIn(moved, created[0][created[0].index("--body") + 1])
+        self.sweep()
+        self.assertEqual(len([1 for line in self.log.read_text().splitlines()
+                              if '"create"' in line and '"r"' in line]), 1)
+        delta = next(task for task in json.loads(self.board.read_text()) if task not in s["tasks"] and task != "t_1"
+                     and "the head moved" in json.loads(self.board.read_text())[task]["task"]["title"])
+        self.answer_of(delta, [self.review(delta, "go", moved, 30)])
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        [merge] = self.first_parent_merges()
+        self.assertEqual(git(self.repo, "rev-parse", f"{merge}^2"), moved)
+        self.assertEqual(len(self.shell_calls), 1)                    # the check ran for the head that was merged
+        self.assertEqual(self.run_of(9)["verified"], moved)
+
+    def test_a_group_ref_that_moved_before_the_merge_lock_merges_nothing(self):
+        self.members_in()
+        s = self.checker()
+        head = self.ref()
+        real = local_delivery.exclusive
+        moved = []
+
+        def exclusive(path, wait):
+            if not moved:       # another writer moves the group ref after the check and before the merge
+                other = git(self.repo, *ID, "commit-tree", "-p", head, "-m", "elsewhere", f"{head}^{{tree}}")
+                git(self.repo, "update-ref", f"refs/heads/{BRANCH}", other, head)
+                moved.append(other)
+            return real(path, wait)
+        with mock.patch.object(local_delivery, "exclusive", exclusive):
+            self.sweep()
+        self.assertEqual(self.first_parent_merges(), [])
+        self.assertIn("moved to", self.run_of(9)["waiting"])
+        self.assertEqual(self.run_of(9)["phase"], "RUNNING")
+
+    def test_a_negative_group_result_follows_the_route_of_its_role_with_the_group_evidence(self):
+        from singlepane.settings import roles as role_data
+        graph = role_data.parse_graph("qa", {
+            "worker": {"brief": "roles/worker.md", "verdicts": [{"name": "done", "effect": "positive"}],
+                       "on": {"done": "reviewer"}},
+            "reviewer": {"brief": "roles/reviewer.md", "after": "worker",
+                         "verdicts": [{"name": "go", "effect": "positive"}, {"name": "no_go", "effect": "negative"},
+                                      {"name": "escalate", "effect": "neutral"}],
+                         "on": {"go": "qa", "no_go": "worker", "escalate": "deliver"}},
+            "qa": {"brief": "roles/qa.md", "after": "reviewer",
+                   "verdicts": [{"name": "pass", "effect": "positive"}, {"name": "fail", "effect": "negative"}],
+                   "on": {"pass": "deliver", "fail": "worker"}}})
+        self.condition(graph, requires=[["qa:pass"]], on_reset="owner")
+        self.members_in()
+        s = self.start(9)
+        (Path(s["worktree"]) / "ok.flag").write_text("")
+        head = self.ref()
+        self.worker_done(s)
+        self.answer_of("t_qa", [{"id": 77, "profile": "qa-p", "outcome": "completed", "started_at": 10,
+                                 "ended_at": 11, "metadata": {"verdict": "fail", "head": head}}])
+        kanban_run.write(self.state_dir, self.run_of(9), attempt={"role": "qa", "board_task": "t_qa"})
+        self.sweep()
+        self.assertEqual(self.first_parent_merges(), [])
+        run = self.run_of(9)
+        self.assertEqual(len(run["tasks"]), 2)                           # the writer's task, as the route of qa:fail says
+        body = next(json.loads(line)[json.loads(line).index("--body") + 1] for line in self.log.read_text().splitlines()
+                    if '"create"' in line and "route" in line)
+        self.assertIn(BRANCH, body)
+        self.assertIn(head, body)
+        self.assertIn("B.1 #7", body)
+        self.assertIn("B.2 #8", body)
+        self.sweep()                                                     # routed once
+        self.assertEqual(len(self.run_of(9)["tasks"]), 2)
 
 
 if __name__ == "__main__":

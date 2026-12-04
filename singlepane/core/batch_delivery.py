@@ -482,9 +482,11 @@ def merge_into_target(repo, branch, target, head, checker, identity, utc, delive
     return found
 
 
-def settle_members(port, number, branch, members, status, executor, merged):
+def settle_members(port, number, branch, members, status, executor, merged, write=None):
     """The members' statuses in the batch's order (the last card last), each read back; the first that fails stops the
-    call with `StatusPending` and the repeat starts where it stopped. A member is released by the executor that holds it."""
+    call with `StatusPending` and the repeat starts where it stopped. A member is released by the executor that holds it.
+    `write(member, status, holder)` makes a member's write when the caller keeps a journal of it (default
+    `port.settle`); a `HandoffError` from it is a stopped write."""
     for member in members:
         view = port.batch(number)
         if view is None or view.branch != branch:
@@ -493,7 +495,7 @@ def settle_members(port, number, branch, members, status, executor, merged):
         if not current.open:
             continue
         try:
-            port.settle(member.number, status, current.holder or executor)
+            (write or (lambda m, st, holder: port.settle(m.number, st, holder)))(member, status, current.holder or executor)
         except handoff.HandoffError as error:
             raise StatusPending(f"merged ({merged[:9]}); the status of {member.reference} is not written: {error}",
                                 merged) from error

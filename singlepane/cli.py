@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_sources, queue_store, report
+from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, workers, modes, next_cards, planning, queue_dispatch, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -303,30 +303,44 @@ def run_mode_command(args, machine, mode_file):
     return 0
 
 
-def run_switch(command, machine, mode_file, controls_file):
-    """The owner's Stop, Stop all and Start: the work mode and, for Stop all / Start, the board tasks."""
+def running_tasks(machine, project):
+    """The board tasks that work now for the runs of one project: the last task of each run in an active phase whose
+    board status is `running`."""
+    runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir_of(machine.projects[project].repo))]
+    last = [s["tasks"][-1] for s in runs if s["phase"] in ACTIVE and s.get("tasks")]
+    return [shown["task"]["id"] for shown in (kanban_run.board_tasks(last) if last else [])
+            if shown["task"].get("status") == "running"]
+
+
+def run_switch(command, machine, machine_path):
+    """The owner's Stop and Start. Stop sets `[queue] intake = off` and ends the running runs of each project whose
+    `stop.running` is `stop` (single-card stop); Start sets `intake = on`, brings back the work mode a paused one had
+    saved and unblocks what the removed Stop all left."""
+    mode_file, controls_file = mode_path(machine_path), controls_path(machine_path)
     now = datetime.now().astimezone()
+    if command == "stop":
+        for name in owner_stop.set_intake(machine_path, "off"):
+            print(f"{name}: its own settings keep intake on", file=sys.stderr)
+        alive = {}
+        for name, project in machine.projects.items():
+            if project.workflow.stop.running == "stop":
+                workers_limits = project.workflow.limits.workers
+                alive.update(owner_stop.end_running(owner_kanban, running_tasks(machine, name), print, workers_limits.grace,
+                                                    workers_limits.kill_wait))
+        if alive:
+            print(f"harness: worker process still alive: {'; '.join(f'{t}: {pids}' for t, pids in alive.items())}", file=sys.stderr)
+            return 1
+        print("no new cards are taken")
+        return 0
+    for name in owner_stop.set_intake(machine_path, "on"):
+        print(f"{name}: its own settings keep intake off", file=sys.stderr)
     current = modes.load(mode_file)
     in_force = modes.effective(current, now)
-    if command in ("stop", "stop-all"):
-        paused = modes.build("pause", max_active=in_force["max_active"], now=now)
-        resume_to = current.get("resume") if in_force["kind"] == "pause" else \
-            {k: v for k, v in in_force.items() if k in ("kind", "max_active", "start", "end", "every_min")}
-        modes.save(mode_file, dict(paused, **({"resume": resume_to} if resume_to else {})))
-        try:
-            stopped = stopping.stop_all(owner_kanban, controls_file, say=print, grace=machine.workflow.limits.workers.grace,
-                                          kill_wait=machine.workflow.limits.workers.kill_wait) if command == "stop-all" else []
-        except stopping.WorkerAlive as error:
-            print(f"harness: {error}", file=sys.stderr)
-            return 1
-        print(f"stopped: {' '.join(stopped) or 'no board task was working'}" if command == "stop-all"
-              else "no new cards are taken")
-        return 0
-    resumed = stopping.resume(owner_kanban, controls_file)
-    if in_force["kind"] == "pause":
-        back = current.get("resume") or {"kind": "nonstop", "max_active": in_force["max_active"]}
+    if in_force["kind"] == "pause" and current.get("resume"):      # a pause an earlier Stop saved
+        back = current["resume"]
         modes.save(mode_file, modes.build(back["kind"], max_active=back.get("max_active", 2), now=now,
                                           start=back.get("start"), end=back.get("end"), every_min=back.get("every_min")))
+    resumed = owner_stop.unblock_leftovers(owner_kanban, controls_file)
     print(f"started; resumed: {' '.join(resumed) or 'nothing'}")
     return 0
 
@@ -910,14 +924,19 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
                               machine.workflow.limits.workers.kill_wait)
         except (kanban_run.KanbanError, OSError, ValueError, subprocess.SubprocessError) as error:
             alarms.report(f"blocked tasks' workers not checked: {error}")
+        try:                                   # what the removed Stop all left blocked: unblocked once
+            owner_stop.unblock_leftovers(owner_kanban, controls_path_of_mode(mode_file))
+        except (kanban_run.KanbanError, OSError, ValueError, subprocess.SubprocessError) as error:
+            alarms.report(f"tasks of the removed Stop all not unblocked: {error}")
         poll_cards(machine, mode_file)
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
+        place = functools.partial(queue_place.place, controls_path_of_mode(mode_file))
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
         own = own_repo(machine)
         head_before = repo_head(own) if own else None
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
         try:
-            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, place=place, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                                                        stop=moved if head_before is not None else None,
                                                 queue=controls.load(controls_path_of_mode(mode_file))["queue"],
                                                 entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
@@ -1094,8 +1113,9 @@ def run_events_command(args, machine):
     if args.action == "run":
         notify = notifier(machine)
         gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
+        place = functools.partial(queue_place.place, controls_path(args.config))
         acting = [p for p in projects if delivery.acts(p)]
-        handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
+        handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate, place=place,
                                        wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
                                    schedule=event_scheduler(args.config), retry_given_up=True)
@@ -1126,6 +1146,7 @@ def run_events_command(args, machine):
 def run_kanban_command(args, machine):
     notify = notifier(machine)
     gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
+    place = functools.partial(queue_place.place, controls_path(args.config))
     try:
         if args.action == "sweep":
             # Lock on the passed fd if provided (held for sweep lifetime).
@@ -1134,7 +1155,7 @@ def run_kanban_command(args, machine):
                 import fcntl
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
-            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, place=place, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                                                        workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
@@ -1208,7 +1229,7 @@ def run_kanban_command(args, machine):
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
-                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped))
+                                 schedule=event_scheduler(args.config), gate=gate, place=place, wake_stopped=blocked_hook.wake_stopped))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
@@ -1632,9 +1653,8 @@ def run(argv=None):
                            "{\"approvals\": {...}}").add_argument("change")
     ctl_actions.add_parser("migrate", help="move the queue, skip, policy.priority and approvals.merge of controls.json into "
                            "the queue store and the workflow settings, once (the rest stays in the file)")
-    commands.add_parser("stop", help="take no new cards (the work mode becomes pause); started cards finish")
-    commands.add_parser("stop-all", help="take no new cards and stop every board task that works or waits to work")
-    commands.add_parser("start", help="take new cards again and resume what stop-all stopped")
+    commands.add_parser("stop", help="take no new cards (`[queue] intake = off`); running runs end as the project's `stop.running` says")
+    commands.add_parser("start", help="take new cards again (`[queue] intake = on`)")
     item = commands.add_parser('item', help='list and settle open items')
     item_actions = item.add_subparsers(dest='action', required=True)
     item_list = item_actions.add_parser('list')
@@ -1699,9 +1719,6 @@ def run(argv=None):
     inbox.add_argument("action", choices=("run", "list", "show"))
     inbox.add_argument("id", nargs="?", help="show: the event id")
     inbox.add_argument("--json", action="store_true", help="list: the events as JSON")
-    split = commands.add_parser("architect-split", help="hand a too-big card to the architect, detached; the owner "
-                                "hears when the draft is written")
-    split.add_argument("args", nargs="*", metavar="task-id card-ref why")
     requeue = commands.add_parser("board-requeue", help="put a board task the unblock-loop breaker parked in "
                                   "triage back in the work pool")
     requeue.add_argument("args", nargs="*", metavar="task-id")
@@ -1722,8 +1739,6 @@ def run(argv=None):
     args = parser.parse_args(argv)
 
     # These need no machine configuration of their own (weekly-report hands its config on to `report`).
-    if args.command == "architect-split":
-        return architect_split.run(args.args)
     if args.command == "board-requeue":
         return board_requeue.run(args.args)
     if args.command == "weekly-report":
@@ -1757,6 +1772,10 @@ def run(argv=None):
         if args.command == "events":
             return run_events_command(args, machine)
         if args.command == "review-draft":
+            problem = colleague_reviews.head_problem(args.repo, args.pr, args.sha)
+            if problem:
+                print(f"review-draft: {problem}; nothing registered", file=sys.stderr)
+                return 1
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary,
                                   origin=colleague_reviews.origin_from_env(os.environ))
@@ -1815,8 +1834,8 @@ def run(argv=None):
             print(json.dumps(current, ensure_ascii=False) if getattr(args, "json", False) or args.action == "set"
                   else json.dumps(current, ensure_ascii=False, indent=2))
             return 0
-        if args.command in ("stop", "stop-all", "start"):
-            return run_switch(args.command, machine, mode_path(args.config), controls_path(args.config))
+        if args.command in ("stop", "start"):
+            return run_switch(args.command, machine, args.config or config.default_path())
         if args.command == "tracker" and args.action == "set-status":
             return run_set_status(machine, args.project, args.number, args.status)
         if args.command == "tracker":
