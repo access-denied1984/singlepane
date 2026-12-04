@@ -50,7 +50,7 @@ class MemberOrder(GroupCase):
     def test_members_merge_in_the_epic_order(self):
         self.port.order = [2, 1, 3]
         before = self.ref()
-        with self.assertRaises(batch_delivery.NotReady) as early:
+        with self.assertRaises(group_delivery.NotReady) as early:
             self.merge(self.task("early", 1), 1)
         self.assertIn("B.2", str(early.exception))
         self.assertEqual((self.subjects(), self.ref()), ([], before))
@@ -61,7 +61,7 @@ class MemberOrder(GroupCase):
     def test_members_merge_in_the_number_order_when_it_is_the_epic_order(self):
         self.port.order = [1, 2, 3]
         before = self.ref()
-        with self.assertRaises(batch_delivery.NotReady) as early:
+        with self.assertRaises(group_delivery.NotReady) as early:
             self.merge(self.task("early", 2, path="y.py", text="y = 2\\n"), 2, order="number")
         self.assertIn("B.1", str(early.exception))
         self.assertEqual(self.ref(), before)
@@ -74,7 +74,7 @@ class MemberOrder(GroupCase):
         not taken, and the last card (2) would wait for 1: the setting is refused before any merge."""
         self.port.order = [2, 1, 3]
         before = self.ref()
-        with self.assertRaisesRegex(batch_delivery.Refused, "number order puts a card before its blocker"):
+        with self.assertRaisesRegex(group_delivery.Refused, "number order puts a card before its blocker"):
             self.merge(self.task("one", 1), 1, order="number")
         self.assertEqual((self.subjects(), self.ref()), ([], before))
 
@@ -170,14 +170,14 @@ class MemberMerge(GroupCase):
     def test_a_card_of_another_group_is_refused_and_nothing_moves(self):
         tree = self.task("foreign", 9)
         before = self.ref()
-        with self.assertRaises(batch_delivery.Foreign):
+        with self.assertRaises(group_delivery.Foreign):
             self.merge(tree, 9, branch=BRANCH)
         self.assertEqual((self.ref(), self.port.writes), (before, []))
 
     def test_a_group_branch_that_is_not_the_one_named_is_a_foreign_group(self):
         tree = self.task("one", 1)
         before = self.ref()
-        with self.assertRaises(batch_delivery.Foreign):
+        with self.assertRaises(group_delivery.Foreign):
             self.merge(tree, 1, branch="batch/other-2")
         self.assertEqual(self.ref(), before)
 
@@ -186,7 +186,7 @@ class MemberMerge(GroupCase):
         stale = self.ref()
         self.merge(one, 1)
         moved = self.ref()
-        with self.assertRaises(batch_delivery.RefMoved):
+        with self.assertRaises(group_delivery.RefMoved):
             self.merge(two, 2, expected=stale)
         self.assertEqual((self.ref(), self.status(2)), (moved, "in-progress"))
 
@@ -194,7 +194,7 @@ class MemberMerge(GroupCase):
         git(self.repo, "branch", "-D", BRANCH)
         tree = self.task(
             "one", 1, base="master")
-        with self.assertRaises(batch_delivery.RefMoved):
+        with self.assertRaises(group_delivery.RefMoved):
             self.merge(tree, 1, expected=git(tree, "rev-parse", "HEAD"))
         self.assertEqual(git(self.repo, "branch", "--list", BRANCH), "")
 
@@ -203,7 +203,7 @@ class MemberMerge(GroupCase):
         first = self.ref()
         merge = self.merge(one, 1, expected=first)
         self.assertEqual(self.merge(one, 1, expected=first), merge)        # the head it was made on
-        with self.assertRaises(batch_delivery.RefMoved):
+        with self.assertRaises(group_delivery.RefMoved):
             self.merge(one, 1, expected=git(two, "rev-parse", "HEAD"))
         self.assertEqual((self.ref(), len(self.subjects())), (merge, 1))
 
@@ -214,7 +214,7 @@ class MemberMerge(GroupCase):
         made_on = self.ref()
         two = self.task("two", 2, path="y.py", text="y = 2\n")      # cut from the group branch with card 1 in it
         merge = self.merge(two, 2, expected=made_on)
-        with self.assertRaises(batch_delivery.RefMoved):
+        with self.assertRaises(group_delivery.RefMoved):
             self.merge(two, 2, expected=base)        # an ancestor of the head the merge was made on, not that head
         self.assertEqual(self.merge(two, 2, expected=made_on), merge)
         self.assertEqual((self.ref(), len(self.subjects())), (merge, 2))
@@ -235,7 +235,7 @@ class MemberMerge(GroupCase):
 
         with mock.patch.object(batch_delivery.subprocess, "run", racing), \
                 mock.patch.object(group_delivery.subprocess, "run", racing):
-            with self.assertRaises(batch_delivery.RefMoved):
+            with self.assertRaises(group_delivery.RefMoved):
                 self.merge(one, 1)
         self.assertEqual(self.ref(), git(two, "rev-parse", "HEAD"))
         self.assertEqual(self.status(1), "in-progress")
@@ -245,7 +245,7 @@ class MemberMerge(GroupCase):
         one, two = self.two()
         self.merge(two, 2)
         before = self.ref()
-        with self.assertRaises(batch_delivery.Stale):
+        with self.assertRaises(group_delivery.Stale):
             self.merge(one, 1)
         self.assertEqual((self.ref(), self.status(1)), (before, "in-progress"))
         git(one, *ID, "merge", "-q", "-m", "Merge the group\n\nTask: B.1 #1", BRANCH)
@@ -255,20 +255,20 @@ class MemberMerge(GroupCase):
         tree = self.task("one", 1)
         git(self.repo, "worktree", "add", "-q", str(self.repo / ".worktrees" / "open"), BRANCH)
         before = self.ref()
-        with self.assertRaises(batch_delivery.CheckerOpen):
+        with self.assertRaises(group_delivery.CheckerOpen):
             self.merge(tree, 1)
         self.assertEqual(self.ref(), before)
 
     def test_a_dirty_member_worktree_is_not_merged(self):
         tree = self.task("one", 1)
         (tree / "x.py").write_text("dirty\n")
-        with self.assertRaises(batch_delivery.Refused):
+        with self.assertRaises(group_delivery.Refused):
             self.merge(tree, 1)
 
     def test_a_commit_without_the_member_s_trailer_is_not_merged(self):
         tree = self.task("one", 1, ref="B.2 #2")
         before = self.ref()
-        with self.assertRaises(batch_delivery.Refused):
+        with self.assertRaises(group_delivery.Refused):
             self.merge(tree, 1)
         self.assertEqual(self.ref(), before)
 
@@ -285,7 +285,7 @@ class GroupLock(GroupCase):
         tree = self.task("one", 1)
         before = self.ref()
         with local_delivery.exclusive(group_delivery.lock_path(self.repo, BRANCH), 1):
-            with self.assertRaises(batch_delivery.Waiting):
+            with self.assertRaises(group_delivery.Waiting):
                 self.merge(tree, 1)
         self.assertEqual((self.ref(), self.status(1)), (before, "in-progress"))
 
@@ -326,7 +326,7 @@ class MemberConflict(GroupCase):
     def route(self, tree, number, **given):
         project = SimpleNamespace(repo=self.repo, target="master", commit_author=self.identity, utc=True,
                                   workflow=workflow.build(project=given, project_name="a"))
-        state_dir = batch_delivery.common_dir(self.repo) / "harness"
+        state_dir = group_delivery.common_dir(self.repo) / "harness"
         run = {"id": f"a-{number}", "ref": f"A-{number}", "title": "T", "phase": "RUNNING", "number": number,
                "worktree": str(tree), "target": "master", "trailer": f"B.{number} #{number}",
                "batch": {"branch": BRANCH, "checker": False}}

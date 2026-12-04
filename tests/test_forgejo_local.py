@@ -126,16 +126,16 @@ class BatchPort(FlowCase):
         """Real guards: 2 is blocked by 3, so the batch order is [3, 2]; 2 is not taken while 3 is open and not in the
         batch, and by number 3 would wait for 2 as the last card. The number order is refused for this view; the epic
         order is the one the guards allow."""
-        from singlepane.core import batch_delivery
+        from singlepane.core import group_delivery
         _, ids = self.batch("ready", "ready")
         self.server.deps[ids[0]] = [ids[1]]
         view = self.port().batch(ids[0])
         self.assertEqual([m.number for m in view.members], [ids[1], ids[0]])
         with self.assertRaises(handoff.HandoffError):
             self.port().claim(ids[0], EXECUTOR)
-        batch_delivery.require_order(view, "epic")
-        with self.assertRaisesRegex(batch_delivery.Refused, "number order puts a card before its blocker"):
-            batch_delivery.require_order(view, "number")
+        group_delivery.require_order(view, "epic")
+        with self.assertRaisesRegex(group_delivery.Refused, "number order puts a card before its blocker"):
+            group_delivery.require_order(view, "number")
 
     def test_a_member_holds_the_executor_that_took_it(self):
         _, ids = self.batch("ready", "ready")
