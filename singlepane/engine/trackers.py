@@ -10,7 +10,7 @@ from .adapters import github
 
 GROUP = "singlepane.engine.trackers"
 BUILT_IN = "github"
-METHODS = ("task", "queue_candidates", "set_status", "blockers", "close", "closing_reference")      # the `ports.Tracker` port
+METHODS = ("task", "queue_candidates", "set_status", "blockers", "close", "closing_reference", "epic_tasks", "split")      # the `ports.Tracker` port
 
 
 class TrackerPluginError(TrackerError):
@@ -80,6 +80,12 @@ class ReadOnly:
 
     def closing_reference(self, number):
         return self.tracker.closing_reference(number)
+
+    def epic_tasks(self, number):
+        return self.tracker.epic_tasks(number)
+
+    def split(self, number, tasks):
+        raise TrackerPluginError("engine: the tracker probe is read-only; a task is not split")
 
     def set_status(self, number, event):
         raise TrackerPluginError("engine: the tracker probe is read-only; a status is not set")

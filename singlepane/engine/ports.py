@@ -48,6 +48,8 @@ class Facts:
     task_closed: bool
     base_ahead: int = 0         # commits the base has that the branch has not (0 without git or branch)
     conflict: bool = False      # the branch's worktree holds an unfinished base merge with conflicts
+    wanted: str = ""            # the base the task should be on now: its blocker's branch while that has an open PR, else the repository's ("": not read)
+    blocked: tuple = ()         # the open blockers that offer no branch to stack on (no open PR): the task does not start before them
 
 
 class Tracker(Protocol):
@@ -57,12 +59,15 @@ class Tracker(Protocol):
     def blockers(self, number: int) -> list[int]: ...                # the numbers of the tasks that still block this one
     def close(self, number: int, reason: str) -> bool: ...           # close the task with `reason` (the setting close_reason); False when already closed
     def closing_reference(self, number: int) -> str: ...             # the words for a PR body that make the tracker close the task on merge ("" when it has none)
+    def epic_tasks(self, number: int) -> list[int]: ...              # the numbers of the tasks an epic groups, open or closed; [] for a task that is not an epic
+    def split(self, number: int, tasks: list[dict]) -> list[int]: ...   # create `tasks` ({title, body}) as sub-tasks of `number`; one already there (same title) is not made again; their numbers
 
 
 class CodeHost(Protocol):
     def pr_for_branch(self, branch: str) -> Pr | None: ...
     def open_pr(self, branch: str, base: str, title: str, body: str) -> Pr: ...   # the open PR of the branch; created only when there is none
     def merge(self, pr: int, head: str) -> bool: ...   # only if the PR's head is `head` (else StaleHead); False when merged at it already
+    def retarget(self, pr: int, base: str) -> bool: ...                # move the PR onto `base`; False when it is there already
     def checks(self, head: str) -> str: ...
     def branch_head(self, branch: str) -> str | None: ...
     def default_branch(self) -> str: ...
@@ -71,22 +76,39 @@ class CodeHost(Protocol):
 class Git(Protocol):
     def branch(self, task: Task) -> str: ...                          # the name of the task's branch
     def folder(self, task: Task) -> str: ...                          # the folder of the task's worktree
-    def prepare(self, task: Task) -> str: ...                         # the folder of the task's worktree on its branch; created only when missing
-    def base_ahead(self, branch: str) -> int: ...                     # how many commits the base has that `branch` has not
-    def merge_base(self, folder: str) -> str: ...                     # merged | conflict (the conflict is left in the folder for an agent)
+    def prepare(self, task: Task, base: str | None = None) -> str: ...   # the folder of the task's worktree on its branch (started from `base`, default the repository's); created only when missing
+    def base_ahead(self, branch: str, base: str | None = None) -> int: ...   # how many commits the base has that `branch` has not
+    def merge_base(self, folder: str, base: str | None = None) -> str: ...   # merged | conflict (the conflict is left in the folder for an agent)
     def push(self, folder: str, expected_remote_head: str | None) -> bool: ...   # never forces; RemoteMoved when the remote head differs
     def cleanup(self, task: Task) -> None: ...                        # removes the worktree and the local branch
     def conflict(self, branch: str) -> bool: ...
     def outgoing(self, folder: str, expected_remote_head: str | None) -> list[str]: ...   # the texts a push would publish (branch, commit messages)
 
 
-def read_facts(tracker, host, number, branch, base=None, git=None):
-    """The facts of task `number` and of the PR of `branch` (None: the task has no branch yet), read now."""
+def stacking(tracker, host, git, number, default):
+    """`(the base task `number` should be on, its open blockers that offer none)`: the branch of the first blocker whose
+    PR is open (the task is stacked on it), else `default`; a blocker with no open PR is one to wait for."""
+    blockers = sorted(tracker.blockers(number))
+    offered = {}
+    for blocker in blockers:
+        pr = host.pr_for_branch(git.branch(tracker.task(blocker)))
+        if pr is not None and pr.state == "open":
+            offered[blocker] = pr.branch
+    waiting = tuple(b for b in blockers if b not in offered)
+    return (offered[min(offered)] if offered else default), waiting
+
+
+def read_facts(tracker, host, number, branch, base=None, git=None, stack=False):
+    """The facts of task `number` and of the PR of `branch` (None: the task has no branch yet), read now. `stack`: a task
+    whose blocker has an open PR is based on that PR's branch (the setting `stack_on_blockers`)."""
     task = tracker.task(number)
     pr = host.pr_for_branch(branch) if branch else None
     head = pr.head if pr else (host.branch_head(branch) if branch else None)
-    return Facts(task=task, head=head, base=pr.base if pr else (base or host.default_branch()),
+    default = base or host.default_branch()
+    wanted, blocked = stacking(tracker, host, git, number, default) if stack and git is not None else (default, ())
+    own = pr.base if pr else wanted
+    return Facts(task=task, head=head, base=own,
                  pr=pr.number if pr else None, checks=host.checks(head) if head else "none",
                  task_closed=task.state == "closed",
-                 base_ahead=git.base_ahead(branch) if git and branch else 0,
-                 conflict=git.conflict(branch) if git and branch else False)
+                 base_ahead=git.base_ahead(branch, own) if git and branch else 0,
+                 conflict=git.conflict(branch) if git and branch else False, wanted=wanted, blocked=blocked)

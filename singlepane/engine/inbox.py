@@ -67,7 +67,7 @@ def own_options(workflow, asked):
     step = asked["asked"]
     found = sorted(workflow.passes.get(step, ()))
     prefix = f"{step}: "
-    found += [key[len(prefix):] for key in workflow.on if key.startswith(prefix) and not key.endswith(LIMIT)]
+    found += [key[len(prefix):] for key in workflow.on if key.startswith(prefix) and not key.endswith(LIMIT) and not isinstance(workflow.on[key], dict)]   # an ask is a question of its own, not an answer
     return list(dict.fromkeys(found))
 
 

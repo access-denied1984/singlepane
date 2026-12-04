@@ -107,6 +107,24 @@ class GitHubTracker:
     def closing_reference(self, number):
         return f"Closes #{number}"
 
+    def _members(self, number):
+        return self.http.pages(f"/repos/{self.repo}/issues/{number}/sub_issues")
+
+    def epic_tasks(self, number):
+        return [row["number"] for row in self._members(number)]
+
+    def split(self, number, tasks):
+        """The tasks as sub-issues of `number`; a sub-issue with the title of one is taken as made already."""
+        have = {row.get("title"): row["number"] for row in self._members(number)}
+        made = []
+        for task in tasks:
+            if task["title"] not in have:
+                row, _ = self.http.send("POST", f"/repos/{self.repo}/issues", {"title": task["title"], "body": task.get("body", "")})
+                self.http.send("POST", f"/repos/{self.repo}/issues/{number}/sub_issues", {"sub_issue_id": row["id"]})
+                have[task["title"]] = row["number"]
+            made.append(have[task["title"]])
+        return made
+
     def _status(self, event):
         if event not in self.statuses:
             raise GitHubError(f"engine: no status for the event {event!r}: set repositories.<name>.statuses.{event}",
@@ -151,6 +169,12 @@ class GitHubCodeHost:
 
     def _pr(self, number):
         return pr_of(self.http.get(f"/repos/{self.repo}/pulls/{number}"))
+
+    def retarget(self, pr, base):
+        if self._pr(pr).base == base:
+            return False
+        self.http.send("PATCH", f"/repos/{self.repo}/pulls/{pr}", {"base": base})
+        return True
 
     def open_pr(self, branch, base, title, body):
         existing = self.pr_for_branch(branch)

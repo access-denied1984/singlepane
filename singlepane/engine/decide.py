@@ -16,6 +16,10 @@ Replay rules:
 - a result that passes nothing and routes nowhere (`escalate`, an owner's `no`) is a question for the owner;
 - the base moving on (`facts.base_ahead`) undoes `merge base` until the `merge` step is done: it is merged in again by
   the engine itself (an agent only on a conflict), the new head then sends a `per_head` step back;
+- a task whose blocker has no open PR to stack on (`facts.blocked`) waits before its first step; one whose PR is not on the
+  base it should be on (`facts.wanted`: the blocker's branch while that PR is open, else the repository's) is retargeted by
+  the engine (`retarget`) until it is merged, and the base then moving on is merged in as above;
+- a result that routes to `split task` (an owner's yes to a split) is done by the engine, and the task ends with it;
 - rounds are the entries of a step since the owner last answered its round limit; when a result routed back reaches a
   role's `rounds`, or a base conflict meets a step that has run its `limits` (`merge base`), the owner is asked with the
   options of `"<step>: round limit"` (none in settings: no options).
@@ -29,6 +33,7 @@ OWNER_YES = "owner yes on merge"
 LIMIT = "round limit"
 CONFLICT = "base conflict"
 MERGE_BASE = "merge base"
+RETARGET, SPLIT_TASK = "retarget", "split task"     # the engine's own steps, no steps of a workflow's list
 RETRY, STOP = "retry", "stop"
 ACTIONS = (RETRY, STOP)         # an entry with `action` is the owner's: retry clears the step and what followed it, stop ends
 
@@ -86,7 +91,7 @@ class _Replay:
 
     def __init__(self):
         self.done, self.counts = {}, {}
-        self.question = self.end = self.conflict_answer = None
+        self.question = self.end = self.conflict_answer = self.effect = None
 
 
 def _asked(key, route):
@@ -100,7 +105,9 @@ def _replay(workflow, journal):
 
     def go(route, entry, step, reason=None):
         """Follow a route target (a step, or `end`) taken after `step`'s entry."""
-        if route == END:
+        if route == SPLIT_TASK:
+            state.effect = SPLIT_TASK
+        elif route == END:
             state.end = entry.get("answer") or reason or f"{entry.get('step')}: {entry.get('result')}"
         elif steps.index(route) <= steps.index(step):
             for later in steps[steps.index(route):]:
@@ -131,8 +138,14 @@ def _replay(workflow, journal):
                     state.end = entry["answer"]
                     break
             continue
+        if step == SPLIT_TASK:                  # the engine's own: the split is made, so the task ends
+            if result == "ok":
+                state.end, state.effect = "split into sub-tasks", None
+                break
+            continue
         if step not in steps:
             continue
+        state.effect = None
         if step == state.conflict_answer:
             state.conflict_answer = None
         key = f"{step}: {result}"
@@ -152,7 +165,7 @@ def _replay(workflow, journal):
         if state.end:
             break
         limit = workflow.rounds.get(step)
-        if route != END and steps.index(route) <= steps.index(step) and limit is not None and counts[step] >= limit:
+        if route in steps and steps.index(route) <= steps.index(step) and limit is not None and counts[step] >= limit:
             at = workflow.on.get(f"{step}: {LIMIT}")
             if isinstance(at, str):
                 go(at, entry, step, f"{step}: {LIMIT}")
@@ -171,6 +184,12 @@ def decide(workflow, facts, journal):
         return End(state.end)
     if state.question:
         return state.question
+    if state.effect:
+        return Step(state.effect)
+    if facts.blocked and not any("step" in e or "started" in e for e in journal):
+        return Wait("blocked")
+    if facts.pr is not None and facts.wanted and facts.base != facts.wanted and "merge" not in state.done:
+        return Step(RETARGET)
     if facts.conflict:
         outcome = _conflict(workflow, state)
         if outcome:

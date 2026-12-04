@@ -12,8 +12,9 @@ contract and the acceptance; the implementation inside the contract is yours.
   `metadata={"verdict": "ask_owner"}` and the question, the options and your recommendation in the summary. Never
   block the task: a verdict is the way out.
 - Check the size first: when the card holds several independent mechanisms, so that one PR would be hard to review,
-  write no code and complete the task with `metadata={"verdict": "split"}` and the parts you see in the summary. The
-  architect narrows the card and creates the next one.
+  write no code and complete the task with `metadata={"verdict": "split"}` and the parts you see in the summary; under the
+  engine the parts go in the result's data, `{"tasks": [{"title": "...", "body": "..."}]}`, and the owner's yes
+  creates them as sub-tasks of this one.
 
 ## Work
 1. List the cases the acceptance implies (usual, boundaries, failures). Write a test for each, run it and see it

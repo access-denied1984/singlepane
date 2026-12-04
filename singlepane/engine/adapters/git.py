@@ -50,7 +50,8 @@ class GitAdapter:
         return subprocess.run(["git", "-C", str(self.repo), "rev-parse", "--verify", "-q", ref],
                               capture_output=True).returncode == 0
 
-    def prepare(self, task):
+    def prepare(self, task, base=None):
+        base = base or self.base
         branch, folder = self.branch(task), self.folder(task)
         if self._worktrees().get(branch) == str(folder) and folder.is_dir():
             return str(folder)
@@ -60,15 +61,15 @@ class GitAdapter:
             run_git(self.repo, "worktree", "add", str(folder), branch)
         else:
             start = f"{self.remote}/{branch}" if self._exists(f"refs/remotes/{self.remote}/{branch}") \
-                else f"{self.remote}/{self.base}"
+                else f"{self.remote}/{base}"
             run_git(self.repo, "worktree", "add", "--no-track", "-b", branch, str(folder), start)
         return str(folder)
 
-    def base_ahead(self, branch):
+    def base_ahead(self, branch, base=None):
         if not self._exists(f"refs/heads/{branch}"):      # no branch yet: nothing to be behind
             return 0
         run_git(self.repo, "fetch", self.remote)
-        return int(run_git(self.repo, "rev-list", "--count", f"{branch}..{self.remote}/{self.base}"))
+        return int(run_git(self.repo, "rev-list", "--count", f"{branch}..{self.remote}/{base or self.base}"))
 
     def _unfinished(self, folder):
         merging = subprocess.run(["git", "-C", str(folder), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
@@ -79,14 +80,14 @@ class GitAdapter:
         folder = self._worktrees().get(branch)
         return bool(folder) and Path(folder).is_dir() and self._unfinished(folder)
 
-    def merge_base(self, folder):
+    def merge_base(self, folder, base=None):
         if self._unfinished(folder):
             return "conflict"
         run_git(folder, "fetch", self.remote)
         has_identity = subprocess.run(["git", "-C", str(folder), "config", "user.email"], capture_output=True).returncode == 0
         args = () if has_identity else IDENTITY
         try:
-            run_git(folder, *args, "merge", "--no-edit", f"{self.remote}/{self.base}")
+            run_git(folder, *args, "merge", "--no-edit", f"{self.remote}/{base or self.base}")
         except subprocess.CalledProcessError:
             if self._unfinished(folder):
                 return "conflict"

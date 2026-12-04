@@ -229,3 +229,19 @@ def test_no_constant_of_the_shipped_rules_is_left_in_the_adapters():
     from singlepane.engine.adapters import github as github_module, git as git_module
     for module, names in ((git_module, ("BRANCH", "FOLDER", "REMOTE")), (github_module, ("STATUS_PREFIX", "MERGE_METHOD"))):
         assert not [n for n in names if hasattr(module, n)]
+
+
+def test_a_stacked_task_starts_from_its_blockers_branch_and_counts_and_merges_that_base(world):
+    repo, origin, git = world
+    blocker = ports.Task(number=160, title="Blocker", state="open", status="ready")
+    folder = git.prepare(blocker)
+    commit(folder, "first.txt")
+    run(folder, "push", "origin", f"HEAD:refs/heads/{git.branch(blocker)}")
+    mine = git.prepare(TASK, git.branch(blocker))
+    assert (Path(mine) / "first.txt").exists()                      # branched from the blocker's branch, not master
+    commit(mine, "second.txt")
+    assert git.base_ahead(git.branch(TASK), git.branch(blocker)) == 0
+    commit(folder, "more.txt")
+    run(folder, "push", "origin", f"HEAD:refs/heads/{git.branch(blocker)}")
+    assert git.base_ahead(git.branch(TASK), git.branch(blocker)) == 1
+    assert git.merge_base(mine, git.branch(blocker)) == "merged" and (Path(mine) / "more.txt").exists()
