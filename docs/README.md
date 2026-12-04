@@ -339,6 +339,25 @@ a production project's `projects/acme.toml` stays `preview`; the machine file re
   remote other than the named one, and compare `git config user.name` / `user.email` with the author it read; the project
   registers on the machine in `[projects.acme]` (`repo`, `key`) for the command to know it.
 
+## Installed versions
+
+The command does not run from the clone it delivers into: a merge there would change code under running steps. Each
+version of singlepane is the tree of one commit with its own venv under `~/.local/share/singlepane/versions/<commit>/`
+and is never changed after it was installed; `~/.local/share/singlepane/current` is a symlink to the one that runs, and
+the command (`~/.local/bin/singlepane`) is a symlink through it. `singlepane update` installs the clone's HEAD beside the
+running ones (the first install also puts the command in place); `--clone` names another clone.
+
+After every merge into the clone the versions came from, the next version is installed beside the running one, and
+`update.apply` (shipped `between_runs`; layered like every workflow setting) says when it becomes the running one:
+
+- `between_runs`: when singlepane is idle, checked by the tick (before anything else) and right after the merge. Idle
+  means no `events.hold` lock of any subject is held, no tick or `events run` pass holds its lock (the tick's own lock
+  does not count), and no board task of a live run is `running`. A switch is one atomic rename of `current` over the
+  old link.
+- `manual`: the version is installed and never switched to; `singlepane update --switch` switches (when idle).
+
+The three newest versions are kept; the running one and the waiting one are never removed.
+
 ## Tracker columns
 
 The project's `[statuses]` table (`projects/<name>.toml`) names the column slug per event, and the harness moves the

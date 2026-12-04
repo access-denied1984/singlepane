@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_adopt, queue_dispatch, queue_intents, queue_place, queue_rule, queue_sources, queue_store, report
+from .core import versions, card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_adopt, queue_dispatch, queue_intents, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -1184,6 +1184,30 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
     return len(handled)
 
 
+def update_apply(machine, repo=None):
+    """`update.apply` of the project whose repository is `repo` (default: the clone singlepane is installed from), else
+    the machine's."""
+    repo = repo or versions.source_of()
+    for project in machine.projects.values():
+        if repo is not None and Path(project.repo).resolve() == Path(repo).resolve():
+            return project.workflow.update.apply
+    return machine.workflow.update.apply
+
+
+def update_pass(machine, lock_fd=None):
+    """What the tick does first: the installed version that waits becomes the one the command runs when `update.apply`
+    is `between_runs` and singlepane is idle (the tick's own lock, `lock_fd`, does not count)."""
+    try:
+        switched = versions.apply_pending(list(machine.projects.values()), state_dir_of, update_apply(machine),
+                                          own_lock_fd=lock_fd)
+    except (OSError, ValueError, subprocess.SubprocessError, kanban_run.KanbanError) as error:
+        alarms.report(f"new version not switched to: {error}")
+        return None
+    if switched:
+        print(f"singlepane now runs version {switched[:12]}")
+    return switched
+
+
 def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, config_path=None):
     """One pass of everything the harness does by itself; every trigger (a board event, a timer, the owner) calls
     it, and a pass with nothing to do does nothing. First delivery (`kanban_run.sweep`: verify, push, PR, fix
@@ -1192,6 +1216,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     pass to a new process (`os.execv`): the modules loaded here may be gone or changed. `lock_fd` is the tick's lock
     (`--lock-fd`), kept across that exec. `config_path`: the machine file a retry scheduled by the pass reads."""
     if not dry_run:
+        update_pass(machine, lock_fd)
         try:                                   # a task blocked by hand keeps no worker (no hook runs for that block)
             workers.reconcile(owner_kanban, print, machine.workflow.limits.workers.grace,
                               machine.workflow.limits.workers.kill_wait)
@@ -1566,9 +1591,8 @@ def run_hook(args):
 
 
 def _sweep_lock_path():
-    """The lock file one tick at a time holds: `HARNESS_SWEEP_LOCK`, else ~/.local/state/harness/sweep.lock."""
-    named = os.environ.get("HARNESS_SWEEP_LOCK")
-    return Path(named) if named else Path.home() / ".local" / "state" / "harness" / "sweep.lock"
+    """The lock file one tick at a time holds (`versions.sweep_lock_path`)."""
+    return versions.sweep_lock_path()
 
 
 def _sweep_log_path():
@@ -1768,6 +1792,35 @@ def run_install(args):
         return 0
     # link plugins
     return (link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR)))
+
+
+def run_update(args, machine):
+    """`singlepane update`: installs the clone's HEAD as a version beside the running ones; the first install and
+    `--switch` also make it the one the command runs, when singlepane is idle (`update.apply = "manual"` switches only
+    with `--switch`)."""
+    clone = Path(args.clone) if args.clone else versions.source_of() or Path(__file__).resolve().parent.parent
+    if clone.parent.name == ".worktrees" and (clone / ".git").is_file():
+        print(f"{command_names.invoked()}: update from the main clone {clone.parent.parent}, not from a worktree", file=sys.stderr)
+        return 1
+    root, command, bin_dir = versions.default_root(), command_names.invoked(), pathinstall.user_bin()
+    first = versions.current(root) is None
+    try:
+        commit = versions.install(clone, root, bin_dir, command)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"{command}: version not installed: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
+        return 1
+    print(f"{command}: version {commit[:12]} installed")
+    apply = "between_runs" if args.switch or first else update_apply(machine, clone)
+    switched = versions.apply_pending(list(machine.projects.values()), state_dir_of, apply, root)
+    if versions.current(root):
+        target, stale = pathinstall.site_dirs()
+        pathinstall.write_pth(root / "current" / "src", target, stale)
+    if switched:
+        print(f"{command}: now runs version {switched[:12]}")
+    elif versions.pending(root):
+        print(f"{command}: still runs version {(versions.current(root) or 'none')[:12]}; "
+              f"{'`update.apply` is manual: switch with `update --switch`' if apply == 'manual' else 'singlepane is busy, the tick switches when it is idle'}")
+    return 0
 
 
 def link_gateway_hooks(hooks_dir):
@@ -2066,6 +2119,9 @@ def run(argv=None):
                          help="allow installation from a worktree instead of the main clone")
     install.add_argument("--plugins-dir", default=None,
                          help="path to the plugins source directory (default: ../plugins in the harness clone)")
+    update = commands.add_parser("update", help="install the clone's HEAD as a version of singlepane beside the running ones and switch to it")
+    update.add_argument("--switch", action="store_true", help="switch to the new version now (when singlepane is idle), whatever `update.apply` says")
+    update.add_argument("--clone", default=None, help="the clone to install from (default: the one the installed versions came from)")
     args = parser.parse_args(argv)
 
     # These need no machine configuration of their own (weekly-report hands its config on to `report`).
@@ -2095,6 +2151,8 @@ def run(argv=None):
                 print(f"harness: retro store not reachable: {error}", file=sys.stderr)
         tracker.load_plugins(machine.tracker_plugins)
         alarms.sink = notifier(machine)
+        if args.command == "update":
+            return run_update(args, machine)
         if args.command == 'item':
             return run_item_command(args, machine)
         if args.command == "kanban":

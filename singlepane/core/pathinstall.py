@@ -3,6 +3,7 @@
 The wrapper (named as the command that installed: ``singlepane`` or ``harness``) puts the clone on ``PYTHONPATH`` and
 runs ``python -P -m singlepane``; the ``.pth`` file makes ``import singlepane`` work
 from any directory. Both are rewritten only when their text differs; the ``.pth`` of the old name is removed.
+The same wrapper text runs the installed versions (core/versions.py), whose ``.pth`` names the ``current`` link.
 """
 import importlib.metadata
 import json
@@ -90,20 +91,27 @@ def _write(path, text, mode):
     return True
 
 
-def install_without_pip(clone, python, bin_dir, site_dir, stale_site_dir=None, command="singlepane"):
-    """Writes the wrapper named `command` and the .pth file, removes the old name's .pth file; returns the paths that
-    changed (none on a repeated run)."""
-    files = [(Path(bin_dir) / command, wrapper_text(clone, python, command), 0o755),
-             (Path(site_dir) / PTH_NAME, f"{clone}\n", 0o644)]
-    changed = [path for path, text, mode in files if _write(path, text, mode)]
+def write_pth(target, site_dir, stale_site_dir=None):
+    """Writes the .pth file naming `target` in `site_dir` and removes the .pth files of the old name and of the stale
+    site directory; returns the paths that changed."""
+    pth = Path(site_dir) / PTH_NAME
+    changed = [pth] if _write(pth, f"{target}\n", 0o644) else []
     site_dirs_ = [Path(site_dir)] + ([Path(stale_site_dir)] if stale_site_dir is not None else [])
     for directory in site_dirs_:
         for name in (OLD_PTH_NAME, PTH_NAME):
             stale = directory / name
-            if stale != files[1][0] and (stale.exists() or stale.is_symlink()):
+            if stale != pth and (stale.exists() or stale.is_symlink()):
                 stale.unlink()
                 changed.append(stale)
     return changed
+
+
+def install_without_pip(clone, python, bin_dir, site_dir, stale_site_dir=None, command="singlepane"):
+    """Writes the wrapper named `command` and the .pth file, removes the old name's .pth file; returns the paths that
+    changed (none on a repeated run)."""
+    wrapper = Path(bin_dir) / command
+    return ([wrapper] if _write(wrapper, wrapper_text(clone, python, command), 0o755) else []) \
+        + write_pth(clone, site_dir, stale_site_dir)
 
 
 def site_dirs():
