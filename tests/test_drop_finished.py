@@ -29,9 +29,10 @@ class DropFinished(unittest.TestCase):
 
     def test_drops_beside_enqueues_from_another_process_lose_no_enqueue(self):
         queue_intents.save(self.store, [card(n) for n in range(100, 140)], now=0.0)
-        enqueue = ("import sys; sys.path.insert(0, sys.argv[1])\nfrom singlepane.core import controls\n"
+        enqueue = ("import sys; sys.path.insert(0, sys.argv[1])\nfrom singlepane.core import queue_intents\n"
+                   "store = queue_intents.of_machine(sys.argv[2])\n"
                    "for n in range(60):\n"
-                   "    controls.update(sys.argv[2], queue=lambda q, n=n: q + [{'kind': 'card', 'project': 'p', 'number': n}])\n")
+                   "    queue_intents.update(store, lambda q, n=n: q + [{'kind': 'card', 'project': 'p', 'number': n}], now=0.0)\n")
         drop = ("import sys; sys.path.insert(0, sys.argv[1])\nfrom singlepane import cli\n"
                 "for n in range(100, 140):\n    cli.drop_finished(sys.argv[2], 'p', {n})\n")
         procs = [subprocess.Popen([sys.executable, "-c", code, ROOT, str(self.path)]) for code in (enqueue, drop)]

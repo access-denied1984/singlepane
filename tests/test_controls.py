@@ -131,8 +131,7 @@ if __name__ == "__main__":
 
 
 def test_a_card_entry_a_reaction_queued_keeps_its_mark(tmp_path):
-    path = tmp_path / 'controls.json'
-    controls.update(path, queue=[{'kind': 'card', 'project': 'a', 'number': 5, 'origin': 'reaction', 'x': 1},
-                                 {'kind': 'card', 'project': 'a', 'number': 6, 'origin': 'other'}])
-    assert controls.load(path)['queue'] == [{'kind': 'card', 'project': 'a', 'number': 5, 'origin': 'reaction'},
-                                            {'kind': 'card', 'project': 'a', 'number': 6}]
+    checked = list(controls.check_queue([{'kind': 'card', 'project': 'a', 'number': 5, 'origin': 'reaction', 'x': 1},
+                                         {'kind': 'card', 'project': 'a', 'number': 6, 'origin': 'other'}]))
+    assert checked == [{'kind': 'card', 'project': 'a', 'number': 5, 'origin': 'reaction'},
+                         {'kind': 'card', 'project': 'a', 'number': 6}]
