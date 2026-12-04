@@ -1091,7 +1091,7 @@ class GroupHead(BatchCase):
         run = self.run_of(9)
         self.assertEqual(len(run["tasks"]), 2)                           # the writer's task, as the route of qa:fail says
         body = next(json.loads(line)[json.loads(line).index("--body") + 1] for line in self.log.read_text().splitlines()
-                    if '"create"' in line and "route" in line)
+                    if '"create"' in line and "fix: the result of qa" in line)
         self.assertIn(BRANCH, body)
         self.assertIn(head, body)
         self.assertIn("B.1 #7", body)
