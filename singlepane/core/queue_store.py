@@ -243,10 +243,19 @@ class Store:
         since by someone else, and every other entry, stays."""
         gone = {e["id"] for e in written} - {e["id"] for e in before}
         wanted = {e["id"] for e in before}
+        written_by_id = {e["id"]: e for e in written}
 
         def change(entries):
             held = {e["id"]: e for e in entries if _is_intent(e)}
-            restored = [held.get(e["id"]) or dict(e) for e in before]
+            def back(prior):
+                current = held.get(prior["id"])
+                if current is None:
+                    return dict(prior)
+                # the write may have changed the payload of a kept intent: give it back unless someone changed it since
+                if current.get("payload") == written_by_id.get(prior["id"], {}).get("payload"):
+                    return {**current, "payload": prior.get("payload")}
+                return current
+            restored = [back(e) for e in before]
             added_since = [e for e in entries if _is_intent(e) and e["id"] not in gone and e["id"] not in wanted]
             entries[:] = [e for e in entries if not _is_intent(e)] + restored + added_since
         return self._change(change)
