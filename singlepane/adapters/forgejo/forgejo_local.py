@@ -104,11 +104,17 @@ class ForgejoBatch(ForgejoHandoff):
             ordered = flow.batch_order(epic, tasks)
             if any(item.task_id is None for item in ordered):
                 raise handoff.Refused(f"{epic.reference}: a subtask has no card ID, so no `Task:` line can name it")
+            head = self.delivering_head(ordered)
             members = tuple(handoff.Member(item.task_id, item.number, item.name, item.open,
-                                           not flow.qa_checkpoint(item) and bool(flow.qa_scenario(item)),
+                                           (item is head or not flow.qa_checkpoint(item)) and bool(flow.qa_scenario(item)),
                                            flow.claims.holder(item.number))
                             for item in ordered)
             return handoff.BatchView(epic.number, flow.batch_branch(epic), members, bool(flow.qa_scenario(epic)))
+
+    @staticmethod
+    def delivering_head(ordered):
+        """The last open card of the batch order delivers the group (`group_delivery.checker_of`)."""
+        return next((item for item in reversed(ordered) if item.open), ordered[-1] if ordered else None)
 
     def checkpoint_dependencies(self, number):
         with neutral(f"checkpoint dependencies of #{number}"):
@@ -137,7 +143,8 @@ class ForgejoBatch(ForgejoHandoff):
             return result
 
     def scenario(self, number):
-        """Final QA uses the epic and member scenarios in batch order, except scenarios assigned to a checkpoint."""
+        """Final QA uses the epic and member scenarios in batch order, except scenarios assigned to a member's checkpoint:
+        the group head runs no checkpoint of its own, so its scenario stays in the final QA."""
         with neutral(f"scenario of #{number}"):
             flow = self.flow
             tasks = flow.tasks()
@@ -145,9 +152,11 @@ class ForgejoBatch(ForgejoHandoff):
             if task is None:
                 raise handoff.Refused(f"no card #{number}")
             epic = flow.epic_of(task, tasks)
-            cards = [epic, *flow.batch_order(epic, tasks)] if epic is not None else [task]
+            ordered = flow.batch_order(epic, tasks) if epic is not None else []
+            cards = [epic, *ordered] if epic is not None else [task]
+            head = self.delivering_head(ordered)
             return "\n\n".join(f"### {card.label}\n" + "\n".join(flow.qa_scenario(card))
-                                for card in cards if (epic is None or not flow.qa_checkpoint(card))
+                                for card in cards if (epic is None or card is head or not flow.qa_checkpoint(card))
                                 and flow.qa_scenario(card))
 
     def settle(self, number, status, executor, hold=False):

@@ -270,6 +270,17 @@ class BatchPort(FlowCase):
         assert view is not None
         self.assertEqual([member.live for member in view.members], [False, True])
 
+    def test_the_group_head_checkpoint_stays_in_final_qa(self):
+        epic = self.add("E-0", "idea")
+        self.add("E-1", "ready", parent=epic,
+                 extra="\n## QA\nПроверить до удаления.\n\n## QA checkpoint\npre-retirement\n")
+        head = self.add("E-2", "ready", parent=epic,
+                        extra="\n## QA\nПроверить голову.\n\n## QA checkpoint\npre-retirement\n")
+        self.assertEqual(self.port().scenario(head), "### E-2\nПроверить голову.")
+        view = self.port().batch(head)
+        assert view is not None
+        self.assertEqual([member.live for member in view.members], [False, True])
+
     def test_the_last_card_is_ready_once_every_other_member_is_in_the_batch(self):
         from singlepane.core import delivery
         _, ids = self.batch("in-progress", "in-progress", "ready")
