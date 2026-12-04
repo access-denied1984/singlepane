@@ -6,7 +6,6 @@ edits and the harness reads on every pass.
   still has a `queue` key is reported by `doctor`; `check_queue` validates a queue the desktop tab sends.
 - `jobs`: what the agents do by themselves, each on or off (JOBS).
 - `approvals`: per action, `ask` (a question with buttons on the corkboard, the action waits) or `auto` (APPROVALS).
-- `stopped`: the board tasks `singlepane stop-all` stopped, so `singlepane start` resumes exactly those.
 - `skip`: cards the harness never takes from an epic, such as frontend cards (another team's area).
 
 When to take new cards and how many at once stay in the work mode (modes.py).
@@ -42,7 +41,7 @@ class ControlsError(Exception):
 
 
 def defaults():
-    return {"jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": [], "skip": [], "max_active": None,
+    return {"jobs": dict(JOBS), "approvals": dict(APPROVALS), "skip": [], "max_active": None,
             "policy": {"priority": list(POLICY["priority"]), "on_comment": POLICY["on_comment"]}}
 
 
@@ -63,6 +62,15 @@ def overrides(path):
         return {}
 
 
+def leftover_stopped(path):
+    """The `stopped` ids the removed Stop all left in the file, or None when it holds none (owner_stop.py unblocks them)."""
+    try:
+        value = json.loads(Path(path).read_text()).get("stopped")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, list) else None
+
+
 def load(path, project=None):
     """The controls in force: the file over the defaults; a missing or broken file gives the defaults."""
     out = defaults()
@@ -72,7 +80,6 @@ def load(path, project=None):
         return out
     out["jobs"].update({k: v for k, v in (stored.get("jobs") or {}).items() if k in JOBS})
     out["approvals"].update({k: v for k, v in (stored.get("approvals") or {}).items() if k in APPROVALS})
-    out["stopped"] = list(stored.get("stopped") or [])
     out["skip"] = list(stored.get("skip") or [])
     policy = stored.get("policy") or {}
     priority = policy.get("priority")
@@ -149,10 +156,13 @@ def check_policy(policy):
     return policy
 
 
-def update(path, *, jobs=None, approvals=None, stopped=None, skip=None, policy=None, project=None, reset=None, max_active=None):
+def update(path, *, jobs=None, approvals=None, skip=None, policy=None, project=None, reset=None, max_active=None):
     """Validates the change, merges it into the file and writes it atomically; a bad value writes nothing."""
     current = load(path)
     per_project = overrides(path)
+    left = leftover_stopped(path)
+    if left is not None:      # ids of the removed Stop all, kept until owner_stop.unblock_leftovers has run
+        current["stopped"] = left
     if project is not None and (not isinstance(project, str) or not project):
         raise ControlsError("project must be a non-empty name")
     if reset is not None and (project is None or not isinstance(reset, list)):
@@ -161,8 +171,8 @@ def update(path, *, jobs=None, approvals=None, stopped=None, skip=None, policy=N
                                                      ("policy", POLICY)) for name in names} | {"max_active"}
     if any(not isinstance(field, str) or field not in fields for field in (reset or [])):
         raise ControlsError("reset contains an unknown project field")
-    if project is not None and any(v is not None for v in (stopped, skip)):
-        raise ControlsError("stopped and skip are not per-project controls")
+    if project is not None and skip is not None:
+        raise ControlsError("skip is not a per-project control")
     if max_active is not None and (project is None or type(max_active) is not int or not 1 <= max_active <= modes.MAX_ACTIVE):
         raise ControlsError(f"max_active requires a project and an integer from 1 to {modes.MAX_ACTIVE}")
     if any(value is not None and not isinstance(value, dict) for value in (jobs, approvals)):
@@ -188,8 +198,6 @@ def update(path, *, jobs=None, approvals=None, stopped=None, skip=None, policy=N
         if name not in APPROVALS or value not in CHOICES:
             raise ControlsError(f"approval {name!r} is one of {', '.join(APPROVALS)} and is ask or auto")
         target["approvals"][name] = value
-    if stopped is not None:
-        current["stopped"] = sorted(set(stopped))
     if skip is not None:
         current["skip"] = check_skip(skip)
     if policy is not None:

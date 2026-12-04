@@ -417,6 +417,20 @@ class Routes(unittest.TestCase):
         self.board_set("t_2", "done", runs=[completed("c1", "fine", summary="Fine.")])
         self.assertEqual(self.deliver(), "PR_OPEN")                          # the retried review's verdict follows its route
 
+    def test_a_pending_route_to_a_role_the_graph_lacks_is_dropped_with_one_alarm_and_delivery_goes_on(self):
+        s = self.start()
+        kanban_run.write(self.state_dir, s, route_wait={"role": "qa", "task": "t_9", "source": "t_1", "origin": "t_1"})
+        self.board_set("t_1", "done", runs=[completed("reviewer", "go", summary="Fine.")])
+        reports = []
+        with mock.patch.object(kanban_run.alarms, "report", reports.append):
+            self.assertEqual(self.deliver(), "PR_OPEN")
+            self.assertEqual(self.deliver(), "PR_OPEN")
+        self.assertEqual(len(reports), 1)
+        self.assertIn("nt-7", reports[0])
+        self.assertIn("qa", reports[0])
+        self.assertIsNone(self.state()["route_wait"])
+        self.assertEqual(len(self.opened), 1)
+
     def test_a_worker_that_completes_with_done_goes_to_the_reviewer_by_its_route(self):
         self.start()
         self.board_set("t_1", "done", runs=[completed("worker", "done", summary="Done.")])

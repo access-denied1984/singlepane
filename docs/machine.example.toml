@@ -92,7 +92,7 @@ colleagues = "en"     # PR texts and replies
 # max_crash_unblocks = 3
 # max_retries = 3
 # [defaults.workflow.limits.workers]
-# grace = 10.0                     # seconds after SIGTERM (machine-wide stop-all and reconcile use the machine's value)
+# grace = 10.0                     # seconds after SIGTERM (the machine-wide reconcile uses the machine's value)
 # kill_wait = 5.0
 # [defaults.workflow.limits.run_events]
 # ignored_kept = 20
@@ -100,6 +100,10 @@ colleagues = "en"     # PR texts and replies
 # gap_factor = 2
 # [defaults.workflow.limits.queue]
 # order_fallback = "number"        # number | created
+# [defaults.workflow.delivery]
+# grouping = "epic"                # epic: a card merges into the group branch of its epic | none: one card per delivery
+# [defaults.workflow.grouping]
+# order = "epic"                   # the order members merge into the group branch: epic (the epic's blocker order) | number
 # [defaults.workflow.queue]        # core/queue_rule.py: what starts when a slot frees
 # rule = "kinds_then_order"
 # kinds = ["pr_fix", "comment_reply", "colleague_review", "card", "epic"]   # a kind left out never starts
@@ -108,6 +112,7 @@ colleagues = "en"     # PR texts and replies
 # sources = ["card", "epic", "pr_fix"]   # kinds the detections add entries for
 # [defaults.workflow.merge]        # shown only, until the merge condition reads it
 # mode = "ask"
+# after_merge = []                 # event roles that run, in order, on the merged target; a negative verdict follows the role's route
 
 # One table per project whose cards this machine runs (`singlepane kanban start <project> <number>`).
 [projects.study-app]

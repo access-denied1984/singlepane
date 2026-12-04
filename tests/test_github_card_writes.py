@@ -246,11 +246,11 @@ def test_block_that_already_holds_writes_nothing():
     assert server.sent == []
 
 
-def test_block_with_a_lost_answer_is_read_back_as_applied():
+def test_block_with_a_lost_answer_is_read_back_and_reported_partial():
     server = Server().add(issue(1), issue(2))
     server.lose.add(("POST", f"{ISSUES}/1/dependencies/blocked_by"))
-    make(server).block(2, 1)
-    assert server.blocked_by[1] == [2]
+    assert failure(lambda: make(server).block(2, 1)).write == "partial"
+    assert server.blocked_by[1] == [2] and len(server.sent) == 1
 
 
 def test_block_refuses_a_card_that_blocks_itself_and_a_missing_card():

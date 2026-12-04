@@ -2,8 +2,10 @@
 import fcntl
 import functools
 import json
+import re
 import sqlite3
 import subprocess
+from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -156,6 +158,76 @@ def subjects(run):
     return [f"run:{run['id']}"] + ([f"pr:{number}"] if number else [])
 
 
+HANDOFFS = ('review_requested', 'completed')
+
+
+def _block_answer(task, body):
+    return re.search(rf'harness:blocked:{re.escape(task)}(?![\w-])', body) is not None
+
+
+SERVICE_COMMENTS = {'Specified — updated ': 'specified', 'Invalidated: ancestor ': 'descendant_invalidated'}
+
+
+
+def _service_kind(body):
+    return next((kind for prefix, kind in SERVICE_COMMENTS.items() if body.startswith(prefix)), None)
+
+
+def _fits(payload, author, body):
+    """Whether a written comment fits the payload of the `commented` event at its position (author and length)."""
+    try:
+        data = json.loads(payload) if payload else None
+    except ValueError:
+        return False
+    return data is None or (str(data.get('author', '')).strip() == author and data.get('len', len(body)) >= len(body))
+
+
+def _placed(conn, task, comments):
+    """The task's events and the event of each comment. Times have one-second resolution, so a comment is placed among
+    the events by order. The board appends one `commented` event (author, length) in the transaction of a comment
+    written by `add_comment`; its own service comments (a triage specification, the invalidation of a descendant) are
+    inserted without it and are recorded by a `specified` or `descendant_invalidated` event. A comment with the text of
+    a service comment is one only when the events confirm it and the other comments then pair with the `commented`
+    events; a plain comment may start with the same words. The readings are counted by walking the comments in order
+    against the `commented` events without recursion (a state is the event and the service comments of each kind taken
+    so far), so any number of comments is handled. When more than one reading fits, or none, no comment is placed."""
+    rows = conn.execute('SELECT id, kind, payload FROM task_events WHERE task_id = ? ORDER BY id', (task,)).fetchall()
+    events = [(ident, kind) for ident, kind, _ in rows]
+    posted = [(ident, payload) for ident, kind, payload in rows if kind == 'commented']
+    confirmed = Counter(kind for _, kind, _ in rows)
+    kinds = list(SERVICE_COMMENTS.values())
+    # layer i maps a state (j, taken) to [number of readings capped at 2, previous state, event or None]
+    layer = {(0, (0,) * len(kinds)): [1, None, None]}
+    layers = [layer]
+    for _, author, body, _ in comments:
+        nxt = {}
+        kind = _service_kind(body)
+        for state, (count, _, _) in layer.items():
+            j, taken = state
+            steps = []
+            if j < len(posted) and _fits(posted[j][1], author, body):
+                steps.append(((j + 1, taken), posted[j][0]))
+            if kind and taken[kinds.index(kind)] < confirmed[kind]:
+                at = kinds.index(kind)
+                steps.append(((j, taken[:at] + (taken[at] + 1,) + taken[at + 1:]), None))
+            for target, event in steps:
+                entry = nxt.setdefault(target, [0, state, event])
+                entry[0] = min(2, entry[0] + count)
+        layer = nxt
+        layers.append(layer)
+    ends = [state for state in layer if state[0] == len(posted)]
+    if sum(layer[state][0] for state in ends) != 1:
+        return events, {}
+    state = ends[0] if layer[ends[0]][0] == 1 else next(st for st in ends if layer[st][0] == 1)
+    placed = {}
+    for i in range(len(comments), 0, -1):
+        _, state_before, event = layers[i][state]
+        if event is not None:
+            placed[comments[i - 1][0]] = event
+        state = state_before
+    return events, placed
+
+
 def collect_runs(store, runs, db):
     for run in runs:
         if run['phase'] in FINISHED:
@@ -163,15 +235,29 @@ def collect_runs(store, runs, db):
         subject = f"run:{run['id']}"
         try:
             records = []
+            answered = {}
             with closing(sqlite3.connect(Path(db).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as conn:
                 for task in run.get('tasks', []):
-                    for ident, author, body, created in conn.execute(
-                            "SELECT id, author, body, created_at FROM task_comments WHERE task_id = ? AND body LIKE 'Owner decision:%' ORDER BY id", (task,)):
+                    comments = conn.execute('SELECT id, author, body, created_at FROM task_comments WHERE task_id = ? ORDER BY id', (task,)).fetchall()
+                    events = placed = None
+                    for ident, author, body, created in comments:
                         if body.startswith('Owner decision:'):
+                            if _block_answer(task, body):
+                                if events is None:
+                                    events, placed = _placed(conn, task, comments)
+                                handoff = next(((i, kind) for i, kind in events if i > placed.get(ident, len(events) and events[-1][0]) and kind in HANDOFFS), None)
+                                if handoff:
+                                    answered[f"decision:{task}:{ident}"] = f'{handoff[1]}, событие {handoff[0]} на задаче {task}'
                             records.append(dict(id=f"decision:{task}:{ident}", subject=subject, source='decision',
                                                 ref=f"board:{task}", thread=None, author=author, text=body,
                                                 created_at=datetime.fromtimestamp(created, timezone.utc).isoformat()))
             store.collect(subject, records, complete=True, unreadable=False)
+            if answered:
+                open_ids = {i['id'] for i in store.read(subject)['items'] if i['status'] == 'open'}
+                for ident, evidence in answered.items():
+                    if ident in open_ids:
+                        store.mark(subject, ident, 'done', f'Ответ на вопрос о блокировке; после него задача сдана: {evidence}',
+                                   by='action:block-answer')
         except (sqlite3.Error, OSError, ValueError) as error:
             store.set_unreadable(subject)
             raise ReadError(f"{subject}: {error}") from error

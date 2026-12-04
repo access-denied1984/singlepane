@@ -29,6 +29,14 @@ gap_factor = 2                   # a gap over this many intervals between two pa
 [presets.default.limits.queue]
 order_fallback = "number"        # a card the tracker gives no rank is ordered by: number | created
 
+# Delivery grouping (core/group_delivery.py): `epic` merges a card into the group branch of its epic, `none` keeps one card per delivery.
+[presets.default.delivery]
+grouping = "epic"                # epic | none
+
+# The order the members of a group merge into its branch: the epic's order (its blockers, ties by number) or the card number.
+[presets.default.grouping]
+order = "epic"                   # epic | number
+
 # The queue rule (core/queue_rule.py): what starts when a slot frees.
 [presets.default.queue]
 rule = "kinds_then_order"        # the rule that picks the entry (the machine's value is the one in force)
@@ -45,6 +53,7 @@ approver = "run"                 # github: GitHub's reviews | run: the run's rol
 requires = [["reviewer:go"], ["orchestrator:accept"]]   # OR of AND-groups of role:verdict
 after_push = "keep_if_clean_base_merge"                 # reset | keep_if_clean_base_merge
 on_reset = "reviewer:delta"                             # owner | <role>:delta | <role>:full
+after_merge = []                                        # event roles that run, in order, on the merged target
 
 # The roles of a preset (settings/roles.py reads the format). A machine file's or harness.toml's
 # `[role_presets.<name>.<role>]` replaces the preset of the same name; a project with no preset of its own uses
@@ -87,3 +96,7 @@ on_limit = "owner"
 # What happens to a stand lease whose status or release the stand does not confirm (ports/stand_leases.py).
 [presets.default.stand]
 on_unknown = "owner"             # owner: an owner item with the lease evidence (role targets come with the role routes)
+
+# What the owner's Stop does to the runs that already work for the project (the queue's `intake` is set off either way).
+[presets.default.stop]
+running = "finish"               # finish: running runs end by themselves | stop: they are ended through the single-card stop

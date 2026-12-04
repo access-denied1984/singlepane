@@ -2,7 +2,7 @@
 
     shipped preset  <  the machine's `[defaults.workflow]`  <  the project's `[workflow]`
 
-A layer is a table of `limits.<group>.<key>` and `merge.<key>` values; the project's (and the machine's) table may also
+A layer is a table of `limits.<group>.<key>`, `delivery.<key>`, `grouping.<key>` and `merge.<key>` values; the project's (and the machine's) table may also
 name `preset = "<name>"`, the shipped preset the layers above it override. The presets are `defaults/workflow.toml`.
 Every key has one entry in `SCHEMA` (its check); an unknown key or a value of the wrong type stops the load with the layer
 and the key in the message. Each effective value remembers the layer it came from (`Workflow.layer`).
@@ -14,9 +14,13 @@ and the key in the message. Each effective value remembers the layer it came fro
     `limits.run_events.*`  core/run_events.py: the ignored events a run remembers
     `limits.reconcile.*`   the sleep gap of the reconcile pass
     `limits.queue.*`       the order of a card the tracker gives no rank
+    `delivery.grouping`    core/group_delivery.py: `epic` merges a card into its epic's group branch, `none` delivers each card alone
+    `grouping.order`       core/group_delivery.py: the order members merge into a group branch: `epic` (the epic's blocker order) | `number`
     `queue.*`              core/queue_rule.py: the rule that picks what starts when a slot frees, and its kinds, tiebreak,
                            intake and sources
     `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
+    `stop.running`         cli.py: what the owner's Stop does to running runs of the project: `finish` lets them end, `stop`
+                           ends them through the single-card stop
     `stand.*`              core/stand_route.py: who hears of a stand lease the stand cannot confirm (`on_unknown`: a
                            workflow target; `owner` today, role targets come with the role routes)
 """
@@ -97,6 +101,15 @@ def on_reset(value):
     return value
 
 
+def role_names(value):
+    """The roles of a list (`merge.after_merge`), in order; their existence is the configuration's check
+    (`config.check_after_merge`), the roles of the project being unknown here."""
+    bad = ValueError(f"a list of role names such as [\"auditor\"], not {value!r}")
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise bad
+    return tuple(value)
+
+
 def name_list(names, what, empty=False):
     """A list of distinct names out of `names` (non-empty unless `empty`)."""
     def check(value):
@@ -120,6 +133,8 @@ SCHEMA = {
     "limits.run_events.ignored_kept": integer(1),
     "limits.reconcile.gap_factor": seconds(0, positive=True),
     "limits.queue.order_fallback": choice("number", "created"),
+    "delivery.grouping": choice("epic", "none"),
+    "grouping.order": choice("epic", "number"),
     "queue.rule": choice(*queue_rule.RULES),
     "queue.kinds": name_list(queue_rule.KIND_NAMES, "kinds"),
     "queue.tiebreak": choice(*queue_rule.TIEBREAKS),
@@ -130,7 +145,9 @@ SCHEMA = {
     "merge.requires": requires,
     "merge.after_push": choice("reset", "keep_if_clean_base_merge"),
     "merge.on_reset": on_reset,
+    "merge.after_merge": role_names,
     "stand.on_unknown": choice("owner"),
+    "stop.running": choice("finish", "stop"),
 }
 PATHS = tuple(SCHEMA)
 SECTIONS = {".".join(path.split(".")[:n]) for path in PATHS for n in range(1, len(path.split(".")))}
@@ -161,7 +178,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "queue", "merge", "stand"):
+        for root in ("limits", "delivery", "grouping", "queue", "merge", "stand", "stop"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):

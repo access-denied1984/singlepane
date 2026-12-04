@@ -159,6 +159,40 @@ replaced by it, which is how a production project is enabled (a machine-file cha
 - A tracker plugs in by `handoff_port(project)` (`look`, `claim`, `release`, `finish`; `forgejo_local.py` is the Forgejo
   adapter, independent of the planning adapter); a tracker without it cannot run a local delivery.
 
+## Delivery grouping
+
+Whether the cards of an epic are delivered as a group is a workflow setting (`singlepane workflow show`; layers as for the
+other workflow keys: the shipped preset, `[defaults.workflow]`, the project's `[workflow]`):
+
+- `[workflow.delivery] grouping = "epic" | "none"` (default `epic`). `epic`: a member attempt is merged into the epic's
+  group branch. `none`: one card per delivery; no group, no group branch (`local_delivery.batch_of` returns no batch).
+- `[workflow.grouping] order = "epic" | "number"` (default `epic`): the order members merge into the group branch, the
+  epic's order (its blockers, ties by number) or the card number. A member whose earlier open member is not in the group
+  yet waits; a closed member does not hold the next. With `number`, blockers among the open cards that contradict the
+  card numbers would make the members wait for each other, so such a group is refused before any merge (a closed
+  blocker is not compared): keep the two in agreement. The open card last in the merge order delivers the group.
+
+The member merge (`group_delivery.merge_member`, run by `local_delivery.merge_into_group`) takes the group's own lock
+(`<git-common-dir>/group-locks/group-<branch>.lock`), then: the group head must be an ancestor of the member's head and
+equal to the expected head when the caller names one; the ref moves by `update-ref <ref> <new> <old>`, so a head that moved
+meanwhile moves nothing; membership is read back from the ref (`in_group`); no status is written. A member of another group
+and a group whose branch is checked out in a worktree are refused. A group head that went ahead of the member goes back to
+the member's worker as a merge of the group branch into the member's branch.
+
+The group head is delivered by its last card (the open card last in the merge order) through the ordinary
+`kanban_run.deliver`, from its worktree on the group branch, once every other member is in the group or closed
+(`local_delivery.group_problems`): the commits above the target carry a member's `Task:` line; the project check runs
+once on the head; `[merge] requires` is read on the group head like on a PR head (`local_delivery.group_condition`,
+`approver = run`: a result counts for the head it names, a head that moved gets `after_push` and `on_reset` once); the
+project's table of deliveries decides `plain`, `before` (the step `qa` on the head, the merge after its `pass`) or
+`after` (the owner's Yes before the merge, the step after it) for the whole group (a QA block of the epic or any card).
+The merge is one `--no-ff` merge of the checked SHA under `integration.lock`, with the group ref read again inside it: a
+ref that moved merges nothing and the new head is checked. A negative result of a checking role (not the writer or the
+reviewer, whose results are routed when their board task is read) follows that role's `on.<verdict>` route with the group
+head and its cards as findings, once per result. After the merge the roles of `merge.after_merge` run as for any run, and
+the cards are finished in the group's order. A group that keeps checkpoints of retired members is still delivered by
+`local_delivery.deliver_batch`.
+
 ## Local delivery of a batch
 
 An epic is a card that has subtasks, not a status: its own status follows them (`idea` before any is started, `in-progress` once one is started or closed, `done` and closed when everything it waits for is closed; `Workflow.settle`). A batch is an epic: its subtasks are the members, and the order is the Forgejo `blocks` relations (ties by number); the
@@ -217,7 +251,7 @@ a production project's `projects/acme.toml` stays `preview`; the machine file re
 `controls.json` and the work mode; nothing else changes.
 
 - Back to the manual path: take the project's queue intents out of the queue store (`singlepane controls set '{"queue": [...]}'`, or `singlepane stop`) and wait for the
-  active runs (`singlepane kanban list`) or stop them (`singlepane stop-all`, `singlepane start` to resume); the cards, the
+  active runs (`singlepane kanban list`) or stop them (`stop.running = "stop"` and `singlepane stop`); the cards, the
   claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,
   `kanban sweep`). A project of another delivery keeps its own path.
 - The push rules of a hook: `singlepane project-setting <project> remote` prints the remote's name (an empty line: none, a
@@ -382,9 +416,11 @@ project repository's events with `If-None-Match`; an unchanged feed answers 304,
 rate limit, and a changed one runs `singlepane hook board-done` (one tick under its lock). The interval is GitHub's
 `X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and
 spent the limit. Stop it with `systemctl --user disable --now harness-watch`.
-`singlepane stop` pauses new cards; `singlepane stop-all` also blocks every live board task with
-the owner's reason (no corkboard pin, no orchestrator wake-up) and `singlepane start` resumes exactly those and the
-mode before the stop. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
+`singlepane stop` sets `[queue] intake = off` in the machine file (the machine's `[defaults.workflow.queue]` and each
+project table of the file that sets `intake`) and `singlepane start` sets it back to `on`. What running work does is the
+project's `[stop] running`: `finish` (default) lets running runs end, `stop` ends them through the single-card stop
+(`core/workers.py`). There is no Stop all: a board task is never blocked by Stop. Tasks the old Stop all left blocked
+with its reason are unblocked once by the next tick (or `start`) and the `stopped` field of `controls.json` is dropped. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
 
 ## Work modes
 
