@@ -3176,6 +3176,21 @@ class StoredStandRoute(unittest.TestCase):
             kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", record, self.project)
             self.assert_cleared_once()
 
+    def test_a_run_of_another_project_in_the_same_state_directory_keeps_its_route_on_load_accept_and_base_merge(self):
+        from dataclasses import replace
+        self.shipped_roles()
+        route = self.stand_route()
+        self.stored(route_start=route)
+        other = replace(self.project, name="other")        # a second project on the same repository: the same state directory
+        self.assertNotEqual(other.name, self.file()["project"])
+        record = {"commit": "c" * 40, "parents": ["p1", "b1"], "conflicts": False, "regenerated": False,
+                  "base": "master", "base_head": "b1", "at": "2026-12-03T10:00:00Z"}
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", other)["route_start"], route)
+        kanban_run.accept_head(self.state_dir, "nt-sync96", "a" * 40, other)
+        kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", record, other)
+        stored = self.file()
+        self.assertEqual((stored["route_start"], "history" in stored), (route, False))
+
 
 if __name__ == "__main__":
     unittest.main()

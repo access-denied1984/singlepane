@@ -166,7 +166,10 @@ def identity(project, kind, *, run_id, branch, card=None, parent_run=None, pr_nu
 def stand_route_fields(s, project):
     """The fields that clear a route of the run `s` to a role holding a stand in the graph of `project`, when the run
     ends no card (`replaces_with_delivery`: a sync or a fix run); empty when it holds none. A route of this kind
-    written before that rule would start a check the run has no card for."""
+    written before that rule would start a check the run has no card for. The graph is the run's own: a run of another
+    project (two projects may share a repository, so a state directory) is not judged by this one's."""
+    if s.get("project") not in (None, project.name):
+        return {}
     named = [key for key in ("route_start", "route_wait")
              if (s.get(key) or {}).get("role") and replaces_with_delivery(project, s, s[key]["role"])]
     if not named:
@@ -2756,8 +2759,8 @@ def accept_head(state_dir, run_id, head, project=None):
 
 def store_base_merge(state_dir, branch, record, project=None):
     """A base merge singlepane made on `branch`, recorded on every run of that branch: the run that watches the PR is
-    not the one that made the merge. The runs of one state directory are the runs of one project, so `project` is the
-    graph each of them follows when it is loaded."""
+    not the one that made the merge. A state directory may hold runs of several projects that share a repository:
+    `project` clears a stand route only of the runs it owns."""
     for path in run_files(state_dir):
         try:
             found = json.loads(path.read_text())
