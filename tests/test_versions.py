@@ -740,3 +740,88 @@ def test_a_tick_from_an_installed_version_does_not_restart_when_the_clone_moves(
     assert cli.own_checkout(None) == "/the/clone"
     monkeypatch.setattr(versions, "own_version", lambda root=None: "abc")
     assert cli.own_checkout(None) is None
+
+
+# ─── the real CtrlN adapter and a real start over ───────────────────────────
+
+def ctrln_source():
+    """The checkout of the CtrlN adapter package: `SINGLEPANE_CTRLN_SRC`, else `singlepane-ctrln` beside this repository
+    (or beside the main checkout when this is a worktree)."""
+    named = os.environ.get("SINGLEPANE_CTRLN_SRC")
+    found = [Path(named)] if named else [base / "singlepane-ctrln" for base in REPO.parents[:3]]
+    return next((path for path in found if (path / "singlepane_ctrln" / "__init__.py").is_file()), None)
+
+
+CTRLN_BUILD = (
+    "import sys, json; from pathlib import Path; from types import SimpleNamespace; import singlepane\n"
+    "from singlepane.ports import tracker\n"
+    "tracker.load_plugins([sys.argv[1]])\n"
+    "Path(sys.argv[2]).write_text('key')\n"
+    "found = tracker.build(SimpleNamespace(name='p', tracker='ctrln', token_file=sys.argv[2], project_id='x', api='http://127.0.0.1:1', tracker_public=False))\n"
+    "print(json.dumps([type(found).__name__, type(found).__module__, singlepane.__file__, found.project_id]))\n")
+
+
+def build_ctrln_in(root, commit, tmp_path, source):
+    version = Path(root) / "versions" / commit
+    done = subprocess.run([str(version / "venv" / "bin" / "python"), "-P", "-c", CTRLN_BUILD, str(source / "singlepane_ctrln"), str(tmp_path / "key")],
+                          capture_output=True, text=True, cwd=tmp_path, env={"PATH": os.environ["PATH"], "PYTHONPATH": str(version / "src")})
+    assert done.returncode == 0, done.stderr
+    import json
+    return json.loads(done.stdout)
+
+
+def install_two_versions(tmp_path, root=None):
+    """The repository's HEAD installed and switched to, then the next commit of a clone of it installed beside it."""
+    root, bin_dir = root or tmp_path / "share", tmp_path / "bin"
+    first = versions.install(REPO, root, bin_dir, "singlepane")
+    versions.switch(root, first, bin_dir, "singlepane")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(REPO), str(clone)], check=True, capture_output=True)
+    git(clone, "commit", "-q", "--allow-empty", "-m", "next")
+    second = versions.install(clone, root, bin_dir, "singlepane", python=str(root / "current" / "venv" / "bin" / "python"))
+    assert second != first
+    return root, bin_dir, first, second
+
+
+def test_the_real_ctrln_adapter_is_built_by_the_installed_version_and_by_the_next_one_after_the_switch(tmp_path):
+    source = ctrln_source()
+    if source is None:
+        pytest.skip("the CtrlN adapter checkout is not here: set SINGLEPANE_CTRLN_SRC to its folder")
+    root, bin_dir, first, second = install_two_versions(tmp_path)
+    for commit in (first, second):
+        if commit == second:
+            versions.switch(root, second, bin_dir, "singlepane")
+        name, module, where, project_id = build_ctrln_in(root, commit, tmp_path, source)
+        assert (name, module, project_id) == ("Ctrln", "singlepane_ctrln.client", "x")
+        assert where.startswith(str(root / "versions" / commit))
+
+
+TRACE_PLUGIN = (
+    "import os, sys\n"
+    "import singlepane\n"
+    "with open(os.environ['TRACE_FILE'], 'a') as trace:\n"
+    "    trace.write(f'{os.getpid()} {singlepane.__file__} {\" \".join(sys.argv[1:])}\\n')\n")
+
+
+def test_a_real_reconcile_switches_and_the_new_version_goes_on_with_the_same_process_lock_and_config(tmp_path):
+    home = tmp_path / "home"
+    (home / ".hermes").mkdir(parents=True)
+    root, bin_dir, first, second = install_two_versions(tmp_path, root=home / ".local" / "share" / "singlepane")     # where the command looks
+    config_repo = tmp_path / "config"
+    (config_repo / "projects").mkdir(parents=True)
+    (config_repo / "harness.toml").write_text("")
+    (tmp_path / "trace.py").write_text(TRACE_PLUGIN)
+    machine = tmp_path / "machine.toml"
+    machine.write_text(f'config_repo = "{config_repo}"\ntrackers = ["{tmp_path / "trace.py"}"]\n[pools.c]\nclient = "claude"\n')
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TRACE_FILE": str(tmp_path / "trace"), "HARNESS_SWEEP_LOCK": str(tmp_path / "locks" / "sweep.lock"),
+           "HARNESS_SWEEP_LOG": str(tmp_path / "sweep.log")}
+    done = subprocess.run([str(bin_dir / "singlepane"), "--config", str(machine), "reconcile"], capture_output=True, text=True, cwd=tmp_path,
+                          env=env, timeout=120)
+    assert "reconcile crashed" not in done.stdout + done.stderr, done.stdout + done.stderr       # the new version ran the pass
+    lines = [line.split(" ", 2) for line in (tmp_path / "trace").read_text().splitlines()]
+    # the plugin the machine file lists ran twice, in one process: under the old version, then under the new one
+    assert len(lines) == 2 and lines[0][0] == lines[1][0], done.stdout + done.stderr
+    assert lines[0][1].startswith(str(root / "versions" / first)) and lines[1][1].startswith(str(root / "versions" / second))
+    assert all(f"--config {machine}" in line[2] and "reconcile" in line[2] for line in lines)
+    assert f"now runs version {second[:12]}" in done.stdout and "already running" not in done.stdout
+    assert versions.current(root) == second
