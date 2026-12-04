@@ -2433,6 +2433,7 @@ def run(argv=None):
     update.add_argument("--switch", action="store_true", help="switch to the new version now (when singlepane is idle), whatever `update.apply` says")
     update.add_argument("--clone", default=None, help="the clone to install from (default: the one the installed versions came from)")
     args = parser.parse_args(argv)
+    handover.use(args.config)       # the engine's machine file is the one beside this command's machine file
     invoked_with[:] = list(sys.argv[1:] if argv is None else argv)
     if args.command in ("tick", "reconcile") and not getattr(args, "dry_run", False) \
             or (args.command == "events" and args.action == "run"):

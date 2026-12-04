@@ -37,6 +37,7 @@ def no_machine_handover(monkeypatch):
     tests/test_handover.py reads a temporary one."""
     from singlepane.core import handover
     monkeypatch.setattr(handover, "tables", lambda machine_file=None: {})
+    monkeypatch.setattr(handover, "current", None)      # a command run by a test names its config; it must not outlive the test
 
 
 @pytest.fixture(autouse=True)

@@ -68,3 +68,40 @@ def test_the_event_inbox_leaves_the_events_of_a_handed_over_repository(machine, 
     limits = __import__("singlepane.settings.workflow", fromlist=["build"]).build().limits.events
     events.dispatch([state], handlers, limits_of=lambda _: limits, now=lambda: 1_800_000_000.0)
     assert seen == ["kept"]
+
+
+# ---- the machine file of the command
+
+@pytest.fixture
+def elsewhere(tmp_path, monkeypatch):
+    """The default machine folder (HOME) hands nothing over; a machine file elsewhere (`--config`) hands `handed` over."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(handover, "tables", handover.read_tables)
+    monkeypatch.setattr(handover, "current", None)
+    folder = tmp_path / "other"
+    folder.mkdir()
+    (folder / "machine.toml").write_text("")
+    (folder / "engine.toml").write_text('[repositories.handed]\nengine = "new"\n')
+    return folder / "machine.toml"
+
+
+def test_the_reader_takes_the_machine_file_the_command_uses(elsewhere):
+    assert not handover.handed_over("handed")               # no machine file named: the default folder, which hands nothing over
+    handover.use(elsewhere)
+    assert handover.handed_over("handed") and not handover.handed_over("kept")
+
+
+def test_the_old_queue_with_a_config_elsewhere_does_not_start_a_handed_over_repository(elsewhere, tmp_path):
+    handover.use(elsewhere)
+    store = queue_store.Store(tmp_path / "queue.json")
+    store.add("card", "handed", 1, {"n": 1}, now=1.0)
+    started = []
+    facts = queue_rule.Facts(settings={}, machine_limit=5, project_limits={})
+    queue_dispatch.Filler(store, facts, lambda entry: started.append(entry["project"]) or "run", clock=lambda: 10.0).fill()
+    assert started == []
+
+
+def test_every_command_names_its_config_to_the_reader(elsewhere, capsys):
+    from singlepane import cli
+    cli.run(["--config", str(elsewhere), "engine", "settings", "show", "handed"])
+    assert handover.handed_over("handed")
