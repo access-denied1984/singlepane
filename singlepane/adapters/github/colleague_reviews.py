@@ -3,8 +3,8 @@
 The review agent (cron `pr-review-colleagues`) posts nothing: it writes the draft and registers it with
 `singlepane review-draft`, which keeps it in a pending file. Each tick asks the owner through approvals.gate (a Yes/No
 question on the corkboard, or at once when he set `auto`): a Yes posts exactly the drafted review, at the head it
-was written for; a No or a dismissed question drops it; a PR whose head moved drops the stale draft unposted (the
-agent reviews the new head on its next run).
+was written for; a No or a dismissed question drops it; a PR whose head moved drops the stale draft unposted and tells the owner (the
+agent reviews the new head on its next run). `review-draft` takes only the full 40-character SHA of the current head.
 
 A draft is JSON: `{"event": "APPROVE" | "REQUEST_CHANGES" | "COMMENT", "body": str,
 "comments": [{"path", "line", "body"}]}`, lines on the new side of the diff.
@@ -17,6 +17,7 @@ true when the review is read back from GitHub at the reviewed head. The history 
 """
 import hashlib
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -104,6 +105,22 @@ def add(state, *, repo, pr, sha, review_file, author, title, summary, origin=Non
     return attempt
 
 
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def head_problem(repo, pr, sha):
+    """Why a draft cannot be keyed by `sha`: it must be the PR's current head as the full 40-character SHA; None if fine."""
+    if not FULL_SHA.fullmatch(sha):
+        return f"--sha must be the full 40-character head SHA, got {sha!r}"
+    try:
+        head = gh_head(repo, pr)
+    except (subprocess.CalledProcessError, OSError) as error:
+        return f"cannot read the head of PR #{pr}: {error}"
+    if head != sha:
+        return f"--sha {sha} is not the current head of PR #{pr}: {head}"
+    return None
+
+
 def payload(sha, review):
     if review.get("event") not in EVENTS:
         raise ValueError(f"unknown review event {review.get('event')!r}")
@@ -124,6 +141,7 @@ def run(state, gate, head_of, post, notify, *, projects, controls_path, confirm=
         found_head = head_of(item["repo"], pr)
         if found_head != sha:
             record(history, item, state="stale_head", found_head=found_head)
+            notify(say("review_stale", pr=pr, author=item["author"], stored=sha, found=found_head))
             continue
         try:
             review = json.loads(Path(item["review_file"]).read_text())

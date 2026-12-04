@@ -1772,6 +1772,10 @@ def run(argv=None):
         if args.command == "events":
             return run_events_command(args, machine)
         if args.command == "review-draft":
+            problem = colleague_reviews.head_problem(args.repo, args.pr, args.sha)
+            if problem:
+                print(f"review-draft: {problem}; nothing registered", file=sys.stderr)
+                return 1
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary,
                                   origin=colleague_reviews.origin_from_env(os.environ))
