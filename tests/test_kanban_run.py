@@ -1450,7 +1450,7 @@ class KanbanRun(unittest.TestCase):
         self.shipped_roles(requires=[["reviewer:go"], ["orchestrator:accept"]], after_merge=["qa"])
         graph = self.project.roles
         roles = {**graph.roles}
-        roles["qa"] = replace(roles["qa"], trigger="event", after=None)
+        roles["qa"] = replace(roles["qa"], trigger="route", after=None)
         roles["reviewer"] = replace(roles["reviewer"], on={**roles["reviewer"].on, "go": "deliver"})
         roles["orchestrator"] = replace(roles["orchestrator"], on={**roles["orchestrator"].on, "accept": "deliver"})
         self.project = replace(self.project, roles=role_data.Graph(graph.name, roles))
