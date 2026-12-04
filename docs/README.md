@@ -89,8 +89,8 @@ project's `max_active`. Until a layer sets `[queue] kinds`, the owner's `policy.
 order. A project whose events wait on a lock another process holds, or that has reached its limit, leaves the others
 starting.
 
-Colleagues' work is detected into the same store (`singlepane/core/queue_sources.py`) when `sources` names the kind;
-nothing launches these entries yet, they stay queued. `colleague_review`: one entry per head of an open PR of a colleague,
+Colleagues' work is detected into the same store (`singlepane/core/queue_sources.py`) when `sources` names the kind,
+and started when `kinds` lets it (`LAUNCHERS` of `cli.py`, one launcher per kind). `colleague_review`: one entry per head of an open PR of a colleague,
 ref `<PR>@<full head SHA>`, so a head is never queued twice. The project's `[colleague_review]` workflow table sets
 `select` (`requested_reviewer`, the default: the owner is a requested reviewer | `any_open_pr` | `team`: a requested team
 the owner belongs to; his own PRs, a bot's and drafts are never taken) and `on_head_change` (`supersede`, the default: the
@@ -98,6 +98,14 @@ queued entry of a PR is replaced by the one of its new head | `keep`: the old on
 `comment_reply`: one entry per comment written to the owner (the rules of `comments_to_me`), ref
 `<number>#<comment id>` (`#r<id>` for a review comment); the first pass of a project only sets the starting point
 (`comment-replies.json` in its state directory).
+A started `colleague_review` entry is a review run on the Hermes board like a fix (`kanban_run.review_pr`): it holds a slot
+and the account of its profile (`[colleague_review] profile`, else the least busy eligible account as for a card), its role
+text is the file `[colleague_review] role` names in the config repository (empty: the prompt of the cron job
+`pr-review-colleagues`), and the agent registers its draft with `review-draft` and the full head SHA; the tick asks the
+owner and posts after the Yes as before (approval `post_review`). A head that has its run is never started twice. A started
+`comment_reply` entry pins its comment through `comments_to_me.corkboard_pin` (no agent, no slot); the job `comments_to_me`
+then leaves the comments on GitHub to the entries (while `sources` and `kinds` name `comment_reply`) and keeps the tracker's
+notifications; the pin key is the comment's id on both paths, so a comment is pinned once.
 
 `singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the

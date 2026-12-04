@@ -1044,6 +1044,64 @@ def recover_fix(project, state_dir, s, tracker=None):
     return s
 
 
+REVIEW_DRAFT_DIR = "~/.hermes/state/pr-review"     # where a review run writes its draft (the role text names it)
+
+
+def review_run_id(project, pr):
+    return f"{project.key}-review{pr['number']}-{pr['sha']}"
+
+
+def review_run_exists(project, state_dir, pr):
+    """True when the head of `pr` (`{number, sha, ...}`) has its review run already."""
+    return (runs_dir(state_dir) / f"{review_run_id(project, pr)}.json").exists()
+
+
+def colleague_review_brief(project, pr, s, role_text):
+    """The board task of a review run: the one PR at its full head, the role text as it stands in its source, and what
+    the run does with the draft (it posts nothing: the harness posts after the owner's Yes)."""
+    names = {audience: language.name_of(language.settings_of(project)[audience]) for audience, *_ in AUDIENCES}
+    draft = f"{REVIEW_DRAFT_DIR}/{pr['number']}-{pr['sha']}"
+    register = (f"env -u PYTHONPATH harness review-draft --repo {project.repo} --pr {pr['number']} --sha {pr['sha']} "
+                f"--review {draft}.json --author {pr['author']} --title {json.dumps(pr['title'])} "
+                "--summary \"<verdict>, <k> blocker(s)\"")
+    lines = [f"Review pull request #{pr['number']} \"{pr['title']}\" by {pr['author']} ({pr['url']}) for the owner, at its head "
+             f"{pr['sha']} and no other PR. The repository is {project.repo}: read it with `git -C {project.repo} fetch origin` "
+             "and `git show`, never check out anything there; the workspace of this task is empty.",
+             "",
+             "## Role", role_text.strip(), "",
+             "## This run (it replaces what the role text says about the monitor, the PR list, the paths and the reply)",
+             f"- The PR, its head and the repository are the ones above; review nothing else.",
+             f"- Write the draft to {draft}.md (to read) and {draft}.json (the format of the role text).",
+             f"- Register it with the full 40-character head SHA: `{register}`. It is refused when the head has moved.",
+             "- Post nothing to GitHub: no review, no comment, no reaction. The harness posts the draft after the owner's Yes.",
+             "- When the draft is registered, call kanban_complete with a one-line summary: the verdict and the number of blockers.",
+             "",
+             *language_lines(project)]
+    return "\n".join(lines).replace("<owner language>", names["owner"])
+
+
+def review_pr(project, pr, state_dir, *, profile, role_text):
+    """A Kanban run that reviews one colleague's PR at one head (`pr`: `{number, sha, title, author, url}`) and ends in a
+    draft the agent registers (`review-draft`); posting stays with the owner's approval."""
+    run_id = review_run_id(project, pr)
+    if review_run_exists(project, state_dir, pr):
+        raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
+    workspace = runs_dir(state_dir) / f"{run_id}.workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    s = {"id": run_id, "ref": f"PR-{pr['number']}", "title": f"PR #{pr['number']}: {pr['title']}", "phase": "PREPARE",
+         "pr": pr_ref(pr.get("url"), pr["sha"], pr["number"]), "review_sha": pr["sha"], "worktree": str(workspace),
+         **identity(project, "review", run_id=run_id, branch=None, pr_number=pr["number"]),
+         "worker": profile, "reviewer": None, "tasks": [], "fixes": 0}
+    write(state_dir, s)
+    created = json.loads(kanban("create", s["title"], "--body", colleague_review_brief(project, pr, s, role_text), "--assignee", profile,
+                                "--workspace", f"dir:{workspace}", "--completion-contract", "local-only", "--max-runtime", "2h",
+                                "--max-retries", str(project.workflow.limits.board.max_retries),
+                                "--idempotency-key", f"harness:{run_id}", "--json"))
+    s["tasks"].append(created["id"])
+    write(state_dir, s, phase="RUNNING", attempt={"role": "worker", "board_task": created["id"]})
+    return s
+
+
 REGENERATED_MARK = "singlepane-regenerated"
 
 
@@ -1484,7 +1542,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
 
 PHASES = {"STATUS_PENDING": "RUN", "RUNNING": "RUN", "VERIFY_FIX": "RUN", "ITEMS_OPEN": "RUN", "PREPARE": "RUN", "WAITING_DECISION": "RUN",
           "WAITING_OWNER": "WAITING_OWNER", "NO_CHANGES": "WAITING_OWNER", "PREPARE_FAILED": "STOPPED",
-          "PR_OPEN": "DONE", "PUBLISHED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED", "IN_BATCH": "DONE"}
+          "PR_OPEN": "DONE", "PUBLISHED": "DONE", "REVIEWED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED", "IN_BATCH": "DONE"}
 OUTCOMES = {"review_requested": "handed to review", "changes_requested": "changes requested", "completed": "approved",
             "blocked": "asked the owner", None: "working"}
 
@@ -1776,6 +1834,9 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if status != "done":
         return s["phase"]
     if follow_route(project, state_dir, s, shown, pick, notify, tracker=tracker, gate=gate, place=place):
+        return s["phase"]
+    if s.get("kind") == "review":      # the agent registered its draft (or said why not): the owner's approval takes it from there
+        write(state_dir, s, phase="REVIEWED", step="run_end", settle={"role": "worker", "state": "done"})
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":

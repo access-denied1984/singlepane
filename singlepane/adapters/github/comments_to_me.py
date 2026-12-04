@@ -65,8 +65,21 @@ def qualified(tracker, key):
     return key if ":" in key else f"{tracker}:{key}"
 
 
-def run(gh, me, tracker_events, state_path, pin, pr_fixes, now, *, tracker):
-    """One pass over the project's `tracker` (its name); `pin({"key", "title", "link"})` puts one note on the corkboard (deduplicated by its key there)."""
+def note_of(comment_id, author, where, body, link):
+    """The corkboard note of one comment to the owner; its key is the comment's id, so the job and a `comment_reply`
+    entry that see the same comment make one pin."""
+    return {"key": f"gh:{comment_id}", "link": link,
+            "title": f"💬 {author} в «{short(where, 60)}»: {short(body)}"}
+
+
+def reply_note(payload):
+    """The note of a `comment_reply` entry's payload (what `replies` detected)."""
+    return note_of(payload["comment_id"], payload["author"], payload["title"], payload["text"], payload["url"])
+
+
+def run(gh, me, tracker_events, state_path, pin, pr_fixes, now, *, tracker, github=True):
+    """One pass over the project's `tracker` (its name); `pin({"key", "title", "link"})` puts one note on the corkboard (deduplicated by its key there).
+    `github=False` leaves the comments on GitHub to the `comment_reply` entries: the pass pins only the tracker's events."""
     state_path = Path(state_path)
     state = json.loads(state_path.read_text()) if state_path.exists() else None
     if state is None:
@@ -75,10 +88,9 @@ def run(gh, me, tracker_events, state_path, pin, pr_fixes, now, *, tracker):
         state_path.write_text(json.dumps(state))
         return []
     pinned = []
-    for comment, review in written_to_me(gh, me, pr_fixes, state["since"]):
+    for comment, review in written_to_me(gh, me, pr_fixes, state["since"]) if github else ():
         where = gh.title_of(comment["pull_request_url" if review else "issue_url"])
-        pinned.append({"key": f"gh:{comment['id']}", "link": comment["html_url"],
-                       "title": f"💬 {comment['user']['login']} в «{short(where, 60)}»: {short(comment.get('body'))}"})
+        pinned.append(note_of(comment["id"], comment["user"]["login"], where, comment.get("body"), comment["html_url"]))
     seen = {qualified(tracker, key) for key in state["seen"]}
     for event in tracker_events:
         key = f"{tracker}:{event['id']}"

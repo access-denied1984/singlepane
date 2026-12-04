@@ -1,0 +1,362 @@
+"""Launch of `colleague_review` and `comment_reply` entries: the table of launchers, the review run on the board, the
+pin that takes no slot, and the draft the run registers under the full head SHA."""
+import argparse
+import contextlib
+import io
+import json
+import os
+import stat
+import sys
+import types
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from singlepane import cli
+from singlepane.adapters.github import colleague_reviews, comments_to_me
+from singlepane.core import kanban_run, queue_dispatch, queue_store, run_steps
+from singlepane.settings import config, workflow
+
+SHA = "c" * 40
+SHA1 = "a" * 40     # the head test_colleague_detection gives its PRs and comments
+ME = "owner"
+PR = {"number": 7, "sha": SHA, "title": "Faster x", "author": "colleague", "url": "https://github.com/acme/r/pull/7"}
+REF = f"7@{SHA}"
+COMMENT = {"number": 3, "comment_id": 11, "review": False, "author": "colleague", "url": "https://github.com/acme/r/pull/3#c11",
+           "title": "#3 A PR", "text": "please look", "created_at": "2026-12-01T10:00:00Z"}
+COMMENT_REF = f"3@{SHA}#11"
+FAKE_BOARD = r'''
+import json, os, sys
+args = sys.argv[1:]
+board = os.environ["FAKE_BOARD"]
+tasks = json.load(open(board)) if os.path.exists(board) else {}
+if args[:2] == ["kanban", "create"]:
+    task_id = f"t_{len(tasks) + 1}"
+    tasks[task_id] = {"task": {"id": task_id, "status": "ready", "title": args[2]}, "runs": [], "events": [], "args": args}
+    json.dump(tasks, open(board, "w"))
+    print(json.dumps({"id": task_id}))
+elif args[:2] == ["kanban", "show"]:
+    print(json.dumps(tasks[args[2]]))
+'''
+
+
+def project_in(tmp_path, name="a", **table):
+    repo = tmp_path / name
+    repo.mkdir(exist_ok=True)
+    return config.Project(name=name, repo=str(repo), key=name.upper(), tracker="acme", delivery="pr", target="master",
+                          workflow=workflow.build(project=table, project_name=name))
+
+
+@pytest.fixture
+def board(tmp_path, monkeypatch):
+    fake = tmp_path / "hermes-fake"
+    fake.write_text(f"#!{sys.executable}\n{FAKE_BOARD}")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    path = tmp_path / "board.json"
+    monkeypatch.setenv("HARNESS_HERMES", str(fake))
+    monkeypatch.setenv("FAKE_BOARD", str(path))
+
+    def set_status(task, status):
+        tasks = json.loads(path.read_text())
+        tasks[task]["task"]["status"] = status
+        path.write_text(json.dumps(tasks))
+    return types.SimpleNamespace(path=path, set_status=set_status,
+                                 tasks=lambda: json.loads(path.read_text()) if path.exists() else {})
+
+
+class TestSettings:
+    def test_profile_and_role_are_unset_by_default(self):
+        built = workflow.build(project={}, project_name="a")
+        assert (built.colleague_review.profile, built.colleague_review.role) == ("", "")
+
+    def test_a_project_may_pin_a_profile_and_name_a_role(self):
+        built = workflow.build(project={"colleague_review": {"profile": "claude-x", "role": "roles/review.md"}}, project_name="a")
+        assert (built.colleague_review.profile, built.colleague_review.role) == ("claude-x", "roles/review.md")
+
+    @pytest.mark.parametrize("key", ["profile", "role"])
+    def test_a_value_that_is_not_text_stops_the_load(self, key):
+        with pytest.raises(workflow.WorkflowError, match=f"colleague_review.{key}"):
+            workflow.build(project={"colleague_review": {key: 3}}, project_name="a")
+
+
+class TestRoleText:
+    def jobs(self, tmp_path, *jobs):
+        file = tmp_path / "jobs.json"
+        file.write_text(json.dumps({"jobs": list(jobs)}))
+        return file
+
+    def test_by_default_it_is_the_prompt_of_the_cron_job_pr_review_colleagues(self, tmp_path):
+        jobs = self.jobs(tmp_path, {"name": "other", "prompt": "no"}, {"name": "pr-review-colleagues", "prompt": "THE ROLE"})
+        assert colleague_reviews.role_text("", jobs, tmp_path) == "THE ROLE"
+
+    def test_a_named_role_is_a_file_of_the_config_repository(self, tmp_path):
+        (tmp_path / "roles").mkdir()
+        (tmp_path / "roles" / "review.md").write_text("FROM FILE")
+        assert colleague_reviews.role_text("roles/review.md", self.jobs(tmp_path), tmp_path) == "FROM FILE"
+
+    @pytest.mark.parametrize("setting", ["", "roles/none.md"])
+    def test_a_role_that_cannot_be_read_is_an_error(self, tmp_path, setting):
+        with pytest.raises(colleague_reviews.RoleError):
+            colleague_reviews.role_text(setting, self.jobs(tmp_path, {"name": "x", "prompt": "y"}), tmp_path)
+
+
+class TestReviewRun:
+    def test_the_board_task_goes_to_the_profile_with_the_role_the_pr_and_the_full_sha(self, tmp_path, board):
+        project = project_in(tmp_path)
+        s = kanban_run.review_pr(project, PR, tmp_path / "state", profile="claude-x", role_text="THE ROLE")
+        create = board.tasks()["t_1"]["args"]
+        body = create[create.index("--body") + 1]
+        assert create[create.index("--assignee") + 1] == "claude-x"
+        assert "THE ROLE" in body and f"--sha {SHA}" in body and "--pr 7" in body and project.repo in body
+        assert (s["kind"], s["phase"], s["tasks"], s["worker"], s["pr_number"]) == ("review", "RUNNING", ["t_1"], "claude-x", 7)
+
+    def test_a_head_has_one_run(self, tmp_path, board):
+        project = project_in(tmp_path)
+        kanban_run.review_pr(project, PR, tmp_path / "state", profile="p", role_text="R")
+        assert kanban_run.review_run_exists(project, tmp_path / "state", PR)
+        with pytest.raises(kanban_run.KanbanError, match="already has a kanban run"):
+            kanban_run.review_pr(project, PR, tmp_path / "state", profile="p", role_text="R")
+
+    def test_a_new_head_has_a_run_of_its_own(self, tmp_path, board):
+        project = project_in(tmp_path)
+        kanban_run.review_pr(project, PR, tmp_path / "state", profile="p", role_text="R")
+        assert not kanban_run.review_run_exists(project, tmp_path / "state", {**PR, "sha": "d" * 40})
+
+    def deliver(self, project, state_dir, s):
+        return kanban_run.deliver(project, state_dir, s["id"], None, lambda text: None)
+
+    def test_the_run_holds_its_profile_until_the_board_task_ends(self, tmp_path, board):
+        project, state = project_in(tmp_path), tmp_path / "state"
+        s = kanban_run.review_pr(project, PR, state, profile="claude-x", role_text="R")
+        files = kanban_run.run_files(state)
+        assert kanban_run.held_profiles(files, board=lambda ids: board.tasks().values().__iter__ and list(board.tasks().values())) == ["claude-x"]
+        assert self.deliver(project, state, s) == "RUNNING"
+        board.set_status("t_1", "done")
+        assert kanban_run.held_profiles(files, board=lambda ids: list(board.tasks().values())) == []
+
+    def test_a_done_board_task_ends_the_run_with_no_pr_and_no_worktree(self, tmp_path, board):
+        project, state = project_in(tmp_path), tmp_path / "state"
+        s = kanban_run.review_pr(project, PR, state, profile="p", role_text="R")
+        board.set_status("t_1", "done")
+        assert self.deliver(project, state, s) == "REVIEWED"
+        assert kanban_run.load(state, s["id"])["phase"] in run_steps.ENDED
+
+    def test_an_archived_board_task_waits_for_the_owner(self, tmp_path, board):
+        project, state = project_in(tmp_path), tmp_path / "state"
+        s = kanban_run.review_pr(project, PR, state, profile="p", role_text="R")
+        board.set_status("t_1", "archived")
+        assert self.deliver(project, state, s) == "WAITING_OWNER"
+
+
+class Launching:
+    """`launch_entry` over one project, with the starts of the runs and the pin recorded."""
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path, monkeypatch):
+        self.tmp_path, self.alarms, self.reviews, self.pins = tmp_path, [], [], []
+        self.project = project_in(tmp_path)
+        self.machine = config.Machine({}, {}, None, {"a": self.project})
+        self.table = {}
+        monkeypatch.setattr(cli, "state_dir_of", lambda repo: tmp_path / "state")
+        monkeypatch.setattr(cli, "pick_pair", lambda *a: ("w", "r"))
+        monkeypatch.setattr(cli.alarms, "report", self.alarms.append)
+        monkeypatch.setattr(cli.colleague_reviews, "role_text", lambda *a: "THE ROLE")
+        monkeypatch.setattr(cli.kanban_run, "review_pr", lambda project, pr, state, **kw: self.reviews.append((pr, kw)) or {})
+        monkeypatch.setattr(cli.comments_to_me, "corkboard_pin", self.pins.append)
+        monkeypatch.setattr(cli.modes, "started", lambda *a: None)
+
+    def launch(self, kind, ref, payload):
+        return cli.launch_entry(self.machine, lambda text: None, tmp_path_mode(self.tmp_path))(
+            {"id": f"{kind}:a:{ref}", "kind": kind, "project": "a", "ref": ref, "payload": payload})
+
+
+def tmp_path_mode(tmp_path):
+    return tmp_path / "mode.json"
+
+
+class TestLaunchTable(Launching):
+    def test_every_kind_has_a_launcher(self):
+        assert set(cli.LAUNCHERS) == {"pr_fix", "card", "epic", "colleague_review", "comment_reply"}
+
+    def test_the_two_kinds_are_not_held_back_any_more(self):
+        assert not hasattr(cli, "UNLAUNCHED_KINDS")
+
+
+class TestColleagueReviewLaunch(Launching):
+    def test_it_starts_the_review_run_on_the_least_busy_profile(self):
+        assert self.launch("colleague_review", REF, PR) == f"review:{REF}"
+        (pr, kw), = self.reviews
+        assert pr == PR and kw == {"profile": "w", "role_text": "THE ROLE"}
+
+    def test_a_pinned_profile_is_used_instead(self):
+        self.project = project_in(self.tmp_path, colleague_review={"profile": "claude-pin"})
+        self.machine.projects["a"] = self.project
+        self.launch("colleague_review", REF, PR)
+        assert self.reviews[0][1]["profile"] == "claude-pin"
+
+    def test_a_failed_start_is_a_launch_failure_and_is_told(self, monkeypatch):
+        def refuse(*args, **kwargs):
+            raise kanban_run.KanbanError("no board")
+        monkeypatch.setattr(cli.kanban_run, "review_pr", refuse)
+        with pytest.raises(queue_dispatch.LaunchFailed, match="no board"):
+            self.launch("colleague_review", REF, PR)
+        assert self.alarms
+
+    def test_a_role_that_cannot_be_read_is_a_launch_failure(self, monkeypatch):
+        def missing(*args):
+            raise colleague_reviews.RoleError("no job")
+        monkeypatch.setattr(cli.colleague_reviews, "role_text", missing)
+        with pytest.raises(queue_dispatch.LaunchFailed, match="no job"):
+            self.launch("colleague_review", REF, PR)
+
+    def test_a_head_that_has_its_run_is_already_started(self, monkeypatch):
+        monkeypatch.setattr(cli.kanban_run, "review_run_exists", lambda project, state, pr: True)
+        with pytest.raises(queue_dispatch.AlreadyStarted):
+            self.launch("colleague_review", REF, PR)
+        assert self.reviews == []
+
+    def test_a_profile_nobody_may_take_is_a_launch_failure(self, monkeypatch):
+        def none(*args):
+            raise cli.assign.AssignError("no open pool")
+        monkeypatch.setattr(cli, "pick_pair", none)
+        with pytest.raises(queue_dispatch.LaunchFailed, match="no open pool"):
+            self.launch("colleague_review", REF, PR)
+
+
+class TestCommentReplyLaunch(Launching):
+    def test_it_pins_the_comment_with_no_agent(self):
+        assert self.launch("comment_reply", COMMENT_REF, COMMENT) == f"pin:{COMMENT_REF}"
+        (note,) = self.pins
+        assert note["key"] == "gh:11" and note["link"] == COMMENT["url"]
+        assert "colleague" in note["title"] and "please look" in note["title"] and "A PR" in note["title"]
+        assert self.reviews == []
+
+    def test_a_pin_that_cannot_be_made_is_a_launch_failure(self, monkeypatch):
+        def broken(note):
+            raise OSError("no hermes")
+        monkeypatch.setattr(cli.comments_to_me, "corkboard_pin", broken)
+        with pytest.raises(queue_dispatch.LaunchFailed, match="no hermes"):
+            self.launch("comment_reply", COMMENT_REF, COMMENT)
+        assert self.alarms
+
+    def test_a_pin_that_timed_out_is_a_launch_failure(self, monkeypatch):
+        def slow(note):
+            raise cli.subprocess.TimeoutExpired("hermes", 60)
+        monkeypatch.setattr(cli.comments_to_me, "corkboard_pin", slow)
+        with pytest.raises(queue_dispatch.LaunchFailed):
+            self.launch("comment_reply", COMMENT_REF, COMMENT)
+
+
+class TestPinsAreOnePerComment:
+    def gh(self):
+        comment = {"id": 11, "user": {"login": "colleague"}, "body": f"@{ME} please look", "created_at": "2026-12-01T10:00:00Z",
+                   "issue_url": "https://api/x/issues/3", "html_url": COMMENT["url"]}
+        return types.SimpleNamespace(issue_comments=lambda since: [comment], review_comments=lambda since: [],
+                                     author_of=lambda url: "colleague", title_of=lambda url: "#3 A PR",
+                                     head_of=lambda url: SHA)
+
+    def corkboard(self):
+        board = set()
+
+        def run(argv, **kwargs):
+            board.add(argv[argv.index("--dedupe-key") + 1])
+        return board, run
+
+    def test_the_job_and_the_entry_pin_the_same_key(self, tmp_path):
+        board, run = self.corkboard()
+        state = tmp_path / "pins.json"
+        state.write_text(json.dumps({"since": "2026-12-01T00:00:00Z", "seen": []}))
+        with mock.patch.object(comments_to_me.subprocess, "run", run):
+            comments_to_me.run(self.gh(), ME, [], state, comments_to_me.corkboard_pin, True, "2026-12-01T12:00:00Z", tracker="acme")
+            detected, = comments_to_me.replies(self.gh(), ME, True, "2026-12-01T00:00:00Z")
+            comments_to_me.corkboard_pin(comments_to_me.reply_note(detected["payload"]))
+        assert board == {"harness:comment:gh:11"}
+
+    def test_the_job_leaves_the_github_comments_to_the_entries_when_asked(self, tmp_path):
+        state, pinned = tmp_path / "pins.json", []
+        state.write_text(json.dumps({"since": "2026-12-01T00:00:00Z", "seen": []}))
+        event = {"id": "n1", "type": "task_comment_created", "isRead": False, "eventData": {"taskTitle": "T"}}
+        comments_to_me.run(self.gh(), ME, [event], state, pinned.append, True, "2026-12-01T12:00:00Z", tracker="acme",
+                           github=False)
+        assert [p["key"] for p in pinned] == ["acme:n1"]
+
+    def test_the_pin_job_keeps_the_github_comments_until_the_entries_take_them_over(self):
+        sources = lambda **table: project_in(Path("/tmp"), queue=table).workflow.queue
+        assert cli.entries_pin_comments(sources(sources=["comment_reply"])) is True
+        assert cli.entries_pin_comments(sources(sources=["card"])) is False
+        assert cli.entries_pin_comments(sources(sources=["comment_reply"], kinds=["card"])) is False
+
+
+class TestSlots:
+    """A started review holds its slot; a pin frees it at once. One tick, the entries detected by the real sources."""
+    SINCE = "2026-12-01T00:00:00Z"
+
+    def run(self, tmp_path, budget, prs, comments=()):
+        from test_colleague_detection import FakeGh, TestTick, comment, pull
+        helper = TestTick()
+        tick = helper.tick(tmp_path, kinds=("pr_fix", "comment_reply", "colleague_review", "card", "epic"))
+        state = tick.state("a")
+        state.mkdir(parents=True)
+        (state / "comment-replies.json").write_text(json.dumps({"since": self.SINCE, "last": []}))
+        gh = FakeGh([comment(cid, f"@{ME} hi") for cid in comments], authors={"3": "colleague"})
+        pins, reviews = [], []
+        with mock.patch.object(comments_to_me, "GhApi", lambda repo: gh), \
+                mock.patch.object(cli.comments_to_me, "corkboard_pin", pins.append), \
+                mock.patch.object(cli.colleague_reviews, "role_text", lambda *a: "R"), \
+                mock.patch.object(cli.kanban_run, "review_run_exists", lambda *a: False), \
+                mock.patch.object(cli.kanban_run, "review_pr", lambda project, pr, state, **kw: reviews.append(pr["number"]) or {}):
+            prs_listed = [pull(number, reviewers=[ME]) for number in prs]
+            with mock.patch.object(colleague_reviews, "gh_me", lambda repo: ME), \
+                    mock.patch.object(colleague_reviews, "gh_open_prs", lambda repo: prs_listed), \
+                    mock.patch.object(cli, "pr_projects", lambda machine: list(machine.projects.values())):
+                tick.run(budget=budget)
+        store = queue_store.Store(queue_store.path_of(tick.controls_file))
+        return pins, reviews, {e["ref"]: e["state"] for e in store.entries()}
+
+    def test_a_pin_takes_no_slot(self, tmp_path):
+        pins, reviews, states = self.run(tmp_path, 1, prs=(1, 2), comments=(11,))
+        assert len(pins) == 1 and reviews == [1]
+        assert states == {f"3@{SHA1}#11": "done", f"1@{SHA1}": "done", f"2@{SHA1}": "queued"}
+
+    def test_a_started_review_holds_the_slot(self, tmp_path):
+        pins, reviews, states = self.run(tmp_path, 1, prs=(1, 2))
+        assert reviews == [1] and pins == [] and states[f"2@{SHA1}"] == "queued"
+
+    def test_two_comments_are_two_pins_and_no_run(self, tmp_path):
+        pins, reviews, states = self.run(tmp_path, 1, prs=(), comments=(11, 12))
+        assert [p["key"] for p in pins] == ["gh:11", "gh:12"] and reviews == []
+
+
+class TestDraftOfTheRun:
+    """What the review agent does with the brief: it registers the draft with `review-draft` and the full SHA."""
+    FULL = SHA
+
+    def test_the_draft_of_a_started_review_is_stored_under_the_full_sha_and_goes_to_the_approval_path(self, tmp_path, board, monkeypatch):
+        project = project_in(tmp_path)
+        kanban_run.review_pr(project, PR, tmp_path / "state", profile="p", role_text="THE ROLE")
+        create = board.tasks()["t_1"]["args"]
+        body = create[create.index("--body") + 1]
+        line = next(l for l in body.splitlines() if "review-draft" in l and "--sha" in l)
+        words = line.split()
+        sha = words[words.index("--sha") + 1]
+        assert sha == SHA and len(sha) == 40
+        machine, pending, review = tmp_path / "machine.toml", tmp_path / "pending.json", tmp_path / "r.json"
+        machine.write_text(f'[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "{project.repo}"\nkey = "ACME"\n')
+        review.write_text(json.dumps({"event": "COMMENT", "body": "ok", "comments": []}))
+        with mock.patch.object(cli, "REVIEW_DRAFTS", pending), \
+                mock.patch.object(colleague_reviews, "gh_head", lambda repo, pr: SHA), \
+                mock.patch.object(cli.subprocess, "Popen"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["--config", str(machine), "review-draft", "--repo", project.repo, "--pr", "7", "--sha", sha,
+                             "--review", str(review), "--author", "colleague", "--title", "Faster x", "--summary", "s"])
+        assert code == 0
+        assert [i["sha"] for i in colleague_reviews.load(pending)] == [SHA]
+        gated = []
+        controls_file = tmp_path / "controls.json"
+        from singlepane.core import controls
+        controls.update(controls_file, jobs={"review_colleagues": True})
+        colleague_reviews.run(pending, lambda project, action, subject, **q: gated.append((action, subject)) or "wait",
+                              lambda repo, pr: SHA, lambda *a: {}, lambda text: None,
+                              projects={"acme": types.SimpleNamespace(repo=project.repo)}, controls_path=controls_file)
+        assert gated == [("post_review", f"7@{SHA}")]

@@ -34,6 +34,28 @@ class PostError(Exception):
     pass
 
 
+class RoleError(Exception):
+    pass
+
+
+ROLE_JOB = "pr-review-colleagues"     # the cron job whose prompt is the review role until `[colleague_review] role` names a file
+
+
+def role_text(setting, jobs_file, config_repo):
+    """The role text of a review run: the file `setting` names (relative to the config repository), else, when it is
+    empty, the prompt of the cron job `pr-review-colleagues` in `jobs_file` (Hermes' `cron/jobs.json`), unchanged."""
+    try:
+        if setting:
+            return (Path(config_repo) / setting).read_text()
+        jobs = json.loads(Path(jobs_file).read_text())
+        jobs = jobs["jobs"] if isinstance(jobs, dict) else jobs
+        return next(job["prompt"] for job in jobs if job.get("name") == ROLE_JOB)
+    except StopIteration:
+        raise RoleError(f"no cron job {ROLE_JOB} in {jobs_file}: the review role text is not found") from None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RoleError(f"the review role text is not readable: {error}") from error
+
+
 def load(state):
     state = Path(state)
     return json.loads(state.read_text()) if state.exists() else []

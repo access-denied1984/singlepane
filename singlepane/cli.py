@@ -345,15 +345,22 @@ def run_switch(command, machine, machine_path):
     return 0
 
 
+def entries_pin_comments(queue):
+    """True when the `comment_reply` entries of a project pin the comments on GitHub: its `[queue]` table (`queue`)
+    detects the kind (`sources`) and lets it start (`kinds`). The job `comments_to_me` leaves them to the entries then."""
+    return "comment_reply" in queue.sources and "comment_reply" in queue.kinds
+
+
 def pin_comments(project, pr_fixes):
-    """The owner's job `comments_to_me` (comments_to_me.py) for one project: GitHub and the tracker's notifications."""
+    """The owner's job `comments_to_me` (comments_to_me.py) for one project: GitHub and the tracker's notifications.
+    The comments on GitHub are left to the project's `comment_reply` entries when they pin them (`entries_pin_comments`)."""
     me = subprocess.run(["gh", "api", "user", "--jq", ".login"], cwd=project.repo, check=True, capture_output=True,
                         text=True).stdout.strip()
     return comments_to_me.run(comments_to_me.GhApi(project.repo), me,
                               tracker.notification_events(project, tracker.build(project)),
                               state_dir_of(project.repo) / "comments-to-me.json", comments_to_me.corkboard_pin,
                               pr_fixes=pr_fixes, now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                              tracker=project.tracker)
+                              tracker=project.tracker, github=not entries_pin_comments(project.workflow.queue))
 
 
 SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION")
@@ -772,7 +779,6 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
 
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-UNLAUNCHED_KINDS = frozenset({"comment_reply", "colleague_review"})     # detected into the queue, but nothing launches them yet: they stay queued
 GITHUB_ERRORS = (subprocess.SubprocessError, OSError, ValueError, KeyError)
 
 
@@ -872,39 +878,82 @@ def wanted_work(machine, project, settings, entries, mode_file, titles, notify, 
     return wanted
 
 
-def launch_entry(machine, notify, mode_file):
-    """`launch(entry)` of the queue filler: the run of a PR fix or of a card (a `card` entry or one card of an `epic`)."""
-    def launch(entry):
-        project = machine.projects[entry["project"]]
-        if entry["kind"] == "pr_fix":
-            try:
-                start_pr_fix(machine, project, entry["ref"], notify, mode_file)
-            except FIX_ERRORS as error:
-                alarms.report(f"PR fixes of {project.name} not started: {error}")
-                raise queue_dispatch.LaunchFailed(str(error)) from error
-            return f"fix:{entry['ref']}"
-        number, stack = entry["payload"]["number"], entry["payload"]["on_prs"]
-        state_dir = state_dir_of(project.repo)
-        if number in {int(s["number"]) for s in (json.loads(path.read_text()) for path in kanban_run.run_files(state_dir))
-                      if s.get("number")}:
-            raise queue_dispatch.AlreadyStarted()     # the same card came by another entry and has its run now
-        tracker_ = tracker_for(project)
+def launch_pr_fix(machine, project, entry, notify, mode_file):
+    try:
+        start_pr_fix(machine, project, entry["ref"], notify, mode_file)
+    except FIX_ERRORS as error:
+        alarms.report(f"PR fixes of {project.name} not started: {error}")
+        raise queue_dispatch.LaunchFailed(str(error)) from error
+    return f"fix:{entry['ref']}"
 
-        def start(number, stack):
-            worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
-            try:
-                kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
-            except (kanban_run.KanbanError, handoff.HandoffError) as error:
-                raise next_cards.StartFailed(str(error)) from error
-            modes.started(mode_file, datetime.now().astimezone())
-        skip_file = state_dir / "next-skipped.json"
-        skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
-        next_cards.run([(number, stack)], lambda _: entry["payload"]["title"], 0, 1, start, owner_in(notify, project),
-                       skipped, lambda n, key=project.key: f"{key}-{n}".upper())
-        skip_file.write_text(json.dumps(sorted(skipped)))
-        if number in skipped:
-            raise queue_dispatch.LaunchFailed(f"card {number} did not start")
-        return f"card:{number}"
+
+def launch_card(machine, project, entry, notify, mode_file):
+    """The run of a card (a `card` entry or one card of an `epic`)."""
+    number, stack = entry["payload"]["number"], entry["payload"]["on_prs"]
+    state_dir = state_dir_of(project.repo)
+    if number in {int(s["number"]) for s in (json.loads(path.read_text()) for path in kanban_run.run_files(state_dir))
+                  if s.get("number")}:
+        raise queue_dispatch.AlreadyStarted()     # the same card came by another entry and has its run now
+    tracker_ = tracker_for(project)
+
+    def start(number, stack):
+        worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
+        try:
+            kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
+        except (kanban_run.KanbanError, handoff.HandoffError) as error:
+            raise next_cards.StartFailed(str(error)) from error
+        modes.started(mode_file, datetime.now().astimezone())
+    skip_file = state_dir / "next-skipped.json"
+    skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
+    next_cards.run([(number, stack)], lambda _: entry["payload"]["title"], 0, 1, start, owner_in(notify, project),
+                   skipped, lambda n, key=project.key: f"{key}-{n}".upper())
+    skip_file.write_text(json.dumps(sorted(skipped)))
+    if number in skipped:
+        raise queue_dispatch.LaunchFailed(f"card {number} did not start")
+    return f"card:{number}"
+
+
+CRON_JOBS_FILE = Path.home() / ".hermes" / "cron" / "jobs.json"     # where the review role text is, until `[colleague_review] role` names a file
+
+
+def launch_colleague_review(machine, project, entry, notify, mode_file):
+    """The review run of one PR head on the Hermes Kanban board, like a fix: the profile is the one `[colleague_review]
+    profile` pins, else the least busy eligible account (`pick_pair`, as for a card). The run ends in a draft the agent
+    registers with `review-draft`; the tick's `colleague_reviews.run` asks the owner and posts after his Yes."""
+    pr, state_dir, own = entry["payload"], state_dir_of(project.repo), project.workflow.colleague_review
+    if kanban_run.review_run_exists(project, state_dir, pr):
+        raise queue_dispatch.AlreadyStarted()     # the head has its run: another entry or an earlier pass started it
+    try:
+        profile = own.profile or pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)[0]
+        role = colleague_reviews.role_text(own.role, CRON_JOBS_FILE, config.config_repo())
+        kanban_run.review_pr(project, pr, state_dir, profile=profile, role_text=role)
+    except (kanban_run.KanbanError, colleague_reviews.RoleError, assign.AssignError, config.ConfigError, OSError,
+            subprocess.SubprocessError) as error:
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: {error}")
+        raise queue_dispatch.LaunchFailed(str(error)) from error
+    modes.started(mode_file, datetime.now().astimezone())
+    return f"review:{entry['ref']}"
+
+
+def launch_comment_reply(machine, project, entry, notify, mode_file):
+    """The pin of one comment written to the owner: no agent, so no slot is held (`queue_dispatch.SLOTLESS`). The
+    corkboard drops a second pin of the same comment (`comments_to_me.note_of`)."""
+    try:
+        comments_to_me.corkboard_pin(comments_to_me.reply_note(entry["payload"]))
+    except (OSError, subprocess.SubprocessError) as error:
+        alarms.report(f"the comment {entry['ref']} in {project.name} not pinned: {error}")
+        raise queue_dispatch.LaunchFailed(str(error)) from error
+    return f"pin:{entry['ref']}"
+
+
+LAUNCHERS = {"pr_fix": launch_pr_fix, "card": launch_card, "epic": launch_card,
+             "colleague_review": launch_colleague_review, "comment_reply": launch_comment_reply}     # kind -> launcher(machine, project, entry, notify, mode_file) -> the label of the run
+
+
+def launch_entry(machine, notify, mode_file):
+    """`launch(entry)` of the queue filler: the launcher of the entry's kind (`LAUNCHERS`)."""
+    def launch(entry):
+        return LAUNCHERS[entry["kind"]](machine, machine.projects[entry["project"]], entry, notify, mode_file)
     return launch
 
 
@@ -945,8 +994,8 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
     taking = {project.name for project in acting}     # a project that takes no new work keeps its stored entries unstarted
     def startable(name, own):     # a project that takes no new work keeps its stored entries unstarted
         return own if name in taking else dataclasses.replace(own, intake="off")
-    held = {name: UNLAUNCHED_KINDS | (frozenset() if controls.load(controls_file, name)["jobs"]["pr_fixes"] else frozenset({"pr_fix"}))
-            for name in queue_settings if name in taking}      # `pr_fixes` off, and the kinds nothing launches yet: the entries stay stored and unstarted, the ranking of the kinds is the same
+    held = {name: frozenset() if controls.load(controls_file, name)["jobs"]["pr_fixes"] else frozenset({"pr_fix"})
+            for name in queue_settings if name in taking}      # `pr_fixes` off: the entries stay stored and unstarted, the ranking of the kinds is the same
     facts = queue_rule.Facts(
         settings={name: startable(name, own) for name, own in queue_settings.items()}, held=held, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
