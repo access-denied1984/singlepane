@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 from dataclasses import replace
 from pathlib import Path
 
@@ -333,6 +334,11 @@ class OrphanCleanup(RunEndCase):
         [create] = [c for c in self.calls() if c[:2] == ["kanban", "create"] and "orch" in c]
         head = base.subprocess.run(["git", "-C", s["worktree"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         self.assertEqual(create[create.index("--idempotency-key") + 1], f"harness:{s['id']}:orphan:{head}")
+
+    def test_an_unreadable_head_of_an_orphan_worktree_falls_back_to_the_base_sha(self):
+        s = self.clean_run(on_unsafe="orchestrator")
+        with mock.patch.object(kanban_run, "git", side_effect=subprocess.CalledProcessError(128, "git")):
+            self.assertEqual(kanban_run.run_head(s), s["base_sha"])
 
     def test_a_partial_cleanup_goes_on_from_the_first_missing_stage(self):
         s = self.clean_run(on_run_end=[self.logging_command()])

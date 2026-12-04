@@ -501,6 +501,28 @@ class Limits(EventCase):
         self.assertEqual(self.gave_up, [])
         self.assertFalse(events.retries(self.state)[e["id"]]["given_up"])
 
+    def test_alarm_after_equal_to_max_failures_still_alarms(self):
+        e = self.ev()
+        events.append(self.state, e)
+        with mock.patch.object(alarms, "report") as alarm:
+            self.dispatch(self.failing_all(), now=T0, limits=limited(alarm_after=1, max_failures=1))
+        self.assertEqual(alarm.call_count, 1)
+
+    def test_an_event_is_told_once_across_retry_given_up(self):
+        e = self.ev()
+        events.append(self.state, e)
+        now = T0
+        with mock.patch.object(alarms, "report") as alarm:
+            for _ in range(8):
+                self.dispatch(self.failing_all(), now=now)
+                now += 4000
+            self.assertEqual(alarm.call_count, 1)
+            self.assertTrue(events.retries(self.state)[e["id"]]["given_up"])
+            for _ in range(4):
+                self.dispatch(self.failing_all(), now=now, retry_given_up=True)
+                now += 4000
+            self.assertEqual(alarm.call_count, 1)
+
     def test_alarm_after_of_the_project_decides_the_failure_that_alarms(self):
         e = self.ev()
         events.append(self.state, e)

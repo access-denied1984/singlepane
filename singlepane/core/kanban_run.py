@@ -2040,7 +2040,10 @@ def run_head(s):
     """The commit a run stands on: its worktree's HEAD, else the commit it started from. What makes a board task of the
     run new is this head, so a step repeated on the same head returns the task it made."""
     if s.get("worktree") and Path(s["worktree"]).exists():
-        return git(s["worktree"], "rev-parse", "HEAD")
+        try:
+            return git(s["worktree"], "rev-parse", "HEAD")
+        except (subprocess.CalledProcessError, OSError):
+            pass                            # a worktree that lost its git data: the commit the run started from
     return s.get("base_sha") or "-"
 
 
