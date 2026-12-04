@@ -69,6 +69,18 @@ any other torn line: the inbox is read as bytes.
   nothing itself. An unreachable board emits nothing.
 - The effects a delivery repeats are checked first: `gh_open_pr` reuses the open PR of the branch, so a crash after the
   PR was opened and before the run stored it opens no second one.
+- Every handler evaluates the project's `[[reactions]]` (see below) after finding the run; the bodies named by the actions
+  are the ones above: `deliver` (`board.task_done`), `resume` (`run.resume`), `sync` (`reconcile.subject`), `follow_pr`
+  (the watch of the PR), `retarget` (the move of the PR to the newest release), `start_role` (the next role of
+  `merge.after_merge`), `decline` (a run whose PR is open ends `DECLINED`), `cleanup` (the worktree of an ended run is
+  removed), `enqueue(kind)` (the project's queue gets an entry of the kind for the event's PR, or the run's card),
+  `dequeue` (the queue entry of the event leaves the queue) and `record` (the event is noted in `ignored_events`).
+  `board.task_done` first follows the route of a verdict (a role the head's reset started, a role after the merge); the
+  rows decide what that does not. `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed`, `pr.review_activity` and
+  `card.closed` have a handler that only reads the rows. A queued card entry whose card is closed in the tracker is
+  read as `card.closed`: its row `dequeue` takes the entry out of the queue. A `card.closed` event of the tracker poll
+  carries no queue entry, so `dequeue` has nothing to take out for it. An action that raises leaves the event for the
+  inbox's retry.
 - Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
   not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
 
@@ -98,7 +110,7 @@ Predicates: `unanswered_threads(min:int)` open review threads whose last comment
 `live_run(kind:str)` a run of that kind is not over for the subject; `status_is(name:str)` the card's status equals the
 project's named status; `merged` the run's PR is merged; `merge_final` the merge was made by this run and no stacked merge
 is owed; `card_has_new_pr` the event's PR is not yet held by any run of the card; `base_equals_head` the PR's base and
-head commits are equal (nothing to merge); `human_change` the journal judged the card's last status change as made by a
+head commits are equal (nothing to merge; `origin/<base>` is read in the project clone); `human_change` the journal judged the card's last status change as made by a
 human.
 
 Actions (each does its named operation and chooses nothing): `deliver`, `record`, `follow_pr`, `decline`,

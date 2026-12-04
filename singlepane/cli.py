@@ -654,6 +654,13 @@ def queue_dropper(controls_file):
     return drop
 
 
+def queue_enqueuer(controls_file):
+    """The queue the action `enqueue` of a reaction adds to: an entry of the kind for the project, none twice."""
+    def enqueue(project, kind, ref):
+        queue_store.Store(queue_store.path_of(controls_file)).add(kind, project.name, ref, now=time.time())
+    return enqueue
+
+
 def run_reconcile(machine, config_path, lock_fd=None):
     """`singlepane reconcile`: what the timer runs. Under the tick's lock (a pass already running makes this one
     unneeded), every live run and every queued entry gets a `reconcile.subject` of a new generation, the inbox is
@@ -921,6 +928,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
                                                                                        stop=moved if head_before is not None else None,
                                                 queue=controls.load(controls_path_of_mode(mode_file))["queue"],
                                                 entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
+                                                enqueue=queue_enqueuer(controls_path_of_mode(mode_file)),
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
                 print(f"{run} {phase}")

@@ -192,6 +192,20 @@ def test_the_command_gives_the_sweep_the_queue_and_the_closed_card_check(tmp_pat
     assert controls.load(tick.controls_file)["queue"] == given["queue"][1:]
 
 
+def test_the_command_gives_the_sweep_a_queue_the_enqueue_action_adds_to(tmp_path, monkeypatch):
+    import test_tick_reexec as ticks
+    from types import SimpleNamespace
+    from singlepane.core import queue_store
+    monkeypatch.setenv("HARNESS_SWEEP_LOCK", str(tmp_path / "lock"))
+    tick = ticks.Tick(tmp_path)
+    given = {}
+    tick.run(lambda *a, **kw: given.update(kw) or {}, call=Command.call(tmp_path))
+    given["enqueue"](SimpleNamespace(name="p"), "pr_fix", 5)
+    given["enqueue"](SimpleNamespace(name="p"), "pr_fix", 5)        # the same entry twice is one
+    entries = queue_store.Store(queue_store.path_of(tick.controls_file)).entries()
+    assert [(e["kind"], e["project"], e["ref"], e["state"]) for e in entries if e["kind"] == "pr_fix"] == [("pr_fix", "p", 5, "queued")]
+
+
 def test_the_command_does_nothing_while_another_pass_holds_the_lock(tmp_path, monkeypatch):
     import fcntl
     import test_tick_reexec as ticks
