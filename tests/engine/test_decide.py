@@ -49,7 +49,7 @@ CASES = {
     "checks failed goes back to the worker": (
         facts(), REVIEWED + [e("checks", "failed", "h1")], Step("worker")),
     "checks result of an old head": (facts(head="h2"), REVIEWED + [e("checks", "passed", "h1")], Step("reviewer")),
-    "base conflict goes to merge base": (facts(conflict=True), CHECKED, Step("merge base")),
+    "base conflict goes to the worker, who resolves it": (facts(conflict=True), CHECKED, Step("worker")),
     "round limit asks the owner": (
         facts(head="h3"),
         EARLY + [e("reviewer", "no_go", "h1"), e("worker", "done", "h2"), e("reviewer", "no_go", "h2"),
@@ -137,26 +137,28 @@ def test_without_a_round_limit_route_in_settings_the_owner_is_asked_with_no_opti
 
 
 MERGES = [e("merge base", "ok")] * 3
-MERGE_LIMIT = {"one more try": "merge base", "stop": "end"}
+RESOLVES = [e("worker", "done", "h1")] * 3
+WORKER_LIMIT = {"one more round": "worker", "stop": "end"}
 
 
-def test_merge_base_after_a_conflict_has_a_limit_from_settings():
-    assert WORKFLOW.rounds["merge base"] == 3
-    journal = EARLY[:1] + MERGES
-    assert decide(WORKFLOW, facts(conflict=True), journal[:3]) == Step("merge base")
-    assert decide(WORKFLOW, facts(conflict=True), journal) == Ask("merge base: round limit", MERGE_LIMIT)
+def test_a_conflict_is_resolved_by_the_worker_and_has_a_limit_from_settings():
+    assert WORKFLOW.on["base conflict"] == "worker" and WORKFLOW.rounds["worker"] == 3
+    journal = EARLY[:3] + RESOLVES
+    assert decide(WORKFLOW, facts(conflict=True), journal[:5]) == Step("worker")
+    assert decide(WORKFLOW, facts(conflict=True), journal) == Ask("worker: round limit", WORKER_LIMIT)
 
 
-def test_no_conflict_no_merge_base_limit():
+def test_no_conflict_no_limit():
     assert decide(WORKFLOW, facts(), EARLY[:1] + MERGES) == Step("branch")
+    assert decide(WORKFLOW, facts(head="h1"), EARLY[:3] + RESOLVES) == Step("reviewer")
 
 
-def test_the_owner_answers_the_merge_base_limit():
-    journal = [e("take task", "ok"), e("branch", "ok")] + MERGES
-    stop = journal + [e("merge base", "round limit", None, "owner", answer="stop")]
-    retry = journal + [e("merge base", "round limit", None, "owner", answer="one more try")]
+def test_the_owner_answers_the_worker_limit_of_a_conflict():
+    journal = EARLY[:3] + RESOLVES
+    stop = journal + [e("worker", "round limit", None, "owner", answer="stop")]
+    retry = journal + [e("worker", "round limit", None, "owner", answer="one more round")]
     assert decide(WORKFLOW, facts(conflict=True), stop) == End("stop")
-    assert decide(WORKFLOW, facts(conflict=True), retry) == Step("merge base")
+    assert decide(WORKFLOW, facts(conflict=True), retry) == Step("worker")
 
 
 def test_the_conflict_route_and_per_head_are_settings_not_code():
@@ -213,6 +215,12 @@ def test_a_round_limit_route_that_is_a_step_or_end_is_followed_not_asked():
     assert decide(to_end, facts(), journal) == End("reviewer: round limit")
 
 
-def test_the_merge_base_limit_route_that_is_end_ends():
-    workflow = replace(WORKFLOW, on={**WORKFLOW.on, "merge base: round limit": "end"})
-    assert decide(workflow, facts(conflict=True), EARLY[:1] + MERGES) == End("merge base: round limit")
+def test_the_worker_limit_route_that_is_end_ends():
+    workflow = replace(WORKFLOW, on={**WORKFLOW.on, "worker: round limit": "end"})
+    assert decide(workflow, facts(conflict=True), EARLY[:3] + RESOLVES) == End("worker: round limit")
+
+
+def test_a_merge_base_limit_route_that_is_a_step_is_followed_not_asked():
+    workflow = replace(WORKFLOW, on={**WORKFLOW.on, "base conflict": "merge base", "merge base: round limit": "worker"},
+                       rounds={**WORKFLOW.rounds, "merge base": 3})
+    assert decide(workflow, facts(conflict=True), EARLY[:1] + MERGES) == Step("worker")

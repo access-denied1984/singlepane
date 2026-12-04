@@ -75,17 +75,12 @@ per_head = ["reviewer", "checks", "owner yes on merge"]
 "merge" = ["ok"]
 "task status: done" = ["ok"]
 
-# How many times a step may run (the first run included) before the owner is asked: `"<step>: round limit"` in `on` routes the answer.
-# A role's limit is its `rounds`; this is for a step that is not a role.
-[workflows.task.limits]
-"merge base" = 3
-
 [workflows.task.on]
 "reviewer: no_go" = "worker"
 "checks: failed" = "worker"
-"base conflict" = "merge base"
+"base conflict" = "worker"                  # the worker resolves the merge left in the worktree; then merge base goes on
 "reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
-"merge base: round limit" = { ask = { "one more try" = "merge base", "stop" = "end" } }
+"worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 
 # The shipped value of each setting a repository may override as `[repositories.<name>]` (read by Settings.repository_value).
 [repository_defaults]

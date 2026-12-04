@@ -1,0 +1,462 @@
+"""`engine step`: one step of a task, read from facts and the journal, recorded before and after (singlepane/engine/run.py).
+
+Everything outside is a fake: tracker, code host, git and agent. The journal is a real one in a temporary folder.
+"""
+import fcntl
+import json
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from singlepane.engine import decide, providers, run, settings
+from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
+from singlepane.engine.decide import Ask, End, Step, Wait
+from singlepane.engine.journal import Journal
+from singlepane.engine.ports import Pr, RemoteMoved, StaleHead, Task
+
+REPOSITORY = "demo"
+NUMBER = 7
+
+
+class Crash(BaseException):
+    """The engine process dies here: nothing after it runs, and no handler of an ordinary error sees it."""
+
+
+class World:
+    """The outside: one task, its branch and PR, the local clone."""
+
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.status, self.closed = "ready", False
+        self.local, self.remote, self.merged = "c0", {}, False
+        self.pr_number, self.created, self.checks_result = None, 0, "passed"
+        self.statuses, self.merges, self.crash = [], 0, None
+        self.commits = 0
+        self.merge_conflict = self.conflict = False
+        self.cleanups = 0
+        self.branch, self.opened = "feat/sp-7/calc-add-power", None
+
+    def pr(self, branch):
+        if self.pr_number is None:
+            return None
+        return Pr(self.pr_number, "merged" if self.merged else "open", self.remote[branch], "main", branch, "https://pr")
+
+
+class Tracker:
+    def __init__(self, world): self.w = world
+
+    def task(self, number):
+        return Task(number, "calc: add power", "closed" if self.w.closed else "open", self.w.status, "https://t/7", "the body")
+
+    def set_status(self, number, event):
+        if self.w.status == event:
+            return False
+        self.w.status = event
+        self.w.statuses.append(event)
+        return True
+
+
+class Host:
+    def __init__(self, world): self.w = world
+
+    def pr_for_branch(self, branch): return self.w.pr(branch)
+    def branch_head(self, branch): return self.w.remote.get(branch)
+    def default_branch(self): return "main"
+    def checks(self, head): return self.w.checks_result
+
+    def open_pr(self, branch, base, title, body):
+        if self.w.pr_number is None:
+            self.w.pr_number = 12
+            self.w.created += 1
+            self.w.opened = (title, body)
+        if self.w.crash == "open_pr":
+            raise Crash()
+        return self.w.pr(branch)
+
+    def merge(self, pr, head):
+        if self.w.crash == "stale":
+            raise StaleHead("moved")
+        if head != self.w.remote[self.w.pr(self.w.branch).branch]:
+            raise StaleHead("moved")
+        if self.w.merged:
+            return False
+        self.w.merged = True
+        self.w.merges += 1
+        if self.w.crash == "merge":
+            raise Crash()
+        return True
+
+
+class Git:
+    def __init__(self, world):
+        self.w = world
+
+    def branch(self, task): return self.w.branch
+    def folder(self, task): return str(self.w.tmp / "sp-7")
+
+    def prepare(self, task):
+        Path(self.folder(task)).mkdir(exist_ok=True)
+        subprocess.run(["git", "init", "-q", self.folder(task)], check=True)
+        return self.folder(task)
+
+    def base_ahead(self, branch): return 0
+    def conflict(self, branch): return self.w.conflict
+
+    def merge_base(self, folder):
+        if self.w.merge_conflict:
+            self.w.conflict = True
+            return "conflict"
+        return "merged"
+
+    def cleanup(self, task): self.w.cleanups += 1
+
+    def push(self, folder, expected_remote_head):
+        remote = self.w.remote.get(self.w.branch)
+        if remote == self.w.local:
+            return False
+        if remote != expected_remote_head:
+            raise RemoteMoved("moved")
+        self.w.remote[self.w.branch] = self.w.local
+        return True
+
+
+class Agent:
+    """Roles answer from a script, one verdict per run; a worker leaves a commit behind."""
+
+    def __init__(self, world, script, running=0):
+        self.w, self.script, self.running = world, {k: list(v) for k, v in script.items()}, running
+        self.started, self.waiting, self.done = [], {}, {}
+
+    def start(self, role, model, folder, prompt, effort="medium", handle=None):
+        if self.w.crash == "before_agent_start":
+            raise Crash()
+        self.started.append({"role": role, "model": model, "folder": folder, "prompt": prompt, "effort": effort,
+                             "handle": handle})
+        verdict, data = self.script[role].pop(0)
+        if role == "worker" and self.w.conflict and verdict == "done":      # the worker resolves the merge and commits it
+            self.w.conflict = self.w.merge_conflict = False
+        if role == "worker" and verdict == "done":
+            self.w.commits += 1
+            self.w.local = f"c{self.w.commits}"
+        self.done[handle] = {"verdict": verdict, "data": data, "session": f"s-{handle}"}
+        self.waiting[handle] = self.running
+        if self.w.crash == "after_agent_start":
+            raise Crash()
+        return handle
+
+    def poll(self, handle):
+        if handle not in self.waiting:
+            return UNKNOWN
+        if self.waiting[handle] > 0:
+            self.waiting[handle] -= 1
+            return RUNNING
+        return FINISHED
+
+    def result(self, handle): return self.done[handle]
+
+
+PICK = lambda role, loaded, now: providers.Pick("claude:sonnet")
+LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
+
+
+def build(tmp_path, script=None, running=0, choose=PICK, workflow=None):
+    world = World(tmp_path)
+    agent = Agent(world, script or {}, running)
+    engine = run.Engine(LOADED, REPOSITORY, Tracker(world), Host(world), Git(world), agent,
+                        state=tmp_path / "state", choose=choose, workflow=workflow)
+    return world, agent, engine
+
+
+def journal(tmp_path):
+    return Journal(REPOSITORY, NUMBER, tmp_path / "state")
+
+
+def label(outcome):
+    d = outcome.decision
+    return (d.name if isinstance(d, Step) else getattr(d, "step", None) or d.reason, outcome.result)
+
+
+SCRIPT = {"worker": [("done", {}), ("done", {})],
+          "reviewer": [("no_go", {"findings": ["power(0, 0) is not defined"]}), ("go", {})]}
+
+
+def drive(engine, count):
+    return [engine_step(engine) for _ in range(count)]
+
+
+def engine_step(engine):
+    return run.step(engine, NUMBER)
+
+
+def test_a_task_goes_from_take_to_done_through_a_no_go_review(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    seen = [label(o) for o in drive(engine, 13)]
+    assert seen == [("take task", "ok"), ("branch", "ok"), ("merge base", "ok"),
+                    ("worker", "started"), ("worker", "done"),
+                    ("reviewer", "started"), ("reviewer", "no_go"),
+                    ("worker", "started"), ("worker", "done"),
+                    ("reviewer", "started"), ("reviewer", "go"),
+                    ("checks", "passed"), ("open PR", "ok")]
+    asked = engine_step(engine)
+    assert asked.decision == Wait("owner yes on merge")
+    assert world.created == 1 and world.opened[0] == "calc: add power"
+    head = world.remote[world.branch]
+    journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": head, "source": "owner"})
+    assert label(engine_step(engine)) == ("merge", "ok") and world.merged
+    assert label(engine_step(engine)) == ("task status: done", "ok") and world.status == "done"
+    world.closed = True
+    assert engine_step(engine).decision == End("task closed")
+    assert [m["role"] for m in agent.started] == ["worker", "reviewer", "worker", "reviewer"]
+    assert world.statuses == ["taken", "done"]
+    assert engine_step(engine).decision == End("task closed") and world.cleanups == 1       # once, and no failure again
+    assert [e["result"] for e in journal(tmp_path).read() if e.get("step") == "cleanup"] == ["ok"]
+    assert any(e.get("started") == "cleanup" for e in journal(tmp_path).read())
+
+
+def test_every_step_is_recorded_before_and_after_with_the_head(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 5)
+    entries = journal(tmp_path).read()
+    take = [e for e in entries if e.get("started") == "take task"]
+    assert take and take[0]["source"] == "engine"
+    names = [e.get("started") or e.get("step") for e in entries]
+    assert names.index("take task") < names.index("branch") and entries[0] == take[0]       # the start comes first
+    worker = [e for e in entries if e.get("step") == "worker"][0]
+    assert worker["result"] == "done" and worker["head"] == world.remote[world.branch] == "c1"
+    assert worker["source"] == "role" and worker["session"] == "s-" + agent.started[0]["handle"]
+
+
+def test_the_next_worker_is_told_what_the_reviewer_found(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 8)
+    first, second = [m["prompt"] for m in agent.started if m["role"] == "worker"]
+    assert "power(0, 0) is not defined" not in first and "power(0, 0) is not defined" in second
+    assert "calc: add power" in first and "the body" in first
+    assert ".singlepane/result.json" in first and "done" in first
+    assert agent.started[0]["model"] == "claude:sonnet" and agent.started[0]["effort"] == "medium"
+
+
+def test_a_crash_after_open_pr_before_the_journal_write_opens_no_second_pr(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 12)
+    world.crash = "open_pr"
+    with pytest.raises(Crash):
+        engine_step(engine)
+    assert world.created == 1
+    assert [e for e in journal(tmp_path).read() if e.get("step") == "open PR"] == []
+    world.crash = None
+    found = engine_step(engine)
+    assert label(found) == ("open PR", "ok") and world.created == 1      # found in the facts and recorded
+    assert [e["result"] for e in journal(tmp_path).read() if e.get("step") == "open PR"] == ["ok"]
+    assert engine_step(engine).decision == Wait("owner yes on merge") and world.created == 1
+
+
+def test_a_crash_after_merge_is_checked_against_the_pr_not_merged_again(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 13)
+    journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": world.remote[world.branch], "source": "owner"})
+    world.crash = "merge"
+    with pytest.raises(Crash):
+        engine_step(engine)
+    world.crash = None
+    assert label(engine_step(engine)) == ("merge", "ok")
+    assert world.merges == 1
+
+
+def test_a_running_agent_is_waited_for_and_not_started_twice(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT, running=2)
+    drive(engine, 3)
+    assert label(engine_step(engine)) == ("worker", "started")
+    assert engine_step(engine).decision == Wait("worker")
+    assert engine_step(engine).decision == Wait("worker")
+    assert label(engine_step(engine)) == ("worker", "done")
+    assert len(agent.started) == 1
+
+
+def test_an_agent_started_before_a_crash_is_read_by_its_handle_not_started_again(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 3)
+    engine_step(engine)                             # the worker is started and its handle written
+    fresh = run.Engine(LOADED, REPOSITORY, engine.tracker, engine.host, engine.git, agent, state=engine.state, choose=PICK)
+    assert label(run.step(fresh, NUMBER)) == ("worker", "done")
+    assert len(agent.started) == 1
+
+
+def test_a_provider_that_must_wait_makes_the_step_a_wait_and_starts_nothing(tmp_path):
+    wait = lambda role, loaded, now: providers.Wait(None, ("claude:sonnet: closed",))
+    world, agent, engine = build(tmp_path, SCRIPT, choose=wait)
+    drive(engine, 3)
+    before = len(journal(tmp_path).read())
+    outcome = engine_step(engine)
+    assert outcome.decision == Wait("worker") and "claude:sonnet: closed" in outcome.note
+    assert agent.started == [] and len(journal(tmp_path).read()) == before
+
+
+def test_a_failed_agent_is_recorded_and_the_owner_asked(tmp_path):
+    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "agent exited with code 1"})]})
+    drive(engine, 4)
+    assert label(engine_step(engine)) == ("worker", "failed")
+    asked = engine_step(engine)
+    assert asked.decision == Ask("worker", {}) and world.remote[world.branch] == "c0"      # nothing of it was pushed
+
+
+def test_a_push_over_a_moved_remote_is_a_failed_worker_not_a_crash(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT, running=1)
+    drive(engine, 4)
+    world.remote[world.branch] = "someone-else"
+    engine_step(engine)
+    done = engine_step(engine)
+    assert label(done) == ("worker", "failed") and "moved" in journal(tmp_path).read()[-1]["data"]["reason"]
+
+
+def test_a_new_head_after_the_owner_yes_sends_the_task_back_to_the_review(tmp_path):
+    world, agent, engine = build(tmp_path, {**SCRIPT, "reviewer": SCRIPT["reviewer"] + [("go", {})]})
+    drive(engine, 13)
+    head = world.remote[world.branch]
+    journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": head, "source": "owner"})
+    world.remote[world.branch] = "newer"
+    assert engine_step(engine).decision == Step("reviewer") and world.merges == 0
+
+
+def test_a_stale_head_at_merge_merges_nothing_and_records_no_merge(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 13)
+    head = world.remote[world.branch]
+    journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": head, "source": "owner"})
+    world.crash = "stale"
+    outcome = engine_step(engine)
+    entries = journal(tmp_path).read()
+    assert outcome.decision == Step("merge") and outcome.result is None and "moved" in outcome.note
+    assert world.merges == 0 and [e for e in entries if e.get("step") == "merge"] == []
+    assert entries[-1]["aborted"] == "merge"
+
+
+def test_a_question_is_recorded_once_for_the_inbox(tmp_path):
+    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "x"})]})
+    drive(engine, 5)
+    engine_step(engine)
+    engine_step(engine)
+    asked = [e for e in journal(tmp_path).read() if "asked" in e]
+    assert len(asked) == 1 and asked[0]["asked"] == "worker" and asked[0]["options"] == {}
+
+
+def test_one_lock_per_task(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    path = journal(tmp_path).path.with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = path.open("w")
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        busy = engine_step(engine)
+        assert busy.decision == Wait("busy") and journal(tmp_path).read() == []
+    finally:
+        fd.close()
+    assert label(engine_step(engine)) == ("take task", "ok")
+
+
+def test_a_step_kind_is_a_registry_entry(tmp_path, monkeypatch):
+    calls = []
+    kind = run.Kind(run=lambda ctx, step: (calls.append(step), run.Done("ok"))[1])
+    monkeypatch.setitem(run.KINDS, "ping", kind)
+    monkeypatch.setitem(run.KIND_OF, "ping", "ping")
+    flow = decide.Workflow("w", ("take task", "ping"), passes={"take task": frozenset({"ok"}), "ping": frozenset({"ok"})})
+    world, agent, engine = build(tmp_path, workflow=flow)
+    assert [label(engine_step(engine)) for _ in range(2)] == [("take task", "ok"), ("ping", "ok")]
+    assert calls == ["ping"] and engine_step(engine).decision == End("done")
+
+
+def test_every_action_step_of_the_settings_is_in_the_registry():
+    assert set(run.KIND_OF) >= set(settings.ACTIONS)
+    assert {run.KIND_OF[step] for step in settings.ACTIONS} <= set(run.KINDS)
+
+
+def test_the_cli_refuses_a_reference_without_a_task(capsys):
+    from singlepane import cli
+    assert cli.run(["engine", "step", "demo"]) == 2
+    assert "not <repository>#<task>" in capsys.readouterr().err
+
+
+def test_a_finished_task_has_its_worktree_cleaned_up_once(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 13)
+    journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": world.remote[world.branch], "source": "owner"})
+    drive(engine, 2)
+    assert world.cleanups == 0
+    ended = engine_step(engine)
+    assert ended.decision == End("done") and world.cleanups == 1
+
+
+def test_a_task_closed_by_someone_midway_has_its_worktree_cleaned_up_too(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 3)
+    world.closed = True
+    assert engine_step(engine).decision == End("task closed") and world.cleanups == 1
+
+
+def test_a_task_the_engine_never_touched_has_nothing_to_clean_up(tmp_path):
+    world, agent, engine = build(tmp_path)
+    world.closed = True
+    assert engine_step(engine).decision == End("task closed") and world.cleanups == 0
+
+
+def test_the_handle_is_journalled_before_the_agent_starts(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 4)
+    handles = [e["handle"] for e in journal(tmp_path).read() if e.get("handle")]
+    assert handles == [agent.started[0]["handle"]] and handles[0]
+
+
+def test_a_crash_between_the_agent_start_and_the_journal_does_not_start_a_second_agent(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 3)
+    world.crash = "after_agent_start"
+    with pytest.raises(Crash):
+        engine_step(engine)
+    world.crash = None
+    assert label(engine_step(engine)) == ("worker", "done") and len(agent.started) == 1
+
+
+def test_a_crash_before_the_agent_knew_its_handle_starts_one_agent_under_a_new_handle(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 3)
+    world.crash = "before_agent_start"
+    with pytest.raises(Crash):
+        engine_step(engine)
+    world.crash = None
+    assert label(engine_step(engine)) == ("worker", "started")
+    assert len(agent.started) == 1 and label(engine_step(engine)) == ("worker", "done")
+    assert len([e for e in journal(tmp_path).read() if e.get("handle")]) == 2
+
+
+def test_a_base_conflict_is_resolved_by_the_worker_in_the_worktree_and_then_merge_base_goes_on(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    world.merge_conflict = True
+    seen = [label(o) for o in drive(engine, 7)]
+    assert seen == [("take task", "ok"), ("branch", "ok"), ("merge base", None), ("worker", "started"),
+                    ("worker", "done"), ("merge base", "ok"), ("reviewer", "started")]
+    resolver = agent.started[0]
+    assert resolver["role"] == "worker" and resolver["folder"] == str(tmp_path / "sp-7")
+    assert "unfinished merge" in resolver["prompt"] and "conflict" in resolver["prompt"]
+    assert world.remote[world.branch] == "c1"                       # the resolution is pushed
+    assert any(e.get("aborted") == "merge base" for e in journal(tmp_path).read())
+
+
+def test_an_ordinary_worker_is_not_told_about_a_merge(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 4)
+    assert "unfinished merge" not in agent.started[0]["prompt"]
+
+
+def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_workers_round_limit(tmp_path):
+    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "no"})] * 3})
+    world.merge_conflict = True
+    drive(engine, 3)
+    for _ in range(3):
+        assert label(engine_step(engine)) == ("worker", "started")
+        assert label(engine_step(engine)) == ("worker", "failed")
+    asked = engine_step(engine)
+    assert asked.decision == Ask("worker: round limit", {"one more round": "worker", "stop": "end"})
+    assert len(agent.started) == 3                  # and no retry loop of the git step

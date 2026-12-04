@@ -128,3 +128,31 @@ def test_default_command_comes_from_settings():
     from singlepane.engine.adapters.hermes_agent import default_command
     assert default_command() == ("hermes -p {profile} chat -Q --in {folder} --format stream-json -m {model} "
                                   "--reasoning {effort} -q {prompt}")
+
+
+def test_the_engine_names_the_handle_and_the_adapter_keeps_state_under_it(env, monkeypatch):
+    tmp_path, folder = env
+    monkeypatch.setenv("FAKE_RESULT", '{"verdict": "go"}')
+    adapter = agent(tmp_path)
+    assert adapter.start("reviewer", "p:m", str(folder), "x", handle="chosen") == "chosen"
+    assert (tmp_path / "state" / "chosen" / "agent.json").exists()
+    wait_finished(adapter, "chosen")
+    with pytest.raises(FileExistsError):
+        adapter.start("reviewer", "p:m", str(folder), "x", handle="chosen")
+
+
+def test_a_handle_the_adapter_never_saw_is_unknown(env):
+    tmp_path, folder = env
+    assert agent(tmp_path).poll("never-started") == "unknown"
+
+
+def test_a_start_cut_off_before_the_process_was_recorded_is_a_lost_agent_not_a_running_one(env):
+    tmp_path, folder = env
+    home = tmp_path / "state" / "cut"
+    home.mkdir(parents=True)
+    (home / "out.jsonl").write_text("")
+    (home / "err.txt").write_text("")
+    (home / "agent.json").write_text(json.dumps({"pid": None, "started": None, "folder": str(folder)}))
+    adapter = agent(tmp_path)
+    assert adapter.poll("cut") == "finished"
+    assert adapter.result("cut")["verdict"] == "failed"

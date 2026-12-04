@@ -281,8 +281,9 @@ def test_passes_and_limits_are_settings(home):
     found = home.load()
     assert found.value("roles.reviewer.passes") == ["go"]
     assert found.value("workflows.task.passes.checks") == ["passed"]
-    assert found.value("workflows.task.limits.merge base") == 3
-    assert found.value("workflows.task.on.merge base: round limit") == {"ask": {"one more try": "merge base", "stop": "end"}}
+    assert found.value("roles.worker.rounds") == 3
+    assert found.value("workflows.task.on.base conflict") == "worker"       # the agent that resolves a conflict is a setting
+    assert found.value("workflows.task.on.worker: round limit") == {"ask": {"one more round": "worker", "stop": "end"}}
 
 
 def test_a_role_passes_only_its_own_verdicts(home):

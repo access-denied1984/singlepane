@@ -63,6 +63,11 @@ def test_base_moved_twice_is_merged_twice_without_agent(world):
     assert git.merge_base(folder) == "merged"          # nothing to merge: still merged
 
 
+def test_base_ahead_of_a_branch_that_does_not_exist_yet_is_zero(world):
+    repo, origin, git = world
+    assert git.base_ahead(git.branch(TASK)) == 0
+
+
 def test_conflicting_change_is_conflict_and_stays_for_the_agent(world):
     repo, origin, git = world
     folder = git.prepare(TASK)

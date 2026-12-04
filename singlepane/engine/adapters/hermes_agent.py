@@ -13,7 +13,7 @@ import tomllib
 import uuid
 from pathlib import Path
 
-from ..agent import FAILED, FINISHED, RESULT_FILE, RUNNING, AgentResult
+from ..agent import FAILED, FINISHED, RESULT_FILE, RUNNING, UNKNOWN, AgentResult
 
 DEFAULTS = Path(__file__).resolve().parents[1] / "defaults.toml"
 STATE = Path.home() / ".local" / "state" / "singlepane" / "agents"
@@ -23,6 +23,12 @@ WRAPPER = 'rc=0; "$@" || rc=$?; printf %s "$rc" > "$AGENT_DIR/exit.tmp" && mv "$
 def default_command():
     with DEFAULTS.open("rb") as handle:
         return tomllib.load(handle)["agent"]["command"]
+
+
+def write_json(path, value):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as out:
+        json.dump(value, out)
+    os.replace(out.name, path)
 
 
 def process_start(pid):
@@ -44,22 +50,23 @@ class HermesAgent:
         self.state = Path(state) if state else STATE
         self.children = {}      # the processes this engine started: reaped on poll, so a finished one is no zombie
 
-    def start(self, role, model, folder, prompt, effort="medium"):
+    def start(self, role, model, folder, prompt, effort="medium", handle=None):
         provider = model.partition(":")[0]
         folder = str(Path(folder).resolve())
         words = {"profile": self.profile_of(provider), "provider": provider, "model": model.partition(":")[2],
                  "folder": folder, "prompt": prompt, "role": role, "effort": effort}
         argv = [word.format(**words) for word in shlex.split(self.command)]
         (Path(folder) / RESULT_FILE).unlink(missing_ok=True)    # an old file is no answer to this run
-        handle = uuid.uuid4().hex
+        handle = handle or uuid.uuid4().hex
         home = self.state / handle
-        home.mkdir(parents=True)
+        home.mkdir(parents=True)               # FileExistsError: the handle is used
+        info = {"pid": None, "started": None, "folder": folder, "role": role, "model": model}
+        write_json(home / "agent.json", info)     # before the process: a start cut off here is a lost agent, not a second one
         with (home / "out.jsonl").open("wb") as out, (home / "err.txt").open("wb") as err:
             process = subprocess.Popen(["sh", "-c", WRAPPER, "sh", *argv], cwd=folder, stdin=subprocess.DEVNULL,
                                        stdout=out, stderr=err, start_new_session=True,
                                        env={**os.environ, "AGENT_DIR": str(home)})
-        (home / "agent.json").write_text(json.dumps(
-            {"pid": process.pid, "started": process_start(process.pid), "folder": folder, "role": role, "model": model}))
+        write_json(home / "agent.json", {**info, "pid": process.pid, "started": process_start(process.pid)})
         self.children[handle] = process
         return handle
 
@@ -67,6 +74,8 @@ class HermesAgent:
         home = self.state / handle
         if (home / "exit").exists() or (home / "result.json").exists():
             return FINISHED
+        if not (home / "agent.json").exists():
+            return UNKNOWN
         info = json.loads((home / "agent.json").read_text())
         child = self.children.get(handle)
         if child is not None:
