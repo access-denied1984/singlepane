@@ -326,6 +326,14 @@ class OrphanCleanup(RunEndCase):
         self.deleted()
         self.assertEqual(len([c for c in self.calls() if c[:2] == ["kanban", "create"] and "orch" in c]), 1)
 
+    def test_the_orchestrator_task_of_an_orphan_carries_the_head_of_the_run(self):
+        s = self.clean_run(on_unsafe="orchestrator")
+        (Path(s["worktree"]) / "scratch.txt").write_text("mine\\n")
+        self.deleted()
+        [create] = [c for c in self.calls() if c[:2] == ["kanban", "create"] and "orch" in c]
+        head = base.subprocess.run(["git", "-C", s["worktree"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(create[create.index("--idempotency-key") + 1], f"harness:{s['id']}:orphan:{head}")
+
     def test_a_partial_cleanup_goes_on_from_the_first_missing_stage(self):
         s = self.clean_run(on_run_end=[self.logging_command()])
         kanban_run.write(self.state_dir, s, cleanup={"done": ["archive_board", "run_end"]},

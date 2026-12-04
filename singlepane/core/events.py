@@ -28,6 +28,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import alarms
+
 KINDS = ("board.task_done", "board.task_blocked", "pr.opened", "pr.head_moved", "pr.merged", "pr.closed",
          "pr.review_activity", "card.changed", "card.closed", "card.deleted", "queue.changed", "slot.free",
          "run.resume", "reconcile.subject")
@@ -299,6 +301,9 @@ def _failed(state_dir, record, error, now, limits):
             result["recovering"] = True       # the owner's item of this event stays linked through every attempt
         rows[record["id"]] = dict(result)
     _update_retries(state_dir, change)
+    if result["attempts"] == limits.alarm_after and not result["given_up"]:
+        alarms.report(f"event {record['id']} ({record['kind']}) failed {result['attempts']} times in a row, "
+                      f"it keeps retrying: {error}")
     return result
 
 

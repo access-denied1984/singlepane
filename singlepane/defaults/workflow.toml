@@ -7,6 +7,7 @@
 [presets.default.limits.events]
 backoff = [60, 300, 900, 3600]   # seconds before the 2nd..5th try of a failed event
 max_failures = 5                 # the failure after which an event is given up and told to the owner
+alarm_after = 2                  # the failure in a row after which the owner hears of an event, once, while it keeps retrying
 keep_done = 86400                # seconds a handled event stays in the inbox
 
 [presets.default.limits.verify]

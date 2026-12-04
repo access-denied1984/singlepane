@@ -29,8 +29,13 @@ with open(log, "a") as f:
     f.write(json.dumps(args) + "\n")
 tasks = json.load(open(board)) if os.path.exists(board) else {}
 if args[:2] == ["kanban", "create"]:
+    key = args[args.index("--idempotency-key") + 1] if "--idempotency-key" in args else None
+    known = [i for i, row in tasks.items() if key and row["task"].get("idempotency_key") == key]
+    if known:       # the board hands the existing task back for a key it knows
+        print(json.dumps({"id": known[0]}))
+        sys.exit(0)
     task_id = f"t_{len(tasks) + 1}"
-    tasks[task_id] = {"task": {"id": task_id, "status": "ready", "title": args[2]}, "runs": [], "events": []}
+    tasks[task_id] = {"task": {"id": task_id, "status": "ready", "title": args[2], "idempotency_key": key}, "runs": [], "events": []}
     json.dump(tasks, open(board, "w"))
     print(json.dumps({"id": task_id}))
 elif args[:2] == ["kanban", "show"]:
@@ -159,6 +164,10 @@ class KanbanRun(unittest.TestCase):
         git(tree, *ID, "commit", "-q", "-m", "perf(x): make x fast [NT-7]")
         if ok:
             (tree / "ok.flag").write_text("")   # an ignored file the verify command looks for
+
+    def retry(self, s):
+        """A worker round that ends on a new commit, as a fix task does."""
+        git(s["worktree"], *ID, "commit", "-q", "--allow-empty", "-m", "fix(x): another try [NT-7]")
 
     def open_pr(self, **kw):
         self.opened.append(kw)
@@ -524,6 +533,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(fix[fix.index("--parent") + 1], "t_1")
         self.assertIn("project check failed", fix[fix.index("--body") + 1])
         for task_id in ("t_2", "t_3"):
+            self.retry(s)
             self.board_set(task_id, "done")
             phase = self.deliver()
         self.assertEqual(phase, "WAITING_OWNER")
@@ -1898,6 +1908,29 @@ class FixPr(KanbanRun):
                                why="conflict", detail="x.py")
         self.assertEqual((s["phase"], len(s["tasks"])), ("RUNNING", 1))
 
+    def test_a_sync_of_the_same_pr_head_gets_a_new_task_once_the_base_moved(self):
+        pr = {"number": 9, "title": "feat: x five [NT-7]", "headRefName": "feat/nt-7/x", "baseRefName": "master",
+              "url": "https://pr/9"}
+
+        def sync():
+            s = kanban_run.sync_pr(self.project, pr, self.state_dir, worker="worker", reviewer="reviewer",
+                                   why="conflict", detail="x.py")
+            kanban_run.write(self.state_dir, s, phase="SYNCED")
+            return s["tasks"][-1]
+
+        first = sync()
+        self.assertEqual(sync(), first)                     # same PR head, same base head
+        (self.repo / "x.py").write_text("x = 4\n")
+        git(self.repo, *ID, "commit", "-q", "-am", "master moves x")
+        git(self.repo, "push", "-q", "origin", "master")
+        moved = sync()
+        self.assertNotEqual(moved, first)
+        self.assertEqual(sync(), moved)
+        keys = [c[c.index("--idempotency-key") + 1] for c in self.calls() if c[:2] == ["kanban", "create"]]
+        pr_head = git(self.repo, "rev-parse", "--short", "origin/feat/nt-7/x")
+        self.assertEqual(keys[0], f"harness:nt-sync9:{pr_head}:{git(self.repo, 'rev-parse', 'origin/master~1')}")
+        self.assertEqual(keys[-1], f"harness:nt-sync9:{pr_head}:{git(self.repo, 'rev-parse', 'origin/master')}")
+
     def test_a_sync_run_whose_board_task_cannot_be_created_holds_no_slot(self):
         pr = {"number": 9, "title": "feat: x five [NT-7]", "headRefName": "feat/nt-7/x", "baseRefName": "master"}
         real = kanban_run.kanban
@@ -2163,6 +2196,22 @@ class FixPr(KanbanRun):
         create = self.calls()[0]
         self.assertEqual(create[create.index("--max-retries") + 1], "5")
 
+    def test_a_follow_up_task_of_a_new_head_is_a_new_task_and_of_the_same_head_the_same_one(self):
+        s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
+        self.work(s)
+        first = kanban_run.follow_up_task(self.project, s, "fix", "lead")["id"]
+        self.board_set(first, "done")
+        s["tasks"].append(first)
+        self.assertEqual(kanban_run.follow_up_task(self.project, s, "fix", "lead")["id"], first)
+        tree = Path(s["worktree"])
+        (tree / "x.py").write_text("x = 3\n")
+        git(tree, *ID, "commit", "-q", "-am", "perf(x): more [NT-7]")
+        second = kanban_run.follow_up_task(self.project, s, "fix", "lead")["id"]
+        self.assertNotEqual(second, first)
+        keys = [c[c.index("--idempotency-key") + 1] for c in self.calls() if c[:2] == ["kanban", "create"]][1:]
+        self.assertEqual(keys[0], f"harness:{s['id']}:fix:{git(tree, 'rev-parse', 'HEAD~1')}")
+        self.assertEqual(keys[-1], f"harness:{s['id']}:fix:{git(tree, 'rev-parse', 'HEAD')}")
+
     def test_without_fixes_the_first_failed_check_goes_to_the_owner(self):
         self.project = self.limited(verify={"max_fixes": 0})
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="worker", reviewer="reviewer")
@@ -2180,6 +2229,7 @@ class FixPr(KanbanRun):
         phases = []
         for task_id in ("t_2", "t_3", "t_4"):
             phases.append(self.deliver())
+            self.retry(s)
             self.board_set(task_id, "done")
         self.assertEqual(phases, ["VERIFY_FIX"] * 3)
         self.assertEqual(self.deliver(), "WAITING_OWNER")
@@ -2206,7 +2256,7 @@ class FixPr(KanbanRun):
         self.assertIn('comment:77', body)
         self.assertIn('Please fix', body)
         self.assertIn('"item"', body)
-        self.assertTrue(self.calls()[0][self.calls()[0].index('--idempotency-key') + 1].endswith(':fix'))
+        self.assertTrue(self.calls()[0][self.calls()[0].index('--idempotency-key') + 1].endswith(f":fix:{git(s['worktree'], 'rev-parse', 'HEAD')}"))
         self.assertNotEqual(s['id'], 'nt-pr9')
 
     def test_item_assessment_publishes_and_closes_conversation_item(self):
@@ -2251,7 +2301,7 @@ class FixPr(KanbanRun):
         self.assertEqual(recovered['phase'], 'RUNNING')
         self.assertEqual(len(recovered['tasks']), 1)
         call = self.calls()[-1]
-        self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix")
+        self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix:{git(s['worktree'], 'rev-parse', 'HEAD')}")
 
     def test_fix_assessment_requires_owner_decisions_of_its_run(self):
         from singlepane.core.items import Store
@@ -2306,7 +2356,7 @@ class FixPr(KanbanRun):
         s = self.start_fix()
         self.assertNotEqual(s['id'], 'nt-pr9')
         call = self.calls()[0]
-        self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix")
+        self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix:{git(s['worktree'], 'rev-parse', 'HEAD')}")
 
     def test_owner_verdict_in_item_assessment_can_be_listed(self):
         from singlepane.core.items import Store
