@@ -321,3 +321,128 @@ QUERIES.epics = {epics: []}; assert(text(at(EpicDirective, {attrs: {id: 'all'}})
 QUERIES.epics = undefined; assert(text(at(EpicDirective, {attrs: {id: 'all'}})).includes('loading the epic'));
 QUERIES.__error = true; assert(text(at(EpicDirective, {attrs: {id: 'all'}})).includes('singlepane: backend unreachable'));
 ''')
+
+HISTORY = '''
+const ev = (id, extra = {}) => ({id, kind: 'attempt', at: '2026-12-01T10:00:00Z', run: 'P-7', source: {type: 'board_run'},
+  evidence: {type: 'board_run', task: 't_a', run: 10}, details: {profile: 'codex', outcome: 'blocked'}, session: {status: 'known', id: 'S-1'}, ...extra});
+const PAGE1 = {ok: true, kind: 'task', subject: {project: 'a', ref: 7}, complete: false, total: 3,
+  incomplete: [{source: 'board:default:t_x', reason: 'unreadable'}], focus: null, next: 'CUR1', events: [ev('e1'), ev('e2', {kind: 'board.blocked', question: 'e2', session: null})]};
+const PAGE2 = {...PAGE1, next: null, events: [ev('e3', {at: null})]};
+const view = (props = {}) => at(HistoryView, {kind: 'task', project: 'a', reference: '7', ...props});
+'''
+
+
+def test_history_view_lists_events_gaps_and_sessions_and_loads_the_next_page_by_cursor():
+    run(HISTORY + '''
+QUERIES.history = PAGE1;
+let t = text(view());
+assert(t.includes('Task a #7: 3 events, some data is missing'), t);
+assert(t.includes('Missing: board:default:t_x (unreadable)'), t);
+assert(t.includes('attempt') && t.includes('board.blocked') && t.includes('blocked · codex'), t);
+assert(!t.includes('session S-1'), t);                       // details stay closed until asked
+rest = async (path, options) => { calls.push([path, options]); return PAGE2 };
+const more = find(view(), 'Button', b => b.props.children === 'Load more');
+assert.equal(more.length, 1); await more[0].props.onClick();
+assert.deepEqual(calls, [['/history/task/a/7?after=CUR1', undefined]]);
+t = text(view());
+assert(t.includes('no time recorded'), t);
+assert.equal(find(view(), 'Button', b => b.props.children === 'Load more').length, 0);
+assert.equal(find(view(), 'li').length, 3);
+''')
+
+
+def test_history_details_expand_and_show_evidence_and_session_as_text():
+    run(HISTORY + '''
+QUERIES.history = PAGE1;
+view();
+find(view(), 'Button', b => b.props.children === 'Details')[0].props.onClick();
+const t = text(view());
+assert(t.includes('Hide details') && t.includes('session S-1') && t.includes('evidence:') && t.includes('"task":"t_a"'), t);
+assert.deepEqual(calls, []);                                  // opening details asks for nothing
+''')
+
+
+def test_history_text_is_never_markup_and_only_http_links_are_made():
+    run(HISTORY + '''
+const bad = '<img src=x onerror=alert(1)>';
+QUERIES.history = {...PAGE1, next: null, events: [ev('e1', {details: {title: bad, url: 'javascript:alert(1)'}}),
+  ev('e2', {details: {title: 'ok', url: 'https://forge.example/pull/1'}})]};
+view(); for (const b of find(view(), 'Button', b => b.props.children === 'Details')) b.props.onClick();
+const tree = view(), t = text(tree);
+assert(t.includes(bad), t);                                   // shown as the text it is
+assert.equal(find(tree, 'img').length, 0);
+assert.deepEqual(find(tree, 'a').map(a => a.props.href), ['https://forge.example/pull/1']);
+assert(walk(tree).every(n => !('dangerouslySetInnerHTML' in (n.props ?? {}))));
+''')
+
+
+def test_history_source_has_no_way_to_inject_markup():
+    source = JS
+    for bad in ("innerHTML", "dangerouslySetInnerHTML", "insertAdjacentHTML", "eval("):
+        assert bad not in source, bad
+
+
+def test_history_stale_cursor_is_explained_and_reload_starts_again():
+    run(HISTORY + '''
+QUERIES.history = PAGE1;
+view();
+rest = async () => ({ok: false, error: 'stale_cursor', detail: null});
+await find(view(), 'Button', b => b.props.children === 'Load more')[0].props.onClick();
+let t = text(view());
+assert(t.includes('The history changed while you were reading it'), t);
+find(view(), 'Button', b => b.props.children === 'Reload')[0].props.onClick();
+t = text(view());
+assert(!t.includes('The history changed'), t);
+''')
+
+
+def test_history_errors_and_unknown_subjects_are_shown_not_hidden():
+    run(HISTORY + '''
+QUERIES.history = {ok: false, error: 'unknown_subject', detail: null};
+assert(text(view()).includes('No history: unknown_subject'));
+QUERIES.history = undefined; assert(text(view()).includes('loading'));
+QUERIES.__error = true; assert(text(view()).includes('History could not be read.'));
+''')
+
+
+def test_history_focus_marks_exactly_the_events_of_the_question_and_sends_it():
+    run(HISTORY + '''
+QUERIES.history = {...PAGE1, focus: {question: 'e2', events: ['e2']}};
+const tree = view({question: 'e2'});
+assert.deepEqual(find(tree, 'li').map(li => li.props['aria-current']), [undefined, 'true']);
+assert(text(tree).includes('Showing from question e2'));
+rest = async (path, options) => { calls.push([path, options]); return PAGE2 };
+await find(tree, 'Button', b => b.props.children === 'Load more')[0].props.onClick();
+assert.deepEqual(calls, [['/history/task/a/7?after=CUR1&question=e2', undefined]]);
+''')
+
+
+def test_history_tab_asks_for_nothing_until_a_valid_subject_is_chosen():
+    run(HISTORY + '''
+QUERIES.controls = CONTROLS;
+const show = () => find(at(HistoryTab), 'Button', b => b.props.children === 'Show history')[0];
+assert.equal(show().props.disabled, true);
+find(at(HistoryTab), 'select')[0].props.onChange({currentTarget: {value: 'a'}});
+find(at(HistoryTab), 'input')[0].props.onChange({currentTarget: {value: '4x'}});
+assert.equal(show().props.disabled, true);
+find(at(HistoryTab), 'input')[0].props.onChange({currentTarget: {value: '489'}});
+find(at(HistoryTab), 'SegmentedControl')[0].props.onChange('review');
+find(at(HistoryTab), 'input')[1].props.onChange({currentTarget: {value: 'q:1'}});
+assert.equal(show().props.disabled, false);
+show().props.onClick();
+assert(!text(at(HistoryTab)).includes('Pick a task'));
+QUERIES.history = {...PAGE1, kind: 'review'};
+assert(text(at(HistoryTab)).includes('Colleague review a #489: 3 events'), text(at(HistoryTab)));
+assert.deepEqual(calls, []);
+''')
+
+
+def test_the_page_has_a_history_tab_and_registers_no_new_route():
+    run('''
+QUERIES.limits = POOLS; QUERIES.mode = MODE; QUERIES.queue = {ok: true, queue: []}; QUERIES.controls = CONTROLS;
+const tabs = find(at(Page), 'button').map(b => b.props.children?.[0]).filter(x => typeof x === 'string');
+assert(tabs.includes('History'), tabs);
+const registered = [];
+PLUGIN.register({rest, register: x => registered.push(x), registerMany: xs => registered.push(...xs)});
+assert.deepEqual(registered.map(r => r.id).sort(), ['chip', 'epic-card', 'limits-chip', 'nav', 'page']);
+''')
