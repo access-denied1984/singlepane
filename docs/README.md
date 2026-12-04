@@ -62,6 +62,18 @@ Rules that answer observed failures:
   run starts with the first two enabled chain roles; the roles after them, `route` roles and `event` roles start where
   a verdict or an event names them (the merge condition's `on_reset` is an event today). `core/blocked_hook.py` reacts
   only to blocks made outside the process.
+- A result may change cards: `metadata.card_edits` is a list of `{"op": ...}` tables, written through the tracker port
+  (`core/card_edits.py`; any role may return them): `narrow {card, title?, body}`, `create {title, body, labels?,
+  blocked_by?, queue?}`, `link {card, blocked_by: [card]}`, `close {card, reason: completed | not_planned}`. A role's
+  `requires_edits` lists, per verdict, the operations the verdict needs; in `default` `separate_card` needs a `create`
+  and `split_done` a `narrow` and a `create`, and a result without them is a failed attempt (retried until
+  `round_limit`). A `create` that names no `blocked_by` or `queue` takes the project's `card_edits.blocked_by`
+  (`current`, the card of the run, or `none`) and `card_edits.queue` (`after_current`, `end` or `none`: the place in
+  the owner's queue). `split.mode` (`ask` by default, or `auto`) says whether the edits wait for the owner's Yes
+  (`approvals.gate`, action `split`) or are written at once.
+- A worker that finds its card too big finishes with the verdict `split`; in `default` it leads to the `architect`
+  role (a `route` role, `defaults/roles/architect.md`), whose `split_done` or `refuse_split` leads back to the worker.
+  Nothing blocks a board task for a split.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves

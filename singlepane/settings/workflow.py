@@ -19,6 +19,10 @@ and the key in the message. Each effective value remembers the layer it came fro
     `queue.*`              core/queue_rule.py: the rule that picks what starts when a slot frees, and its kinds, tiebreak,
                            intake and sources
     `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
+    `split.mode`           core/kanban_run.py: `ask` waits for the owner's Yes before the card edits of a result are written
+                           through the tracker port (`approvals.gate`, action `split`); `auto` writes them at once
+    `card_edits.*`         core/card_edits.py: what a `create` that names no `blocked_by` / `queue` takes: `blocked_by`
+                           (`current`: the card of the run | `none`) and `queue` (`after_current` | `end` | `none`)
     `stand.*`              core/stand_route.py: who hears of a stand lease the stand cannot confirm (`on_unknown`: a
                            workflow target; `owner` today, role targets come with the role routes)
 """
@@ -144,6 +148,9 @@ SCHEMA = {
     "merge.after_push": choice("reset", "keep_if_clean_base_merge"),
     "merge.on_reset": on_reset,
     "merge.after_merge": role_names,
+    "split.mode": choice("ask", "auto"),
+    "card_edits.blocked_by": choice("current", "none"),
+    "card_edits.queue": choice("after_current", "end", "none"),
     "stand.on_unknown": choice("owner"),
 }
 PATHS = tuple(SCHEMA)
@@ -175,7 +182,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "delivery", "grouping", "queue", "merge", "stand"):
+        for root in ("limits", "delivery", "grouping", "queue", "merge", "split", "card_edits", "stand"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):

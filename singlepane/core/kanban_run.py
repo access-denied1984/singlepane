@@ -27,11 +27,11 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import action_run, alarms, clone_sync, item_collection, item_gate, language, merge_condition, pr_rules, projection, regenerate, status_journal
+from . import action_run, alarms, card_edits, clone_sync, item_collection, item_gate, language, merge_condition, pr_rules, projection, regenerate, status_journal
 from .language import say
 from . import items
 from .items import marked
-from ..settings import config, roles as role_data
+from ..settings import card_edits as card_edits_data, config, roles as role_data
 from . import review_cap
 from .handoff import HandoffError
 from ..adapters.github.git_tools import TargetError, gh_open_pr, git, resolve_target, slug
@@ -544,8 +544,8 @@ def brief(project, issue, s):
         *language_lines(project),
         "## How to work",
         "- First check the size: when the card holds several independent mechanisms, so one PR would be hard to "
-        "review, stop before any code and call kanban_block with \"Split needed: <the parts you see>\" (the "
-        "architect splits cards, not you).",
+        "review, write no code and finish with the verdict `split` and the parts you see in the summary (the "
+        "architect splits cards, not you). Finish every task with a verdict; never block it.",
         "- TDD as AGENTS.md says: list the cases, write the failing tests first, run them red, then the code.",
         *([f"- Project notes: {project.notes.strip()}"] if project.notes else []),
         *([tests_line(verify)] if verify else []),
@@ -1739,7 +1739,7 @@ def latest_of(project):
 
 
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
-            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, pick=None):
+            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, pick=None, place=None):
     """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
     s = load(state_dir, run_id)
     from . import local_delivery
@@ -1772,7 +1772,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return s["phase"]
     if status != "done":
         return s["phase"]
-    if follow_route(project, state_dir, s, shown, pick, notify):
+    if follow_route(project, state_dir, s, shown, pick, notify, tracker=tracker, gate=gate, place=place):
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
@@ -2068,8 +2068,27 @@ def route_brief(project, s, role, profile, source, findings, attempt):
         f"Complete this task with `kanban_complete`, a summary of your decision and `metadata={{\"verdict\": <one of: "
         f"{', '.join(options)}>}}`. When only some findings go on to the role the verdict leads to, add "
         "`\"route_findings\": [<numbers from 1>]`; the others become notes of the PR. Never block the task: a "
-        "verdict is the only way out."]) + (f"\n\nAttempt {attempt + 1}: the earlier one ended without a verdict of your role."
+        "verdict is the only way out.",
+        *card_edit_lines(found)]) + (f"\n\nAttempt {attempt + 1}: the earlier one ended without a verdict of your role."
                                            if attempt else "")
+
+
+def card_edit_lines(role):
+    """How a role writes cards: `metadata.card_edits`, and what its verdicts require of it."""
+    needs = [f"`{verdict}` needs {' and '.join(f'a `{op}`' for op in ops)}" for verdict, ops in role.requires.items()]
+    return ["", "Cards change only through `\"card_edits\"` in the same metadata, a list of `{\"op\": ...}` tables: "
+            "`narrow` {card, title?, body}, `create` {title, body, labels?, blocked_by?, queue?} (`queue`: "
+            "`after_current` | `end` | `none`; a `blocked_by` or `queue` left out takes the project's setting), "
+            "`link` {card, blocked_by: [card]}, `close` {card, reason: completed | not_planned}."
+            + (f" A verdict without its edits fails the attempt and you run again: {'; '.join(needs)}." if needs else "")]
+
+
+def edit_gate(project, s, role, verdict, source, edits, gate):
+    """`go`, `wait` or `stop` for writing the edits of a result: the project's `split.mode` through the owner's gate."""
+    lines = "\n".join(f"- {edit['op']} {edit.get('card', edit.get('title', ''))}" for edit in edits)
+    return gate(project.name, "split", f"{s['id']}/{source}", title=f"Write the card edits of {s['ref']}?",
+                question=f"{s['ref']} «{s['title']}»: the {role.name} ended with `{verdict}` and these card edits:\n"
+                         f"{lines}\nYes writes them.", link=None, mode=project.workflow.split.mode)
 
 
 def owner_item(project, state_dir, s, source, role, verdict, summary, findings):
@@ -2229,11 +2248,12 @@ def start_route(project, state_dir, s, role, source, findings, pick):
     return True
 
 
-def apply_result(project, state_dir, s, role, run, source, pick, notify):
+def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker=None, gate=no_gate, place=None):
     """Follows the result of `role` on board task `source` along the workflow: the verdict decides where the run goes,
     a missing or foreign verdict is a failed attempt of the role (it runs again until its `round_limit`, then
     `on_limit`). True when the run waits or has changed (the delivery goes no further this pass), False when the
-    delivery goes on. The verdict is stored as a decision on the head it was given for, so that the merge condition
+    delivery goes on. The card edits of the result are written through `tracker` (`card_edits.apply`) once the
+    owner's gate lets them (`split.mode`); until it does the run waits and nothing is written. The verdict is stored as a decision on the head it was given for, so that the merge condition
     reads it (`merge_condition`); the chain task the result came from is marked as handled."""
     graph = graph_of(project)
     meta = run.get("metadata") or {}
@@ -2243,6 +2263,21 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
     outcome = role_data.decide(graph, role.name, meta, rounds.get(role.name, 0))
     if outcome.failed:
         rounds[role.name] = rounds.get(role.name, 0) + 1
+    edits = card_edits_of(role, verdict, meta)
+    declined = False
+    if edits and outcome.kind != "retry":
+        answer = edit_gate(project, s, role, verdict, source, edits, gate)
+        if answer == "wait":
+            return True
+        if answer == "stop":
+            edits, declined = [], True
+            outcome = role_data.Outcome(role_data.OWNER, failed=outcome.failed)
+        else:
+            if tracker is None:
+                raise KanbanError(f"{s['id']}: the card edits of board task {source} have no tracker to go to")
+            kept = dict(s.get("card_edits") or {})
+            card_edits.apply(project, tracker, place, edits, card_number(s), kept.get(source, []),
+                             lambda written: write(state_dir, s, card_edits={**kept, source: written}))
     waiting = s.get("route_wait") or {}
     after_merge = s.get("after_merge") if s["phase"] == "MERGED" else None     # a role of the merged target (or its route)
     carried = waiting.get("findings") if waiting.get("task") == source else None
@@ -2251,6 +2286,8 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
     own = [str(f).strip() for f in listed if str(f).strip()] if isinstance(listed, list) else []
     findings = carried if carried is not None and not own else findings_of(role, verdict, run)
     summary = (run.get("summary") or "").strip()
+    if declined:
+        summary = f"{summary}\nThe owner declined the card edits of this result.".strip()
     if carried is not None and not own:
         chosen = meta.get("route_findings")
         picked = [n for n in chosen if type(n) is int and 1 <= n <= len(findings)] if isinstance(chosen, list) else None
@@ -2325,7 +2362,15 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
     return True
 
 
-def follow_route(project, state_dir, s, shown, pick, notify):
+def card_edits_of(role, verdict, meta):
+    """The checked edits of a result that serve its verdict (none when it has none, or when the result fails its
+    attempt: that one writes nothing)."""
+    if verdict is None or role_data.edits_problem(role, verdict, meta):
+        return []
+    return card_edits_data.parse(meta)
+
+
+def follow_route(project, state_dir, s, shown, pick, notify, tracker=None, gate=no_gate, place=None):
     """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
     result. True when the run waits or changed; False when the delivery goes on."""
     owed = s.get("route_start")
@@ -2359,14 +2404,14 @@ def follow_route(project, state_dir, s, shown, pick, notify):
         found = graph_of(project).roles[waiting["role"]]
         run = completion(routed) or {}
         follow_board(state_dir, s, routed)
-        return apply_result(project, state_dir, s, found, run, waiting["task"], pick, notify)
+        return apply_result(project, state_dir, s, found, run, waiting["task"], pick, notify, tracker, gate, place)
     last = s["tasks"][-1]
     if last in (s.get("routed") or []):
         return False
     result = chain_result(project, s, shown)
     if result is None:
         return False
-    return apply_result(project, state_dir, s, result[0], result[1], last, pick, notify)
+    return apply_result(project, state_dir, s, result[0], result[1], last, pick, notify, tracker, gate, place)
 
 
 PR_FIELDS = "state,isDraft,reviewDecision,reviews,mergeStateStatus,baseRefName,headRefOid,number"
@@ -2654,7 +2699,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
           qa=None, wake=None, wake_stopped=None, pick=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1,
-          schedule=None, queue=(), entry_closed=None, drop_entry=None):
+          schedule=None, queue=(), entry_closed=None, drop_entry=None, place=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. Appends a `reconcile.subject` event for each run and dispatches the inbox
     (run_events.py): each run is handled by one dispatcher at a time, `workers` runs at once. `wake(run)` calls the
@@ -2670,4 +2715,4 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                             pr_view=pr_view, gate=gate, post=post, merge=merge, latest_release=latest_release,
                             is_ancestor=is_ancestor, retarget=retarget, qa=qa, wake=wake, wake_stopped=wake_stopped,
                             pick=pick, fast_forward=fast_forward, entry_closed=entry_closed,
-                            drop_entry=drop_entry)
+                            drop_entry=drop_entry, place=place)

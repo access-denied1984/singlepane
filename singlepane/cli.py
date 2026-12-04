@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_rule, queue_sources, queue_store, report
+from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, stopping, workers, modes, next_cards, planning, queue_dispatch, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -912,12 +912,13 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             alarms.report(f"blocked tasks' workers not checked: {error}")
         poll_cards(machine, mode_file)
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
+        place = functools.partial(queue_place.place, controls_path_of_mode(mode_file))
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
         own = own_repo(machine)
         head_before = repo_head(own) if own else None
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
         try:
-            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, place=place, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                                                        stop=moved if head_before is not None else None,
                                                 queue=controls.load(controls_path_of_mode(mode_file))["queue"],
                                                 entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
@@ -1094,8 +1095,9 @@ def run_events_command(args, machine):
     if args.action == "run":
         notify = notifier(machine)
         gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
+        place = functools.partial(queue_place.place, controls_path(args.config))
         acting = [p for p in projects if delivery.acts(p)]
-        handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
+        handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate, place=place,
                                        wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
                                    schedule=event_scheduler(args.config), retry_given_up=True)
@@ -1126,6 +1128,7 @@ def run_events_command(args, machine):
 def run_kanban_command(args, machine):
     notify = notifier(machine)
     gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
+    place = functools.partial(queue_place.place, controls_path(args.config))
     try:
         if args.action == "sweep":
             # Lock on the passed fd if provided (held for sweep lifetime).
@@ -1134,7 +1137,7 @@ def run_kanban_command(args, machine):
                 import fcntl
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
-            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, place=place, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                                                        workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
@@ -1208,7 +1211,7 @@ def run_kanban_command(args, machine):
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
-                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped))
+                                 schedule=event_scheduler(args.config), gate=gate, place=place, wake_stopped=blocked_hook.wake_stopped))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
@@ -1699,9 +1702,6 @@ def run(argv=None):
     inbox.add_argument("action", choices=("run", "list", "show"))
     inbox.add_argument("id", nargs="?", help="show: the event id")
     inbox.add_argument("--json", action="store_true", help="list: the events as JSON")
-    split = commands.add_parser("architect-split", help="hand a too-big card to the architect, detached; the owner "
-                                "hears when the draft is written")
-    split.add_argument("args", nargs="*", metavar="task-id card-ref why")
     requeue = commands.add_parser("board-requeue", help="put a board task the unblock-loop breaker parked in "
                                   "triage back in the work pool")
     requeue.add_argument("args", nargs="*", metavar="task-id")
@@ -1722,8 +1722,6 @@ def run(argv=None):
     args = parser.parse_args(argv)
 
     # These need no machine configuration of their own (weekly-report hands its config on to `report`).
-    if args.command == "architect-split":
-        return architect_split.run(args.args)
     if args.command == "board-requeue":
         return board_requeue.run(args.args)
     if args.command == "weekly-report":
