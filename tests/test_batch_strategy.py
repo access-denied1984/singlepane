@@ -720,6 +720,38 @@ class Checkpoints(BatchCase):
         self.assertEqual(self.statuses(), ["merged"] * 3)
         self.assertEqual(len(self.member_released), 1)
 
+    def test_the_group_head_waits_for_an_unfinished_or_failed_checkpoint_without_a_dependent(self):
+        self.port.checkpoint_dependencies = lambda number: ()
+        self.port.checkpoint_blockers = lambda number, head=None: ()
+        self.work(7)
+        self.sweep()
+        self.work(8, "y.py", "y = 2\n")
+        self.sweep()
+        with self.assertRaisesRegex(kanban_run.KanbanError, "not taken before every other card is in the batch"):
+            self.start(9)
+        self.step_of_run(7).says(self.ref(), "pre-retirement", outcome="fail")
+        self.sweep()
+        self.assertNotIn("checkpoint_proof", self.run_of(7))
+        with self.assertRaisesRegex(kanban_run.KanbanError, "not taken before every other card is in the batch"):
+            self.start(9)
+        self.step_of_run(7).says(self.ref(), "pre-retirement")
+        self.sweep()
+        self.start(9)
+
+    def test_the_group_head_that_is_running_does_not_deliver_before_the_checkpoint_passes(self):
+        self.port.checkpoint_dependencies = lambda number: ()
+        self.work(7)
+        self.sweep()
+        view = self.port.batch(9)
+        waiting = local_delivery.unproved_members(self.project, self.state_dir, self.port, view, "epic")
+        self.assertEqual([m.number for m in waiting], [7])
+        self.assertIn("B.1", local_delivery.group_problems(self.project, self.state_dir, self.port,
+                                                           {**self.run_of(7), "number": 9, "batch": {"branch": BRANCH}},
+                                                           self.ref())[0])
+        self.step_of_run(7).says(self.ref(), "pre-retirement")
+        self.sweep()
+        self.assertEqual(local_delivery.unproved_members(self.project, self.state_dir, self.port, view, "epic"), [])
+
     def release_group(self, *raises):
         self.port.checkpoint_dependencies = lambda number: ()
         self.proved_member()

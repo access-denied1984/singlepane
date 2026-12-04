@@ -83,7 +83,7 @@ def worktrees(repo):
     return found
 
 
-def batch_of(project, number, run_id, port):
+def batch_of(project, number, run_id, port, state_dir=None):
     """`{"branch", "checker"}` when the card belongs to an open batch (the port's `batch`), else None. `checker` is the
     last card of the batch: it delivers it. The batch branch is made from the target when the first card of the batch is
     taken. The last card before every other card is in the batch or closed is a refusal: the run waits for the tick or
@@ -111,11 +111,32 @@ def batch_of(project, number, run_id, port):
     except group_delivery.Refused as error:
         raise kanban_run.KanbanError(f"{run_id}: {error}") from error
     checker = group_delivery.checker_of(view, order).number == number      # the last card in the merge order
-    waiting = group_delivery.waiting_members(project.repo, view, view.branch, project.target, order) if checker else []
+    waiting = (group_delivery.waiting_members(project.repo, view, view.branch, project.target, order)
+               + unproved_members(project, state_dir, port, view, order)) if checker else []
     if waiting:
         raise kanban_run.KanbanError(f"{run_id} is the last card of {view.branch}: it is not taken before every other "
                                      "card is in the batch or closed: " + ", ".join(m.task_id for m in waiting))
     return {"branch": view.branch, "checker": checker}
+
+
+def unproved_members(project, state_dir, port, view, order):
+    """The open members of the group, the head aside, whose `## QA checkpoint` has no passing proof yet: a merge into
+    the group branch is not enough, the member stays `RUNNING` until its checkpoint passes (a failed or unfinished
+    checkpoint leaves no passing proof), so the head neither starts nor delivers before it."""
+    from . import group_delivery
+    last = group_delivery.checker_of(view, order)
+    checkpoint = getattr(port, "checkpoint", lambda number: "")
+    unproved = []
+    for member in view.members:
+        if member is last or not member.open or not checkpoint(member.number):
+            continue
+        try:
+            run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
+        except kanban_run.KanbanError:
+            run = {}
+        if run.get("phase") not in ("IN_BATCH", "MERGED") or (run.get("checkpoint_proof") or {}).get("verdict") != "pass":
+            unproved.append(member)
+    return unproved
 
 
 def require_checkpoints(port, number, run_id, *, head=None):
@@ -130,7 +151,7 @@ def require_checkpoints(port, number, run_id, *, head=None):
             raise kanban_run.KanbanError(f"{run_id}: no verified QA checkpoint for {refs}: not taken")
 
 
-def take(project, number, run_id, port, before_claim=None):
+def take(project, number, run_id, port, before_claim=None, state_dir=None):
     """Reads the card and claims it for the run's executor; returns the `Look` and its batch (None for a single
     card). Every refusal is a `KanbanError` raised before anything exists: no worktree, no branch, no board task."""
     executor = executor_of(run_id)
@@ -145,7 +166,7 @@ def take(project, number, run_id, port, before_claim=None):
     if look.holder is None and not look.takeable:
         raise kanban_run.KanbanError(f"{run_id} is not takeable now (status or form): not taken")
     require_checkpoints(port, number, run_id)
-    batch = batch_of(project, number, run_id, port)
+    batch = batch_of(project, number, run_id, port, state_dir)
     try:
         if before_claim is not None:
             before_claim()          # the marker of the write, stored before the claim writes
@@ -171,7 +192,7 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
             raise kanban_run.KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
         # before the claim moves the card: the status to give back, and the marker of the claim's write
         intent, store_marker = status_journal.before_claim(project, state_dir, run_id, tracker, number)
-        look, batch = take(project, number, run_id, port, store_marker)
+        look, batch = take(project, number, run_id, port, store_marker, state_dir)
         made = {}              # filled by `worktree add` itself, once it succeeded: the only proof of ownership
         try:
             return make(trailer=look.reference, executor=executor_of(run_id), made=made, batch=batch, intent=intent)
@@ -286,7 +307,7 @@ def precheck(project, state_dir, s, tracker, notify, head):
         return stopped
     batch = s.get("batch")
     if batch and batch["checker"]:        # the commits of the whole group carry a member's `Task:`
-        waiting, problems = group_problems(project, port, s, head)
+        waiting, problems = group_problems(project, state_dir, port, s, head)
         if waiting:
             return wait(state_dir, s, notify, waiting)
         if problems:
@@ -310,7 +331,7 @@ def precheck(project, state_dir, s, tracker, notify, head):
     return None
 
 
-def group_problems(project, port, s, head):
+def group_problems(project, state_dir, port, s, head):
     """`(waiting, problems)` of the group head before its delivery: `waiting` names the members not in the group yet
     (text, or None), `problems` the commits above the target that carry no `Task:` line of a member. A group that is
     gone (its epic closed) has neither."""
@@ -319,7 +340,8 @@ def group_problems(project, port, s, head):
     if view is None:
         return None, []
     branch, order = s["batch"]["branch"], group_delivery.settings(project)[1]
-    behind = group_delivery.waiting_members(project.repo, view, branch, s["target"], order)
+    behind = (group_delivery.waiting_members(project.repo, view, branch, s["target"], order)
+              + unproved_members(project, state_dir, port, view, order))
     if behind:
         return f"{branch}: not in the group yet: " + ", ".join(m.task_id for m in behind), []
     return None, group_delivery.commit_problems(Path(s["worktree"]), s["target"], head, view.members)
