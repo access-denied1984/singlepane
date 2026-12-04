@@ -2,22 +2,18 @@
 """The members of a delivery group finish with the group's one merge (local_delivery.settle_group): each member's
 status goes through its own run's journal and is read back, a stop in the middle resumes from Git and the tracker with
 no second merge or check, and a merge that waits for its live step finishes the members only after the step passed.
-`doctor` names the live runs that are on the old batch path.
 
 Real Git repositories in a temporary directory; the Hermes board and the tracker's port are the fakes of
 test_batch_strategy.py.
 """
 import dataclasses
-import json
 import sys
-import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import doctor, kanban_run, local_delivery  # noqa: E402
+from singlepane.core import kanban_run  # noqa: E402
 import test_batch_strategy as strategy  # noqa: E402
 from test_kanban_run import git  # noqa: E402
 from test_local_delivery import FakeTracker  # noqa: E402
@@ -161,47 +157,6 @@ class AwaitingTheStep(FinishCase):
         self.assertEqual([self.run_of(n)["phase"] for n in (7, 8, 9)], ["MERGED"] * 3)
         self.assertEqual(self.statuses(), ["merged"] * 3)
         self.assertEqual(len(self.merges()), 1)
-
-
-class OldBatchPath(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="harness-doctor-"))
-        self.addCleanup(__import__("shutil").rmtree, self.root, ignore_errors=True)
-        git(self.root, "init", "-q", "-b", "master")
-        self.state_dir = kanban_run.state_dir_of(self.root)
-        kanban_run.runs_dir(self.state_dir).mkdir(parents=True)
-        self.project = SimpleNamespace(name="a", repo=self.root)
-
-    def run_file(self, name, **fields):
-        (kanban_run.runs_dir(self.state_dir) / f"{name}.json").write_text(json.dumps({"id": name, **fields}))
-
-    def test_a_live_run_on_the_old_batch_path_is_listed(self):
-        self.run_file("a-9", phase="RUNNING", batch={"branch": "batch/q-1", "checker": True}, old_batch_path=True)
-        ok, detail = doctor.old_batch_runs([self.project])()
-        self.assertFalse(ok)
-        self.assertIn("a-9", detail)
-        self.assertIn("batch/q-1", detail)
-
-    def test_nothing_is_said_without_a_live_old_batch_run(self):
-        self.run_file("a-7", phase="IN_BATCH", batch={"branch": "batch/q-1", "checker": False})
-        self.run_file("a-8", phase="MERGED", batch={"branch": "batch/q-1", "checker": True}, old_batch_path=True)
-        self.run_file("a-9", phase="RUNNING", batch={"branch": "batch/q-1", "checker": True})
-        self.assertEqual(doctor.old_batch_runs([self.project])(), (True, ""))
-
-    def test_a_project_without_runs_is_silent(self):
-        other = SimpleNamespace(name="b", repo=Path(tempfile.mkdtemp(prefix="harness-doctor-")))
-        self.addCleanup(__import__("shutil").rmtree, other.repo, ignore_errors=True)
-        self.assertEqual(doctor.old_batch_runs([other])(), (True, ""))
-
-    def test_the_check_is_a_warning_of_the_doctor(self):
-        project = SimpleNamespace(name="a", repo=self.root, delivery="local")
-        machine = SimpleNamespace(pools={}, owner_channel="telegram", projects={"a": project})
-        self.assertIn(("old batch path", False), [(name, blocking) for name, blocking, _ in doctor.checks(machine)])
-
-    def test_the_old_path_marks_its_run(self):
-        run = {"id": "a-9", "phase": "RUNNING", "number": 9, "batch": {"branch": "b", "checker": True}}
-        local_delivery.mark_old_path(self.state_dir, run)
-        self.assertTrue(json.loads((kanban_run.runs_dir(self.state_dir) / "a-9.json").read_text())["old_batch_path"])
 
 
 if __name__ == "__main__":

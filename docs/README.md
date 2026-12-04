@@ -206,8 +206,6 @@ the cards are finished in the group's order (`local_delivery.settle_group`): eac
 journal of the member's own run and is read back, the run of a member whose card reads back closed ends `MERGED`, and a
 stop in the middle is finished by the next pass from Git and the tracker (the head found merged, only the missing
 statuses written, no second merge or check); a merge that awaits its step `qa` finishes the cards after the step passes.
-A group that keeps checkpoints of retired members is still delivered by `local_delivery.deliver_batch`; a live run on
-that path is marked (`old_batch_path`) and `singlepane doctor` lists it as a warning (`old batch path`).
 
 ## Local delivery of a batch
 
@@ -223,14 +221,14 @@ A project that does not deliver locally never sees it, and a production project 
 - Start (`local_delivery.batch_of`, before any claim or worktree). A member's worktree is cut from the batch branch's
   head (the branch is created from the target when it is missing), not from the target. The last member works in a
   worktree on the batch branch itself (no `-b`); a failed start never deletes that branch.
-- Sweep, a member (`local_delivery.deliver_batch`, `batch_delivery.integrate_member`). The commits above the batch branch
-  carry `Task: <ID> #<N>`; there is no project check; under `integration.lock` the merge is `commit-tree` and
+- Sweep, a member (`local_delivery.deliver_member`, `group_delivery.merge_member`). The commits above the batch branch
+  carry `Task: <ID> #<N>`; there is no project check; under the group's lock the merge is `commit-tree` and
   `update-ref <ref> <new> <old>` (a head that moved moves nothing); a batch that went ahead goes back to the worker as a
   merge of it into the task branch; the member counts as in only after the readback of the ref (`in_batch`). The run ends
   `IN_BATCH` and keeps its claim.
-- Sweep, the last member (`batch_delivery.deliver`). The project check runs once per head on the batch head; the merge into
+- Sweep, the last member (`kanban_run.deliver`, `local_delivery.integrate`). The project check runs once per head on the batch head; the merge into
   the target is one `--no-ff` merge of the tested SHA under the lock with the batch ref and the main tree checked again
-  inside it (clean, on the target); then `merged` on every member, each read back (`settle_members`). Mode by the
+  inside it (clean, on the target); then `merged` on every member, each read back (`local_delivery.settle_group`). Mode by the
   runbook's table, with the paths of the project's `deliveries` table (`*.md` never counts): no QA block in any card →
   `merged`; a QA block and a changed delivery path → the step `qa` on the batch head after the final tests, the merge only
   after its `pass` for that head; a QA block and no delivery path → one `approvals.gate` question (action `merge`,
@@ -255,7 +253,7 @@ A project that does not deliver locally never sees it, and a production project 
   loopback Forgejo and a temporary Git repository with a bare `origin`, through the public commands only (`tick
   --dry-run --json`, `kanban start`, `kanban sweep`, `kanban show`): a preview project that never starts, and a plain
   batch with a status that fails after the merge (it refuses a non-loopback API). The live-check modes are covered by the
-  unit tests (`test_local_batch_delivery.py`, `test_batch_strategy.py`, `test_qa_step.py`) on fakes of the board and
+  unit tests (`test_batch_strategy.py`, `test_group_delivery.py`, `test_qa_step.py`) on fakes of the board and
   the server.
 
 ## Cutover of a project to the queue

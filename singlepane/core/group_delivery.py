@@ -22,10 +22,11 @@ import re
 import subprocess
 from pathlib import Path
 
+from . import handoff, qa_step
 from .local_delivery import LOCK_WAIT, LockBusy, exclusive, merged_in, message_problems, worktrees
 from ..adapters.github.git_tools import git
 
-# -- what the group and the old batch path share: the exceptions and the Git helpers ---------------------------------
+# -- the exceptions and the Git helpers of the group delivery ------------------------------------------------------
 
 
 class BatchError(Exception):
@@ -255,3 +256,157 @@ def merge_into_group(repo, view, member, head, order, target, expected, identity
 def ref_exists(repo, branch):
     return subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"],
                           capture_output=True).returncode == 0
+
+
+# -- the check of the group head and the statuses of its cards ------------------------------------------------------
+
+MERGED = "merged"
+
+
+class QaFailed(Refused):
+    """The QA's verdict for this head is `fail`: `merged` is the merge when the check came after it, else None."""
+
+    def __init__(self, text, merged=None, evidence=""):
+        super().__init__(text)
+        self.merged, self.evidence = merged, evidence
+
+
+class QaLeaseLost(Refused):
+    """The Allocation of the step ran out: its result is void; the next call asks for a new step."""
+
+
+class CheckPending(Refused):
+    """The step's Allocation is not closed on the server yet (a refused or unreachable DELETE): the delivery waits and
+    the next pass deletes it again; no result is taken before."""
+
+
+class QaBroken(BatchError):
+    """The step cannot answer (no QA, no server, a task without a verdict): the owner looks at it."""
+
+
+class StatusPending(BatchError):
+    """The Git side is done (`merge`); a status write stopped. The same call again writes the rest."""
+
+    def __init__(self, text, merge=None):
+        super().__init__(text)
+        self.merge = merge
+
+
+def delivery_of(paths, deliveries):
+    """The deliveries (names in the project's table) the paths touch: a path equal to a prefix, or under one that ends
+    in `/`; a `*.md` file never does."""
+    found = set()
+    for path in paths:
+        if path.endswith(".md"):
+            continue
+        for name, prefixes in deliveries.items():
+            if any(path == prefix or (prefix.endswith("/") and path.startswith(prefix)) for prefix in prefixes):
+                found.add(name)
+    return found
+
+
+def changed(repo, base, head):
+    return git(repo, "diff", "--name-only", base, head).splitlines()
+
+
+def untested_paths(repo, target, head, deliveries):
+    """The delivery paths the target changed since `head` forked from it: the merge would put them next to the tested
+    head, a combination no check has seen (a change of the paths voids the check)."""
+    base = git(repo, "merge-base", target, head)
+    return [path for path in changed(repo, base, target) if delivery_of([path], deliveries)]
+
+
+def locked_integration(repo, wait, action):
+    """`action` under the repository's `integration.lock`, the lock every merge into the target takes."""
+    try:
+        with exclusive(common_dir(repo) / "integration.lock", wait):
+            return action()
+    except LockBusy:
+        raise Waiting("integration.lock is taken by another merge") from None
+
+
+def checker_of(view, order="epic"):
+    """The last open card in the merge order delivers the group; a closed card cannot be taken, so it never does (when
+    every member is closed, the last one stands)."""
+    line = in_order(view.members, order)
+    return next((member for member in reversed(line) if member.open), line[-1])
+
+
+def waiting_members(repo, view, branch, target, order="epic"):
+    last = checker_of(view, order)
+    return [m for m in view.members if m is not last and m.open and not in_batch(repo, branch, target, m.reference)]
+
+
+def add_checker(repo, branch, path):
+    """The worktree of the last card, on the group branch itself (no `-b`). Only one worktree can hold the branch."""
+    if branch_worktrees(repo, branch):
+        raise CheckerOpen(f"{branch} is already checked out in {', '.join(branch_worktrees(repo, branch))}")
+    made = subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(path), branch], capture_output=True,
+                          text=True)
+    if made.returncode:
+        raise CheckerOpen(f"git refused the checker worktree: {made.stderr.strip()[-200:]}")
+
+
+def commit_problems(worktree, target, head, members):
+    """Every commit above the target carries a `Task:` line of a member (merge commits of the group have none)."""
+    wanted = {f"Task: {m.reference}" for m in members}
+    problems = []
+    for sha in git(worktree, "rev-list", "--no-merges", f"{target}..{head}").splitlines():
+        lines = {line.rstrip() for line in git(worktree, "log", "-1", "--format=%B", sha).splitlines()}
+        if not lines & wanted:
+            problems.append(f"{sha[:9]}: no `Task:` line of a member of the group")
+    return problems
+
+
+def qa_of(repo, branch, head, qa, stage, merged=None):
+    """The verdict of the step for this head and stage, or None while it runs. A result of another head or stage, a
+    head that moved meanwhile and a lease that ran out are refusals: nothing is taken from them."""
+    if ref_of(repo, branch) != head:
+        raise Stale(f"{branch} is not at {head[:9]} any more: the check is not asked for a head that is gone")
+    try:
+        verdict = qa(head, stage)
+    except qa_step.LeaseLost as error:
+        raise QaLeaseLost(f"the lease of the check of {head[:9]} ran out ({error}): its result is void; the next "
+                          "call asks for a new step") from error
+    except qa_step.AllocationOpen as error:
+        raise CheckPending(str(error)) from error
+    except qa_step.QaError as error:
+        raise QaBroken(f"the check of {head[:9]} cannot be made: {error}") from error
+    if ref_of(repo, branch) != head:
+        raise Stale(f"{branch} moved while the check ran; the result is for {head[:9]}")
+    if verdict is None:
+        return None
+    if verdict.sha != head or verdict.stage != stage:
+        raise Stale(f"the check brought a result for {verdict.stage} {verdict.sha[:9]}, not for {stage} {head[:9]}: "
+                    "nothing is taken from it")
+    if verdict.outcome != "pass":
+        raise QaFailed(f"the check of {head[:9]} failed: {verdict.evidence}", merged, verdict.evidence)
+    return verdict
+
+
+def open_of(port, number, branch, member_number):
+    view = port.batch(number)
+    if view is None or view.branch != branch:
+        return None
+    return next((m.open for m in view.members if m.number == member_number), None)
+
+
+def settle_members(port, number, branch, members, status, executor, merged, write=None):
+    """The members' statuses in the group's order (the last card last), each read back; the first that fails stops the
+    call with `StatusPending` and the repeat starts where it stopped. A member is released by the executor that holds it.
+    `write(member, status, holder)` makes a member's write when the caller keeps a journal of it (default
+    `port.settle`); a `HandoffError` from it is a stopped write."""
+    for member in members:
+        view = port.batch(number)
+        if view is None or view.branch != branch:
+            return          # the epic is closed: every status was written
+        current = next((m for m in view.members if m.number == member.number), member)
+        if not current.open:
+            continue
+        try:
+            (write or (lambda m, st, holder: port.settle(m.number, st, holder)))(member, status, current.holder or executor)
+        except handoff.HandoffError as error:
+            raise StatusPending(f"merged ({merged[:9]}); the status of {member.reference} is not written: {error}",
+                                merged) from error
+        if open_of(port, number, branch, member.number):
+            raise StatusPending(f"{member.reference}: the status did not read back as {status}", merged)

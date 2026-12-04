@@ -18,15 +18,6 @@ def valid_proof(proof, number, branch, head, scenario):
                 and proof.get("allocationId") and proof.get("evidenceRef"))
 
 
-def retirement_review(shown, reviewer, base, head):
-    runs = [run for run in shown.get("runs", []) if run.get("outcome") == "completed"]
-    if not runs or runs[-1].get("profile") != reviewer:
-        return False
-    report = (runs[-1].get("metadata") or {}).get("retirement")
-    return bool(isinstance(report, dict) and report.get("base") == base and report.get("head") == head
-                and report.get("replacementUnchanged") is True)
-
-
 def reader(project, *, read_board=None):
     read_board = read_board or kanban_run.board_task
 

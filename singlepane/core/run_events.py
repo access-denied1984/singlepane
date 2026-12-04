@@ -5,7 +5,7 @@
 - `board.task_done`: the run's delivery (`kanban_run.deliver`: verify, push, PR, local merge) when its phase is one of
   the delivery phases; in any other phase the event is recorded on the run and changes nothing.
 - `run.resume`: what a waiting run does by itself (items resume, the orchestrator's wake, publishing the owner's
-  decisions, the checkpoint of a batch, the watch of an open PR) and the delivery of a run whose board task is done.
+  decisions, the watch of an open PR) and the delivery of a run whose board task is done.
 - `reconcile.subject`: reads the run's board task and emits the event that differs (`board.task_done`) or
   `run.resume` for a run that waits in a resumable phase. It acts on nothing itself.
 
@@ -19,7 +19,6 @@ import uuid
 from datetime import datetime, timezone
 
 from . import alarms, events, item_gate, kanban_run, language, projection, run_steps, status_journal
-from .handoff import HandoffError
 from .items import Store
 from ..settings import config
 from .language import say
@@ -233,14 +232,6 @@ class Handlers:
                                        tracker=self.tracker_for(project), gate=self.use("gate"))
             if phase != s["phase"]:
                 self.changed[s["id"]] = phase
-        elif project.delivery == "local" and s["phase"] == "IN_BATCH" and s.get("checkpoint_proof"):
-            from . import local_delivery
-            try:
-                local_delivery.refresh_checkpoint(project, state_dir, s, self.tracker_for(project),
-                                                  language.run_notifier(notify, project, s, self.wake_stopped),
-                                                  self.qa)
-            except (kanban_run.KanbanError, subprocess.CalledProcessError, HandoffError, OSError) as error:
-                notify(say("checkpoint_failed", ref=s["ref"], title=s["title"], error=error))
         elif s["phase"] in DELIVER_PHASES:
             self.deliver(project, state_dir, s, latest, notify)
 

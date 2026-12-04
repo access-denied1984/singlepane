@@ -189,7 +189,6 @@ RU = {
     "status_item_no_intent": "Прогон {ref} «{title}» закончился без слияния, но начат до журнала статусов: исходный статус "
                              "карточки неизвестен, статус не тронут. Верни статус карточки вручную.",
     "merge_failed": "⛔ {ref} «{title}»: merge или перенос PR не прошёл ({error}).",
-    "checkpoint_failed": "⛔ {ref} «{title}»: проверка до удаления не подтверждена ({error}).",
     "deliver_failed": "⛔ {ref} «{title}»: не получилось {what} ({error}). Что сделать: "
                       "скажи Hermes в чате «разберись с {id}».",
     "what_local": "влить в локальный master",
@@ -220,25 +219,8 @@ RU = {
                       "голове {head}, статус merged записан. Remote не тронут.",
     "ld_merged": "✅ {ref} «{title}»: влито в локальный {target} ({merged}), статус записан. "
                  "Remote не тронут; master отправляешь ты.",
-    "ld_no_allocation": "pre-retirement QA: проекту не настроена Allocation",
-    "ld_dirty_tree": "pre-retirement QA: рабочее дерево не чистое на {head}",
-    "ld_qa_running": "pre-retirement QA: проверка головы {head} ещё идёт",
-    "ld_qa_no_result": "pre-retirement QA: результат без Allocation, задачи QA или действующего сценария",
-    "ld_merge_failed": "⛔ {ref} «{title}»: {error}. Повторю сам; второго вливания не будет.",
-    "ld_live_failed_batch": "живая проверка после вливания не прошла: {evidence}. Карточки влиты и остались у "
-                            "исполнителя; решает оркестратор.",
-    "ld_cleanup_unconfirmed": "⛔ {ref} «{title}»: уборка QA не подтверждена: {error}. "
-                              "Нужна сверка Allocation на сервере; повторного вливания не будет.",
-    "ld_delete_unconfirmed": "стенд не подтвердил закрытие Allocation шага check: {error}; повторю DELETE сам",
     "ld_batch_refuses": "партия не принимает карточку: {error}.",
-    "ld_owner_word_batch": "слово владельца на вливание партии {branch} в {target} (голова {head}): ответь Yes или "
-                           "No на вопросе в corkboard",
-    "ld_batch_check": "проверка перед вливанием идёт: тестировщик проходит сценарий на голове {head} партии {branch}",
     "ld_in_batch": "✅ {ref} «{title}»: влито в партию {branch} ({merge}); карточка у прогона, пока партия не влита.",
-    "ld_batch_merged_waits": "партия влита в {target} ({merge}); проверка после вливания идёт на голове {head}",
-    "ld_batch_done": "✅ {ref} «{title}»: партия {branch} влита в локальный {target} ({merge}). {live}"
-                     "Remote не тронут; master отправляешь ты.",
-    "ld_batch_live": "Живая проверка пройдена на голове партии, карточки merged. ",
     # modes
     "mode_pause": "пауза: новые карточки не берутся",
     "mode_busy": "в работе {active} из {max}",
@@ -334,7 +316,6 @@ and is not counted as released; the release is repeated on every pass. What to d
     "status_item_no_intent": "Run {ref} “{title}” ended without a merge but started before the status journal: the card's "
                              "status at the claim is unknown and was left as it is. Put the card's status back by hand.",
     "merge_failed": "⛔ {ref} “{title}”: the merge or the PR move failed ({error}).",
-    "checkpoint_failed": "⛔ {ref} “{title}”: the check before removal is not confirmed ({error}).",
     "deliver_failed": "⛔ {ref} “{title}”: could not {what} ({error}). What to do: "
                       "tell Hermes in the chat “sort out {id}”.",
     "what_local": "merge into the local master",
@@ -364,29 +345,9 @@ and is not counted as released; the release is repeated on every pass. What to d
                       "head {head}, status merged written. The remote is untouched.",
     "ld_merged": "✅ {ref} “{title}”: merged into the local {target} ({merged}), status written. "
                  "The remote is untouched; you push master.",
-    "ld_no_allocation": "pre-retirement QA: the project has no Allocation configured",
-    "ld_dirty_tree": "pre-retirement QA: the working tree is not clean at {head}",
-    "ld_qa_running": "pre-retirement QA: the check of head {head} is still running",
-    "ld_qa_no_result": "pre-retirement QA: the result has no Allocation, QA task or valid scenario",
-    "ld_merge_failed": "⛔ {ref} “{title}”: {error}. I will retry; there will be no second merge.",
-    "ld_live_failed_batch": "the live check after the merge failed: {evidence}. The cards are merged and stay with "
-                            "the executor; the orchestrator decides.",
-    "ld_cleanup_unconfirmed": "⛔ {ref} “{title}”: the QA cleanup is not confirmed: {error}. "
-                              "The Allocation must be reconciled on the server; there will be no second merge.",
-    "ld_delete_unconfirmed": "the bench did not confirm closing the Allocation of the step check: {error}; "
-                             "I will repeat the DELETE myself",
     "ld_batch_refuses": "the batch does not accept the card: {error}.",
-    "ld_owner_word_batch": "the owner's word on merging batch {branch} into {target} (head {head}): answer Yes or "
-                           "No on the question in corkboard",
-    "ld_batch_check": "the check before the merge is running: the tester walks the scenario on head {head} of "
-                      "batch {branch}",
     "ld_in_batch": "✅ {ref} “{title}”: merged into batch {branch} ({merge}); the card stays with the run until "
                    "the batch is merged.",
-    "ld_batch_merged_waits": "the batch is merged into {target} ({merge}); the check after the merge is running "
-                             "on head {head}",
-    "ld_batch_done": "✅ {ref} “{title}”: batch {branch} merged into the local {target} ({merge}). {live}"
-                     "The remote is untouched; you push master.",
-    "ld_batch_live": "The live check passed on the batch head, the cards are merged. ",
     "mode_pause": "paused: no new cards are taken",
     "mode_busy": "{active} of {max} running",
     "mode_outside": "outside the window {start}–{end}",
@@ -412,19 +373,15 @@ AUDIENCE = {
     "q_remark": "owner", "q_owner_decides": "owner", "pr_replies": "info", "pr_asked_again": "info",
     "pr_published": "info", "no_commit": "owner", "declined": "info", "old_base": "owner", "pr_open": "info",
     "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "clone_left": "owner",
-    "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "stand_item_status": "owner", "stand_item_release": "owner", "stand_item_closed": "owner", "merge_reset_item": "owner", "role_owner_item": "owner", "status_item_stop": "owner", "status_item_no_intent": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
+    "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "stand_item_status": "owner", "stand_item_release": "owner", "stand_item_closed": "owner", "merge_reset_item": "owner", "role_owner_item": "owner", "status_item_stop": "owner", "status_item_no_intent": "owner", "merge_failed": "owner", "deliver_failed": "owner",
     "what_local": "info", "what_pr": "info", "ld_stop": "orchestrator", "ld_wait": "info",
     "ld_held": "orchestrator", "ld_nobody": "info", "ld_dirty": "orchestrator", "ld_wrong_branch": "orchestrator",
     "ld_detached": "info", "ld_live_failed": "orchestrator", "ld_lease_expired": "orchestrator",
     "ld_step_unconfirmed": "info", "ld_step_broken": "orchestrator", "ld_check_running": "info",
     "ld_before": "info", "ld_after": "info", "ld_declined": "info", "ld_owner_word": "owner",
     "ld_lock_busy": "info", "ld_git_refused": "orchestrator", "ld_status_not_written": "info",
-    "ld_merged_live": "info", "ld_merged": "info", "ld_no_allocation": "orchestrator",
-    "ld_dirty_tree": "orchestrator", "ld_qa_running": "info", "ld_qa_no_result": "orchestrator",
-    "ld_merge_failed": "info", "ld_live_failed_batch": "orchestrator", "ld_cleanup_unconfirmed": "orchestrator",
-    "ld_delete_unconfirmed": "info", "ld_batch_refuses": "orchestrator", "ld_owner_word_batch": "owner",
-    "ld_batch_check": "info", "ld_in_batch": "info", "ld_batch_merged_waits": "info", "ld_batch_done": "info",
-    "ld_batch_live": "info", "mode_pause": "info", "mode_busy": "info", "mode_outside": "info",
+    "ld_merged_live": "info", "ld_merged": "info", "ld_batch_refuses": "orchestrator", "ld_in_batch": "info",
+    "mode_pause": "info", "mode_busy": "info", "mode_outside": "info",
     "mode_next": "info", "mode_nonstop": "info", "mode_window": "info", "mode_until": "info",
     "mode_running": "info", "mode_why": "info", "item_gate_question": "owner", "ask_hermes": "owner",
     "action_ask": "owner", "action_invalid": "owner", "action_failed": "owner", "action_off": "info",

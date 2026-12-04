@@ -5,8 +5,7 @@ members of a batch into the batch branch, the check task is last, on the batch b
 shows WAITING while either is missing; a stop after the merge is settled from Git without a second merge.
 
 Real Git repositories in a temporary directory; the Hermes board and the tracker's port are fakes. Everything goes
-through `kanban_run.start` and `kanban_run.sweep` (what `harness kanban start` and `sweep` call): nothing here calls
-`batch_delivery` itself.
+through `kanban_run.start` and `kanban_run.sweep` (what `harness kanban start` and `sweep` call).
 """
 import dataclasses
 import json
@@ -16,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import batch_delivery, group_delivery, local_delivery, qa_step, handoff, kanban_run  # noqa: E402
+from singlepane.core import group_delivery, local_delivery, qa_step, handoff, kanban_run  # noqa: E402
 from singlepane.settings import workflow  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
@@ -594,9 +593,6 @@ class GroupHead(BatchCase):
         patcher = mock.patch.object(kanban_run, "shell", spy)
         patcher.start()
         self.addCleanup(patcher.stop)
-        old = mock.patch.object(batch_delivery, "deliver", side_effect=AssertionError("the old batch path delivered"))
-        old.start()
-        self.addCleanup(old.stop)
 
     def condition(self, graph=None, **merge):
         document = workflow.build(project={"merge": {"approver": "run", **merge}}, project_name="p")
