@@ -141,7 +141,7 @@ DECIDED = ("accepted", "declined", "refused")      # the owner was asked: the dr
 
 def _live(rec, records, depth=0):
     """True when the record's draft is, or got to, the owner's question: waiting for it, or answered (`DECIDED`), or
-    replaced by a draft of the same head that is. A draft dropped without his answer (disabled, unreadable, a head that
+    replaced by a draft of the same head that is. A draft dropped without his answer (unreadable, a head that
     moved, replaced by another head's draft) is not."""
     if rec["state"] == "pending" or rec["state"] in DECIDED:
         return True
@@ -278,7 +278,7 @@ def run(state, gate, head_of, post, notify, *, projects, controls_path, confirm=
     for item in load(state):
         project = next((name for name, p in projects.items() if Path(p.repo).resolve() == Path(item['repo']).resolve()), None)
         if not controls.load(controls_path, project)['jobs']['review_colleagues']:
-            record(history, item, state="disabled")
+            keep.append(item)     # switched off after the draft was written: it waits, unasked, for the switch to go on again
             continue
         pr, sha = item["pr"], item["sha"]
         found_head = head_of(item["repo"], pr)

@@ -51,6 +51,14 @@ def project_in(tmp_path, name="a", **table):
                           workflow=workflow.build(project=table, project_name=name))
 
 
+@pytest.fixture(autouse=True)
+def paused_cron(tmp_path, monkeypatch):
+    """Hermes' jobs file of the test: the cron job `pr-review-colleagues` is paused (never the real file, never a real pause)."""
+    file = tmp_path / "cron-jobs.json"
+    file.write_text(json.dumps({"jobs": [{"name": "pr-review-colleagues", "enabled": False, "state": "paused"}]}))
+    monkeypatch.setattr(cli, "CRON_JOBS_FILE", file)
+
+
 @pytest.fixture
 def board(tmp_path, monkeypatch):
     fake = tmp_path / "hermes-fake"
@@ -279,6 +287,21 @@ class Launching:
         monkeypatch.setattr(cli.modes, "started", lambda *a: None)
         monkeypatch.setattr(colleague_reviews, "DRAFTS", tmp_path / "drafts" / "pending.json")
         monkeypatch.setattr(cli, "REVIEW_DRAFTS", tmp_path / "drafts" / "pending.json")
+        self.cron_calls, self.cron_file, self.cron_breaks = [], tmp_path / "cron-jobs.json", False
+        self.cron_state("paused")
+        monkeypatch.setattr(cli, "CRON_JOBS_FILE", self.cron_file)
+        monkeypatch.setattr(cli.subprocess, "run", self.hermes_cron)
+
+    def cron_state(self, state):
+        """The job `pr-review-colleagues` in Hermes' jobs file as `hermes cron pause|resume` leaves it."""
+        self.cron_file.write_text(json.dumps({"jobs": [{"name": "pr-review-colleagues", "enabled": state != "paused", "state": state}]}))
+
+    def hermes_cron(self, argv, **kwargs):
+        self.cron_calls.append(argv)
+        if self.cron_breaks:
+            return types.SimpleNamespace(returncode=1, stdout="", stderr="no hermes")
+        self.cron_state("paused" if argv[2] == "pause" else "scheduled")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def launch(self, kind, ref, payload):
         return cli.launch_entry(self.machine, lambda text: None, tmp_path_mode(self.tmp_path))(
@@ -439,6 +462,84 @@ class TestColleagueReviewLaunch(Launching):
         register(drafts, self.project, name="run")
         register(drafts, self.project, name="cron")
         assert [item["review_file"] for item in colleague_reviews.load(drafts)] == [str(drafts.parent / "cron.json")]
+
+
+class TestCronJobAndEntries(Launching):
+    """The cron job `pr-review-colleagues` and the entries review the same heads: only one of them is on."""
+
+    def controls_file(self, on=True):
+        controls.update(self.tmp_path / "controls.json", jobs={"review_colleagues": on})
+        return self.tmp_path / "controls.json"
+
+    def own_reviews(self):
+        self.project = project_in(self.tmp_path, queue={"sources": ["colleague_review", "card", "epic", "pr_fix", "comment_reply"]})
+        self.machine.projects["a"] = self.project
+
+    def test_a_cron_job_still_on_is_paused_before_the_entry_starts(self):
+        self.cron_state("scheduled")
+        self.own_reviews()
+        self.controls_file()
+        assert self.launch("colleague_review", REF, PR) == f"review:{REF}"
+        assert self.cron_calls == [["hermes", "cron", "pause", "pr-review-colleagues"]]
+        assert not cli.cron_scheduled("pr-review-colleagues")
+
+    def test_a_cron_job_that_cannot_be_paused_fails_the_start_and_holds_no_head(self, drafts):
+        self.cron_state("scheduled")
+        self.cron_breaks = True
+        self.own_reviews()
+        self.controls_file()
+        with pytest.raises(queue_dispatch.LaunchFailed, match="could not be paused"):
+            self.launch("colleague_review", REF, PR)
+        assert self.reviews == [] and self.alarms
+        assert colleague_reviews.claim(drafts, self.project.repo, 7, SHA, "cron")
+
+    def test_a_paused_cron_job_is_not_touched(self):
+        self.own_reviews()
+        self.controls_file()
+        self.launch("colleague_review", REF, PR)
+        assert self.cron_calls == []
+
+    def test_a_project_that_keeps_reviews_with_the_cron_job_leaves_it_on(self):
+        self.cron_state("scheduled")
+        self.controls_file()
+        assert cli.pause_taken_over_crons(self.tmp_path / "controls.json", self.machine.projects) == []
+        assert self.cron_calls == []
+
+    def test_the_tick_pauses_the_cron_job_when_the_entries_take_over(self):
+        self.cron_state("scheduled")
+        self.own_reviews()
+        path = self.controls_file()
+        assert cli.pause_taken_over_crons(path, self.machine.projects) == []
+        assert not cli.cron_scheduled("pr-review-colleagues")
+
+    def test_the_tick_pauses_a_cron_job_whose_switch_is_off_and_never_resumes_one(self):
+        self.cron_state("scheduled")
+        path = self.controls_file(on=False)
+        cli.pause_taken_over_crons(path, self.machine.projects)
+        assert self.cron_calls == [["hermes", "cron", "pause", "pr-review-colleagues"]]
+        self.controls_file(on=True)
+        cli.pause_taken_over_crons(path, self.machine.projects)      # paused by hand, wanted: stays as it is
+        assert len(self.cron_calls) == 1
+
+    def test_the_switch_does_not_resume_the_cron_job_of_a_project_with_entries(self):
+        self.own_reviews()
+        path = self.tmp_path / "controls.json"
+        cli.set_controls(path, json.dumps({"jobs": {"review_colleagues": True}}), self.machine.projects)
+        assert self.cron_calls == [["hermes", "cron", "pause", "pr-review-colleagues"]]
+
+    def test_the_switch_resumes_the_cron_job_of_a_project_without_entries(self):
+        path = self.tmp_path / "controls.json"
+        cli.set_controls(path, json.dumps({"jobs": {"review_colleagues": True}}), self.machine.projects)
+        assert self.cron_calls == [["hermes", "cron", "resume", "pr-review-colleagues"]]
+
+    def test_an_entry_start_and_a_cron_job_that_comes_back_are_never_both_on(self):
+        """The start first (it pauses the job), then the owner's switch (it keeps the job paused)."""
+        self.cron_state("scheduled")
+        self.own_reviews()
+        path = self.controls_file()
+        self.launch("colleague_review", REF, PR)
+        cli.set_controls(path, json.dumps({"jobs": {"review_colleagues": True}}), self.machine.projects)
+        assert not cli.cron_scheduled("pr-review-colleagues")
 
 
 class TestCommentReplyLaunch(Launching):

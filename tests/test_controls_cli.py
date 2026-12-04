@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane import cli  # noqa: E402
 from singlepane.core import controls  # noqa: E402
+from singlepane.settings import workflow  # noqa: E402
 
 
 class Set(unittest.TestCase):
@@ -31,7 +32,7 @@ class Set(unittest.TestCase):
         self.assertEqual(self.calls[-1], ["hermes", "cron", "pause", "pr-review-colleagues"])
 
     def test_cron_stays_on_until_all_projects_are_off_and_reset_is_applied(self):
-        projects = {'a': object(), 'b': object()}
+        projects = {n: SimpleNamespace(workflow=workflow.build(project={}, project_name=n)) for n in 'ab'}
         def change(value):
             cli.set_controls(self.path, json.dumps(value), projects)
             return self.calls[-1][2]

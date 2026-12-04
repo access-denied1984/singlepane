@@ -224,6 +224,50 @@ def controls_path(machine_path):
 
 
 CRON_JOBS = {"review_colleagues": "pr-review-colleagues"}   # a job that is a Hermes cron job, by its name
+ENTRY_KINDS = {"review_colleagues": "colleague_review"}     # the entry kind that takes a cron job's work over when a project's `[queue] sources` name it
+CRON_JOBS_FILE = Path.home() / ".hermes" / "cron" / "jobs.json"     # Hermes' cron jobs: their state, and the review role text until `[colleague_review] role` names a file
+
+
+def cron_scheduled(job_name):
+    """True when Hermes' cron job `job_name` is on its schedule (it may start a run); False when it is paused or not there."""
+    try:
+        data = json.loads(Path(CRON_JOBS_FILE).read_text())
+    except (OSError, ValueError):
+        return False
+    jobs = data.get("jobs", []) if isinstance(data, dict) else data
+    job = next((j for j in jobs if isinstance(j, dict) and j.get("name") == job_name), None)
+    return bool(job) and job.get("enabled", True) is not False and job.get("state") != "paused"
+
+
+def switch_cron(job_name, on):
+    """`hermes cron resume|pause`; False (and a line on stderr) when it did not take."""
+    done = subprocess.run(["hermes", "cron", "resume" if on else "pause", job_name], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        print(f"harness: cron job {job_name} not switched: {(done.stderr or done.stdout).strip()[-200:]}", file=sys.stderr)
+    return not done.returncode
+
+
+def cron_wanted(name, path, projects):
+    """Whether the cron job of job `name` is to run: some project has the job on and keeps the work with the cron job,
+    that is, does not name the job's entry kind (`ENTRY_KINDS`) in its `[queue] sources`. A project that does has the
+    entries do that work, and the cron job would do it a second time."""
+    if not projects:
+        return controls.load(path)["jobs"][name]
+    return any(controls.load(path, own)["jobs"][name] and ENTRY_KINDS.get(name) not in projects[own].workflow.queue.sources
+               for own in projects)
+
+
+def pause_taken_over_crons(path, projects):
+    """Pauses each cron job that is on its schedule while it is not wanted (`cron_wanted`): the owner switched it off, or
+    the entries took its work over. It never resumes one: a job the owner paused by hand stays paused. Returns the
+    names of the jobs that are still scheduled although unwanted (the pause did not take)."""
+    left = []
+    for name, job_name in CRON_JOBS.items():
+        if cron_scheduled(job_name) and not cron_wanted(name, path, projects):
+            switch_cron(job_name, False)
+            if cron_scheduled(job_name):
+                left.append(name)
+    return left
 
 
 def run_controls_migrate(config_path):
@@ -257,12 +301,7 @@ def set_controls(path, change, projects=None):
     changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
     for name in changed_jobs:
         if name in CRON_JOBS:
-            value = any(controls.load(path, name_)["jobs"][name] for name_ in projects) if projects else controls.load(path)["jobs"][name]
-            done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
-                                  capture_output=True, text=True, timeout=60)
-            if done.returncode:
-                print(f"harness: cron job {CRON_JOBS[name]} not switched: {(done.stderr or done.stdout).strip()[-200:]}",
-                      file=sys.stderr)
+            switch_cron(CRON_JOBS[name], cron_wanted(name, path, projects))
     return out
 
 
@@ -917,15 +956,15 @@ def launch_card(machine, project, entry, notify, mode_file):
     return f"card:{number}"
 
 
-CRON_JOBS_FILE = Path.home() / ".hermes" / "cron" / "jobs.json"     # where the review role text is, until `[colleague_review] role` names a file
-
-
 def launch_colleague_review(machine, project, entry, notify, mode_file):
     """The review run of one PR head on the Hermes Kanban board, like a fix: the profile is the one `[colleague_review]
     profile` pins, else the least busy eligible account (`pick_pair`, as for a card). The run ends in a draft the agent
     registers with `review-draft`; the tick's `colleague_reviews.run` asks the owner and posts after his Yes."""
     pr, state_dir, own = entry["payload"], state_dir_of(project.repo), project.workflow.colleague_review
     run_id = kanban_run.review_run_id(project, pr)
+    if pause_taken_over_crons(controls_path_of_mode(mode_file), machine.projects):     # the cron job reviews the same heads: only one of the two may be on
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: the cron job {CRON_JOBS['review_colleagues']} is still on")
+        raise queue_dispatch.LaunchFailed(f"cron job {CRON_JOBS['review_colleagues']} could not be paused")
     if kanban_run.review_run_exists(project, state_dir, pr) or \
             not colleague_reviews.claim(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"], run_id):
         raise queue_dispatch.AlreadyStarted()     # the head has its run, its draft, the cron job's files, or a start that holds it
@@ -1080,6 +1119,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     if health["stop"]:
         budget, why = 0, say("health_stop", names="; ".join(p["name"] for p in health["problems"] if p["blocking"]))
     controls_file = controls_path_of_mode(mode_file)
+    if not dry_run:     # before anything starts: a project that has entries review colleagues' PRs leaves the cron job no second review
+        pause_taken_over_crons(controls_file, machine.projects)
     if not dry_run and (Path(REVIEW_DRAFTS).exists() or
                         any(controls.load(controls_file, name)["jobs"]["review_colleagues"] for name in machine.projects)):
         try:

@@ -102,14 +102,20 @@ A started `colleague_review` entry is a review run on the Hermes board like a fi
 and the account of its profile (`[colleague_review] profile`, else the least busy eligible account as for a card; a pinned
 profile still has to be open, allowed to work and below its concurrency, or the start fails), its role text is the file
 `[colleague_review] role` names in the config repository (empty: the prompt of the cron job `pr-review-colleagues`), and the
-agent registers its draft with `review-draft` and the full head SHA; the tick asks the owner and posts after the Yes as
-before (approval `post_review`). The run ends only when that draft is registered: a finished board task with no draft of
-the head waits for the owner. A head is taken once: a start claims it (`claims.json` beside the pending drafts, under a lock) and is refused when a live
-draft of the head is registered, when the cron job already writes its draft files (`<PR>-<sha>.md|.json`), or when another
-start holds it; the run's own draft files and `review-draft --run` keep it apart from the cron job's, and the run ends
-only with a draft of its own that reached the owner's question (not one the cron job registered, nor one dropped
-unanswered). A review the cron job started before it wrote any file cannot be seen: its draft then replaces the run's
-pending one, so the owner is asked once. A start that stopped before its board task exists is finished by the next one. The entries of a kind start only while the
+agent registers its draft with `review-draft --run <run id>` and the full head SHA; the tick asks the owner and posts after the Yes as
+before (approval `post_review`). The run ends only when its own draft is registered and live (waiting for the owner's
+answer, or answered): a finished board task with no such draft, one whose draft the cron job registered, or one dropped
+unanswered (an unreadable draft, a head that moved) waits for the owner.
+The cron job `pr-review-colleagues` and the entries review the same heads, so only one of them is on. While a project
+names `colleague_review` in its `[queue] sources`, its entries do the review and the cron job stays paused: the switch
+`review_colleagues` resumes the job only for a project that does not name the kind, every tick pauses a job that is on
+while nobody wants it (it never resumes one the owner paused), and a `colleague_review` start pauses it first and fails
+when the pause did not take, before the head is claimed. A head is taken once besides: a start claims it (`claims.json`
+beside the pending drafts, under a lock) and is refused when a live draft of the head is registered, when the cron job
+already writes its draft files (`<PR>-<sha>.md|.json`), or when another start holds it; the run's own draft files are
+`<PR>-<sha>-board`. The one overlap left is a cron run that was already going when the owner named the kind in `sources`:
+its draft replaces the run's pending one, so the owner is asked once. A draft whose project has `review_colleagues`
+switched off after it was written stays pending and unasked until the switch is on again. A start that stopped before its board task exists is finished by the next one. The entries of a kind start only while the
 job of that kind is on (`pr_fixes`, `review_colleagues`, `comments_to_me`); off, they stay queued.
 A started `comment_reply` entry pins its comment through `comments_to_me.corkboard_pin` (no agent, no slot; a failed
 `hermes corkboard add` fails the start and the entry is tried again). The job `comments_to_me` pins only the tracker's
@@ -433,7 +439,7 @@ with such a comment after its latest block, and the worker reads the answer.
 ## Owner controls
 
 `controls.json` (machine file, not git) holds what the singlepane tab sets: the queue, the jobs the agents do by
-themselves (`review_colleagues` is the cron job `pr-review-colleagues`, paused and resumed with the switch;
+themselves (`review_colleagues` is the cron job `pr-review-colleagues`, paused and resumed with the switch unless the project's `sources` name `colleague_review`, then it stays paused;
 `pr_fixes`, `comments_to_me`, `stack_sync`) and per action `ask` or `auto` (merge, post a review, publish fixes,
 open a PR, move a card). `ask` pins a Yes/No question on the corkboard and the action waits for the next pass
 after his answer (`singlepane/core/approvals.py` reads the answer from corkboard's database); wired so far: opening
