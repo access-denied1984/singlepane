@@ -174,7 +174,7 @@ class RealGitOnARepo(unittest.TestCase):
         sh(self.repo, "commit", "-q", "-m", "feature")
         sh(self.repo, "push", "-q", "origin", "feat")
         sh(self.repo, "checkout", "-q", "release")
-        self.project = SimpleNamespace(repo=str(self.repo), prepare=None, verify="test -f a.txt")
+        self.project = SimpleNamespace(name="p", repo=str(self.repo), prepare=None, verify="test -f a.txt")
         self.tasks = []
         self.git = stack_sync.RealGit(self.project, lambda pr, why, detail: self.tasks.append(why))
         self.pr = pr(5, "feat", "release")
