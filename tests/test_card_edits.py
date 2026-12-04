@@ -5,6 +5,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import test_kanban_run as base
@@ -392,6 +393,23 @@ class Place(unittest.TestCase):
     def test_a_card_already_queued_keeps_its_place(self):
         queue_place.place(self.path, "p", 9, "after_current", 3)
         self.assertEqual(self.numbers(), [3, 7, 9])
+
+    def test_parallel_places_keep_every_card(self):
+        import threading
+        import time
+        real = controls.load
+
+        def slow(*args, **kwargs):      # widens the gap between a read and the write that follows it
+            out = real(*args, **kwargs)
+            time.sleep(0.05)
+            return out
+        threads = [threading.Thread(target=queue_place.place, args=(self.path, "p", n, "end", 7)) for n in (21, 22, 23)]
+        with mock.patch.object(controls, "load", slow):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(sorted(self.numbers()), [3, 7, 9, 21, 22, 23])
 
 
 if __name__ == "__main__":

@@ -11,14 +11,23 @@
 
 Triggers (the tick, `kanban sweep`, `kanban deliver`, the board hook) append events and dispatch them
 (`events.dispatch`): one handler per lock key at a time.
+
+What an event does is the project's `[[reactions]]` (core/reactions.py, the shipped preset `default`): a handler finds
+the run, follows the route of a verdict where there is one (`board.task_done`), then evaluates the rows for the event and
+runs the first matching row's actions. This module binds the predicates and the actions of the rows to the bodies below
+(`Context` is what a row sees); an event no row matches is recorded on the run and changes nothing. A failure of an
+action raises, so the inbox retries the event.
 """
 import json
 import subprocess
 import time
 import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
 from datetime import datetime, timezone
+from typing import Any
 
-from . import alarms, events, item_gate, kanban_run, language, projection, run_steps, status_journal
+from . import alarms, events, item_gate, kanban_run, language, projection, reactions, run_steps, status_journal
 from .handoff import HandoffError
 from .items import Store
 from ..settings import config
@@ -28,6 +37,17 @@ from ..adapters.github.git_tools import TargetError
 DELIVER_PHASES = ("RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING")
 ENDED = run_steps.ENDED
 UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, kanban_run.KanbanError)
+OPEN_PHASES = ("PR_OPEN", "PUBLISHED")      # the phases of a run that follows an open pull request
+# The kinds a row can react to besides the three with a handler of their own: recorded when no row matches.
+REACTED = ("pr.opened", "pr.head_moved", "pr.merged", "pr.closed", "pr.review_activity", "card.closed")
+# What a queue entry names, by its kind (queue_rule.KIND_NAMES): the card whose closing takes it out of the queue
+# (`number` of an entry of the owner's queue, `ref` of one of the store's), and the reference of an entry the action
+# `enqueue` adds, from the event: a PR for the kinds of pull requests, the card of the run for a card.
+CARD_OF = {"card": lambda entry: entry.get("number", entry.get("ref"))}
+REF_OF = {kind: (lambda context: context.data.get("number") if context.event.startswith("pr.") else None)
+          for kind in ("pr_fix", "comment_reply", "colleague_review")}
+REF_OF["card"] = lambda context: (context.data.get("number") if context.event.startswith("card.")
+                                  else kanban_run.card_number(context.s) if context.s else None)
 
 
 def now_text():
@@ -42,14 +62,15 @@ class Handlers:
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
                  wake_stopped=None, pick=None, fast_forward=None, manual=False, entry_closed=None, drop_entry=None,
-                 place=None):
+                 enqueue=None, queue_entries=None, place=None):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
                                   latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
                                   fast_forward=fast_forward, place=place)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
-        self.entry_closed, self.drop_entry = entry_closed, drop_entry
+        self.entry_closed, self.drop_entry, self.enqueue = entry_closed, drop_entry, enqueue
+        self.queue_entries = queue_entries      # `queue_entries(project name)`: the queue entries of the project
         self.pick = pick
         self.manual = manual       # a manual delivery: `kanban_run.deliver` asks for the release itself
         self.changed = {}
@@ -68,7 +89,56 @@ class Handlers:
     def table(self):
         return {kind: self.then_hand_back(handler) for kind, handler in
                 {"board.task_done": self.board_task_done, "run.resume": self.run_resume,
-                 "reconcile.subject": self.reconcile_subject}.items()}
+                 "reconcile.subject": self.reconcile_subject,
+                 **{kind: self.reacted for kind in REACTED}}.items()}
+
+    def context(self, record):
+        """What the rows of the event see: the project, its run (None when the event has none) and the collaborators;
+        None when the project is not this machine's."""
+        project = self.projects.get(record["project"])
+        if project is None:
+            return None
+        state_dir = self.state_dir_of(project.repo)
+        run_id = self.run_of(state_dir, record)
+        run = kanban_run.load(state_dir, run_id) if run_id else None
+        notify = language.localized(self.told, language.settings_of(project)["owner"], project)
+        return Context(self, record, project, state_dir, notify, run)
+
+    def run_of(self, state_dir, record):
+        """The id of the run an event is about: the one it names. A PR event names none (the forge's poll knows no
+        run), so it is the run that holds the PR: one that is not over before one that is, the last of them in file
+        order. None when there is no run."""
+        named = record.get("run")
+        if named:
+            return named if (kanban_run.runs_dir(state_dir) / f"{named}.json").exists() else None
+        number = (record.get("data") or {}).get("number")
+        if not record["kind"].startswith("pr.") or number is None:
+            return None
+        holding = []
+        for path in kanban_run.run_files(state_dir):
+            other = json.loads(path.read_text())
+            if events._pr_number(other) == number:
+                holding.append((other.get("phase") not in run_steps.OVER, len(holding), other.get("id") or path.stem))
+        return max(holding)[2] if holding else None
+
+    def react(self, record, event=None):
+        """The first row of the project's reactions for `event` (the record's kind unless a row of another event is
+        asked for) that matches the run's phase and predicates runs its actions; no row: the event is recorded on the
+        run. Whatever an action raises is the event's."""
+        context = self.context(record)
+        if context is None:
+            return
+        context.event = event or record["kind"]
+        row = reactions.match(context.project.workflow.reactions, context.event, context.phase, context)
+        if row is None:
+            if context.s is not None:
+                self.ignore(context.project, context.state_dir, context.s, record)
+            return
+        reactions.run(row, context)
+
+    def reacted(self, record):
+        """The kinds with no handler of their own: only their rows."""
+        self.react(record)
 
     def then_hand_back(self, handler):
         """`handler`, then the card of the event's run that ended without a merge gets its status of the claim back."""
@@ -119,11 +189,11 @@ class Handlers:
     def start(self, record):
         """`(project, state_dir, notify, run)` of an event, or None when the event is of no run this machine acts on."""
         project = self.projects.get(record["project"])
-        run_id = record.get("run")
-        if project is None or run_id is None:
+        if project is None:
             return None
         state_dir = self.state_dir_of(project.repo)
-        if not (kanban_run.runs_dir(state_dir) / f"{run_id}.json").exists():
+        run_id = self.run_of(state_dir, record)
+        if run_id is None:
             return None
         notify = language.localized(self.told, language.settings_of(project)["owner"], project)
         return project, state_dir, notify, kanban_run.load(state_dir, run_id)
@@ -173,10 +243,7 @@ class Handlers:
         if s["phase"] == "MERGED" and s.get("after_merge"):     # a role of `after_merge` (or its route) finished
             self.after_merge_step(project, state_dir, s, notify)
             return
-        if s["phase"] not in DELIVER_PHASES:
-            self.ignore(project, state_dir, s, record)
-            return
-        self.deliver(project, state_dir, s, self.latest(project, notify), notify)
+        self.react(record)
 
     def deliver(self, project, state_dir, s, latest, notify):
         """The run's delivery. Its errors are the event's: they leave it for the retry (backoff, then the owner's item)."""
@@ -192,10 +259,11 @@ class Handlers:
     # ---- run.resume
 
     def run_resume(self, record):
-        found = self.start(record)
-        if found is None:
-            return
-        project, state_dir, notify, s = found
+        if self.start(record) is not None:
+            self.react(record)
+
+    def resume(self, project, state_dir, s, notify):
+        """What a waiting run does by itself (the body of the action `resume`)."""
         latest = self.latest(project, notify)
         if projection.applies(project):
             with events.locked(state_dir / "locks" / f"projection-{project.name}.lock"):
@@ -286,9 +354,11 @@ class Handlers:
             return
         self.finish_merge(project, state_dir, s, info, latest, notify)
 
-    def finish_merge(self, project, state_dir, s, info, latest, notify):
+    def finish_merge(self, project, state_dir, s, info, latest, notify, roles=True):
         """A merged PR of the run: the run ends `MERGED`, its card moves and the clone follows. Called right after
-        our own merge as well, so the clone does not wait for a later pass to see it."""
+        our own merge as well, so the clone does not wait for a later pass to see it. `roles` false leaves the roles
+        of `merge.after_merge` to the action `start_role` (and the run's next resume): what the merge owes stays in
+        the run."""
         write, move = kanban_run.write, kanban_run.move
         due = kanban_run.after_merge_due(project, s, info.get("baseRefName") or s.get("target"), info.get("headRefOid"))
         owed = {"after_merge": due} if due else {}
@@ -314,7 +384,8 @@ class Handlers:
                 return
             write(state_dir, s, phase="MERGED", step="run_end", **owed)     # a stacked merge in between moves nothing
         self.changed[s["id"]] = "MERGED"
-        self.after_merge_step(project, state_dir, s, notify)
+        if roles:
+            self.after_merge_step(project, state_dir, s, notify)
 
     def after_merge_step(self, project, state_dir, s, notify):
         """The roles of `merge.after_merge` run on the merged target one by one. What the merge owes is in the run
@@ -350,15 +421,11 @@ class Handlers:
     # ---- reconcile.subject
 
     def reconcile_subject(self, record):
-        """Reads the run's board task and emits the events that differ; nothing else. A queued entry has no run: the
-        reconcile reads its source: a card entry whose card is closed in the tracker leaves the queue (the planning pass
-        of the tick starts what is ready from the entries that stay)."""
-        if str(record.get("subject")).startswith("queue:"):
-            return self.queue_entry(record)
-        found = self.start(record)
-        if found is None:
-            return
-        project, state_dir, notify, s = found
+        if str(record.get("subject")).startswith("queue:") or self.start(record) is not None:
+            self.react(record)
+
+    def sync_run(self, record, project, state_dir, s):
+        """Reads the run's board task and emits the events that differ; nothing else (the body of the action `sync`)."""
         generation = record["data"].get("generation")
         emit = lambda kind, subject, **data: events.append(state_dir, events.event(
             "reconcile", kind, project.name, subject, {**data, "generation": generation}, run=s["id"]))
@@ -382,18 +449,227 @@ class Handlers:
             return
         emit("run.resume", subject_of(s))
 
-    def queue_entry(self, record):
-        """A queued card entry is looked at in the tracker: when its card is closed, the entry leaves the queue."""
-        entry = record["data"].get("entry") or {}
-        project = self.projects.get(record["project"])
-        if project is None or entry.get("kind") != "card" or self.entry_closed is None:
-            return
+    def queue_entry(self, context):
+        """A queued card entry has no run: the tracker says whether its card is closed, and then the row of `card.closed`
+        decides what happens to the entry (`dequeue` takes it out of the queue; the planning pass of the tick starts what is
+        ready from the entries that stay)."""
+        entry = context.entry or {}
+        number = CARD_OF.get(entry.get("kind"), lambda queued: None)(entry)
+        if number is None:
+            return              # only the kinds that name one card have a card that can be closed
+        if self.entry_closed is None:
+            raise reactions.ReactionError("card.closed: no way to read whether the card of a queue entry is closed")
         try:
-            closed = self.entry_closed(project, entry)
+            closed = self.entry_closed(context.project, {**entry, "number": number})
         except UNREACHABLE:
             return              # an unreachable source changes nothing; the next reconcile reads it again
-        if closed and self.drop_entry is not None:
-            self.drop_entry(entry)
+        if closed:
+            self.react(context.record, "card.closed")
+
+
+# ─── what the rows see, and the bodies bound to their names ──────────────────
+
+@dataclass
+class Context:
+    """The event a row is evaluated for: the handlers (collaborators), the record, the project, the run (None when the event
+    has none) and `event`, the kind whose rows are read (the record's, unless a handler asks for another event's)."""
+    handlers: Any
+    record: dict
+    project: Any
+    state_dir: Any
+    notify: Any
+    s: Any = None
+    event: str = None
+    _info: Any = field(default=None, repr=False)
+
+    def __post_init__(self):
+        self.event = self.event or self.record["kind"]
+
+    @property
+    def phase(self):
+        return self.s["phase"] if self.s else None
+
+    @property
+    def data(self):
+        return self.record.get("data") or {}
+
+    @property
+    def entry(self):
+        return self.data.get("entry")
+
+    def latest(self):
+        return self.handlers.latest(self.project, self.notify)
+
+    def info(self):
+        """The run's PR as the forge shows it now, or None (no run, no PR). A forge that does not answer is no answer
+        about the PR: it raises, so the event is retried and nothing is decided from a guess."""
+        if self._info is None and self.s is not None and kanban_run.pr_url(self.s):
+            try:
+                self._info = self.handlers.use("pr_view")(self.project.repo, kanban_run.pr_url(self.s))
+            except (subprocess.CalledProcessError, OSError, ValueError) as error:
+                raise kanban_run.KanbanError(f"{self.s['id']}: the pull request is not readable: {error}") from None
+        return self._info
+
+
+def is_merged(context):
+    return (context.info() or {}).get("state") == "MERGED"
+
+
+def is_merge_final(context):
+    """Merged by the run itself into where it was going: for a GitHub projection the forge's merge must be a verified one
+    (a merge into another PR's branch of a stack owes the next one)."""
+    if not is_merged(context):
+        return False
+    return not projection.applies(context.project) or projection.verified_merge(
+        context.info(), context.s, (projection.final_target(context.s), context.latest()))
+
+
+def base_equals_head(context):
+    info = context.info() or {}
+    base, head = info.get("baseRefName"), info.get("headRefOid")
+    if not base or not head:
+        return False
+    try:
+        return kanban_run.git(context.project.repo, "rev-parse", "--verify", f"origin/{base}") == head
+    except (subprocess.CalledProcessError, OSError):
+        return False
+
+
+def held_prs(context):
+    """The PR numbers the runs of the event's card hold."""
+    card = (context.s or {}).get("card")
+    held = set()
+    for path in kanban_run.run_files(context.state_dir) if card is not None else ():
+        other = json.loads(path.read_text())
+        if other.get("card") == card:
+            held.update(number for number in ((other.get("pr") or {}).get("number"), other.get("pr_number"))
+                        if number is not None)
+    return held
+
+
+def card_has_new_pr(context):
+    return context.data.get("number") not in held_prs(context)
+
+
+def unanswered_threads(context, least):
+    return (context.data.get("unanswered") or 0) >= least
+
+
+def live_run(context, kind):
+    """A run of `kind` for the event's card is not over."""
+    s = context.s
+    if s is None:
+        return False
+    for path in kanban_run.run_files(context.state_dir):
+        other = json.loads(path.read_text())
+        if other.get("card") == s.get("card") and (other.get("kind") or "card") == kind \
+                and other.get("phase") not in run_steps.OVER:
+            return True
+    return False
+
+
+def do_deliver(context):
+    context.handlers.deliver(context.project, context.state_dir, context.s, context.latest(), context.notify)
+
+
+def do_record(context):
+    if context.s is not None:
+        context.handlers.ignore(context.project, context.state_dir, context.s, context.record)
+
+
+def do_resume(context):
+    context.handlers.resume(context.project, context.state_dir, context.s, context.notify)
+
+
+def do_sync(context):
+    if str(context.record.get("subject")).startswith("queue:"):
+        context.handlers.queue_entry(context)
+    elif context.s is not None:
+        context.handlers.sync_run(context.record, context.project, context.state_dir, context.s)
+
+
+def do_follow_pr(context):
+    """The run's PR has an outcome: a merged one ends the run `MERGED` and moves its card (`finish_merge`). An open PR has
+    no outcome yet, and what else a pass over it does (retarget, the merge offer, the roles after the merge) is the
+    action of its own."""
+    s = context.s
+    info = context.info() if s is not None and s["phase"] in OPEN_PHASES else None
+    if info and info.get("state") == "MERGED":
+        context.handlers.finish_merge(context.project, context.state_dir, s, info, context.latest(), context.notify,
+                                      roles=False)
+
+
+def do_decline(context):
+    s = context.s
+    if s is not None and s["phase"] in OPEN_PHASES:
+        kanban_run.write(context.state_dir, s, phase="DECLINED", step="run_end")
+        context.handlers.changed[s["id"]] = "DECLINED"
+
+
+def do_retarget(context):
+    info = context.info()
+    if info and info.get("state") == "OPEN":
+        kanban_run.retarget_release(context.project, context.s, info, context.latest(), context.notify,
+                                    context.handlers.use("is_ancestor"), context.handlers.use("retarget"))
+
+
+def do_cleanup(context):
+    s = context.s
+    if s is not None and s["phase"] in run_steps.OVER and s.get("worktree") and Path(s["worktree"]).exists():
+        kanban_run.discard_worktree(context.project.repo, s["worktree"])
+
+
+def do_enqueue(context, kind):
+    """Adds an entry of `kind` for what the event is about to the queue (kept until it starts or is dropped, see
+    `queue_store.Store.sync`). A kind with no reference in the event (an epic) is a row that cannot run."""
+    if context.handlers.enqueue is None:
+        raise reactions.ReactionError("enqueue: no queue to add to")
+    ref = REF_OF.get(kind, lambda _: None)(context)
+    if ref is None:
+        raise reactions.ReactionError(f"enqueue({kind}): the event {context.event} names nothing to queue as {kind}")
+    context.handlers.enqueue(context.project, kind, ref)
+
+
+def queued_cards(context):
+    """The entries of the queue of the card a `card.*` event is about (the owner's and the store's), none when it is not
+    queued."""
+    number = context.data.get("number") if context.event.startswith("card.") else None
+    if number is None:
+        return []
+    if context.handlers.queue_entries is None:
+        raise reactions.ReactionError("dequeue: the queue cannot be read")
+    return [entry for entry in context.handlers.queue_entries(context.project.name)
+            if entry.get("project") == context.project.name
+            and CARD_OF.get(entry.get("kind"), lambda e: None)(entry) == number]
+
+
+def do_dequeue(context):
+    entries = [context.entry] if context.entry else queued_cards(context)
+    if not entries:
+        return                  # nothing of the subject is queued
+    if context.handlers.drop_entry is None:
+        raise reactions.ReactionError("dequeue: no queue to drop from")
+    for entry in entries:
+        context.handlers.drop_entry(entry)
+
+
+def do_start_role(context, role):
+    s = context.s
+    due = (s or {}).get("after_merge")
+    roles = list(context.project.workflow.merge.after_merge)
+    if due and due["index"] < len(roles) and roles[due["index"]] == role:
+        kanban_run.start_after_merge(context.project, context.state_dir, s, context.handlers.pick, context.notify)
+
+
+for _name, _body in (("merged", is_merged), ("merge_final", is_merge_final), ("card_has_new_pr", card_has_new_pr),
+                     ("base_equals_head", base_equals_head), ("unanswered_threads", unanswered_threads),
+                     ("live_run", live_run)):
+    reactions.bind_predicate(_name, _body)
+for _name, _body in (("deliver", do_deliver), ("record", do_record), ("resume", do_resume), ("sync", do_sync),
+                     ("follow_pr", do_follow_pr), ("decline", do_decline), ("retarget", do_retarget),
+                     ("cleanup", do_cleanup), ("enqueue", do_enqueue), ("dequeue", do_dequeue),
+                     ("start_role", do_start_role)):
+    reactions.bind_action(_name, _body)
 
 
 def owes(project, s):
@@ -438,7 +714,9 @@ def deliver_event(project, s):
 
 
 def queue_subject(entry):
-    return f"queue:card:{entry['number']}" if entry["kind"] == "card" else f"queue:epic:{entry['name']}"
+    """`queue:<kind>:<what it names>`: the number of a card, the name of an epic, the `ref` of an entry of the store."""
+    named = next((entry[key] for key in ("number", "name", "ref") if entry.get(key) is not None), "")
+    return f"queue:{entry.get('kind')}:{named}"
 
 
 def enqueue_reconcile(projects, state_dir_of, generation=None, queue=()):

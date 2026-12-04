@@ -98,8 +98,8 @@ class Merged(unittest.TestCase):
                           "on": {"clean": "deliver", "dirty": on_dirty}, "on_limit": "owner"}
         project = self.project_with(spec)
         document = project.workflow
-        document = workflow_doc.Workflow(document.preset, {**document.values, "merge.after_merge": tuple(after_merge)},
-                                         document.layers)
+        document = workflow_doc.Workflow(document.preset, {**document.values, "merge.after_merge": tuple(after_merge),
+                                                 "reactions": document.reactions}, document.layers)
         self.project = dataclasses.replace(project, workflow=document)
         s = kanban_run.start(self.project, 7, self.state_dir, self.tracker, worker="w1", reviewer="c1")
         self.work(s)
@@ -214,7 +214,8 @@ class Merged(unittest.TestCase):
             return real(*args)
         with mock.patch.object(kanban_run, "kanban", broken):
             self.merge()
-        self.handlers.reconcile_subject({"subject": "run:nt-7", "project": "p", "run": "nt-7", "data": {}})
+        self.handlers.reconcile_subject({"kind": "reconcile.subject", "subject": "run:nt-7", "project": "p",
+                                         "run": "nt-7", "data": {}})
         self.assertIn("run.resume", [e["kind"] for e in events.read(self.state_dir)[0]])
 
     def test_a_negative_verdict_follows_the_roles_route_to_the_owner(self):
@@ -454,7 +455,8 @@ class LocalMerged(local.LocalCase):
                            "on": {"clean": "deliver", "dirty": "owner"}, "on_limit": "owner"}
         project = self.project_with(spec)
         document = workflow_doc.Workflow(project.workflow.preset, {**project.workflow.values,
-                                                                   "merge.after_merge": ("auditor",)},
+                                                                   "merge.after_merge": ("auditor",),
+                                                                   "reactions": project.workflow.reactions},
                                          project.workflow.layers)
         self.project = dataclasses.replace(project, workflow=document)
 
