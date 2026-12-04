@@ -76,7 +76,7 @@ any other torn line: the inbox is read as bytes.
   resume does what is owed), `retarget` (the move of the PR to the newest release, nothing else), `start_role` (the
   next role of `merge.after_merge`), `decline` (a run whose PR is open ends `DECLINED`), `cleanup` (the worktree of an
   ended run is removed), `enqueue(kind)` (the project's queue gets an entry of the kind for the event's PR, or the
-  run's card. A card goes into the owner's queue once and is planned and started like any queued card; another kind is
+  run's card. A card goes into the owner's queue once, marked as the reaction's (the project's `queue.sources` keep it), and is planned and started like any queued card; another kind is
   an entry of the queue store marked as the reaction's, so the sync of the queue's sources keeps it until it starts),
   `dequeue` (the queue entry of the event leaves the queue store and the owner's queue) and `record` (the event is noted in `ignored_events`).
   `board.task_done` first follows the route of a verdict (a role the head's reset started, a role after the merge); the

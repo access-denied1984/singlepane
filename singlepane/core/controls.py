@@ -13,6 +13,7 @@ When to take new cards and how many at once stay in the work mode (modes.py).
 import json
 from pathlib import Path
 from . import modes
+from .queue_store import REACTION
 
 JOBS = {
     "review_colleagues": False,   # review colleagues' PRs where the owner is a reviewer (drafts only)
@@ -120,6 +121,8 @@ def check_queue(queue):
         elif entry.get("kind") == "card" and isinstance(entry.get("number"), int) and not isinstance(entry["number"], bool):
             key = ("card", entry["project"], entry["number"])
             clean = {"kind": "card", "project": entry["project"], "number": entry["number"]}
+            if entry.get("origin") == REACTION:
+                clean["origin"] = REACTION
         else:
             raise ControlsError(f"queue entry is an epic with a name or a card with a number: {entry!r}")
         if key in seen:

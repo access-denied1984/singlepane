@@ -664,14 +664,18 @@ def queue_dropper(controls_file):
 
 def queue_enqueuer(controls_file):
     """The queue the action `enqueue` of a reaction adds to. A card goes into the owner's queue (`controls.json`), none
-    twice: the planning pass of the tick then reads its readiness (dependencies, waits, closing) and stores it with
-    its number, stack and title like every other card. Another kind is an entry of the queue store marked as the
-    reaction's, so the next sync of the sources keeps it until it starts."""
+    twice, marked as the reaction's (the project's `sources` leave it in): the planning pass of the tick then reads its
+    readiness (dependencies, waits, closing) and stores it with its number, stack and title like every other card.
+    Another kind is an entry of the queue store marked as the reaction's, so the next sync of the sources keeps it
+    until it starts."""
     def enqueue(project, kind, ref):
         if kind == "card":
             current = controls.load(controls_file)["queue"]
-            if not any(e.get("kind") == "card" and e["project"] == project.name and e.get("number") == ref for e in current):
-                controls.update(controls_file, queue=current + [{"kind": "card", "project": project.name, "number": ref}])
+            asked = {"kind": "card", "project": project.name, "number": ref, "origin": queue_store.REACTION}
+            same = lambda e: e.get("kind") == "card" and e["project"] == project.name and e.get("number") == ref
+            if asked not in current:     # the owner's own entry of the card becomes the reaction's, where it stands
+                controls.update(controls_file, queue=[asked if same(e) else e for e in current] if any(same(e) for e in current)
+                                else current + [asked])
             return
         queue_store.Store(queue_store.path_of(controls_file)).add(
             kind, project.name, ref, {"origin": queue_store.REACTION}, now=time.time())
@@ -812,7 +816,8 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
 def wanted_work(machine, project, settings, entries, mode_file, titles, notify):
     """What the sources of one project list as startable now, `[(kind, ref, payload)]` in the order of the queue store's
     entries: the PRs to fix, the ready cards of the queue's card entries and, entry by entry, of its epics (an epic's
-    card has the ref `<epic>#<number>`). A kind the project's `kinds` or `sources` leave out is not read at all."""
+    card has the ref `<epic>#<number>`). A kind the project's `kinds` leaves out is not read at all, nor one `sources` leaves out, except the cards a reaction
+    queued (`origin` of the owner's queue entry)."""
     wanted, cycles = [], {}
     if "pr_fix" in settings.kinds and queue_rule.accepts(settings, "pr_fix") and project in pr_fix_projects(machine):
         try:
@@ -824,7 +829,11 @@ def wanted_work(machine, project, settings, entries, mode_file, titles, notify):
     groups = [("card", [e for e in entries if e["kind"] == "card"])] + \
              [("epic", [e]) for e in entries if e["kind"] == "epic"]
     for kind, group in groups:
-        if not group or kind not in settings.kinds or not queue_rule.accepts(settings, kind):
+        if kind not in settings.kinds:
+            continue
+        if not queue_rule.accepts(settings, kind):     # the sources leave the kind out: only what a reaction asked for is read
+            group = [e for e in group if e.get("origin") == queue_store.REACTION]
+        if not group:
             continue
         plan = plan_cards(machine, project, group, mode_file, titles, False)
         if plan is None:
@@ -833,7 +842,10 @@ def wanted_work(machine, project, settings, entries, mode_file, titles, notify):
         cycles.update(plan.planned.cycles)
         for number, stack in plan.ready:
             ref = number if kind == "card" else f"{group[0]['name']}#{number}"
-            wanted.append((kind, ref, {"number": number, "on_prs": stack, "title": plan.planned.titles.get(number, "")}))
+            payload = {"number": number, "on_prs": stack, "title": plan.planned.titles.get(number, "")}
+            if kind == "card" and any(e.get("number") == number and e.get("origin") == queue_store.REACTION for e in group):
+                payload["origin"] = queue_store.REACTION     # a reaction asked for it: the project's `sources` do not drop it
+            wanted.append((kind, ref, payload))
     if planned_any:
         state_dir.mkdir(parents=True, exist_ok=True)     # the first tick of a project may be the first thing to write there
         cycles_file = state_dir / "tick-cycles.json"

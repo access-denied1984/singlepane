@@ -123,8 +123,8 @@ class Store:
         """Makes the entries of `project` of the given `kinds` those a source lists now. `wanted` is
         `[(kind, ref, payload)]` in the source's order. A queued, done or failed entry the source does not list leaves,
         a done or failed one is forgotten even when it is listed (the source says the work is open again), a queued one
-        that stays keeps its `added_at`; a queued entry a reaction added (`origin` REACTION) is not the source's and
-        stays as it is (the source listing it too adds nothing); a reservation, an ignored entry and every other
+        that stays keeps its `added_at`; a queued entry a reaction added (`origin` REACTION) that is not a card is not the
+        source's and stays as it is, but the source listing it takes it over (its payload replaces the reaction's); a reservation, an ignored entry and every other
         project's entries are not touched. The queued entries of the project follow the source's order after the
         others. Returns the entries that are queued for the project: the reaction's first, then the source's."""
         def change(entries):
@@ -133,9 +133,12 @@ class Store:
                 if kind not in KINDS or not KINDS[kind].valid_ref(ref):
                     raise QueueError(f"{ref!r} is not a reference of kind {kind}")
                 wanted_ids[f"{kind}:{project}:{ref}"] = (kind, ref, payload)
-            # an entry a reaction queued (`payload.origin`) stays until it starts or is dropped, whatever the source lists
+            # an entry a reaction queued (`payload.origin`) stays until it starts or is dropped, unless the source lists it
+            # too (then the source's entry wins: its payload replaces the reaction's) or it is a card (a card is startable
+            # only as the planner reads it, so only the source keeps one)
             own = lambda e: e["project"] == project and e["kind"] in kinds
-            reacted = lambda e: e["state"] == "queued" and (e.get("payload") or {}).get("origin") == REACTION
+            reacted = lambda e: (e["state"] == "queued" and e["kind"] != "card" and e["id"] not in wanted_ids
+                                 and (e.get("payload") or {}).get("origin") == REACTION)
             managed = lambda e: own(e) and not reacted(e)
             old = {e["id"]: e for e in entries if managed(e) and e["state"] == "queued"}
             others = [e for e in entries if not (managed(e) and e["state"] in ("queued", "done", "failed"))]

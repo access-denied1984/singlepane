@@ -236,11 +236,23 @@ class Sync(unittest.TestCase):
         self.store.ignore("card:p:1")
         self.assertEqual(self.sync([("card", 1, {})]), [("card:p:1", "ignored")])
 
-    def test_a_reaction_entry_the_source_lists_too_is_stored_once(self):
+    def test_a_reaction_entry_the_source_lists_too_is_stored_once_with_the_source_s_payload(self):
         self.store.add("card", "p", 1, {"origin": queue_store.REACTION}, now=1.0)
-        self.assertEqual(self.sync([("card", 1, {"number": 1}), ("card", 2, {})]),
-                         [("card:p:1", "queued"), ("card:p:2", "queued")])
-        self.assertEqual(self.store.entries()[0]["payload"], {"origin": queue_store.REACTION})
+        self.store.add("pr_fix", "p", 7, {"origin": queue_store.REACTION}, now=1.0)
+        self.assertEqual(self.sync([("card", 1, {"number": 1, "on_prs": [], "title": "T"}), ("pr_fix", 7, {"n": 7}), ("card", 2, {})]),
+                         [("card:p:1", "queued"), ("pr_fix:p:7", "queued"), ("card:p:2", "queued")])
+        self.assertEqual({e["id"]: e["payload"] for e in self.store.entries()},
+                         {"card:p:1": {"number": 1, "on_prs": [], "title": "T"}, "pr_fix:p:7": {"n": 7}, "card:p:2": {}})
+
+    def test_a_reaction_card_the_source_does_not_list_leaves_because_the_planner_found_it_not_ready(self):
+        self.store.add("card", "p", 1, {"origin": queue_store.REACTION}, now=1.0)
+        self.assertEqual(self.sync([]), [])
+        self.assertEqual(self.store.entries(), [])
+
+    def test_a_card_a_reaction_queued_is_kept_though_the_sources_leave_cards_out(self):
+        got = queue_rule.sync(self.store, settings(sources=["pr_fix"]), "p",
+                              [("card", 1, {"number": 1, "origin": queue_store.REACTION}), ("card", 2, {"number": 2})], now=1.0)
+        self.assertEqual([e["id"] for e in got], ["card:p:1"])
 
     def test_the_sync_returns_the_reaction_entries_when_the_source_lists_nothing(self):
         self.store.add("pr_fix", "p", 7, {"origin": queue_store.REACTION}, now=1.0)

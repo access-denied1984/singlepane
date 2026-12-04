@@ -601,3 +601,35 @@ def test_a_closed_card_only_the_store_holds_is_dropped_by_the_real_sweep_of_the_
     tick.closed = {9}
     tick.run(budget=0, real_sweep=True)
     assert stored(tick) == []
+
+
+def test_a_card_a_reaction_queued_starts_though_the_sources_leave_cards_out_and_an_owner_s_card_does_not(tmp_path):
+    tick = Tick(tmp_path, {'a': {'sources': ['pr_fix']}}, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1})
+    cli.queue_hooks(tick.controls_file)['enqueue'](tick.projects['a'], 'card', 5)
+    assert tick.run() == [('card', 'a', 5)]
+
+
+def test_a_card_the_owner_queued_and_a_reaction_enqueues_is_the_reaction_s(tmp_path):
+    tick = Tick(tmp_path, {'a': {'sources': ['pr_fix']}}, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 5})
+    cli.queue_hooks(tick.controls_file)['enqueue'](tick.projects['a'], 'card', 5)
+    assert len(controls.load(tick.controls_file)['queue']) == 1
+    assert tick.run() == [('card', 'a', 5)]
+
+
+def test_a_reaction_card_the_store_holds_takes_the_payload_of_the_source_and_starts(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 5})
+    queue_store.Store(queue_store.path_of(tick.controls_file)).add('card', 'a', 5, {'origin': queue_store.REACTION}, now=1.0)
+    assert tick.run() == [('card', 'a', 5)]
+    assert not tick.alarms
+
+
+def test_a_reaction_card_the_store_holds_waits_for_the_readiness_the_planner_reads(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 5})
+    queue_store.Store(queue_store.path_of(tick.controls_file)).add('card', 'a', 5, {'origin': queue_store.REACTION}, now=1.0)
+    tick.ready = {5: []}
+    assert tick.run() == []
+    assert stored(tick) == []
