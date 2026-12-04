@@ -96,6 +96,7 @@ SPEC = Table({
         }),
     })),
     "models": Table({"banned": Leaf("list", empty=True)}),          # provider:model never used
+    "inbox": Table({"actions": Leaf("list", empty=True)}),         # what the owner may do with every inbox entry
     "queue": Table({
         "parallel": Leaf("int", minimum=1),
         "mode": _text(enum=("always", "schedule", "pause")),

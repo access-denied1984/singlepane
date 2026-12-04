@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import decide, inbox, run
+from singlepane.engine import decide, inbox, run, settings
 from singlepane.engine.decide import Ask, Step, Workflow
 from singlepane.engine.ports import read_facts
 
@@ -56,7 +56,7 @@ def test_the_round_limit_is_an_entry_with_the_three_options_of_the_settings(tmp_
     item = inbox.find(engine, NUMBER)
     assert item.reference == f"{REPOSITORY}#{NUMBER}" and item.title == "calc: add power"
     assert item.step == "reviewer: round limit"
-    assert item.options == ["one more round", "accept", "stop"]
+    assert item.options == ["one more round", "accept", "stop", "retry"]
     assert "still wrong" in item.output and item.output.startswith("reviewer: no_go")
     assert item.pr is None
     text = "\n".join(inbox.render([item]))
@@ -67,7 +67,7 @@ def test_an_entry_shows_the_pr_link(tmp_path):
     world, agent, engine = at_merge_question(tmp_path)
     item = inbox.find(engine, NUMBER)
     assert item.pr == "https://pr" and item.step == "owner yes on merge"
-    assert item.options == ["yes"]                  # the results the settings know for that step
+    assert item.options == ["yes", "no", "stop", "retry"]     # the routes of the settings, then the inbox actions
 
 
 def test_one_more_round_sends_the_workflow_back_to_the_worker_at_once(tmp_path):
@@ -87,7 +87,7 @@ def test_an_unknown_option_is_an_error_that_lists_the_options(tmp_path):
     before = journal(tmp_path).read()
     with pytest.raises(inbox.AnswerError) as error:
         inbox.answer(engine, NUMBER, "give up")
-    assert "one more round, accept, stop" in str(error.value) and "give up" in str(error.value)
+    assert "one more round, accept, stop, retry" in str(error.value) and "give up" in str(error.value)
     assert journal(tmp_path).read() == before
 
 
@@ -111,11 +111,64 @@ def test_a_failed_worker_asks_the_owner_and_an_answer_is_the_steps_own_result(tm
     for _ in range(6):
         engine_step(engine)
     item = inbox.find(engine, NUMBER)
-    assert item.step == "worker" and item.options == ["done"] and "failed" in item.output
+    assert item.step == "worker" and item.options == ["done", "retry", "stop"] and "failed" in item.output
     outcome = inbox.answer(engine, NUMBER, "done", "I fixed it by hand")
     entry = [e for e in journal(tmp_path).read() if e.get("source") == "owner"][0]
     assert (entry["step"], entry["result"], entry["data"]) == ("worker", "done", {"text": "I fixed it by hand"})
     assert label(outcome)[0] == "reviewer"
+
+
+def test_no_with_a_text_goes_back_to_the_worker_who_is_told_the_text(tmp_path):
+    world, agent, engine = at_merge_question(tmp_path)
+    agent.script["worker"] = [("done", {})]
+    outcome = inbox.answer(engine, NUMBER, "no", "rename the flag first")
+    assert label(outcome) == ("worker", "started") and not world.merged
+    assert "rename the flag first" in agent.started[-1]["prompt"]
+    assert inbox.find(engine, NUMBER) is None
+
+
+def test_stop_on_the_merge_question_ends_the_task_and_cleans_up(tmp_path):
+    world, agent, engine = at_merge_question(tmp_path)
+    outcome = inbox.answer(engine, NUMBER, "stop")
+    assert outcome.decision == decide.End("owner yes on merge: stop") and not world.merged and world.cleanups == 1
+
+
+def failed_worker(tmp_path):
+    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "x"}), ("done", {})], "reviewer": [("go", {})]})
+    for _ in range(6):
+        engine_step(engine)
+    return world, agent, engine
+
+
+def test_retry_runs_the_asked_step_again(tmp_path):
+    world, agent, engine = failed_worker(tmp_path)
+    assert inbox.find(engine, NUMBER).step == "worker"
+    outcome = inbox.answer(engine, NUMBER, "retry")
+    assert label(outcome) == ("worker", "started") and len(agent.started) == 2
+    assert inbox.find(engine, NUMBER) is None
+
+
+def test_retry_on_a_round_limit_runs_the_routed_step_again_with_fresh_rounds(tmp_path):
+    world, agent, engine = at_round_limit(tmp_path)
+    assert label(inbox.answer(engine, NUMBER, "retry"))[0] == "worker"       # where the reviewer's no_go leads
+    assert inbox.find(engine, NUMBER) is None
+
+
+def test_stop_ends_any_ask_and_cleans_up(tmp_path):
+    world, agent, engine = failed_worker(tmp_path)
+    outcome = inbox.answer(engine, NUMBER, "stop")
+    assert isinstance(outcome.decision, decide.End) and world.cleanups == 1
+    assert next_decision(tmp_path, engine) == outcome.decision
+
+
+def test_the_actions_every_entry_gets_are_a_setting(tmp_path):
+    world, agent, engine = failed_worker(tmp_path)
+    assert LOADED.value("inbox.actions") == ["retry", "stop"]
+    engine.loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    engine.loaded.values["inbox.actions"] = (["stop"], "machine")
+    assert inbox.find(engine, NUMBER).options == ["done", "stop"]
+    with pytest.raises(inbox.AnswerError):
+        inbox.answer(engine, NUMBER, "retry")
 
 
 def test_a_task_closed_since_the_question_is_not_in_the_inbox(tmp_path):
@@ -152,8 +205,8 @@ def test_the_commands_are_wired(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr("singlepane.engine.journal.state_root", lambda: tmp_path / "state")
     assert cli.main(["engine", "inbox"]) == 0
-    assert "one more round, accept, stop" in capsys.readouterr().out
+    assert "one more round, accept, stop, retry" in capsys.readouterr().out
     assert cli.main(["engine", "answer", f"{REPOSITORY}#{NUMBER}", "give up"]) == 2
-    assert "one more round, accept, stop" in capsys.readouterr().err
+    assert "one more round, accept, stop, retry" in capsys.readouterr().err
     assert cli.main(["engine", "answer", f"{REPOSITORY}#{NUMBER}", "one more round"]) == 0
     assert capsys.readouterr().out.startswith("step worker")

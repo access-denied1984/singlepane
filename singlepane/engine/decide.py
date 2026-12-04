@@ -4,6 +4,8 @@
 next: `Step` (run a step), `Wait` (nothing to do until something changes), `Ask` (the owner decides) or `End`. No phase is
 stored, so a new engine version derives the step again from the same journal.
 
+An entry with `action` `retry` or `stop` is the owner's too (the inbox's actions): retry undoes the step and every later one
+and restarts its rounds, stop ends the workflow.
 An entry is `{step, result, head, source}`: the result of a step for a head, recorded by a role, the engine or the owner
 (`source` does not matter: a `go` on the head counts whoever recorded it). An owner's answer to a question adds `answer`.
 Replay rules:
@@ -24,6 +26,8 @@ from .settings import END
 OWNER_YES = "owner yes on merge"
 LIMIT = "round limit"
 CONFLICT = "base conflict"
+RETRY, STOP = "retry", "stop"
+ACTIONS = (RETRY, STOP)         # an entry with `action` is the owner's: retry clears the step and what followed it, stop ends
 
 
 @dataclass(frozen=True)
@@ -105,6 +109,16 @@ def _replay(workflow, journal):
 
     for entry in journal:
         step, result = entry.get("step"), entry.get("result")
+        if entry.get("action") in ACTIONS:      # the owner's retry or stop of any asked step
+            if entry["action"] == STOP:
+                state.end = "stopped by the owner"
+                break
+            if step in steps:
+                for later in steps[steps.index(step):]:
+                    done.pop(later, None)
+                counts[step] = 0
+            state.question = None
+            continue
         if step == CONFLICT:
             route = workflow.on.get(CONFLICT)
             options = route["ask"] if isinstance(route, dict) else {}

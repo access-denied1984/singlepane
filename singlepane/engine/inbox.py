@@ -14,7 +14,7 @@ import shlex
 from dataclasses import dataclass
 
 from . import run
-from .decide import LIMIT, Workflow
+from .decide import ACTIONS, LIMIT, RETRY, Workflow
 from .journal import Journal
 
 
@@ -48,14 +48,30 @@ def open_ask(entries):
     return None
 
 
-def options_of(workflow, asked):
+def step_of(asked):
+    return asked["asked"].partition(": ")[0]
+
+
+def own_options(workflow, asked):
+    """What the question itself offers: the recorded ask's options, else the step's passes and routes of the settings."""
     if asked.get("options"):
         return list(asked["options"])
     step = asked["asked"]
-    found = sorted(workflow.passes.get(step, ()))   # a role's verdicts are in `passes` and `on` only when they lead somewhere
+    found = sorted(workflow.passes.get(step, ()))
     prefix = f"{step}: "
     found += [key[len(prefix):] for key in workflow.on if key.startswith(prefix) and not key.endswith(LIMIT)]
     return list(dict.fromkeys(found))
+
+
+def actions_of(engine, workflow, asked):
+    """The settings' `inbox.actions` that apply to this question (a retry needs a step of the workflow)."""
+    wanted = [a for a in engine.loaded.value("inbox.actions", []) if a in ACTIONS]
+    return [a for a in wanted if a != RETRY or step_of(asked) in workflow.steps]
+
+
+def options_of(engine, asked):
+    workflow = workflow_of(engine)
+    return list(dict.fromkeys(own_options(workflow, asked) + actions_of(engine, workflow, asked)))
 
 
 def last_output(engine, entries):
@@ -76,7 +92,7 @@ def item_of(engine, number, entries):
         return None
     pr = engine.host.pr_for_branch(engine.git.branch(task))
     return Item(f"{engine.repository}#{number}", number, task.title, asked["asked"],
-                options_of(workflow_of(engine), asked), pr.url if pr else None, last_output(engine, entries),
+                options_of(engine, asked), pr.url if pr else None, last_output(engine, entries),
                 asked.get("head"))
 
 
@@ -112,11 +128,13 @@ def answer(engine, number, option, text=None):
     asked = open_ask(journal.read())
     if asked is None:
         raise AnswerError(f"nothing is asked of the owner on {engine.repository}#{number}")
-    options = options_of(workflow_of(engine), asked)
+    options = options_of(engine, asked)
     if option not in options:
         raise AnswerError(f"{option!r} is not an option of {asked['asked']!r} (options: {', '.join(options) or 'none'})")
     data = {"text": text} if text else None
-    if asked["options"]:                                    # an ask of the settings: `<step>: <result>`, or a bare event
+    if option not in own_options(workflow_of(engine), asked):       # an action of the settings
+        entry = {"step": step_of(asked), "result": option, "action": option, "head": asked.get("head"), "source": "owner"}
+    elif asked["options"]:                                    # an ask of the settings: `<step>: <result>`, or a bare event
         step, _, result = asked["asked"].partition(": ")
         entry = {"step": step, "answer": option, "head": asked.get("head"), "source": "owner"}
         if result:

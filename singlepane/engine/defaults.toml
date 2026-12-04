@@ -10,6 +10,11 @@ chat = "hermes -p {profile} --resume {session}"
 # is settings.schema.json). A settings repository (`engine/<repository>.toml`) and the machine's `engine.toml` override single
 # keys of it; `singlepane engine settings show <repository>` prints every value with its layer.
 
+# What the owner may do with every inbox entry besides its own options: `retry` runs the asked step again, `stop` ends the
+# task's workflow (the engine's own work on it is cleaned up). An option of the entry with the same name wins.
+[inbox]
+actions = ["retry", "stop"]
+
 [queue]
 parallel = 2                     # tasks running at once
 mode = "always"                  # always | schedule | pause
@@ -82,6 +87,8 @@ per_head = ["reviewer", "checks", "owner yes on merge"]
 "checks: failed" = "worker"
 "base conflict" = "worker"                  # the worker resolves the merge left in the worktree; then merge base goes on
 "reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
+"owner yes on merge: no" = "worker"          # the owner's text reaches the worker with what the journal holds since it last ran
+"owner yes on merge: stop" = "end"
 "worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 
 # The shipped value of each setting a repository may override as `[repositories.<name>]` (read by Settings.repository_value).

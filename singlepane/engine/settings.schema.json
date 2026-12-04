@@ -233,6 +233,19 @@
         }
       }
     },
+    "inbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
     "models": {
       "type": "object",
       "additionalProperties": false,
