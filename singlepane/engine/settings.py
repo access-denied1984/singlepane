@@ -58,7 +58,7 @@ def _text(machine=False, enum=()):
 
 
 SPEC = Table({
-    "agent": Table({"command": Leaf("str", machine=True)}),
+    "agent": Table({"command": Leaf("str", machine=True), "chat": Leaf("str", machine=True)}),
     "workflows": Each(Table({
         "starts_from": _text(),
         "steps": Leaf("list"),

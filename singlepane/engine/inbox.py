@@ -1,0 +1,148 @@
+"""The owner's inbox: `engine inbox`, `engine answer <repository>#<task> <option> [text]`, `engine chat <repository>#<task>`.
+
+No second store: an entry is the last `asked` entry of a task's journal (written by run.py) with no step recorded after it.
+It shows the task, the question (`asked`: a step, or `<step>: round limit`), the options, the PR and the last output of a
+role, read from the journal and the facts.
+
+The options are the keys of the recorded `options` (an ask of the settings' `on`, e.g. `reviewer: round limit`); a question
+with none (`owner yes on merge`, a result nothing routes) takes the results the settings know for that step: its `passes`
+and the `on` routes `<step>: <result>`. An answer is one journal entry the replay of decide.py already understands, then one
+`step` runs at once; a task's workflow goes on from there. `chat` opens the session of the task's last role.
+"""
+import json
+import shlex
+from dataclasses import dataclass
+
+from . import run
+from .decide import LIMIT, Workflow
+from .journal import Journal
+
+
+class AnswerError(Exception):
+    """The owner's answer or chat cannot be done; the message says why."""
+
+
+@dataclass(frozen=True)
+class Item:
+    reference: str              # <repository>#<task>
+    number: int
+    title: str
+    step: str                   # what is asked: a step, or "<step>: round limit"
+    options: list
+    pr: str | None
+    output: str                 # the last output of a role of the task
+    head: str | None
+
+
+def workflow_of(engine):
+    return engine.workflow or Workflow.from_settings(engine.loaded, "task")
+
+
+def open_ask(entries):
+    """The last `asked` entry that no step has followed, else None."""
+    for index in range(len(entries) - 1, -1, -1):
+        if "step" in entries[index]:
+            return None
+        if "asked" in entries[index]:
+            return entries[index]
+    return None
+
+
+def options_of(workflow, asked):
+    if asked.get("options"):
+        return list(asked["options"])
+    step = asked["asked"]
+    found = sorted(workflow.passes.get(step, ()))   # a role's verdicts are in `passes` and `on` only when they lead somewhere
+    prefix = f"{step}: "
+    found += [key[len(prefix):] for key in workflow.on if key.startswith(prefix) and not key.endswith(LIMIT)]
+    return list(dict.fromkeys(found))
+
+
+def last_output(engine, entries):
+    roles = engine.loaded.names("roles")
+    for entry in reversed(entries):
+        if entry.get("step") in roles:
+            data = f" {json.dumps(entry['data'], ensure_ascii=False)}" if entry.get("data") else ""
+            return f"{entry['step']}: {entry['result']}{data}"
+    return ""
+
+
+def item_of(engine, number, entries):
+    asked = open_ask(entries)
+    if asked is None:
+        return None
+    task = engine.tracker.task(number)
+    if task.state == "closed":
+        return None
+    pr = engine.host.pr_for_branch(engine.git.branch(task))
+    return Item(f"{engine.repository}#{number}", number, task.title, asked["asked"],
+                options_of(workflow_of(engine), asked), pr.url if pr else None, last_output(engine, entries),
+                asked.get("head"))
+
+
+def find(engine, number):
+    """The inbox entry of task `number`, or None when nothing is asked of the owner."""
+    return item_of(engine, number, Journal(engine.repository, number, engine.state).read())
+
+
+def listing(state, engine_of):
+    """Every entry of the journals under `state`; `engine_of(repository)` is the repository's engine (None: skip it)."""
+    items = []
+    for repository, number in Journal.tasks(state):
+        if not open_ask(Journal(repository, number, state).read()):
+            continue
+        engine = engine_of(repository)
+        if engine is not None and (item := find(engine, number)):
+            items.append(item)
+    return items
+
+
+def render(items):
+    lines = []
+    for item in items:
+        lines += [f"{item.reference}  {item.title}", f"  asked: {item.step}", f"  options: {', '.join(item.options) or 'none'}",
+                  f"  pr: {item.pr or 'none'}", f"  last output: {item.output or 'none'}",
+                  f"  answer: singlepane engine answer {item.reference} <option> [text]"]
+    return lines
+
+
+def answer(engine, number, option, text=None):
+    """Write the owner's answer to the open question of task `number` into its journal and run one step; its `Outcome`."""
+    journal = Journal(engine.repository, number, engine.state)
+    asked = open_ask(journal.read())
+    if asked is None:
+        raise AnswerError(f"nothing is asked of the owner on {engine.repository}#{number}")
+    options = options_of(workflow_of(engine), asked)
+    if option not in options:
+        raise AnswerError(f"{option!r} is not an option of {asked['asked']!r} (options: {', '.join(options) or 'none'})")
+    data = {"text": text} if text else None
+    if asked["options"]:                                    # an ask of the settings: `<step>: <result>`, or a bare event
+        step, _, result = asked["asked"].partition(": ")
+        entry = {"step": step, "answer": option, "head": asked.get("head"), "source": "owner"}
+        if result:
+            entry["result"] = result
+    else:                                                   # the step's own result is the answer
+        entry = {"step": asked["asked"], "result": option, "head": asked.get("head"), "source": "owner"}
+    if data:
+        entry["data"] = data
+    journal.append(entry)
+    return run.step(engine, number)
+
+
+def chat_argv(engine, number):
+    """The command that opens the agent session of task `number`: its last role's session under that role's profile."""
+    entries = Journal(engine.repository, number, engine.state).read()
+    roles = engine.loaded.names("roles")
+    for index in range(len(entries) - 1, -1, -1):
+        entry = entries[index]
+        if entry.get("step") in roles and entry.get("session"):
+            break
+    else:
+        raise AnswerError(f"no agent session is recorded for {engine.repository}#{number}")
+    model = next((e["model"] for e in reversed(entries[:index]) if e.get("started") == entry["step"] and e.get("model")), "")
+    provider = model.partition(":")[0]
+    profile = engine.loaded.value(f"providers.{provider}.profile") or provider
+    if not profile:
+        raise AnswerError(f"the model of {entry['step']} is not recorded: no profile to open its session with")
+    command = engine.loaded.value("agent.chat")
+    return [word.format(profile=profile, session=entry["session"]) for word in shlex.split(command)]

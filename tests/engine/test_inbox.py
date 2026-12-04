@@ -1,0 +1,142 @@
+"""`engine inbox`, `engine answer`, `engine chat`: the owner's side of an ask, read from the journal and the facts.
+
+The outside is the fakes of test_run.py; the journal is a real one in a temporary folder.
+"""
+import pytest
+
+from singlepane.engine import decide, inbox, run
+from singlepane.engine.decide import Ask, Step, Workflow
+from singlepane.engine.ports import read_facts
+from test_run import LOADED, NUMBER, REPOSITORY, SCRIPT, build, drive, engine_step, journal, label
+
+LIMIT_SCRIPT = {"worker": [("done", {"summary": "round %d" % i}) for i in range(4)],
+                "reviewer": [("no_go", {"findings": ["still wrong"]})] * 3}
+
+
+def at_round_limit(tmp_path):
+    world, agent, engine = build(tmp_path, LIMIT_SCRIPT)
+    for _ in range(40):
+        if isinstance(engine_step(engine).decision, Ask):
+            return world, agent, engine
+    raise AssertionError("the workflow never asked")
+
+
+def at_merge_question(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 13)
+    assert engine_step(engine).decision == decide.Wait("owner yes on merge")
+    return world, agent, engine
+
+
+def next_decision(tmp_path, engine):
+    entries = journal(tmp_path).read()
+    facts = read_facts(engine.tracker, engine.host, NUMBER, engine.git.branch(None), "main", engine.git)
+    return decide.decide(Workflow.from_settings(LOADED, "task"), facts, entries)
+
+
+def test_the_round_limit_is_an_entry_with_the_three_options_of_the_settings(tmp_path):
+    world, agent, engine = at_round_limit(tmp_path)
+    item = inbox.find(engine, NUMBER)
+    assert item.reference == f"{REPOSITORY}#{NUMBER}" and item.title == "calc: add power"
+    assert item.step == "reviewer: round limit"
+    assert item.options == ["one more round", "accept", "stop"]
+    assert "still wrong" in item.output and item.output.startswith("reviewer: no_go")
+    assert item.pr is None
+    text = "\n".join(inbox.render([item]))
+    assert "calc: add power" in text and "one more round, accept, stop" in text and item.reference in text
+
+
+def test_an_entry_shows_the_pr_link(tmp_path):
+    world, agent, engine = at_merge_question(tmp_path)
+    item = inbox.find(engine, NUMBER)
+    assert item.pr == "https://pr" and item.step == "owner yes on merge"
+    assert item.options == ["yes"]                  # the results the settings know for that step
+
+
+def test_one_more_round_sends_the_workflow_back_to_the_worker_at_once(tmp_path):
+    world, agent, engine = at_round_limit(tmp_path)
+    assert isinstance(next_decision(tmp_path, engine), Ask)
+    outcome = inbox.answer(engine, NUMBER, "one more round")
+    assert label(outcome) == ("worker", "started")                  # one `step` ran right away
+    entry = [e for e in journal(tmp_path).read() if "answer" in e][0]
+    assert (entry["step"], entry["result"], entry["answer"], entry["source"]) == \
+           ("reviewer", "round limit", "one more round", "owner")
+    assert next_decision(tmp_path, engine) == Step("worker")
+    assert inbox.find(engine, NUMBER) is None                       # answered: no longer in the inbox
+
+
+def test_an_unknown_option_is_an_error_that_lists_the_options(tmp_path):
+    world, agent, engine = at_round_limit(tmp_path)
+    before = journal(tmp_path).read()
+    with pytest.raises(inbox.AnswerError) as error:
+        inbox.answer(engine, NUMBER, "give up")
+    assert "one more round, accept, stop" in str(error.value) and "give up" in str(error.value)
+    assert journal(tmp_path).read() == before
+
+
+def test_an_answer_with_nothing_asked_is_an_error(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    with pytest.raises(inbox.AnswerError) as error:
+        inbox.answer(engine, NUMBER, "yes")
+    assert "nothing" in str(error.value)
+
+
+def test_yes_on_the_merge_question_merges_on_the_same_head(tmp_path):
+    world, agent, engine = at_merge_question(tmp_path)
+    outcome = inbox.answer(engine, NUMBER, "yes")
+    assert label(outcome) == ("merge", "ok") and world.merged
+    owner = [e for e in journal(tmp_path).read() if e.get("source") == "owner"][0]
+    assert owner["step"] == "owner yes on merge" and owner["result"] == "yes" and owner["head"] == world.remote[world.branch]
+
+
+def test_a_failed_worker_asks_the_owner_and_an_answer_is_the_steps_own_result(tmp_path):
+    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "x"}), ("done", {})], "reviewer": [("go", {})]})
+    for _ in range(6):
+        engine_step(engine)
+    item = inbox.find(engine, NUMBER)
+    assert item.step == "worker" and item.options == ["done"] and "failed" in item.output
+    outcome = inbox.answer(engine, NUMBER, "done", "I fixed it by hand")
+    entry = [e for e in journal(tmp_path).read() if e.get("source") == "owner"][0]
+    assert (entry["step"], entry["result"], entry["data"]) == ("worker", "done", {"text": "I fixed it by hand"})
+    assert label(outcome)[0] == "reviewer"
+
+
+def test_a_task_closed_since_the_question_is_not_in_the_inbox(tmp_path):
+    world, agent, engine = at_round_limit(tmp_path)
+    world.closed = True
+    assert inbox.find(engine, NUMBER) is None
+
+
+def test_the_inbox_lists_the_asks_of_every_task_in_the_journal(tmp_path):
+    world, agent, engine = at_round_limit(tmp_path)
+    run.Journal("other/repo", 3, tmp_path / "state").append({"step": "worker", "result": "done", "head": "x", "source": "role"})
+    items = inbox.listing(tmp_path / "state", lambda repository: engine if repository == REPOSITORY else None)
+    assert [i.reference for i in items] == [f"{REPOSITORY}#{NUMBER}"]
+
+
+def test_chat_resumes_the_session_of_the_last_role_under_its_profile(tmp_path):
+    world, agent, engine = at_round_limit(tmp_path)
+    workers = [m["handle"] for m in agent.started if m["role"] == "reviewer"]
+    assert inbox.chat_argv(engine, NUMBER) == ["hermes", "-p", "claude", "--resume", "s-" + workers[-1]]
+
+
+def test_chat_without_an_agent_session_is_an_error(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    with pytest.raises(inbox.AnswerError):
+        inbox.chat_argv(engine, NUMBER)
+
+
+def test_the_commands_are_wired(tmp_path, monkeypatch, capsys):
+    from singlepane import cli
+    world, agent, engine = at_round_limit(tmp_path)
+    monkeypatch.setattr(run, "connect", lambda loaded, repository: engine)
+    monkeypatch.setattr(cli.settings if hasattr(cli, "settings") else __import__("singlepane.engine.settings", fromlist=["x"]),
+                        "load", lambda repository, config=None: LOADED)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr("singlepane.engine.journal.state_root", lambda: tmp_path / "state")
+    assert cli.main(["engine", "inbox"]) == 0
+    assert "one more round, accept, stop" in capsys.readouterr().out
+    assert cli.main(["engine", "answer", f"{REPOSITORY}#{NUMBER}", "give up"]) == 2
+    assert "one more round, accept, stop" in capsys.readouterr().err
+    assert cli.main(["engine", "answer", f"{REPOSITORY}#{NUMBER}", "one more round"]) == 0
+    assert capsys.readouterr().out.startswith("step worker")
