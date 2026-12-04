@@ -328,6 +328,9 @@ def do_status(context, op):
     its card the status of the claim back. The first three judge a human change, so only a row of `card.changed` has
     them."""
     if op == "restore_intent":
+        from . import run_steps
+        if context.s.get("phase") not in run_steps.ENDED:
+            return UNCHANGED        # the run has not ended its card (a row may end the run after this action)
         tracker = getattr(context, "tracker", None)
         if tracker is None:
             raise reactions.ReactionError("status(restore_intent): no tracker for the project")

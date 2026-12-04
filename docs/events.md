@@ -123,9 +123,13 @@ type, refuses the workflow at load and names the layer and the row.
 
 The rows of `card.changed` are not run by a poll event: the status journal (`core/status_journal.py`) evaluates them when
 a write or a restore finds the card's status changed by a human (the change is recorded in the run's history first, so
-a project that drops these rows still has it recorded). The row of `reconcile.subject` with `status(...)` is evaluated
-after the handlers of a run that owes its card a status, so a write that fails stays owed. In a row's `do`,
-`status(...)` runs before the first action that changes the run's phase (`deliver`, `follow_pr`, `decline`).
+a project that drops these rows still has it recorded). The other actions of a `reconcile.subject` row run with the
+event, once; its `status(...)` actions run after the handlers of a run that owes its card a status, and only they are
+repeated while it is owed, so a write that fails stays owed. A run owes the restore only while the project has a row
+for the phase it ended in with `status(restore_intent)`; when that row's predicates no longer hold, the debt is
+settled. `status(restore_intent)` does nothing until the run has ended (a row that also ends the run does it with the
+phase change first: its restore waits for the row of `reconcile.subject`). In a row's `do`, `status(...)` runs before
+the first action that changes the run's phase (`deliver`, `follow_pr`, `decline`).
 
 Predicates: `unanswered_threads(min:int)` open review threads whose last comment is not the owner's, count >= min;
 `live_run(kind:str)` a run of that kind is not over for the subject; `status_is(name:str)` the card's status equals the

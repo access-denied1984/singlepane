@@ -84,7 +84,92 @@ def test_a_project_row_replacing_the_run_end_rows_leaves_the_card_where_it_is(tm
     write(world, tracker, "started")
     kanban_run.write(world[1], reload(world[1]), phase="DECLINED")
     sweep(world, tracker)
-    assert tracker.cards[7]["status"] == "working" and not reload(world[1]).get("status_restored")
+    assert tracker.cards[7]["status"] == "working" and not run_events.owes(world[0], reload(world[1]))
+
+
+# ---- the status of a run's end is owed only by a run that ended, and only as the project's row says
+
+NO_END_ROW = {"event": "reconcile.subject", "do": ["sync"]}
+
+
+def owed(world):
+    return world[0], reload(world[1])
+
+
+def handle(world, tracker, record):
+    project, state = world
+    handlers = run_events.Handlers([project], lambda repo: state, lambda p: tracker, lambda *a, **k: None)
+    handlers.table()[record["kind"]](record)
+
+
+def pr_closed():
+    from singlepane.core import events
+    return events.event("github", "pr.closed", "p", "pr:9", {"number": 9}, run="SP-7")
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_restore_in_a_row_that_also_ends_the_run_does_not_run_before_the_run_has_ended(tmp_path, known):
+    rows = [{"event": "pr.closed", "do": ["decline", "status(restore_intent)"]}, NO_END_ROW]
+    more = {"intent_at_claim": "ready"} if known else {}
+    world = world_of(tmp_path, rows, phase="PR_OPEN", pr_number=9, last_written_status="working", **more)
+    tracker = Tracker("working")
+    handle(world, tracker, pr_closed())
+    s = reload(world[1])
+    assert s["phase"] == "DECLINED" and not s.get("status_restored")       # not restored, not asked about
+    assert tracker.writes == [] and items(world[1]) == []
+
+
+def test_the_restore_of_a_row_that_ends_the_run_is_made_once_the_run_has_ended(tmp_path):
+    rows = [{"event": "pr.closed", "do": ["decline"]},
+            {"event": "reconcile.subject", "phases": ["DECLINED"], "do": ["status(restore_intent)"]}]
+    world = world_of(tmp_path, rows, phase="PR_OPEN", pr_number=9, last_written_status="working",
+                     intent_at_claim="ready")
+    tracker = Tracker("working")
+    handle(world, tracker, pr_closed())
+    assert reload(world[1])["status_restored"] is True and tracker.cards[7]["status"] == "ready"
+
+
+def test_the_other_actions_of_an_end_row_run_once_on_a_live_run(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(reactions.ACTIONS["record"], "body", lambda context: calls.append(context.phase))
+    rows = [{"event": "reconcile.subject", "do": ["record", "status(restore_intent)"]}]
+    world = world_of(tmp_path, rows, phase="RUNNING", intent_at_claim="ready", last_written_status="working")
+    tracker = Tracker("working")
+    sweep(world, tracker)
+    assert calls == ["RUNNING"] and tracker.writes == []              # the run has not ended: nothing is restored
+
+
+def test_a_retry_of_a_deferred_restore_repeats_the_status_and_not_the_other_actions(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(reactions.ACTIONS["record"], "body", lambda context: calls.append(context.phase))
+    rows = [{"event": "reconcile.subject", "phases": ["DECLINED"], "do": ["record", "status(restore_intent)"]}]
+    world = world_of(tmp_path, rows, phase="DECLINED", intent_at_claim="ready", last_written_status="working")
+    sweep(world, Gone(gone=False))
+    assert calls == ["DECLINED"] and not reload(world[1]).get("status_restored") and run_events.owes(*owed(world))
+    tracker = Tracker("working")
+    handlers = run_events.Handlers([world[0]], lambda repo: world[1], lambda p: tracker, lambda *a, **k: None)
+    handlers.hand_back(world[0], world[1], reload(world[1]))
+    assert calls == ["DECLINED"]                                      # the restore alone was retried
+    assert tracker.cards[7]["status"] == "ready" and not run_events.owes(*owed(world))
+
+
+def test_a_run_that_ended_owes_nothing_when_the_project_has_no_row_for_it(tmp_path):
+    world = world_of(tmp_path, [NO_END_ROW], phase="DECLINED", intent_at_claim="ready", last_written_status="working")
+    tracker = Tracker("working")
+    assert not run_events.owes(*owed(world))
+    assert run_events.enqueue_reconcile([world[0]], lambda repo: world[1]) == []     # nothing repeats it
+    sweep(world, tracker)
+    assert tracker.writes == [] and items(world[1]) == []
+
+
+def test_a_row_whose_predicates_do_not_hold_at_the_end_settles_the_debt(tmp_path):
+    rows = [{"event": "reconcile.subject", "phases": ["DECLINED"], "when": ["merged"], "do": ["status(restore_intent)"]}]
+    world = world_of(tmp_path, rows, phase="DECLINED", intent_at_claim="ready", last_written_status="working")
+    tracker = Tracker("working")
+    handlers = run_events.Handlers([world[0]], lambda repo: world[1], lambda p: tracker, lambda *a, **k: None)
+    handlers.hand_back(world[0], world[1], reload(world[1]))
+    assert tracker.writes == [] and not run_events.owes(*owed(world))
+    assert run_events.enqueue_reconcile([world[0]], lambda repo: world[1]) == []
 
 
 # ---- the human-change rows

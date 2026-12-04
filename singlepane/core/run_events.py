@@ -22,7 +22,7 @@ import json
 import subprocess
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
@@ -134,8 +134,10 @@ class Handlers:
             if context.s is not None:
                 self.ignore(context.project, context.state_dir, context.s, record)
             return
-        if context.event == "reconcile.subject" and any(call.name == "status" for call in row.do):
-            return          # the status a run that ended owes its card: `end_card`, after the handler, keeps it owed
+        if context.event == "reconcile.subject":
+            row = without_status(row)       # the status a run that ended owes its card: `end_card`, after the handler
+            if not row.do:
+                return
         reactions.run(row, context)
 
     def reacted(self, record):
@@ -169,13 +171,17 @@ class Handlers:
             alarms.report(f"{s['id']}: the card's status was not written ({error})")
 
     def end_card(self, project, s):
-        """What a run that ended gives its card is the status effect of the project's row for the event of its end
-        (`reconcile.subject` in the phase the run ended in); another row of the event is not run here."""
+        """What a run that ended gives its card is the `status(...)` actions of the project's row for the event of its
+        end (`reconcile.subject` in the phase the run ended in): only they are repeated while the run owes them, the
+        other actions of the row ran once with the event. A row that does not give the status (its predicates do not
+        hold now) settles what the run owed."""
         context = self.context({"id": f"end:{s['id']}", "kind": "reconcile.subject", "project": project.name,
                                 "run": s["id"], "subject": subject_of(s), "data": {}})
         row = reactions.match(project.workflow.reactions, context.event, context.phase, context)
-        if row is not None and any(call.name == "status" for call in row.do):
-            reactions.run(row, context)
+        if row is not None and restores(row):
+            reactions.run(replace(row, do=tuple(call for call in row.do if call.name == "status")), context)
+        else:
+            status_journal.save(context.state_dir, s, status_restored=True)
 
     def edit_writers(self, project):
         """What a result's card edits are written with: the project's tracker, the owner's gate and the queue."""
@@ -693,9 +699,24 @@ for _name, _body in (("deliver", do_deliver), ("record", do_record), ("resume", 
     reactions.bind_action(_name, _body)
 
 
+def restores(row):
+    """Whether the row gives the card its status of the claim back."""
+    return any(call.name == "status" and call.args == ("restore_intent",) for call in row.do)
+
+
+def without_status(row):
+    return replace(row, do=tuple(call for call in row.do if call.name != "status")) if any(
+        call.name == "status" for call in row.do) else row
+
+
 def owes(project, s):
-    """Whether the run still owes its card a status write (see `Handlers.hand_back`)."""
-    return bool(s.get("status_owed")) or status_journal.owes_restore(project, s, s.get("phase") in ENDED)
+    """Whether the run still owes its card a status write (see `Handlers.hand_back`): the merge's, or the status of the
+    claim of a run that ended, when the project has a row of `reconcile.subject` for the phase it ended in that gives
+    it back."""
+    phase = s.get("phase")
+    return bool(s.get("status_owed")) or status_journal.owes_restore(project, s, phase in ENDED) and any(
+        row.event == "reconcile.subject" and row.matches_phase(phase) and restores(row)
+        for row in project.workflow.reactions)
 
 
 def restoring_setter(project, tracker, s):
