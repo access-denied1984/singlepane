@@ -373,10 +373,13 @@ def claims_card(project):
     return bool(config_event(project, "started")) or getattr(project, "delivery", None) == "local"
 
 
+CARD_UNTOUCHED = ("sync", "fix")        # the kinds of run that work on a PR and never change the status of its card
+
+
 def owes_restore(project, s, ended):
     """Whether a run that ended without a merge still owes its card the status of the claim (or the owner a question
-    about it): a run that never touched its card, or one that has done it, owes nothing."""
-    if not ended or s.get("status_restored"):
+    about it): a run that never touched its card, or one that has done it, owes nothing; a sync or fix run never does."""
+    if not ended or s.get("status_restored") or s.get("kind") in CARD_UNTOUCHED:
         return False
     return wrote(s) or "intent_at_claim" not in s and claims_card(project)
 
@@ -386,7 +389,7 @@ def restore(project, state_dir, tracker, s, setter=None, permit=None):
     has no intent: the status stays and the owner is asked. A card a human closed or moved to the intent stays too,
     until the owner has answered the question. `permit(status)` is the owner's gate for the write (`go`, `stop` or
     anything else to wait)."""
-    if s.get("status_restored"):
+    if s.get("status_restored") or s.get("kind") in CARD_UNTOUCHED:
         return UNCHANGED
     if "intent_at_claim" not in s:
         if not wrote(s) and not claims_card(project):

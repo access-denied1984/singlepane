@@ -93,8 +93,8 @@ def results_of(role, runs, attempts=(), resets=None, graph=None):
     verdict and head (`metadata.verdict`, `metadata.head`); one with only `approved_commit` is the role's first
     positive verdict on that head; a refusal without a verdict is its first negative verdict (`refused` when it has none) of no
     head in particular, which cancels the earlier approvals of the role.
-    `resets` is `{board task: {role, from, to}}` of the tasks a reset made: their results count for `to` only, whatever
-    head the task reports (a run that names another head is not taken), and a result naming no head is for `to`."""
+    `resets` is `{board task: {role, from, to}}` of the tasks a reset made: their results count for the head they name
+    (the head the reset was made for when the PR moved on meanwhile), and a result naming no head is for `to`."""
     found = []
     for task, run in runs:
         meta = run.get("metadata") or {}
@@ -105,9 +105,11 @@ def results_of(role, runs, attempts=(), resets=None, graph=None):
         from_head = (reset or {}).get("from")
 
         def add(verdict, head, effect=None):
-            if verdict is None or (reset and head not in (None, reset.get("to"))):
+            if verdict is None:
                 return
-            found.append({**result(who, verdict, reset.get("to") if reset else head, at, attempt, from_head, graph, effect),
+            for_head = head or (reset or {}).get("to")
+            came_from = from_head if reset and for_head == reset.get("to") else None
+            found.append({**result(who, verdict, for_head if reset else head, at, attempt, came_from, graph, effect),
                           **({"reset": True} if reset else {})})
         if run.get("outcome") == "completed" and isinstance(meta.get("verdict"), str):
             add(meta["verdict"], meta.get("head"))
