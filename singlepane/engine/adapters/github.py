@@ -98,6 +98,15 @@ class GitHubTracker:
             raise GitHubError(f"GitHub: the blockers of #{number} are incomplete; the read is not trusted")
         return [row["number"] for row in rows if row.get("state") == "open"]
 
+    def close(self, number, reason):
+        if self._issue(number)["state"] == "closed":
+            return False
+        self.http.send("PATCH", f"/repos/{self.repo}/issues/{number}", {"state": "closed", "state_reason": reason})
+        return True
+
+    def closing_reference(self, number):
+        return f"Closes #{number}"
+
     def _status(self, event):
         if event not in self.statuses:
             raise GitHubError(f"engine: no status for the event {event!r}: set repositories.<name>.statuses.{event}",

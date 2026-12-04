@@ -55,6 +55,8 @@ class Tracker(Protocol):
     def queue_candidates(self) -> list[Task]: ...
     def set_status(self, number: int, event: str) -> bool: ...       # to the status the settings map `event` to; False when already there
     def blockers(self, number: int) -> list[int]: ...                # the numbers of the tasks that still block this one
+    def close(self, number: int, reason: str) -> bool: ...           # close the task with `reason` (the setting close_reason); False when already closed
+    def closing_reference(self, number: int) -> str: ...             # the words for a PR body that make the tracker close the task on merge ("" when it has none)
 
 
 class CodeHost(Protocol):

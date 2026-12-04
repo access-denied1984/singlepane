@@ -44,6 +44,11 @@ class Tracker(Wrapped):
         return self.inner.set_status(number, event)
 
 
+    def close(self, number, reason):
+        self.guard.check("the closing reason", reason)
+        return self.inner.close(number, reason)
+
+
 class Host(Wrapped):
     def open_pr(self, branch, base, title, body):
         self.guard.check("the PR title", title)

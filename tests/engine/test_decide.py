@@ -89,7 +89,11 @@ CASES = {
     "all steps done": (
         facts(**PR),
         CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1"),
-                   e("task status: done", "ok", "h1")], End("done")),
+                   e("task status: done", "ok", "h1"), e("close task", "ok", "h1")], End("done")),
+    "the task's status is set, then the task closed": (
+        facts(**PR),
+        CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1"),
+                   e("task status: done", "ok", "h1")], Step("close task")),
     "task closed": (facts(task_closed=True), [], End("task closed")),
     "task closed beats a pending step": (facts(task_closed=True), EARLY, End("task closed")),
 }

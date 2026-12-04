@@ -10,7 +10,7 @@ from .adapters import github
 
 GROUP = "singlepane.engine.trackers"
 BUILT_IN = "github"
-METHODS = ("task", "queue_candidates", "set_status", "blockers")      # the `ports.Tracker` port
+METHODS = ("task", "queue_candidates", "set_status", "blockers", "close", "closing_reference")      # the `ports.Tracker` port
 
 
 class TrackerPluginError(TrackerError):
@@ -78,8 +78,14 @@ class ReadOnly:
     def blockers(self, number):
         return self.tracker.blockers(number)
 
+    def closing_reference(self, number):
+        return self.tracker.closing_reference(number)
+
     def set_status(self, number, event):
         raise TrackerPluginError("engine: the tracker probe is read-only; a status is not set")
+
+    def close(self, number, reason):
+        raise TrackerPluginError("engine: the tracker probe is read-only; a task is not closed")
 
 
 @dataclass(frozen=True)

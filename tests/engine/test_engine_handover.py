@@ -142,6 +142,13 @@ def test_a_status_with_a_forbidden_word_is_not_set(tmp_path):
     assert outcome.result is None and world.statuses == []
 
 
+def test_a_closing_reason_with_a_forbidden_word_is_not_written(tmp_path):
+    world, agent, engine = public(tmp_path, terms=["completed"])
+    with pytest.raises(guard.Forbidden):
+        engine.tracker.close(7, "completed")
+    assert not world.closed
+
+
 def test_a_missing_deny_list_refuses_every_write(tmp_path, monkeypatch):
     monkeypatch.setenv("SINGLEPANE_DENY_TERMS", str(tmp_path / "nope.txt"))
     world, agent, engine = runs.build(tmp_path, runs.SCRIPT)

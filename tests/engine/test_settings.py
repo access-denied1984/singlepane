@@ -93,7 +93,7 @@ def test_on_entries_merge_one_by_one(home):
 def test_shipped_workflow_task_follows_the_epic(home):
     loaded = home.load()
     steps = loaded.value("workflows.task.steps")
-    assert steps[:3] == ["take task", "branch", "merge base"] and steps[-1] == "task status: done"
+    assert steps[:3] == ["take task", "branch", "merge base"] and steps[-3:] == ["merge", "task status: done", "close task"]
     assert loaded.value("workflows.task.starts_from") == "tracker: queue"
     ask = loaded.value("workflows.task.on.reviewer: round limit")
     assert ask == {"ask": {"one more round": "worker", "accept": "checks", "stop": "end"}}

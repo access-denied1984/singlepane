@@ -38,6 +38,11 @@ The returned object has these methods (`ports.Task` is the value they exchange):
 - `set_status(number, event) -> bool`: set the status the settings map `event` to; False when it is already there.
   Look before writing.
 
+- `close(number, reason) -> bool`: close the task, `reason` being the setting `close_reason` (shipped `completed`); False when
+  it is already closed. Look before writing.
+- `closing_reference(number) -> str`: the words the engine adds to a PR body so that the tracker itself closes the task when the
+  PR merges (GitHub: `Closes #<number>`); `""` when the tracker has no such words.
+
 A failure is raised as a subclass of `singlepane.ports.tracker.TrackerError`, so the commands report it instead of
 failing with a traceback.
 

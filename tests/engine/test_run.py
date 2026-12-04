@@ -37,6 +37,7 @@ class World:
         self.commits = 0
         self.merge_conflict = self.conflict = False
         self.cleanups = 0
+        self.close_reasons = []
         self.branch, self.opened = "feat/sp-7/calc-add-power", None
 
     def pr(self, branch):
@@ -50,6 +51,15 @@ class Tracker:
 
     def task(self, number):
         return Task(number, "calc: add power", "closed" if self.w.closed else "open", self.w.status, "https://t/7", "the body")
+
+    def closing_reference(self, number): return f"Closes #{number}"
+
+    def close(self, number, reason):
+        if self.w.closed:
+            return False
+        self.w.closed = True
+        self.w.close_reasons.append(reason)
+        return True
 
     def set_status(self, number, event):
         if self.w.status == event:
@@ -208,7 +218,7 @@ def test_a_task_goes_from_take_to_done_through_a_no_go_review(tmp_path):
     journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": head, "source": "owner"})
     assert label(engine_step(engine)) == ("merge", "ok") and world.merged
     assert label(engine_step(engine)) == ("task status: done", "ok") and world.status == "done"
-    world.closed = True
+    assert label(engine_step(engine)) == ("close task", "ok") and world.closed and world.close_reasons == ["completed"]
     assert engine_step(engine).decision == End("task closed")
     assert [m["role"] for m in agent.started] == ["worker", "reviewer", "worker", "reviewer"]
     assert world.statuses == ["taken", "done"]
@@ -384,10 +394,27 @@ def test_a_finished_task_has_its_worktree_cleaned_up_once(tmp_path):
     world, agent, engine = build(tmp_path, SCRIPT)
     drive(engine, 13)
     journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": world.remote[world.branch], "source": "owner"})
-    drive(engine, 2)
+    drive(engine, 3)
     assert world.cleanups == 0
     ended = engine_step(engine)
-    assert ended.decision == End("done") and world.cleanups == 1
+    assert ended.decision == End("task closed") and world.cleanups == 1
+
+
+def test_the_pr_body_carries_the_trackers_closing_reference(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 13)
+    assert "Closes #7" in world.opened[1] and "https://t/7" in world.opened[1]
+
+
+def test_the_closing_reason_is_a_setting(tmp_path, monkeypatch):
+    (tmp_path / "engine.toml").write_text('[repository_defaults]\nclose_reason = "not_planned"\n')
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    world, agent, engine = build(tmp_path, SCRIPT)
+    engine.loaded = loaded
+    drive(engine, 13)
+    journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": world.remote[world.branch], "source": "owner"})
+    drive(engine, 3)
+    assert world.close_reasons == ["not_planned"]
 
 
 def test_a_task_closed_by_someone_midway_has_its_worktree_cleaned_up_too(tmp_path):

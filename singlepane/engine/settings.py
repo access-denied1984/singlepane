@@ -28,7 +28,7 @@ END = "end"
 HANDED = "new"            # the value of `repositories.<name>.engine` that hands a repository over
 WINDOW = re.compile(r"\d\d:\d\d-\d\d:\d\d")
 # Steps that are not roles: the actions the engine itself does (workflow `task`).
-ACTIONS = ("take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done")
+ACTIONS = ("take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task")
 
 
 class SettingsError(Exception):
@@ -122,6 +122,7 @@ SPEC = Table({
         "remote": _text(),              # the git remote the base is read from and branches are pushed to
         "status_prefix": _text(),       # the label prefix that encodes a status on GitHub
         "merge_method": _text(enum=("merge", "squash", "rebase")),
+        "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
@@ -135,6 +136,7 @@ SPEC = Table({
         "merge_without_owner": Leaf("bool", machine=True),
         "token_file": Leaf("str", machine=True),
         "merge_method": _text(enum=("merge", "squash", "rebase")),
+        "close_reason": _text(),
         "status_prefix": _text(),
         "branch": _text(),
         "folder": _text(),

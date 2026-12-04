@@ -38,6 +38,13 @@ class FakeTracker:
         CALLS.append(("blockers", number))
         return [9]
 
+    def close(self, number, reason):
+        CALLS.append(("close", number, reason))
+        return True
+
+    def closing_reference(self, number):
+        return ""
+
 
 def connect(settings, repository):
     return FakeTracker(repository)
@@ -113,7 +120,7 @@ def test_a_plugin_that_does_not_load_is_a_plugin_error(home, tmp_path, monkeypat
 
 def test_a_plugin_that_returns_no_tracker_is_refused(home, tmp_path, monkeypatch):
     install(tmp_path, monkeypatch, module="def connect(settings, repository):\n    return object()\n")
-    with pytest.raises(trackers.TrackerPluginError, match=r"fakeplug.*task, queue_candidates, set_status, blockers"):
+    with pytest.raises(trackers.TrackerPluginError, match=r"fakeplug.*task, queue_candidates, set_status, blockers, close, closing_reference"):
         trackers.connect_tracker(settings.load("outside", home), "outside")
 
 
@@ -139,6 +146,9 @@ def test_the_probe_hands_the_plugin_no_way_to_write(home, plugin):
     with pytest.raises(trackers.TrackerPluginError, match="read-only"):
         guard.set_status(1, "taken")
     assert ("set_status", 1, "taken") not in plugin.CALLS
+    with pytest.raises(trackers.TrackerPluginError):
+        guard.close(1, "completed")
+    assert all(call[0] != "close" for call in plugin.CALLS)
 
 
 def test_the_probe_command_prints_the_three_reads(home, plugin, capsys):

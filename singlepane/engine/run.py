@@ -101,10 +101,14 @@ class Ctx:
 # ---- tracker actions
 
 TRACKER = {"take task": "taken", "task status: done": "done"}      # step -> the event of the settings' statuses
+CLOSE = "close task"        # closes the merged task in the tracker, with the reason of the setting `close_reason`
 
 
 def tracker_run(ctx, step):
-    ctx.tracker.set_status(ctx.number, TRACKER[step])
+    if step == CLOSE:
+        ctx.tracker.close(ctx.number, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
+    else:
+        ctx.tracker.set_status(ctx.number, TRACKER[step])
     return Done("ok")
 
 
@@ -148,7 +152,8 @@ def host_checks(ctx, step):
 
 def host_open_pr(ctx, step):
     task = ctx.task
-    pr = ctx.host.open_pr(ctx.branch, ctx.facts.base, task.title, f"{task.title}\n\nTask: {task.url}")
+    closing = ctx.tracker.closing_reference(task.number)       # what makes the tracker close the task on merge
+    pr = ctx.host.open_pr(ctx.branch, ctx.facts.base, task.title, f"{task.title}\n\nTask: {task.url}" + (f"\n{closing}" if closing else ""))
     return Done("ok", head=pr.head)
 
 
@@ -296,7 +301,7 @@ KINDS = {
     "tracker": Kind(tracker_run),
     "ask": Kind(ask_run),
 }
-KIND_OF = {**{step: "tracker" for step in TRACKER}, **{step: "git" for step in GIT}, **{step: "codehost" for step in HOST},
+KIND_OF = {**{step: "tracker" for step in (*TRACKER, CLOSE)}, **{step: "git" for step in GIT}, **{step: "codehost" for step in HOST},
            "owner yes on merge": "ask"}      # `cleanup` is a git action run when the task ends
 
 

@@ -342,6 +342,10 @@
             "squash",
             "rebase"
           ]
+        },
+        "close_reason": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -398,6 +402,10 @@
               "squash",
               "rebase"
             ]
+          },
+          "close_reason": {
+            "type": "string",
+            "minLength": 1
           },
           "status_prefix": {
             "type": "string",
