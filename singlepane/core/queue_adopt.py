@@ -9,7 +9,7 @@ off at every moment:
     2. the machine file is written and read back through a fresh load: `colleague_review` in every `[queue] sources`
        (a project that sets its own sources in the config repository gets a machine override with its own sources plus
        the kind) and, where the role is empty, the job's prompt saved as a role file beside the machine file and named
-       as `role` (the prompt is the role text only while `role` is empty, and the removal takes it away);
+       as `role` of each project whose role is empty (the prompt is the role text only while `role` is empty, and the removal takes it away);
     3. the job is removed and read back as gone.
 
 A crash before step 1's read-back leaves the source off; a crash after step 2 leaves the job paused and the source on,
@@ -24,7 +24,6 @@ from . import controls_migration, owner_stop, queue_rule
 
 KIND = "colleague_review"
 ROLE_FILE = "colleague-review-role.md"     # beside the machine file: the job's prompt, kept as the role text
-DEFAULTS_ROLE = "defaults.workflow.colleague_review"
 
 
 class AdoptError(Exception):
@@ -78,8 +77,7 @@ def project_table(name, *path):
 
 
 def machine_sources_text(text, machine):
-    """Pass 1: the kind in the machine's defaults and in every machine override of `sources`; the role file in the
-    defaults when some project's role is empty."""
+    """Pass 1: the kind in the machine's defaults and in every machine override of `sources`."""
     data = tomllib.loads(text)
     text = put(text, owner_stop.DEFAULTS_QUEUE, "sources", with_kind(machine.workflow.queue.sources))
     for name, spec in data.get("projects", {}).items():
@@ -91,7 +89,8 @@ def machine_sources_text(text, machine):
 
 def project_overrides_text(text, machine, role_path):
     """Pass 2: what the config repository's own project settings still win with, written as the machine's overrides of
-    those projects (their other sources stay)."""
+    those projects (their other sources stay); the role file as `role` of each project whose own effective role is empty,
+    so a project that inherits a non-empty role keeps it."""
     for name, project in machine.projects.items():
         if KIND not in project.workflow.queue.sources:
             text = put(text, project_table(name, "queue"), "sources", with_kind(project.workflow.queue.sources))
@@ -114,8 +113,6 @@ def enable_source(machine_path, *, role_of, role_file=None):
         keep_role(path.with_name(ROLE_FILE), role_of(""))
     try:
         text = machine_sources_text(before.decode(), machine)
-        if role_path:
-            text = put(text, DEFAULTS_ROLE, "role", role_path)
         controls_migration.replace(path, text.encode())
         text = project_overrides_text(text, config.load(path), role_path)
         controls_migration.replace(path, text.encode())

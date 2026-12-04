@@ -174,6 +174,14 @@ class Cutover(Adopt):
         self.assertEqual(cli.colleague_reviews.role_text(str(role), self.jobs, FIXTURE_REPO), "role")
         self.assertEqual(cli.cron_state(JOB), "absent")
 
+    def test_an_explicitly_empty_role_does_not_replace_the_role_another_project_inherits(self):
+        self.machine.write_text(MACHINE + '[projects.beta.workflow.colleague_review]\nrole = ""\n')
+        self.assertEqual(self.adopt()[0], 0)
+        role = self.dir / "colleague-review-role.md"
+        projects = config.load(self.machine).projects
+        self.assertEqual(projects["beta"].workflow.colleague_review.role, str(role))
+        self.assertEqual(projects["alpha"].workflow.colleague_review.role, "roles/reviewer.md")
+
     def test_a_role_file_that_cannot_be_read_changes_nothing(self):
         self.machine.write_text(MACHINE.replace("roles/reviewer.md", "roles/missing.md"))
         before = self.machine.read_bytes()
