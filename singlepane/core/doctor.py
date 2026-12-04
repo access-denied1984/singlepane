@@ -305,6 +305,30 @@ def harness_import():
     return code == 0, "" if code == 0 else f"import singlepane.api fails outside the clone: {out[-200:]}"
 
 
+def old_batch_runs(projects):
+    """The live runs that are delivered by the old batch path (`local_delivery.deliver_batch` with a retained checkpoint
+    or the group's final check of `batch_delivery.deliver`); the path stays, this only says that it is in use."""
+    from . import kanban_run, run_steps
+
+    def check():
+        live = []
+        for project in projects:
+            try:
+                files = kanban_run.run_files(kanban_run.state_dir_of(project.repo))
+            except (OSError, subprocess.CalledProcessError):
+                continue
+            for path in files:
+                try:
+                    s = json.loads(path.read_text())
+                except (OSError, ValueError):
+                    continue
+                if isinstance(s, dict) and s.get("old_batch_path") and s.get("phase") not in run_steps.OVER:
+                    live.append(f"{project.name}: {s.get('id') or path.stem} ({(s.get('batch') or {}).get('branch')}, "
+                                f"{s.get('phase')})")
+        return not live, "live runs on the old batch path: " + ", ".join(live) if live else ""
+    return check
+
+
 def checks(machine, controls_file=None):
     profiles = sorted({pool.profile for pool in machine.pools.values() if pool.profile})
     out = [("singlepane command", True, harness_command),
@@ -315,6 +339,7 @@ def checks(machine, controls_file=None):
            ("worker hooks", True, worker_hooks(profiles)),
            ("project rules", True, project_rules(list(machine.projects.values()))),
            ("deprecated merge keys", False, deprecated_merge_keys(list(machine.projects.values()), controls_file)),
+           ("old batch path", False, old_batch_runs(list(machine.projects.values()))),
            ("tick timer", False, tick_timer),
            ("GitHub watch", False, user_service("harness-watch")),
            ("desktop tab", False, desktop_copy),

@@ -65,6 +65,18 @@ Rules that answer observed failures:
   run starts with the first two enabled chain roles; the roles after them, `route` roles and `event` roles start where
   a verdict or an event names them (the merge condition's `on_reset` is an event today). `core/blocked_hook.py` reacts
   only to blocks made outside the process.
+- A result may change cards: `metadata.card_edits` is a list of `{"op": ...}` tables, written through the tracker port
+  (`core/card_edits.py`; any role may return them): `narrow {card, title?, body}`, `create {title, body, labels?,
+  blocked_by?, queue?}`, `link {card, blocked_by: [card]}`, `close {card, reason: completed | not_planned}`. A role's
+  `requires_edits` lists, per verdict, the operations the verdict needs; in `default` `separate_card` needs a `create`
+  and `split_done` a `narrow` and a `create`, and a result without them is a failed attempt (retried until
+  `round_limit`). A `create` that names no `blocked_by` or `queue` takes the project's `card_edits.blocked_by`
+  (`current`, the card of the run, or `none`) and `card_edits.queue` (`after_current`, `end` or `none`: the place in
+  the owner's queue). `split.mode` (`ask` by default, or `auto`) says whether the edits wait for the owner's Yes
+  (`approvals.gate`, action `split`) or are written at once.
+- A worker that finds its card too big finishes with the verdict `split`; in `default` it leads to the `architect`
+  role (a `route` role, `defaults/roles/architect.md`), whose `split_done` or `refuse_split` leads back to the worker.
+  Nothing blocks a board task for a split.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves
@@ -193,8 +205,12 @@ The merge is one `--no-ff` merge of the checked SHA under `integration.lock`, wi
 ref that moved merges nothing and the new head is checked. A negative result of a checking role (not the writer or the
 reviewer, whose results are routed when their board task is read) follows that role's `on.<verdict>` route with the group
 head and its cards as findings, once per result. After the merge the roles of `merge.after_merge` run as for any run, and
-the cards are finished in the group's order. A group that keeps checkpoints of retired members is still delivered by
-`local_delivery.deliver_batch`.
+the cards are finished in the group's order (`local_delivery.settle_group`): each member's status goes through the
+journal of the member's own run and is read back, the run of a member whose card reads back closed ends `MERGED`, and a
+stop in the middle is finished by the next pass from Git and the tracker (the head found merged, only the missing
+statuses written, no second merge or check); a merge that awaits its step `qa` finishes the cards after the step passes.
+A group that keeps checkpoints of retired members is still delivered by `local_delivery.deliver_batch`; a live run on
+that path is marked (`old_batch_path`) and `singlepane doctor` lists it as a warning (`old batch path`).
 
 ## Local delivery of a batch
 
@@ -441,7 +457,7 @@ Every failure the harness gives up on reaches the owner as a ⛔ message through
 (`singlepane/core/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
 GitHub login, worker hooks, tick timer (the cron job `harness-tick`, which runs `singlepane reconcile` every
 `reconcile_every` minutes; `singlepane timer` sets it), GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
-15 minutes, tracker. A failed blocking check stops new cards; the tab shows the last pass.
+15 minutes, live runs on the old batch path (a warning), tracker. A failed blocking check stops new cards; the tab shows the last pass.
 
 ## Tests
 
