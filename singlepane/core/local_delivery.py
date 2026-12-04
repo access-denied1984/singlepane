@@ -551,6 +551,12 @@ def finish(project, state_dir, s, tracker, port, executor):
         raise handoff.HandoffError(f"#{s['number']}: the card's status cannot be read now, so nothing was written")
 
 
+def after_merge_fields(project, s):
+    """The roles of `merge.after_merge` the merge owes, written with the phase `MERGED`: they run on the merge commit."""
+    due = kanban_run.after_merge_due(project, s, s["target"], s.get("merged_head"), s["merged"])
+    return {"after_merge": due} if due else {}
+
+
 def settle_live(project, state_dir, s, tracker, notify, qa):
     """The status of a merged card with a live step: `merged` once the step `qa` has passed: before the merge, or on
     the merged head after it. Until then the card stays with its executor."""
@@ -572,7 +578,7 @@ def settle_live(project, state_dir, s, tracker, notify, qa):
         return s["phase"]
     s.pop("status_error", None)
     s.pop("waiting", None)
-    kanban_run.write(state_dir, s, phase="MERGED", step="run_end")
+    kanban_run.write(state_dir, s, phase="MERGED", step="run_end", **after_merge_fields(project, s))
     notify(say("ld_merged_live", ref=s["ref"], title=s["title"], target=s["target"], merged=s["merged"][:9],
                head=s["merged_head"][:9]))
     return s["phase"]
@@ -594,7 +600,7 @@ def settle(project, state_dir, s, tracker, notify, qa=None):
                        merged=s["merged"][:9], error=error))
         return s["phase"]
     s.pop("status_error", None)
-    kanban_run.write(state_dir, s, phase="MERGED", step="run_end")
+    kanban_run.write(state_dir, s, phase="MERGED", step="run_end", **after_merge_fields(project, s))
     notify(say("ld_merged", ref=s["ref"], title=s["title"], target=s["target"], merged=s["merged"][:9]))
     return s["phase"]
 

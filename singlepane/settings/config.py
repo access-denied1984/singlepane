@@ -477,6 +477,21 @@ def project_roles(name, spec, presets, repo):
     return {"role_preset": graph.name, "roles": graph}
 
 
+def check_after_merge(name, graph, document):
+    """Every role of `merge.after_merge` is an enabled role of the project that an event starts."""
+    where = f"project {name}: workflow: merge.after_merge ({document.layer('merge.after_merge')})"
+    for role in document.merge.after_merge:
+        found = graph.roles.get(role)
+        if found is None:
+            raise ConfigError(f"{where} names {role!r}, which is not a role of the preset {graph.name} "
+                              f"(the roles are {', '.join(graph.roles)})")
+        if found.trigger != "event":
+            raise ConfigError(f"{where} names {role!r}, a {found.trigger} role: only a role with trigger = \"event\" "
+                              "runs on a merge")
+        if not found.enabled:
+            raise ConfigError(f"{where} names {role!r}, which is disabled")
+
+
 def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
     """The machine, with the shared settings of the config repository below it. `shared=None` reads no shared file."""
     global _active
@@ -581,6 +596,7 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
                 raise ConfigError(f"project {name}: {error}") from None
         spec = dict(spec, **project_roles(name, spec, role_presets, root),
                     workflow=project_workflow(name, raw, shared_spec, raw["projects"][name], workflow_presets))
+        check_after_merge(name, spec["roles"], spec["workflow"])
         spec.pop("team_docs", None)   # read by scripts/sync-team-docs.py, not by the harness
         known = {f.name for f in fields(Project)} - {"name"}
         unknown = sorted(set(spec) - known)
