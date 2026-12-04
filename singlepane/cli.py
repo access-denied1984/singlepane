@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_dispatch, queue_place, queue_rule, queue_sources, queue_store, report
+from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_adopt, queue_dispatch, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -239,6 +239,36 @@ def cron_scheduled(job_name):
     return bool(job) and job.get("enabled", True) is not False and job.get("state") != "paused"
 
 
+def cron_state(job_name):
+    """`absent` (no such job), `paused`, `scheduled` or `unreadable`, as Hermes' jobs file says now."""
+    try:
+        data = json.loads(Path(CRON_JOBS_FILE).read_text())
+    except (OSError, ValueError):
+        return "unreadable"
+    jobs = data.get("jobs", []) if isinstance(data, dict) else data
+    job = next((j for j in jobs if isinstance(j, dict) and j.get("name") == job_name), None)
+    if job is None:
+        return "absent"
+    return "paused" if job.get("state") == "paused" else "scheduled"
+
+
+def remove_cron(job_name):
+    """`hermes cron remove`; False (and a line on stderr) when it did not take."""
+    done = subprocess.run(["hermes", "cron", "remove", job_name], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        print(f"harness: cron job {job_name} not removed: {(done.stderr or done.stdout).strip()[-200:]}", file=sys.stderr)
+    return not done.returncode
+
+
+def run_queue_adopt(config_path):
+    """`queue adopt colleague-reviews`: pause the cron job, read the pause back, name `colleague_review` in the sources,
+    remove the job (`queue_adopt.adopt`); 0 when done or done before, 1 when it stopped."""
+    job_name = CRON_JOBS["review_colleagues"]
+    return queue_adopt.adopt(config_path or config.default_path(), job=job_name, cron_state=lambda: cron_state(job_name),
+                             pause=lambda: switch_cron(job_name, False), remove=lambda: remove_cron(job_name),
+                             say=lambda text: print(text, file=sys.stderr if "nothing is changed" in text else sys.stdout))
+
+
 def switch_cron(job_name, on):
     """`hermes cron resume|pause`; False (and a line on stderr) when it did not take."""
     done = subprocess.run(["hermes", "cron", "resume" if on else "pause", job_name], capture_output=True, text=True, timeout=60)
@@ -300,7 +330,7 @@ def set_controls(path, change, projects=None):
                           max_active=change.get("max_active"))
     changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
     for name in changed_jobs:
-        if name in CRON_JOBS:
+        if name in CRON_JOBS and cron_state(CRON_JOBS[name]) != "absent":     # an adopted machine has no job: the entries do the work
             switch_cron(CRON_JOBS[name], cron_wanted(name, path, projects))
     return out
 
@@ -1861,6 +1891,10 @@ def run(argv=None):
                            "{\"approvals\": {...}}").add_argument("change")
     ctl_actions.add_parser("migrate", help="move the queue, skip, policy.priority and approvals.merge of controls.json into "
                            "the queue store and the workflow settings, once (the rest stays in the file)")
+    queue = commands.add_parser("queue", help="the work queue's one-time moves")
+    queue_actions = queue.add_subparsers(dest="action", required=True)
+    queue_adopt_parser = queue_actions.add_parser("adopt", help="hand a job's work to the queue entries and remove the job")
+    queue_adopt_parser.add_argument("what", choices=["colleague-reviews"])
     commands.add_parser("stop", help="take no new cards (`[queue] intake = off`); running runs end as the project's `stop.running` says")
     commands.add_parser("start", help="take new cards again (`[queue] intake = on`)")
     item = commands.add_parser('item', help='list and settle open items')
@@ -2034,6 +2068,8 @@ def run(argv=None):
             return run_timer(machine, args.show)
         if args.command == "mode":
             return run_mode_command(args, machine, mode_path(args.config))
+        if args.command == "queue":
+            return run_queue_adopt(args.config)
         if args.command == "controls" and args.action == "migrate":
             return run_controls_migrate(args.config)
         if args.command == "controls":

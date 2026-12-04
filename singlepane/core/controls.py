@@ -14,7 +14,7 @@ from pathlib import Path
 from . import modes
 
 JOBS = {
-    "review_colleagues": False,   # review colleagues' PRs where the owner is a reviewer (drafts only)
+    "review_colleagues": False,   # review colleagues' PRs where the owner is a reviewer (drafts only): the `colleague_review` entries start only while it is on; on a machine that did not run `queue adopt colleague-reviews` it also resumes and pauses the cron job `pr-review-colleagues`
     "pr_fixes": True,             # fix and answer review comments on our PRs
     "comments_to_me": False,      # comments to the owner on GitHub and in the tracker -> the corkboard
     "stack_sync": True,           # merge a lower PR's new commits into the PRs stacked on it
