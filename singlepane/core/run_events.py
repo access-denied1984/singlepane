@@ -5,7 +5,7 @@
 - `board.task_done`: the run's delivery (`kanban_run.deliver`: verify, push, PR, local merge) when its phase is one of
   the delivery phases; in any other phase the event is recorded on the run and changes nothing.
 - `run.resume`: what a waiting run does by itself (items resume, the orchestrator's wake, publishing the owner's
-  decisions, the checkpoint of a batch, the watch of an open PR) and the delivery of a run whose board task is done.
+  decisions, the checkpoint of a group, the watch of an open PR) and the delivery of a run whose board task is done.
 - `reconcile.subject`: reads the run's board task and emits the event that differs (`board.task_done`) or
   `run.resume` for a run that waits in a resumable phase. It acts on nothing itself.
 

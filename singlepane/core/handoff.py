@@ -55,7 +55,7 @@ def build(tracker, project):
     return make(project)
 
 
-# -- a batch (batch_delivery.py) ------------------------------------------------------------------------------
+# -- a batch (group_delivery.py) ------------------------------------------------------------------------------
 #
 # What the delivery of a batch asks of a tracker, on top of the port above. A batch is an open epic: its members are the
 # epic's subtasks in the order their blockers allow, the last one delivers the batch. Which member is already in the

@@ -124,7 +124,7 @@ class Project:
     remote: str = ""                # the Git remote a push goes to (a hook reads it with `singlepane project-setting`): empty = none; a local
     #                                 delivery never touches one
     commit_author: str | None = None  # `Name <email>` the harness commits and merges as (falls back to `identity`)
-    deliveries: dict = field(default_factory=dict)   # name -> path prefixes: what a live check is for (batch_delivery.py)
+    deliveries: dict = field(default_factory=dict)   # name -> path prefixes: what a live check is for (group_delivery.delivery_of)
     allocations: str | None = None  # base URL of the server that hands out Allocations for the step; none: no server
     allocations_token_file: str | None = None
     allocation_policy: str | None = None   # the policy id (UUID) an Allocation of the step is asked under
