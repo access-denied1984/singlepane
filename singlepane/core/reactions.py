@@ -85,6 +85,7 @@ ACTIONS = _registry(
     Entry("dequeue", doc="drop the subject's entry from the queue"),
     Entry("owner_item", ("str",), doc="open an owner item with the reason"),
     Entry("cleanup", doc="clean up what the run left"),
+    Entry("orphans", doc="the runs of a deleted card: clean up or route, as `reconcile.orphans` says"),
     Entry("resume", doc="resume what the run does by itself"),
     Entry("retarget", doc="retarget the run's PR"),
     Entry("sync", doc="sync the run with its PR"),

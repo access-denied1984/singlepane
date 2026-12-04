@@ -77,7 +77,8 @@ any other torn line: the inbox is read as bytes.
   ended run is removed), `enqueue(kind)` (the project's queue gets an entry of the kind for the event's PR, or the
   run's card. A card goes into the owner's queue once, marked as the reaction's (the project's `queue.sources` keep it), and is planned and started like any queued card; another kind is
   an entry of the queue store marked as the reaction's, so the sync of the queue's sources keeps it until it starts),
-  `dequeue` (the queue entry of the event leaves the queue store and the owner's queue) and `record` (the event is noted in `ignored_events`).
+  `dequeue` (the queue entry of the event leaves the queue store and the owner's queue), `orphans` (the runs of a deleted card:
+  see "Run end and deleted cards" below) and `record` (the event is noted in `ignored_events`).
   `board.task_done` first follows the route of a verdict (a role the head's reset started, a role after the merge); the
   rows decide what that does not. `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed`, `pr.review_activity` and
   `card.closed` have a handler that only reads the rows.
@@ -93,6 +94,38 @@ any other torn line: the inbox is read as bytes.
   the inbox's retry.
 - Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
   not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
+
+## Run end and deleted cards
+**Run end** (`core/run_end.py`). A run that ends `MERGED` or `DECLINED` (or is removed, below) gets its end stage from
+every handler that follows an event of the run and from every reconcile pass until it is done: the project's
+`on_run_end` commands (a list of shell commands, default none) run in the run's worktree, each for at most
+`limits.run_end.timeout` seconds (default 120), then every process that lives in the worktree (an Nx daemon, a compose
+stand) is stopped. The stage is recorded on the run as `run_end {state: started | commands_done | processes_stopped |
+done, failures, error}` and goes on from the recorded state after a restart, so the **commands run at least once:
+each must be safe to run twice.** The first failing command ends the pass (the later ones do not run); a failed or
+timed-out command is recorded, the processes are stopped anyway, and the next reconcile pass tries the stage again.
+After `limits.run_end.retries` failed passes (default 3) the stage is `done` with `failed`, it is not tried again, and
+the run is routed to `orphans.on_unsafe`. A run waiting for the roles of `merge.after_merge` ends after them; a run that
+goes back to work loses its record. A run with no worktree on disk runs no commands.
+
+**Deleted card** (`card.deleted`, the row `orphans`). For each run of the card, `reconcile.orphans` decides: `ask`
+(the default) routes the run to `orphans.on_unsafe`; `remove` first checks the whole set below and deletes nothing when
+one fails (the run is routed instead, with the failed checks as reasons):
+
+- the worktree is clean (no uncommitted or untracked file);
+- the branch is not ahead of its upstream;
+- the branch head is reachable from the project's target or from a remote-tracking ref (refs the cleanup keeps);
+- every board task of the run is done, archived, blocked or in triage (none runs or waits to run);
+- no run that is not over was started from this one.
+
+A check that cannot be made counts as failed. The checks are invariants, not settings. When all hold, the cleanup runs
+the stages `cleanup {archive_board, run_end, remove_worktree, delete_branch}`, each recorded in the run (`cleanup.done`);
+a repeat of the event, or a reconcile pass, goes on from the first stage that is missing and checks the set again. A
+stage that cannot finish (the run end is retried by the next pass) holds the later ones; a run end that fails for good
+is routed and nothing after it is deleted. The run ends in the phase `REMOVED`.
+
+`orphans.on_unsafe` is a workflow target: `owner` opens an owner item `orphan:<run>` on the run; `orchestrator` creates
+a board task for the orchestrator's profile (the worktree and branch stay for it). A run is routed once.
 
 ## Reactions (`[[reactions]]`)
 What an event does to a run is a list of rows in the workflow (`core/reactions.py`; the shipped preset `default` in
@@ -115,6 +148,7 @@ type, refuses the workflow at load and names the layer and the row.
 | `card.changed` | `*` | `human_change`, `status_is(closed)` | `owner_item(stop_run)`, `status(hold)` |
 | `card.changed` | `*` | `human_change` | `status(recompute)` |
 | `card.closed` | `*` | | `dequeue` |
+| `card.deleted` | `*` | | `orphans` |
 | `pr.merged` | `*` | `merged` | `follow_pr` |
 | `pr.closed` | `*` | `not merged` | `decline` |
 

@@ -414,6 +414,11 @@ Per project:
   (for example `pnpm install --lockfile-only`), no conflict marker may remain, the merge is committed and the
   project check runs before the push. Another conflicting path, a failing command or a failing check goes to the
   worker as before.
+- `on_run_end`: a list of shell commands (default empty) run in a run's worktree when the run ends (merged, declined
+  or removed), at least once, so each must be safe to run twice (for example `docker compose down`, `nx reset`); then the
+  processes of the worktree are stopped. Timeout, retries and the cleanup of a deleted card's runs are workflow settings:
+  `limits.run_end.timeout`, `limits.run_end.retries`, `reconcile.orphans`, `orphans.on_unsafe` (docs/events.md, "Run end
+  and deleted cards").
 - `areas`, `labels`: PR reviewers and labels by the touched paths (`singlepane/core/pr_rules.py`).
 - `notes`: appended to every worker brief (how to run the tests, local quirks).
 

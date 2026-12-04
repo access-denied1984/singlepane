@@ -27,7 +27,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 
-from . import alarms, events, item_gate, kanban_run, language, projection, reactions, run_steps, status_journal
+from . import alarms, events, item_gate, kanban_run, language, orphans, projection, reactions, run_end, run_steps, status_journal
 from .handoff import HandoffError
 from .items import Store
 from ..settings import config
@@ -39,7 +39,7 @@ ENDED = run_steps.ENDED
 UNREACHABLE = (OSError, subprocess.SubprocessError, ValueError, KeyError, kanban_run.KanbanError)
 OPEN_PHASES = ("PR_OPEN", "PUBLISHED")      # the phases of a run that follows an open pull request
 # The kinds a row can react to besides the three with a handler of their own: recorded when no row matches.
-REACTED = ("pr.opened", "pr.head_moved", "pr.merged", "pr.closed", "pr.review_activity", "card.closed")
+REACTED = ("pr.opened", "pr.head_moved", "pr.merged", "pr.closed", "pr.review_activity", "card.closed", "card.deleted")
 # What a queue entry names, by its kind (queue_rule.KIND_NAMES): the card whose closing takes it out of the queue
 # (`number` of an entry of the owner's queue, `ref` of one of the store's), and the reference of an entry the action
 # `enqueue` adds, from the event: a PR for the kinds of pull requests, the card of the run for a card.
@@ -159,7 +159,17 @@ class Handlers:
             if found is not None:
                 run_steps.sync_title(found[1], found[3])
                 self.hand_back(*found[:2], found[3])
+                self.settle_end(*found[:2], found[3])
         return handled
+
+    def settle_end(self, project, state_dir, s):
+        """What a run that ended still owes the worktree: the stages of its end (`run_end.step`), and a cleanup of a
+        deleted card's run that waited for them. Both go on from what the run records, so any pass may do it."""
+        s = kanban_run.load(state_dir, s["id"])
+        if orphans.continuing(s):
+            orphans.settle(project, state_dir, s, self.pick)
+        elif run_end.pending(s):
+            run_end.step(project, state_dir, s, self.pick)
 
     def hand_back(self, project, state_dir, s):
         """The writes a run still owes its card: the merge's, or the status of the claim of a run that ended without
@@ -653,6 +663,12 @@ def do_cleanup(context):
         kanban_run.discard_worktree(context.project.repo, s["worktree"])
 
 
+def do_orphans(context):
+    number = context.data.get("number")
+    if number is not None:
+        orphans.card_deleted(context.project, context.state_dir, number, context.handlers.pick)
+
+
 def do_enqueue(context, kind):
     """Adds an entry of `kind` for what the event is about to the queue (kept until it starts or is dropped, see
     `queue_store.Store.sync`). A kind with no reference in the event (an epic) is a row that cannot run."""
@@ -701,7 +717,7 @@ for _name, _body in (("merged", is_merged), ("merge_final", is_merge_final), ("c
     reactions.bind_predicate(_name, _body)
 for _name, _body in (("deliver", do_deliver), ("record", do_record), ("resume", do_resume), ("sync", do_sync),
                      ("follow_pr", do_follow_pr), ("decline", do_decline), ("retarget", do_retarget),
-                     ("cleanup", do_cleanup), ("enqueue", do_enqueue), ("dequeue", do_dequeue),
+                     ("cleanup", do_cleanup), ("orphans", do_orphans), ("enqueue", do_enqueue), ("dequeue", do_dequeue),
                      ("start_role", do_start_role)):
     reactions.bind_action(_name, _body)
 
@@ -784,7 +800,7 @@ def enqueue_reconcile(projects, state_dir_of, generation=None, queue=()):
                     appended.append(record)
         for path in kanban_run.run_files(state_dir):
             s = json.loads(path.read_text())
-            if s.get("phase") in ENDED and not owes(project, s) and not run_steps.owes_title(s):
+            if s.get("phase") in ENDED and not owes(project, s) and not run_steps.owes_title(s) and not run_end.pending(s):
                 continue
             record = events.event("reconcile", "reconcile.subject", project.name, subject_of(s),
                                   {"generation": generation}, run=s.get("id") or path.stem)

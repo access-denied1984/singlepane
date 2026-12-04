@@ -146,6 +146,7 @@ class DefaultPreset(unittest.TestCase):
             ("card.changed", ["*"], ["human_change", "status_is(closed)"], ["owner_item(stop_run)", "status(hold)"]),
             ("card.changed", ["*"], ["human_change"], ["status(recompute)"]),
             ("card.closed", ["*"], [], ["dequeue"]),
+            ("card.deleted", ["*"], [], ["orphans"]),
             ("pr.merged", ["*"], ["merged"], ["follow_pr"]),
             ("pr.closed", ["*"], ["not merged"], ["decline"]),
         ])
@@ -154,7 +155,7 @@ class DefaultPreset(unittest.TestCase):
         self.assertEqual(set(PREDICATES), {"unanswered_threads", "live_run", "status_is", "merged", "merge_final",
                                            "card_has_new_pr", "base_equals_head", "human_change"})
         self.assertEqual(set(ACTIONS), {"deliver", "record", "follow_pr", "decline", "enqueue", "dequeue", "owner_item",
-                                        "cleanup", "resume", "retarget", "sync", "start_role", "status"})
+                                        "cleanup", "orphans", "resume", "retarget", "sync", "start_role", "status"})
         self.assertEqual(PREDICATES["unanswered_threads"].args, ("int",))
         self.assertEqual(ACTIONS["status"].args, ("op",))
 
