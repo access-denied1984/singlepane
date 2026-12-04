@@ -60,7 +60,7 @@ class Pending(unittest.TestCase):
             projects={'a': SimpleNamespace(repo='/repo')}, controls_path=self.controls)
         self.assertEqual(len(self.posted), 1)
 
-    def test_disabled_project_draft_is_dropped_while_enabled_project_is_reviewed(self):
+    def test_a_draft_of_a_project_switched_off_waits_unasked_and_is_asked_when_it_is_on_again(self):
         from singlepane.core import controls
         from types import SimpleNamespace
         self.add()
@@ -68,11 +68,18 @@ class Pending(unittest.TestCase):
         controls.update(path, jobs={'review_colleagues': True})
         controls.update(path, project='a', jobs={'review_colleagues': False})
         projects = {'a': SimpleNamespace(repo='/repo')}
-        colleague_reviews.run(self.state, lambda *a, **k: 'go', lambda *a: 'abc',
-                              lambda *a: self.posted.append(a), self.sent.append,
-                              projects=projects, controls_path=path)
-        self.assertEqual(self.posted, [])
-        self.assertEqual(colleague_reviews.load(self.state), [])
+
+        def run_pass(verdict):
+            colleague_reviews.run(self.state, lambda *a, **k: self.asked.append(a) or verdict, lambda *a: 'abc',
+                                  lambda *a: self.posted.append(a), self.sent.append,
+                                  projects=projects, controls_path=path)
+        run_pass('go')
+        self.assertEqual((self.posted, self.asked), ([], []))
+        self.assertEqual(len(colleague_reviews.load(self.state)), 1)         # kept, not dropped
+        self.assertTrue(colleague_reviews.live_draft(self.state, '/repo', 489, 'abc'))
+        controls.update(path, project='a', jobs={'review_colleagues': True})
+        run_pass('go')
+        self.assertEqual(len(self.posted), 1)
 
     def test_it_waits_for_the_answer_then_posts_the_draft_at_its_head(self):
         self.add()

@@ -20,7 +20,10 @@ and the key in the message. Each effective value remembers the layer it came fro
                            intake and sources
     `colleague_review.*`   core/queue_sources.py: which open PRs of colleagues become `colleague_review` entries (`select`:
                            `requested_reviewer` | `any_open_pr` | `team`) and what a new head does to the queued entry of
-                           its PR (`on_head_change`: `supersede` | `keep`)
+                           its PR (`on_head_change`: `supersede` | `keep`); `profile` pins the Hermes profile of the review run
+                           (empty: the least busy eligible account, as for cards) and `role` names the file of the
+                           config repository that holds the review role text (empty: the prompt of the cron job
+                           `pr-review-colleagues`)
     `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
     `split.mode`           core/kanban_run.py: `ask` waits for the owner's Yes before the card edits of a result are written
                            through the tracker port (`approvals.gate`, action `split`); `auto` writes them at once
@@ -82,6 +85,13 @@ def text(value):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"a non-empty text, not {value!r}")
     return value
+
+
+def optional_text(value):
+    """A text, or the empty one: the setting is not set."""
+    if not isinstance(value, str):
+        raise ValueError(f"a text (empty: not set), not {value!r}")
+    return value.strip()
 
 
 def backoff(value):
@@ -149,6 +159,8 @@ SCHEMA = {
     "queue.sources": name_list(queue_rule.KIND_NAMES, "kinds", empty=True),
     "colleague_review.select": choice(*queue_sources.SELECTS),
     "colleague_review.on_head_change": choice(*queue_sources.HEAD_CHANGES),
+    "colleague_review.profile": optional_text,
+    "colleague_review.role": optional_text,
     "merge.mode": choice("ask", "auto"),
     "merge.approver": choice("github", "run"),
     "merge.requires": requires,

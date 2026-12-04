@@ -340,6 +340,17 @@ class Tick(ForgejoGraph):
             calls, _ = self.run_tick(dry_run=True, as_json=False)
         self.assertIn("acme: no pair of pools for a start: no open pool for the worker (x)", calls)
 
+    def test_a_real_tick_pauses_the_cron_job_nobody_wants_and_a_dry_one_does_not(self):
+        jobs = Path(tempfile.mkdtemp()) / "jobs.json"
+        jobs.write_text(json.dumps({"jobs": [{"name": "pr-review-colleagues", "enabled": True, "state": "scheduled"}]}))
+        switched = []
+        with mock.patch.object(cli, "CRON_JOBS_FILE", jobs), \
+                mock.patch.object(cli, "switch_cron", side_effect=lambda name, on: switched.append((name, on))):
+            self.run_tick(dry_run=True)
+            self.assertEqual(switched, [])
+            self.run_tick(dry_run=False)
+        self.assertEqual(switched, [("pr-review-colleagues", False)])
+
     def test_a_real_tick_of_a_preview_project_only_shows_the_plan(self):
         before = list(self.server.log)
         calls, work = self.run_tick(dry_run=False)
@@ -369,7 +380,7 @@ class PullRequestQueue(unittest.TestCase):
         fake.epic_members = [2, 3, 4]
         (work / "state").mkdir()
         started = []
-        gh = mock.Mock(return_value=mock.Mock(stdout=json.dumps(prs)))
+        gh = mock.Mock(return_value=mock.Mock(stdout=json.dumps(prs)))     # `gh` answers only `pr list`: the comments to the owner (`new_replies`) are not read here
         with mock.patch.object(cli, "controls_path_of_mode", return_value=controls_file), \
                 mock.patch.object(cli, "state_dir_of", return_value=work / "state"), \
                 mock.patch.object(cli.planning, "build_port", return_value=fake), \
@@ -381,6 +392,7 @@ class PullRequestQueue(unittest.TestCase):
                 mock.patch.object(cli, "active_runs", return_value=active), \
                 mock.patch.object(cli, "doctor_pass", return_value={"problems": [], "stop": False}), \
                 mock.patch.object(cli, "collect_pr_fixes", return_value=[]), \
+                mock.patch.object(cli, "new_replies", return_value=[]), \
                 mock.patch.object(cli.workers, "reconcile"), \
                 mock.patch.object(cli.kanban_run, "sweep", return_value={}), \
                 mock.patch.object(cli.kanban_run, "start", side_effect=lambda *a, **k: started.append((a[1], k["on_prs"]))), \

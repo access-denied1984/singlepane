@@ -3,6 +3,7 @@
 not his own, not a bot's, not a review comment on his PR while PR fixes are on (that job answers them); each once;
 the first pass only sets the starting point."""
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -48,22 +49,27 @@ class GitHub:
     def title_of(self, url):
         return f"PR {url.rsplit('/', 1)[1]}"
 
+    def head_of(self, url):
+        return "a" * 40
+
 
 class Pass(unittest.TestCase):
     def setUp(self):
         self.state = Path(tempfile.mkdtemp()) / "comments.json"
         self.pins = []
 
-    def run_pass(self, gh, pr_fixes=True, tracker=(), now="2026-11-19T12:00:00Z", name="acme"):
-        return comments_to_me.run(gh, ME, list(tracker), self.state, self.pins.append, pr_fixes=pr_fixes, now=now,
-                                  tracker=name)
+    def run_pass(self, gh=None, tracker=(), now="2026-11-19T12:00:00Z", name="acme"):
+        return comments_to_me.run(list(tracker), self.state, self.pins.append, now=now, tracker=name)
+
+    def replies(self, gh, pr_fixes=True):
+        """What the `comment_reply` entries detect, as the notes they pin."""
+        return [comments_to_me.reply_note(r["payload"]) for r in comments_to_me.replies(gh, ME, pr_fixes, "2026-11-19T09:00:00Z")]
 
     def test_the_first_pass_only_sets_the_starting_point(self):
-        gh = GitHub(issues=[issue_comment(1, "robin", "@me look", on="5")])
-        self.run_pass(gh)
+        self.run_pass(tracker=[self.event("n1")])
         self.assertEqual(self.pins, [])
-        self.run_pass(gh)
-        self.assertEqual(gh.since[-1], "2026-11-19T12:00:00Z")
+        self.run_pass(tracker=[self.event("n1")])
+        self.assertEqual(self.pins, [])
 
     def started(self):
         self.run_pass(GitHub(), now="2026-11-19T09:00:00Z")
@@ -74,11 +80,10 @@ class Pass(unittest.TestCase):
                             issue_comment(2, "rkot1", "why merged?", on="486")],
                     reviews=[review_comment(3, "robin", "agreed", on="489", reply_to=30)],
                     authors={"486": ME}, review_authors={30: ME})
-        self.run_pass(gh)
-        self.run_pass(gh)
-        self.assertEqual([p["key"] for p in self.pins], ["gh:1", "gh:2", "gh:3"])
-        self.assertIn("robin", self.pins[0]["title"])
-        self.assertEqual(self.pins[1]["link"], "https://gh/486#c2")
+        notes = self.replies(gh)
+        self.assertEqual([n["key"] for n in notes], ["gh:1", "gh:2", "gh:3"])
+        self.assertIn("robin", notes[0]["title"])
+        self.assertEqual(notes[1]["link"], "https://gh/486#c2")
 
     def test_not_his_own_not_a_bot_and_not_about_others(self):
         self.started()
@@ -87,18 +92,12 @@ class Pass(unittest.TestCase):
         gh = GitHub(issues=[issue_comment(1, ME, "@me note", on="486"), bot,
                             issue_comment(2, "robin", "@meow and @mel", on="5"),
                             issue_comment(3, "robin", "fine", on="7")], authors={"486": ME})
-        self.run_pass(gh)
-        self.assertEqual(self.pins, [])
+        self.assertEqual(self.replies(gh), [])
 
     def test_review_comments_on_his_pr_belong_to_pr_fixes_while_it_is_on(self):
-        self.started()
         gh = GitHub(reviews=[review_comment(5, "robin", "rename this", on="486")], authors={"486": ME})
-        self.run_pass(gh, pr_fixes=True)
-        self.assertEqual(self.pins, [])
-        self.state.unlink()
-        self.started()
-        self.run_pass(gh, pr_fixes=False)
-        self.assertEqual([p["key"] for p in self.pins], ["gh:5"])
+        self.assertEqual(self.replies(gh, pr_fixes=True), [])
+        self.assertEqual([n["key"] for n in self.replies(gh, pr_fixes=False)], ["gh:5"])
 
     def test_tracker_comments_and_mentions_are_pinned_once_other_events_are_not(self):
         self.started()
@@ -145,14 +144,14 @@ class Pass(unittest.TestCase):
         def corkboard(argv, **kwargs):
             calls.append(argv)
             board.add(argv[argv.index("--dedupe-key") + 1])
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
 
         def pin(note):
             with mock.patch.object(comments_to_me.subprocess, "run", corkboard):
                 comments_to_me.corkboard_pin(note)
 
         before = len(board)
-        comments_to_me.run(GitHub(), ME, [self.event("n1")], self.state, pin, pr_fixes=True,
-                           now="2026-11-19T12:00:00Z", tracker="acmetrack")
+        comments_to_me.run([self.event("n1")], self.state, pin, now="2026-11-19T12:00:00Z", tracker="acmetrack")
         self.assertEqual([c[c.index("--dedupe-key") + 1] for c in calls], ["harness:comment:acmetrack:n1"])
         self.assertEqual(len(board), before)
 

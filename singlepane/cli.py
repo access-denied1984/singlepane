@@ -158,24 +158,38 @@ def notifier(machine):
     return notify
 
 
+def read_pools(machine, only=None):
+    """What each pool of the machine reports, `{pool name: windows or Reading}`; a pool whose limits cannot be read is
+    reported and left out (it is not chosen). `only`: the names to read."""
+    now, found = datetime.now(timezone.utc), {}
+    for name, pool in machine.pools.items():
+        if pool.profile and (only is None or name in only):
+            try:
+                found[name] = read_pool(pool, now)
+            except (usage.UsageError, OSError, ValueError) as error:
+                alarms.report(f"limits of {name} not read, it is not chosen: {error}")
+    return found
+
+
 def pick_pair(machine, args, project):
     """The writer and the reviewer profiles of a new run of `project`: named on the command line, else the least busy
     pools, related by the `pool_rule` of the project's reviewer role (settings/roles.py)."""
     reviewer = kanban_run.run_roles(project)[1]
     rules = {"reviewer_rule": reviewer.pool_rule}
-    usage_of = {}
-    if not (args.worker and args.reviewer):
-        now = datetime.now(timezone.utc)
-        for name, pool in machine.pools.items():
-            if pool.profile:
-                try:
-                    usage_of[name] = read_pool(pool, now)
-                except (usage.UsageError, OSError, ValueError) as error:
-                    alarms.report(f"limits of {name} not read, it is not chosen: {error}")
+    usage_of = {} if args.worker and args.reviewer else read_pools(machine)
     return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
                             worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account,
                             busy=busy_profiles(machine_run_files(machine)),
                             **rules)
+
+
+def pick_profile(machine, project, named=None):
+    """The profile of a run that needs one account (a review of a colleague's PR): the least busy open one as for a
+    card, or `named` when that one is open, may work and is below its concurrency (assign.pick_one)."""
+    by_profile = {pool.profile: name for name, pool in machine.pools.items() if pool.profile}
+    only = {by_profile[named]} if named in by_profile else None
+    return assign.pick_one(machine.pools, read_pools(machine, only), datetime.now(timezone.utc), machine.limits,
+                           named=named, busy=busy_profiles(machine_run_files(machine)))
 
 
 def machine_run_files(machine):
@@ -210,6 +224,50 @@ def controls_path(machine_path):
 
 
 CRON_JOBS = {"review_colleagues": "pr-review-colleagues"}   # a job that is a Hermes cron job, by its name
+ENTRY_KINDS = {"review_colleagues": "colleague_review"}     # the entry kind that takes a cron job's work over when a project's `[queue] sources` name it
+CRON_JOBS_FILE = Path.home() / ".hermes" / "cron" / "jobs.json"     # Hermes' cron jobs: their state, and the review role text until `[colleague_review] role` names a file
+
+
+def cron_scheduled(job_name):
+    """True when Hermes' cron job `job_name` is on its schedule (it may start a run); False when it is paused or not there."""
+    try:
+        data = json.loads(Path(CRON_JOBS_FILE).read_text())
+    except (OSError, ValueError):
+        return False
+    jobs = data.get("jobs", []) if isinstance(data, dict) else data
+    job = next((j for j in jobs if isinstance(j, dict) and j.get("name") == job_name), None)
+    return bool(job) and job.get("enabled", True) is not False and job.get("state") != "paused"
+
+
+def switch_cron(job_name, on):
+    """`hermes cron resume|pause`; False (and a line on stderr) when it did not take."""
+    done = subprocess.run(["hermes", "cron", "resume" if on else "pause", job_name], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        print(f"harness: cron job {job_name} not switched: {(done.stderr or done.stdout).strip()[-200:]}", file=sys.stderr)
+    return not done.returncode
+
+
+def cron_wanted(name, path, projects):
+    """Whether the cron job of job `name` is to run: some project has the job on and keeps the work with the cron job,
+    that is, does not name the job's entry kind (`ENTRY_KINDS`) in its `[queue] sources`. A project that does has the
+    entries do that work, and the cron job would do it a second time."""
+    if not projects:
+        return controls.load(path)["jobs"][name]
+    return any(controls.load(path, own)["jobs"][name] and ENTRY_KINDS.get(name) not in projects[own].workflow.queue.sources
+               for own in projects)
+
+
+def pause_taken_over_crons(path, projects):
+    """Pauses each cron job that is on its schedule while it is not wanted (`cron_wanted`): the owner switched it off, or
+    the entries took its work over. It never resumes one: a job the owner paused by hand stays paused. Returns the
+    names of the jobs that are still scheduled although unwanted (the pause did not take)."""
+    left = []
+    for name, job_name in CRON_JOBS.items():
+        if cron_scheduled(job_name) and not cron_wanted(name, path, projects):
+            switch_cron(job_name, False)
+            if cron_scheduled(job_name):
+                left.append(name)
+    return left
 
 
 def run_controls_migrate(config_path):
@@ -243,12 +301,7 @@ def set_controls(path, change, projects=None):
     changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
     for name in changed_jobs:
         if name in CRON_JOBS:
-            value = any(controls.load(path, name_)["jobs"][name] for name_ in projects) if projects else controls.load(path)["jobs"][name]
-            done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
-                                  capture_output=True, text=True, timeout=60)
-            if done.returncode:
-                print(f"harness: cron job {CRON_JOBS[name]} not switched: {(done.stderr or done.stdout).strip()[-200:]}",
-                      file=sys.stderr)
+            switch_cron(CRON_JOBS[name], cron_wanted(name, path, projects))
     return out
 
 
@@ -345,19 +398,16 @@ def run_switch(command, machine, machine_path):
     return 0
 
 
-def pin_comments(project, pr_fixes):
-    """The owner's job `comments_to_me` (comments_to_me.py) for one project: GitHub and the tracker's notifications."""
-    me = subprocess.run(["gh", "api", "user", "--jq", ".login"], cwd=project.repo, check=True, capture_output=True,
-                        text=True).stdout.strip()
-    return comments_to_me.run(comments_to_me.GhApi(project.repo), me,
-                              tracker.notification_events(project, tracker.build(project)),
+def pin_comments(project):
+    """The owner's job `comments_to_me` (comments_to_me.py) for one project: the tracker's notifications. The comments
+    on GitHub are pinned only by the project's `comment_reply` entries, whether or not it enables them."""
+    return comments_to_me.run(tracker.notification_events(project, tracker.build(project)),
                               state_dir_of(project.repo) / "comments-to-me.json", comments_to_me.corkboard_pin,
-                              pr_fixes=pr_fixes, now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                              tracker=project.tracker)
+                              datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), tracker=project.tracker)
 
 
 SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION")
-REVIEW_DRAFTS = Path.home() / ".hermes" / "state" / "pr-review" / "pending.json"   # colleague_reviews.py
+REVIEW_DRAFTS = colleague_reviews.DRAFTS
 
 
 def pr_projects(machine):
@@ -772,7 +822,6 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
 
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-UNLAUNCHED_KINDS = frozenset({"comment_reply", "colleague_review"})     # detected into the queue, but nothing launches them yet: they stay queued
 GITHUB_ERRORS = (subprocess.SubprocessError, OSError, ValueError, KeyError)
 
 
@@ -872,40 +921,93 @@ def wanted_work(machine, project, settings, entries, mode_file, titles, notify, 
     return wanted
 
 
-def launch_entry(machine, notify, mode_file):
-    """`launch(entry)` of the queue filler: the run of a PR fix or of a card (a `card` entry or one card of an `epic`)."""
-    def launch(entry):
-        project = machine.projects[entry["project"]]
-        if entry["kind"] == "pr_fix":
-            try:
-                start_pr_fix(machine, project, entry["ref"], notify, mode_file)
-            except FIX_ERRORS as error:
-                alarms.report(f"PR fixes of {project.name} not started: {error}")
-                raise queue_dispatch.LaunchFailed(str(error)) from error
-            return f"fix:{entry['ref']}"
-        number, stack = entry["payload"]["number"], entry["payload"]["on_prs"]
-        state_dir = state_dir_of(project.repo)
-        if number in {int(s["number"]) for s in (json.loads(path.read_text()) for path in kanban_run.run_files(state_dir))
-                      if s.get("number")}:
-            raise queue_dispatch.AlreadyStarted()     # the same card came by another entry and has its run now
-        tracker_ = tracker_for(project)
+def launch_pr_fix(machine, project, entry, notify, mode_file):
+    try:
+        start_pr_fix(machine, project, entry["ref"], notify, mode_file)
+    except FIX_ERRORS as error:
+        alarms.report(f"PR fixes of {project.name} not started: {error}")
+        raise queue_dispatch.LaunchFailed(str(error)) from error
+    return f"fix:{entry['ref']}"
 
-        def start(number, stack):
-            worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
-            try:
-                kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
-            except (kanban_run.KanbanError, handoff.HandoffError) as error:
-                raise next_cards.StartFailed(str(error)) from error
-            modes.started(mode_file, datetime.now().astimezone())
-        skip_file = state_dir / "next-skipped.json"
-        skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
-        next_cards.run([(number, stack)], lambda _: entry["payload"]["title"], 0, 1, start, owner_in(notify, project),
-                       skipped, lambda n, key=project.key: f"{key}-{n}".upper())
-        skip_file.write_text(json.dumps(sorted(skipped)))
-        if number in skipped:
-            raise queue_dispatch.LaunchFailed(f"card {number} did not start")
-        return f"card:{number}"
+
+def launch_card(machine, project, entry, notify, mode_file):
+    """The run of a card (a `card` entry or one card of an `epic`)."""
+    number, stack = entry["payload"]["number"], entry["payload"]["on_prs"]
+    state_dir = state_dir_of(project.repo)
+    if number in {int(s["number"]) for s in (json.loads(path.read_text()) for path in kanban_run.run_files(state_dir))
+                  if s.get("number")}:
+        raise queue_dispatch.AlreadyStarted()     # the same card came by another entry and has its run now
+    tracker_ = tracker_for(project)
+
+    def start(number, stack):
+        worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
+        try:
+            kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
+        except (kanban_run.KanbanError, handoff.HandoffError) as error:
+            raise next_cards.StartFailed(str(error)) from error
+        modes.started(mode_file, datetime.now().astimezone())
+    skip_file = state_dir / "next-skipped.json"
+    skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
+    next_cards.run([(number, stack)], lambda _: entry["payload"]["title"], 0, 1, start, owner_in(notify, project),
+                   skipped, lambda n, key=project.key: f"{key}-{n}".upper())
+    skip_file.write_text(json.dumps(sorted(skipped)))
+    if number in skipped:
+        raise queue_dispatch.LaunchFailed(f"card {number} did not start")
+    return f"card:{number}"
+
+
+def launch_colleague_review(machine, project, entry, notify, mode_file):
+    """The review run of one PR head on the Hermes Kanban board, like a fix: the profile is the one `[colleague_review]
+    profile` pins, else the least busy eligible account (`pick_pair`, as for a card). The run ends in a draft the agent
+    registers with `review-draft`; the tick's `colleague_reviews.run` asks the owner and posts after his Yes."""
+    pr, state_dir, own = entry["payload"], state_dir_of(project.repo), project.workflow.colleague_review
+    run_id = kanban_run.review_run_id(project, pr)
+    job_name, controls_path = CRON_JOBS["review_colleagues"], controls_path_of_mode(mode_file)
+    if pause_taken_over_crons(controls_path, machine.projects):     # the cron job reviews the same heads: only one of the two may be on
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: the cron job {job_name} is still on")
+        raise queue_dispatch.LaunchFailed(f"cron job {job_name} could not be paused")
+    if cron_scheduled(job_name):      # one global job: it stays on while another project keeps its reviews with it, and reviews this head too
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: the cron job {job_name} is kept on by another project")
+        raise queue_dispatch.LaunchFailed(f"cron job {job_name} is kept on by another project")
+    if kanban_run.review_run_exists(project, state_dir, pr) or \
+            not colleague_reviews.claim(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"], run_id):
+        raise queue_dispatch.AlreadyStarted()     # the head has its run, its draft, the cron job's files, or a start that holds it
+    try:
+        profile = pick_profile(machine, project, own.profile or None)
+        role = colleague_reviews.role_text(own.role, CRON_JOBS_FILE, config.config_repo())
+        kanban_run.review_pr(project, pr, state_dir, profile=profile, role_text=role)
+    except (kanban_run.KanbanError, colleague_reviews.RoleError, assign.AssignError, config.ConfigError, OSError,
+            subprocess.SubprocessError) as error:
+        colleague_reviews.release(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"], run_id)
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: {error}")
+        raise queue_dispatch.LaunchFailed(str(error)) from error
+    modes.started(mode_file, datetime.now().astimezone())
+    return f"review:{entry['ref']}"
+
+
+def launch_comment_reply(machine, project, entry, notify, mode_file):
+    """The pin of one comment written to the owner: no agent, so no slot is held (`queue_dispatch.SLOTLESS`). The
+    corkboard drops a second pin of the same comment (`comments_to_me.note_of`)."""
+    try:
+        comments_to_me.corkboard_pin(comments_to_me.reply_note(entry["payload"]))
+    except (OSError, subprocess.SubprocessError) as error:
+        alarms.report(f"the comment {entry['ref']} in {project.name} not pinned: {error}")
+        raise queue_dispatch.LaunchFailed(str(error)) from error
+    return f"pin:{entry['ref']}"
+
+
+LAUNCHERS = {"pr_fix": launch_pr_fix, "card": launch_card, "epic": launch_card,
+             "colleague_review": launch_colleague_review, "comment_reply": launch_comment_reply}     # kind -> launcher(machine, project, entry, notify, mode_file) -> the label of the run
+
+
+def launch_entry(machine, notify, mode_file):
+    """`launch(entry)` of the queue filler: the launcher of the entry's kind (`LAUNCHERS`)."""
+    def launch(entry):
+        return LAUNCHERS[entry["kind"]](machine, machine.projects[entry["project"]], entry, notify, mode_file)
     return launch
+
+
+KIND_JOBS = {"pr_fix": "pr_fixes", "colleague_review": "review_colleagues", "comment_reply": "comments_to_me"}     # entry kind -> the job (controls.JOBS) whose switch lets it start
 
 
 def start_queued(machine, queue_settings, project_limits, project_active, budget, notify, mode_file, queue_of, titles):
@@ -945,8 +1047,8 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
     taking = {project.name for project in acting}     # a project that takes no new work keeps its stored entries unstarted
     def startable(name, own):     # a project that takes no new work keeps its stored entries unstarted
         return own if name in taking else dataclasses.replace(own, intake="off")
-    held = {name: UNLAUNCHED_KINDS | (frozenset() if controls.load(controls_file, name)["jobs"]["pr_fixes"] else frozenset({"pr_fix"}))
-            for name in queue_settings if name in taking}      # `pr_fixes` off, and the kinds nothing launches yet: the entries stay stored and unstarted, the ranking of the kinds is the same
+    held = {name: frozenset(kind for kind, job in KIND_JOBS.items() if not controls.load(controls_file, name)["jobs"][job])
+            for name in queue_settings if name in taking}      # a job off: its entries stay stored and unstarted, the ranking of the kinds is the same
     facts = queue_rule.Facts(
         settings={name: startable(name, own) for name, own in queue_settings.items()}, held=held, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
@@ -1021,6 +1123,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     if health["stop"]:
         budget, why = 0, say("health_stop", names="; ".join(p["name"] for p in health["problems"] if p["blocking"]))
     controls_file = controls_path_of_mode(mode_file)
+    if not dry_run:     # before anything starts: a project that has entries review colleagues' PRs leaves the cron job no second review
+        pause_taken_over_crons(controls_file, machine.projects)
     if not dry_run and (Path(REVIEW_DRAFTS).exists() or
                         any(controls.load(controls_file, name)["jobs"]["review_colleagues"] for name in machine.projects)):
         try:
@@ -1036,7 +1140,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             if not project_jobs["comments_to_me"] or not delivery.uses_prs(project):
                 continue
             try:
-                pinned = pin_comments(project, project_jobs["pr_fixes"])
+                pinned = pin_comments(project)
                 if pinned:
                     print(f"{project.name}: {len(pinned)} comment(s) to the owner pinned")
             except (subprocess.CalledProcessError, OSError, ValueError, tracker.TrackerError) as error:
@@ -1678,6 +1782,7 @@ def run(argv=None):
     draft.add_argument("--pr", type=int, required=True)
     draft.add_argument("--sha", required=True, help="the head the review was written for")
     draft.add_argument("--review", required=True, help="the draft as JSON (colleague_reviews.py)")
+    draft.add_argument("--run", help="the board run that wrote the draft (its id, from its brief); the cron job gives none")
     draft.add_argument("--author", required=True)
     draft.add_argument("--title", required=True)
     draft.add_argument("--summary", required=True, help="verdict and blocker count, for the owner's question")
@@ -1888,7 +1993,7 @@ def run(argv=None):
                 return 1
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary,
-                                  origin=colleague_reviews.origin_from_env(os.environ))
+                                  origin=colleague_reviews.origin_from_env(os.environ), run=args.run)
             subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0

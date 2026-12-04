@@ -353,19 +353,15 @@ class TestWanted:
         assert bool(got) is listed
 
 
-def test_the_two_kinds_never_start_for_want_of_a_launcher():
-    held = cli.UNLAUNCHED_KINDS
-    assert {"colleague_review", "comment_reply"} <= set(held)
-
-
 class TestTick:
-    """One tick on a project that takes both kinds: the entry appears once and nothing starts it."""
+    """One tick on a project that detects both kinds but whose `kinds` leave them out (what may start): the entry appears
+    once and nothing starts it. The start of each kind is in test_colleague_launch.py."""
 
-    def tick(self, tmp_path, change="supersede"):
+    def tick(self, tmp_path, change="supersede", kinds=("pr_fix", "card", "epic")):
         from test_queue_tick import Tick
         tick = Tick(tmp_path, {"a": {"sources": ["colleague_review", "comment_reply"]}}, names=("a",))
         tick.machine.projects["a"] = config.Project(**{**tick.projects["a"].__dict__, "delivery": "pr", "workflow": workflow.build(
-            project={"queue": {"sources": ["colleague_review", "comment_reply"]}, "colleague_review": {"on_head_change": change}},
+            project={"queue": {"sources": ["colleague_review", "comment_reply"], "kinds": list(kinds)}, "colleague_review": {"on_head_change": change}},
             project_name="a")})
         return tick
 

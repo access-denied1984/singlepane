@@ -65,8 +65,23 @@ def qualified(tracker, key):
     return key if ":" in key else f"{tracker}:{key}"
 
 
-def run(gh, me, tracker_events, state_path, pin, pr_fixes, now, *, tracker):
-    """One pass over the project's `tracker` (its name); `pin({"key", "title", "link"})` puts one note on the corkboard (deduplicated by its key there)."""
+def note_of(comment_id, author, where, body, link):
+    """The corkboard note of one comment to the owner; its key is the comment's id, so the job and a `comment_reply`
+    entry that see the same comment make one pin."""
+    return {"key": f"gh:{comment_id}", "link": link,
+            "title": f"💬 {author} в «{short(where, 60)}»: {short(body)}"}
+
+
+def reply_note(payload):
+    """The note of a `comment_reply` entry's payload (what `replies` detected)."""
+    return note_of(payload["comment_id"], payload["author"], payload["title"], payload["text"], payload["url"])
+
+
+def run(tracker_events, state_path, pin, now, *, tracker):
+    """One pass over the project's `tracker` (its name): the unread notifications of the tracker that are comments or
+    mentions go to `pin({"key", "title", "link"})`, which puts one note on the corkboard (deduplicated by its key there).
+    The comments on GitHub are not read here: the `comment_reply` entries pin them (`replies`, `reply_note`). A pin that
+    fails raises `PinError` and leaves the state as it was, so the next pass tries again."""
     state_path = Path(state_path)
     state = json.loads(state_path.read_text()) if state_path.exists() else None
     if state is None:
@@ -75,10 +90,6 @@ def run(gh, me, tracker_events, state_path, pin, pr_fixes, now, *, tracker):
         state_path.write_text(json.dumps(state))
         return []
     pinned = []
-    for comment, review in written_to_me(gh, me, pr_fixes, state["since"]):
-        where = gh.title_of(comment["pull_request_url" if review else "issue_url"])
-        pinned.append({"key": f"gh:{comment['id']}", "link": comment["html_url"],
-                       "title": f"💬 {comment['user']['login']} в «{short(where, 60)}»: {short(comment.get('body'))}"})
     seen = {qualified(tracker, key) for key in state["seen"]}
     for event in tracker_events:
         key = f"{tracker}:{event['id']}"
@@ -143,8 +154,17 @@ class GhApi:
         return self._review[cid]
 
 
+class PinError(OSError):
+    """The corkboard did not take a note: its command failed."""
+
+
 def corkboard_pin(note):
+    """Puts `note` on the corkboard; the corkboard drops a second note with the same key. A command that fails raises
+    `PinError` with what it said."""
     argv = ["hermes", "corkboard", "add", note["title"], "--dedupe-key", "harness:comment:" + note["key"]]
     if note.get("link"):
         argv[4:4] = ["--link", note["link"]]
-    subprocess.run(argv, check=False, capture_output=True, timeout=60)
+    done = subprocess.run(argv, check=False, capture_output=True, timeout=60)
+    if done.returncode:
+        said = (done.stderr or b"").decode(errors="replace").strip()
+        raise PinError(f"hermes corkboard add exited {done.returncode}: {said or 'no message'}")
