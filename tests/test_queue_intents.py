@@ -266,3 +266,18 @@ def test_a_settings_error_keeps_an_intent_a_reaction_added_meanwhile(tmp_path):
     with patch.object(controls, "update", update_after_a_reaction), pytest.raises(controls.ControlsError):
         cli.set_controls(path, json.dumps({"queue": LIVE[2:3], "approvals": {"merge": "no-such-choice"}}))
     assert queue_intents.load(store) == LIVE[:2] + [{"kind": "card", "project": "zz", "number": 99}]
+
+
+def test_a_settings_error_keeps_an_intent_added_right_after_the_queue_write(tmp_path):
+    path = tmp_path / "controls.json"
+    cli.set_controls(path, json.dumps({"queue": LIVE[:2]}))
+    store = queue_intents.of_machine(path)
+    real_swap = type(store).swap_intents
+
+    def swap_then_a_reaction(self, *args, **kwargs):        # a reaction enqueues a card the moment the queue write is done
+        result = real_swap(self, *args, **kwargs)
+        self.add("card_intent", "zz", 99, now=5.0)
+        return result
+    with patch.object(type(store), "swap_intents", swap_then_a_reaction), pytest.raises(controls.ControlsError):
+        cli.set_controls(path, json.dumps({"queue": LIVE[2:3], "approvals": {"merge": "no-such-choice"}}))
+    assert queue_intents.load(store) == LIVE[:2] + [{"kind": "card", "project": "zz", "number": 99}]

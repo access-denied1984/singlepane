@@ -232,9 +232,7 @@ def set_controls(path, change, projects=None):
     if change.get("queue") is not None:       # the owner's queue lives in the queue store; it is written first, so a store that cannot be used stops the change before any setting is
         try:
             store = queue_intents.of_machine(path)
-            before = store.intents()
-            queue_intents.save(store, change["queue"], now=time.time())
-            written = store.intents()
+            _, before, written = queue_intents.save(store, change["queue"], now=time.time())
         except queue_store.QueueError as error:
             raise controls.ControlsError(f"queue not written, nothing changed: {error}") from error
     try:

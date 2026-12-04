@@ -173,6 +173,11 @@ class Store:
     def set_intents(self, wanted, *, now):
         """Makes the owner's intents exactly `wanted`, `[(kind, project, ref)]` of intent kinds in the owner's order. An
         intent that stays keeps its entry; the other entries are not touched. Returns the intents."""
+        return self.swap_intents(wanted, now=now)[1]
+
+    def swap_intents(self, wanted, *, now):
+        """`set_intents` that returns `(before, written)`: the intents as they were and as this write left them, both
+        taken under the one lock of the write, the pair `restore_intents` takes back."""
         order = []
         for kind, project, ref in wanted:
             if kind not in KINDS or not KINDS[kind].intent or not isinstance(project, str) or not project \
@@ -184,12 +189,13 @@ class Store:
 
         def change(entries):
             held = {e["id"]: e for e in entries if _is_intent(e)}
+            before = [dict(e) for e in entries if _is_intent(e)]
             intents = [held.get(key) or {"id": key, "kind": kind, "project": project, "ref": ref, "payload": {},
                                          "state": "queued", "added_at": now, "attempts": 0, "run": None,
                                          "reserved_at": None, "token": None}
                        for key, kind, project, ref in order]
             entries[:] = [e for e in entries if not _is_intent(e)] + intents
-            return [dict(e) for e in intents]
+            return before, [dict(e) for e in intents]
         return self._change(change)
 
     def restore_intents(self, before, written):

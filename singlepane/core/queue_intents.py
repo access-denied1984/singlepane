@@ -38,10 +38,11 @@ def load(store):
 
 def save(store, queue, *, now):
     """Makes the owner's queue `queue` (validated like the desktop tab's change: `controls.check_queue`); a bad one
-    writes nothing."""
+    writes nothing. Returns `(entries, before, written)`: the queue and the stored intents before and after the write
+    (taken in one step, for `Store.restore_intents`)."""
     entries = list(controls.check_queue(queue))
-    store.set_intents([(STORED[e["kind"]], e["project"], ref_of(e)) for e in entries], now=now)
-    return entries
+    before, written = store.swap_intents([(STORED[e["kind"]], e["project"], ref_of(e)) for e in entries], now=now)
+    return entries, before, written
 
 
 def drop(store, entry):
