@@ -156,12 +156,34 @@ def identity(project, kind, *, run_id, branch, card=None, parent_run=None, pr_nu
             "parent_run": parent_run, "pr_number": pr_number, "step": None, "attempts": []}
 
 
-def upgrade(s, board=None):
+def shipped_stand_roles():
+    """The names of the roles that hold a stand in any shipped preset: what a loaded file is checked against, as it
+    does not know its project's graph."""
+    return {name for graph in role_data.shipped().values() for name, role in graph.roles.items() if role.stand}
+
+
+def clear_stand_routes(s, stands):
+    """The run `s` without a route to a stand role it ends no card for (a sync or a fix run), the line in its
+    `history` saying so; `s` itself when it holds none. A route of this kind written before `replaces_with_delivery`
+    existed would start a check the run has no card for."""
+    if status_journal.ends_card(s):
+        return s
+    named = [key for key in ("route_start", "route_wait") if (s.get(key) or {}).get("role") in stands]
+    if not named:
+        return s
+    note = f"dropped {', '.join(f'{key} to {s[key]['role']}' for key in named)}: the run ends no card, it delivers"
+    return {**s, **dict.fromkeys(named), "history": [*(s.get("history") or []), {"note": note}]}
+
+
+def upgrade(s, board=None, stands=None):
     """A schema 1 run as a schema 2 record, in memory only: one attempt per board task with what the file does not
     say left `None` (the role, times, head, outcome), the state read from the board task `board(ids)` shows, else
-    `unknown`. Nothing is rewritten; the next real change of the run stores it."""
+    `unknown`; a route to a stand role of a run that ends no card is dropped (`clear_stand_routes`, `stands`: the
+    names of the stand roles, those of the shipped presets by default). Nothing is rewritten; the next real change of
+    the run stores it."""
+    stands = shipped_stand_roles() if stands is None else stands
     if s.get("schema") == SCHEMA:
-        return s
+        return clear_stand_routes(s, stands)
     s = dict(s)
     ids = s.get("tasks") or []
     status = {}
@@ -181,7 +203,7 @@ def upgrade(s, board=None):
         s.setdefault(key, value)
     if isinstance(s.get("pr"), str):
         s["pr"] = pr_ref(s["pr"])
-    return s
+    return clear_stand_routes(s, stands)
 
 
 def settle_attempt(s, now=None, *, board_task=None, role=None, **changes):
@@ -426,6 +448,13 @@ def move(project, tracker, s, event, *, state_dir=None, gate=None, head=None, ve
 
 def graph_of(project):
     return getattr(project, "roles", None) or role_data.shipped()[role_data.DEFAULT_PRESET]
+
+
+def replaces_with_delivery(project, s, role):
+    """Whether a route to the role named `role` is replaced by delivery in the run `s`: a role that holds a stand
+    checks the card's own work, and a sync or a fix run of an open PR has no card of its own to check."""
+    found = graph_of(project).roles.get(role)
+    return bool(found and found.stand) and not status_journal.ends_card(s)
 
 
 def run_roles(project):
@@ -2431,8 +2460,7 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker
     verdict = said if said in role.verdicts else None
     rounds = dict(s.get("rounds") or {})
     outcome = role_data.decide(graph, role.name, meta, rounds.get(role.name, 0))
-    if outcome.kind == "route" and graph.role(outcome.role).stand and not status_journal.ends_card(s):
-        # a sync or a fix run of an open PR has no card of its own for a stand role to check: it delivers
+    if outcome.kind == "route" and replaces_with_delivery(project, s, outcome.role):
         outcome = role_data.Outcome(role_data.DELIVER, failed=outcome.failed)
     if outcome.failed:
         rounds[role.name] = rounds.get(role.name, 0) + 1
@@ -2550,6 +2578,11 @@ def card_edits_of(role, verdict, meta):
 def follow_route(project, state_dir, s, shown, pick, notify, tracker=None, head=None, gate=no_gate, place=None):
     """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
     result. True when the run waits or changed; False when the delivery goes on."""
+    for key in ("route_start", "route_wait"):
+        if (s.get(key) or {}).get("role") and replaces_with_delivery(project, s, s[key]["role"]):
+            write(state_dir, s, **{key: None},
+                  history=[*(s.get("history") or []), {"note": f"dropped {key} to {s[key]['role']}: the run ends "
+                                                                "no card, it delivers"}])
     owed = s.get("route_start")
     if owed and owed["role"] not in graph_of(project).roles:
         alarms.report(f"{s['id']}: the owed route starts the role {owed['role']}, which the graph of "

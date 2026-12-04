@@ -3046,5 +3046,71 @@ class RunRecord(unittest.TestCase):
         self.assertEqual((pr["head"], pr["number"], pr["url"]), ("f" * 40, 1, "https://pr/1"))
 
 
+class StoredStandRoute(unittest.TestCase):
+    """A route to a role that holds a stand, stored in the file of a run that ends no card (a sync or a fix run)."""
+    setUp = KanbanRun.setUp
+    calls = KanbanRun.calls
+    shipped_roles = KanbanRun.shipped_roles
+
+    def stored(self, kind="sync", **route):
+        s = {**kanban_run.identity(self.project, kind, run_id="nt-sync96", branch="feat/nt-7/x", pr_number=9),
+             "id": "nt-sync96", "phase": "RUNNING", "tasks": ["t_0"], "routed": ["t_0"], **route}
+        kanban_run.save(self.state_dir, s)
+        return s
+
+    def follow(self):
+        """One pass of `follow_route` on the stored file as it is, with no clean-up of the load before it."""
+        with mock.patch.object(kanban_run, "upgrade", side_effect=lambda record, *a, **k: record):
+            stored = json.loads((self.state_dir / "kanban" / "nt-sync96.json").read_text())
+            result = kanban_run.follow_route(self.project, self.state_dir, stored, None, self.pick, self.sent.append,
+                                             FakeTracker())
+        return result, stored
+
+    def created(self):
+        return [c for c in self.calls() if c[:2] == ["kanban", "create"]] if self.log.exists() else []
+
+    def test_an_owed_start_of_a_stand_role_in_a_sync_run_is_replaced_by_delivery(self):
+        self.shipped_roles()
+        self.stored(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []})
+        result, after = self.follow()
+        self.assertEqual((result, after.get("route_start"), self.created()), (False, None, []))
+
+    def test_a_waiting_stand_role_in_a_fix_run_is_replaced_by_delivery(self):
+        self.shipped_roles()
+        self.stored("fix", route_wait={"role": "qa", "task": "stand:qa:abc", "source": "t_0", "origin": "t_0",
+                                       "findings": [], "stand": {"head": "abc", "stage": "before"}})
+        result, after = self.follow()
+        self.assertEqual((result, after.get("route_wait"), self.stand.calls), (False, None, []))
+
+    def test_a_card_run_with_the_same_owed_start_still_starts_the_stand_role(self):
+        self.shipped_roles()
+        self.stored("card", route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": [],
+                                         "head": "abc"})
+        with mock.patch.object(kanban_run, "start_route", return_value=True) as start:
+            self.follow()
+        self.assertEqual(start.call_count, 1)
+
+    def test_loading_a_run_file_clears_a_stored_stand_route_once(self):
+        self.shipped_roles()
+        self.stored(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []},
+                    route_wait={"role": "qa", "task": "x", "stand": {"head": "a", "stage": "before"}})
+        first = kanban_run.load(self.state_dir, "nt-sync96")
+        self.assertEqual((first.get("route_start"), first.get("route_wait")), (None, None))
+        self.assertEqual(len(first["history"]), 1)
+        kanban_run.write(self.state_dir, first, step="x")
+        second = kanban_run.load(self.state_dir, "nt-sync96")
+        self.assertEqual(second, first)
+        self.assertEqual(len(second["history"]), 1)
+
+    def test_loading_leaves_the_stand_route_of_a_card_run_and_other_routes_of_a_sync_run(self):
+        self.shipped_roles()
+        card = {"role": "qa", "stage": "before", "source": "t_0", "findings": []}
+        self.stored("card", route_start=card)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96")["route_start"], card)
+        worker = {"role": "worker", "source": "t_0", "findings": []}
+        self.stored(route_start=worker)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96")["route_start"], worker)
+
+
 if __name__ == "__main__":
     unittest.main()
