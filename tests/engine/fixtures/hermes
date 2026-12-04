@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""A `hermes chat` for the engine tests: replays the recorded stream (hermes_stream.jsonl) and writes the role's result.
+FAKE_RESULT: the text of result.json (unset: none is written). FAKE_WAIT: a file the script waits for before it ends.
+FAKE_LOG: a file each start appends its argv to."""
+import os
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+if os.environ.get("FAKE_LOG"):
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write(" ".join(args) + "\n")
+folder = Path(args[args.index("--in") + 1])
+sys.stdout.write((Path(__file__).parent / "hermes_stream.jsonl").read_text())
+sys.stdout.flush()
+wait = os.environ.get("FAKE_WAIT")
+while wait and not Path(wait).exists():
+    time.sleep(0.05)
+if "FAKE_RESULT" in os.environ:
+    (folder / ".singlepane").mkdir(exist_ok=True)
+    (folder / ".singlepane" / "result.json").write_text(os.environ["FAKE_RESULT"])

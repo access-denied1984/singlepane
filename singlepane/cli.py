@@ -1958,6 +1958,21 @@ def main(argv=None):
         kanban_run.STEP_HOOK = before
 
 
+def run_engine_command(args):
+    """`engine role-probe`: the provider's profile is the pool of that name in the settings, else the name itself."""
+    from .engine import probe
+    try:
+        pools = config.load(args.config).pools
+    except (config.ConfigError, OSError):
+        pools = {}
+    provider = args.model.partition(":")[0]
+    if not args.model.partition(":")[2]:
+        print(f"engine: --model is provider:model, not {args.model!r}", file=sys.stderr)
+        return 2
+    return probe.run(args.role, args.model, args.folder,
+                     lambda name: (pools[name].profile if name in pools and pools[name].profile else name))
+
+
 def run(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["run-until"]:
@@ -2113,6 +2128,12 @@ def run(argv=None):
     move.add_argument("project")
     move.add_argument("number", type=int)
     move.add_argument("status")
+    eng = commands.add_parser("engine", help="the engine's own commands")
+    eng_actions = eng.add_subparsers(dest="action", required=True)
+    probe = eng_actions.add_parser("role-probe", help="run one role once as an agent in a folder and print its verdict and session")
+    probe.add_argument("--role", required=True)
+    probe.add_argument("--model", required=True, metavar="PROVIDER:MODEL")
+    probe.add_argument("--folder", required=True)
     kb = commands.add_parser("kanban", help="one tracker card on the Hermes Kanban board: worker, reviewer, then PR")
     kb_actions = kb.add_subparsers(dest="action", required=True)
     kb_start = kb_actions.add_parser("start", help="worktree on the PR branch, prepare, the board task")
@@ -2179,6 +2200,8 @@ def run(argv=None):
         work_under_current_version(list(invoked_with), getattr(args, "lock_fd", None))
 
     # These need no machine configuration of their own (weekly-report hands its config on to `report`).
+    if args.command == "engine":
+        return run_engine_command(args)
     if args.command == "board-requeue":
         return board_requeue.run(args.args)
     if args.command == "weekly-report":

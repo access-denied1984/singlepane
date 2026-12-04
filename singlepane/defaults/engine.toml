@@ -1,0 +1,5 @@
+# How the engine starts a role as an agent (singlepane/engine/adapters/hermes_agent.py). One argument per word; the
+# words {profile} {model} {provider} {folder} {prompt} are replaced in each argument, so a prompt needs no quoting.
+# `{profile}` is the Hermes profile of the provider's settings.
+[agent]
+command = "hermes -p {profile} chat -Q --in {folder} --format stream-json -q {prompt}"
