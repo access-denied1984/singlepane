@@ -70,6 +70,14 @@ class Verdict(unittest.TestCase):
         for policy, expected in (("deny", False), ("allow", True)):
             self.assertEqual(pool_verdict(read(flat, policy), NOW, LIMITS)[0], expected)
 
+    def test_two_exhausted_windows_with_one_reset_unknown_wait_for_the_unknown_one(self):
+        known = {"usedPercent": 100, "resetsAt": 1796370300}
+        unknown = {"usedPercent": 100, "resetsAt": None}
+        for primary, secondary in ((unknown, known), (known, unknown)):
+            rate = reply(primary=primary, secondary=secondary)
+            self.assertEqual(pool_verdict(read(rate, "deny"), NOW, LIMITS),
+                             (False, "plan limit used, reset time unknown; credits not allowed"))
+
     def test_a_plain_pair_of_windows_is_judged_by_the_windows(self):
         self.assertEqual(pool_verdict((usage.Window(10, None), usage.Window(20, None)), NOW, LIMITS), (True, "ok"))
 
