@@ -22,9 +22,10 @@ from . import events, queue_rule
 ANY = "*"
 # The phases of a run (core/kanban_run.py `PHASES` and the outcomes a run ends in).
 PHASES = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION", "STATUS_PENDING", "WAITING_OWNER",
-          "NO_CHANGES", "PREPARE_FAILED", "START_FAILED", "PR_OPEN", "PUBLISHED", "REVIEWED", "IN_BATCH", "MERGED", "PAUSED",
-          "DECLINED", "SYNCED")
+          "NO_CHANGES", "PREPARE_FAILED", "START_FAILED", "PR_OPEN", "PUBLISHED", "IN_BATCH", "MERGED", "PAUSED",
+          "REVIEWED", "DECLINED", "SYNCED")
 STATUS_OPS = ("write", "recompute", "restore_intent", "hold")
+PHASE_CHANGING = ("deliver", "follow_pr", "decline")        # the actions that move the run to another phase
 
 
 class ReactionError(Exception):
@@ -234,10 +235,20 @@ def match(rows, event, phase, context=None):
     return None
 
 
+def in_order(row):
+    """The actions of `row` as they run: in the row's order, except that `status(...)` goes before the first action that
+    changes the run's phase (the status is written for the phase the run is in)."""
+    calls = list(row.do)
+    first = next((i for i, call in enumerate(calls) if call.name in PHASE_CHANGING), None)
+    if first is None:
+        return calls
+    return calls[:first] + [c for c in calls[first:] if c.name == "status"] + [c for c in calls[first:] if c.name != "status"]
+
+
 def run(row, context=None):
-    """Runs the actions of `row` in order; returns the results of their callables."""
+    """Runs the actions of `row` in order (`in_order`); returns the results of their callables."""
     results = []
-    for call in row.do:
+    for call in in_order(row):
         body = ACTIONS[call.name].body
         if body is None:
             raise ReactionError(f"action {call.name!r} has no callable bound")

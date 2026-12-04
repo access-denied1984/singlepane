@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-from . import controls_migration
+from . import controls, controls_migration
 
 REASON = "Stopped by the owner: stop all; resume with Start"   # what the removed Stop all blocked its tasks with
 DEFAULTS_QUEUE = "defaults.workflow.queue"
@@ -81,14 +81,11 @@ def unblock_leftovers(kanban, controls_file):
     """Unblocks once the tasks still blocked by Stop all and drops the `stopped` field of the controls; returns the ids
     unblocked. A task the board cannot be asked about stays in the field for the next pass."""
     path = Path(controls_file)
-    try:
-        stored = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return []
-    if not isinstance(stored, dict) or "stopped" not in stored:
+    ids = controls.leftover_stopped(path)
+    if ids is None:
         return []
     resumed, kept = [], []
-    for task_id in stored.get("stopped") or []:
+    for task_id in ids:        # the board calls run outside the controls lock
         try:
             shown = kanban("show", task_id)
             if shown and shown["task"].get("status") == "blocked" and last_block_reason(shown) == REASON:
@@ -96,8 +93,15 @@ def unblock_leftovers(kanban, controls_file):
                 resumed.append(task_id)
         except Exception:
             kept.append(task_id)
-    stored.pop("stopped")
-    if kept:
-        stored["stopped"] = kept
-    controls_migration.replace(path, json.dumps(stored, ensure_ascii=False, indent=2).encode())
+    with controls.locked(path):      # the lock every controls write takes, and the file read again: no queue change is lost
+        try:
+            stored = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return resumed
+        if not isinstance(stored, dict):
+            return resumed
+        stored.pop("stopped", None)
+        if kept:
+            stored["stopped"] = kept
+        controls_migration.replace(path, json.dumps(stored, ensure_ascii=False, indent=2).encode())
     return resumed

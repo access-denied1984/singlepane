@@ -111,7 +111,18 @@ agent registers its draft with `review-draft --run <run id>` and the full head S
 before (approval `post_review`). The run ends only when its own draft is registered and live (waiting for the owner's
 answer, or answered): a finished board task with no such draft, one whose draft the cron job registered, or one dropped
 unanswered (an unreadable draft, a head that moved) waits for the owner.
-The cron job `pr-review-colleagues` and the entries review the same heads, so only one of them is on. While a project
+The cron job `pr-review-colleagues` and the entries review the same heads, so only one of them is on. `singlepane queue
+adopt colleague-reviews` moves a machine over once (`singlepane/core/queue_adopt.py`): it pauses the job and reads back
+that it is `paused`, then names `colleague_review` in `[queue] sources` of the machine file (read back through a fresh
+load), then removes the job. A crash before the read-back leaves the source off; a crash after it leaves the job paused
+and the next run finishes. A pause that does not read back, an unreadable jobs file, or a review role text that cannot be read (a `role` file that
+is missing, or an empty `role` while the job has no prompt) stop the command with exit 1 before anything is changed. An
+empty `role` means the job's prompt is the role text: the command saves the prompt unchanged as
+`colleague-review-role.md` beside the machine file and names it as `role`, so the removal loses nothing. A project
+that sets its own `sources` (in the machine file or in the config repository) keeps its other sources and gets
+`colleague_review` added in a machine override; a multi-line `sources` array is replaced whole. A second run on an adopted machine does
+nothing and says so. Pending drafts in the review drafts file are kept and are posted after the owner's Yes as before.
+Before the move, and for a machine that has the job: while a project
 names `colleague_review` in its `[queue] sources`, its entries do the review and the cron job stays paused: the switch
 `review_colleagues` resumes the job only for a project that does not name the kind, every tick pauses a job that is on
 while nobody wants it (it never resumes one the owner paused), and a `colleague_review` start pauses it first and fails
@@ -444,7 +455,7 @@ with such a comment after its latest block, and the worker reads the answer.
 ## Owner controls
 
 `controls.json` (machine file, not git) holds what the singlepane tab sets: the queue, the jobs the agents do by
-themselves (`review_colleagues` is the cron job `pr-review-colleagues`, paused and resumed with the switch unless the project's `sources` name `colleague_review`, then it stays paused;
+themselves (`review_colleagues` switches the `colleague_review` entries of the queue; on a machine that still has the cron job `pr-review-colleagues` it is also paused and resumed with the switch unless the project's `sources` name `colleague_review`, then it stays paused, and `queue adopt colleague-reviews` removes it;
 `pr_fixes`, `comments_to_me`, `stack_sync`) and per action `ask` or `auto` (merge, post a review, publish fixes,
 open a PR, move a card). `ask` pins a Yes/No question on the corkboard and the action waits for the next pass
 after his answer (`singlepane/core/approvals.py` reads the answer from corkboard's database); wired so far: opening
@@ -459,7 +470,7 @@ The job `comments_to_me` (`singlepane/adapters/github/comments_to_me.py`, each `
 on the corkboard the tracker's comment and mention notifications. What people write to the owner on GitHub (a mention, a
 comment on his PR or issue, a reply to his review comment; a review comment on his PR stays with `pr_fixes` while that is
 on) is pinned by the `comment_reply` entries of the queue. The first pass only sets the starting point.
-Reviews of colleagues' PRs (job `review_colleagues`, the cron `pr-review-colleagues`): the agent writes a draft
+Reviews of colleagues' PRs (job `review_colleagues`: the `colleague_review` entries of the queue, or the cron `pr-review-colleagues` until the machine is adopted): the agent writes a draft
 (`.md` to read, `.json` to post) and registers it with `singlepane review-draft`; each tick asks the owner through
 the approval `post_review` (`singlepane/adapters/github/colleague_reviews.py`). A Yes posts exactly the draft at the head it
 was written for; a No drops it; a moved head drops it unposted until the next review.
