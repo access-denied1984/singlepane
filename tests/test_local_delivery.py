@@ -1159,5 +1159,45 @@ class ChooseQa(unittest.TestCase):
             local_delivery.choose_qa(set(), self.machine(), self.read(now, fail=("a", "b")), now)
 
 
+class InstallAfterMerge(LocalCase):
+    """A local merge into the clone singlepane is installed from installs the next version beside the running one."""
+
+    def installed(self):
+        from singlepane.core import versions
+        root = self.dir / "share"
+        commit = versions.install(self.repo, root, self.dir / "bin", "singlepane")
+        versions.switch(root, commit, self.dir / "bin", "singlepane")
+        patch = mock.patch.object(versions, "default_root", lambda: root)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return versions, root, commit
+
+    def test_the_merge_installs_the_merge_commit_and_the_command_keeps_the_running_version(self):
+        versions, root, first = self.installed()
+        self.finish_work()
+        self.assertEqual(self.deliver(), "MERGED")
+        merge = git(self.repo, "rev-parse", "master")
+        self.assertEqual((versions.pending(root), versions.current(root)), (merge, first))
+        self.assertTrue(versions.version_dir(root, merge).is_dir())
+
+    def test_a_project_that_is_not_the_installed_clone_installs_nothing(self):
+        from singlepane.core import versions
+        patch = mock.patch.object(versions, "default_root", lambda: self.dir / "nothing-installed")
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.finish_work()
+        self.assertEqual(self.deliver(), "MERGED")
+        self.assertFalse((self.dir / "nothing-installed").exists())
+
+    def test_an_install_that_fails_is_told_and_the_merge_stands(self):
+        versions, root, first = self.installed()
+        self.finish_work()
+        with mock.patch.object(versions, "install", side_effect=OSError("disk full")):
+            self.assertEqual(self.deliver(), "MERGED")
+        self.assertEqual(len(self.merges()), 1)
+        self.assertTrue(any("disk full" in text for text in self.sent))
+        self.assertIsNone(versions.pending(root))
+
+
 if __name__ == "__main__":
     unittest.main()

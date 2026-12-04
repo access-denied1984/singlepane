@@ -39,6 +39,16 @@ def no_machine_cron_jobs(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def own_activity_lock(monkeypatch, tmp_path):
+    """No test takes or waits for the machine's activity lock (the shared lock every tick and `events run` holds, which a
+    switch of the installed version needs exclusively); a lock a test took is let go when it ends."""
+    from singlepane.core import versions
+    monkeypatch.setattr(versions, "activity_lock_path", lambda: tmp_path / "activity.lock")
+    yield
+    versions.leave_activity()
+
+
+@pytest.fixture(autouse=True)
 def no_item_recollection(monkeypatch):
     """A gate re-reads the board and GitHub (`kanban_run.recollect`); tests of delivery do not, a test of a gate
     patches it with what arrives."""

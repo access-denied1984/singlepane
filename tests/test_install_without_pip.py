@@ -1,238 +1,203 @@
-"""`harness install` on a python without pip: a wrapper in ~/.local/bin and a .pth file in the user site."""
+"""`singlepane install`: the clone's HEAD as an installed version (core/versions.py), with and without pip, and the .pth
+file that makes `import singlepane` work from anywhere."""
 import argparse
 import io
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
-import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane import cli  # noqa: E402
-from singlepane.core import doctor, pathinstall  # noqa: E402
+from singlepane.core import pathinstall, versions  # noqa: E402
 
-CLONE = Path(__file__).resolve().parent.parent
-
-
-class NoPipInstall(unittest.TestCase):
-    def setUp(self):
-        self.home = Path(tempfile.mkdtemp(prefix="harness-nopip-"))
-        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
-        self.base = self.home / ".local"
-        self.bin = self.base / "bin"
-        self.site = self.base / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
-
-    def install(self):
-        return pathinstall.install_without_pip(CLONE, sys.executable, self.bin, self.site)
-
-    def test_writes_wrapper_and_pth(self):
-        self.install()
-        wrapper = self.bin / "singlepane"
-        self.assertTrue(os.access(wrapper, os.X_OK))
-        self.assertIn(str(CLONE), wrapper.read_text())
-        self.assertIn("-P -m singlepane", wrapper.read_text())
-        self.assertEqual((self.site / pathinstall.PTH_NAME).read_text().strip(), str(CLONE))
-
-    def test_the_wrapper_runs_the_harness(self):
-        self.install()
-        env = {"HOME": str(self.home), "PATH": os.environ["PATH"]}
-        done = subprocess.run([str(self.bin / "singlepane"), "--config", str(self.home / "none.toml"), "status"],
-                              capture_output=True, text=True, cwd=self.home, env=env)
-        self.assertNotIn("No module named", done.stderr)
-        self.assertIn("none.toml", done.stdout + done.stderr)   # the harness's own answer about the config
-
-    def test_the_pth_makes_the_package_importable_outside_the_clone(self):
-        self.install()
-        env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "PYTHONUSERBASE": str(self.base)}
-        done = subprocess.run([sys._base_executable, "-c", "import singlepane.api"], capture_output=True, text=True,
-                              cwd=self.home, env=env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-    def test_a_second_run_changes_nothing(self):
-        first = self.install()
-        stamps = {p: p.stat().st_mtime_ns for p in (self.bin / "singlepane", self.site / pathinstall.PTH_NAME)}
-        second = self.install()
-        self.assertEqual(stamps, {p: p.stat().st_mtime_ns for p in stamps})
-        self.assertEqual(len(first), 2)
-        self.assertEqual(second, [])
-
-    def test_a_changed_file_is_rewritten(self):
-        self.install()
-        (self.bin / "singlepane").write_text("old")
-        self.assertEqual(len(self.install()), 1)
-        self.assertIn(str(CLONE), (self.bin / "singlepane").read_text())
-
-    def test_a_path_with_a_space_is_quoted(self):
-        clone = self.home / "my clone"
-        pathinstall.install_without_pip(clone, sys.executable, self.bin, self.site)
-        self.assertIn("'" + str(clone) + "'", (self.bin / "singlepane").read_text())
+ID = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
 
 
-class RunInstall(unittest.TestCase):
-    def args(self):
-        return argparse.Namespace(no_plugins=True, plugins_dir=None, from_worktree=True)
+def git(cwd, *args):
+    return subprocess.run(["git", *ID, "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    def test_without_pip_it_takes_the_wrapper_way_and_says_so(self):
+
+class Home:
+    """A clone, and every place `install` writes to, inside one temporary directory."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.tmp = tmp_path
+        self.clone, self.root, self.bin = tmp_path / "clone", tmp_path / "share", tmp_path / "bin"
+        self.site, self.stale = tmp_path / "site", tmp_path / "stale"
+        git(tmp_path, "init", "-q", "-b", "master", str(self.clone))
+        (self.clone / "singlepane").mkdir()
+        (self.clone / "singlepane" / "__init__.py").write_text("VERSION = 1\n")
+        (self.clone / "singlepane" / "__main__.py").write_text("from . import VERSION\nprint('version', VERSION)\n")
+        (self.clone / "plugins").mkdir()
+        (self.clone / "gateway_hooks").mkdir()
+        self.commit("one")
+        monkeypatch.setattr(cli, "CLONE_DIR", self.clone)
+        monkeypatch.setattr(versions, "default_root", lambda: self.root)
+        monkeypatch.setattr(pathinstall, "user_bin", lambda: self.bin)
+        monkeypatch.setattr(pathinstall, "site_dirs", lambda: (self.site, self.stale))
+        monkeypatch.setattr(cli.command_names, "invoked", lambda *a, **k: "singlepane")
+
+    def commit(self, text):
+        (self.clone / "singlepane" / "__init__.py").write_text(f"VERSION = {len(text)}\n")
+        git(self.clone, "add", "singlepane")
+        git(self.clone, "commit", "-q", "--allow-empty", "-m", text)
+        return git(self.clone, "rev-parse", "HEAD")
+
+    def args(self, **given):
+        return argparse.Namespace(**{"no_plugins": True, "plugins_dir": None, "from_worktree": True, **given})
+
+    def run(self, **given):
         out = io.StringIO()
-        with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
-                mock.patch("singlepane.cli.pathinstall.install_without_pip", return_value=["a", "b"]) as plain, \
-                mock.patch("singlepane.cli.subprocess.run") as run, redirect_stdout(out):
-            self.assertEqual(cli.run_install(self.args()), 0)
-        plain.assert_called_once()
-        run.assert_not_called()
-        self.assertIn("without pip", out.getvalue())
-
-    def test_a_second_run_says_nothing_changed(self):
-        out = io.StringIO()
-        with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
-                mock.patch("singlepane.cli.pathinstall.install_without_pip", return_value=[]), redirect_stdout(out):
-            self.assertEqual(cli.run_install(self.args()), 0)
-        self.assertIn("unchanged", out.getvalue())
-
-    def test_with_pip_it_runs_pip_and_says_so(self):
-        out = io.StringIO()
-        with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
-                mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=False), \
-                mock.patch("singlepane.cli.pathinstall.install_without_pip") as plain, \
-                mock.patch("singlepane.cli.subprocess.run", return_value=mock.Mock(returncode=0, stderr="")) as run, \
-                redirect_stdout(out):
-            self.assertEqual(cli.run_install(self.args()), 0)
-        plain.assert_not_called()
-        self.assertIn("pip", run.call_args.args[0])
-        self.assertIn("with pip", out.getvalue())
-
-    def test_have_pip_asks_the_python(self):
-        with mock.patch("singlepane.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=1)):
-            self.assertFalse(pathinstall.have_pip("python3"))
-        with mock.patch("singlepane.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=0)):
-            self.assertTrue(pathinstall.have_pip("python3"))
-
-    def test_enabled_user_site_is_chosen_and_old_purelib_entry_removed(self):
-        with tempfile.TemporaryDirectory(prefix="harness-sites-") as temp:
-            root = Path(temp)
-            user, purelib = root / "user", root / "purelib"
-            purelib.mkdir()
-            (purelib / pathinstall.PTH_NAME).write_text("stale\n")
-            args = self.args()
-            args.from_worktree = True
-            with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
-                    mock.patch("singlepane.core.pathinstall.site.ENABLE_USER_SITE", True), \
-                    mock.patch("singlepane.core.pathinstall.site.getusersitepackages", return_value=str(user)), \
-                    mock.patch("sysconfig.get_paths", return_value={"purelib": str(purelib)}), \
-                    mock.patch("singlepane.cli.pathinstall.user_bin", return_value=root / "bin"), \
-                    redirect_stdout(io.StringIO()):
-                self.assertEqual(cli.run_install(args), 0)
-            self.assertEqual((user / pathinstall.PTH_NAME).read_text().strip(), str(CLONE))
-            self.assertFalse((purelib / pathinstall.PTH_NAME).exists())
+        with redirect_stdout(out):
+            code = cli.run_install(self.args(**given))
+        return code, out.getvalue()
 
 
-class InstallIntegration(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="harness-install-")
-        self.addCleanup(self.temp.cleanup)
-        self.home = Path(self.temp.name)
-        self.env = {"HOME": str(self.home), "PATH": os.environ["PATH"],
-                    "PYTHONUSERBASE": str(self.home / "userbase"), "PYTHONPATH": str(CLONE)}
-
-    def run_python(self, python, *args, env=None):
-        return subprocess.run([str(python), *args], cwd=self.home, env=env or self.env,
-                              capture_output=True, text=True)
-
-    def test_venv_install_imports_and_removes_stale_user_pth(self):
-        venv = self.home / "venv"
-        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
-        python = venv / "bin" / "python"
-        info = self.run_python(python, "-c", "import site,sysconfig; print(site.getusersitepackages()); print(sysconfig.get_paths()['purelib'])")
-        self.assertEqual(info.returncode, 0, info.stderr)
-        user_site, purelib = map(Path, info.stdout.splitlines())
-        user_site.mkdir(parents=True)
-        (user_site / pathinstall.PTH_NAME).write_text("stale\n")
-        install = self.run_python(python, "-m", "singlepane", "install", "--no-plugins", "--from-worktree")
-        self.assertEqual(install.returncode, 0, install.stderr)
-        pth = purelib / pathinstall.PTH_NAME
-        self.assertEqual(pth.read_text().strip(), str(CLONE))
-        self.assertFalse((user_site / pathinstall.PTH_NAME).exists())
-        clean_env = {k: v for k, v in self.env.items() if k != "PYTHONPATH"}
-        imported = self.run_python(python, "-c", "import singlepane.api", env=clean_env)
-        self.assertEqual(imported.returncode, 0, imported.stderr)
-        stamp = pth.stat().st_mtime_ns
-        again = self.run_python(python, "-m", "singlepane", "install", "--no-plugins", "--from-worktree")
-        self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertIn("unchanged", again.stdout)
-        self.assertEqual(pth.stat().st_mtime_ns, stamp)
-
-    def test_install_from_worktree_is_refused_before_any_writes(self):
-        repo = self.home / "clone"
-        repo.mkdir()
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                        "commit", "-q", "--allow-empty", "-m", "initial"], check=True)
-        worktree = repo / ".worktrees" / "task"
-        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(worktree)], check=True)
-        shutil.copytree(CLONE / "singlepane", worktree / "singlepane")
-        env = dict(self.env, PYTHONPATH=str(worktree))
-        result = self.run_python(sys.executable, "-m", "singlepane", "install", "--no-plugins", env=env)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(str(repo), result.stderr)
-        self.assertIn("--from-worktree", result.stderr)
-        self.assertFalse((self.home / ".local").exists())
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    return Home(tmp_path, monkeypatch)
 
 
-class DoctorChecks(unittest.TestCase):
-    def test_both_checks_are_in_the_doctor_list(self):
-        names = [name for name, _, _ in doctor.checks(mock.Mock(pools={}, projects={}, owner_channel=None))]
-        self.assertIn("singlepane command", names)
-        self.assertIn("singlepane import", names)
+def pip_calls(monkeypatch, record):
+    """`subprocess.run` that records the pip calls and answers them with success; any other call really runs."""
+    real = subprocess.run
 
-    def test_harness_missing_from_path_fails(self):
-        with mock.patch("singlepane.core.doctor.shutil.which", return_value=None):
-            ok, detail = doctor.harness_command()
-        self.assertFalse(ok)
-        self.assertIn("PATH", detail)
-
-    def test_harness_command_that_runs_passes(self):
-        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/singlepane"), \
-                mock.patch("singlepane.core.doctor.sh", return_value=(0, "usage")) as sh:
-            self.assertEqual(doctor.harness_command(), (True, ""))
-        self.assertEqual(sh.call_args.args[0], "/x/singlepane")
-
-    def test_harness_command_that_fails_reports_its_output(self):
-        with mock.patch("singlepane.core.doctor.shutil.which", return_value="/x/singlepane"), \
-                mock.patch("singlepane.core.doctor.sh", return_value=(1, "No module named singlepane")):
-            ok, detail = doctor.harness_command()
-        self.assertFalse(ok)
-        self.assertIn("No module named", detail)
-
-    def test_import_is_tried_outside_the_clone(self):
-        with mock.patch("singlepane.core.doctor.sh", return_value=(0, "")) as sh:
-            self.assertEqual(doctor.harness_import(), (True, ""))
-        self.assertNotEqual(Path(sh.call_args.kwargs["cwd"]).resolve(), CLONE)
-        self.assertIn("import singlepane.api", sh.call_args.args)
-
-    def test_import_failure_is_reported(self):
-        with mock.patch("singlepane.core.doctor.sh", return_value=(1, "ModuleNotFoundError")):
-            ok, detail = doctor.harness_import()
-        self.assertFalse(ok)
-        self.assertIn("ModuleNotFoundError", detail)
-
-    def test_pythonpath_does_not_reach_the_import(self):
-        with mock.patch.dict(os.environ, {"PYTHONPATH": "/some/clone"}), \
-                mock.patch("singlepane.core.doctor.sh", return_value=(0, "")) as sh:
-            doctor.harness_import()
-        self.assertNotIn("PYTHONPATH", sh.call_args.kwargs["env"])
-
-    def test_import_ignores_pythonpath_in_a_real_subprocess(self):
-        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-        found = subprocess.run([sys.executable, "-c", "import singlepane.api"], cwd=tempfile.gettempdir(),
-                               env=env, capture_output=True).returncode == 0
-        with mock.patch.dict(os.environ, {"PYTHONPATH": str(CLONE)}):
-            ok, _ = doctor.harness_import()
-        self.assertEqual(ok, found)
+    def run(argv, *args, **kwargs):
+        if list(argv[1:3]) == ["-m", "pip"]:
+            record.append(list(argv[3:]))
+            return mock.Mock(returncode=0, stderr="", stdout="")
+        return real(argv, *args, **kwargs)
+    monkeypatch.setattr(subprocess, "run", run)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_without_pip_the_first_install_makes_a_version_the_command_and_the_pth(home):
+    with mock.patch.object(pathinstall, "have_pip", return_value=False):
+        code, out = home.run()
+    commit = git(home.clone, "rev-parse", "HEAD")
+    assert code == 0 and "installed version" in out
+    assert versions.current(home.root) == commit and versions.layout(home.root)["source"] == str(home.clone.resolve())
+    assert (home.bin / "singlepane").resolve().parent.parent == (home.root / "versions" / commit).resolve()
+    assert (home.site / pathinstall.PTH_NAME).read_text().strip() == str(home.root / "current" / "src")
+    done = subprocess.run([str(home.bin / "singlepane")], capture_output=True, text=True, cwd=home.tmp)
+    assert done.stdout.strip() == "version 3", done.stderr
+
+
+def test_with_pip_it_removes_what_would_shadow_the_version_and_installs_nothing_editable(home, monkeypatch):
+    calls = []
+    pip_calls(monkeypatch, calls)
+    with mock.patch.object(pathinstall, "have_pip", return_value=True), \
+            mock.patch.object(pathinstall, "old_distribution_installed", return_value=True), \
+            mock.patch.object(pathinstall, "installed_from", return_value=True):
+        code, out = home.run()
+    assert code == 0 and "installed version" in out
+    assert calls == [["uninstall", "-y", pathinstall.OLD_DISTRIBUTION], ["uninstall", "-y", pathinstall.DISTRIBUTION]]
+    assert versions.current(home.root) and (home.bin / "singlepane").is_symlink()
+    assert (home.site / pathinstall.PTH_NAME).read_text().strip() == str(home.root / "current" / "src")
+
+
+def test_with_pip_and_nothing_to_remove_it_runs_no_pip_at_all(home, monkeypatch):
+    calls = []
+    pip_calls(monkeypatch, calls)
+    with mock.patch.object(pathinstall, "have_pip", return_value=True), \
+            mock.patch.object(pathinstall, "old_distribution_installed", return_value=False), \
+            mock.patch.object(pathinstall, "installed_from", return_value=False):
+        assert home.run()[0] == 0
+    assert calls == [] and versions.current(home.root)
+
+
+def test_a_pip_uninstall_that_fails_stops_the_install(home, monkeypatch, capsys):
+    real = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda argv, *a, **k: mock.Mock(returncode=1, stderr="boom", stdout="")
+                        if list(argv[1:3]) == ["-m", "pip"] else real(argv, *a, **k))
+    with mock.patch.object(pathinstall, "have_pip", return_value=True), \
+            mock.patch.object(pathinstall, "old_distribution_installed", return_value=True):
+        assert home.run()[0] == 1
+    assert versions.current(home.root) is None and "boom" in capsys.readouterr().err
+
+
+def test_a_second_run_changes_nothing(home):
+    with mock.patch.object(pathinstall, "have_pip", return_value=False):
+        home.run()
+        before = {p: p.stat().st_mtime_ns for p in (home.site / pathinstall.PTH_NAME, home.root / "layout.json")}
+        code, out = home.run()
+    assert code == 0 and "unchanged" in out
+    assert versions.pending(home.root) is None
+    assert before[home.site / pathinstall.PTH_NAME] == (home.site / pathinstall.PTH_NAME).stat().st_mtime_ns
+
+
+def test_a_later_run_installs_the_next_version_and_leaves_the_command_alone(home):
+    with mock.patch.object(pathinstall, "have_pip", return_value=False):
+        home.run()
+        first = versions.current(home.root)
+        later = home.commit("a later commit")
+        code, out = home.run()
+    assert code == 0 and versions.current(home.root) == first and versions.pending(home.root) == later
+    assert "until singlepane is idle" in out and (home.root / "versions" / later).is_dir()
+
+
+def test_the_plugins_and_hooks_are_linked_through_current(home):
+    linked = []
+    with mock.patch.object(pathinstall, "have_pip", return_value=False), \
+            mock.patch.object(cli, "link_plugins", side_effect=lambda path: linked.append(("plugins", path)) or 0), \
+            mock.patch.object(cli, "link_gateway_hooks", side_effect=lambda path: linked.append(("hooks", path)) or 0):
+        assert home.run(no_plugins=False)[0] == 0
+    assert linked == [("plugins", str(home.root / "current" / "src" / "plugins")),
+                      ("hooks", str(home.root / "current" / "src" / "gateway_hooks"))]
+
+
+def test_no_plugins_links_nothing(home):
+    with mock.patch.object(pathinstall, "have_pip", return_value=False), \
+            mock.patch.object(cli, "link_plugins") as plugins:
+        assert home.run(no_plugins=True)[0] == 0
+    plugins.assert_not_called()
+
+
+def test_a_python_installed_beside_a_stale_site_loses_the_old_pth(home):
+    home.stale.mkdir()
+    (home.stale / pathinstall.PTH_NAME).write_text("stale\n")
+    with mock.patch.object(pathinstall, "have_pip", return_value=False):
+        assert home.run()[0] == 0
+    assert not (home.stale / pathinstall.PTH_NAME).exists()
+
+
+def test_the_pth_makes_the_package_importable_outside_the_clone(home):
+    with mock.patch.object(pathinstall, "have_pip", return_value=False):
+        home.run()
+    site = home.root / "usersite"
+    site.mkdir()
+    (site / pathinstall.PTH_NAME).write_text((home.site / pathinstall.PTH_NAME).read_text())
+    done = subprocess.run([sys.executable, "-I", "-S", "-c", f"import site; site.addsitedir({str(site)!r}); import singlepane; print(singlepane.__file__)"],
+                          capture_output=True, text=True, cwd=home.tmp)
+    assert done.returncode == 0, done.stderr
+    assert Path(done.stdout.strip()).resolve().is_relative_to((home.root / "current" / "src").resolve()), done.stdout
+
+
+def test_a_worktree_is_refused_without_the_flag(home, capsys):
+    tree = home.tmp / "repo" / ".worktrees" / "x"
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text("gitdir: /nowhere\n")
+    with mock.patch.object(cli, "CLONE_DIR", tree):
+        assert cli.run_install(home.args(from_worktree=False)) == 1
+    assert "main clone" in capsys.readouterr().err and versions.current(home.root) is None
+
+
+def test_have_pip_asks_the_python():
+    with mock.patch("singlepane.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=1)):
+        assert pathinstall.have_pip("python3") is False
+    with mock.patch("singlepane.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=0)):
+        assert pathinstall.have_pip("python3") is True
+
+
+def test_the_user_site_is_chosen_and_the_old_purelib_entry_removed(tmp_path):
+    user, purelib = tmp_path / "user", tmp_path / "purelib"
+    purelib.mkdir()
+    (purelib / pathinstall.PTH_NAME).write_text("stale\n")
+    changed = pathinstall.write_pth(tmp_path / "current" / "src", user, purelib)
+    assert (user / pathinstall.PTH_NAME).read_text().strip() == str(tmp_path / "current" / "src")
+    assert not (purelib / pathinstall.PTH_NAME).exists() and len(changed) == 2
+    assert pathinstall.write_pth(tmp_path / "current" / "src", user, purelib) == []

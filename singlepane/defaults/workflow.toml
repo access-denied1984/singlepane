@@ -218,3 +218,7 @@ on_unknown = "owner"             # owner: an owner item with the lease evidence 
 # What the owner's Stop does to the runs that already work for the project (the queue's `intake` is set off either way).
 [presets.default.stop]
 running = "finish"               # finish: running runs end by themselves | stop: they are ended through the single-card stop
+
+# When the version of singlepane installed after a merge into its own repository (core/versions.py) becomes the one the command runs.
+[presets.default.update]
+apply = "between_runs"           # between_runs: when no lock, tick or running board task of a live run is held | manual: `singlepane update --switch`

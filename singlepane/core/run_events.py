@@ -27,7 +27,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 
-from . import alarms, events, item_gate, kanban_run, language, orphans, projection, reactions, run_end, run_steps, status_journal
+from . import alarms, events, item_gate, kanban_run, language, orphans, projection, reactions, run_end, run_steps, status_journal, versions
 from .handoff import HandoffError
 from .items import Store
 from ..settings import config
@@ -62,12 +62,12 @@ class Handlers:
     def __init__(self, projects, state_dir_of, tracker_for, notify, *, open_pr=None, pr_view=None, gate=None, post=None,
                  merge=None, latest_release=None, is_ancestor=None, retarget=None, qa=None, wake=None,
                  wake_stopped=None, pick=None, fast_forward=None, manual=False, entry_closed=None, drop_entry=None,
-                 enqueue=None, queue_entries=None, place=None):
+                 enqueue=None, queue_entries=None, place=None, update=None):
         self.projects = {project.name: project for project in projects}
         self.state_dir_of, self.tracker_for, self.told = state_dir_of, tracker_for, notify
         self.collaborators = dict(open_pr=open_pr, pr_view=pr_view, gate=gate, post=post, merge=merge,
                                   latest_release=latest_release, is_ancestor=is_ancestor, retarget=retarget,
-                                  fast_forward=fast_forward, place=place)
+                                  fast_forward=fast_forward, place=place, update=update)
         self.qa, self.wake, self.wake_stopped = qa, wake, wake_stopped
         self.entry_closed, self.drop_entry, self.enqueue = entry_closed, drop_entry, enqueue
         self.queue_entries = queue_entries      # `queue_entries(project name)`: the queue entries of the project
@@ -84,7 +84,8 @@ class Handlers:
                 "gate": lambda: kanban_run.no_gate, "post": lambda: None, "merge": lambda: kanban_run.gh_merge,
                 "latest_release": lambda: kanban_run.latest_of, "is_ancestor": lambda: kanban_run.git_is_ancestor,
                 "retarget": lambda: kanban_run.gh_retarget,
-                "fast_forward": lambda: kanban_run.clone_sync.fast_forward, "place": lambda: None}[name]()
+                "fast_forward": lambda: kanban_run.clone_sync.fast_forward, "place": lambda: None,
+                "update": lambda: self.install_next}[name]()
 
     def table(self):
         return {kind: self.then_hand_back(handler) for kind, handler in
@@ -456,6 +457,16 @@ class Handlers:
             state, why = "left", str(error)
         if state == "left":
             notify(say("clone_left", ref=s["ref"], title=s["title"], base=base, why=why))
+            return
+        try:
+            self.use("update")(project)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            notify(say("version_failed", ref=s["ref"], title=s["title"], why=str(error)[-300:]))
+
+    def install_next(self, project):
+        """After a merge into the target: when the clone is the one singlepane is installed from, the next version is
+        installed beside the running one and switched to when `update.apply` and idleness allow (`core/versions.py`)."""
+        versions.after_merge(project.repo, list(self.projects.values()), self.state_dir_of, project.workflow.update.apply)
 
     # ---- reconcile.subject
 

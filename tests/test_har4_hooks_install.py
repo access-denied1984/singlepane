@@ -300,33 +300,25 @@ class InstallCommand(unittest.TestCase):
         """--no-plugins only installs; link_plugins is not called."""
         from singlepane.cli import run_install
         args = argparse.Namespace(no_plugins=True, plugins_dir=None, from_worktree=True)
-        # Mock pip so we don't actually install
-        with mock.patch("singlepane.cli.subprocess.run") as pip_mock, \
+        with mock.patch("singlepane.cli.install_version", return_value=("a" * 40, True, self.tmp)) as installed, \
+                mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
                 mock.patch("singlepane.cli.link_plugins") as link_mock:
-            pip_mock.return_value = mock.Mock(returncode=0, stderr="")
             result = run_install(args)
         self.assertEqual(result, 0)
+        installed.assert_called_once()
         link_mock.assert_not_called()
 
-    def test_pip_target_path(self):
-        """pip install --user -e targets the clone dir that holds
-        ``singlepane/``."""
+    def test_the_install_source_is_the_clone_that_holds_singlepane(self):
+        """The version is installed from the clone dir that holds ``singlepane/``."""
         from singlepane.cli import run_install
         args = argparse.Namespace(no_plugins=False, plugins_dir=None, from_worktree=True)
-        with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
-                mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=False), \
-                mock.patch("singlepane.cli.subprocess.run") as pip_mock, \
-                mock.patch("singlepane.cli.link_plugins") as link_mock:
-            pip_mock.return_value = mock.Mock(returncode=0, stderr="")
+        with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
+                mock.patch("singlepane.cli.install_version", return_value=("a" * 40, True, self.tmp)) as installed, \
+                mock.patch("singlepane.cli.link_plugins", return_value=0), \
+                mock.patch("singlepane.cli.link_gateway_hooks", return_value=0):
             run_install(args)
-        pip_mock.assert_called_once()
-        call = pip_mock.call_args
-        argv = call.args[0]
-        # argv ends with the clone directory
-        target_dir = Path(argv[-1])
-        self.assertTrue(target_dir.exists(), f"target dir {target_dir} does not exist")
-        self.assertTrue((target_dir / "singlepane").exists(),
-                        f"target dir {target_dir} does not contain singlepane/")
+        source = Path(installed.call_args.args[0])
+        self.assertTrue((source / "singlepane").exists(), f"source {source} does not contain singlepane/")
 
     def test_existing_symlink_is_relinked(self):
         """An existing symlink at the link target is replaced in-place."""

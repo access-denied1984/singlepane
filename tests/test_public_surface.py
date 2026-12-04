@@ -59,35 +59,40 @@ class Path_(unittest.TestCase):
 
 
 class InstallWithoutMachine(unittest.TestCase):
+    def installed(self):
+        return mock.patch("singlepane.cli.install_version", return_value=("a" * 40, True, Path("/nowhere/share")))
+
     def test_no_plugins_runs_before_any_config_repository_exists(self):
-        with mock.patch.dict(os.environ), \
+        with mock.patch.dict(os.environ), self.installed() as installed, \
                 mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
                 mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=False), \
+                mock.patch("singlepane.cli.pathinstall.installed_from", return_value=False), \
                 mock.patch("singlepane.cli.subprocess.run") as pip, \
                 mock.patch("singlepane.cli.link_plugins") as link:
             os.environ.pop("HARNESS_CONFIG", None)
             os.environ.pop("SINGLEPANE_CONFIG", None)
-            pip.return_value = SimpleNamespace(returncode=0, stderr="")
             code, out, err = run_cli("--config", "/nowhere/machine.toml", "install", "--no-plugins", "--from-worktree")
         self.assertEqual(code, 0, err)
-        pip.assert_called_once()
+        installed.assert_called_once()
+        pip.assert_not_called()
         link.assert_not_called()
 
     def test_a_failed_pip_is_reported_and_exits_1(self):
-        with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
-                mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=False), \
+        with self.installed() as installed, \
+                mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
+                mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=True), \
                 mock.patch("singlepane.cli.subprocess.run") as pip:
             pip.return_value = SimpleNamespace(returncode=1, stderr="boom")
             code, _, err = run_cli("--config", "/nowhere/machine.toml", "install", "--no-plugins", "--from-worktree")
         self.assertEqual(code, 1)
         self.assertIn("boom", err)
+        installed.assert_not_called()
 
     def test_plugins_are_linked_unless_skipped(self):
-        with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
-                mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=False), \
-                mock.patch("singlepane.cli.subprocess.run") as pip, \
-                mock.patch("singlepane.cli.link_plugins", return_value=0) as link:
-            pip.return_value = SimpleNamespace(returncode=0, stderr="")
+        with self.installed(), \
+                mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
+                mock.patch("singlepane.cli.link_plugins", return_value=0) as link, \
+                mock.patch("singlepane.cli.link_gateway_hooks", return_value=0):
             code, _, _ = run_cli("--config", "/nowhere/machine.toml", "install", "--from-worktree")
         self.assertEqual(code, 0)
         link.assert_called_once()

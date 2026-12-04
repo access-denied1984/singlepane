@@ -170,6 +170,8 @@ RU = {
     "pr_merged": "✅ {ref} «{title}»: PR #{number} смержен в {base}.",
     "clone_left": "ℹ️ {ref} «{title}»: клон проекта не обновлён после слияния в {base}: {why}. Что сделать: обнови его сам "
                   "(`git pull --ff-only`).",
+    "version_failed": "⛔ {ref} «{title}»: новая версия singlepane не установлена после слияния: {why}. Что сделать: "
+                      "запусти `singlepane update` и посмотри ошибку.",
     "no_release": "⛔ {project}: не найден релиз ({error}); PR не открываю и не мержу.",
     "event_given_up": "⛔ {project}: событие {id} ({kind}) не обработано после {attempts} попыток ({error}). \n"
                       "Что сделать: singlepane events show {id}, исправить причину и запустить singlepane events run.",
@@ -307,6 +309,8 @@ EN = {
     "pr_merged": "✅ {ref} “{title}”: PR #{number} merged into {base}.",
     "clone_left": "ℹ️ {ref} “{title}”: the project clone was not updated after the merge into {base}: {why}. What to do: "
                   "update it yourself (`git pull --ff-only`).",
+    "version_failed": "⛔ {ref} “{title}”: the new singlepane version was not installed after the merge: {why}. What to do: "
+                      "run `singlepane update` and read the error.",
     "no_release": "⛔ {project}: no release found ({error}); not opening or merging PRs.",
     "event_given_up": "⛔ {project}: event {id} ({kind}) was not handled after {attempts} tries ({error}). \n"
                       "What to do: singlepane events show {id}, fix the cause, run singlepane events run.",
@@ -393,7 +397,7 @@ AUDIENCE = {
     "q_disputed": "owner", "q_none_disputed": "owner", "q_no_file": "owner", "q_reviewer_says": "owner",
     "q_remark": "owner", "q_owner_decides": "owner", "pr_replies": "info", "pr_asked_again": "info",
     "pr_published": "info", "no_commit": "owner", "declined": "info", "old_base": "owner", "pr_open": "info",
-    "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "clone_left": "owner",
+    "verify_stuck": "owner", "pr_moved": "info", "pr_not_moved": "owner", "pr_merged": "info", "clone_left": "owner", "version_failed": "owner",
     "no_release": "owner", "event_given_up": "owner", "event_item": "owner", "stand_item_status": "owner", "stand_item_release": "owner", "stand_item_closed": "owner", "orphan_item": "owner", "merge_reset_item": "owner", "role_owner_item": "owner", "status_item_stop": "owner", "status_item_no_intent": "owner", "merge_failed": "owner", "checkpoint_failed": "owner", "deliver_failed": "owner",
     "what_local": "info", "what_pr": "info", "ld_stop": "orchestrator", "ld_wait": "info",
     "ld_held": "orchestrator", "ld_nobody": "info", "ld_dirty": "orchestrator", "ld_wrong_branch": "orchestrator",

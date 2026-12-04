@@ -612,7 +612,19 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None, 
     if has_live_step(port, s, look) or s.get("live_mode"):
         s["live_mode"] = s.get("live_mode") or "after"
     kanban_run.write(state_dir, s)
+    install_next(project, s, notify)
     return settle(project, state_dir, s, tracker, notify, qa)
+
+
+def install_next(project, s, notify):
+    """After a merge into the target: when the clone is the one singlepane is installed from, the next version is
+    installed beside the running one. The run holds its lock now, so singlepane is not idle: the next tick switches
+    (`cli.update_pass`). A failure is told once and never undoes the merge."""
+    from . import versions
+    try:
+        versions.install_after_merge(project.repo)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        notify(say("version_failed", ref=s["ref"], title=s["title"], why=str(error)[-300:]))
 
 
 def finish(project, state_dir, s, tracker, port, executor):
