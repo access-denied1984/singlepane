@@ -1962,14 +1962,14 @@ def run_engine_facts(args):
     """`engine facts <repository>#<task> [--branch B]`: the facts the engine reads before a decision (read-only)."""
     from .engine import ports, settings
     from .ports.tracker import TrackerError
-    from .engine.adapters import github
+    from .engine import trackers
     repository, hash_, number = args.reference.rpartition("#")
     if not (repository and hash_ and number.isdigit()):
         print(f"engine: {args.reference!r} is not <repository>#<task>", file=sys.stderr)
         return 2
     try:
         loaded = settings.load(repository, args.config)
-        tracker, host = github.connect(loaded, repository)
+        tracker, host = trackers.connect(loaded, repository)
         facts = ports.read_facts(tracker, host, int(number), args.branch, loaded.value(f"repositories.{repository}.base"))
         blockers = tracker.blockers(int(number))
     except (settings.SettingsError, TrackerError, OSError) as error:
@@ -1981,6 +1981,26 @@ def run_engine_facts(args):
     for key in ("head", "base", "pr", "checks", "task_closed"):
         value = getattr(facts, key)
         print(f"{key}: {'none' if value is None else value}")
+    return 0
+
+
+def run_engine_tracker(args):
+    """`engine tracker <repository>#<task>`: the task list, the task and its blockers from the repository's tracker (read-only)."""
+    from .engine import settings, trackers
+    from .ports.tracker import TrackerError
+    repository, hash_, number = args.reference.rpartition("#")
+    if not (repository and hash_ and number.isdigit()):
+        print(f"engine: {args.reference!r} is not <repository>#<task>", file=sys.stderr)
+        return 2
+    try:
+        found = trackers.probe(settings.load(repository, args.config), repository, int(number))
+    except (settings.SettingsError, TrackerError, OSError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    task = found.task
+    print(f"queue: {', '.join(f'#{t.number} {t.title}' for t in found.queue) or 'none'}")
+    print(f"task: #{task.number} {task.title} ({task.state}, status {task.status or 'none'})")
+    print(f"blockers: {', '.join(f'#{n}' for n in found.blockers) or 'none'}")
     return 0
 
 
@@ -2007,6 +2027,8 @@ def run_engine_command(args):
     try:
         if args.action == "facts":
             return run_engine_facts(args)
+        if args.action == "tracker":
+            return run_engine_tracker(args)
         if args.action == "step":
             return run_engine_step(args)
         if args.action == "providers":
@@ -2198,6 +2220,8 @@ def run(argv=None):
     eng_facts = eng_actions.add_parser("facts", help="read the facts of a task and its PR from GitHub (read-only)")
     eng_facts.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_facts.add_argument("--branch", default=None, help="the task's branch: its PR, head and checks are read too")
+    eng_tracker = eng_actions.add_parser("tracker", help="read the task list, a task and its blockers from the repository's tracker, a plugin's too (read-only)")
+    eng_tracker.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_step = eng_actions.add_parser("step", help="read the facts and the journal, decide, do one step of the task and record it")
     eng_step.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_providers = eng_actions.add_parser("providers", help="for each role, which model is within its provider's limits (read-only)")

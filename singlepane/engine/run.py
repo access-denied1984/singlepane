@@ -419,9 +419,10 @@ def render(outcome):
 
 def connect(loaded, repository):
     """The engine of `repository` on its real adapters, all built from the settings."""
-    from .adapters import git, github
+    from . import trackers
+    from .adapters import git
     from .adapters.hermes_agent import HermesAgent
-    tracker, host = github.connect(loaded, repository)
+    tracker, host = trackers.connect(loaded, repository)
     agent = HermesAgent(profile_of=lambda name: loaded.value(f"providers.{name}.profile") or name,
                         command=loaded.value("agent.command"))
     return Engine(loaded, repository, tracker, host, git.connect(loaded, repository, host), agent)
