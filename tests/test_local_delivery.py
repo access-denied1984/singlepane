@@ -26,11 +26,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from conftest import CONFIG_REPO
-from singlepane.core import qa_step, delivery, handoff, kanban_run, local_delivery, planning, run_steps  # noqa: E402
+from singlepane.core import qa_role, delivery, handoff, kanban_run, local_delivery, planning, run_steps  # noqa: E402
 from singlepane import cli  # noqa: E402
 from singlepane.settings import config  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
-from test_qa_step import RESOURCES, SCOPE, POLICY, Board as QaBoard, Server as AllocationServer  # noqa: E402
+from test_qa_role import RESOURCES, SCOPE, POLICY, Board as QaBoard, Server as AllocationServer  # noqa: E402
 from test_kanban_run import FAKE_HERMES, ID, git, plain_graph  # noqa: E402
 
 REFERENCE = "ACME-TRACKER-HARNESS.7 #7"
@@ -114,7 +114,7 @@ class Step:
         return self.answers.get((head, stage))
 
     def says(self, head, stage, outcome="pass", evidence="screens"):
-        self.answers[(head, stage)] = qa_step.Verdict(head, stage, outcome, evidence)
+        self.answers[(head, stage)] = qa_role.Verdict(head, stage, outcome, evidence)
 
 
 class LocalCase(unittest.TestCase):
@@ -148,7 +148,7 @@ class LocalCase(unittest.TestCase):
         self.state_dir = self.dir / "state"
         self.project = Project(name="p", repo=str(self.repo), key="acme", target="master", delivery="local",
                                prepare="touch prepared.flag", verify="test -f ok.flag",
-                               identity="anon <anon@localhost>", utc=True, roles=plain_graph())
+                               identity="anon <anon@localhost>", utc=True, roles=plain_graph(with_qa=True))
         self.port = FakeHandoff()
         self.tracker = FakeTracker(self.port)
         self.sent = []
@@ -844,7 +844,7 @@ class LiveSingle(LocalCase):
 
     def test_an_allocation_that_is_not_closed_is_deleted_again_by_the_next_pass_and_the_card_goes_on(self):
         head = self.work("server/app.py", "app = 1\n")
-        self.step.raises.append(qa_step.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
+        self.step.raises.append(qa_role.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
         self.assertEqual(self.deliver(), "RUNNING")                       # not WAITING_OWNER: the sweep takes it again
         self.assertIn("a-1", self.run_state()["waiting"])
         self.assertEqual(self.merges(), [])
@@ -855,11 +855,12 @@ class LiveSingle(LocalCase):
         import dataclasses
         head = self.work("server/app.py", "app = 1\n")
         board, server = QaBoard(), AllocationServer()
-        self.project = dataclasses.replace(self.project, allocations="https://stand:9000",
-                                           allocation_policy=POLICY, allocation_scope=SCOPE, allocation_resources=RESOURCES)
+        self.project = dataclasses.replace(self.project, stand={
+            "adapter": "allocation_server", "url": "https://stand:9000", "policy": POLICY, "scope": SCOPE,
+            "resources": RESOURCES})
 
-        def real_check(project, state_dir, s):          # the real BoardQa: its heartbeat and its DELETE, in their order
-            return qa_step.BoardQa(project, state_dir, s, scenario="## Сценарий\n1. Зайти.", kanban=board.kanban,
+        def real_check(project, state_dir, s):          # the real check: its heartbeat and its DELETE, in their order
+            return qa_role.RoleQa(project, state_dir, s, role=local_delivery.qa_role_of(project), scenario="## Сценарий\n1. Зайти.", kanban=board.kanban,
                                          board_task=board.board_task, http=server, save=lambda r: kanban_run.save(state_dir, r),
                                          qa=lambda taken: "qa-profile")
         self.check_for = real_check
@@ -880,10 +881,11 @@ class LiveSingle(LocalCase):
     def test_the_real_check_is_an_attempt_of_the_qa_and_its_step_until_it_answers(self):
         head = self.work("server/app.py", "app = 1\n")
         board, server = QaBoard(), AllocationServer()
-        self.project = dataclasses.replace(self.project, allocations="https://stand:9000",
-                                           allocation_policy=POLICY, allocation_scope=SCOPE, allocation_resources=RESOURCES)
-        self.check_for = lambda project, state_dir, s: qa_step.BoardQa(
-            project, state_dir, s, scenario="## Сценарий\n1. Зайти.", kanban=board.kanban, board_task=board.board_task,
+        self.project = dataclasses.replace(self.project, stand={
+            "adapter": "allocation_server", "url": "https://stand:9000", "policy": POLICY, "scope": SCOPE,
+            "resources": RESOURCES})
+        self.check_for = lambda project, state_dir, s: qa_role.RoleQa(
+            project, state_dir, s, role=local_delivery.qa_role_of(project), scenario="## Сценарий\n1. Зайти.", kanban=board.kanban, board_task=board.board_task,
             http=server, save=lambda r: kanban_run.write(state_dir, r), qa=lambda taken: "qa-profile")
         self.assertEqual(self.deliver(), "RUNNING")
         run = self.run_state()
@@ -898,7 +900,7 @@ class LiveSingle(LocalCase):
 
     def test_a_result_for_another_head_merges_nothing(self):
         head = self.work("server/app.py", "app = 1\n")
-        self.step.answers[(head, "before")] = qa_step.Verdict("0" * 40, "before", "pass", "x")
+        self.step.answers[(head, "before")] = qa_role.Verdict("0" * 40, "before", "pass", "x")
         self.deliver()
         self.assertEqual((self.merges(), self.port.settled_as), ([], []))
 
@@ -1150,12 +1152,12 @@ class ChooseQa(unittest.TestCase):
         machine.pools["b"] = replace(machine.pools["b"], roles=("docs",))
         machine.pools["a"] = replace(machine.pools["a"], roles=("worker",))
         self.assertEqual(local_delivery.choose_qa(set(), machine, self.read(now), now, role="docs"), "pb")
-        with self.assertRaisesRegex(qa_step.QaError, "no open pool for the design"):
+        with self.assertRaisesRegex(qa_role.QaError, "no open pool for the design"):
             local_delivery.choose_qa(set(), machine, self.read(now), now, role="design")
 
     def test_no_pool_that_can_be_read_is_a_check_error(self):
         now = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
-        with self.assertRaises(qa_step.QaError):
+        with self.assertRaises(qa_role.QaError):
             local_delivery.choose_qa(set(), self.machine(), self.read(now, fail=("a", "b")), now)
 
 

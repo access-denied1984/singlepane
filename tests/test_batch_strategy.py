@@ -16,14 +16,14 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import group_delivery, local_delivery, qa_step, handoff, kanban_run  # noqa: E402
+from singlepane.core import group_delivery, local_delivery, qa_role, handoff, kanban_run  # noqa: E402
 from singlepane.settings import workflow  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_forgejo_workflow import FlowCase  # noqa: E402
 from singlepane.adapters.forgejo.forgejo_local import ForgejoBatch  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
-from test_qa_step import Board as QaBoard  # noqa: E402
+from test_qa_role import Board as QaBoard  # noqa: E402
 
 BRANCH = "batch/q-1"
 NAMES = {7: ("B.1", "First"), 8: ("B.2", "Second"), 9: ("B.3", "Check")}
@@ -88,7 +88,7 @@ class Step:
         return self.answers.get((head, stage))
 
     def says(self, head, stage, outcome="pass", evidence="screens"):
-        self.answers[(head, stage)] = qa_step.Verdict(head, stage, outcome, evidence)
+        self.answers[(head, stage)] = qa_role.Verdict(head, stage, outcome, evidence)
 
 
 class BatchCase(LocalCase):
@@ -448,8 +448,8 @@ class Live(BatchCase):
 
     def test_the_real_qa_then_the_merge_writes_agent_qa_then_merging_then_run_end_with_the_check_cached(self):
         board = QaBoard()
-        self.check_for = lambda project, state_dir, s: qa_step.BoardQa(
-            project, state_dir, s, scenario="## Scenario\n1. Go.", kanban=board.kanban, board_task=board.board_task,
+        self.check_for = lambda project, state_dir, s: qa_role.RoleQa(
+            project, state_dir, s, role=local_delivery.qa_role_of(project), scenario="## Scenario\n1. Go.", kanban=board.kanban, board_task=board.board_task,
             save=lambda r: kanban_run.write(state_dir, r), qa=lambda taken: "qa-profile")
         self.server_batch()
         head = self.ref()
@@ -483,7 +483,7 @@ class Live(BatchCase):
 
     def test_a_check_that_was_made_for_another_head_is_not_taken(self):
         self.server_batch()
-        self.step.answers[(self.ref(), "before")] = qa_step.Verdict("0" * 40, "before", "pass", "old")
+        self.step.answers[(self.ref(), "before")] = qa_role.Verdict("0" * 40, "before", "pass", "old")
         self.sweep()
         self.assertEqual((self.merges(), self.statuses()), ([], ["in-progress", "in-progress", "in-progress"]))
 
@@ -491,7 +491,7 @@ class Live(BatchCase):
         self.server_batch()
         head = self.ref()
 
-        self.step.raises.append(qa_step.LeaseLost("allocation a-1 expired"))
+        self.step.raises.append(qa_role.LeaseLost("allocation a-1 expired"))
         self.assertEqual(self.sweep(), {})
         self.assertEqual(self.merges(), [])
         self.assertIn("аренд", self.run_of(9)["waiting"])
@@ -515,7 +515,7 @@ class Live(BatchCase):
     def test_an_allocation_that_is_not_closed_is_deleted_again_by_the_next_sweep_and_the_batch_goes_on(self):
         self.server_batch()
         head = self.ref()
-        self.step.raises.append(qa_step.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
+        self.step.raises.append(qa_role.AllocationOpen("allocation a-1 is not closed: DELETE was refused (500)"))
         self.assertEqual(self.sweep(), {})
         s = self.run_of(9)
         self.assertEqual(s["phase"], "RUNNING")                          # not WAITING_OWNER: the sweep takes it again
@@ -527,7 +527,7 @@ class Live(BatchCase):
 
     def test_a_step_that_cannot_answer_for_another_reason_still_stops_with_the_owner(self):
         self.server_batch()
-        self.step.raises.append(qa_step.QaError("no qa profile"))
+        self.step.raises.append(qa_role.QaError("no qa profile"))
         self.sweep()
         self.assertEqual(self.run_of(9)["phase"], "WAITING_OWNER")
 
@@ -663,7 +663,7 @@ class AdapterBatch(BatchHandoff):
 class HeadCheckpoint(BatchCase):
     """The group head's own `## QA checkpoint` is the only live scenario of the group: the live flag and the scenario of
     the final QA come from the real adapter, not from a flag set for every card. The final QA is the board's own
-    (`qa_step.BoardQa`, recorded), so what it is handed is what the group head's QA would walk."""
+    (`qa_role.RoleQa`, recorded), so what it is handed is what the group head's QA would walk."""
 
     SCENARIO = "Restore the data and open the page."
 
@@ -689,7 +689,7 @@ class HeadCheckpoint(BatchCase):
                 scenarios.append(self.scenario)
                 return step(head, stage)
 
-        patch = mock.patch.object(qa_step, "BoardQa", Recorded)
+        patch = mock.patch.object(qa_role, "RoleQa", Recorded)
         patch.start()
         self.addCleanup(patch.stop)
         for number in range(1, 6):                   # the epic is 6, its cards 7, 8 and 9
@@ -786,13 +786,13 @@ class Checkpoints(BatchCase):
 
     def setUp(self):
         super().setUp()
-        self.project = dataclasses.replace(self.project, allocations="https://allocation.test")
+        self.project = dataclasses.replace(self.project, stand={"adapter": "allocation_server", "url": "https://allocation.test"})
         self.port.checkpoint = lambda number: "restore the data" if number == 7 else ""
         self.port.checkpoint_dependencies = lambda number: (7,) if number == 8 else ()
         self.port.checkpoint_blockers = lambda number, head=None: (
             () if number != 8 or self.run_of(7).get("checkpoint_proof") else (7,))
         self.steps, self.member_released = {}, []
-        patcher = mock.patch.object(qa_step.BoardQa, "finalize", autospec=True,
+        patcher = mock.patch.object(qa_role.RoleQa, "finalize", autospec=True,
                                     side_effect=lambda client, record: self.member_released.append(dict(record)))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -946,7 +946,7 @@ class Checkpoints(BatchCase):
         self.steps["acme-9"].release_raises = list(raises)
 
     def test_an_unconfirmed_release_waits_and_the_next_pass_finishes_without_a_second_merge(self):
-        self.release_group(qa_step.AllocationOpen("closing"))
+        self.release_group(qa_role.AllocationOpen("closing"))
         self.sweep()
         merges = git(self.repo, "rev-list", "--merges", "--first-parent", "master").splitlines()
         self.assertEqual((len(merges), self.port.writes), (1, []))
@@ -956,7 +956,7 @@ class Checkpoints(BatchCase):
         self.assertEqual(self.statuses(), ["merged"] * 3)
 
     def test_named_cleanup_blockers_stop_once_and_settle_no_card(self):
-        self.release_group(qa_step.CleanupBlocked("blockers"), qa_step.CleanupBlocked("blockers"))
+        self.release_group(qa_role.CleanupBlocked("blockers"), qa_role.CleanupBlocked("blockers"))
         self.sweep()
         self.assertIn("blockers", self.run_of(9)["cleanup_blocked"])
         told = len(self.sent)

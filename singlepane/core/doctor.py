@@ -264,6 +264,37 @@ def deprecated_merge_keys(projects, controls_file):
     return check
 
 
+def old_qa_step(projects, state_dir_of=None):
+    """The runs still inside the old step `qa`: a run whose `qa` record the role `qa` did not make (no `role` in it)
+    and that is not over: its check has no verdict yet, or its lease is not released. A run waiting in a role's stand
+    route (`route_wait.stand`) was made by the role, whether or not its record names it. The old code path stays until
+    this is green."""
+    from . import kanban_run, run_steps
+
+    def old(record):
+        if not isinstance(record, dict) or not record.get("task") or record.get("role"):
+            return False
+        return not record.get("verdict") or bool(record.get("allocation") and not record.get("closed"))
+
+    def check():
+        found = []
+        for project in projects:
+            try:
+                files = kanban_run.run_files((state_dir_of or kanban_run.state_dir_of)(project.repo))
+            except (subprocess.SubprocessError, OSError):      # a project whose repository is gone holds no run
+                continue
+            for path in files:
+                try:
+                    run = json.loads(path.read_text())
+                except (OSError, ValueError):
+                    continue
+                if (isinstance(run, dict) and run.get("phase") not in run_steps.OVER and old(run.get("qa"))
+                        and not (run.get("route_wait") or {}).get("stand")):
+                    found.append(f"{project.name}: {run.get('id') or path.stem}")
+        return not found, "runs still in the old QA step: " + "; ".join(found)
+    return check
+
+
 def controls_queue(controls_file):
     """The owner's queue lives in the queue store; a `queue` key still in the controls file is read by nothing, so a
     wish kept only there is silently ignored until it is moved (`controls migrate`) and the key removed."""
@@ -330,6 +361,7 @@ def checks(machine, controls_file=None):
            ("worker hooks", True, worker_hooks(profiles)),
            ("project rules", True, project_rules(list(machine.projects.values()))),
            ("deprecated merge keys", False, deprecated_merge_keys(list(machine.projects.values()), controls_file)),
+           ("old QA step", False, old_qa_step(list(machine.projects.values()))),
            ("controls queue", False, controls_queue(controls_file)),
            ("tick timer", False, tick_timer),
            ("GitHub watch", False, user_service("harness-watch")),

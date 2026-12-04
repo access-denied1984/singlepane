@@ -128,13 +128,8 @@ class Project:
     #                                 delivery never touches one
     commit_author: str | None = None  # `Name <email>` the harness commits and merges as (falls back to `identity`)
     deliveries: dict = field(default_factory=dict)   # name -> path prefixes: what a live check is for (group_delivery.delivery_of)
-    allocations: str | None = None  # base URL of the server that hands out Allocations for the step; none: no server
-    allocations_token_file: str | None = None
-    allocation_policy: str | None = None   # the policy id (UUID) an Allocation of the step is asked under
-    allocation_scope: dict = field(default_factory=dict)   # `requestedScope` of that request: {resourceSelectors, actions}
-    allocation_resources: list = field(default_factory=list)   # `initialResources` of that request: what the server hands out
     stand: dict = field(default_factory=dict)   # the stand of the step `qa`: `adapter` (a name of port `stand`) and its options;
-    #                                             empty: the old `allocation*` keys above, read until they are migrated
+    #                                             empty: no stand (`none`)
     skip_labels: tuple = ()         # tracker labels of another team's cards (e.g. frontend): never started from an epic
     verify: str | None = None       # shell command the harness runs on a task's HEAD before accepting its DONE
     regenerate_on_conflict: tuple = ()   # [{paths: (glob, ...), command}]: a merge conflicting only in these generated files is
@@ -376,15 +371,10 @@ def regenerate_rules(name, value):
 
 def stand_settings(project):
     """`(adapter, options, resources)` of the project's stand: the `stand` table (`adapter`, `resources` and the
-    adapter's own options), else the old `allocation*` keys, else no stand (`none`)."""
+    adapter's own options), else no stand (`none`)."""
     table = dict(getattr(project, "stand", None) or {})
     if table:
         return table.pop("adapter"), {k: v for k, v in table.items() if k != "resources"}, list(table.get("resources") or [])
-    if getattr(project, "allocations", None):
-        return ("allocation_server",
-                {"url": project.allocations, "token_file": getattr(project, "allocations_token_file", None),
-                 "policy": getattr(project, "allocation_policy", None), "scope": getattr(project, "allocation_scope", None)},
-                list(getattr(project, "allocation_resources", None) or []))
     return "none", {}, []
 
 
@@ -398,23 +388,6 @@ def checked_settings(name, spec):
     author = spec.get("commit_author")
     if author is not None and not (isinstance(author, str) and re.fullmatch(r"\s*.+?\s*<[^>]+>\s*", author)):
         raise ConfigError(f"project {name}: commit_author is `Name <email>`, not {author!r}")
-    policy, scope = spec.get("allocation_policy"), spec.get("allocation_scope")
-    if policy is not None and not (isinstance(policy, str) and policy):
-        raise ConfigError(f"project {name}: allocation_policy is the policy's id, not {policy!r}")
-    if scope is not None and not (isinstance(scope, dict) and set(scope) == {"resourceSelectors", "actions"}
-                                  and isinstance(scope["resourceSelectors"], list) and isinstance(scope["actions"], list)):
-        raise ConfigError(f"project {name}: allocation_scope is a table with `resourceSelectors` and `actions` lists "
-                          f"(the server's requestedScope), not {scope!r}")
-    resources = spec.get("allocation_resources")
-    if resources is not None and not (isinstance(resources, list) and all(isinstance(r, dict) and r for r in resources)):
-        raise ConfigError(f"project {name}: allocation_resources is a list of the server's resource requests "
-                          f"(`initialResources`), not {resources!r}")
-    if spec.get("allocations"):
-        lacking = [key for key in ("allocation_policy", "allocation_scope", "allocation_resources")
-                   if not spec.get(key)]
-        if lacking:
-            raise ConfigError(f"project {name}: `allocations` names a server for the step `qa`, so it needs "
-                              + ", ".join(lacking))
     check_issue_settings(name, spec)
     if "discussion_profile" in spec:
         check_profile_name(f"project {name}", spec["discussion_profile"])
@@ -608,7 +581,7 @@ def load(path=None, shared=_SHARED, projects_dir=None, repo=None):
         if spec.get("delivery", "push") not in ("push", "pr", "preview", "local"):
             raise ConfigError(f"project {name}: delivery must be 'push', 'pr', 'preview' or 'local', "
                               f"not {spec['delivery']!r}")
-        spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file", "allocations_token_file")})
+        spec = dict(spec, **{k: expand(spec.get(k)) for k in ("repo", "token_file", "ca_file")})
         if isinstance(spec.get("stand"), dict) and spec["stand"].get("token_file"):
             spec = dict(spec, stand={**spec["stand"], "token_file": expand(spec["stand"]["token_file"])})
         spec = dict(checked_settings(name, spec), merge_approval_set="merge_approval" in spec)

@@ -3,9 +3,9 @@ a release on every end and an unconfirmed release that is never counted as done.
 import json
 import unittest
 
-from test_qa_step import HEAD, OTHER, POLICY, RESOURCES, SCOPE, StepCase
+from test_qa_role import HEAD, OTHER, POLICY, RESOURCES, SCOPE, StepCase
 
-from singlepane.core import qa_step
+from singlepane.core import qa_role
 from singlepane.core.items import Store
 from singlepane.ports import stand
 from singlepane.settings import config
@@ -54,15 +54,8 @@ class Settings(StepCase):
         self.assertEqual(self.server.verbs(), [("POST", "allocations")])
         self.assertEqual(self.server.calls[0][2]["initialResources"], RESOURCES)
 
-    def test_the_old_keys_are_still_read_when_there_is_no_stand_table(self):
-        self.assertEqual(config.stand_settings(self.project),
-                         ("allocation_server", {"url": "https://stand:9000", "token_file": None, "policy": POLICY,
-                                                "scope": SCOPE}, RESOURCES))
-        self.assertEqual(config.stand_settings(Project(name="p", repo="/r", key="acme"))[0], "none")
-
-    def test_the_stand_table_wins_over_the_old_keys(self):
-        project = Project(name="p", repo="/r", key="acme", allocations="https://old:1", stand={"adapter": "none"})
-        self.assertEqual(config.stand_settings(project), ("none", {}, []))
+    def test_a_project_without_a_stand_table_has_no_stand(self):
+        self.assertEqual(config.stand_settings(Project(name="p", repo="/r", key="acme")), ("none", {}, []))
 
     def test_a_stand_table_without_an_adapter_is_a_config_error(self):
         with self.assertRaises(config.ConfigError):
@@ -125,7 +118,7 @@ class StoredLease(StepCase):
             if method == "GET":
                 return 500, {}
             return self.server(method, url, body, token, headers)
-        with self.assertRaises(qa_step.QaError):
+        with self.assertRaises(qa_role.QaError):
             self.step(run=run, http=blind)(HEAD, "before")
         (item,) = Store(self.state_dir).read("run:acme-9")["items"]
         self.assertEqual((item["status"], item["source"]), ("open", "stand"))
@@ -137,12 +130,12 @@ class StoredLease(StepCase):
         step = self.step(stand=fake)
         step(HEAD, "before")
         self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             step(HEAD, "before")
         self.assertEqual(self.state["qa"]["lease"]["state"], "unconfirmed")
         (item,) = Store(self.state_dir).read("run:acme-9")["items"]
         self.assertEqual((item["status"], item["source"]), ("open", "stand"))
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             step(HEAD, "before")
         self.assertEqual(len(Store(self.state_dir).read("run:acme-9")["items"]), 1)      # told once
         fake.answers["release"] = "released"
@@ -246,14 +239,14 @@ class Lease(StepCase):
 
     def test_a_refusal_is_not_retried(self):
         fake = FakeStand(allocate=[stand.StandError("refused", "no free stand")])
-        with self.assertRaisesRegex(qa_step.QaError, "no free stand"):
+        with self.assertRaisesRegex(qa_role.QaError, "no free stand"):
             self.step(stand=fake)(HEAD, "before")
         self.assertEqual(len(fake.calls), 1)
         self.assertEqual(self.board.created, [])
 
     def test_an_outcome_that_stays_unknown_is_a_check_error(self):
         fake = FakeStand(allocate=[stand.StandError("unknown", "502")] * 3)
-        with self.assertRaises(qa_step.QaError):
+        with self.assertRaises(qa_role.QaError):
             self.step(stand=fake)(HEAD, "before")
         self.assertEqual(self.board.created, [])
 
@@ -283,7 +276,7 @@ class Restart(StepCase):
         self.server.alive.clear()
         self.server.closed.clear()
         before = self.server.count
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             self.step(run=run)(HEAD, "before")
         self.assertEqual((self.server.count, run["qa"]["allocation"]), (before, "a-1"))
         self.assertFalse(run["qa"].get("closed"))
@@ -307,7 +300,7 @@ class Restart(StepCase):
                 return 500, {}
             return self.server(method, url, body, token, headers)
         before = self.server.count
-        with self.assertRaises(qa_step.QaError) as stopped:
+        with self.assertRaises(qa_role.QaError) as stopped:
             self.step(run=run, http=blind)(HEAD, "before")
         self.assertIn("a-1", str(stopped.exception))
         self.assertEqual((self.server.count, run["qa"]["allocation"]), (before, "a-1"))
@@ -329,7 +322,7 @@ class Release(StepCase):
                 self.board.finish("t_1", **finish)
                 try:
                     step(HEAD, "before")
-                except qa_step.QaError:
+                except qa_role.QaError:
                     pass
                 self.assertIn(("release", "s-1"), fake.calls)
 
@@ -352,7 +345,7 @@ class Release(StepCase):
         fake = FakeStand(release="unconfirmed")
         step = self.started(stand=fake)
         self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             step(HEAD, "before")
         self.assertFalse(self.state["qa"].get("closed"))
         self.assertNotIn("verdict", self.state["qa"])
@@ -365,7 +358,7 @@ class Release(StepCase):
         fake.release = raising(stand.StandError("unreachable", "reset"))
         step = self.started(stand=fake)
         self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             step(HEAD, "before")
 
 
@@ -375,12 +368,12 @@ class LostLease(StepCase):
         fake.extend = raising(stand.StandError("refused", "404"))
         step = self.step(stand=fake)
         step(HEAD, "before")
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             step(HEAD, "before")
         self.assertNotIn("closed", self.state["qa"])
         self.assertNotIn("qa_history", self.state)
         fake.answers["release"] = "released"
-        with self.assertRaises(qa_step.LeaseLost):
+        with self.assertRaises(qa_role.LeaseLost):
             step(HEAD, "before")
         self.assertEqual(self.state["qa_history"][-1]["allocation"], "s-1")
         self.assertTrue(self.state["qa_history"][-1]["closed"])
@@ -390,7 +383,7 @@ class LostLease(StepCase):
         fake.extend = raising(stand.StandError("refused", "404"))
         step = self.step(stand=fake, retain=True)
         step(HEAD, "before")
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             step(HEAD, "before")
         self.assertIn("qa", self.state)
         self.assertIn(("release", "s-1"), fake.calls)
@@ -398,7 +391,7 @@ class LostLease(StepCase):
     def test_a_gone_lease_after_a_restart_is_replaced_only_after_its_release_is_confirmed(self):
         run = Restart.crashed(self)
         fake = FakeStand(status="gone", release="unconfirmed")
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             self.step(run=run, stand=fake)(HEAD, "before")
         self.assertEqual(run["qa"]["allocation"], "a-1")
         self.assertNotIn("qa_history", run)
@@ -415,16 +408,16 @@ class Heartbeat(StepCase):
         fake.extend = raising(stand.StandError("refused", "403"))
         step = self.step(stand=fake)
         step(HEAD, "before")
-        with self.assertRaises(qa_step.QaError) as stopped:
+        with self.assertRaises(qa_role.QaError) as stopped:
             step(HEAD, "before")
-        self.assertNotIsInstance(stopped.exception, qa_step.LeaseLost)
+        self.assertNotIsInstance(stopped.exception, qa_role.LeaseLost)
 
     def test_a_heartbeat_of_a_lease_the_stand_calls_gone_is_a_lost_lease(self):
         fake = FakeStand(status="gone")
         fake.extend = raising(stand.StandError("refused", "404"))
         step = self.step(stand=fake)
         step(HEAD, "before")
-        with self.assertRaises(qa_step.LeaseLost):
+        with self.assertRaises(qa_role.LeaseLost):
             step(HEAD, "before")
 
 

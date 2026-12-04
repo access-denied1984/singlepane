@@ -1839,7 +1839,7 @@ def latest_of(project):
 
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
             is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, pick=None, place=None):
-    """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
+    """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_role.py); None: the board's own."""
     s = load(state_dir, run_id, project)
     from . import local_delivery
     notify = language.run_notifier(notify, project, s, wake_stopped)
@@ -2236,13 +2236,13 @@ def start_stand_role(project, state_dir, s, role, source, findings, pick, tracke
     taken and its board task made by the check, and the run waits for it. It works in `workspace`; else in the
     checkout of the merged target for the stage \"after\", else in the tree `stand_tree` gives. False when no profile
     or stand can run it: the owner gets the item instead."""
-    from . import qa_role, qa_step
+    from . import qa_role
     head = head or git(s["worktree"], "rev-parse", "HEAD")
     try:
         qa_role.step_of(project, state_dir, s, tracker, role, pick,
                         workspace=workspace or (Path(workspace_of(s)) if stage == "after"
                                                 else stand_tree(project, s, head)))(head, stage)
-    except (qa_step.QaError, KanbanError) as error:
+    except (qa_role.QaError, KanbanError) as error:
         alarms.report(f"{s['id']}: no check by the role {role.name} ({error})")
         return False
     waiting = {"role": role.name, "task": (s.get("qa") or {}).get("task") or f"stand:{role.name}:{head}",
@@ -2276,7 +2276,7 @@ def follow_stand_role(project, state_dir, s, waiting, pick, notify, tracker=None
     workflow like any role's (`apply_result`). `head` is the PR's head as the forge shows it now: a check of another
     head is given up before any verdict is read (its lease is released, its result is never applied), and the role
     starts again on the head the condition asks it for."""
-    from . import qa_role, qa_step
+    from . import qa_role
     role = graph_of(project).roles[waiting["role"]]
     stand = waiting["stand"]
     if head and stand["stage"] == "before" and head != stand["head"]:
@@ -2285,7 +2285,7 @@ def follow_stand_role(project, state_dir, s, waiting, pick, notify, tracker=None
             if record:
                 qa_role.step_of(project, state_dir, s, tracker, role, pick).void(
                     record, f"the PR's head is {head[:9]} now, not {stand['head'][:9]}")
-        except qa_step.QaError as error:        # the release is read back again by the next pass
+        except qa_role.QaError as error:        # the release is read back again by the next pass
             alarms.report(f"{s['id']}: the check by {role.name} of {stand['head'][:9]} is not given up yet: {error}")
             return True
         write(state_dir, s, route_wait=None, step="merge_wait", expect="pr.merged")

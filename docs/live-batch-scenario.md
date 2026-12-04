@@ -1,6 +1,6 @@
 # The live check of a batch: how a card describes it
 
-The live check is the harness step `qa` (`singlepane/core/qa_step.py`, README, "Local delivery of a batch"). It is
+The live check is the harness step `qa` (`singlepane/core/qa_role.py`, README, "Local delivery of a batch"). It is
 the same for every project: the harness knows no game, stand or server by name. This file says what the card (the batch's
 epic, a member or a single task) must hold so that a QA can run it.
 

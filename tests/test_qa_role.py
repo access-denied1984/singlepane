@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The step `qa` (qa_step.py): the live check as a harness step, the same for every project. The harness asks the
+"""The step `qa` (qa_role.py): the live check as a harness step, the same for every project. The harness asks the
 server for an Allocation for the time of the step (`POST /allocations`, a heartbeat on every pass, `DELETE` when the step
 ends), creates the board task of a QA (a profile that is neither the author nor the reviewer) with the card's
 scenario and criterion, and takes `pass`/`fail` with evidence from the task's result. The result is bound to the head it
@@ -15,13 +15,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane.adapters import allocation_server  # noqa: E402
-from singlepane.core import qa_step  # noqa: E402
+from singlepane.core import kanban_run, qa_role  # noqa: E402
 from singlepane.ports import stand  # noqa: E402
 from fakes.allocation_api import (  # noqa: E402,F401
     ACTIONS, CREATE_KEYS, KINDS, POLICY, REQUEST_KEY, RESOURCES, SCOPE, SLUG, UUID, WORLD, Server, accepted, create_refusal)
 from singlepane.settings.config import Project  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
+
+
+def role_of(project):
+    return kanban_run.graph_of(project).roles["qa"]
 CARD = "## Цель\nОткрыть дверь.\n\n## Сценарий\n1. Зайти.\n2. Открыть дверь.\n\n## Критерий\nДверь открыта."
 
 
@@ -57,14 +61,16 @@ class StepCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.state_dir, True)
         self.state = {"id": "acme-9", "ref": "ACME-9", "number": 9, "title": "Check", "worktree": "/w/acme-9",
                     "worker": "claude-a", "reviewer": "codex-r", "target": "master", "tasks": ["t_0"]}
-        self.project = Project(name="p", repo="/r", key="acme", allocations="https://stand:9000",
-                               allocation_policy=POLICY, allocation_scope=SCOPE, allocation_resources=RESOURCES)
+        self.project = Project(name="p", repo="/r", key="acme", stand={
+            "adapter": "allocation_server", "url": "https://stand:9000", "policy": POLICY, "scope": SCOPE,
+            "resources": RESOURCES})
 
     def step(self, project=None, run=None, **kw):
         kw.setdefault("http", self.server)
         kw.setdefault("save", lambda s: self.saved.append(json.dumps(s)))
-        return qa_step.BoardQa(project or self.project, self.state_dir, run if run is not None else self.state,
-                                     scenario=CARD, kanban=self.board.kanban, board_task=self.board.board_task,
+        project = project or self.project
+        return qa_role.RoleQa(project, self.state_dir, run if run is not None else self.state,
+                                     role=role_of(project), scenario=CARD, kanban=self.board.kanban, board_task=self.board.board_task,
                                      taken=kw.pop("taken", ()), qa=kw.pop("qa", self.chosen), **kw)
 
     def chosen(self, taken):
@@ -101,14 +107,14 @@ class Start(StepCase):
         with tempfile.NamedTemporaryFile("w", suffix=".token") as token:
             token.write("s3cret\n")
             token.flush()
-            step = self.step(Project(name="p", repo="/r", key="acme", allocations="https://stand:9000",
-                                     allocation_policy=POLICY, allocation_scope=SCOPE,
-                                     allocation_resources=RESOURCES, allocations_token_file=token.name))
+            step = self.step(Project(name="p", repo="/r", key="acme", stand={
+                "adapter": "allocation_server", "url": "https://stand:9000", "policy": POLICY, "scope": SCOPE,
+                "resources": RESOURCES, "token_file": token.name}))
             step(HEAD, "after")
         self.assertEqual(self.server.calls[0][3], "s3cret")
         bare = Project(name="p", repo="/r", key="acme")
         run = {k: v for k, v in self.state.items() if k != "qa"}
-        qa_step.BoardQa(bare, self.state_dir, run, scenario=CARD, kanban=self.board.kanban,
+        qa_role.RoleQa(bare, self.state_dir, run, role=role_of(bare), scenario=CARD, kanban=self.board.kanban,
                               board_task=self.board.board_task, http=self.server, save=lambda s: None, qa=self.chosen)(HEAD, "after")
         self.assertEqual(len(self.server.calls), 1)                 # the second project has nothing to allocate
         self.assertNotIn("allocation", run["qa"])
@@ -120,15 +126,15 @@ class Start(StepCase):
 
     def test_no_pool_to_run_the_qa_is_a_check_error_and_asks_the_server_for_nothing(self):
         def nobody(taken):
-            raise qa_step.QaError("no open pool for the QA")
-        with self.assertRaises(qa_step.QaError):
+            raise qa_role.QaError("no open pool for the QA")
+        with self.assertRaises(qa_role.QaError):
             self.step(qa=nobody)(HEAD, "before")
         self.assertEqual((self.board.created, self.server.calls), ([], []))
 
     def test_an_allocation_the_server_refuses_creates_no_task(self):
         def refusing(method, url, body=None, token=None, headers=None):
             return 409, {"error": "no free stand"}
-        with self.assertRaises(qa_step.QaError) as stopped:
+        with self.assertRaises(qa_role.QaError) as stopped:
             self.step(http=refusing)(HEAD, "before")
         self.assertIn("no free stand", str(stopped.exception))
         self.assertEqual(self.board.created, [])
@@ -154,7 +160,7 @@ class Result(StepCase):
         self.assertIsNone(step(HEAD, "pre-retirement"))
         self.board.finish("t_1", verdict="fail", sha=HEAD, stage="pre-retirement", allocationId="a-1",
                           evidence=["restore failed"])
-        expected = qa_step.Verdict(HEAD, "pre-retirement", "fail", "restore failed")
+        expected = qa_role.Verdict(HEAD, "pre-retirement", "fail", "restore failed")
         self.assertEqual(step(HEAD, "pre-retirement"), expected)
         self.assertEqual(step(HEAD, "pre-retirement"), expected)
         self.assertIn("a-1", self.server.alive)
@@ -167,7 +173,7 @@ class Result(StepCase):
                          {"stage": "pre-retirement", "allocationId": "a-2"}):
             with self.subTest(metadata=metadata):
                 self.board.finish("t_1", verdict="pass", sha=HEAD, evidence=["restored"], **metadata)
-                with self.assertRaisesRegex(qa_step.QaError, "assigned stage and Allocation"):
+                with self.assertRaisesRegex(qa_role.QaError, "assigned stage and Allocation"):
                     step(HEAD, "pre-retirement")
                 self.assertNotIn("verdict", step.run["qa"])
 
@@ -186,7 +192,7 @@ class Result(StepCase):
     def test_a_task_that_ends_without_a_pass_or_a_fail_is_an_error_not_a_pass(self):
         step = self.started()
         self.board.finish("t_1", note="looks fine")
-        with self.assertRaises(qa_step.QaError):
+        with self.assertRaises(qa_role.QaError):
             step(HEAD, "before")
         self.assertEqual(self.server.alive, set())
 
@@ -213,7 +219,7 @@ class Refused(StepCase):
                 step = self.started()
                 self.board.shown["t_1"] = {"task": {"id": "t_1", "status": "done"}, "runs": [
                     {"outcome": "completed", "summary": "", "metadata": metadata}]}
-                with self.assertRaises(qa_step.QaError) as stopped:
+                with self.assertRaises(qa_role.QaError) as stopped:
                     step(HEAD, "before")
                 self.assertIn("evidence", str(stopped.exception))
                 self.assertNotIn("verdict", self.state["qa"])
@@ -221,7 +227,7 @@ class Refused(StepCase):
     def test_an_arbitrary_summary_is_no_evidence_for_a_pass(self):
         step = self.started()
         self.board.finish("t_1", verdict="pass", sha=HEAD)          # the summary is "walked it", the metadata has no evidence
-        with self.assertRaises(qa_step.QaError) as stopped:
+        with self.assertRaises(qa_role.QaError) as stopped:
             step(HEAD, "before")
         self.assertIn("evidence", str(stopped.exception))
         self.assertNotIn("verdict", self.state["qa"])
@@ -235,7 +241,7 @@ class Refused(StepCase):
         step = self.started()
         self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
         self.server.delete_status = 500
-        with self.assertRaises(qa_step.AllocationOpen) as stopped:      # one the delivery retries by itself
+        with self.assertRaises(qa_role.AllocationOpen) as stopped:      # one the delivery retries by itself
             step(HEAD, "before")
         self.assertIn("a-1", str(stopped.exception))
         self.assertEqual(self.server.alive, {"a-1"})
@@ -255,7 +261,7 @@ class Refused(StepCase):
         step = self.step(http=gone)
         step(HEAD, "before")
         self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             step(HEAD, "before")
         self.assertFalse(self.state["qa"].get("closed"))
 
@@ -263,7 +269,7 @@ class Refused(StepCase):
         step = self.started()
         self.board.finish("t_1", verdict="fail", sha=HEAD, evidence="x")
         self.server.delete_status = 404                             # the allocation is still active on the server
-        with self.assertRaises(qa_step.AllocationOpen):
+        with self.assertRaises(qa_role.AllocationOpen):
             step(HEAD, "before")
         self.assertFalse(self.state["qa"].get("closed"))
         self.server.delete_status = 200
@@ -310,7 +316,7 @@ class Voided(StepCase):
         step = self.step()
         step(HEAD, "before")
         self.server.expire()
-        with self.assertRaises(qa_step.LeaseLost):
+        with self.assertRaises(qa_role.LeaseLost):
             step(HEAD, "before")
         self.assertNotEqual(self.state["step"]["name"], "agent:qa")
         self.assertEqual(self.state["attempts"][-1]["state"], "failed")
@@ -326,7 +332,7 @@ class Voided(StepCase):
         step = self.step()
         step(HEAD, "before")
         self.server.expire()                          # the lease expired on the server
-        with self.assertRaises(qa_step.LeaseLost):
+        with self.assertRaises(qa_role.LeaseLost):
             step(HEAD, "before")
         self.assertNotIn("qa", self.state)
         self.assertIsNone(step(HEAD, "before"))
@@ -337,7 +343,7 @@ class Voided(StepCase):
         step = self.step()
         step(HEAD, "before")
         self.server.expire()
-        with self.assertRaises(qa_step.LeaseLost):
+        with self.assertRaises(qa_role.LeaseLost):
             step(HEAD, "before")
         self.assertIsNone(step(HEAD, "before"))
         keys = [h["Idempotency-Key"] for (m, p, *_), h in zip(self.server.calls, self.server.headers) if (m, p) == ("POST", "allocations")]
@@ -368,11 +374,11 @@ class Voided(StepCase):
         step(HEAD, "before")
         self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="x")
         self.server.expire()
-        with self.assertRaises(qa_step.LeaseLost):
+        with self.assertRaises(qa_role.LeaseLost):
             step(HEAD, "before")
 
     def test_a_pass_after_a_failed_heartbeat_is_not_taken_even_when_the_delete_then_succeeds(self):
-        for failure in (qa_step.QaError("POST heartbeat: 503 or a cut connection"), 503):
+        for failure in (qa_role.QaError("POST heartbeat: 503 or a cut connection"), 503):
             with self.subTest(failure=failure):
                 self.setUp()
                 step = self.step()
@@ -385,7 +391,7 @@ class Voided(StepCase):
                             raise failure
                         return failure, {}
                     return self.server(method, url, body, token, headers)
-                with self.assertRaises(qa_step.QaError):
+                with self.assertRaises(qa_role.QaError):
                     self.step(http=flaky, run=self.state)(HEAD, "before")
                 self.assertNotIn("verdict", self.state["qa"])
                 self.assertNotIn("DELETE", [m for m, _ in self.server.verbs()])     # the lease was never confirmed
@@ -399,7 +405,7 @@ class Voided(StepCase):
             if broken["on"]:
                 raise RuntimeError("hermes kanban create failed")
             return real(*args)
-        step = qa_step.BoardQa(self.project, self.state_dir, self.state, scenario=CARD, kanban=kanban,
+        step = qa_role.RoleQa(self.project, self.state_dir, self.state, role=role_of(self.project), scenario=CARD, kanban=kanban,
                                      board_task=self.board.board_task, save=lambda s: self.saved.append(json.dumps(s)),
                                      taken=(), http=self.server, qa=self.chosen)
         with self.assertRaises(RuntimeError):
@@ -460,8 +466,9 @@ class Wire(StepCase):
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
-        self.project = Project(name="p", repo="/r", key="acme", allocation_policy=POLICY,
-                               allocation_scope=SCOPE, allocation_resources=RESOURCES, allocations=f"http://127.0.0.1:{self.httpd.server_port}")
+        self.project = Project(name="p", repo="/r", key="acme", stand={
+            "adapter": "allocation_server", "url": f"http://127.0.0.1:{self.httpd.server_port}", "policy": POLICY,
+            "scope": SCOPE, "resources": RESOURCES})
 
     def test_a_whole_step_goes_over_the_wire_in_the_shape_the_server_accepts(self):
         step = self.step(http=allocation_server.http_json)
@@ -474,6 +481,47 @@ class Wire(StepCase):
                           ("POST", "/allocations/a-9/heartbeat"), ("GET", "/allocations/a-9"),
                           ("DELETE", "/allocations/a-9"), ("GET", "/allocations/a-9")])
         self.assertEqual(self.seen[1][2], {})
+
+
+class RoleOfTheStep(StepCase):
+    """The check names its role in the record of its step; a record stored before it did is finished the same way."""
+
+    def test_a_step_names_the_role_in_its_record_and_the_brief_is_the_roles(self):
+        self.assertIsNone(self.step()(HEAD, "before"))
+        self.assertEqual(self.state["qa"]["role"], "qa")
+        self.assertIn("roles/qa.md", self.board.body())
+
+    def test_a_step_stored_without_a_role_is_finished_and_its_lease_is_released(self):
+        self.step()(HEAD, "before")
+        del self.state["qa"]["role"]                    # a record of the code that did not name the role
+        self.board.finish("t_1", verdict="pass", sha=HEAD, evidence="seen")
+        verdict = self.step()(HEAD, "before")
+        self.assertEqual((verdict.outcome, verdict.sha), ("pass", HEAD))
+        self.assertTrue(self.state["qa"]["closed"])
+        self.assertEqual(self.server.alive, set())
+
+    def test_the_local_delivery_makes_its_step_with_the_role(self):
+        from types import SimpleNamespace
+        from singlepane.core import local_delivery
+        tracker = SimpleNamespace(handoff_port=lambda project: None)       # the run is in no group: the port is not read
+        step = local_delivery.step_of(self.project, self.state_dir, self.state, tracker, None, scenario=CARD)
+        self.assertIsInstance(step, qa_role.RoleQa)
+        self.assertEqual(step.role.name, "qa")
+
+    def test_nothing_imports_the_old_qa_step_module(self):
+        import re
+        root = Path(__file__).resolve().parent.parent
+        self.assertFalse((root / "singlepane" / "core" / "qa_step.py").exists())
+        found = [str(path.relative_to(root)) for folder in ("singlepane", "tests") for path in (root / folder).rglob("*.py")
+                 if re.search(r"\bqa_step\b", path.read_text()) and path != Path(__file__).resolve()]
+        self.assertEqual(found, [])
+
+    def test_a_project_whose_roles_have_no_qa_cannot_make_the_live_check(self):
+        from types import SimpleNamespace
+        from singlepane.core import local_delivery
+        project = SimpleNamespace(name="p", roles=SimpleNamespace(roles={}))
+        with self.assertRaisesRegex(qa_role.QaError, "no role `qa`"):
+            local_delivery.qa_role_of(project)
 
 
 if __name__ == "__main__":

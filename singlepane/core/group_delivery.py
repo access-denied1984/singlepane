@@ -22,7 +22,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import handoff, qa_step
+from . import handoff, qa_role
 from .local_delivery import LOCK_WAIT, LockBusy, exclusive, merged_in, message_problems, worktrees
 from ..adapters.github.git_tools import git
 
@@ -365,12 +365,12 @@ def qa_of(repo, branch, head, qa, stage, merged=None):
         raise Stale(f"{branch} is not at {head[:9]} any more: the check is not asked for a head that is gone")
     try:
         verdict = qa(head, stage)
-    except qa_step.LeaseLost as error:
+    except qa_role.LeaseLost as error:
         raise QaLeaseLost(f"the lease of the check of {head[:9]} ran out ({error}): its result is void; the next "
                           "call asks for a new step") from error
-    except qa_step.AllocationOpen as error:
+    except qa_role.AllocationOpen as error:
         raise CheckPending(str(error)) from error
-    except qa_step.QaError as error:
+    except qa_role.QaError as error:
         raise QaBroken(f"the check of {head[:9]} cannot be made: {error}") from error
     if ref_of(repo, branch) != head:
         raise Stale(f"{branch} moved while the check ran; the result is for {head[:9]}")

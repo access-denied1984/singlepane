@@ -51,12 +51,15 @@ elif args[:2] == ["kanban", "unblock"]:
     json.dump(tasks, open(board, "w"))
 '''
 
-def plain_graph():
-    """The shipped `default` roles without the stand's role: the reviewer's `go` delivers. The tests of the mechanisms that
+def plain_graph(with_qa=False):
+    """The shipped `default` roles without the stand's step: the reviewer's `go` delivers. The tests of the mechanisms that
     do not concern the check on a stand (items, review rounds, the merge offer) run on it; the check is tested on the
-    shipped graph itself."""
+    shipped graph itself. `with_qa` keeps the role `qa` in the graph, disabled, so no merge condition waits for it: the brief a delivery's live
+    check is made from (local_delivery.qa_role_of)."""
     shipped = role_data.shipped()[role_data.DEFAULT_PRESET]
     roles = {name: role for name, role in shipped.roles.items() if name != "qa"}
+    if with_qa:
+        roles["qa"] = replace(shipped.roles["qa"], enabled=False)
     roles["reviewer"] = replace(roles["reviewer"], on={**roles["reviewer"].on, "go": "deliver"})
     roles["orchestrator"] = replace(roles["orchestrator"], on={**roles["orchestrator"].on, "accept": "deliver"})
     return replace(shipped, roles=roles)
