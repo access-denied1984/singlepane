@@ -275,3 +275,23 @@ def test_per_head_must_name_steps_of_the_workflow(home):
     home.repository_layer('[workflows.task]\nper_head = ["nonsense"]\n')
     with pytest.raises(settings.SettingsError, match="per_head names 'nonsense'"):
         home.load()
+
+
+def test_passes_and_limits_are_settings(home):
+    found = home.load()
+    assert found.value("roles.reviewer.passes") == ["go"]
+    assert found.value("workflows.task.passes.checks") == ["passed"]
+    assert found.value("workflows.task.limits.merge base") == 3
+    assert found.value("workflows.task.on.merge base: round limit") == {"ask": {"one more try": "merge base", "stop": "end"}}
+
+
+def test_a_role_passes_only_its_own_verdicts(home):
+    home.repository_layer('[roles.reviewer]\npasses = ["approved"]\n')
+    with pytest.raises(settings.SettingsError, match="roles.reviewer.passes names 'approved'"):
+        home.load()
+
+
+def test_a_limit_names_a_step_of_the_workflow(home):
+    home.repository_layer('[workflows.task.limits]\nnonsense = 2\n')
+    with pytest.raises(settings.SettingsError, match="limits.nonsense names a step"):
+        home.load()

@@ -3,7 +3,7 @@
 One file per repository and task: `~/.local/state/singlepane/journal/<repository>/<task>.jsonl` (under `$XDG_STATE_HOME`
 when it is set). An entry is an object; the engine's own are `{step, result, head, source}` (see decide.py), `at` is added
 on append. An append is one `write` of one whole line on a file opened for append, under a lock, so concurrent writers
-never interleave; a reader ignores a last line that is cut short.
+never interleave; a last line cut short is dropped by the next append (under the lock) and ignored by a reader.
 """
 import fcntl
 import json
@@ -27,14 +27,22 @@ class Journal:
         entry = {**entry, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         line = (json.dumps(entry, ensure_ascii=False) + "\n").encode()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            self._cut_torn_tail(fd)
             os.write(fd, line)
             os.fsync(fd)
         finally:
             os.close(fd)
         return entry
+
+    @staticmethod
+    def _cut_torn_tail(fd):
+        """Drop a last line cut short by a crash, so the new line starts clean and no middle line is ever corrupt."""
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            os.ftruncate(fd, os.pread(fd, size, 0).rfind(b"\n") + 1)
 
     def read(self):
         """Every entry, oldest first; [] before the first append."""

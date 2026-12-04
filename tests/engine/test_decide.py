@@ -1,5 +1,6 @@
 """The next step of a workflow, derived from facts and the journal alone (singlepane/engine/decide.py)."""
 import copy
+from dataclasses import replace
 
 import pytest
 
@@ -104,12 +105,62 @@ def test_per_head_comes_from_settings_and_defaults_to_review_checks_owner_yes():
 
 
 def test_a_workflow_whose_per_head_is_only_the_checks_keeps_the_review_on_a_new_head():
-    workflow = Workflow(name="w", steps=WORKFLOW.steps, on=WORKFLOW.on, per_head=("checks",), rounds=WORKFLOW.rounds)
+    workflow = replace(WORKFLOW, per_head=("checks",))
     assert decide(workflow, facts(head="h2"), CHECKED) == Step("checks")
 
 
 def test_the_round_limit_comes_from_the_role_settings():
-    workflow = Workflow(name="w", steps=WORKFLOW.steps, on=WORKFLOW.on, per_head=WORKFLOW.per_head,
-                        rounds={"worker": 3, "reviewer": 1})
+    workflow = replace(WORKFLOW, rounds={**WORKFLOW.rounds, "reviewer": 1})
     journal = EARLY + [e("reviewer", "no_go", "h1")]
     assert decide(workflow, facts(), journal) == Ask("reviewer: round limit", ROUND_LIMIT)
+
+
+def test_which_results_pass_comes_from_settings():
+    assert WORKFLOW.passes["reviewer"] == frozenset({"go"})
+    assert WORKFLOW.passes["checks"] == frozenset({"passed"})
+    strict = replace(WORKFLOW, passes={**WORKFLOW.passes, "reviewer": frozenset({"approved"})})
+    assert decide(strict, facts(), EARLY + [e("reviewer", "go", "h1")]) == Ask("reviewer", {})
+    assert decide(strict, facts(), EARLY + [e("reviewer", "approved", "h1")]) == Step("checks")
+
+
+def test_a_step_with_no_passing_result_in_settings_never_passes():
+    bare = replace(WORKFLOW, passes={})
+    assert decide(bare, facts(head=None), [e("take task", "ok")]) == Ask("take task", {})
+
+
+def test_without_a_round_limit_route_in_settings_the_owner_is_asked_with_no_options():
+    on = {key: value for key, value in WORKFLOW.on.items() if key != "reviewer: round limit"}
+    workflow = replace(WORKFLOW, on=on, rounds={**WORKFLOW.rounds, "reviewer": 1})
+    assert decide(workflow, facts(), EARLY + [e("reviewer", "no_go", "h1")]) == Ask("reviewer: round limit", {})
+
+
+MERGES = [e("merge base", "ok")] * 3
+MERGE_LIMIT = {"one more try": "merge base", "stop": "end"}
+
+
+def test_merge_base_after_a_conflict_has_a_limit_from_settings():
+    assert WORKFLOW.rounds["merge base"] == 3
+    journal = EARLY[:1] + MERGES
+    assert decide(WORKFLOW, facts(conflict=True), journal[:3]) == Step("merge base")
+    assert decide(WORKFLOW, facts(conflict=True), journal) == Ask("merge base: round limit", MERGE_LIMIT)
+
+
+def test_no_conflict_no_merge_base_limit():
+    assert decide(WORKFLOW, facts(), EARLY[:1] + MERGES) == Step("branch")
+
+
+def test_the_owner_answers_the_merge_base_limit():
+    journal = [e("take task", "ok"), e("branch", "ok")] + MERGES
+    stop = journal + [e("merge base", "round limit", None, "owner", answer="stop")]
+    retry = journal + [e("merge base", "round limit", None, "owner", answer="one more try")]
+    assert decide(WORKFLOW, facts(conflict=True), stop) == End("stop")
+    assert decide(WORKFLOW, facts(conflict=True), retry) == Step("merge base")
+
+
+def test_the_conflict_route_and_per_head_are_settings_not_code():
+    bare = Workflow(name="w", steps=WORKFLOW.steps)
+    assert bare.per_head == () and bare.on == {}
+    no_route = replace(WORKFLOW, on={k: v for k, v in WORKFLOW.on.items() if k != "base conflict"})
+    assert decide(no_route, facts(conflict=True), CHECKED) == Step("open PR")
+    elsewhere = replace(WORKFLOW, on={**WORKFLOW.on, "base conflict": "worker"})
+    assert decide(elsewhere, facts(conflict=True), CHECKED) == Step("worker")

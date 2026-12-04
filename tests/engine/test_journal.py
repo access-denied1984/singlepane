@@ -53,3 +53,24 @@ def test_parallel_appends_lose_nothing(tmp_path):
     for thread in threads:
         thread.join()
     assert sorted(int(x["result"]) for x in journal.read()) == list(range(40))
+
+
+def test_an_append_after_a_torn_line_leaves_no_corrupt_line(tmp_path):
+    journal = Journal("r", "t", root=tmp_path)
+    journal.append({"step": "a", "result": "ok"})
+    with journal.path.open("a") as handle:
+        handle.write('{"step": "b", "res')
+    journal.append({"step": "c", "result": "ok"})
+    assert [x["step"] for x in journal.read()] == ["a", "c"]
+    assert all(json.loads(line) for line in journal.path.read_text().splitlines())
+
+
+def test_a_corrupt_middle_line_is_an_error(tmp_path):
+    journal = Journal("r", "t", root=tmp_path)
+    journal.path.parent.mkdir(parents=True)
+    journal.path.write_text('{"step": "a"}\nnot json\n{"step": "c"}\n')
+    try:
+        journal.read()
+    except ValueError:
+        return
+    raise AssertionError("a corrupt middle line was read")
