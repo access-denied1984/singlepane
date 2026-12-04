@@ -162,8 +162,11 @@ class Handlers:
         if found is None:
             return
         project, state_dir, notify, s = found
-        if s["phase"] == "PR_OPEN" and s.get("route_wait"):     # a role the head's reset started finished
+        if s["phase"] == "PR_OPEN" and (s.get("route_wait") or s.get("route_start")):     # a role the head's reset started finished
             self.watch_pr(project, state_dir, s, self.latest(project, notify), notify)
+            return
+        if s["phase"] == "MERGED" and s.get("after_merge"):     # a role of `after_merge` (or its route) finished
+            self.after_merge_step(project, state_dir, s, notify)
             return
         if s["phase"] not in DELIVER_PHASES:
             self.ignore(project, state_dir, s, record)
@@ -178,6 +181,8 @@ class Handlers:
                                    wake_stopped=self.wake_stopped, pick=self.pick)
         if phase != s["phase"]:
             self.changed[s["id"]] = phase
+        if phase == "MERGED":           # a local merge: the roles it owes start now
+            self.after_merge_step(project, state_dir, s, notify)
 
     # ---- run.resume
 
@@ -196,6 +201,8 @@ class Handlers:
             s = kanban_run.load(state_dir, s["id"])
         if s["phase"] in ("PR_OPEN", "PUBLISHED") and kanban_run.pr_url(s):
             self.watch_pr(project, state_dir, s, latest, notify)
+        elif s["phase"] == "MERGED" and s.get("after_merge"):
+            self.after_merge_step(project, state_dir, s, notify)
         elif s["phase"] == "WAITING_OWNER" and s.get("items_waiting"):
             waiting = s["phase"]
             try:
@@ -205,6 +212,8 @@ class Handlers:
                 return
             if phase and phase != waiting:
                 self.changed[s["id"]] = phase
+            if phase == "MERGED":       # the owner settled the result of a role of the merged target: the list goes on
+                self.after_merge_step(project, state_dir, s, notify)
         elif self.wake and s["phase"] == "WAITING_DECISION" and s.get("kind") == "fix" and s.get("ready") \
                 and s.get("woken") != s["ready"] and kanban_run.owner_thread_ids(s):
             try:
@@ -237,7 +246,7 @@ class Handlers:
         except (subprocess.CalledProcessError, OSError, ValueError):
             return
         write = kanban_run.write
-        if info.get("state") == "OPEN" and s.get("route_wait"):
+        if info.get("state") == "OPEN" and (s.get("route_wait") or s.get("route_start")):
             # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
             try:
                 waits = kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
@@ -274,6 +283,8 @@ class Handlers:
         """A merged PR of the run: the run ends `MERGED`, its card moves and the clone follows. Called right after
         our own merge as well, so the clone does not wait for a later pass to see it."""
         write, move = kanban_run.write, kanban_run.move
+        due = kanban_run.after_merge_due(project, s, info.get("baseRefName") or s.get("target"), info.get("headRefOid"))
+        owed = {"after_merge": due} if due else {}
         if projection.applies(project) and not info.get("headRefOid") \
                 and projection.verified_merge({**info, "headRefOid": "-"}, s, (projection.final_target(s), latest)):
             alarms.report(f"{s['id']}: the merged PR shows no head yet, read again by the next sweep")
@@ -281,8 +292,8 @@ class Handlers:
         if not projection.applies(project):
             tracker = self.tracker_for(project)
             slug = config.status_event(project.statuses, "merged") if getattr(tracker, "set_status", None) else None
-            write(state_dir, s, phase="MERGED", step="run_end",       # the debt with the phase: one write
-                  **status_journal.owed_fields(project, "merged", slug))
+            write(state_dir, s, phase="MERGED", step="run_end",       # the debts with the phase: one write
+                  **status_journal.owed_fields(project, "merged", slug), **owed)
             move(project, tracker, s, "merged", state_dir=state_dir)
             self.follow_clone(project, s, info, notify)
         else:
@@ -294,8 +305,28 @@ class Handlers:
             except Exception as error:
                 alarms.report(f"{s['id']}: the merge was not projected, the run stays open for the next sweep ({error})")
                 return
-            write(state_dir, s, phase="MERGED", step="run_end")     # an intermediate stacked merge moves and closes nothing
+            write(state_dir, s, phase="MERGED", step="run_end", **owed)     # a stacked merge in between moves nothing
         self.changed[s["id"]] = "MERGED"
+        self.after_merge_step(project, state_dir, s, notify)
+
+    def after_merge_step(self, project, state_dir, s, notify):
+        """The roles of `merge.after_merge` run on the merged target one by one. What the merge owes is in the run
+        (`after_merge`), so every pass does the one thing that is due: starts the role that is not started, or follows
+        the result of the role (or of the role its route leads to) that is. A failure is told; the next pass repeats."""
+        s = kanban_run.load(state_dir, s["id"])
+        if s["phase"] != "MERGED" or not s.get("after_merge"):
+            return
+        try:
+            if s.get("route_wait") or s.get("route_start"):
+                kanban_run.follow_route(project, state_dir, s, None, self.pick, notify)
+            else:
+                kanban_run.start_after_merge(project, state_dir, s, self.pick, notify)
+        except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+            alarms.report(f"{s['id']}: the roles after the merge not followed: {error}")
+            return
+        phase = kanban_run.load(state_dir, s["id"])["phase"]
+        if phase != "MERGED":
+            self.changed[s["id"]] = phase
 
     def follow_clone(self, project, s, info, notify):
         """After a merge into the target: the clone follows the remote, or the owner hears once why it did not."""
@@ -327,7 +358,7 @@ class Handlers:
         if s["phase"] in ENDED:
             return                      # a write it still owes is made by `hand_back`, after this handler
         if s["phase"] == "MERGED":      # a finished run: only a projection of its merge that still waits is resumed
-            if pending_projection(project, state_dir, s):
+            if pending_projection(project, state_dir, s) or s.get("after_merge"):
                 emit("run.resume", subject_of(s))
             return
         if s["phase"] in DELIVER_PHASES and s.get("tasks"):

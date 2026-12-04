@@ -305,11 +305,15 @@ def last_note(shown):
     return ""
 
 
-def to_owner(state_dir, s, notify, found, why):
+def to_owner(state_dir, s, notify, found, why, **owed):
+    """The run goes to the owner in one write: `owed` (the fields the hand-over settles, such as a cleared
+    `route_start` or the `step`) is stored together with the phase, so an interruption never leaves one without
+    the other."""
     from . import kanban_run
-    s.update(phase="WAITING_OWNER", items_waiting=True, error=why)
-    s.pop("awaiting", None)
-    kanban_run.write(state_dir, s)
+    held = {key: value for key, value in s.items() if key != "awaiting"}
+    kanban_run.write(state_dir, held, phase="WAITING_OWNER", items_waiting=True, error=why, **owed)
+    s.clear()
+    s.update(held)
     names = ", ".join(sorted({i["id"] for i in found["waiting"]}))
     notify(language.say("item_gate_question", ref=s["ref"], title=s["title"], names=names))
     return s["phase"]
@@ -458,8 +462,13 @@ def resume(project, state_dir, s, notify):
         return None
     if found.get("acting") and not (found["open"] or found["unconfirmed"]):
         return None         # the pass above performed or retried what it could; the next tick goes on
+    due = s.get("after_merge") if (s.get("after_merge") or {}).get("owner") else None
     if found["open"] or found["unconfirmed"]:
+        if due:     # the owner's answer is work on the target: its delivery merges again and the roles start over
+            kanban_run.drop_after_merge(project, state_dir, s)
         open_task(project, state_dir, s, found, [], "The owner answered the questions above.")
+    elif due:       # nothing is left to do about the result: the run is merged again and its list goes on
+        s.update(phase="MERGED", after_merge={**{k: v for k, v in due.items() if k != "owner"}, "index": due["index"] + 1})
     elif s.get("kind") == "fix":
         s.update(phase="WAITING_DECISION", awaiting="publish_fixes")
     else:

@@ -53,6 +53,7 @@ approver = "run"                 # github: GitHub's reviews | run: the run's rol
 requires = [["reviewer:go"], ["orchestrator:accept"]]   # OR of AND-groups of role:verdict
 after_push = "keep_if_clean_base_merge"                 # reset | keep_if_clean_base_merge
 on_reset = "reviewer:delta"                             # owner | <role>:delta | <role>:full
+after_merge = []                                        # event roles that run, in order, on the merged target
 
 # The roles of a preset (settings/roles.py reads the format). A machine file's or harness.toml's
 # `[role_presets.<name>.<role>]` replaces the preset of the same name; a project with no preset of its own uses
