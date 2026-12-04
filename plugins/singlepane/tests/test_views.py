@@ -20,8 +20,15 @@ const ROUTES_AREA = 'routes', SIDEBAR_NAV_AREA = 'nav', TRANSCRIPT_DIRECTIVE_ARE
 const STATUSBAR_AREAS = {right: 'status-right'};
 const cn = (...a) => a.filter(Boolean).join(' ');
 const haptic = () => {};
+const SOURCES = {active: 'conn-1', agents: [
+  {connectionId: 'conn-1', connectionKind: 'ssh', profile: 'codex', targetProfile: 'codex', handle: '@codex'},
+  {connectionId: 'conn-1', connectionKind: 'ssh', profile: 'claude-personal', handle: '@c'},
+  {connectionId: 'conn-1', connectionKind: 'ssh', profile: 'down', reachable: false, handle: '@d'},
+  {connectionId: 'local', connectionKind: 'local', profile: 'codex', handle: '@codex-local'}], fail: null};
 const host = {navigate: p => calls.push(['navigate', p]), notify: n => notes.push(n),
-  composer: {submit: (s, text) => { calls.push(['submit', s, text]); return true }}};
+  composer: {submit: (s, text) => { calls.push(['submit', s, text]); return true }},
+  activeConnectionId: () => SOURCES.active, agents: async () => ({agents: SOURCES.agents, sources: []}),
+  openSession: async (id, options) => { calls.push(['openSession', id, options]); if (SOURCES.fail) throw SOURCES.fail }};
 const QUERIES = {};          // queryKey[1] -> data
 const useQuery = o => ({data: QUERIES[o.queryKey[1]], isError: !!QUERIES.__error, refetch() {}});
 const useQueryClient = () => ({invalidateQueries() {}, setQueryData() {}});
@@ -446,3 +453,102 @@ const registered = [];
 PLUGIN.register({rest, register: x => registered.push(x), registerMany: xs => registered.push(...xs)});
 assert.deepEqual(registered.map(r => r.id).sort(), ['chip', 'epic-card', 'limits-chip', 'nav', 'page']);
 ''')
+
+
+OPEN = "find(view(), 'Button', b => b.props.children === 'Open session')"
+KNOWN = "{status: 'known', id: 'S-1', profile: 'codex'}"
+
+
+def test_history_opens_the_exact_stored_session_on_its_owning_connection_and_profile():
+    run(HISTORY + f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {KNOWN}}}), ev('e2', {{session: null}})]}};
+assert.equal({OPEN}.length, 1);                                // only the step with a known session and profile
+assert.deepEqual(calls, []);                                    // rendering opens and sends nothing
+await {OPEN}[0].props.onClick();
+assert.deepEqual(calls, [['openSession', 'S-1', {{route: {{connectionId: 'conn-1', mode: 'remote', profile: 'codex',
+  targetProfile: 'codex'}}, awaitHydration: true, forceResume: true, expectHistory: true}}]]);
+''')
+
+
+def test_two_attempts_of_one_profile_open_their_own_sessions():
+    run(HISTORY + f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {{status: 'known', id: 'S-A', profile: 'codex'}}}}),
+  ev('e2', {{session: {{status: 'known', id: 'S-B', profile: 'codex'}}}})]}};
+const open = {OPEN};
+await open[0].props.onClick(); await open[1].props.onClick();
+assert.deepEqual(calls.map(c => c[1]), ['S-A', 'S-B']);
+''')
+
+
+def test_the_local_connection_is_routed_as_local_and_no_active_connection_means_local():
+    run(HISTORY + f'''
+SOURCES.active = null;
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {KNOWN}}})]}};
+await {OPEN}[0].props.onClick();
+assert.deepEqual(calls[0][2].route, {{connectionId: 'local', mode: 'local', profile: 'codex', targetProfile: 'codex'}});
+''')
+
+
+def test_a_step_without_a_trusted_session_or_profile_has_no_button_and_says_why():
+    run(HISTORY + '''
+const cases = [[null, null], [{status: 'missing', id: null, profile: 'codex'}, 'session missing'],
+  [{status: 'ambiguous', id: null, profile: 'codex'}, 'session ambiguous'],
+  [{status: 'known', id: 'S-1', profile: null}, 'profile not recorded']];
+for (const [session, why] of cases) {
+  QUERIES.history = {...PAGE1, next: null, events: [ev('e1', {session})]};
+  slots = []; view(); find(view(), 'Button', b => b.props.children === 'Details')[0].props.onClick();
+  assert.equal(find(view(), 'Button', b => b.props.children === 'Open session').length, 0);
+  if (why) assert(text(view()).includes(why), text(view()));
+}
+assert.deepEqual(calls, []);
+''')
+
+
+def test_a_profile_the_connection_does_not_serve_is_never_replaced_by_the_same_name_elsewhere():
+    run(HISTORY + f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {{status: 'known', id: 'S-1', profile: 'down'}}}})]}};
+await {OPEN}[0].props.onClick();
+assert(text(view()).includes('not available on this gateway'), text(view()));
+SOURCES.active = 'conn-2';       // serves nothing: the local profile also named codex must not be used
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e3', {{session: {KNOWN}}})]}};
+await {OPEN}[0].props.onClick();
+assert.deepEqual(calls, []);
+assert(text(view()).includes('not available on this gateway'), text(view()));
+''')
+
+
+def test_an_open_that_fails_or_is_unsupported_keeps_the_step_and_opens_no_other_chat():
+    run(HISTORY + f'''
+QUERIES.history = {{...PAGE1, next: null, events: [ev('e1', {{session: {KNOWN}}})]}};
+SOURCES.fail = new Error('Timed out loading S-1');
+await {OPEN}[0].props.onClick();
+const t = text(view());
+assert(t.includes('Could not open the session: Timed out loading S-1') && t.includes('attempt'), t);
+assert.deepEqual(calls.map(c => c[0]), ['openSession']);        // no navigate, no new chat, no submit
+delete host.openSession;
+await {OPEN}[0].props.onClick();
+assert(text(view()).includes('This Desktop cannot open a stored session'), text(view()));
+assert.deepEqual(calls.map(c => c[0]), ['openSession']);
+''')
+
+
+def test_a_stale_selection_does_not_report_over_the_newer_one():
+    run(HISTORY + '''
+QUERIES.history = {...PAGE1, next: null, events: [ev('e1', {session: {status: 'known', id: 'S-1', profile: 'codex'}}),
+  ev('e2', {session: {status: 'known', id: 'S-2', profile: 'codex'}})]};
+let release; const gate = new Promise(r => { release = r });
+let n = 0;
+host.openSession = async (id) => { calls.push(['openSession', id]); if (n++ === 0) { await gate; throw new Error('Session open was superseded by a newer selection.') } };
+const open = find(view(), 'Button', b => b.props.children === 'Open session');
+const first = open[0].props.onClick();
+await open[1].props.onClick();
+release(); await first;
+assert(!text(view()).includes('superseded'), text(view()));
+assert.deepEqual(calls.map(c => c[1]), ['S-1', 'S-2']);
+''')
+
+
+def test_the_history_code_sends_nothing_and_opens_no_new_chat():
+    start, end = JS.index("function HistoryEvent"), JS.index("// choose a subject")
+    for bad in ("composer", "navigate(", "newChat", "submit"):
+        assert bad not in JS[start:end], bad

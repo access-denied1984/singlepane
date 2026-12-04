@@ -592,12 +592,29 @@ const flat = (value) => typeof value === 'object' && value !== null ? JSON.strin
 
 function sessionText(session) {
   if (!session) return null
-  return session.status === 'known' ? `session ${session.id}` : `session ${session.status}`
+  if (session.status !== 'known') return `session ${session.status}`
+  return session.profile ? `session ${session.id} · profile ${session.profile}` : `session ${session.id} · profile not recorded`
 }
 
-function HistoryEvent({ event, open, focused, onToggle }) {
+// The route of a recorded session: the gateway this plugin is served from and the profile that ran it, taken from the
+// Desktop's own agent roster. A profile that roster does not list (or marks unreachable) on this gateway is refused;
+// it is never looked up by name on another connection.
+async function sessionRoute(session) {
+  if (typeof host.openSession !== 'function' || typeof host.agents !== 'function') return { error: 'This Desktop cannot open a stored session.' }
+  const connectionId = (typeof host.activeConnectionId === 'function' && host.activeConnectionId()) || 'local'
+  const roster = await host.agents()
+  const agent = (roster?.agents ?? []).find(a => a.connectionId === connectionId && a.profile === session.profile && a.reachable !== false)
+  if (!agent) return { error: `Profile ${session.profile} is not available on this gateway.` }
+  return { route: { connectionId, mode: agent.connectionKind === 'local' ? 'local' : 'remote', profile: agent.profile,
+    targetProfile: agent.targetProfile || agent.profile } }
+}
+
+let openGeneration = 0   // the newest click owns the report; an older open that ends later says nothing
+
+function HistoryEvent({ event, open, focused, notice, onToggle, onOpen }) {
   const url = safeUrl(event.details?.url)
   const rows = Object.entries(event.details ?? {}).filter(([, v]) => v !== null && v !== undefined)
+  const openable = event.session?.status === 'known' && !!event.session.id && !!event.session.profile
   return jsxs('li', { 'aria-current': focused ? 'true' : undefined,
     className: cn('flex flex-col gap-1 border-b border-(--ui-stroke-secondary) py-2 text-sm last:border-0', focused && 'bg-(--ui-accent-subtle)'),
     children: [
@@ -605,7 +622,9 @@ function HistoryEvent({ event, open, focused, onToggle }) {
         jsx('span', { className: muted + ' w-40 shrink-0', children: event.at ?? 'no time recorded' }),
         jsx('span', { className: 'font-medium', children: event.kind }),
         jsx('span', { className: 'flex-1 truncate ' + muted, children: eventSummary(event) }),
+        openable && jsx(Button, { size: 'sm', variant: 'outline', onClick: () => onOpen(event), children: 'Open session' }),
         jsx(Button, { size: 'sm', variant: 'ghost', 'aria-expanded': open, onClick: onToggle, children: open ? 'Hide details' : 'Details' })] }),
+      notice && jsx('div', { className: muted, role: 'status', children: notice }),
       open && jsxs('div', { className: 'flex flex-col gap-1 pl-2', children: [
         ...rows.map(([k, v]) => jsx('div', { className: muted, children: `${k}: ${flat(v)}` }, k)),
         sessionText(event.session) && jsx('div', { className: muted, children: sessionText(event.session) }, 'session'),
@@ -621,6 +640,7 @@ function HistoryView({ kind, project, reference, question }) {
   const [more, setMore] = useState([])
   const [open, setOpen] = useState({})
   const [problem, setProblem] = useState(null)
+  const [notice, setNotice] = useState(null)
   const data = first.data
   if (first.isError) return jsx('div', { className: muted, children: 'History could not be read.' })
   if (!data) return jsx('div', { className: muted, children: 'loading…' })
@@ -635,13 +655,27 @@ function HistoryView({ kind, project, reference, question }) {
     else if (r.error === 'stale_cursor') setProblem('The history changed while you were reading it. Reload to see it from the start.')
     else setProblem(`Could not load more: ${r.error}`)
   }
-  const reload = () => { setMore([]); setProblem(null); client.invalidateQueries({ queryKey: [ID, 'history'] }) }
+  // explicit click only: open the stored dialogue itself; a refusal or failure is shown on its step and opens nothing else
+  const openSession = async event => {
+    const mine = ++openGeneration
+    const say = text => { if (mine === openGeneration) setNotice({ id: event.id, text }) }
+    say(null)
+    try {
+      const found = await sessionRoute(event.session)
+      if (found.error) return say(found.error)
+      await host.openSession(event.session.id, { route: found.route, awaitHydration: true, forceResume: true, expectHistory: true })
+    } catch (error) {
+      say(`Could not open the session: ${error?.message ?? error}`)
+    }
+  }
+  const reload = () => { setMore([]); setProblem(null); setNotice(null); client.invalidateQueries({ queryKey: [ID, 'history'] }) }
   return jsxs('div', { className: 'flex flex-col gap-2', children: [
     jsx('div', { className: 'text-sm', children: `${KIND_NAMES[kind]} ${project} #${reference}: ${data.total} event${data.total === 1 ? '' : 's'}${data.complete ? '' : ', some data is missing'}` }),
     ...(data.incomplete ?? []).map((m, i) => jsx('div', { className: muted, children: `Missing: ${m.source} (${m.reason})` }, `m${i}`)),
     data.focus && jsx('div', { className: muted, children: `Showing from question ${data.focus.question}` }),
     events.length === 0 && jsx('div', { className: muted, children: 'No events recorded.' }),
     jsx('ul', { className: 'flex flex-col', children: events.map(e => jsx(HistoryEvent, { event: e, open: !!open[e.id], focused: focus.has(e.id),
+      notice: notice?.id === e.id ? notice.text : null, onOpen: openSession,
       onToggle: () => setOpen(o => ({ ...o, [e.id]: !o[e.id] })) }, e.id)) }),
     problem && jsxs('div', { className: 'flex items-center gap-2 text-sm', children: [jsx('span', { children: problem }),
       jsx(Button, { size: 'sm', variant: 'outline', onClick: reload, children: 'Reload' })] }),
