@@ -31,6 +31,11 @@ PR branch. Once the board task is done and the project check passes, the push, t
 request go out by themselves and the owner gets one line; a thread the writer left undecided waits for the
 orchestrator, which records its verdict and runs `singlepane kanban publish <run>`.
 `singlepane kanban list [--json]` lists the runs (the singlepane desktop plugin reads it); `show <run>` prints one.
+`singlepane kanban history <project> <N>` prints the card's ordered history as JSON, read-only (`singlepane/core/task_history.py`): board attempts, review requests and returns, completions, sessions, checks, PR, merge and QA verdicts, each with a stable id, evidence and safe details. Fix and sync runs join only by their saved PR URL, board tasks by task id, sessions by board, task and run; a missing or ambiguous source is listed under `incomplete`.
+
+`singlepane history task|review <project> <number> [--after CURSOR] [--limit N] [--question ID]` prints one page of the read-only history of a card (the events above) or of a colleague PR review (`singlepane/adapters/github/review_history.py`: each registered draft and its outcome, with the session that registered it when the launcher named one). It answers `{"ok": false, "error": ...}` for a project the machine does not have (`unauthorised_subject`), a card or PR with no record (`unknown_subject`), a cursor over a history that changed before it (`stale_cursor`), a cursor or limit that is not valid, and a question no event carries (`question_not_found`). A task question is a board block (its event id); a review question is the approval key `harness:post_review:<pr>@<head>`. Text is cleaned of control characters and capped. Nothing is written, sent or run; the Desktop plugin shows it under `GET /api/plugins/singlepane/history/<kind>/<project>/<number>` in the History tab. A step whose session is `known` and names the profile that ran it shows an **Open session** button. A click calls the stock Desktop `host.openSession(id, {route, awaitHydration, forceResume, expectHistory})` with the route `(connection serving the plugin, profile)` taken from the Desktop's agent roster; the plugin API is served by the gateway that owns the board, so that connection is the owner of the stored dialogue. A profile the roster does not list as reachable on that connection (a remote profile whose name also exists locally included) answers "not available on this gateway" on the step and opens nothing. A step with a missing or ambiguous session, or a session without a recorded profile (every colleague review today), has no button and says why under Details. A failed or unsupported open shows its reason on the step; a newer click owns the report. The button never sends a message and never starts a new chat.
+
+`singlepane discussion task|review <project> <number>` prints the draft of a separate discussion with an orchestrator about a card or a colleague PR review as JSON, read-only (`singlepane/core/discussion.py`): `{ok: true, profile, source, subject, starter}`. The profile is the project's `discussion_profile` (its file in the config repository or the machine file), else the machine file's top-level `discussion_profile` (`source` says which); a name is a plain Hermes profile name. It answers `{"ok": false, "error": ...}` with the reason for a project the machine does not have (`unauthorised_subject`), a subject the history cannot read (`unknown_subject`), no profile anywhere (`no_profile`, the detail names the setting) and a profile name that is not valid (`bad_profile`); the active conversation is never a fallback. The starter is one short sentence naming the subject; nothing of the history is copied into it. The Desktop plugin serves it under `GET /api/plugins/singlepane/discussion/<kind>/<project>/<number>` and shows **Discuss with the orchestrator** in the History tab, with or without an orchestrator in that history. A click (one at a time: a rapid double click makes one draft) resolves the profile in the Desktop's agent roster on the connection serving the plugin (a profile it does not list as reachable there opens nothing and says so), calls `host.newChat(route)` for a fresh draft, and places the starter with `host.composer.setDraft('new', starter)` only when `getDraft('new')` reads it back; otherwise the starter is shown to copy. Nothing is sent, no existing chat is touched, no run or board file is written.
 
 Roles: `roles/worker.md`, `roles/reviewer.md` and `roles/qa.md`, section "On the Hermes Kanban board"; a profile reads the role
 its card names for it. A pool is a `[pools.<name>]` table in `harness.toml` with `profile = "<Hermes profile>"`; a
@@ -47,15 +52,33 @@ Rules that answer observed failures:
 - The round limit is code: the shell hook `singlepane/core/review_cap.py` (`pre_tool_call`, matcher
   `kanban_request_changes`, in every worker profile) allows the task's rounds of changes (the project's reviewer role
   `round_limit`, written into the task body as `Review round limit: N`) and then tells the reviewer to complete the
-  task: GO, or `metadata.verdict = "escalate"` with its open findings. No role blocks its board task to reach the
-  orchestrator. `kanban_run.deliver` sees the escalation on the done task and wakes the orchestrator once (kind
-  `review_limit`); it decides each finding with `singlepane kanban decide <run> --fix N --accepted N --separate N`:
-  fix now is a new worker task with those findings (as often as the reviewer escalates; the new task carries the roles, the diff from the run's base commit and the languages), accepted and separate-card findings go on to
-  the PR Notes. The done task is never unblocked or reopened. The wake text is self-contained (the command and
-  the rule that the task is done); the entry for `review_limit` is owned by this repository
-  (`defaults/orchestrator/review_limit.md`) and `singlepane install` and every `singlepane doctor` pass install it into the
-  orchestrator skill in place of the old block-based entry (the previous file stays beside it as
-  `SKILL.md.before-review-limit`).
+  task: GO, or a verdict of the role's list with its open findings (`escalate` in the `default` preset). Where a
+  verdict leads is the workflow's `[roles]` table (`defaults/workflow.toml`): a role's `on.<verdict>` names a role,
+  `deliver`, `end` or `owner`. No step blocks a board task. A `route` role (the `orchestrator` of `default`) runs on a
+  board task of its own that `kanban_run.deliver` creates from the previous result: the run, the previous result and
+  its findings are in the body, and the role completes it with `metadata.verdict`. `owner` opens an owner item and
+  the run waits for the owner; `deliver` goes on to the PR with the findings in its Notes; a role target starts that
+  role's task (the writer gets a new task with the findings). A completion of the writer or the reviewer without a
+  verdict of its role (none, or one its list lacks) is a failed attempt: the role runs again until its `round_limit`,
+  then its `on_limit` target; a completion with only `approved_commit` is the reviewer's first positive verdict. The
+  owner's item carries a question: the answer resumes the run (`item_gate.resume`). A verdict is stored as a decision on
+  the head it was given for (`metadata.head`, else the worktree's HEAD), which is what `merge.requires` reads; a role's
+  `pool_rule` picks its profile (`least_busy` leaves nobody out, `other_account` leaves out the writer's pool). A card
+  run starts with the first two enabled chain roles; the roles after them, `route` roles and `event` roles start where
+  a verdict or an event names them (the merge condition's `on_reset` is an event today). `core/blocked_hook.py` reacts
+  only to blocks made outside the process.
+- A result may change cards: `metadata.card_edits` is a list of `{"op": ...}` tables, written through the tracker port
+  (`core/card_edits.py`; any role may return them): `narrow {card, title?, body}`, `create {title, body, labels?,
+  blocked_by?, queue?}`, `link {card, blocked_by: [card]}`, `close {card, reason: completed | not_planned}`. A role's
+  `requires_edits` lists, per verdict, the operations the verdict needs; in `default` `separate_card` needs a `create`
+  and `split_done` a `narrow` and a `create`, and a result without them is a failed attempt (retried until
+  `round_limit`). A `create` that names no `blocked_by` or `queue` takes the project's `card_edits.blocked_by`
+  (`current`, the card of the run, or `none`) and `card_edits.queue` (`after_current`, `end` or `none`: the place in
+  the owner's queue). `split.mode` (`ask` by default, or `auto`) says whether the edits wait for the owner's Yes
+  (`approvals.gate`, action `split`) or are written at once.
+- A worker that finds its card too big finishes with the verdict `split`; in `default` it leads to the `architect`
+  role (a `route` role, `defaults/roles/architect.md`), whose `split_done` or `refuse_split` leads back to the worker.
+  Nothing blocks a board task for a split.
 - Deterministic checks (lint, types, affected tests) run before any model review.
 
 ## Cards that start by themselves
@@ -70,6 +93,52 @@ handler starts what `queue_rule.next` picks, reserving through the store's lock,
 project's `max_active`. Until a layer sets `[queue] kinds`, the owner's `policy.priority` of `controls.json` is the kind
 order. A project whose events wait on a lock another process holds, or that has reached its limit, leaves the others
 starting.
+
+Colleagues' work is detected into the same store (`singlepane/core/queue_sources.py`) when `sources` names the kind,
+and started when `kinds` lets it (`LAUNCHERS` of `cli.py`, one launcher per kind). `colleague_review`: one entry per head of an open PR of a colleague,
+ref `<PR>@<full head SHA>`, so a head is never queued twice. The project's `[colleague_review]` workflow table sets
+`select` (`requested_reviewer`, the default: the owner is a requested reviewer | `any_open_pr` | `team`: a requested team
+the owner belongs to; his own PRs, a bot's and drafts are never taken) and `on_head_change` (`supersede`, the default: the
+queued entry of a PR is replaced by the one of its new head | `keep`: the old one stays and the new one is added).
+`comment_reply`: one entry per comment written to the owner (the rules of `comments_to_me`), ref
+`<number>#<comment id>` (`#r<id>` for a review comment); the first pass of a project only sets the starting point
+(`comment-replies.json` in its state directory).
+A started `colleague_review` entry is a review run on the Hermes board like a fix (`kanban_run.review_pr`): it holds a slot
+and the account of its profile (`[colleague_review] profile`, else the least busy eligible account as for a card; a pinned
+profile still has to be open, allowed to work and below its concurrency, or the start fails), its role text is the file
+`[colleague_review] role` names in the config repository (empty: the prompt of the cron job `pr-review-colleagues`), and the
+agent registers its draft with `review-draft --run <run id>` and the full head SHA; the tick asks the owner and posts after the Yes as
+before (approval `post_review`). The run ends only when its own draft is registered and live (waiting for the owner's
+answer, or answered): a finished board task with no such draft, one whose draft the cron job registered, or one dropped
+unanswered (an unreadable draft, a head that moved) waits for the owner.
+The cron job `pr-review-colleagues` and the entries review the same heads, so only one of them is on. `singlepane queue
+adopt colleague-reviews` moves a machine over once (`singlepane/core/queue_adopt.py`): it pauses the job and reads back
+that it is `paused`, then names `colleague_review` in `[queue] sources` of the machine file (read back through a fresh
+load), then removes the job. A crash before the read-back leaves the source off; a crash after it leaves the job paused
+and the next run finishes. A pause that does not read back, an unreadable jobs file, or a review role text that cannot be read (a `role` file that
+is missing, or an empty `role` while the job has no prompt) stop the command with exit 1 before anything is changed. An
+empty `role` means the job's prompt is the role text: the command saves the prompt unchanged as
+`colleague-review-role.md` beside the machine file and names it as `role`, so the removal loses nothing. A project
+that sets its own `sources` (in the machine file or in the config repository) keeps its other sources and gets
+`colleague_review` added in a machine override; a multi-line `sources` array is replaced whole. A second run on an adopted machine does
+nothing and says so. Pending drafts in the review drafts file are kept and are posted after the owner's Yes as before.
+Before the move, and for a machine that has the job: while a project
+names `colleague_review` in its `[queue] sources`, its entries do the review and the cron job stays paused: the switch
+`review_colleagues` resumes the job only for a project that does not name the kind, every tick pauses a job that is on
+while nobody wants it (it never resumes one the owner paused), and a `colleague_review` start pauses it first and fails
+when the pause did not take, before the head is claimed. The job is one for all projects: while any project keeps its reviews
+with it (the job on for that project, the kind not in its `sources`), the job stays on and the entries of every other project
+fail their start (the alarm names it) and are tried again; the project on the cron job keeps working. A head is taken once besides: a start claims it (`claims.json`
+beside the pending drafts, under a lock) and is refused when a live draft of the head is registered, when the cron job
+already writes its draft files (`<PR>-<sha>.md|.json`), or when another start holds it; the run's own draft files are
+`<PR>-<sha>-board`. The one overlap left is a cron run that was already going when the owner named the kind in `sources`:
+its draft replaces the run's pending one, so the owner is asked once. A draft whose project has `review_colleagues`
+switched off after it was written stays pending and unasked until the switch is on again. A start that stopped before its board task exists is finished by the next one. The entries of a kind start only while the
+job of that kind is on (`pr_fixes`, `review_colleagues`, `comments_to_me`); off, they stay queued.
+A started `comment_reply` entry pins its comment through `comments_to_me.corkboard_pin` (no agent, no slot; a failed
+`hermes corkboard add` fails the start and the entry is tried again). The job `comments_to_me` pins only the tracker's
+notifications: the comments on GitHub are pinned by the entries alone, so `comment_reply` is one of the default `sources`
+(a project that lists `sources` itself must name it to keep these pins). The pin key is the comment's id, so a comment is pinned once.
 
 `singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
@@ -140,11 +209,54 @@ replaced by it, which is how a production project is enabled (a machine-file cha
   in the machine file (all five or none). These keys are the old form: the stand of the step is a `stand` table with the
   adapter's name (`adapter = "none"` or `"allocation_server"`) and its options (`url`, `token_file`, `policy`, `scope`,
   `resources`); when it is present the old keys are ignored.
+  The lease of the stand is kept by the port layer (`ports/stand_leases.py`), not by the step: it is stored on the run
+  attempt as `{idempotency_key, state: requested | allocated | released | unconfirmed, lease_id?, lease_until?, head}`, the
+  key and `requested` before the allocation request and the answer after it, so a restart repeats an unanswered request
+  under the same key and asks the stand for the status of a stored lease (active: used again; gone: released, then a new
+  key; unknown: routed). A release is `released` only on the stand's read-back; an unconfirmed one stays recorded and is
+  routed once. Both go to the workflow target `[workflow.stand] on_unknown` (`owner`, the default and only value now:
+  an open owner item of the run with the lease evidence, closed when the stand confirms the release).
 - `harness/tests/live/rehearse_local_delivery.py <sandbox repo API> <token file>` rehearses all of it on a throwaway
   loopback Forgejo and a temporary Git repository with a bare `origin`, with readback of the merge, the status, the
   journal and the remote's refs (it refuses a non-loopback API).
 - A tracker plugs in by `handoff_port(project)` (`look`, `claim`, `release`, `finish`; `forgejo_local.py` is the Forgejo
   adapter, independent of the planning adapter); a tracker without it cannot run a local delivery.
+
+## Delivery grouping
+
+Whether the cards of an epic are delivered as a group is a workflow setting (`singlepane workflow show`; layers as for the
+other workflow keys: the shipped preset, `[defaults.workflow]`, the project's `[workflow]`):
+
+- `[workflow.delivery] grouping = "epic" | "none"` (default `epic`). `epic`: a member attempt is merged into the epic's
+  group branch. `none`: one card per delivery; no group, no group branch (`local_delivery.batch_of` returns no batch).
+- `[workflow.grouping] order = "epic" | "number"` (default `epic`): the order members merge into the group branch, the
+  epic's order (its blockers, ties by number) or the card number. A member whose earlier open member is not in the group
+  yet waits; a closed member does not hold the next. With `number`, blockers among the open cards that contradict the
+  card numbers would make the members wait for each other, so such a group is refused before any merge (a closed
+  blocker is not compared): keep the two in agreement. The open card last in the merge order delivers the group.
+
+The member merge (`group_delivery.merge_member`, run by `local_delivery.merge_into_group`) takes the group's own lock
+(`<git-common-dir>/group-locks/group-<branch>.lock`), then: the group head must be an ancestor of the member's head and
+equal to the expected head when the caller names one; the ref moves by `update-ref <ref> <new> <old>`, so a head that moved
+meanwhile moves nothing; membership is read back from the ref (`in_group`); no status is written. A member of another group
+and a group whose branch is checked out in a worktree are refused. A group head that went ahead of the member goes back to
+the member's worker as a merge of the group branch into the member's branch.
+
+The group head is delivered by its last card (the open card last in the merge order) through the ordinary
+`kanban_run.deliver`, from its worktree on the group branch, once every other member is in the group or closed
+(`local_delivery.group_problems`): the commits above the target carry a member's `Task:` line; the project check runs
+once on the head; `[merge] requires` is read on the group head like on a PR head (`local_delivery.group_condition`,
+`approver = run`: a result counts for the head it names, a head that moved gets `after_push` and `on_reset` once); the
+project's table of deliveries decides `plain`, `before` (the step `qa` on the head, the merge after its `pass`) or
+`after` (the owner's Yes before the merge, the step after it) for the whole group (a QA block of the epic or any card).
+The merge is one `--no-ff` merge of the checked SHA under `integration.lock`, with the group ref read again inside it: a
+ref that moved merges nothing and the new head is checked. A negative result of a checking role (not the writer or the
+reviewer, whose results are routed when their board task is read) follows that role's `on.<verdict>` route with the group
+head and its cards as findings, once per result. After the merge the roles of `merge.after_merge` run as for any run, and
+the cards are finished in the group's order (`local_delivery.settle_group`): each member's status goes through the
+journal of the member's own run and is read back, the run of a member whose card reads back closed ends `MERGED`, and a
+stop in the middle is finished by the next pass from Git and the tracker (the head found merged, only the missing
+statuses written, no second merge or check); a merge that awaits its step `qa` finishes the cards after the step passes.
 
 ## Local delivery of a batch
 
@@ -160,14 +272,14 @@ A project that does not deliver locally never sees it, and a production project 
 - Start (`local_delivery.batch_of`, before any claim or worktree). A member's worktree is cut from the batch branch's
   head (the branch is created from the target when it is missing), not from the target. The last member works in a
   worktree on the batch branch itself (no `-b`); a failed start never deletes that branch.
-- Sweep, a member (`local_delivery.deliver_batch`, `batch_delivery.integrate_member`). The commits above the batch branch
-  carry `Task: <ID> #<N>`; there is no project check; under `integration.lock` the merge is `commit-tree` and
+- Sweep, a member (`local_delivery.deliver_member`, `group_delivery.merge_member`). The commits above the batch branch
+  carry `Task: <ID> #<N>`; there is no project check; under the group's lock the merge is `commit-tree` and
   `update-ref <ref> <new> <old>` (a head that moved moves nothing); a batch that went ahead goes back to the worker as a
   merge of it into the task branch; the member counts as in only after the readback of the ref (`in_batch`). The run ends
   `IN_BATCH` and keeps its claim.
-- Sweep, the last member (`batch_delivery.deliver`). The project check runs once per head on the batch head; the merge into
+- Sweep, the last member (`kanban_run.deliver`, `local_delivery.integrate`). The project check runs once per head on the batch head; the merge into
   the target is one `--no-ff` merge of the tested SHA under the lock with the batch ref and the main tree checked again
-  inside it (clean, on the target); then `merged` on every member, each read back (`settle_members`). Mode by the
+  inside it (clean, on the target); then `merged` on every member, each read back (`local_delivery.settle_group`). Mode by the
   runbook's table, with the paths of the project's `deliveries` table (`*.md` never counts): no QA block in any card →
   `merged`; a QA block and a changed delivery path → the step `qa` on the batch head after the final tests, the merge only
   after its `pass` for that head; a QA block and no delivery path → one `approvals.gate` question (action `merge`,
@@ -192,7 +304,7 @@ A project that does not deliver locally never sees it, and a production project 
   loopback Forgejo and a temporary Git repository with a bare `origin`, through the public commands only (`tick
   --dry-run --json`, `kanban start`, `kanban sweep`, `kanban show`): a preview project that never starts, and a plain
   batch with a status that fails after the merge (it refuses a non-loopback API). The live-check modes are covered by the
-  unit tests (`test_local_batch_delivery.py`, `test_batch_strategy.py`, `test_qa_step.py`) on fakes of the board and
+  unit tests (`test_batch_strategy.py`, `test_group_delivery.py`, `test_qa_step.py`) on fakes of the board and
   the server.
 
 ## Cutover of a project to the queue
@@ -204,7 +316,7 @@ a production project's `projects/acme.toml` stays `preview`; the machine file re
 `controls.json` and the work mode; nothing else changes.
 
 - Back to the manual path: take the project's queue intents out of the queue store (`singlepane controls set '{"queue": [...]}'`, or `singlepane stop`) and wait for the
-  active runs (`singlepane kanban list`) or stop them (`singlepane stop-all`, `singlepane start` to resume); the cards, the
+  active runs (`singlepane kanban list`) or stop them (`stop.running = "stop"` and `singlepane stop`); the cards, the
   claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,
   `kanban sweep`). A project of another delivery keeps its own path.
 - The push rules of a hook: `singlepane project-setting <project> remote` prints the remote's name (an empty line: none, a
@@ -224,9 +336,10 @@ printed and never stops a run; a tracker without `set_status` is skipped.
 
 A blocked board task fires the shell hook `kanban_task_blocked` (`singlepane/core/blocked_hook.py`), which wakes an
 agent with the skill `harness-orchestrator` through the gateway's webhook route `kanban-blocked`, with the kind of
-block (`question`, `repeat`); a reviewer's escalation at the review limit wakes it through the same route with the
-kind `review_limit`, from the completed task, not from a block. The agent answers the technical questions of writers, decides open
-review findings, gives a card it cannot finish to another account and unblocks it; splitting a card is the
+block (`question`, `repeat`): only blocks made outside the process reach it, since no role blocks its task. The open
+findings of a reviewer at the review limit go to the `orchestrator` role, a board task of its own that ends with a
+verdict. The agent answers the technical questions of writers, gives a card it cannot finish to another account and
+unblocks it; splitting a card is the
 architect's; the owner gets a message only for product meaning, money, keys or infrastructure. A run that crashed (a gateway restart) is
 restarted by `deliver` up to 3 times without any agent. `deliver` never forwards an agent's own question to the owner.
 
@@ -244,7 +357,10 @@ base = the parent's PR branch and the line `Stacked on <parent PR url>` in its t
 ## Limits
 
 `singlepane status [--json]` reads every pool's windows from the provider and says whether it is open (an endpoint pool shows `up` or `down` instead of percents), without
-spending a model turn:
+spending a model turn. `--json` is `{"pools": [...], "runs": [...]}`: `runs` has one row per live run
+`{run, project, card, step, since, expect, attempt}` (the step the run's record holds, what it waits for, its last
+attempt), and `status` prints a line for each. While no agent works on a run, its last board task's title starts with
+`[<step>]` (for example `[merge_wait] SP-21 ...`); the prefix goes when an agent starts or the run ends.
 
 - Claude Code: `CLAUDE_CONFIG_DIR=<account> claude -p "/usage" --output-format json`; parse "Current session:
   N% used" (5 hours) and "Current week (all models): N% used".
@@ -339,7 +455,7 @@ with such a comment after its latest block, and the worker reads the answer.
 ## Owner controls
 
 `controls.json` (machine file, not git) holds what the singlepane tab sets (the owner's queue lives in the queue store; `doctor` reports a `queue` key still left in the file): the jobs the agents do by
-themselves (`review_colleagues` is the cron job `pr-review-colleagues`, paused and resumed with the switch;
+themselves (`review_colleagues` switches the `colleague_review` entries of the queue; on a machine that still has the cron job `pr-review-colleagues` it is also paused and resumed with the switch unless the project's `sources` name `colleague_review`, then it stays paused, and `queue adopt colleague-reviews` removes it;
 `pr_fixes`, `comments_to_me`, `stack_sync`) and per action `ask` or `auto` (merge, post a review, publish fixes,
 open a PR, move a card). `ask` pins a Yes/No question on the corkboard and the action waits for the next pass
 after his answer (`singlepane/core/approvals.py` reads the answer from corkboard's database); wired so far: opening
@@ -351,10 +467,10 @@ push; never a rebase or a force push. A conflict or a failing check becomes a bo
 (`kanban_run.sync_pr`, kind `sync`), pushed once checked. An approved PR is synced only when GitHub needs it
 (behind a base that requires it, or in conflict).
 The job `comments_to_me` (`singlepane/adapters/github/comments_to_me.py`, each `tick`, also while paused: it only reads) pins
-on the corkboard what people write to the owner: a GitHub mention, a comment on his PR or issue, a reply to his
-review comment (a review comment on his PR stays with `pr_fixes` while that is on), and the tracker's comment and
-mention notifications. The first pass only sets the starting point.
-Reviews of colleagues' PRs (job `review_colleagues`, the cron `pr-review-colleagues`): the agent writes a draft
+on the corkboard the tracker's comment and mention notifications. What people write to the owner on GitHub (a mention, a
+comment on his PR or issue, a reply to his review comment; a review comment on his PR stays with `pr_fixes` while that is
+on) is pinned by the `comment_reply` entries of the queue. The first pass only sets the starting point.
+Reviews of colleagues' PRs (job `review_colleagues`: the `colleague_review` entries of the queue, or the cron `pr-review-colleagues` until the machine is adopted): the agent writes a draft
 (`.md` to read, `.json` to post) and registers it with `singlepane review-draft`; each tick asks the owner through
 the approval `post_review` (`singlepane/adapters/github/colleague_reviews.py`). A Yes posts exactly the draft at the head it
 was written for; a No drops it; a moved head drops it unposted until the next review.
@@ -365,9 +481,11 @@ project repository's events with `If-None-Match`; an unchanged feed answers 304,
 rate limit, and a changed one runs `singlepane hook board-done` (one tick under its lock). The interval is GitHub's
 `X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and
 spent the limit. Stop it with `systemctl --user disable --now harness-watch`.
-`singlepane stop` pauses new cards; `singlepane stop-all` also blocks every live board task with
-the owner's reason (no corkboard pin, no orchestrator wake-up) and `singlepane start` resumes exactly those and the
-mode before the stop. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
+`singlepane stop` sets `[queue] intake = off` in the machine file (the machine's `[defaults.workflow.queue]` and each
+project table of the file that sets `intake`) and `singlepane start` sets it back to `on`. What running work does is the
+project's `[stop] running`: `finish` (default) lets running runs end, `stop` ends them through the single-card stop
+(`core/workers.py`). There is no Stop all: a board task is never blocked by Stop. Tasks the old Stop all left blocked
+with its reason are unblocked once by the next tick (or `start`) and the `stopped` field of `controls.json` is dropped. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
 
 ## Work modes
 
@@ -385,7 +503,7 @@ Every failure the harness gives up on reaches the owner as a ⛔ message through
 (`singlepane/core/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
 GitHub login, worker hooks, tick timer (the cron job `harness-tick`, which runs `singlepane reconcile` every
 `reconcile_every` minutes; `singlepane timer` sets it), GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
-15 minutes, tracker. A failed blocking check stops new cards; the tab shows the last pass.
+15 minutes, live runs on the old batch path (a warning), tracker. A failed blocking check stops new cards; the tab shows the last pass.
 
 ## Tests
 

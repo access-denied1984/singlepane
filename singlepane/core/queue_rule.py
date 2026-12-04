@@ -26,7 +26,7 @@ KIND_NAMES = ("pr_fix", "comment_reply", "colleague_review", "card", "epic")   #
 TIEBREAKS = ("queue_order", "oldest")
 INTAKES = ("on", "off")
 DEFAULTS = {"rule": "kinds_then_order", "kinds": KIND_NAMES, "tiebreak": "queue_order", "intake": "on",
-            "sources": frozenset({"card", "epic", "pr_fix"})}
+            "sources": frozenset({"card", "epic", "pr_fix", "comment_reply"})}
 
 
 class RuleError(Exception):
@@ -53,12 +53,14 @@ def settings_of(table):
 class Facts:
     """What the rule decides with besides the entries: the settings of each project (a project without any has the
     DEFAULTS), the machine's slot limit and the projects' `max_active` (None: only the machine limit), and the runs the
-    store does not track yet (`outside` on the machine, `project_outside` per project)."""
+    store does not track yet (`outside` on the machine, `project_outside` per project), and the kinds a project holds back
+    from starting (`held`: they stay queued and keep their place in the project's `kinds` ranking)."""
     settings: Mapping[str, Settings]
     machine_limit: int
     project_limits: Mapping[str, object]
     outside: int = 0
     project_outside: Mapping[str, int] = field(default_factory=dict)
+    held: Mapping[str, frozenset] = field(default_factory=dict)
     rule: str = DEFAULTS["rule"]
 
     def of(self, project):
@@ -94,7 +96,7 @@ def next(queue, running, facts, skip=()):
         if entry["state"] != "queued" or entry["project"] in skip:
             continue
         own, limit = facts.of(entry["project"]), facts.project_limits.get(entry["project"])
-        if own.intake != "on" or entry["kind"] not in own.kinds:
+        if own.intake != "on" or entry["kind"] not in own.kinds or entry["kind"] in facts.held.get(entry["project"], ()):
             continue
         if limit is not None and taken.get(entry["project"], 0) + facts.project_outside.get(entry["project"], 0) >= limit:
             continue
@@ -138,8 +140,10 @@ def add(store, settings, kind, project, ref, payload=None, *, now):
 
 def sync(store, settings, project, wanted, *, now):
     """Makes the store's entries of `project` what the sources list now (`store.sync`), the kinds `settings.sources`
-    leave out dropped. `wanted`: `[(kind, ref, payload)]` in the source's order."""
-    return store.sync(project, tuple(queue_store.KINDS), [item for item in wanted if accepts(settings, item[0])], now=now)
+    leave out dropped, but an item a reaction asked for (`payload.origin` REACTION) is kept. `wanted`: `[(kind, ref, payload)]` in the source's order."""
+    return store.sync(project, tuple(queue_store.KINDS),
+                      [item for item in wanted if accepts(settings, item[0]) or (item[2] or {}).get("origin") == queue_store.REACTION],
+                      now=now)
 
 
 WORK_KINDS = {"pr_fixes": ("pr_fix", "comment_reply", "colleague_review"), "cards": ("card", "epic")}   # the kinds of a `controls.WORKS` entry

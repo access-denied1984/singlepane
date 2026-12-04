@@ -54,7 +54,7 @@ class Gates(unittest.TestCase):
         runs = [{'profile': 'worker', 'outcome': 'review_requested', 'summary': 'did it',
                  'metadata': {'items': list(worker), 'pr_text': PR_TEXT}}]
         if reviewer is not None:
-            runs.append({'profile': 'reviewer', 'outcome': 'completed', 'metadata': {'items': list(reviewer)}})
+            runs.append({'profile': 'reviewer', 'outcome': 'completed', 'metadata': {'verdict': 'go', 'items': list(reviewer)}})
         self.board_set(task, status, runs=runs)
 
     def last_create(self):
@@ -250,6 +250,28 @@ class Gates(unittest.TestCase):
             self.assertEqual(self.deliver(), 'PR_OPEN')
         self.assertEqual(len(self.opened), 1)
 
+    def test_an_answer_to_a_block_question_handed_off_after_it_does_not_hold_the_delivery(self):
+        db = self.dir / 'board.db'
+        with sqlite3.connect(db) as conn:
+            conn.execute('CREATE TABLE task_comments (id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, author TEXT NOT NULL, '
+                         'body TEXT NOT NULL, created_at INTEGER NOT NULL)')
+            conn.execute('CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, '
+                         'run_id INTEGER, kind TEXT NOT NULL, payload TEXT, created_at INTEGER NOT NULL)')
+            conn.execute("INSERT INTO task_comments VALUES (5, 't_1', 'owner', "
+                         "'Owner decision: yes (harness:blocked:t_1 @2026-12-03T10:00:00Z)', 10)")
+            conn.executemany('INSERT INTO task_events (task_id, kind, created_at) VALUES (?,?,?)',
+                             [('t_1', 'blocked', 5), ('t_1', 'commented', 10), ('t_1', 'unblocked', 10), ('t_1', 'review_requested', 20)])
+        os.environ['HERMES_KANBAN_DB'] = str(db)
+        self.addCleanup(os.environ.pop, 'HERMES_KANBAN_DB', None)
+        real = lambda project, state_dir, s: item_collection.recollect(project, Store(state_dir), s)
+        s = self.started()
+        with mock.patch.object(kanban_run, 'recollect', side_effect=real):
+            self.handed(s['tasks'][-1], [], [])
+            self.assertEqual(self.deliver(), 'PR_OPEN')
+        self.assertEqual(len(self.opened), 1)
+        self.assertEqual(len(kanban_run.load(self.state_dir, 'nt-7')['tasks']), 1)
+        self.assertNotIn('NT-7 open items', [c[2] for c in self.calls() if c[:2] == ['kanban', 'create']])
+
     # ---- a fix run
 
     def fix_with(self, *ids, sources=None):
@@ -265,7 +287,7 @@ class Gates(unittest.TestCase):
         Path(s['assessment']).write_text(json.dumps(list(entries)))
         confirmed = [{'id': e['item'], 'confirmed': True} for e in entries] if reviewer is None else reviewer
         self.board_set(s['tasks'][-1], 'done', runs=[{'outcome': 'completed', 'profile': 'reviewer',
-                                                      'metadata': {'items': confirmed}}])
+                                                      'metadata': {'verdict': 'go', 'items': confirmed}}])
 
     def test_a_new_comment_between_the_review_and_the_publish_stops_the_publish(self):
         s = self.fix_with('comment:1')

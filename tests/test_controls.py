@@ -15,6 +15,17 @@ class Store(unittest.TestCase):
     def setUp(self):
         self.path = Path(tempfile.mkdtemp()) / "controls.json"
 
+    def test_concurrent_changes_from_processes_lose_nothing(self):
+        import subprocess
+        code = ("import sys; sys.path.insert(0, sys.argv[1])\n"
+                "from singlepane.core import controls\n"
+                "for n in range(15):\n"
+                "    controls.update(sys.argv[2], jobs={sys.argv[3]: bool(n % 2)})\n")
+        root = str(Path(__file__).resolve().parent.parent)
+        procs = [subprocess.Popen([sys.executable, "-c", code, root, str(self.path), name]) for name in controls.JOBS]
+        self.assertEqual([p.wait() for p in procs], [0] * len(controls.JOBS))
+        self.assertEqual(controls.load(self.path)["jobs"], {name: False for name in controls.JOBS})
+
     def test_project_overrides_inherit_and_survive_default_and_queue_changes(self):
         controls.update(self.path, project="a", jobs={"pr_fixes": False}, approvals={"merge": "ask"}, policy={"on_comment": "fix"})
         controls.update(self.path, approvals={"merge": "auto"})
@@ -117,3 +128,10 @@ class Store(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_card_entry_a_reaction_queued_keeps_its_mark(tmp_path):
+    checked = list(controls.check_queue([{'kind': 'card', 'project': 'a', 'number': 5, 'origin': 'reaction', 'x': 1},
+                                         {'kind': 'card', 'project': 'a', 'number': 6, 'origin': 'other'}]))
+    assert checked == [{'kind': 'card', 'project': 'a', 'number': 5, 'origin': 'reaction'},
+                         {'kind': 'card', 'project': 'a', 'number': 6}]

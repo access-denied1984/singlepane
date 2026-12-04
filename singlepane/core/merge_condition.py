@@ -1,7 +1,7 @@
 """The merge condition of a PR, read from `[merge]` of the project's workflow (settings/workflow.py).
 
 A role result is `{attempt, role, verdict, effect, head, from_head?, at}`: what one attempt of a role said about one
-head of the PR (`effect` is `positive`, `negative` or `neutral`, from settings/roles.py). The results of a run are
+head of the PR (`effect` is `positive`, `negative` or `neutral`, from the role's `verdicts` in settings/roles.py). The results of a run are
 rebuilt from the board's completions (`results_of`) and the orchestrator's decisions, and stored on the run.
 
     requires    an OR of AND-groups of `role:verdict`; a pair holds when the role's latest result on the head has
@@ -63,22 +63,36 @@ def parse_reset(text):
     return found.group(1), found.group(2)
 
 
-def effect_of(verdict):
-    return "positive" if verdict in role_data.POSITIVE else "negative" if verdict in role_data.NEGATIVE else "neutral"
+def effect_of(role, verdict, graph=None):
+    """The effect the role's table gives the verdict; `graph` is the project's roles, else the shipped `default`. A role
+    or verdict the table lacks is neutral."""
+    found = (graph or role_data.shipped()[role_data.DEFAULT_PRESET]).roles.get(role)
+    return found.effect(verdict) if found else "neutral"
 
 
-def result(role, verdict, head, at, attempt=None, from_head=None):
-    out = {"attempt": attempt, "role": role, "verdict": verdict, "effect": effect_of(verdict), "head": head, "at": at}
+def bridged(role, effect, graph=None):
+    """The verdict of the role's table that a result with no verdict of its own stands for (a `positive` approval, a
+    `negative` refusal): the role's first verdict with that effect. A refusal of a role with no negative verdict is
+    still one: it is named `refused`, so that it cancels the earlier approvals. None for an approval the role cannot give."""
+    found = (graph or role_data.shipped()[role_data.DEFAULT_PRESET]).roles.get(role)
+    verdict = found.first(effect) if found else None
+    return verdict or ("refused" if effect == "negative" else None)
+
+
+def result(role, verdict, head, at, attempt=None, from_head=None, graph=None, effect=None):
+    out = {"attempt": attempt, "role": role, "verdict": verdict,
+           "effect": effect or effect_of(role, verdict, graph), "head": head, "at": at}
     if from_head:
         out["from_head"] = from_head
     return out
 
 
-def results_of(role, runs, attempts=(), resets=None):
+def results_of(role, runs, attempts=(), resets=None, graph=None):
     """`[result]` of the board runs, in the order the board gives them: `runs` is `[(board_task, run)]`. A run's role
     is `run["role"]`, else the role of the reset that made its task, else `role` (the reviewer's). A completion names its
-    verdict and head (`metadata.verdict`, `metadata.head`); one with only `approved_commit` is `go` on that head; a
-    refusal without a verdict is a `no_go` of no head in particular, which cancels the earlier approvals of the role.
+    verdict and head (`metadata.verdict`, `metadata.head`); one with only `approved_commit` is the role's first
+    positive verdict on that head; a refusal without a verdict is its first negative verdict (`refused` when it has none) of no
+    head in particular, which cancels the earlier approvals of the role.
     `resets` is `{board task: {role, from, to}}` of the tasks a reset made: their results count for `to` only, whatever
     head the task reports (a run that names another head is not taken), and a result naming no head is for `to`."""
     found = []
@@ -90,17 +104,17 @@ def results_of(role, runs, attempts=(), resets=None):
         attempt = next((a["attempt"] for a in attempts if a.get("board_run") == run.get("id") and run.get("id")), None)
         from_head = (reset or {}).get("from")
 
-        def add(verdict, head):
-            if reset and head not in (None, reset.get("to")):
+        def add(verdict, head, effect=None):
+            if verdict is None or (reset and head not in (None, reset.get("to"))):
                 return
-            found.append({**result(who, verdict, reset.get("to") if reset else head, at, attempt, from_head),
+            found.append({**result(who, verdict, reset.get("to") if reset else head, at, attempt, from_head, graph, effect),
                           **({"reset": True} if reset else {})})
-        if run.get("outcome") == "completed" and meta.get("verdict") in role_data.VERDICTS:
+        if run.get("outcome") == "completed" and isinstance(meta.get("verdict"), str):
             add(meta["verdict"], meta.get("head"))
         elif run.get("outcome") == "completed" and meta.get("approved_commit"):
-            add("go", meta["approved_commit"])
+            add(bridged(who, "positive", graph), meta["approved_commit"])
         elif run.get("outcome") in ("completed", "changes_requested"):
-            add("no_go", None)
+            add(bridged(who, "negative", graph), None, "negative")
     return found
 
 

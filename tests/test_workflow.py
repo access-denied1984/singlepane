@@ -99,6 +99,20 @@ class Loaded(unittest.TestCase):
         with self.assertRaisesRegex(config.ConfigError, r"limits\.queue\.order_fallback"):
             self.load(a='[workflow.limits.queue]\norder_fallback = "random"\n')
 
+    def test_grouping_defaults_to_the_epic_in_the_epic_order(self):
+        a = self.load().projects["a"].workflow
+        self.assertEqual((a.delivery.grouping, a.grouping.order), ("epic", "epic"))
+        self.assertEqual(a.layer("delivery.grouping"), "preset default")
+
+    def test_grouping_and_its_order_are_set_by_a_layer_and_checked(self):
+        a = self.load(a='[workflow.delivery]\ngrouping = "none"\n[workflow.grouping]\norder = "number"\n').projects["a"].workflow
+        self.assertEqual((a.delivery.grouping, a.grouping.order), ("none", "number"))
+        self.assertEqual(a.layer("grouping.order"), "project a")
+        for table, key in (("delivery", 'grouping = "stack"'), ("grouping", 'order = "random"')):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(config.ConfigError, rf"project a.*{table}\.{key.split()[0]}"):
+                    self.load(a=f"[workflow.{table}]\n{key}\n")
+
     def test_a_wrong_value_is_refused_even_when_another_layer_overrides_it(self):
         bad = '[workflow.limits.events]\nmax_failures = "many"\n'
         with self.assertRaisesRegex(config.ConfigError, r"project a.*limits\.events\.max_failures"):
@@ -116,6 +130,16 @@ class Loaded(unittest.TestCase):
                     self.load(a=f"[workflow.merge]\n{line}\n")
         a = self.load(a='[workflow.merge]\non_reset = "qa:full"\nafter_push = "reset"\n').projects["a"].workflow
         self.assertEqual((a.merge.on_reset, a.merge.after_push), ("qa:full", "reset"))
+
+    def test_stand_on_unknown_defaults_to_the_owner_and_takes_no_other_target_yet(self):
+        document = self.load().projects["a"].workflow
+        self.assertEqual(document.stand.on_unknown, "owner")
+        self.assertEqual(document.layer("stand.on_unknown"), "preset default")
+        self.assertEqual(document.as_json()["stand.on_unknown"], {"value": "owner", "layer": "preset default"})
+        self.assertEqual(self.load(a='[workflow.stand]\non_unknown = "owner"\n').projects["a"].workflow.stand.on_unknown,
+                         "owner")
+        with self.assertRaisesRegex(config.ConfigError, r"project a.*stand\.on_unknown"):
+            self.load(a='[workflow.stand]\non_unknown = "qa"\n')
 
     def test_the_merge_table_is_validated_too(self):
         with self.assertRaisesRegex(config.ConfigError, r"project a.*merge\.requires"):

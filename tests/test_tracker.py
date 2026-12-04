@@ -86,7 +86,7 @@ class Forgejo(unittest.TestCase):
     def test_create_and_edit(self):
         self.assertEqual(self.client.create("Median", "card"), 12)
         self.client.edit(12, "new card")
-        self.assertEqual(REQUESTS, [("POST", "/api/v1/repos/anon/ec/issues", "token t0k", {"title": "Median", "body": "card"}),
+        self.assertEqual(REQUESTS, [("POST", "/api/v1/repos/anon/ec/issues", "token t0k", {"title": "Median", "body": "card", "labels": []}),
                                     ("PATCH", "/api/v1/repos/anon/ec/issues/12", "token t0k", {"body": "new card"})])
 
     def test_errors_carry_the_status(self):

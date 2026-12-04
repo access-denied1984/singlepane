@@ -3,7 +3,7 @@
 A `Filler` holds the machine's free slots and each project's (`Facts`, a snapshot taken when the tick measured them).
 `fill` reserves the entry `queue_rule.next` picks through the queue store (one dispatcher gets it), starts its run
 with `launch(entry)` outside the store's lock, attaches the run to the reservation and ends it; the slot the start took
-is taken off the facts, and the next pick follows until nothing may start. `launch` raises `LaunchFailed` when the run
+is taken off the facts (not that of a `SLOTLESS` kind), and the next pick follows until nothing may start. `launch` raises `LaunchFailed` when the run
 could not start (the entry is `failed`, the slot stays free) and `AlreadyStarted` when its work has a run already (the
 entry is `done`); any other error ends the entry `failed`, stops every later start of this filler and is raised.
 """
@@ -15,6 +15,7 @@ import time
 from . import queue_rule
 
 
+SLOTLESS = frozenset({"comment_reply"})     # the kinds whose start runs no agent: the pin is made at once, the slot stays free
 RESERVATION_EXPIRY = 600     # seconds a reservation may hold a slot without ending: its dispatcher died between the two
 
 
@@ -123,7 +124,8 @@ class Filler:
                         raise
                     self.store.start(entry["id"], lambda _: run, token=token)
                     self.store.finish(entry["id"], ok=True, token=token)
-                    self.facts = self.took(entry["project"])
+                    if entry["kind"] not in SLOTLESS:
+                        self.facts = self.took(entry["project"])
                     started.append(entry)
         return started
 

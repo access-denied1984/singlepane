@@ -76,6 +76,31 @@ class Entries(Base):
             self.store.entries()
 
 
+class Drop(Base):
+    def test_a_queued_ignored_or_failed_entry_leaves_and_the_others_stay(self):
+        for number in (1, 2, 3, 4):
+            self.add(number)
+        self.store.ignore("card:p:2")
+        reserved = self.store.reserve("card:p:3", now=1.0, **LIMITS)
+        self.store.finish("card:p:3", ok=False, token=reserved["token"])
+        self.assertEqual(self.store.drop("card:p:1")["id"], "card:p:1")
+        self.assertEqual(self.store.drop("card:p:2")["id"], "card:p:2")
+        self.assertEqual(self.store.drop("card:p:3")["id"], "card:p:3")
+        self.assertEqual([e["id"] for e in self.store.entries()], ["card:p:4"])
+
+    def test_a_missing_entry_is_nothing_to_drop(self):
+        self.assertIsNone(self.store.drop("card:p:1"))
+
+    def test_a_reservation_and_a_done_entry_stay(self):
+        self.add(1)
+        self.add(2)
+        self.store.reserve("card:p:1", now=1.0, **LIMITS)
+        reserved = self.store.reserve("card:p:2", now=1.0, **LIMITS)
+        self.store.finish("card:p:2", ok=True, token=reserved["token"])
+        self.assertEqual((self.store.drop("card:p:1"), self.store.drop("card:p:2")), (None, None))
+        self.assertEqual(len(self.store.entries()), 2)
+
+
 class Ignore(Base):
     def test_ignore_and_unignore(self):
         self.add(1)

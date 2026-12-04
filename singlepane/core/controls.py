@@ -6,17 +6,20 @@ edits and the harness reads on every pass.
   still has a `queue` key is reported by `doctor`; `check_queue` validates a queue the desktop tab sends.
 - `jobs`: what the agents do by themselves, each on or off (JOBS).
 - `approvals`: per action, `ask` (a question with buttons on the corkboard, the action waits) or `auto` (APPROVALS).
-- `stopped`: the board tasks `singlepane stop-all` stopped, so `singlepane start` resumes exactly those.
 - `skip`: cards the harness never takes from an epic, such as frontend cards (another team's area).
 
 When to take new cards and how many at once stay in the work mode (modes.py).
 """
+import fcntl
 import json
+import os
+from contextlib import contextmanager
 from pathlib import Path
 from . import modes
+from .queue_store import REACTION
 
 JOBS = {
-    "review_colleagues": False,   # review colleagues' PRs where the owner is a reviewer (drafts only)
+    "review_colleagues": False,   # review colleagues' PRs where the owner is a reviewer (drafts only): the `colleague_review` entries start only while it is on; on a machine that did not run `queue adopt colleague-reviews` it also resumes and pauses the cron job `pr-review-colleagues`
     "pr_fixes": True,             # fix and answer review comments on our PRs
     "comments_to_me": False,      # comments to the owner on GitHub and in the tracker -> the corkboard
     "stack_sync": True,           # merge a lower PR's new commits into the PRs stacked on it
@@ -42,7 +45,7 @@ class ControlsError(Exception):
 
 
 def defaults():
-    return {"jobs": dict(JOBS), "approvals": dict(APPROVALS), "stopped": [], "skip": [], "max_active": None,
+    return {"jobs": dict(JOBS), "approvals": dict(APPROVALS), "skip": [], "max_active": None,
             "policy": {"priority": list(POLICY["priority"]), "on_comment": POLICY["on_comment"]}}
 
 
@@ -63,6 +66,15 @@ def overrides(path):
         return {}
 
 
+def leftover_stopped(path):
+    """The `stopped` ids the removed Stop all left in the file, or None when it holds none (owner_stop.py unblocks them)."""
+    try:
+        value = json.loads(Path(path).read_text()).get("stopped")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, list) else None
+
+
 def load(path, project=None):
     """The controls in force: the file over the defaults; a missing or broken file gives the defaults."""
     out = defaults()
@@ -72,7 +84,6 @@ def load(path, project=None):
         return out
     out["jobs"].update({k: v for k, v in (stored.get("jobs") or {}).items() if k in JOBS})
     out["approvals"].update({k: v for k, v in (stored.get("approvals") or {}).items() if k in APPROVALS})
-    out["stopped"] = list(stored.get("stopped") or [])
     out["skip"] = list(stored.get("skip") or [])
     policy = stored.get("policy") or {}
     priority = policy.get("priority")
@@ -128,6 +139,8 @@ def check_queue(queue):
         elif entry.get("kind") == "card" and isinstance(entry.get("number"), int) and not isinstance(entry["number"], bool):
             key = ("card", entry["project"], entry["number"])
             clean = {"kind": "card", "project": entry["project"], "number": entry["number"]}
+            if entry.get("origin") == REACTION:
+                clean["origin"] = REACTION
         else:
             raise ControlsError(f"queue entry is an epic with a name or a card with a number: {entry!r}")
         if key in seen:
@@ -149,10 +162,34 @@ def check_policy(policy):
     return policy
 
 
-def update(path, *, jobs=None, approvals=None, stopped=None, skip=None, policy=None, project=None, reset=None, max_active=None):
-    """Validates the change, merges it into the file and writes it atomically; a bad value writes nothing."""
+@contextmanager
+def locked(path):
+    """An exclusive `flock` beside the file: the read, the change and the write of one update are not interleaved with
+    another process's."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_name(path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def update(path, *, jobs=None, approvals=None, skip=None, policy=None, project=None, reset=None, max_active=None):
+    """Validates the change, merges it into the file and writes it atomically under a lock shared by every writer; a bad
+    value writes nothing."""
+    with locked(path):
+        return _update(path, jobs=jobs, approvals=approvals, skip=skip, policy=policy,
+                       project=project, reset=reset, max_active=max_active)
+
+
+def _update(path, *, jobs, approvals, skip, policy, project, reset, max_active):
     current = load(path)
     per_project = overrides(path)
+    left = leftover_stopped(path)
+    if left is not None:      # ids of the removed Stop all, kept until owner_stop.unblock_leftovers has run
+        current["stopped"] = left
     if project is not None and (not isinstance(project, str) or not project):
         raise ControlsError("project must be a non-empty name")
     if reset is not None and (project is None or not isinstance(reset, list)):
@@ -161,8 +198,8 @@ def update(path, *, jobs=None, approvals=None, stopped=None, skip=None, policy=N
                                                      ("policy", POLICY)) for name in names} | {"max_active"}
     if any(not isinstance(field, str) or field not in fields for field in (reset or [])):
         raise ControlsError("reset contains an unknown project field")
-    if project is not None and any(v is not None for v in (stopped, skip)):
-        raise ControlsError("stopped and skip are not per-project controls")
+    if project is not None and skip is not None:
+        raise ControlsError("skip is not a per-project control")
     if max_active is not None and (project is None or type(max_active) is not int or not 1 <= max_active <= modes.MAX_ACTIVE):
         raise ControlsError(f"max_active requires a project and an integer from 1 to {modes.MAX_ACTIVE}")
     if any(value is not None and not isinstance(value, dict) for value in (jobs, approvals)):
@@ -188,8 +225,6 @@ def update(path, *, jobs=None, approvals=None, stopped=None, skip=None, policy=N
         if name not in APPROVALS or value not in CHOICES:
             raise ControlsError(f"approval {name!r} is one of {', '.join(APPROVALS)} and is ask or auto")
         target["approvals"][name] = value
-    if stopped is not None:
-        current["stopped"] = sorted(set(stopped))
     if skip is not None:
         current["skip"] = check_skip(skip)
     if policy is not None:
@@ -214,7 +249,7 @@ def update(path, *, jobs=None, approvals=None, stopped=None, skip=None, policy=N
     if legacy is not None:      # an owner's queue not moved yet is kept, never dropped by an unrelated change (doctor reports it)
         current["queue"] = legacy
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2))
     tmp.replace(path)
     return current

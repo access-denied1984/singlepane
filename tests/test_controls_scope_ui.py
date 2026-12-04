@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
 
+from conftest import node_binary
+
 PRELUDE = '''
 const assert = require('assert');
 const calls = [];
@@ -24,7 +26,7 @@ def run(body):
     js = Path('plugins/singlepane/desktop/plugin.js').read_text()
     start = js.index('// whose controls the tabs show')
     end = js.index('// cards the harness never takes', start)
-    result = subprocess.run(['node', '-e', PRELUDE + js[start:end] + body], text=True, capture_output=True)
+    result = subprocess.run([node_binary(), '-e', PRELUDE + js[start:end] + body], text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
 
 

@@ -281,3 +281,13 @@ def test_a_settings_error_keeps_an_intent_added_right_after_the_queue_write(tmp_
     with patch.object(type(store), "swap_intents", swap_then_a_reaction), pytest.raises(controls.ControlsError):
         cli.set_controls(path, json.dumps({"queue": LIVE[2:3], "approvals": {"merge": "no-such-choice"}}))
     assert queue_intents.load(store) == LIVE[:2] + [{"kind": "card", "project": "zz", "number": 99}]
+
+
+def test_a_card_a_reaction_asked_for_keeps_its_mark_through_the_store(tmp_path):
+    store = queue_intents.of_machine(tmp_path / 'controls.json')
+    queue_intents.save(store, [{'kind': 'card', 'project': 'a', 'number': 5, 'origin': 'reaction'},
+                               {'kind': 'card', 'project': 'a', 'number': 6}], now=0.0)
+    assert queue_intents.load(store) == [{'kind': 'card', 'project': 'a', 'number': 5, 'origin': 'reaction'},
+                                         {'kind': 'card', 'project': 'a', 'number': 6}]
+    queue_intents.update(store, lambda q: [{**e, 'origin': 'reaction'} if e['number'] == 6 else e for e in q], now=1.0)
+    assert [e.get('origin') for e in queue_intents.load(store)] == ['reaction', 'reaction']

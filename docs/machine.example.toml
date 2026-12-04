@@ -8,6 +8,10 @@
 # default 15. After a gap over twice this, `singlepane watch` reconciles at once. A fact of this machine.
 # reconcile_every = 15
 
+# The Hermes profile a discussion draft with an orchestrator opens on (`singlepane discussion`) when the project names no
+# `discussion_profile` of its own (in its projects/<name>.toml or [projects.<name>]). No default: with neither, the draft says so.
+# discussion_profile = "orchestrator"
+
 [pools.claude-personal]
 client = "claude"
 env = { CLAUDE_CONFIG_DIR = "~/.claude" }
@@ -60,18 +64,20 @@ tracker = "en"        # cards and tracker comments
 code = "en"           # code, comments in code, commits
 colleagues = "en"     # PR texts and replies
 
-# Roles as data (settings/roles.py). A preset is a chain of roles; the shipped `default` is worker -> reviewer
-# (singlepane/defaults/role_presets.toml). A table here, or in harness.toml, replaces the preset of the same name or adds
-# one; a project picks it with `role_preset = "<name>"` or holds its own `[roles.<role>]` tables; with neither it runs
-# `default`. `brief`: a path in the config repository, else the shipped file of that name (defaults/roles/).
+# Roles as data (settings/roles.py). A preset is a table of roles; the shipped `default` is worker -> reviewer, with the
+# orchestrator on a route (`[roles.default]` of singlepane/defaults/workflow.toml). A table here, or in harness.toml,
+# replaces the preset of the same name or adds one; a project picks it with `role_preset = "<name>"` or holds its own
+# `[roles.<role>]` tables; with neither it runs `default`. `brief`: a path in the config repository, else the shipped
+# file of that name (defaults/roles/). A role finishes with a verdict and never blocks its board task.
 # [role_presets.lean.worker]
 # brief = "roles/worker.md"
 # pool_rule = "least_busy"          # least_busy | other_account (a pool other than the writer's)
-# verdicts = ["done"]               # go, no_go, pass, fail, done, escalate
-# on = { done = "next" }            # next | a role; no_go and fail need a role; escalate has no route
+# trigger = "chain"                 # chain (after its predecessor) | route (a verdict leads to it) | event
+# verdicts = [{ name = "done", effect = "positive" }]   # effect: positive | negative | neutral
+# on = { done = "deliver" }         # every verdict: a role | deliver | end | owner
 # round_limit = 3                   # failed or negative results routed on before `on_limit`
-# on_limit = "owner_item"
-# # also: model, effort, enabled (false: skipped to the successor), after (the one role before it)
+# on_limit = "owner"                # a role | deliver | end | owner
+# # also: model, effort, enabled (false: skipped to the successor), after (the one chain role before it)
 
 # The workflow document (settings/workflow.py): the numbers that steer how work flows. Layers, lowest first: the shipped
 # preset (singlepane/defaults/workflow.toml), `[defaults.workflow]` here, then a project's `[workflow]` (in its file of
@@ -90,7 +96,7 @@ colleagues = "en"     # PR texts and replies
 # max_crash_unblocks = 3
 # max_retries = 3
 # [defaults.workflow.limits.workers]
-# grace = 10.0                     # seconds after SIGTERM (machine-wide stop-all and reconcile use the machine's value)
+# grace = 10.0                     # seconds after SIGTERM (the machine-wide reconcile uses the machine's value)
 # kill_wait = 5.0
 # [defaults.workflow.limits.run_events]
 # ignored_kept = 20
@@ -98,14 +104,24 @@ colleagues = "en"     # PR texts and replies
 # gap_factor = 2
 # [defaults.workflow.limits.queue]
 # order_fallback = "number"        # number | created
+# [defaults.workflow.delivery]
+# grouping = "epic"                # epic: a card merges into the group branch of its epic | none: one card per delivery
+# [defaults.workflow.grouping]
+# order = "epic"                   # the order members merge into the group branch: epic (the epic's blocker order) | number
 # [defaults.workflow.queue]        # core/queue_rule.py: what starts when a slot frees
 # rule = "kinds_then_order"
 # kinds = ["pr_fix", "comment_reply", "colleague_review", "card", "epic"]   # a kind left out never starts
 # tiebreak = "queue_order"         # queue_order | oldest
 # intake = "on"                    # off: nothing new starts
-# sources = ["card", "epic", "pr_fix"]   # kinds the detections add entries for
+# sources = ["card", "epic", "pr_fix", "comment_reply"]   # kinds the detections add entries for
+# [defaults.workflow.colleague_review]   # core/queue_sources.py: colleagues' PRs as queue entries (when `sources` names the kind)
+# select = "requested_reviewer"    # requested_reviewer | any_open_pr | team (a requested team the owner belongs to)
+# on_head_change = "supersede"     # supersede: the queued entry of a PR is replaced by its new head's | keep: both stay
+# profile = ""                     # the Hermes profile that reviews; empty: the least busy eligible account
+# role = ""                        # a file of the config repository with the review role text; empty: the cron job `pr-review-colleagues`
 # [defaults.workflow.merge]        # shown only, until the merge condition reads it
 # mode = "ask"
+# after_merge = []                 # event roles that run, in order, on the merged target; a negative verdict follows the role's route
 
 # One table per project whose cards this machine runs (`singlepane kanban start <project> <number>`).
 [projects.study-app]

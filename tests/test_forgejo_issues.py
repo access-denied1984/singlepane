@@ -105,7 +105,10 @@ class FakeForgejo(ThreadingHTTPServer):
             if not tail and method == "GET":
                 return 200, issue
             if not tail and method == "PATCH":
-                self.touch(issue, **body)
+                # `assignees` is a list of logins in the edit option and a list of user records in the issue (Forgejo API)
+                fields = dict(body, **({"assignees": [{"login": login} for login in body["assignees"]]}
+                                       if "assignees" in body else {}))
+                self.touch(issue, **fields)
                 return 201, issue
             if tail == "/dependencies":
                 first = [self.issues[n] for n in self.deps.get(number, [])]
@@ -143,6 +146,7 @@ class FakeForgejo(ThreadingHTTPServer):
             issue = self.add_issue(body["title"], body=body["body"])
             by_id = {label["id"]: label for label in self.labels.values()}
             issue["labels"] = [by_id[i] for i in body.get("labels", [])]
+            issue["assignees"] = [{"login": login} for login in body.get("assignees", [])]
             return 201, issue
         if rest == "/labels" and method == "GET":
             return 200, list(self.labels.values()) if query["page"][0] == "1" else []

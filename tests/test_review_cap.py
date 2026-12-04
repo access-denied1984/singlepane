@@ -27,12 +27,13 @@ class Decide(unittest.TestCase):
     def test_the_first_round_of_changes_goes_back_to_the_worker(self):
         self.assertFalse(refused(call(), []))
 
-    def test_the_second_round_is_refused_and_the_reviewer_is_told_to_complete_with_an_escalate_verdict(self):
+    def test_the_second_round_is_refused_and_the_reviewer_is_told_to_complete_with_a_verdict_of_its_body(self):
         answer = review_cap.decide(call(), events=[no_go(10)], body="")
         self.assertIsNotNone(answer)
         self.assertEqual(answer["action"], "block")
         self.assertIn("kanban_complete", answer["message"])
-        self.assertIn('"verdict": "escalate"', answer["message"])
+        self.assertIn('"verdict": <the verdict your task body names', answer["message"])
+        self.assertNotIn("escalate", answer["message"])
         self.assertIn("findings", answer["message"])
 
     def test_no_role_is_told_to_block_its_board_task_to_reach_the_orchestrator(self):
@@ -57,7 +58,10 @@ class Decide(unittest.TestCase):
         self.assertEqual(review_cap.limit_in("Review round limit: x"), review_cap.ROUNDS)
 
     def test_the_limit_line_is_what_the_hook_reads(self):
-        self.assertEqual(review_cap.limit_in(review_cap.limit_line(3)), 3)
+        self.assertEqual(review_cap.limit_in(review_cap.limit_line(3, "stuck")), 3)
+
+    def test_the_limit_line_names_the_verdict_the_reviewer_ends_with(self):
+        self.assertIn('metadata.verdict "stuck"', review_cap.limit_line(1, "stuck"))
 
     def test_the_task_argument_names_the_task_when_the_session_owns_none(self):
         payload = call(task="")
@@ -80,7 +84,7 @@ class Main(unittest.TestCase):
         self.assertEqual(json.loads(out)["action"], "block")
 
     def test_the_limit_comes_from_the_body_of_the_task_the_board_shows(self):
-        shown = {"events": [no_go(1)], "task": {"body": review_cap.limit_line(2)}}
+        shown = {"events": [no_go(1)], "task": {"body": review_cap.limit_line(2, "stuck")}}
         self.assertEqual(json.loads(review_cap.respond(call(), board=lambda task: shown)), {})
 
 

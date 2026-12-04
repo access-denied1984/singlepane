@@ -1,1 +1,1 @@
-"""Shipped defaults: the role presets (`role_presets.toml`)."""
+"""Shipped defaults: the workflow presets and role presets (`workflow.toml`) and the role briefs."""

@@ -28,13 +28,13 @@ def ids(entries):
 
 
 class Settings(unittest.TestCase):
-    def test_the_defaults_are_the_old_priority_and_the_three_detected_kinds(self):
+    def test_the_defaults_are_the_old_priority_and_the_four_detected_kinds(self):
         got = workflow.build().queue
         self.assertEqual(got.rule, "kinds_then_order")
         self.assertEqual(tuple(got.kinds), ("pr_fix", "comment_reply", "colleague_review", "card", "epic"))
         self.assertEqual(got.tiebreak, "queue_order")
         self.assertEqual(got.intake, "on")
-        self.assertEqual(set(got.sources), {"card", "epic", "pr_fix"})
+        self.assertEqual(set(got.sources), {"card", "epic", "pr_fix", "comment_reply"})
 
     def test_a_layer_overrides_single_keys(self):
         got = workflow.build(project={"queue": {"kinds": ["card", "pr_fix"], "intake": "off"}}, project_name="p").queue
@@ -95,6 +95,17 @@ class Kinds(unittest.TestCase):
             queue_rule.next([entry("card")], [], facts({"p": settings()}, rule="nope"))
 
 
+class Held(unittest.TestCase):
+    def test_a_held_kind_is_not_picked_and_does_not_move_the_ranking_of_the_other_kinds(self):
+        a, b = settings(), settings(kinds=("comment_reply", "card", "pr_fix"))
+        queue = [entry("card", "b", 1, added_at=100.0), entry("card", "a", 2, added_at=50.0), entry("pr_fix", "a", 7)]
+        both = facts({"a": a, "b": b})
+        self.assertEqual(queue_rule.next(queue, [], both)["id"], "pr_fix:a:7")
+        held = facts({"a": a, "b": b}, held={"a": frozenset({"pr_fix"})})
+        self.assertEqual(queue_rule.next(queue, [], held)["id"], "card:b:1")     # a's card still ranks after b's, as with the job on
+        self.assertEqual(queue_rule.next(queue[1:], [], held)["id"], "card:a:2")
+
+
 class Tiebreak(unittest.TestCase):
     QUEUE = [entry("card", ref=1, added_at=300.0), entry("card", ref=2, added_at=100.0), entry("card", ref=3, added_at=200.0)]
 
@@ -133,9 +144,9 @@ class Sources(unittest.TestCase):
         self.assertFalse(queue_rule.accepts(only, "pr_fix"))
         self.assertFalse(queue_rule.accepts(only, "epic"))
 
-    def test_the_default_sources_are_card_epic_and_pr_fix(self):
+    def test_the_default_sources_are_card_epic_pr_fix_and_comment_reply(self):
         got = settings()
-        self.assertEqual({k for k in queue_rule.KIND_NAMES if queue_rule.accepts(got, k)}, {"card", "epic", "pr_fix"})
+        self.assertEqual({k for k in queue_rule.KIND_NAMES if queue_rule.accepts(got, k)}, {"card", "epic", "pr_fix", "comment_reply"})
 
     def test_add_stores_an_accepted_kind_and_drops_the_others(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -224,6 +235,30 @@ class Sync(unittest.TestCase):
         self.sync([("card", 1, {})])
         self.store.ignore("card:p:1")
         self.assertEqual(self.sync([("card", 1, {})]), [("card:p:1", "ignored")])
+
+    def test_a_reaction_entry_the_source_lists_too_is_stored_once_with_the_source_s_payload(self):
+        self.store.add("card", "p", 1, {"origin": queue_store.REACTION}, now=1.0)
+        self.store.add("pr_fix", "p", 7, {"origin": queue_store.REACTION}, now=1.0)
+        self.assertEqual(self.sync([("card", 1, {"number": 1, "on_prs": [], "title": "T"}), ("pr_fix", 7, {"n": 7}), ("card", 2, {})]),
+                         [("card:p:1", "queued"), ("pr_fix:p:7", "queued"), ("card:p:2", "queued")])
+        self.assertEqual({e["id"]: e["payload"] for e in self.store.entries()},
+                         {"card:p:1": {"number": 1, "on_prs": [], "title": "T"}, "pr_fix:p:7": {"n": 7}, "card:p:2": {}})
+
+    def test_a_reaction_card_the_source_does_not_list_leaves_because_the_planner_found_it_not_ready(self):
+        self.store.add("card", "p", 1, {"origin": queue_store.REACTION}, now=1.0)
+        self.assertEqual(self.sync([]), [])
+        self.assertEqual(self.store.entries(), [])
+
+    def test_a_card_a_reaction_queued_is_kept_though_the_sources_leave_cards_out(self):
+        got = queue_rule.sync(self.store, settings(sources=["pr_fix"]), "p",
+                              [("card", 1, {"number": 1, "origin": queue_store.REACTION}), ("card", 2, {"number": 2})], now=1.0)
+        self.assertEqual([e["id"] for e in got], ["card:p:1"])
+
+    def test_the_sync_returns_the_reaction_entries_when_the_source_lists_nothing(self):
+        self.store.add("pr_fix", "p", 7, {"origin": queue_store.REACTION}, now=1.0)
+        self.store.add("pr_fix", "q", 8, {"origin": queue_store.REACTION}, now=1.0)
+        got = queue_rule.sync(self.store, settings(), "p", [], now=2.0)
+        self.assertEqual([e["id"] for e in got], ["pr_fix:p:7"])
 
 
 class Reserve(unittest.TestCase):

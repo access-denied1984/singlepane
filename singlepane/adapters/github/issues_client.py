@@ -10,13 +10,14 @@ import subprocess
 from ...ports.errors import PartialWrite, PortError
 from ...ports.tracker import Found, NotFound, TrackerError, Unknown, card_record, fallback_order, register
 from ...settings.config import ambiguous_issue_status, issue_status_names
+from .issues_graph import Graph
 from .issues_transport import API, GitHubError, Transport
 from .issues_writes import STATUS_PREFIX, Writes
 from .watch import repo_slug as _repo_slug
 
 STATUS_QUERY = """query($owner:String!,$name:String!,$after:String,$size:Int!){repository(owner:$owner,name:$name){
 issues(states:OPEN,first:$size,after:$after){pageInfo{hasNextPage endCursor} nodes{number status{id name}}}}}"""
-UNSUPPORTED = ("block look claim release finish batch scenario settle checkpoint_dependencies checkpoint_blockers "
+UNSUPPORTED = ("look claim release finish batch scenario settle checkpoint_dependencies checkpoint_blockers "
                "checkpoint team_docs notifications").split()
 
 
@@ -75,7 +76,7 @@ def unsupported(name):
     return refuse
 
 
-class GitHubIssues(Writes):
+class GitHubIssues(Writes, Graph):
     capabilities = {"notifications": False}     # the tracker's own notifications are not an input of this adapter
 
     def __init__(self, project, repo, token, fetch=None):
@@ -193,28 +194,26 @@ class GitHubIssues(Writes):
         """Every open issue, by number: pull requests and rows without a number are left out."""
         if self._open is None:
             self.reachable()
-            rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open"})
+            def check(row):
+                if "pull_request" not in row and isinstance(row.get("number"), int):
+                    complete(row, f"issue #{row['number']}")
+            rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open"}, check)
             found = {}
             for row in rows:
-                if not isinstance(row, dict):
-                    raise incomplete("an issue list row")
                 if "pull_request" not in row and isinstance(row.get("number"), int):
-                    found[row["number"]] = normalized(complete(row, f"issue #{row['number']}"))
+                    found[row["number"]] = normalized(row)
             self._open = found
         return self._open
 
     def graph_rows(self, path, what, keep_pulls):
         """The rows of a dependency or sub-issue list; a row that is not even a numbered object fails the read."""
-        out = []
-        for row in self.http.pages(path):
-            if not (isinstance(row, dict) and isinstance(row.get("number"), int)):
+        def check(row):
+            if not isinstance(row.get("number"), int):
                 raise incomplete(what)
-            if "pull_request" in row:
-                if keep_pulls:
-                    out.append(normalized(row))
-            else:
-                out.append(normalized(complete(row, f"{what} #{row['number']}")))
-        return out
+            if "pull_request" not in row:
+                complete(row, f"{what} #{row['number']}")
+        return [normalized(row) for row in self.http.pages(path, None, check)
+                if keep_pulls or "pull_request" not in row]
 
     def deps(self, number):
         """The issues that block `number` as provider records; a pull request stays in the list, marked by its
@@ -230,12 +229,35 @@ class GitHubIssues(Writes):
                                                  f"a sub-issue of #{number}", False)
         return self._subs[number]
 
-    def blockers(self, number):
+    def parent_row(self, number):
+        """The parent of issue `number` as a provider record, or None when it has none (`/parent` answers 404 for
+        an issue the caller has already read); a parent of another repository or a pull request is refused."""
+        try:
+            row = self.http.get(f"/repos/{self.repo}/issues/{number}/parent")
+        except GitHubError as error:
+            if error.reason != "missing":
+                raise
+            self.read(number)           # "no parent" only when the issue itself reads; else it is unreachable
+            return None
+        if not (isinstance(row, dict) and isinstance(row.get("number"), int)) or not self.local(row):
+            raise GitHubError(f"GitHub Issues: the parent of #{number} is a pull request or an issue of another repository, which "
+                          "cannot be told from a local number", reason="invalid")
+        found = normalized(complete(row, f"the parent of #{number}"))
+        if not isinstance(found.get("id"), int):
+            raise incomplete(f"the parent of #{number}")
+        return found
+
+    def local_deps(self, number):
+        """The blockers of `number`, every one an issue of this repository; a list with a foreign or pull request
+        row is refused whole, so no decision rests on a part of it."""
         rows = self.deps(number)
         if not all(self.local(row) for row in rows):
             raise GitHubError(f"GitHub Issues: #{number} has a blocker of another repository or a pull request, "
                               "which cannot be told from a local number", reason="invalid")
-        return [row["number"] for row in rows]
+        return rows
+
+    def blockers(self, number):
+        return [row["number"] for row in self.local_deps(number)]
 
     def relations(self):
         opened = self.open_records()

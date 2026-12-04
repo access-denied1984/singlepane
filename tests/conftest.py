@@ -1,5 +1,6 @@
 """Tests read the config repository from `tests/fixtures/config_repo`, never from a checkout of the machine."""
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -23,11 +24,18 @@ def fixture_config_repo(monkeypatch):
 def fake_hermes_first_on_path(monkeypatch):
     """No test starts the real `hermes`: the stand-in of tests/fakes comes first on PATH, in this process and in every
     child it starts. A test that needs board answers sets FAKE_HERMES_BOARD (see tests/fakes/hermes). Only the
-    live run (HARNESS_LIVE=1: tests/live and the stop-all board tests) talks to the real command."""
+    live run (HARNESS_LIVE=1: tests/live) talks to the real command."""
     if os.environ.get("HARNESS_LIVE") == "1":
         return
     monkeypatch.setenv("PATH", f"{FAKES}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.delenv("FAKE_HERMES_BOARD", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_machine_cron_jobs(monkeypatch, tmp_path):
+    """No test reads the jobs file of the machine's Hermes (the state of the cron job `pr-review-colleagues`)."""
+    from singlepane import cli
+    monkeypatch.setattr(cli, "CRON_JOBS_FILE", tmp_path / "no-cron-jobs.json")
 
 
 @pytest.fixture(autouse=True)
@@ -45,3 +53,16 @@ def acme_tracker():
     undo = fake.register()
     yield fake
     undo()
+
+
+def node_binary() -> str:
+    """The `node` that runs the plugin's JavaScript tests: on PATH, else the newest nvm install (the project check
+    runs with a PATH that does not include nvm). Missing node is a failure, not a skip."""
+    found = shutil.which("node")
+    if found:
+        return found
+    installs = sorted(Path.home().glob(".nvm/versions/node/*/bin/node"),
+                      key=lambda p: [int(x) for x in p.parent.parent.name[1:].split(".")])
+    if not installs:
+        raise FileNotFoundError("node: not on PATH and no nvm install under ~/.nvm/versions/node")
+    return str(installs[-1])
