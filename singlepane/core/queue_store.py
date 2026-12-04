@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 STATES = ("queued", "ignored", "running", "done", "failed")
+REACTION = "reaction"       # `payload.origin` of an entry the action `enqueue` of a reaction added
 
 
 class QueueError(Exception):
@@ -122,7 +123,7 @@ class Store:
         """Makes the entries of `project` of the given `kinds` those a source lists now. `wanted` is
         `[(kind, ref, payload)]` in the source's order. A queued, done or failed entry the source does not list leaves,
         a done or failed one is forgotten even when it is listed (the source says the work is open again), a queued one
-        that stays keeps its `added_at`; a reservation, an ignored entry and every other project's entries are not
+        that stays keeps its `added_at`; a queued entry a reaction added (`origin` REACTION) is not the source's and stays; a reservation, an ignored entry and every other project's entries are not
         touched. The queued entries of the project follow the source's order after the others. Returns the entries
         that are queued for the project."""
         def change(entries):
@@ -131,7 +132,9 @@ class Store:
                 if kind not in KINDS or not KINDS[kind].valid_ref(ref):
                     raise QueueError(f"{ref!r} is not a reference of kind {kind}")
                 wanted_ids[f"{kind}:{project}:{ref}"] = (kind, ref, payload)
-            managed = lambda e: e["project"] == project and e["kind"] in kinds
+            # an entry a reaction queued (`payload.origin`) stays until it starts or is dropped, whatever the source lists
+            managed = lambda e: e["project"] == project and e["kind"] in kinds \
+                and not (e["state"] == "queued" and (e.get("payload") or {}).get("origin") == REACTION)
             old = {e["id"]: e for e in entries if managed(e) and e["state"] == "queued"}
             others = [e for e in entries if not (managed(e) and e["state"] in ("queued", "done", "failed"))]
             held = {e["id"] for e in others if managed(e)}

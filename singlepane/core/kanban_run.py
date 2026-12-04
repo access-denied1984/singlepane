@@ -2385,16 +2385,24 @@ def gh_retarget(repo, number, base):
     gh("api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/pulls/{number}", "-f", f"base={base}", cwd=repo)
 
 
+def retarget_release(project, s, info, latest, notify, is_ancestor, retarget):
+    """Moves an open PR of ours on an older release branch to the newest one when that one contains it (the diff
+    stays the same), and tells the owner; True when it moved. Nothing else is decided."""
+    base = info.get("baseRefName") or ""
+    if base == latest or not fnmatch.fnmatchcase(base, project.target) or not is_ancestor(project.repo, base, latest):
+        return False
+    retarget(project.repo, info["number"], latest)
+    notify(say("pr_moved", ref=s["ref"], title=s["title"], number=info["number"], base=base, latest=latest))
+    return True
+
+
 def follow_release(project, state_dir, s, info, latest, notify, is_ancestor, retarget):
     """An open PR of ours on an older release branch moves to the newest one when that one contains it (the diff
     stays the same); otherwise the owner hears it once. True when the PR sits on the newest release now."""
     base = info.get("baseRefName") or ""
     if base == latest or not fnmatch.fnmatchcase(base, project.target):
         return base == latest
-    if is_ancestor(project.repo, base, latest):
-        retarget(project.repo, info["number"], latest)
-        notify(say("pr_moved", ref=s["ref"], title=s["title"], number=info["number"], base=base, latest=latest))
-    elif s.get("release_warned") != base:
+    if not retarget_release(project, s, info, latest, notify, is_ancestor, retarget) and s.get("release_warned") != base:
         s["release_warned"] = base
         write(state_dir, s)
         notify(say("pr_not_moved", ref=s["ref"], title=s["title"], number=info["number"], base=base, latest=latest))
@@ -2654,7 +2662,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
           qa=None, wake=None, wake_stopped=None, pick=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1,
-          schedule=None, queue=(), entry_closed=None, drop_entry=None, enqueue=None):
+          schedule=None, queue=(), entry_closed=None, drop_entry=None, enqueue=None, queue_entries=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. Appends a `reconcile.subject` event for each run and dispatches the inbox
     (run_events.py): each run is handled by one dispatcher at a time, `workers` runs at once. `wake(run)` calls the
@@ -2664,10 +2672,11 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
     brings the project's clone level with the remote after a verified merge into the target
     (`clone_sync.fast_forward`). A `queue` entry (controls.json) of a project gets a `reconcile.subject` too:
     `entry_closed(project, entry)` says whether the card of a queued card entry is closed, and `drop_entry(entry)` takes
-    such an entry out of the queue; `enqueue(project, kind, ref)` adds an entry to it (the action `enqueue` of a reaction)."""
+    such an entry out of the queue; `enqueue(project, kind, ref)` adds an entry to it (the action `enqueue` of a reaction) and
+    `queue_entries(project name)` reads the project's entries (the action `dequeue` of a `card.closed` event of the poll)."""
     from . import run_events
     return run_events.sweep(projects, state_dir_of, tracker_for, notify, workers=workers, stop=stop, schedule=schedule, queue=queue, open_pr=open_pr,
                             pr_view=pr_view, gate=gate, post=post, merge=merge, latest_release=latest_release,
                             is_ancestor=is_ancestor, retarget=retarget, qa=qa, wake=wake, wake_stopped=wake_stopped,
                             pick=pick, fast_forward=fast_forward, entry_closed=entry_closed,
-                            drop_entry=drop_entry, enqueue=enqueue)
+                            drop_entry=drop_entry, enqueue=enqueue, queue_entries=queue_entries)

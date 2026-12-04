@@ -108,7 +108,8 @@ class QueuedEntries(Reconciling):
     def test_a_queued_entry_is_handled_and_changes_no_run(self):
         self.start()
         self.board_set("t_1", "running")
-        self.run_reconcile("g1", queue=self.ENTRIES[:2])
+        self.run_reconcile("g1", queue=self.ENTRIES[:2], entry_closed=lambda project, entry: False,
+                           drop_entry=lambda entry: None)
         self.assertEqual(self.run_phase(), "RUNNING")
         self.assertEqual(events.retries(self.state_dir), {})
         self.assertTrue(all(events.is_done(self.state_dir, e["id"]) for e in events.read(self.state_dir)[0]))

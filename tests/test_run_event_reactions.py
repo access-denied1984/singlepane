@@ -9,7 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_run_events as base  # noqa: E402
-from singlepane.core import events, kanban_run, reactions, run_events  # noqa: E402
+from singlepane import cli  # noqa: E402
+from singlepane.core import events, kanban_run, queue_rule, queue_store, reactions, run_events  # noqa: E402
 from singlepane.settings import workflow  # noqa: E402
 
 PR = "https://pr/1"
@@ -179,12 +180,13 @@ class Predicates(Reacting):
         self.assertTrue(run_events.is_merged(self.context(self.pr_handlers(MERGED))))
         self.assertFalse(run_events.is_merged(self.context(self.pr_handlers(OPEN))))
 
-    def test_merged_is_false_when_the_forge_does_not_answer(self):
+    def test_a_forge_that_does_not_answer_is_no_answer_about_the_merge(self):
         self.opened_run()
 
         def down(repo, url):
             raise OSError("down")
-        self.assertFalse(run_events.is_merged(self.context(self.handlers(pr_view=down))))
+        with self.assertRaises(kanban_run.KanbanError):
+            run_events.is_merged(self.context(self.handlers(pr_view=down)))
 
     def test_merge_final_is_a_merge_with_no_stacked_merge_owed(self):
         self.opened_run()
@@ -218,6 +220,220 @@ class Predicates(Reacting):
         self.assertFalse(run_events.live_run(context, "fix"))
         kanban_run.write(self.state_dir, context.s, phase="MERGED")
         self.assertFalse(run_events.live_run(context, "card"))
+
+
+class ForgeEvents(Reacting):
+    """The events the GitHub poll appends name a PR and no run (adapters/github/pr_events.py): the handlers find the run."""
+
+    def forge_event(self, kind, number=1, **data):
+        record = events.event("github", kind, "p", f"pr:{number}", {"number": number, **data})
+        events.append(self.state_dir, record)
+        return record
+
+    def two_open_runs(self):
+        self.start(7)
+        self.start(8)
+        self.board_set("t_1", "done")
+        self.board_set("t_2", "done")
+        events.append(self.state_dir, self.event("board.task_done", task="t_1"))
+        events.append(self.state_dir, self.event("board.task_done", task="t_2"))
+        self.dispatch(self.handlers().table())
+        self.assertEqual((self.run_phase("nt-7"), self.run_phase("nt-8")), ("PR_OPEN", "PR_OPEN"))
+
+    def test_a_closed_pr_with_no_run_in_the_event_declines_the_run_that_holds_it(self):
+        self.opened_run()
+        self.forge_event("pr.closed")
+        self.handle(self.pr_handlers(CLOSED), "pr.closed")
+        self.assertEqual(self.run_phase(), "DECLINED")
+
+    def test_a_merged_pr_with_no_run_in_the_event_is_followed(self):
+        self.opened_run()
+        self.forge_event("pr.merged", merge_commit="m1")
+        self.handle(self.pr_handlers(MERGED), "pr.merged")
+        self.assertEqual(self.run_phase(), "MERGED")
+
+    def test_of_several_runs_the_one_that_holds_the_pr_reacts(self):
+        self.two_open_runs()
+        self.forge_event("pr.closed", number=2)
+        self.handle(self.pr_handlers(CLOSED), "pr.closed")
+        self.assertEqual((self.run_phase("nt-7"), self.run_phase("nt-8")), ("PR_OPEN", "DECLINED"))
+
+    def test_an_event_with_no_row_is_recorded_on_the_run_that_holds_the_pr(self):
+        self.two_open_runs()
+        record = self.forge_event("pr.opened", number=1)
+        self.handle(self.pr_handlers(OPEN), "pr.opened")
+        self.assertEqual(([e["id"] for e in kanban_run.load(self.state_dir, "nt-7")["ignored_events"]],
+                          "ignored_events" in kanban_run.load(self.state_dir, "nt-8")), ([record["id"]], False))
+
+    def test_a_pr_no_run_holds_changes_nothing(self):
+        self.opened_run()
+        self.forge_event("pr.closed", number=99)
+        self.handle(self.pr_handlers(CLOSED), "pr.closed")
+        self.assertEqual(self.run_phase(), "PR_OPEN")
+
+    def test_a_forge_that_does_not_answer_leaves_the_closed_pr_to_the_retry(self):
+        self.opened_run()
+        record = self.forge_event("pr.closed")
+
+        def down(repo, url):
+            raise OSError("forge down")
+        self.handle(self.handlers(pr_view=down), "pr.closed")
+        self.assertEqual((self.run_phase(), "forge down" in events.retries(self.state_dir)[record["id"]]["error"]),
+                         ("PR_OPEN", True))
+
+
+class Isolated(Reacting):
+    """An action performs only its named operation."""
+
+    def test_follow_pr_of_an_open_pr_neither_retargets_nor_offers_the_merge(self):
+        self.with_rows({"event": "pr.merged", "do": ["follow_pr"]})
+        self.opened_run()
+        self.pr_event("pr.merged")
+        moved, asked = [], []
+        handlers = self.pr_handlers({**OPEN, "baseRefName": "release-1"}, retarget=lambda *a: moved.append(a),
+                                    is_ancestor=lambda *a: True, gate=lambda *a, **k: asked.append(a) or False)
+        self.handle(handlers, "pr.merged")
+        self.assertEqual((moved, asked, self.run_phase()), ([], [], "PR_OPEN"))
+
+    def test_follow_pr_of_a_merged_pr_leaves_the_roles_after_the_merge_to_start_role(self):
+        self.with_rows({"event": "pr.merged", "do": ["follow_pr"]})
+        self.opened_run()
+        self.pr_event("pr.merged")
+        handlers, started = self.pr_handlers(MERGED), []
+        handlers.after_merge_step = lambda *a: started.append(a)
+        self.handle(handlers, "pr.merged")
+        self.assertEqual((self.run_phase(), started), ("MERGED", []))
+
+    def test_retarget_only_moves_the_pr_and_tells_nothing_else(self):
+        self.opened_run()
+        self.project = replace(self.project, target="release-*")
+        self.with_rows({"event": "pr.review_activity", "do": ["retarget"]})
+        record = self.pr_event("pr.review_activity", unanswered=1)
+        moved = []
+        handlers = self.pr_handlers({**OPEN, "baseRefName": "release-1"}, retarget=lambda *a: moved.append(a),
+                                    is_ancestor=lambda *a: False, gate=lambda *a, **k: self.fail("asked"))
+        handlers.latest = lambda project, notify: "release-2"
+        self.sent.clear()
+        self.handle(handlers, "pr.review_activity")
+        self.assertEqual((moved, self.sent, "release_warned" in kanban_run.load(self.state_dir, "nt-7")), ([], [], False))
+        self.assertNotIn(record["id"], [e["id"] for e in kanban_run.load(self.state_dir, "nt-7").get("ignored_events", [])])
+
+    def test_retarget_moves_a_pr_to_the_newest_release(self):
+        self.opened_run()
+        self.project = replace(self.project, target="release-*")
+        self.with_rows({"event": "pr.review_activity", "do": ["retarget"]})
+        self.pr_event("pr.review_activity", unanswered=1)
+        moved = []
+        handlers = self.pr_handlers({**OPEN, "baseRefName": "release-1"}, retarget=lambda *a: moved.append(a),
+                                    is_ancestor=lambda *a: True)
+        handlers.latest = lambda project, notify: "release-2"
+        self.handle(handlers, "pr.review_activity")
+        self.assertEqual([(a[1], a[2]) for a in moved], [(1, "release-2")])
+
+
+class QueueEntries(Reacting):
+    """The closed-card dequeue and the action `enqueue` over the queue's kinds and its real store."""
+
+    def reconcile(self, handlers, entry):
+        events.append(self.state_dir, events.event("reconcile", "reconcile.subject", "p", run_events.queue_subject(entry),
+                                                   {"generation": "g", "entry": entry}))
+        self.dispatch(handlers.table())
+
+    def test_the_subject_of_an_entry_of_any_kind_is_named_by_what_it_holds(self):
+        subjects = [run_events.queue_subject(e) for e in (
+            {"kind": "card", "number": 9}, {"kind": "epic", "name": "e"}, {"kind": "card", "ref": 4},
+            {"kind": "pr_fix", "ref": 5}, {"kind": "epic", "ref": "e#3"})]
+        self.assertEqual(subjects, ["queue:card:9", "queue:epic:e", "queue:card:4", "queue:pr_fix:5", "queue:epic:e#3"])
+
+    def test_every_kind_of_the_queue_has_a_subject(self):
+        for kind in queue_rule.KIND_NAMES:
+            self.assertTrue(run_events.queue_subject({"kind": kind, "ref": 1}).startswith(f"queue:{kind}:"))
+
+    def test_a_card_entry_of_the_store_with_a_ref_is_checked_by_its_number(self):
+        asked, dropped = [], []
+        entry = {"kind": "card", "project": "p", "ref": 9}
+        self.reconcile(self.handlers(entry_closed=lambda project, e: asked.append(e["number"]) or True,
+                                     drop_entry=dropped.append), entry)
+        self.assertEqual((asked, dropped), ([9], [entry]))
+
+    def test_an_open_card_stays_queued(self):
+        dropped = []
+        self.reconcile(self.handlers(entry_closed=lambda project, e: False, drop_entry=dropped.append),
+                       {"kind": "card", "project": "p", "number": 9})
+        self.assertEqual(dropped, [])
+
+    def test_the_entries_that_name_no_card_are_not_asked_about_a_closed_card(self):
+        asked = []
+        handlers = self.handlers(entry_closed=lambda project, e: asked.append(e) or True, drop_entry=lambda e: asked.append(e))
+        for entry in ({"kind": "epic", "project": "p", "name": "e"}, {"kind": "pr_fix", "project": "p", "ref": 5},
+                      {"kind": "epic", "project": "p", "ref": "e#3"}, {"kind": "card", "project": "p"}):
+            self.reconcile(handlers, entry)
+        self.assertEqual(asked, [])
+
+    def test_a_card_that_cannot_be_read_changes_nothing(self):
+        def down(project, entry):
+            raise OSError("tracker down")
+        dropped = []
+        self.reconcile(self.handlers(entry_closed=down, drop_entry=dropped.append),
+                       {"kind": "card", "project": "p", "number": 9})
+        self.assertEqual(dropped, [])
+
+    def test_a_card_entry_with_no_way_to_read_the_card_is_left_to_the_retry(self):
+        entry = {"kind": "card", "project": "p", "number": 9}
+        self.reconcile(self.handlers(), entry)
+        self.assertEqual(len(events.retries(self.state_dir)), 1)
+
+    def test_a_closed_card_of_the_poll_drops_the_entry_it_finds_in_the_queue(self):
+        queued, dropped = {"kind": "card", "project": "p", "number": 9}, []
+        other = {"kind": "card", "project": "p", "number": 8}
+        events.append(self.state_dir, events.event("poll", "card.closed", "p", "card:9", {"number": 9}))
+        self.dispatch(self.handlers(queue_entries=lambda name: [other, queued], drop_entry=dropped.append).table())
+        self.assertEqual(dropped, [queued])
+
+    def test_a_closed_card_that_is_not_queued_drops_nothing(self):
+        dropped = []
+        events.append(self.state_dir, events.event("poll", "card.closed", "p", "card:9", {"number": 9}))
+        self.dispatch(self.handlers(queue_entries=lambda name: [], drop_entry=dropped.append).table())
+        self.assertEqual((dropped, events.retries(self.state_dir)), ([], {}))
+
+    def test_a_closed_card_with_no_queue_to_read_or_drop_from_stays_in_the_inbox_for_the_retry(self):
+        record = events.event("poll", "card.closed", "p", "card:9", {"number": 9})
+        events.append(self.state_dir, record)
+        self.dispatch(self.handlers().table())
+        self.assertIn("cannot be read", events.retries(self.state_dir)[record["id"]]["error"])
+        again = events.event("poll", "card.closed", "p", "card:7", {"number": 7, "entry": {"kind": "card", "number": 7}})
+        events.append(self.state_dir, again)
+        self.dispatch(self.handlers().table())
+        self.assertIn("no queue to drop from", events.retries(self.state_dir)[again["id"]]["error"])
+
+    def test_an_enqueued_entry_survives_the_sync_of_the_sources_and_a_retry_adds_it_once(self):
+        controls_file = self.state_dir / "controls.json"
+        self.with_rows({"event": "pr.closed", "do": ["enqueue(pr_fix)"]})
+        self.opened_run()
+        record = self.pr_event("pr.closed")
+        self.handle(self.pr_handlers(CLOSED), "pr.closed")                      # no queue wired: the event waits
+        self.assertIn("no queue to add to", events.retries(self.state_dir)[record["id"]]["error"])
+        hooks = cli.queue_hooks(controls_file)
+        later = lambda: 10 ** 12
+        self.dispatch({"pr.closed": self.pr_handlers(CLOSED, enqueue=hooks["enqueue"]).table()["pr.closed"]}, now=later)
+        store = queue_store.Store(queue_store.path_of(controls_file))
+        self.assertEqual([(e["kind"], e["ref"], e["state"]) for e in store.entries()], [("pr_fix", 1, "queued")])
+        store.add("pr_fix", "p", 2, now=1)                                      # a source's own entry
+        queue_rule.sync(store, queue_rule.Settings(**queue_rule.DEFAULTS), "p", [], now=2)
+        self.assertEqual([(e["kind"], e["ref"]) for e in store.entries()], [("pr_fix", 1)])
+        hooks["enqueue"](self.project, "pr_fix", 1)
+        self.assertEqual(len(store.entries()), 1)
+
+    def test_enqueue_of_a_kind_the_event_does_not_name_raises(self):
+        self.with_rows({"event": "pr.closed", "do": ["enqueue(epic)"]})
+        self.opened_run()
+        record = self.pr_event("pr.closed")
+        self.handle(self.pr_handlers(CLOSED, enqueue=lambda *a: self.fail("queued")), "pr.closed")
+        self.assertIn("names nothing to queue", events.retries(self.state_dir)[record["id"]]["error"])
+
+    def test_every_dispatch_of_the_command_is_given_the_queue(self):
+        self.assertEqual(sorted(cli.queue_hooks(self.state_dir / "controls.json")),
+                         ["drop_entry", "enqueue", "entry_closed", "queue_entries"])
 
 
 class Bound(unittest.TestCase):
