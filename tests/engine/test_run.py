@@ -104,6 +104,7 @@ class Git:
 
     def base_ahead(self, branch): return 0
     def conflict(self, branch): return self.w.conflict
+    def outgoing(self, folder, expected_remote_head): return [self.w.branch, "calc: add power"]
 
     def merge_base(self, folder):
         if self.w.merge_conflict:

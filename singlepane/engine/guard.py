@@ -1,0 +1,65 @@
+"""The forbidden-words check of everything the engine writes outside, for a repository with `public = true`.
+
+`protect(engine)` wraps the engine's tracker, code host and git so that each outside write passes the check first: a task's
+status, a PR's branch, title and body, and the commit messages and branch of a push. The check is `core/deny_terms.find_text`
+over the terms of the machine's deny list (`core/deny_terms.path`, read again at each write). A hit refuses the write
+(`Forbidden`, nothing was written) and run.py then asks the owner (`<step>: forbidden word`, source `guard`). The word itself
+is never repeated in a message or the journal: only what held it. A deny list that cannot be read refuses every write: without
+it nothing can be said to be clean.
+"""
+from ..core import deny_terms
+
+SOURCE = "guard"
+ASK = "forbidden word"
+
+
+class Forbidden(Exception):
+    """A write was refused because its text holds a forbidden word (or the deny list is unreadable); nothing was written."""
+
+
+class Guard:
+    def __init__(self, terms=None):
+        self.terms = terms or (lambda: deny_terms.load(deny_terms.path()))
+
+    def check(self, what, *texts):
+        try:
+            terms = self.terms()
+        except OSError as error:
+            raise Forbidden(f"{what}: the deny list cannot be read ({error.__class__.__name__}), so nothing is written") from None
+        if deny_terms.find_text("\n".join(t for t in texts if t), terms):
+            raise Forbidden(f"{what} holds a forbidden word: not written")
+
+
+class Wrapped:
+    def __init__(self, inner, guard):
+        self.inner, self.guard = inner, guard
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+class Tracker(Wrapped):
+    def set_status(self, number, event):
+        self.guard.check(f"the task status {event!r}", event, getattr(self.inner, "statuses", {}).get(event, ""))
+        return self.inner.set_status(number, event)
+
+
+class Host(Wrapped):
+    def open_pr(self, branch, base, title, body):
+        self.guard.check("the PR title", title)
+        self.guard.check("the PR body", body)
+        self.guard.check("the PR branch", branch)
+        return self.inner.open_pr(branch, base, title, body)
+
+
+class Git(Wrapped):
+    def push(self, folder, expected_remote_head):
+        self.guard.check("a commit message to push", *self.inner.outgoing(folder, expected_remote_head))
+        return self.inner.push(folder, expected_remote_head)
+
+
+def protect(engine, terms=None):
+    """Put the check in front of the outside writes of `engine` (its ports are replaced); the engine."""
+    guard = Guard(terms)
+    engine.tracker, engine.host, engine.git = Tracker(engine.tracker, guard), Host(engine.host, guard), Git(engine.git, guard)
+    return engine

@@ -125,8 +125,7 @@ def failures(entries, step):
 
 def gave_up(entries):
     """The daemon's own open question (`<step>: gave up`): nothing is stepped until the owner answers it."""
-    asked = inbox.open_ask(entries)
-    return asked is not None and asked.get("source") == "daemon"
+    return inbox.held(inbox.open_ask(entries))
 
 
 def in_window(now, windows):
@@ -225,8 +224,12 @@ class Daemon:
                 return None
         return self.cache[repository]
 
+    def served(self):
+        """The repositories the daemon serves: those handed over to the engine (`engine = "new"`); the old code serves the rest."""
+        return [name for name in self.loaded.names("repositories") if settings.handed_over(self.loaded, name)]
+
     def engines(self):
-        found = {repository: self.engine(repository) for repository in self.loaded.names("repositories")}
+        found = {repository: self.engine(repository) for repository in self.served()}
         return {repository: engine for repository, engine in found.items() if engine is not None}
 
     def value(self, key):
@@ -308,7 +311,7 @@ class Daemon:
     def read_wakes(self):
         for reference in take_wakes(self.state):
             repository, number = split(reference)
-            if repository in self.loaded.names("repositories"):
+            if repository in self.served():
                 self.add(repository, number, "answered")
                 self.known[reference].ended = False
                 self.woken[reference] = "inbox answer"
@@ -477,7 +480,7 @@ def run_daemon(machine_file, log=print):
         signal.signal(name, lambda *_: (stop.set(), found.kick.set()))
     with serving(found.state):
         found.log(f"daemon started: mode {found.value('queue.mode')}, parallel {found.value('queue.parallel')}, "
-                  f"repositories {', '.join(found.loaded.names('repositories')) or 'none'}")
+                  f"repositories {', '.join(found.served()) or 'none'}")
         found.serve(stop)
         found.log("daemon stopped")
 
@@ -503,7 +506,7 @@ def step_of(engine, number, entries):
     if not entries:
         return "queued"
     asked = inbox.open_ask(entries)
-    if asked is not None and asked.get("source") == "daemon":
+    if inbox.held(asked):
         return f"asks: {asked['asked']}"
     task = engine.tracker.task(number)
     branch = engine.git.branch(task)
@@ -530,7 +533,7 @@ def task_rows(loaded, engines, state):
             entries = Journal(repository, number, engine.state).read()
             pr = engine.host.pr_for_branch(engine.git.branch(task))
             asked = inbox.open_ask(entries)
-            state_name = ("running" if agent_running(engine, entries) else "asks the owner" if asked and asked.get("source") == "daemon"
+            state_name = ("running" if agent_running(engine, entries) else "asks the owner" if inbox.held(asked)
                           else "waiting" if entries else "queued")
             found[reference_of(repository, number)] = (bool(entries), Row(
                 reference_of(repository, number), task.title, step_of(engine, number, entries), state_name, at_text(entries),

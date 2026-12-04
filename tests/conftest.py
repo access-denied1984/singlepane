@@ -32,6 +32,14 @@ def fake_hermes_first_on_path(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_machine_handover(monkeypatch):
+    """No test reads the engine.toml of the machine it runs on (the repositories handed over to the engine): none is handed over.
+    tests/test_handover.py reads a temporary one."""
+    from singlepane.core import handover
+    monkeypatch.setattr(handover, "tables", lambda machine_file=None: {})
+
+
+@pytest.fixture(autouse=True)
 def no_machine_cron_jobs(monkeypatch, tmp_path):
     """No test reads the jobs file of the machine's Hermes (the state of the cron job `pr-review-colleagues`)."""
     from singlepane import cli

@@ -87,7 +87,7 @@ class Machine:
         self.behaviour = self.script
 
     def set(self, text):
-        self.engine_file.write_text(f'[repositories.{REPOSITORY}]\ntracker = "github:acme/demo"\n' + text)
+        self.engine_file.write_text(f'[repositories.{REPOSITORY}]\nengine = "new"\ntracker = "github:acme/demo"\n' + text)
         stamp = os.stat(self.engine_file).st_mtime_ns + 10 ** 9      # a rewrite within one clock tick still shows
         os.utime(self.engine_file, ns=(stamp, stamp))
 
@@ -499,7 +499,7 @@ def test_a_queued_task_moves_to_the_merge_question_with_no_command(tmp_path, mon
     world, agent, engine = fakes.build(tmp_path, fakes.SCRIPT, running=1)
     engine.tracker.queue_candidates = lambda: [engine.tracker.task(fakes.NUMBER)]
     (tmp_path / "machine.toml").write_text("")
-    (tmp_path / "engine.toml").write_text(f'[repositories.{fakes.REPOSITORY}]\ntracker = "github:acme/demo"\n')
+    (tmp_path / "engine.toml").write_text(f'[repositories.{fakes.REPOSITORY}]\nengine = "new"\ntracker = "github:acme/demo"\n')
     found = daemon.Daemon(tmp_path / "machine.toml", state=tmp_path / "state", connect=lambda loaded, repository: engine,
                           pool=Inline(), log=lambda text: None)
     for _ in range(40):

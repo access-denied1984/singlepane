@@ -19,7 +19,8 @@ The engine names an agent's handle and journals it before the agent starts, so a
 
 A base conflict is left in the worktree by `merge base` (recorded as an aborted step, not a result); the settings route
 `base conflict` to a role (shipped: the worker), whose prompt then says it resolves the unfinished merge; `merge base`
-goes on after it. When the task ends (any `End`), the engine's own work on it is cleaned up once (`cleanup`, a git action).
+goes on after it. A write refused for a forbidden word (guard.py) aborts the step and asks the owner (`<step>: forbidden word`).
+When the task ends (any `End`), the engine's own work on it is cleaned up once (`cleanup`, a git action).
 """
 import fcntl
 import json
@@ -29,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import probe, providers
+from . import guard, probe, providers, settings
 from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
 from .decide import Ask, End, Step, Wait, Workflow, decide
 from .journal import Journal
@@ -352,19 +353,34 @@ def settle(ctx, step, found):
     return Outcome(Step(step), "started", found.note) if found.started else Outcome(Wait(step), None, found.note)
 
 
+def refuse(ctx, step, error):
+    """A write was refused for a forbidden word (guard.py): nothing was written; the step is recorded aborted and the owner asked."""
+    ctx.journal.append({"aborted": step, "reason": str(error), "source": "engine"})
+    ctx.journal.append({"asked": f"{step}: {guard.ASK}", "options": {}, "head": ctx.facts.head, "reason": str(error),
+                        "source": guard.SOURCE})
+    return Outcome(Step(step), None, str(error))
+
+
 def run_step(ctx, step):
     kind = KINDS[kind_of(ctx, step)]
     if kind.ready and (stop := kind.ready(ctx, step)):
         return Outcome(Wait(step), None, stop.note)
     ctx.journal.append({"started": step, "head": ctx.facts.head, "source": "engine"})
-    return settle(ctx, step, kind.run(ctx, step))
+    try:
+        found = kind.run(ctx, step)
+    except guard.Forbidden as error:
+        return refuse(ctx, step, error)
+    return settle(ctx, step, found)
 
 
 def recover(ctx):
     """Look at every step found started and not finished; the outcome of the first that the facts settle."""
     for step, started in unfinished(ctx.entries).items():
         kind = KINDS[kind_of(ctx, step)] if step in ctx.loaded.names("roles") or step in KIND_OF else None
-        found = kind.recover(ctx, step, started) if kind and kind.recover else None
+        try:
+            found = kind.recover(ctx, step, started) if kind and kind.recover else None
+        except guard.Forbidden as error:
+            return refuse(ctx, step, error)
         if found is not None:
             outcome = settle(ctx, step, found)
             return outcome
@@ -422,7 +438,9 @@ def connect(loaded, repository):
     from . import trackers
     from .adapters import git
     from .adapters.hermes_agent import HermesAgent
+    settings.require_handed_over(loaded, repository)
     tracker, host = trackers.connect(loaded, repository)
     agent = HermesAgent(profile_of=lambda name: loaded.value(f"providers.{name}.profile") or name,
                         command=loaded.value("agent.command"))
-    return Engine(loaded, repository, tracker, host, git.connect(loaded, repository, host), agent)
+    engine = Engine(loaded, repository, tracker, host, git.connect(loaded, repository, host), agent)
+    return guard.protect(engine) if loaded.value(f"repositories.{repository}.public", False) else engine

@@ -60,7 +60,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
     config = tmp_path / "config"
     config.mkdir()
-    (config / "engine.toml").write_text('[repositories.outside]\ntracker = "fakeplug:project-x"\nbase = "master"\n'
+    (config / "engine.toml").write_text('[repositories.outside]\nengine = "new"\ntracker = "fakeplug:project-x"\nbase = "master"\n'
                                         '[repositories.inside]\ntracker = "github:o/r"\n'
                                         '[repositories.missing]\ntracker = "nosuch:x"\n')
     return config / "machine.toml"

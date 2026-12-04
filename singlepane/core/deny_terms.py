@@ -50,6 +50,12 @@ def find_lines(root, terms: list[str]) -> list[str]:
     return found
 
 
+def find_text(text: str, terms: list[str]) -> list[str]:
+    """The terms that appear in `text` (what is about to be written outside, not a tracked file), case-insensitively."""
+    low = text.lower()
+    return [t for t in dict.fromkeys(t.lower() for t in terms) if t and t in low]
+
+
 def find(root, terms: list[str]) -> list[str]:
     """The offending tracked paths, then the `path:line` hits."""
     return find_paths(root, terms) + find_lines(root, terms)

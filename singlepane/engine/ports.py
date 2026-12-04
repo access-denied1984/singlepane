@@ -75,6 +75,7 @@ class Git(Protocol):
     def push(self, folder: str, expected_remote_head: str | None) -> bool: ...   # never forces; RemoteMoved when the remote head differs
     def cleanup(self, task: Task) -> None: ...                        # removes the worktree and the local branch
     def conflict(self, branch: str) -> bool: ...
+    def outgoing(self, folder: str, expected_remote_head: str | None) -> list[str]: ...   # the texts a push would publish (branch, commit messages)
 
 
 def read_facts(tracker, host, number, branch, base=None, git=None):

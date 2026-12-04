@@ -12,7 +12,7 @@ import dataclasses
 import threading
 import time
 
-from . import queue_rule
+from . import handover, queue_rule
 
 
 SLOTLESS = frozenset({"comment_reply"})     # the kinds whose start runs no agent: the pin is made at once, the slot stays free
@@ -100,9 +100,11 @@ class Filler:
         self.guard, self.halted = threading.Lock(), False
 
     def fill(self, skip=()):
-        """The entries started now, in order; the projects in `skip` are left out, and so is a project `protect` refuses."""
+        """The entries started now, in order; the projects in `skip` are left out, and so is a project `protect` refuses, and a
+        project the engine serves (core/handover.py): its entries stay queued, the engine picks its work."""
         started = []
         with self.guard:
+            skip = set(skip) | {project for project in {e["project"] for e in self.store.entries()} if handover.handed_over(project)}
             while not self.halted:
                 with contextlib.ExitStack() as held:     # the pick's project is protected from its reservation to the end of its start
                     entry = queue_rule.reserve_next(self.store, self.facts, now=self.clock(), skip=skip,
