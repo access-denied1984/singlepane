@@ -18,6 +18,9 @@ and the key in the message. Each effective value remembers the layer it came fro
     `grouping.order`       core/group_delivery.py: the order members merge into a group branch: `epic` (the epic's blocker order) | `number`
     `queue.*`              core/queue_rule.py: the rule that picks what starts when a slot frees, and its kinds, tiebreak,
                            intake and sources
+    `colleague_review.*`   core/queue_sources.py: which open PRs of colleagues become `colleague_review` entries (`select`:
+                           `requested_reviewer` | `any_open_pr` | `team`) and what a new head does to the queued entry of
+                           its PR (`on_head_change`: `supersede` | `keep`)
     `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
     `split.mode`           core/kanban_run.py: `ask` waits for the owner's Yes before the card edits of a result are written
                            through the tracker port (`approvals.gate`, action `split`); `auto` writes them at once
@@ -33,7 +36,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..core import queue_rule
+from ..core import queue_rule, queue_sources
 
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 PRESETS_FILE = DEFAULTS / "workflow.toml"
@@ -144,6 +147,8 @@ SCHEMA = {
     "queue.tiebreak": choice(*queue_rule.TIEBREAKS),
     "queue.intake": choice(*queue_rule.INTAKES),
     "queue.sources": name_list(queue_rule.KIND_NAMES, "kinds", empty=True),
+    "colleague_review.select": choice(*queue_sources.SELECTS),
+    "colleague_review.on_head_change": choice(*queue_sources.HEAD_CHANGES),
     "merge.mode": choice("ask", "auto"),
     "merge.approver": choice("github", "run"),
     "merge.requires": requires,
@@ -185,7 +190,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "delivery", "grouping", "queue", "merge", "split", "card_edits", "stand", "stop"):
+        for root in ("limits", "delivery", "grouping", "queue", "colleague_review", "merge", "split", "card_edits", "stand", "stop"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):

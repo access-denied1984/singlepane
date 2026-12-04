@@ -89,6 +89,16 @@ project's `max_active`. Until a layer sets `[queue] kinds`, the owner's `policy.
 order. A project whose events wait on a lock another process holds, or that has reached its limit, leaves the others
 starting.
 
+Colleagues' work is detected into the same store (`singlepane/core/queue_sources.py`) when `sources` names the kind;
+nothing launches these entries yet, they stay queued. `colleague_review`: one entry per head of an open PR of a colleague,
+ref `<PR>@<full head SHA>`, so a head is never queued twice. The project's `[colleague_review]` workflow table sets
+`select` (`requested_reviewer`, the default: the owner is a requested reviewer | `any_open_pr` | `team`: a requested team
+the owner belongs to; his own PRs, a bot's and drafts are never taken) and `on_head_change` (`supersede`, the default: the
+queued entry of a PR is replaced by the one of its new head | `keep`: the old one stays and the new one is added).
+`comment_reply`: one entry per comment written to the owner (the rules of `comments_to_me`), ref
+`<number>#<comment id>` (`#r<id>` for a review comment); the first pass of a project only sets the starting point
+(`comment-replies.json` in its state directory).
+
 `singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
 owner set them in the desktop tab (`controls.json` beside the machine config, `singlepane/core/controls.py`;
