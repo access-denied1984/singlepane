@@ -16,7 +16,7 @@ from singlepane import cli  # noqa: E402
 from singlepane.adapters.github import colleague_reviews  # noqa: E402
 from singlepane.core import history_view, kanban_run  # noqa: E402
 from singlepane.settings import config  # noqa: E402
-from tests.test_task_history import Board, admitted, card_run, event, run, shown  # noqa: E402
+from test_task_history import Board, admitted, card_run, event, run, shown  # noqa: E402
 
 
 class Case(unittest.TestCase):
