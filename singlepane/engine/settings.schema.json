@@ -163,7 +163,16 @@
           },
           "spent": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "Entered by hand until a spend reader exists: nothing measures or writes it."
+          },
+          "credits": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "deny",
+              "allow"
+            ]
           },
           "limits": {
             "type": "object",

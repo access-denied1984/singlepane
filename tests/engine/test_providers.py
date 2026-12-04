@@ -5,7 +5,7 @@ import pytest
 
 from singlepane import cli
 from singlepane.accounts import endpoint
-from singlepane.accounts.usage import UsageError, Window, Windows
+from singlepane.accounts.usage import Credits as usage_credits, UsageError, Window, Windows
 from singlepane.engine import providers, settings
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
@@ -175,3 +175,54 @@ def test_the_command_prints_the_wait_and_exits_one(tmp_path, monkeypatch, capsys
     out = capsys.readouterr().out
     assert code == 1
     assert "reviewer: wait until 2026-12-04 15:00 UTC" in out
+
+
+def codex_reading(credits, five=100, week=10, five_reset=3, week_reset=48):
+    return windows(five, week, five_reset, week_reset).under("deny") if credits is None else \
+        Windows(Window(five, NOW + timedelta(hours=five_reset)), Window(week, NOW + timedelta(hours=week_reset)), credits=credits)
+
+
+CODEX_ONLY = '[roles.worker]\nmodels = ["codex:terra"]\n'
+
+
+def test_out_of_plan_with_credits_denied_is_closed_until_the_blocking_window_resets(tmp_path):
+    credits = usage_credits(ordinary_allowed=False, reached_type="primary", has_credits=True)
+    loaded = load(tmp_path, CODEX_ONLY)
+    result = providers.choose("worker", loaded, NOW, readers(codex=codex_reading(credits, five=40, week=40)))
+    assert isinstance(result, providers.Wait) and "credits not allowed" in result.reasons[0]
+    assert result.until == NOW + timedelta(hours=48)    # nothing is over its max: the later reset blocks
+
+
+def test_out_of_plan_with_credits_allowed_and_left_is_open(tmp_path):
+    credits = usage_credits(ordinary_allowed=False, reached_type="primary", has_credits=True)
+    loaded = load(tmp_path, CODEX_ONLY + '[providers.codex]\ncredits = "allow"\n')
+    assert providers.choose("worker", loaded, NOW, readers(codex=codex_reading(credits))).model == "codex:terra"
+
+
+def test_credits_allowed_but_none_left_is_closed(tmp_path):
+    credits = usage_credits(ordinary_allowed=False, reached_type="primary", has_credits=False)
+    loaded = load(tmp_path, CODEX_ONLY + '[providers.codex]\ncredits = "allow"\n')
+    assert isinstance(providers.choose("worker", loaded, NOW, readers(codex=codex_reading(credits))), providers.Wait)
+
+
+def test_a_reached_spend_control_is_closed_under_allow(tmp_path):
+    credits = usage_credits(ordinary_allowed=False, reached_type="primary", has_credits=True, spend_control_reached=True)
+    loaded = load(tmp_path, CODEX_ONLY + '[providers.codex]\ncredits = "allow"\n')
+    result = providers.choose("worker", loaded, NOW, readers(codex=codex_reading(credits)))
+    assert isinstance(result, providers.Wait) and "spend control" in result.reasons[0]
+
+
+def test_credits_must_be_deny_or_allow(tmp_path):
+    with pytest.raises(settings.SettingsError, match="providers.codex.credits"):
+        load(tmp_path, '[providers.codex]\ncredits = "maybe"\n')
+
+
+def test_a_model_of_an_undefined_provider_is_a_settings_error(tmp_path):
+    loaded = load(tmp_path)
+    loaded.values["roles.worker.models"] = (["ghost:m"], "shipped")     # bypasses the load-time check
+    with pytest.raises(settings.SettingsError, match="no provider 'ghost'"):
+        providers.choose("worker", loaded, NOW, readers())
+
+
+def test_the_schema_says_spent_is_entered_by_hand():
+    assert "by hand" in settings.schema()["properties"]["providers"]["additionalProperties"]["properties"]["spent"]["description"]

@@ -2,9 +2,10 @@
 
 What each kind of provider is checked by (all of it settings, `[providers.<name>]`):
   subscription  the limit windows, read by `accounts/usage.py` for its `client` (claude: under `config_dir`; codex), judged by
-                `accounts/governor.py` against `limits` (`five_hour_max`, `weekly_max`, `weekly_buffer`)
+                `accounts/governor.py` against `limits` (`five_hour_max`, `weekly_max`, `weekly_buffer`); a codex
+                account past its plan goes on only if `credits` is "allow" (shipped: deny)
   local         its `url` answers (`accounts/endpoint.py`)
-  api_key       `spent` is under `budget`
+  api_key       `spent` is under `budget`; `spent` is entered by hand until a spend reader exists: nothing measures it
 `[models] banned` lists models that are never used. When no model is open the result is a `Wait` until the earliest
 moment a closed provider reopens.
 """
@@ -13,7 +14,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from ..accounts import endpoint, usage
-from ..accounts.governor import Limits, _blocking_window, pool_verdict
+from ..accounts.governor import CREDITS_DEFAULT, Limits, _blocking_window, pool_verdict
 from ..settings.config import Pool
 from .settings import SettingsError
 
@@ -78,7 +79,7 @@ def _subscription(loaded, provider, now_, read):
     if client == "claude":
         reading = read(provider, client, _need(loaded, provider, "config_dir", "where the Claude account's files are"))
     else:
-        reading = read(provider, client)
+        reading = read(provider, client).under(loaded.value(f"providers.{provider}.credits", CREDITS_DEFAULT))
     is_open, reason = pool_verdict(reading, now_, limits)
     return is_open, reason, None if is_open else _reopening(reading, limits)
 
@@ -119,6 +120,8 @@ def status(role, loaded, now_, readers=None):
             found.append(Verdict(model, False, "banned"))
             continue
         kind = loaded.value(f"providers.{provider}.kind")
+        if kind is None:
+            raise SettingsError(f"no provider {provider!r} in the settings (known: {', '.join(loaded.names('providers'))})")
         try:
             if kind == "subscription":
                 is_open, reason, reopens = _subscription(loaded, provider, now_, read)

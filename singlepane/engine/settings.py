@@ -12,6 +12,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..accounts.governor import CREDITS
+
 HERE = Path(__file__).resolve().parent
 DEFAULTS = HERE / "defaults.toml"
 SCHEMA_FILE = HERE / "settings.schema.json"
@@ -35,6 +37,7 @@ class Leaf:
     machine: bool = False        # allowed only in the machine layer
     enum: tuple = ()
     minimum: int | None = None
+    description: str = ""        # shown in the JSON Schema
 
 
 @dataclass(frozen=True)
@@ -77,7 +80,9 @@ SPEC = Table({
         "key_file": Leaf("str", machine=True),          # local: file with the bearer key of the check
         "timeout": Leaf("int", minimum=1),              # local: seconds the check may take
         "budget": Leaf("int", minimum=1),               # api_key: the spend that closes it
-        "spent": Leaf("int", machine=True, minimum=0),  # api_key: the spend so far
+        "spent": Leaf("int", machine=True, minimum=0,   # api_key: the spend so far
+                      description="Entered by hand until a spend reader exists: nothing measures or writes it."),
+        "credits": _text(enum=CREDITS),                 # codex subscription: may it go on drawing paid credits past its plan
         "limits": Table({
             "five_hour_max": Leaf("int", minimum=1),
             "weekly_max": Leaf("int", minimum=1),
@@ -164,6 +169,10 @@ def flatten(table, spec, layer, file, path="", out=None):
 def schema():
     """The JSON Schema of one layer file, derived from `SPEC` (`settings.schema.json` is this, written out)."""
     def leaf(item):
+        found = leaf_type(item)
+        return {**found, "description": item.description} if item.description else found
+
+    def leaf_type(item):
         if item.kind == "str":
             return {"type": "string", "minLength": 1, **({"enum": list(item.enum)} if item.enum else {})}
         if item.kind == "int":

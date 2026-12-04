@@ -27,6 +27,7 @@ weekly_buffer = 10
 kind = "subscription"
 profile = "codex"
 client = "codex"
+credits = "deny"                # allow: go on drawing paid credits past the plan's windows
 
 [providers.codex.limits]
 five_hour_max = 85
