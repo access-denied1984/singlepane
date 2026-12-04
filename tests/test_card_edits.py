@@ -9,7 +9,7 @@ from pathlib import Path
 
 import test_kanban_run as base
 import test_review_limit as limit
-from singlepane.core import card_edits, controls, items, kanban_run, queue_place
+from singlepane.core import card_edits, controls, items, kanban_run, queue_intents, queue_place
 from singlepane.settings import card_edits as edit_data, config, roles as role_data, workflow as workflow_doc
 
 POOL = '[pools.c]\nclient = "claude"\n'
@@ -366,11 +366,13 @@ class Place(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp(prefix="card-place-"))
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.path = self.dir / "controls.json"
-        controls.update(self.path, queue=[{"kind": "card", "project": "p", "number": n} for n in (3, 7, 9)]
-                        + [{"kind": "card", "project": "q", "number": 7}])
+        queue_intents.save(queue_intents.of_machine(self.path),
+                           [{"kind": "card", "project": "p", "number": n} for n in (3, 7, 9)]
+                           + [{"kind": "card", "project": "q", "number": 7}], now=1.0)
 
     def numbers(self, project="p"):
-        return [e["number"] for e in controls.load(self.path)["queue"] if e["project"] == project]
+        return [e["number"] for e in queue_intents.load(queue_intents.of_machine(self.path))
+                if e["project"] == project]
 
     def test_after_current_puts_the_card_behind_the_current_one(self):
         queue_place.place(self.path, "p", 21, "after_current", 7)
