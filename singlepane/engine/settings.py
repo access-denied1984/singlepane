@@ -89,6 +89,8 @@ SPEC = Table({
         "delivery": Leaf("str", machine=True),
         "merge_without_owner": Leaf("bool", machine=True),
         "token_file": Leaf("str", machine=True),
+        "merge_method": _text(enum=("merge", "squash", "rebase")),     # shipped: merge
+        "status_prefix": _text(),       # the label prefix that encodes a status on GitHub; shipped: "status/"
         "statuses": Each(_text()),      # workflow event (queue, taken, done, ...) -> the tracker's status name
     })),
 })

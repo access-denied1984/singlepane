@@ -11,7 +11,8 @@ from ...adapters.github.issues_client import gh_token, repo_slug
 from ...adapters.github.issues_transport import GitHubError, Transport
 from ..ports import Pr, StaleHead, Task
 
-STATUS_PREFIX = "status/"
+STATUS_PREFIX = "status/"       # shipped value of `repositories.<name>.status_prefix`
+MERGE_METHOD = "merge"          # shipped value of `repositories.<name>.merge_method` (merge | squash | rebase)
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
 PASSED = {"success", "neutral", "skipped"}
 PAGE_OF_BLOCKERS = 30       # GitHub's default page; a full page may hide more, so it is not trusted
@@ -52,34 +53,36 @@ def connect(settings, repository):
     slug = slug_of(settings, repository)
     path = settings.value(f"repositories.{repository}.path", ".")
     token_file = settings.value(f"repositories.{repository}.token_file")
+    prefix = settings.value(f"repositories.{repository}.status_prefix", STATUS_PREFIX)
+    method = settings.value(f"repositories.{repository}.merge_method", MERGE_METHOD)
     token = (lambda: Path(token_file).expanduser().read_text().strip()) if token_file else (lambda: token_of(path))
     http = Transport(token, fetch_of())
-    return GitHubTracker(slug, http, statuses_of(settings, repository)), GitHubCodeHost(slug, http)
+    return GitHubTracker(slug, http, statuses_of(settings, repository), prefix), GitHubCodeHost(slug, http, method)
 
 
-def task_of(row, number):
+def task_of(row, number, prefix=STATUS_PREFIX):
     if not isinstance(row, dict) or row.get("number") != number or "pull_request" in row \
             or row.get("state") not in ("open", "closed") or not isinstance(row.get("labels"), list):
         raise GitHubError(f"GitHub: #{number} is not an issue with the fields a task needs", 404, "missing")
-    names = [label["name"] for label in row["labels"] if label["name"].startswith(STATUS_PREFIX)]
-    status = names[0][len(STATUS_PREFIX):] if len(names) == 1 and row["state"] == "open" else None
+    names = [label["name"] for label in row["labels"] if label["name"].startswith(prefix)]
+    status = names[0][len(prefix):] if len(names) == 1 and row["state"] == "open" else None
     return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "")
 
 
 class GitHubTracker:
-    def __init__(self, repo, http, statuses):
-        self.repo, self.http, self.statuses = repo, http, statuses
+    def __init__(self, repo, http, statuses, prefix=STATUS_PREFIX):
+        self.repo, self.http, self.statuses, self.prefix = repo, http, statuses, prefix
 
     def _issue(self, number):
         return self.http.get(f"/repos/{self.repo}/issues/{number}")
 
     def task(self, number):
-        return task_of(self._issue(number), number)
+        return task_of(self._issue(number), number, self.prefix)
 
     def queue_candidates(self):
         status = self._status("queue")
-        rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open", "labels": STATUS_PREFIX + status})
-        return [task_of(row, row["number"]) for row in rows if "pull_request" not in row]
+        rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open", "labels": self.prefix + status})
+        return [task_of(row, row["number"], self.prefix) for row in rows if "pull_request" not in row]
 
     def blockers(self, number):
         rows = self.http.get(f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by")
@@ -95,8 +98,8 @@ class GitHubTracker:
 
     def set_status(self, number, event):
         status = self._status(event)
-        wanted = STATUS_PREFIX + status
-        have = [label["name"] for label in self._issue(number)["labels"] if label["name"].startswith(STATUS_PREFIX)]
+        wanted = self.prefix + status
+        have = [label["name"] for label in self._issue(number)["labels"] if label["name"].startswith(self.prefix)]
         if have == [wanted]:
             return False
         base = f"/repos/{self.repo}/issues/{number}/labels"
@@ -115,8 +118,8 @@ def pr_of(row):
 
 
 class GitHubCodeHost:
-    def __init__(self, repo, http):
-        self.repo, self.http = repo, http
+    def __init__(self, repo, http, merge_method=MERGE_METHOD):
+        self.repo, self.http, self.merge_method = repo, http, merge_method
 
     def pr_for_branch(self, branch):
         """The PR of `branch`: the open one, else a merged one, else the latest closed one; None when there is none."""
@@ -157,7 +160,7 @@ class GitHubCodeHost:
         if now.state != "open":
             raise GitHubError(f"GitHub: PR #{pr} is closed without a merge", reason="conflict")
         try:
-            self.http.send("PUT", f"/repos/{self.repo}/pulls/{pr}/merge", {"sha": head, "merge_method": "merge"})
+            self.http.send("PUT", f"/repos/{self.repo}/pulls/{pr}/merge", {"sha": head, "merge_method": self.merge_method})
         except GitHubError as error:
             if error.status == 409:
                 raise StaleHead(f"PR #{pr}: GitHub refused the merge, the head is not {head[:12]} any more") from None

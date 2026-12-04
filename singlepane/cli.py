@@ -1960,8 +1960,8 @@ def main(argv=None):
 
 def run_engine_facts(args):
     """`engine facts <repository>#<task> [--branch B]`: the facts the engine reads before a decision (read-only)."""
-    from .adapters.github.issues_transport import GitHubError
     from .engine import ports, settings
+    from .ports.tracker import TrackerError
     from .engine.adapters import github
     repository, hash_, number = args.reference.rpartition("#")
     if not (repository and hash_ and number.isdigit()):
@@ -1971,12 +1971,13 @@ def run_engine_facts(args):
         loaded = settings.load(repository, args.config)
         tracker, host = github.connect(loaded, repository)
         facts = ports.read_facts(tracker, host, int(number), args.branch, loaded.value(f"repositories.{repository}.base"))
-    except (settings.SettingsError, GitHubError) as error:
+        blockers = tracker.blockers(int(number))
+    except (settings.SettingsError, TrackerError, OSError) as error:
         print(f"engine: {error}", file=sys.stderr)
         return 1
     task = facts.task
     print(f"task: #{task.number} {task.title} ({task.state}, status {task.status or 'none'})")
-    print(f"blockers: {', '.join(f'#{n}' for n in tracker.blockers(task.number)) or 'none'}")
+    print(f"blockers: {', '.join(f'#{n}' for n in blockers) or 'none'}")
     for key in ("head", "base", "pr", "checks", "task_closed"):
         value = getattr(facts, key)
         print(f"{key}: {'none' if value is None else value}")

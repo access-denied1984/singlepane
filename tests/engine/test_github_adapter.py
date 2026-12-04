@@ -300,3 +300,60 @@ def test_engine_facts_prints_the_facts_of_a_task(home, monkeypatch, capsys):
 def test_engine_facts_with_a_bad_reference_is_a_usage_error(home, capsys):
     assert cli.run(["--config", str(home), "engine", "facts", "singlepane"]) == 2
     assert "<repository>#<task>" in capsys.readouterr().err
+
+
+# ---- the merge method and the status prefix are settings of the repository
+
+def test_merge_sends_the_configured_merge_method():
+    replay = Replay({("GET", url("/pulls/5")): (200, pr_row(5, "d" * 40)),
+                     ("PUT", url("/pulls/5/merge")): (200, {"merged": True})})
+    github.GitHubCodeHost(REPO, Transport(lambda: "t", replay), "squash").merge(5, "d" * 40)
+    assert replay.writes == [("PUT", url("/pulls/5/merge"), {"sha": "d" * 40, "merge_method": "squash"})]
+
+
+def test_connect_passes_the_settings_merge_method_and_status_prefix(home, tmp_path):
+    (home.parent / "engine.toml").write_text(
+        f'[repositories.singlepane]\ntracker = "github:{REPO}"\nmerge_method = "rebase"\nstatus_prefix = "st: "\n')
+    tracker, host = github.connect(settings.load("singlepane", home), "singlepane")
+    assert host.merge_method == "rebase" and tracker.prefix == "st: "
+
+
+def test_connect_defaults_are_merge_and_status_slash(home):
+    tracker, host = github.connect(settings.load("singlepane", home), "singlepane")
+    assert host.merge_method == "merge" and tracker.prefix == "status/"
+
+
+def test_a_merge_method_outside_the_three_is_refused(home):
+    (home.parent / "engine.toml").write_text('[repositories.singlepane]\nmerge_method = "fast-forward"\n')
+    with pytest.raises(settings.SettingsError, match="repositories.singlepane.merge_method"):
+        settings.load("singlepane", home)
+
+
+def test_set_status_and_task_use_the_configured_prefix():
+    replay = Replay({("GET", url("/issues/162")): (200, issue(162, ["st: ready"])),
+                     ("DELETE", url("/issues/162/labels/st%3A%20ready")): (200, []),
+                     ("POST", url("/issues/162/labels")): (200, [])})
+    tracker = github.GitHubTracker(REPO, Transport(lambda: "t", replay), STATUSES, "st: ")
+    assert tracker.task(162).status == "ready"
+    tracker.set_status(162, "taken")
+    assert replay.writes[-1] == ("POST", url("/issues/162/labels"), {"labels": ["st: working"]})
+
+
+# ---- the command's failures are messages
+
+def test_engine_facts_without_a_gh_login_is_a_message_and_exit_1(home, monkeypatch, capsys):
+    from singlepane.ports.tracker import TrackerError
+
+    def no_login(path):
+        raise TrackerError("GitHub: no login for `gh`; run `gh auth login`")
+    monkeypatch.setattr(github, "token_of", no_login)
+    monkeypatch.setattr(github, "fetch_of", lambda: Replay())
+    assert cli.run(["--config", str(home), "engine", "facts", "singlepane#158"]) == 1
+    assert "no login for `gh`" in capsys.readouterr().err
+
+
+def test_engine_facts_with_a_missing_token_file_is_a_message_and_exit_1(home, capsys):
+    (home.parent / "engine.toml").write_text(
+        f'[repositories.singlepane]\ntracker = "github:{REPO}"\ntoken_file = "{home.parent}/nope"\n')
+    assert cli.run(["--config", str(home), "engine", "facts", "singlepane#158"]) == 1
+    assert "nope" in capsys.readouterr().err
