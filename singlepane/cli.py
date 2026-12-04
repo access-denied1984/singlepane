@@ -1958,10 +1958,37 @@ def main(argv=None):
         kanban_run.STEP_HOOK = before
 
 
+def run_engine_facts(args):
+    """`engine facts <repository>#<task> [--branch B]`: the facts the engine reads before a decision (read-only)."""
+    from .adapters.github.issues_transport import GitHubError
+    from .engine import ports, settings
+    from .engine.adapters import github
+    repository, hash_, number = args.reference.rpartition("#")
+    if not (repository and hash_ and number.isdigit()):
+        print(f"engine: {args.reference!r} is not <repository>#<task>", file=sys.stderr)
+        return 2
+    try:
+        loaded = settings.load(repository, args.config)
+        tracker, host = github.connect(loaded, repository)
+        facts = ports.read_facts(tracker, host, int(number), args.branch, loaded.value(f"repositories.{repository}.base"))
+    except (settings.SettingsError, GitHubError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    task = facts.task
+    print(f"task: #{task.number} {task.title} ({task.state}, status {task.status or 'none'})")
+    print(f"blockers: {', '.join(f'#{n}' for n in tracker.blockers(task.number)) or 'none'}")
+    for key in ("head", "base", "pr", "checks", "task_closed"):
+        value = getattr(facts, key)
+        print(f"{key}: {'none' if value is None else value}")
+    return 0
+
+
 def run_engine_command(args):
-    """`engine role-probe` and `engine settings show`: both read the engine's layered settings."""
+    """`engine role-probe`, `engine settings show` and `engine facts`: all read the engine's layered settings."""
     from .engine import probe, settings
     try:
+        if args.action == "facts":
+            return run_engine_facts(args)
         if args.action == "settings":
             print("\n".join(settings.load(args.repository, args.config).lines()))
             return 0
@@ -2144,6 +2171,9 @@ def run(argv=None):
     probe.add_argument("--model", required=True, metavar="PROVIDER:MODEL")
     probe.add_argument("--folder", required=True)
     probe.add_argument("--effort", default=None, help="reasoning effort (default: the role's setting, else medium)")
+    eng_facts = eng_actions.add_parser("facts", help="read the facts of a task and its PR from GitHub (read-only)")
+    eng_facts.add_argument("reference", metavar="REPOSITORY#TASK")
+    eng_facts.add_argument("--branch", default=None, help="the task's branch: its PR, head and checks are read too")
     eng_settings = eng_actions.add_parser("settings", help="the engine's settings")
     eng_settings.add_argument("settings_action", choices=["show"], help="show: every value with its layer")
     eng_settings.add_argument("repository")

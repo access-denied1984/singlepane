@@ -205,6 +205,13 @@
           "token_file": {
             "type": "string",
             "minLength": 1
+          },
+          "statuses": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         }
       }

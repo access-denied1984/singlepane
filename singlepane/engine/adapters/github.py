@@ -1,0 +1,198 @@
+"""The engine's `Tracker` and `CodeHost` on GitHub: tasks are issues (status is one `status/<name>` label), PRs and
+checks come from the REST API. Every read asks GitHub now; every write first looks whether it is already done.
+
+The transport and its failure classes are those of the issue tracker client (`adapters/github/issues_transport.py`);
+a failure is a `GitHubError` carrying its `reason` and whether it may have written (`write`).
+"""
+import urllib.parse
+from pathlib import Path
+
+from ...adapters.github.issues_client import gh_token, repo_slug
+from ...adapters.github.issues_transport import GitHubError, Transport
+from ..ports import Pr, StaleHead, Task
+
+STATUS_PREFIX = "status/"
+FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
+PASSED = {"success", "neutral", "skipped"}
+PAGE_OF_BLOCKERS = 30       # GitHub's default page; a full page may hide more, so it is not trusted
+
+
+def fetch_of():
+    """The network call of the transport (None: the real one); tests replace this."""
+    return None
+
+
+def token_of(path):
+    return gh_token(path)
+
+
+def statuses_of(settings, repository):
+    """`{event: status}` of `[repositories.<name>.statuses]`."""
+    prefix = f"repositories.{repository}.statuses."
+    return {path[len(prefix):]: value for path, (value, _) in settings.values.items() if path.startswith(prefix)}
+
+
+def slug_of(settings, repository):
+    """`owner/name` of a repository: its `tracker = "github:owner/name"`, else its name when that is one, else the
+    GitHub repository of its `path`."""
+    tracker = settings.value(f"repositories.{repository}.tracker", "")
+    if tracker.startswith("github:"):
+        return tracker[len("github:"):]
+    if "/" in repository:
+        return repository
+    path = settings.value(f"repositories.{repository}.path")
+    if path:
+        return repo_slug(Path(path).expanduser())
+    raise GitHubError(f"engine: repository {repository!r} has no GitHub repository: set repositories.{repository}.tracker "
+                      f"= \"github:owner/name\" or its path", reason="invalid")
+
+
+def connect(settings, repository):
+    """The tracker and the code host of `repository`, over one transport."""
+    slug = slug_of(settings, repository)
+    path = settings.value(f"repositories.{repository}.path", ".")
+    token_file = settings.value(f"repositories.{repository}.token_file")
+    token = (lambda: Path(token_file).expanduser().read_text().strip()) if token_file else (lambda: token_of(path))
+    http = Transport(token, fetch_of())
+    return GitHubTracker(slug, http, statuses_of(settings, repository)), GitHubCodeHost(slug, http)
+
+
+def task_of(row, number):
+    if not isinstance(row, dict) or row.get("number") != number or "pull_request" in row \
+            or row.get("state") not in ("open", "closed") or not isinstance(row.get("labels"), list):
+        raise GitHubError(f"GitHub: #{number} is not an issue with the fields a task needs", 404, "missing")
+    names = [label["name"] for label in row["labels"] if label["name"].startswith(STATUS_PREFIX)]
+    status = names[0][len(STATUS_PREFIX):] if len(names) == 1 and row["state"] == "open" else None
+    return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "")
+
+
+class GitHubTracker:
+    def __init__(self, repo, http, statuses):
+        self.repo, self.http, self.statuses = repo, http, statuses
+
+    def _issue(self, number):
+        return self.http.get(f"/repos/{self.repo}/issues/{number}")
+
+    def task(self, number):
+        return task_of(self._issue(number), number)
+
+    def queue_candidates(self):
+        status = self._status("queue")
+        rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open", "labels": STATUS_PREFIX + status})
+        return [task_of(row, row["number"]) for row in rows if "pull_request" not in row]
+
+    def blockers(self, number):
+        rows = self.http.get(f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by")
+        if not isinstance(rows, list) or len(rows) >= PAGE_OF_BLOCKERS:
+            raise GitHubError(f"GitHub: the blockers of #{number} are incomplete; the read is not trusted")
+        return [row["number"] for row in rows if row.get("state") == "open"]
+
+    def _status(self, event):
+        if event not in self.statuses:
+            raise GitHubError(f"engine: no status for the event {event!r}: set repositories.<name>.statuses.{event}",
+                              reason="invalid")
+        return self.statuses[event]
+
+    def set_status(self, number, event):
+        status = self._status(event)
+        wanted = STATUS_PREFIX + status
+        have = [label["name"] for label in self._issue(number)["labels"] if label["name"].startswith(STATUS_PREFIX)]
+        if have == [wanted]:
+            return False
+        base = f"/repos/{self.repo}/issues/{number}/labels"
+        for name in have:
+            if name != wanted:
+                self.http.send("DELETE", f"{base}/{urllib.parse.quote(name, safe='')}")
+        if wanted not in have:
+            self.http.send("POST", base, {"labels": [wanted]})
+        return True
+
+
+def pr_of(row):
+    merged = bool(row.get("merged") or row.get("merged_at"))
+    return Pr(row["number"], "merged" if merged else row["state"], row["head"]["sha"], row["base"]["ref"],
+              row["head"].get("ref") or "", row.get("html_url") or "")
+
+
+class GitHubCodeHost:
+    def __init__(self, repo, http):
+        self.repo, self.http = repo, http
+
+    def pr_for_branch(self, branch):
+        """The PR of `branch`: the open one, else a merged one, else the latest closed one; None when there is none."""
+        owner = self.repo.split("/", 1)[0]
+        rows = self.http.pages(f"/repos/{self.repo}/pulls", {"head": f"{owner}:{branch}", "state": "all"})
+        found = sorted((pr_of(row) for row in rows), key=lambda pr: pr.number, reverse=True)
+        for state in ("open", "merged", "closed"):
+            for pr in found:
+                if pr.state == state:
+                    return pr
+        return None
+
+    def _pr(self, number):
+        return pr_of(self.http.get(f"/repos/{self.repo}/pulls/{number}"))
+
+    def open_pr(self, branch, base, title, body):
+        existing = self.pr_for_branch(branch)
+        if existing and existing.state == "open":
+            return existing
+        try:
+            row, _ = self.http.send("POST", f"/repos/{self.repo}/pulls",
+                                    {"title": title, "body": body, "head": branch, "base": base})
+        except GitHubError as error:
+            if error.write == "none" and error.reason != "invalid":
+                raise
+            again = self.pr_for_branch(branch)      # a create that may have gone through (or "already exists")
+            if again and again.state == "open":
+                return again
+            raise
+        return pr_of(row)
+
+    def merge(self, pr, head):
+        now = self._pr(pr)
+        if now.head != head:
+            raise StaleHead(f"PR #{pr} is at {now.head[:12]}, not at {head[:12]}: not merged")
+        if now.state == "merged":
+            return False
+        if now.state != "open":
+            raise GitHubError(f"GitHub: PR #{pr} is closed without a merge", reason="conflict")
+        try:
+            self.http.send("PUT", f"/repos/{self.repo}/pulls/{pr}/merge", {"sha": head, "merge_method": "merge"})
+        except GitHubError as error:
+            if error.status == 409:
+                raise StaleHead(f"PR #{pr}: GitHub refused the merge, the head is not {head[:12]} any more") from None
+            if error.write == "unknown" and self._pr(pr).state == "merged":
+                return True
+            raise
+        return True
+
+    def checks(self, head):
+        """`passed` | `failed` | `pending` | `none` for the commit `head`: check runs and the combined commit status."""
+        base = f"/repos/{self.repo}/commits/{head}"
+        runs = self.http.get(f"{base}/check-runs", {"per_page": 100})
+        status = self.http.get(f"{base}/status")
+        if not isinstance(runs, dict) or not isinstance(runs.get("check_runs"), list) or not isinstance(status, dict):
+            raise GitHubError("GitHub: the checks answer is incomplete; the read is not trusted")
+        rows = runs["check_runs"]
+        states = [(row.get("status"), row.get("conclusion")) for row in rows]
+        counted = status.get("total_count") or 0
+        if not states and not counted:
+            return "none"
+        if any(c in FAILED for s, c in states) or (counted and status.get("state") in ("failure", "error")):
+            return "failed"
+        if len(rows) < (runs.get("total_count") or 0) or any(s != "completed" for s, _ in states) \
+                or any(c not in PASSED for _, c in states) or (counted and status.get("state") == "pending"):
+            return "pending"
+        return "passed"
+
+    def branch_head(self, branch):
+        try:
+            row = self.http.get(f"/repos/{self.repo}/branches/{urllib.parse.quote(branch, safe='/')}")
+        except GitHubError as error:
+            if error.reason == "missing":
+                return None
+            raise
+        return row["commit"]["sha"]
+
+    def default_branch(self):
+        return self.http.get(f"/repos/{self.repo}")["default_branch"]

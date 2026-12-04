@@ -89,6 +89,7 @@ SPEC = Table({
         "delivery": Leaf("str", machine=True),
         "merge_without_owner": Leaf("bool", machine=True),
         "token_file": Leaf("str", machine=True),
+        "statuses": Each(_text()),      # workflow event (queue, taken, done, ...) -> the tracker's status name
     })),
 })
 
