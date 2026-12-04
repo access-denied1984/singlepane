@@ -3,6 +3,9 @@ and the command switches to it only when singlepane is idle."""
 import fcntl
 import os
 import subprocess
+import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -183,30 +186,73 @@ def test_a_running_board_task_of_a_live_run_is_not_idle(world):
     assert ok is False and "t_9" in why
 
 
+def write_run(world, name, **fields):
+    import json
+    (world.state / "kanban").mkdir(parents=True, exist_ok=True)
+    (world.state / "kanban" / f"{name}.json").write_text(json.dumps({"id": name, **fields}))
+
+
+def board_of(monkeypatch, statuses):
+    """`kanban_run.board_task` answering from `statuses` (task id -> status); an id missing is a task the board does not know."""
+    from singlepane.core import kanban_run
+    asked = []
+
+    def show(task_id):
+        asked.append(task_id)
+        if task_id not in statuses:
+            raise kanban_run.KanbanError(f"no such task: {task_id}")
+        return {"task": {"id": task_id, "status": statuses[task_id]}}
+    monkeypatch.setattr(kanban_run, "board_task", show)
+    return asked
+
+
 def test_the_board_task_status_decides_running_tasks(world, monkeypatch):
-    events_run = world.state / "kanban"
-    events_run.mkdir(parents=True)
-    import json
-    for name, phase, task in (("a", "RUNNING", "t_1"), ("b", "RUNNING", "t_2"), ("c", "MERGED", "t_3")):
-        (events_run / f"{name}.json").write_text(json.dumps({"id": name, "phase": phase, "tasks": [task]}))
-    seen = []
-    from singlepane.core import kanban_run
-    monkeypatch.setattr(kanban_run, "board_tasks", lambda ids: seen.append(list(ids)) or
-                        [{"task": {"id": "t_1", "status": "done"}}, {"task": {"id": "t_2", "status": "running"}}])
+    write_run(world, "a", phase="RUNNING", tasks=["t_0", "t_1"])
+    write_run(world, "b", phase="RUNNING", tasks=["t_2"])
+    write_run(world, "c", phase="MERGED", tasks=["t_3"])
+    asked = board_of(monkeypatch, {"t_1": "done", "t_2": "running", "t_3": "running"})
     assert versions.running_task([world.project], world.state_dir_of) == "t_2"
-    assert sorted(seen[0]) == ["t_1", "t_2"]          # a merged run is not live
+    assert sorted(asked) == ["t_1", "t_2"]          # the last task of a live run; a merged run owes nothing
 
 
-def test_a_board_that_cannot_be_read_is_not_idle(world, monkeypatch):
+def test_a_running_qa_task_counts_in_any_phase(world, monkeypatch):
+    write_run(world, "a", phase="PR_OPEN", tasks=["t_1"], qa={"task": "t_qa", "profile": "x"})
+    write_run(world, "b", phase="MERGED", tasks=["t_2"], qa={"task": "t_done", "profile": "x", "verdict": "pass"})
+    board_of(monkeypatch, {"t_1": "done", "t_qa": "running", "t_done": "running"})
+    assert versions.running_task([world.project], world.state_dir_of) == "t_qa"
+
+
+def test_a_role_running_after_the_merge_counts(world, monkeypatch):
+    write_run(world, "a", phase="MERGED", tasks=["t_1"], after_merge={"base": "master"}, route_wait={"role": "r", "task": "t_after"})
+    board_of(monkeypatch, {"t_1": "done", "t_after": "running"})
+    assert versions.running_task([world.project], world.state_dir_of) == "t_after"
+
+
+def test_a_merged_run_that_owes_roles_is_live_but_an_ended_one_is_not(world, monkeypatch):
+    write_run(world, "a", phase="MERGED", tasks=["t_1"], after_merge={"base": "master"})
+    write_run(world, "b", phase="DECLINED", tasks=["t_2"])
+    write_run(world, "c", phase="REMOVED", tasks=["t_3"])
+    board_of(monkeypatch, {"t_1": "running", "t_2": "running", "t_3": "running"})
+    assert versions.running_task([world.project], world.state_dir_of) == "t_1"
+
+
+def test_a_board_that_cannot_be_read_is_busy_whatever_else_it_answers(world, monkeypatch):
+    write_run(world, "a", phase="RUNNING", tasks=["t_1"])
+    write_run(world, "b", phase="RUNNING", tasks=["t_2"])
+    board_of(monkeypatch, {"t_2": "done"})          # t_1 is unknown: the answer is incomplete
+    assert "not readable" in versions.running_task([world.project], world.state_dir_of)
+
+
+def test_an_unreadable_run_file_is_busy(world):
     (world.state / "kanban").mkdir(parents=True)
-    import json
-    (world.state / "kanban" / "a.json").write_text(json.dumps({"id": "a", "phase": "RUNNING", "tasks": ["t_1"]}))
-    from singlepane.core import kanban_run
+    (world.state / "kanban" / "a.json").write_text("{not json")
+    assert "not readable" in versions.running_task([world.project], world.state_dir_of)
 
-    def broken(ids):
-        raise kanban_run.KanbanError("no board")
-    monkeypatch.setattr(kanban_run, "board_tasks", broken)
-    assert versions.running_task([world.project], world.state_dir_of)
+
+def test_nothing_running_is_idle_for_the_board(world, monkeypatch):
+    write_run(world, "a", phase="RUNNING", tasks=["t_1"])
+    board_of(monkeypatch, {"t_1": "blocked"})
+    assert versions.running_task([world.project], world.state_dir_of) is None
 
 
 def test_old_versions_are_pruned_but_the_running_and_waiting_ones_stay(world):
@@ -300,14 +346,34 @@ def test_the_tick_of_a_manual_project_never_switches(cli_world):
     assert cli.update_pass(machine_of(world, "manual")) is None and world.runs_from() == old
 
 
-def test_run_tick_runs_the_update_pass_first_and_not_in_a_dry_run(cli_world, monkeypatch):
+class Reached(Exception):
+    pass
+
+
+def test_run_tick_runs_the_update_pass_first(cli_world, monkeypatch):
     cli, world = cli_world
     passes = []
     monkeypatch.setattr(cli, "update_pass", lambda machine, lock_fd=None: passes.append(lock_fd))
-    with pytest.raises(Exception):
+
+    def stop(*args, **kwargs):
+        raise Reached
+    monkeypatch.setattr(cli.workers, "reconcile", stop)         # the first thing after the pass, outside its error handling
+    with pytest.raises(Reached):
         cli.run_tick(machine_of(world), lambda text: None, False, world.root / "mode.json", lock_fd=77)
-    cli.run_tick(machine_of(world), lambda text: None, True, world.root / "mode.json", lock_fd=78) if False else None
     assert passes == [77]
+
+
+def test_a_dry_run_tick_does_not_switch(cli_world, monkeypatch):
+    cli, world = cli_world
+    passes = []
+    monkeypatch.setattr(cli, "update_pass", lambda machine, lock_fd=None: passes.append(lock_fd))
+
+    def stop(*args, **kwargs):
+        raise Reached
+    monkeypatch.setattr(cli.modes, "load", stop)                # what the dry run reaches right after the skipped block
+    with pytest.raises(Reached):
+        cli.run_tick(machine_of(world), lambda text: None, True, world.root / "mode.json", lock_fd=78)
+    assert passes == []
 
 
 def test_update_installs_switches_the_first_time_and_keeps_the_command_afterwards(cli_world, capsys):
@@ -336,3 +402,241 @@ def test_update_of_a_manual_project_switches_only_with_the_flag(cli_world):
     assert world.runs_from() == first
     cli.run_update(SimpleNamespace(clone=str(world.clone), switch=True), machine)
     assert world.runs_from() == later
+
+
+# ─── the adapters a version must still find ──────────────────────────────────
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def external_adapter(outer):
+    """A real installed distribution (dist-info with an entry point in the group `harness.adapters`) in `outer`."""
+    (outer / "fake_adapter").mkdir(parents=True)
+    (outer / "fake_adapter" / "__init__.py").write_text(
+        "class Adapter:\n    def __init__(self, settings, secrets):\n        self.settings = settings\n")
+    info = outer / "fake_adapter-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: fake-adapter\nVersion: 1.0\n")
+    (info / "entry_points.txt").write_text("[harness.adapters]\ntracker.fake = fake_adapter:Adapter\n")
+
+
+def test_a_version_finds_an_adapter_installed_in_the_python_that_installed_it(tmp_path):
+    outer = tmp_path / "outer"
+    external_adapter(outer)
+    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "singlepane", sites=[outer])
+    version = tmp_path / "share" / "versions" / commit
+    code = ("from singlepane.ports.registry import Registry; "
+            "found = Registry().build('tracker', {'adapter': 'fake', 'option': 7}, None); "
+            "print(type(found).__module__, found.settings)")
+    done = subprocess.run([str(version / "venv" / "bin" / "python"), "-P", "-c", code], capture_output=True, text=True,
+                          cwd=tmp_path, env={"PATH": os.environ["PATH"], "PYTHONPATH": str(version / "src")})
+    assert (done.returncode, done.stdout.strip()) == (0, "fake_adapter {'option': 7}"), done.stderr
+
+
+def test_a_version_without_those_directories_does_not_find_the_adapter(tmp_path):
+    outer = tmp_path / "outer"
+    external_adapter(outer)
+    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "singlepane", sites=[])
+    version = tmp_path / "share" / "versions" / commit
+    done = subprocess.run([str(version / "venv" / "bin" / "python"), "-P", "-c",
+                           "from singlepane.ports.registry import Registry; Registry().build('tracker', 'fake', None)"],
+                          capture_output=True, text=True, cwd=tmp_path,
+                          env={"PATH": os.environ["PATH"], "PYTHONPATH": str(version / "src")})
+    assert done.returncode != 0 and "unknown adapter" in done.stderr
+
+
+def test_the_sites_default_to_those_of_the_installing_python_and_are_recorded(world):
+    import importlib.util
+    commit = versions.install(world.clone, world.root, world.bin, "singlepane")
+    recorded = versions.layout(world.root)["sites"]
+    assert recorded and str(Path(importlib.util.find_spec("pytest").origin).parent.parent) in recorded
+    pth = next((world.root / "versions" / commit / "venv").glob("lib/python*/site-packages/singlepane-adapters.pth")).read_text()
+    assert all(site in pth for site in recorded)
+
+
+def test_a_python_that_is_an_installed_version_passes_on_the_recorded_sites(world, monkeypatch):
+    world.install_first()
+    events.write_atomic(versions.layout_file(world.root), __import__("json").dumps(
+        {**versions.layout(world.root), "sites": ["/recorded/site"]}))
+    monkeypatch.setattr(versions, "own_version", lambda root=None: "abc")
+    assert versions.adapter_sites(sys.executable, world.root) == ["/recorded/site"]
+
+
+# ─── no process starts between the check and the switch ──────────────────────
+
+CHILD = "import sys; from singlepane.core import versions; versions.enter_activity(sys.argv[1]); print('entered', flush=True)"
+
+
+def child(path, tmp_path):
+    return subprocess.Popen([sys.executable, "-c", CHILD, str(path)], stdout=subprocess.PIPE, text=True, cwd=tmp_path,
+                            env={**os.environ, "PYTHONPATH": str(REPO)})
+
+
+def test_a_process_that_works_blocks_the_switch_and_a_released_one_does_not(world, tmp_path):
+    lock = tmp_path / "activity.lock"
+    fd = versions.enter_activity(lock)
+    try:
+        other = os.open(lock, os.O_RDWR)
+        try:
+            fcntl.flock(other, fcntl.LOCK_SH)               # a second working process
+            versions.leave_activity()
+            with versions.exclusive(lock) as quiet:
+                assert quiet is False
+        finally:
+            os.close(other)
+    finally:
+        versions.leave_activity()
+    with versions.exclusive(lock) as quiet:
+        assert quiet is True
+
+
+def test_the_own_hold_is_given_up_for_the_switch_and_taken_again(tmp_path):
+    lock = tmp_path / "activity.lock"
+    versions.enter_activity(lock)
+    try:
+        with versions.exclusive() as quiet:
+            assert quiet is True
+        probe = os.open(lock, os.O_RDWR)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)       # the shared hold is back
+        finally:
+            os.close(probe)
+    finally:
+        versions.leave_activity()
+
+
+def test_a_process_that_starts_during_the_check_waits_for_the_switch(world, tmp_path):
+    old = world.install_first()
+    new = world.merge(apply="manual")
+    started = []
+
+    def busy_check():
+        started.append(child(tmp_path / "activity.lock", tmp_path))     # an `events run` starts while the check runs
+        time.sleep(1.0)
+        assert started[0].poll() is None, "it entered while the switch held the lock"
+        return None
+    assert versions.apply_pending([world.project], world.state_dir_of, "between_runs", root=world.root,
+                                  sweep_lock=world.sweep, running=busy_check) == new
+    out, _ = started[0].communicate(timeout=20)
+    assert out.strip() == "entered" and world.runs_from() == new and old != new
+
+
+def test_a_process_that_works_keeps_a_switch_from_starting(world, tmp_path):
+    old = world.install_first()
+    world.merge(apply="manual")
+    other = child(tmp_path / "activity.lock", tmp_path)
+    try:
+        assert other.stdout.readline().strip() == "entered"             # it holds the shared lock now
+        assert world.tick() is None and world.runs_from() == old
+    finally:
+        other.communicate(timeout=20)
+    assert world.tick() is not None
+
+
+# ─── what starts a process starts the installed command ──────────────────────
+
+def test_the_command_to_start_is_the_installed_one_or_this_python(world):
+    assert versions.command_argv(world.root) == [sys.executable, "-m", "singlepane"]
+    world.install_first()
+    assert versions.command_argv(world.root) == [str(world.bin / "singlepane")]
+
+
+def test_a_child_does_not_inherit_the_path_of_the_version_that_starts_it(world):
+    old = world.install_first()
+    env = {"PATH": "/bin", "PYTHONPATH": f"{world.root / 'versions' / old / 'src'}{os.pathsep}/elsewhere"}
+    assert versions.child_env(env, world.root) == {"PATH": "/bin", "PYTHONPATH": "/elsewhere"}
+    assert "PYTHONPATH" not in versions.child_env({"PYTHONPATH": str(world.root / "versions" / old / "src")}, world.root)
+
+
+def test_the_command_started_after_a_switch_runs_the_new_version(world):
+    old = world.install_first()
+    new = world.merge(apply="manual")
+    versions.switch(world.root, new, world.bin, "singlepane")
+    env = versions.child_env({**os.environ, "PYTHONPATH": str(world.root / "versions" / old / "src")}, world.root)
+    done = subprocess.run(versions.command_argv(world.root), capture_output=True, text=True, cwd=world.root, env=env)
+    assert done.stdout.strip() == "version 4"
+
+
+@pytest.fixture
+def installed(cli_world):
+    cli, world = cli_world
+    world.install_first()
+    return cli, world
+
+
+def test_the_inbox_runner_the_tick_and_the_hooks_start_the_installed_command(installed, monkeypatch, tmp_path):
+    cli, world = installed
+    link = str(world.bin / "singlepane")
+    assert cli.events_argv("/m.toml") == [link, "--config", "/m.toml", "events", "run"]
+    started = []
+
+    class Fake:
+        def __init__(self, argv, **kwargs):
+            started.append((argv, kwargs))
+            self.stdin = SimpleNamespace(write=lambda text: None, close=lambda: None)
+    monkeypatch.setattr(cli.subprocess, "Popen", Fake)
+    monkeypatch.setenv("PYTHONPATH", str(world.root / "versions" / "old" / "src"))
+    cli._record_review_round("{}")
+    assert started[0][0] == [link, "hook", "review-round"] and "PYTHONPATH" not in started[0][1]["env"]
+    started.clear()
+    monkeypatch.setenv("HARNESS_SWEEP_LOCK", str(tmp_path / "sweep.lock"))
+    monkeypatch.delenv("HARNESS_SWEEP", raising=False)
+    monkeypatch.setattr(cli, "_sweep_log_path", lambda: tmp_path / "log")
+    monkeypatch.setattr(cli, "_record_review_round", lambda text: None)
+    monkeypatch.setattr(cli, "append_board_done", lambda text, machine: None)
+    monkeypatch.setattr(cli.sys, "stdin", __import__("io").StringIO(""))
+    assert cli.run_board_done() == 0
+    argv, kwargs = started[0]
+    assert argv[:2] == [link, "tick"] and "PYTHONPATH" not in kwargs["env"]
+
+
+def test_a_process_that_started_from_a_replaced_version_starts_over_from_the_command(installed, monkeypatch):
+    cli, world = installed
+    old = versions.current(world.root)
+    new = world.merge(apply="manual")
+    versions.switch(world.root, new, world.bin, "singlepane")
+    monkeypatch.setattr(versions, "own_version", lambda root=None: old)
+    monkeypatch.setenv("PYTHONPATH", str(world.root / "versions" / old / "src"))
+    calls = []
+    monkeypatch.setattr(cli.os, "execve", lambda path, argv, env: calls.append((path, argv, env)))
+    monkeypatch.setattr(cli.os, "set_inheritable", lambda fd, flag: calls.append(("inheritable", fd, flag)))
+    cli.work_under_current_version(["--config", "/m.toml", "tick", "--lock-fd", "9"], 9)
+    assert calls[0] == ("inheritable", 9, True)
+    path, argv, env = calls[1]
+    assert (path, argv) == (str(world.bin / "singlepane"), [str(world.bin / "singlepane"), "--config", "/m.toml", "tick", "--lock-fd", "9"])
+    assert "PYTHONPATH" not in env and not versions._shared
+
+
+def test_a_process_on_the_current_version_goes_on_holding_the_activity_lock(installed, monkeypatch):
+    cli, world = installed
+    monkeypatch.setattr(versions, "own_version", lambda root=None: versions.current(world.root))
+    monkeypatch.setattr(cli.os, "execve", lambda *a: pytest.fail("started over although it runs the current version"))
+    try:
+        cli.work_under_current_version(["tick"], None)
+        assert versions._shared
+    finally:
+        versions.leave_activity()
+
+
+def test_the_tick_the_reconcile_and_events_run_take_the_activity_lock_first_and_the_rest_do_not(installed, monkeypatch):
+    cli, world = installed
+    taken = []
+    monkeypatch.setattr(cli, "work_under_current_version", lambda argv, lock_fd=None: taken.append((argv, lock_fd)))
+    monkeypatch.setattr(cli.config, "load", lambda path: (_ for _ in ()).throw(Reached()))
+    for argv in (["tick"], ["tick", "--lock-fd", "5"], ["reconcile"], ["events", "run"]):
+        with pytest.raises(Reached):
+            cli.run(argv)
+    for argv in (["tick", "--dry-run"], ["events", "list"], ["doctor"]):
+        with pytest.raises(Reached):
+            cli.run(argv)
+    assert taken == [(["tick"], None), (["tick", "--lock-fd", "5"], 5), (["reconcile"], None), (["events", "run"], None)]
+
+
+def test_a_tick_from_an_installed_version_does_not_restart_when_the_clone_moves(monkeypatch):
+    from singlepane import cli
+    monkeypatch.setattr(cli, "own_repo", lambda machine: "/the/clone")
+    monkeypatch.setattr(versions, "own_version", lambda root=None: None)
+    assert cli.own_checkout(None) == "/the/clone"
+    monkeypatch.setattr(versions, "own_version", lambda root=None: "abc")
+    assert cli.own_checkout(None) is None

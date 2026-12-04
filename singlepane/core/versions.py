@@ -10,6 +10,12 @@ A merge into the clone installs the next version beside the running one (`instal
 and `update.apply` (settings/workflow.py) says when: `between_runs` switches only while singlepane is idle (`idle`),
 `manual` never (the owner runs `singlepane update --switch`). A version is never changed after it was installed, so a
 process that started from an older one keeps its code.
+
+Every process that works (a tick, a reconcile, `events run`) holds the shared activity lock for its whole life
+(`enter_activity`), and a switch holds it exclusively while it checks `idle` and renames `current` (`exclusive`): no
+process starts in between, and a process that started from the version just replaced runs again from the current one.
+The venv of a version sees the site directories of the python that installed it (`adapter_sites`), so the adapters and
+the packages installed there stay discoverable after a switch.
 """
 import fcntl
 import io
@@ -19,7 +25,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from contextlib import contextmanager
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 from . import events
 
@@ -34,6 +42,53 @@ def sweep_lock_path():
     """The lock file one tick at a time holds: `HARNESS_SWEEP_LOCK`, else ~/.local/state/harness/sweep.lock."""
     named = os.environ.get("HARNESS_SWEEP_LOCK")
     return Path(named) if named else Path.home() / ".local" / "state" / "harness" / "sweep.lock"
+
+
+def activity_lock_path():
+    """The lock file next to the sweep lock that every working process holds shared (`enter_activity`)."""
+    return sweep_lock_path().with_name("activity.lock")
+
+
+_shared = []        # the descriptor of the shared activity lock this process holds, if any
+
+
+def enter_activity(path=None):
+    """Takes the shared activity lock and keeps it until the process ends (or `leave_activity`); waits while a switch
+    holds it exclusively. Returns the descriptor."""
+    leave_activity()
+    path = Path(path) if path else activity_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_SH)
+    _shared.append((fd, path))
+    return fd
+
+
+def leave_activity():
+    while _shared:
+        os.close(_shared.pop()[0])
+
+
+@contextmanager
+def exclusive(path=None):
+    """Yields True with the activity lock held exclusively (this process's own shared hold is given up meanwhile and
+    taken again after), False when another process works (its shared hold) or switches (its exclusive hold)."""
+    held = _shared[-1][1] if _shared else None
+    leave_activity()
+    path = Path(path) if path else (held or activity_lock_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            got = True
+        except BlockingIOError:
+            got = False
+        yield got
+    finally:
+        os.close(fd)
+        if held is not None:
+            enter_activity(held)
 
 
 def layout_file(root):
@@ -73,10 +128,64 @@ def resolves_to(root, command, bin_dir):
     return link.resolve().parent.parent if link.is_symlink() and link.exists() else None
 
 
-def install(clone, root, bin_dir, command, python=None):
+def own_version(root=None):
+    """The commit of the installed version this code runs from, or None when it runs from somewhere else (a clone)."""
+    versions_dir = (Path(root) if root else default_root()) / "versions"
+    try:
+        return Path(__file__).resolve().relative_to(versions_dir.resolve()).parts[0]
+    except (ValueError, IndexError):
+        return None
+
+
+def stale(root=None):
+    """True when this process runs from an installed version that is no longer the one the command runs."""
+    own, wanted = own_version(root), current(Path(root) if root else default_root())
+    return own is not None and wanted is not None and own != wanted
+
+
+def command_argv(root=None):
+    """The command that starts singlepane now: the installed command (it follows `current`), else this python's
+    `-m singlepane`. A process started from it runs the version that is current when it starts."""
+    found = layout(Path(root) if root else default_root())
+    if found:
+        link = Path(found["bin_dir"]) / found["command"]
+        if link.is_symlink() and link.exists():
+            return [str(link)]
+    return [sys.executable, "-m", "singlepane"]
+
+
+def child_env(env, root=None):
+    """`env` without the `PYTHONPATH` entries that name an installed version: a child started from the command sets
+    its own, and the entry of the version this process runs from must not follow it."""
+    versions_dir = str((Path(root) if root else default_root()) / "versions")
+    kept = [part for part in env.get("PYTHONPATH", "").split(os.pathsep) if part and not part.startswith(versions_dir)]
+    out = {key: value for key, value in env.items() if key != "PYTHONPATH"}
+    if kept:
+        out["PYTHONPATH"] = os.pathsep.join(kept)
+    return out
+
+
+SITES_CODE = ("import json, site; found = list(site.getsitepackages()); "
+              "found += [site.getusersitepackages()] if site.ENABLE_USER_SITE else []; print(json.dumps(found))")
+
+
+def adapter_sites(python, root):
+    """The site directories whose packages the venv of a version must still see: those of `python`, which is where
+    the adapters and their dependencies were installed. A python that is itself an installed version passes on the
+    directories its first install recorded."""
+    if own_version(root) is not None:
+        recorded = (layout(root) or {}).get("sites")
+        if isinstance(recorded, list):
+            return recorded
+    done = subprocess.run([python, "-c", SITES_CODE], capture_output=True, text=True, check=True)
+    return [site for site in json.loads(done.stdout) if Path(site).is_dir()]
+
+
+def install(clone, root, bin_dir, command, python=None, sites=None):
     """Installs the tree of `clone`'s HEAD as a version beside the others and records it as `next`; the command keeps
     running from what it ran from. Returns the commit. A version that already exists is left as it is."""
     root, python = Path(root), python or sys.executable
+    sites = adapter_sites(python, root) if sites is None else [str(site) for site in sites]
     commit = _git(clone, "rev-parse", "HEAD").strip()
     target = version_dir(root, commit)
     if not target.is_dir():
@@ -88,6 +197,9 @@ def install(clone, root, bin_dir, command, python=None):
             with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
                 tree.extractall(building / "src", filter="tar")
             subprocess.run([python, "-m", "venv", "--without-pip", str(building / "venv")], check=True, capture_output=True)
+            for packages in (building / "venv").glob("lib/python*/site-packages"):
+                (packages / "singlepane-adapters.pth").write_text(
+                    "".join(f"import site; site.addsitedir({site!r})\n" for site in sites))
             from . import pathinstall           # the wrapper text is the one `install` without pip has always written
             wrapper = building / "bin" / command
             wrapper.parent.mkdir()
@@ -97,7 +209,7 @@ def install(clone, root, bin_dir, command, python=None):
         finally:
             shutil.rmtree(building, ignore_errors=True)
     events.write_atomic(layout_file(root), json.dumps({"source": str(Path(clone).resolve()), "command": command,
-                                                       "bin_dir": str(bin_dir)}))
+                                                       "bin_dir": str(bin_dir), "sites": sites}))
     events.write_atomic(root / "next", commit)
     return commit
 
@@ -179,20 +291,38 @@ def idle(state_dirs, sweep_lock=None, own_lock_fd=None, running=lambda: None):
     return True, ""
 
 
+def live_task_ids(projects, state_dir_of):
+    """The board tasks that can hold a worker: of every run not ended, its last task, the QA task that has no verdict
+    (in any phase) and the task of a role waiting after the merge (`route_wait`); of a merged run only what it still
+    owes (`after_merge`, a route)."""
+    from . import kanban_run
+    ids = []
+    for project in projects:
+        for path in kanban_run.run_files(state_dir_of(project.repo)):
+            run = json.loads(Path(path).read_text())
+            phase = run.get("phase")
+            owed = bool(run.get("after_merge") or run.get("route_wait") or run.get("route_start"))
+            if phase in ("DECLINED", "REMOVED") or (phase == "MERGED" and not owed):
+                continue
+            ids += run.get("tasks", [])[-1:]
+            if (run.get("qa") or {}).get("task") and not run["qa"].get("verdict"):
+                ids.append(run["qa"]["task"])
+            ids += [(run.get("route_wait") or {}).get("task")] if (run.get("route_wait") or {}).get("task") else []
+    return list(dict.fromkeys(ids))
+
+
 def running_task(projects, state_dir_of):
-    """The id of a board task of a live run that is `running`, or None. A board that cannot be read counts as busy."""
+    """The id of a board task of a live run that is `running`, or None. A board that cannot be read, a task it does
+    not know and a run file that cannot be read count as busy: the answer names what could not be read."""
     from . import kanban_run
     try:
-        last = []
-        for project in projects:
-            for path in kanban_run.run_files(state_dir_of(project.repo)):
-                run = json.loads(Path(path).read_text())
-                if run["phase"] in kanban_run.ACTIVE and run.get("tasks"):
-                    last.append(run["tasks"][-1])
-        for shown in (kanban_run.board_tasks(last) if last else []):
-            if shown["task"].get("status") == "running":
-                return shown["task"]["id"]
-    except (kanban_run.KanbanError, OSError, ValueError, subprocess.SubprocessError, KeyError) as error:
+        ids = live_task_ids(projects, state_dir_of)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            shown = list(pool.map(kanban_run.board_task, ids))
+        for found in shown:
+            if found["task"].get("status") == "running":
+                return found["task"]["id"]
+    except (kanban_run.KanbanError, OSError, ValueError, subprocess.SubprocessError, KeyError, TypeError) as error:
         return f"(the board is not readable: {error})"
     return None
 
@@ -210,11 +340,14 @@ def apply_pending(projects, state_dir_of, apply, root=None, own_lock_fd=None, sw
     found, wanted = layout(root), pending(root)
     if found is None or wanted is None or apply != "between_runs":
         return None
-    ok, _ = idle([state_dir_of(p.repo) for p in projects], sweep_lock, own_lock_fd,
-                 running or (lambda: running_task(projects, state_dir_of)))
-    if not ok:
-        return None
-    switch(root, wanted, found["bin_dir"], found["command"])
+    with exclusive() as quiet:          # no tick or `events run` starts, or is running, while this checks and switches
+        if not quiet:
+            return None
+        ok, _ = idle([state_dir_of(p.repo) for p in projects], sweep_lock, own_lock_fd,
+                     running or (lambda: running_task(projects, state_dir_of)))
+        if not ok:
+            return None
+        switch(root, wanted, found["bin_dir"], found["command"])
     return wanted
 
 

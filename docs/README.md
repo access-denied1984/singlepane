@@ -344,17 +344,31 @@ a production project's `projects/acme.toml` stays `preview`; the machine file re
 The command does not run from the clone it delivers into: a merge there would change code under running steps. Each
 version of singlepane is the tree of one commit with its own venv under `~/.local/share/singlepane/versions/<commit>/`
 and is never changed after it was installed; `~/.local/share/singlepane/current` is a symlink to the one that runs, and
-the command (`~/.local/bin/singlepane`) is a symlink through it. `singlepane update` installs the clone's HEAD beside the
-running ones (the first install also puts the command in place); `--clone` names another clone.
+the command (`~/.local/bin/singlepane`) is a symlink through it. `singlepane install` (with pip or without) and
+`singlepane update` install the clone's HEAD as a version beside the running ones (`--clone` of `update` names another
+clone); the first install makes it the running one and writes the `.pth` file naming `current`, so `import singlepane`
+works from anywhere. With pip, `install` first removes the distributions that would shadow it (the old `agent-harness`,
+an editable `singlepane` of the clone). The plugins and gateway hooks are linked through `current`, so they follow the
+version that runs and not a tree that is pruned later.
+
+The venv of a version sees the site directories of the python that installed it (recorded in `layout.json` and passed
+on by later installs), so a tracker adapter or a package installed there is found by every version.
 
 After every merge into the clone the versions came from, the next version is installed beside the running one, and
 `update.apply` (shipped `between_runs`; layered like every workflow setting) says when it becomes the running one:
 
 - `between_runs`: when singlepane is idle, checked by the tick (before anything else) and right after the merge. Idle
-  means no `events.hold` lock of any subject is held, no tick or `events run` pass holds its lock (the tick's own lock
-  does not count), and no board task of a live run is `running`. A switch is one atomic rename of `current` over the
-  old link.
+  means no `events.hold` lock of any subject is held, no other tick, reconcile or `events run` process works, and no
+  board task of a live run is `running`: the last task of each run that is not over, a QA task without a verdict, the
+  task of a role waiting after the merge, and what a merged run still owes. A board, a task or a run file that cannot be
+  read counts as busy. A switch is one atomic rename of `current` over the old link.
 - `manual`: the version is installed and never switched to; `singlepane update --switch` switches (when idle).
+
+Every tick, reconcile and `events run` holds a shared lock (`activity.lock` beside the sweep lock) for its whole life; a
+switch takes it exclusively while it checks and renames, so no pass starts in between. A process that started from the
+version just replaced starts over from the command with the same arguments and lock. What a tick starts (the inbox
+runner, the hooks, the scheduled `events run`) is started from the installed command, which runs the version that is
+current at that moment.
 
 The three newest versions are kept; the running one and the waiting one are never removed.
 

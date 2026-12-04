@@ -1194,6 +1194,30 @@ def update_apply(machine, repo=None):
     return machine.workflow.update.apply
 
 
+def own_checkout(machine):
+    """The repository whose work tree holds the running package, or None: a process that runs from an installed version
+    does not change with its clone."""
+    return None if versions.own_version() else own_repo(machine)
+
+
+def work_under_current_version(argv, lock_fd=None):
+    """What a tick, a reconcile and `events run` do before anything else: take the shared activity lock (a switch waits
+    for it) and, when the version this process started from is no longer the current one (a switch happened while it
+    waited), start over from the installed command with the same arguments and lock."""
+    try:
+        versions.enter_activity()
+    except OSError as error:
+        alarms.report(f"activity lock not taken: {error}")
+        return
+    if versions.stale():
+        if lock_fd is not None:
+            os.set_inheritable(lock_fd, True)
+        command = versions.command_argv()
+        versions.leave_activity()
+        sys.stdout.flush()
+        os.execve(command[0], [*command, *argv], versions.child_env(os.environ))
+
+
 def update_pass(machine, lock_fd=None):
     """What the tick does first: the installed version that waits becomes the one the command runs when `update.apply`
     is `between_runs` and singlepane is idle (the tick's own lock, `lock_fd`, does not count)."""
@@ -1230,7 +1254,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
         place = functools.partial(queue_place.place, controls_path_of_mode(mode_file))
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
-        own = own_repo(machine)
+        own = own_checkout(machine)
         head_before = repo_head(own) if own else None
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
         try:
@@ -1412,7 +1436,7 @@ def retry_outbox(machine):
 def events_argv(config_path=None):
     """The command that runs the inbox: `singlepane [--config <path>] events run`, so a detached or scheduled dispatcher reads
     the machine file of the trigger that started it."""
-    return [sys.executable, "-m", "singlepane", *(["--config", str(config_path)] if config_path else []), "events", "run"]
+    return [*versions.command_argv(), *(["--config", str(config_path)] if config_path else []), "events", "run"]
 
 
 def event_scheduler(config_path=None):
@@ -1614,9 +1638,9 @@ def _record_review_round(text):
     if not text.strip():
         return
     try:
-        child = subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "review-round"],
+        child = subprocess.Popen([*versions.command_argv(), "hook", "review-round"],
                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True, text=True)
+                                 start_new_session=True, text=True, env=versions.child_env(os.environ))
         child.stdin.write(text)
         child.stdin.close()
     except OSError as error:                   # recording is a side effect of the hook, never its failure
@@ -1670,7 +1694,7 @@ def run_board_done(config_path=None):
         appended = append_board_done(text, config.load(config_path or str(config.default_path())))
     except Exception as error:
         print(f"harness: board event not appended: {error}", file=sys.stderr)
-    env = _node_first({k: v for k, v in os.environ.items() if not k.startswith("HERMES_")})
+    env = versions.child_env(_node_first({k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}))
     log = _sweep_log_path()
     log.parent.mkdir(parents=True, exist_ok=True)
     if appended is not None:
@@ -1689,7 +1713,7 @@ def run_board_done(config_path=None):
             return 0
         job = os.environ.get("HARNESS_SWEEP")
         argv = (["bash", "-c", f'echo "--- $(date -Is)"; {job}'] if job
-                else [sys.executable, "-m", "singlepane", "tick", "--lock-fd", str(fd)])
+                else [*versions.command_argv(), "tick", "--lock-fd", str(fd)])
         with open(log, "a") as out:
             if not job:
                 out.write(f"--- {datetime.now().astimezone().isoformat(timespec='seconds')}\\n")
@@ -1754,44 +1778,64 @@ HERMES_HOOKS = Path.home() / ".hermes" / "hooks"             # the default profi
 GATEWAY_HOOKS_DIR = Path(__file__).resolve().parent.parent / "gateway_hooks"
 
 
+def install_version(source, command):
+    """Installs the HEAD of `source` as a version of singlepane (`core/versions.py`). Nothing runs from an older
+    version on the first install, so the new one becomes current at once; later it waits for the tick (or `update`).
+    The command, the `.pth` file naming `current` and the paths that follow it are put in place. Returns
+    `(commit, switched, first)`."""
+    root = versions.default_root()
+    first = versions.current(root) is None
+    commit = versions.install(source, root, pathinstall.user_bin(), command)
+    if first:
+        versions.switch(root, commit, pathinstall.user_bin(), command)
+    if versions.current(root):
+        target, stale = pathinstall.site_dirs()
+        pathinstall.write_pth(root / "current" / "src", target, stale)
+    return commit, first, root
+
+
 def run_install(args):
-    """Install the harness package (pip install --user -e, or a wrapper and a .pth file when python has no pip) and
-    link plugins."""
-    clone_dir = Path(__file__).resolve().parent.parent
+    """Install singlepane as a version (`install_version`): the tree of the clone's HEAD with its own venv, the command
+    a link through `current`, and the `.pth` file naming `current`. With pip, the distributions that would shadow it
+    (the old `agent-harness`, an editable `singlepane` of the clone) are removed first. Then link plugins."""
+    clone_dir = CLONE_DIR
     if clone_dir.parent.name == ".worktrees" and (clone_dir / ".git").is_file() and not getattr(args, "from_worktree", False):
         print(f"harness: install from the main clone {clone_dir.parent.parent}, or pass --from-worktree", file=sys.stderr)
         return 1
     command = command_names.invoked()
+    source = versions.source_of() if versions.own_version() else clone_dir      # run from a version: its clone
+    if source is None or not (Path(source) / ".git").exists():
+        print(f"{command}: no clone to install from (installed from {source or clone_dir}): run `{command} install` in the clone", file=sys.stderr)
+        return 1
     if pathinstall.have_pip(sys.executable):
-        if pathinstall.old_distribution_installed():
-            gone = subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", pathinstall.OLD_DISTRIBUTION],
+        stale = [name for name, present in ((pathinstall.OLD_DISTRIBUTION, pathinstall.old_distribution_installed()),
+                                            (pathinstall.DISTRIBUTION, pathinstall.installed_from(source)))
+                 if present]
+        for name in stale:
+            gone = subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", name],
                                   capture_output=True, text=True, timeout=120)
             if gone.returncode:
-                print(f"{command}: pip uninstall {pathinstall.OLD_DISTRIBUTION} failed:\n{gone.stderr[-500:]}", file=sys.stderr)
+                print(f"{command}: pip uninstall {name} failed:\n{gone.stderr[-500:]}", file=sys.stderr)
                 return 1
-        registered = pathinstall.installed_from(clone_dir)
-        if registered and pathinstall.console_scripts_present(pathinstall.user_scripts_dir()):
-            print(f"{command}: already installed with pip, unchanged")
-        else:
-            # registered but a script is gone: the old distribution shared `harness` and took it along
-            repair = ["--no-deps", "--force-reinstall"] if registered else []
-            pip = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-e", str(clone_dir), *repair],
-                                 capture_output=True, text=True, timeout=120)
-            if pip.returncode:
-                print(f"{command}: pip install failed:\n{pip.stderr[-500:]}", file=sys.stderr)
-                return 1
-            print(f"{command}: installed with pip")
+    try:
+        commit, first, root = install_version(source, command)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"{command}: version not installed: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
+        return 1
+    if first:
+        print(f"{command}: installed version {commit[:12]}")
+    elif versions.pending(root):
+        print(f"{command}: version {commit[:12]} installed; the command still runs {(versions.current(root) or '')[:12]} "
+              "until singlepane is idle (the tick switches, or `update --switch`)")
     else:
-        target, stale = pathinstall.site_dirs()
-        changed = pathinstall.install_without_pip(clone_dir, sys.executable, pathinstall.user_bin(), target, stale,
-                                                  command=command)
-        print(f"{command}: installed without pip (wrapper and .pth file)" if changed
-              else f"{command}: already installed without pip, unchanged")
+        print(f"{command}: version {commit[:12]} already installed, unchanged")
     if args.no_plugins:
         print("harness: skipping plugins (--no-plugins)")
         return 0
-    # link plugins
-    return (link_plugins(args.plugins_dir or str(PLUGINS_DIR)) or link_gateway_hooks(str(GATEWAY_HOOKS_DIR)))
+    # link plugins and hooks through `current`: they follow the version that runs, not a tree that is pruned later
+    followed = root / "current" / "src" if versions.current(root) else None
+    plugins = args.plugins_dir or str((followed or clone_dir) / "plugins")
+    return link_plugins(plugins) or link_gateway_hooks(str((followed or clone_dir) / "gateway_hooks"))
 
 
 def run_update(args, machine):
@@ -1802,19 +1846,15 @@ def run_update(args, machine):
     if clone.parent.name == ".worktrees" and (clone / ".git").is_file():
         print(f"{command_names.invoked()}: update from the main clone {clone.parent.parent}, not from a worktree", file=sys.stderr)
         return 1
-    root, command, bin_dir = versions.default_root(), command_names.invoked(), pathinstall.user_bin()
-    first = versions.current(root) is None
+    command = command_names.invoked()
     try:
-        commit = versions.install(clone, root, bin_dir, command)
+        commit, first, root = install_version(clone, command)
     except (OSError, subprocess.SubprocessError) as error:
         print(f"{command}: version not installed: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
         return 1
     print(f"{command}: version {commit[:12]} installed")
     apply = "between_runs" if args.switch or first else update_apply(machine, clone)
     switched = versions.apply_pending(list(machine.projects.values()), state_dir_of, apply, root)
-    if versions.current(root):
-        target, stale = pathinstall.site_dirs()
-        pathinstall.write_pth(root / "current" / "src", target, stale)
     if switched:
         print(f"{command}: now runs version {switched[:12]}")
     elif versions.pending(root):
@@ -2123,6 +2163,9 @@ def run(argv=None):
     update.add_argument("--switch", action="store_true", help="switch to the new version now (when singlepane is idle), whatever `update.apply` says")
     update.add_argument("--clone", default=None, help="the clone to install from (default: the one the installed versions came from)")
     args = parser.parse_args(argv)
+    if args.command in ("tick", "reconcile") and not getattr(args, "dry_run", False) \
+            or (args.command == "events" and args.action == "run"):
+        work_under_current_version(list(sys.argv[1:] if argv is None else argv), getattr(args, "lock_fd", None))
 
     # These need no machine configuration of their own (weekly-report hands its config on to `report`).
     if args.command == "board-requeue":
@@ -2171,8 +2214,9 @@ def run(argv=None):
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary,
                                   origin=colleague_reviews.origin_from_env(os.environ), run=args.run)
-            subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "board-done"],   # ask now
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen([*versions.command_argv(), "hook", "board-done"],   # ask now
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env=versions.child_env(os.environ))
             return 0
         if args.command == "workflow":
             return run_workflow_show(machine, args.project, args.json)

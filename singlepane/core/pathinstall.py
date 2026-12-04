@@ -1,9 +1,9 @@
-"""Installing the harness without pip: a wrapper and a .pth file in an active site-packages directory.
+"""What `install` writes besides the versions (core/versions.py): the wrapper text of a version and the .pth file.
 
-The wrapper (named as the command that installed: ``singlepane`` or ``harness``) puts the clone on ``PYTHONPATH`` and
-runs ``python -P -m singlepane``; the ``.pth`` file makes ``import singlepane`` work
-from any directory. Both are rewritten only when their text differs; the ``.pth`` of the old name is removed.
-The same wrapper text runs the installed versions (core/versions.py), whose ``.pth`` names the ``current`` link.
+The wrapper (named as the command that installed: ``singlepane`` or ``harness``) puts the version's tree on
+``PYTHONPATH`` and runs ``python -P -m singlepane`` from the version's venv; the ``.pth`` file in an active
+site-packages directory names the ``current`` link and makes ``import singlepane`` work from any directory. The
+``.pth`` is rewritten only when its text differs; the ``.pth`` of the old name is removed.
 """
 import importlib.metadata
 import json
@@ -104,14 +104,6 @@ def write_pth(target, site_dir, stale_site_dir=None):
                 stale.unlink()
                 changed.append(stale)
     return changed
-
-
-def install_without_pip(clone, python, bin_dir, site_dir, stale_site_dir=None, command="singlepane"):
-    """Writes the wrapper named `command` and the .pth file, removes the old name's .pth file; returns the paths that
-    changed (none on a repeated run)."""
-    wrapper = Path(bin_dir) / command
-    return ([wrapper] if _write(wrapper, wrapper_text(clone, python, command), 0o755) else []) \
-        + write_pth(clone, site_dir, stale_site_dir)
 
 
 def site_dirs():
