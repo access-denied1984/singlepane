@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import alarms
+from . import alarms, handover
 
 KINDS = ("board.task_done", "board.task_blocked", "pr.opened", "pr.head_moved", "pr.merged", "pr.closed",
          "pr.review_activity", "card.changed", "card.closed", "card.deleted", "queue.changed", "slot.free",
@@ -345,12 +345,12 @@ def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None,
     event given up is tried again from its first attempt (the owner fixed the cause and ran `events run`; the tick
     leaves it alone); `recovered(event)` is called for such an event once its handler returned. A key another process
     holds is waited for, or with `wait` false left for the next pass (its events stay pending), so one project's busy key
-    never holds up the others. Events of the kinds in `keep` stay in the inbox: their handler is another dispatch's. `holding(state_dir, key, wait)` replaces `hold` as the way a key is locked. Returns the ids of the events handled."""
+    never holds up the others. Events of the kinds in `keep` stay in the inbox: their handler is another dispatch's. `holding(state_dir, key, wait)` replaces `hold` as the way a key is locked. The events of a project the engine serves (core/handover.py) stay in the inbox untouched. Returns the ids of the events handled."""
     holding = holding or hold
     clock = now or (lambda: datetime.now(timezone.utc).timestamp())
     report = report or (lambda text: None)
     halt, done_ids, guard = threading.Event(), [], threading.Lock()
-    groups, directories = [], []
+    groups, directories, handed = [], [], {}
     for state_dir in state_dirs:
         if str(state_dir) in directories:
             continue
@@ -363,6 +363,10 @@ def dispatch(state_dirs, handlers, *, limits_of, workers=1, now=None, stop=None,
         by_key = {}
         for record in read(state_dir)[0]:
             if (kinds is not None and record["kind"] not in kinds) or record["kind"] in keep:
+                continue
+            if record["project"] not in handed:      # the engine serves this project (core/handover.py): its events are not ours
+                handed[record["project"]] = handover.handed_over(record["project"])
+            if handed[record["project"]]:
                 continue
             if record["kind"] not in KINDS:
                 if record["id"] not in said:

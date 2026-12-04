@@ -342,6 +342,10 @@
             "squash",
             "rebase"
           ]
+        },
+        "close_reason": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -354,6 +358,18 @@
           "path": {
             "type": "string",
             "minLength": 1
+          },
+          "engine": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "new"
+            ],
+            "description": "`new`: the engine serves this repository and the old code starts no work for it."
+          },
+          "public": {
+            "type": "boolean",
+            "description": "true: everything the engine writes outside passes the forbidden-words check."
           },
           "tracker": {
             "type": "string",
@@ -386,6 +402,10 @@
               "squash",
               "rebase"
             ]
+          },
+          "close_reason": {
+            "type": "string",
+            "minLength": 1
           },
           "status_prefix": {
             "type": "string",

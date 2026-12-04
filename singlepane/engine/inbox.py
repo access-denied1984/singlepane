@@ -48,6 +48,14 @@ def open_ask(entries):
     return None
 
 
+HELD = ("daemon", "guard")      # the sources of a question that stops a task's steps until the owner answers
+
+
+def held(asked):
+    """Whether `asked` (an entry, or None) is a question of the daemon or the guard: nothing is stepped until it is answered."""
+    return asked is not None and asked.get("source") in HELD
+
+
 def step_of(asked):
     return asked["asked"].partition(": ")[0]
 

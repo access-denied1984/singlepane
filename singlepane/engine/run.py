@@ -19,7 +19,8 @@ The engine names an agent's handle and journals it before the agent starts, so a
 
 A base conflict is left in the worktree by `merge base` (recorded as an aborted step, not a result); the settings route
 `base conflict` to a role (shipped: the worker), whose prompt then says it resolves the unfinished merge; `merge base`
-goes on after it. When the task ends (any `End`), the engine's own work on it is cleaned up once (`cleanup`, a git action).
+goes on after it. A write refused for a forbidden word (guard.py) aborts the step and asks the owner (`<step>: forbidden word`).
+When the task ends (any `End`), the engine's own work on it is cleaned up once (`cleanup`, a git action).
 """
 import fcntl
 import json
@@ -29,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import probe, providers
+from . import guard, probe, providers, settings
 from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
 from .decide import Ask, End, Step, Wait, Workflow, decide
 from .journal import Journal
@@ -100,10 +101,14 @@ class Ctx:
 # ---- tracker actions
 
 TRACKER = {"take task": "taken", "task status: done": "done"}      # step -> the event of the settings' statuses
+CLOSE = "close task"        # closes the merged task in the tracker, with the reason of the setting `close_reason`
 
 
 def tracker_run(ctx, step):
-    ctx.tracker.set_status(ctx.number, TRACKER[step])
+    if step == CLOSE:
+        ctx.tracker.close(ctx.number, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
+    else:
+        ctx.tracker.set_status(ctx.number, TRACKER[step])
     return Done("ok")
 
 
@@ -147,7 +152,8 @@ def host_checks(ctx, step):
 
 def host_open_pr(ctx, step):
     task = ctx.task
-    pr = ctx.host.open_pr(ctx.branch, ctx.facts.base, task.title, f"{task.title}\n\nTask: {task.url}")
+    closing = ctx.tracker.closing_reference(task.number)       # what makes the tracker close the task on merge
+    pr = ctx.host.open_pr(ctx.branch, ctx.facts.base, task.title, f"{task.title}\n\nTask: {task.url}" + (f"\n{closing}" if closing else ""))
     return Done("ok", head=pr.head)
 
 
@@ -295,7 +301,7 @@ KINDS = {
     "tracker": Kind(tracker_run),
     "ask": Kind(ask_run),
 }
-KIND_OF = {**{step: "tracker" for step in TRACKER}, **{step: "git" for step in GIT}, **{step: "codehost" for step in HOST},
+KIND_OF = {**{step: "tracker" for step in (*TRACKER, CLOSE)}, **{step: "git" for step in GIT}, **{step: "codehost" for step in HOST},
            "owner yes on merge": "ask"}      # `cleanup` is a git action run when the task ends
 
 
@@ -352,19 +358,34 @@ def settle(ctx, step, found):
     return Outcome(Step(step), "started", found.note) if found.started else Outcome(Wait(step), None, found.note)
 
 
+def refuse(ctx, step, error):
+    """A write was refused for a forbidden word (guard.py): nothing was written; the step is recorded aborted and the owner asked."""
+    ctx.journal.append({"aborted": step, "reason": str(error), "source": "engine"})
+    ctx.journal.append({"asked": f"{step}: {guard.ASK}", "options": {}, "head": ctx.facts.head, "reason": str(error),
+                        "source": guard.SOURCE})
+    return Outcome(Step(step), None, str(error))
+
+
 def run_step(ctx, step):
     kind = KINDS[kind_of(ctx, step)]
     if kind.ready and (stop := kind.ready(ctx, step)):
         return Outcome(Wait(step), None, stop.note)
     ctx.journal.append({"started": step, "head": ctx.facts.head, "source": "engine"})
-    return settle(ctx, step, kind.run(ctx, step))
+    try:
+        found = kind.run(ctx, step)
+    except guard.Forbidden as error:
+        return refuse(ctx, step, error)
+    return settle(ctx, step, found)
 
 
 def recover(ctx):
     """Look at every step found started and not finished; the outcome of the first that the facts settle."""
     for step, started in unfinished(ctx.entries).items():
         kind = KINDS[kind_of(ctx, step)] if step in ctx.loaded.names("roles") or step in KIND_OF else None
-        found = kind.recover(ctx, step, started) if kind and kind.recover else None
+        try:
+            found = kind.recover(ctx, step, started) if kind and kind.recover else None
+        except guard.Forbidden as error:
+            return refuse(ctx, step, error)
         if found is not None:
             outcome = settle(ctx, step, found)
             return outcome
@@ -422,7 +443,9 @@ def connect(loaded, repository):
     from . import trackers
     from .adapters import git
     from .adapters.hermes_agent import HermesAgent
+    settings.require_handed_over(loaded, repository)
     tracker, host = trackers.connect(loaded, repository)
     agent = HermesAgent(profile_of=lambda name: loaded.value(f"providers.{name}.profile") or name,
                         command=loaded.value("agent.command"))
-    return Engine(loaded, repository, tracker, host, git.connect(loaded, repository, host), agent)
+    engine = Engine(loaded, repository, tracker, host, git.connect(loaded, repository, host), agent)
+    return guard.protect(engine) if loaded.value(f"repositories.{repository}.public", False) else engine

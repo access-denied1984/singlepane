@@ -249,6 +249,23 @@ def test_set_status_with_an_event_the_settings_do_not_map_is_an_error_naming_it(
     assert not replay.writes
 
 
+def test_close_closes_an_open_task_with_the_reason_and_says_so():
+    tracker, _, replay = make({("GET", url("/issues/162")): (200, issue(162, [])),
+                               ("PATCH", url("/issues/162")): (200, issue(162, [], "closed"))}, STATUSES)
+    assert tracker.close(162, "completed") is True
+    assert replay.writes == [("PATCH", url("/issues/162"), {"state": "closed", "state_reason": "completed"})]
+
+
+def test_close_is_a_no_op_on_a_closed_task():
+    tracker, _, replay = make({("GET", url("/issues/162")): (200, issue(162, [], "closed"))}, STATUSES)
+    assert tracker.close(162, "completed") is False and not replay.writes
+
+
+def test_the_closing_reference_is_githubs_keyword():
+    tracker, _, _ = make(statuses=STATUSES)
+    assert tracker.closing_reference(162) == "Closes #162"
+
+
 def test_queue_candidates_are_the_open_tasks_in_the_queue_status():
     tracker, _, _ = make({("GET", url("/issues?state=open&labels=status%2Fready&per_page=100")):
                           (200, [issue(7, ["status/ready"]), {**issue(8, ["status/ready"]), "pull_request": {}}])},

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import singlepane
 from .core import versions, card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_adopt, queue_dispatch, queue_intents, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
-from .core import events as event_inbox
+from .core import events as event_inbox, handover
 from .core.language import say
 from .accounts import assign, endpoint, usage
 from .adapters.github import colleague_reviews, comments_to_me, git_tools, watch
@@ -455,11 +455,17 @@ SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION
 REVIEW_DRAFTS = colleague_reviews.DRAFTS
 
 
+def old_code_projects(projects):
+    """The projects the old code serves: not those the engine does (`[repositories.<name>] engine = "new"`, core/handover.py).
+    Every place that starts, delivers or writes for a project goes through it."""
+    return [project for project in projects if not handover.handed_over(project.name, getattr(project, "repo", None))]
+
+
 def pr_projects(machine):
     """The projects that deliver through pull requests: only they have PR stacks (a push project has no gh). A
     preview-only project is never acted on."""
-    return [project for project in machine.projects.values()
-            if project.delivery == "pr"]
+    return old_code_projects(project for project in machine.projects.values()
+                             if project.delivery == "pr")
 
 
 def sync_stacks(machine, project, notify):
@@ -639,7 +645,7 @@ def pr_fix_projects(machine, project=None):
     """The projects whose PRs get fix runs: the ones that deliver by pull request, and the acting ones that have no PRs
     (their items come from the board); `project`: only the one of that name."""
     projects = pr_projects(machine)
-    projects += [p for p in getattr(machine, 'projects', {}).values() if delivery.acts(p) and not delivery.uses_prs(p)]
+    projects += old_code_projects(p for p in getattr(machine, 'projects', {}).values() if delivery.acts(p) and not delivery.uses_prs(p))
     return [p for p in projects if project is None or p.name == project]
 
 
@@ -865,7 +871,7 @@ def poll_cards(machine, mode_file, force=False, now=None):
     reported and the others go on."""
     now = time.time() if now is None else now
     queue = queue_intents.load(queue_intents.of_machine(controls_path_of_mode(mode_file)))
-    for project in machine.projects.values():
+    for project in old_code_projects(machine.projects.values()):
         try:
             state_dir = state_dir_of(project.repo)
             client = tracker_for(project)
@@ -1132,7 +1138,7 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
     queue_dispatch.expire(store, clock())
     acting = []
     generation = datetime.now(timezone.utc).isoformat()
-    for project in machine.projects.values():
+    for project in old_code_projects(machine.projects.values()):
         settings = queue_settings[project.name]
         if not delivery.acts(project):
             continue
@@ -1263,7 +1269,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         poll_cards(machine, mode_file)
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
         place = functools.partial(queue_place.place, controls_path_of_mode(mode_file))
-        swept = [p for p in machine.projects.values() if delivery.acts(p)]
+        swept = old_code_projects(p for p in machine.projects.values() if delivery.acts(p))
         own = own_checkout(machine)
         head_before = repo_head(own) if own else None
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
@@ -1299,13 +1305,13 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
                         any(controls.load(controls_file, name)["jobs"]["review_colleagues"] for name in machine.projects)):
         try:
             colleague_reviews.run(REVIEW_DRAFTS, functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify),
-                                  colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects=machine.projects,
+                                  colleague_reviews.gh_head, colleague_reviews.gh_post, notify, projects={project.name: project for project in old_code_projects(machine.projects.values())},
                                   confirm=colleague_reviews.gh_confirm,
                                   controls_path=controls_file)
         except (subprocess.CalledProcessError, OSError) as error:
             alarms.report(f"colleague reviews not handled: {error}")
     if not dry_run:
-        for project in machine.projects.values():
+        for project in old_code_projects(machine.projects.values()):
             project_jobs = controls.load(controls_path_of_mode(mode_file), project.name)["jobs"]
             if not project_jobs["comments_to_me"] or not delivery.uses_prs(project):
                 continue
@@ -1340,7 +1346,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         for project in machine.projects.values():      # what a preview shows: every queued card of a project that is not acted on
             entries = controls.project_queue(queue_of, project.name)
             acts = delivery.acts(project)
-            if not entries or (acts and not dry_run):
+            if not entries or (acts and not dry_run) or not old_code_projects([project]):
                 continue
             plan = plan_cards(machine, project, entries, mode_file, titles, dry_run)
             if plan is None:
@@ -1474,7 +1480,7 @@ def run_events_command(args, machine):
         notify = notifier(machine)
         gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
         place = functools.partial(queue_place.place, controls_path(args.config))
-        acting = [p for p in projects if delivery.acts(p)]
+        acting = old_code_projects(p for p in projects if delivery.acts(p))
         handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate, place=place,
                                        wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                        **queue_hooks(controls_path(args.config)))
@@ -1515,7 +1521,7 @@ def run_kanban_command(args, machine):
             if lock_fd is not None:
                 import fcntl
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            swept = [p for p in machine.projects.values() if delivery.acts(p)]
+            swept = old_code_projects(p for p in machine.projects.values() if delivery.acts(p))
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, place=place, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                 queue=queue_to_reconcile(controls_path(args.config)),
                                                 **queue_hooks(controls_path(args.config)),
@@ -2427,6 +2433,7 @@ def run(argv=None):
     update.add_argument("--switch", action="store_true", help="switch to the new version now (when singlepane is idle), whatever `update.apply` says")
     update.add_argument("--clone", default=None, help="the clone to install from (default: the one the installed versions came from)")
     args = parser.parse_args(argv)
+    handover.use(args.config)       # the engine's machine file is the one beside this command's machine file
     invoked_with[:] = list(sys.argv[1:] if argv is None else argv)
     if args.command in ("tick", "reconcile") and not getattr(args, "dry_run", False) \
             or (args.command == "events" and args.action == "run"):

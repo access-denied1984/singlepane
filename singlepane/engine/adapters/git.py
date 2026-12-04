@@ -93,6 +93,14 @@ class GitAdapter:
             raise
         return "merged"
 
+    def outgoing(self, folder, expected_remote_head):
+        """The texts a push would publish: the branch's name and the message of each commit that neither the branch's remote
+        head nor the remote base has (what the base already shows publicly is not this push's)."""
+        branch = run_git(folder, "branch", "--show-current")
+        known = [f"^{expected_remote_head}"] if expected_remote_head else []
+        log = run_git(folder, "log", "--format=%B%x00", "HEAD", *known, f"^{self.remote}/{self.base}")
+        return [branch, *(message.strip() for message in log.split("\0") if message.strip())]
+
     def push(self, folder, expected_remote_head):
         branch = run_git(folder, "branch", "--show-current")
         head = run_git(folder, "rev-parse", "HEAD")

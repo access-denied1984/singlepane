@@ -55,6 +55,8 @@ class Tracker(Protocol):
     def queue_candidates(self) -> list[Task]: ...
     def set_status(self, number: int, event: str) -> bool: ...       # to the status the settings map `event` to; False when already there
     def blockers(self, number: int) -> list[int]: ...                # the numbers of the tasks that still block this one
+    def close(self, number: int, reason: str) -> bool: ...           # close the task with `reason` (the setting close_reason); False when already closed
+    def closing_reference(self, number: int) -> str: ...             # the words for a PR body that make the tracker close the task on merge ("" when it has none)
 
 
 class CodeHost(Protocol):
@@ -75,6 +77,7 @@ class Git(Protocol):
     def push(self, folder: str, expected_remote_head: str | None) -> bool: ...   # never forces; RemoteMoved when the remote head differs
     def cleanup(self, task: Task) -> None: ...                        # removes the worktree and the local branch
     def conflict(self, branch: str) -> bool: ...
+    def outgoing(self, folder: str, expected_remote_head: str | None) -> list[str]: ...   # the texts a push would publish (branch, commit messages)
 
 
 def read_facts(tracker, host, number, branch, base=None, git=None):

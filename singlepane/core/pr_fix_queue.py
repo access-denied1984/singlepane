@@ -10,6 +10,8 @@ one; an active run is left alone.
 import json
 from pathlib import Path
 
+from . import handover
+
 DONE = ("PUBLISHED", "DECLINED", "MERGED", "SYNCED")
 
 
@@ -26,11 +28,14 @@ def attention(feedback, me):
     return out
 
 
-def pending(prs, feedback, me, seen, run_phase):
+def pending(prs, feedback, me, seen, run_phase, project=None):
     """`(to_start, seen')`: the PRs to start a fix run on, and the state to keep. `prs` are our open PR numbers,
-    `feedback(number)` the PR with its unresolved threads, `run_phase(number)` the phase of its fix run or None."""
+    `feedback(number)` the PR with its unresolved threads, `run_phase(number)` the phase of its fix run or None.
+    `project`: the project they belong to; one the engine serves (core/handover.py) starts nothing."""
     seen = {k: dict(v) for k, v in seen.items()}
     start = []
+    if project is not None and handover.handed_over(project):
+        return start, seen
     for number in prs:
         waiting = attention(feedback(number), me)
         phase = run_phase(number)

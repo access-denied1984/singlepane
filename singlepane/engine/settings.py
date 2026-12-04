@@ -25,13 +25,18 @@ REPOSITORY_FOLDER = "engine"
 ENV_CONFIG = "SINGLEPANE_CONFIG"
 SHIPPED, REPOSITORY, MACHINE = "shipped", "repository", "machine"
 END = "end"
+HANDED = "new"            # the value of `repositories.<name>.engine` that hands a repository over
 WINDOW = re.compile(r"\d\d:\d\d-\d\d:\d\d")
 # Steps that are not roles: the actions the engine itself does (workflow `task`).
-ACTIONS = ("take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done")
+ACTIONS = ("take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task")
 
 
 class SettingsError(Exception):
     pass
+
+
+class NotHandedOver(SettingsError, ValueError):
+    """The engine was asked to serve a repository the old code still serves (no `engine = "new"` in the machine file)."""
 
 
 @dataclass(frozen=True)
@@ -117,9 +122,13 @@ SPEC = Table({
         "remote": _text(),              # the git remote the base is read from and branches are pushed to
         "status_prefix": _text(),       # the label prefix that encodes a status on GitHub
         "merge_method": _text(enum=("merge", "squash", "rebase")),
+        "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
+        "engine": Leaf("str", machine=True, enum=(HANDED,),   # the handover: the engine serves this repository, the old code leaves it
+                       description="`new`: the engine serves this repository and the old code starts no work for it."),
+        "public": Leaf("bool", description="true: everything the engine writes outside passes the forbidden-words check."),
         "tracker": _text(),
         "check": _text(),
         "base": _text(),
@@ -127,6 +136,7 @@ SPEC = Table({
         "merge_without_owner": Leaf("bool", machine=True),
         "token_file": Leaf("str", machine=True),
         "merge_method": _text(enum=("merge", "squash", "rebase")),
+        "close_reason": _text(),
         "status_prefix": _text(),
         "branch": _text(),
         "folder": _text(),
@@ -358,6 +368,17 @@ class Settings:
 
     def lines(self):
         return [f"{path} = {json.dumps(value)}  ({layer})" for path, (value, layer) in self.values.items()]
+
+
+def handed_over(loaded, repository):
+    """Whether the machine's settings hand `repository` over to the engine."""
+    return loaded.value(f"repositories.{repository}.engine") == HANDED
+
+
+def require_handed_over(loaded, repository):
+    if not handed_over(loaded, repository):
+        raise NotHandedOver(f"engine: {repository} is not handed over: the old code serves it "
+                            f"(set repositories.{repository}.engine = \"{HANDED}\" in {loaded.files[MACHINE]})")
 
 
 def load(repository=None, machine_file=None):
