@@ -300,7 +300,7 @@ def _failed(state_dir, record, error, now, limits):
         if before.get("recovering"):
             result["recovering"] = True       # the owner's item of this event stays linked through every attempt
         told = bool(before.get("alarmed"))
-        due = not told and attempts >= limits.alarm_after
+        due = not told and attempts >= min(limits.alarm_after, limits.max_failures)   # giving up always counts as the last chance
         result["alarmed"] = told or due        # the owner hears of one event once, also after a later retry_given_up
         alarm.append(due)
         rows[record["id"]] = dict(result)

@@ -508,6 +508,21 @@ class Limits(EventCase):
             self.dispatch(self.failing_all(), now=T0, limits=limited(alarm_after=1, max_failures=1))
         self.assertEqual(alarm.call_count, 1)
 
+    def test_alarm_after_beyond_max_failures_alarms_when_the_event_gives_up(self):
+        e = self.ev()
+        events.append(self.state, e)
+        limits = limited(max_failures=1, alarm_after=5)
+        self.assertEqual(limits.alarm_after, 5)             # accepted as written; max_failures is the effective bound
+        now = T0
+        with mock.patch.object(alarms, "report") as alarm:
+            self.dispatch(self.failing_all(), now=now, limits=limits)
+            self.assertEqual(alarm.call_count, 1)
+            self.assertTrue(events.retries(self.state)[e["id"]]["given_up"])
+            for _ in range(3):
+                now += 4000
+                self.dispatch(self.failing_all(), now=now, limits=limits, retry_given_up=True)
+            self.assertEqual(alarm.call_count, 1)
+
     def test_an_event_is_told_once_across_retry_given_up(self):
         e = self.ev()
         events.append(self.state, e)
