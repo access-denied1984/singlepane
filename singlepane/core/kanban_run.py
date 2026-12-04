@@ -1264,7 +1264,7 @@ def take_in_remote_branch(project, s, worktree, base, state_dir=None):
     if record:
         s["base_merges"] = [*(m for m in s.get("base_merges") or [] if m.get("commit") != record["commit"]), record]
         if state_dir is not None:
-            store_base_merge(state_dir, s["branch"], record)
+            store_base_merge(state_dir, s["branch"], record, project)
     if project.verify:
         code, tail = shell(project.verify.replace("{base}", base), worktree)
         if code:
@@ -1303,7 +1303,7 @@ def sync_ready(project, state_dir, s, notify):
                                           s.get("base_head") or git(worktree, "rev-parse", f"origin/{s['target']}"),
                                           merge_condition.hand_made(worktree), regenerated_by_worker(worktree), stamp())
     if record:
-        store_base_merge(state_dir, s["branch"], record)
+        store_base_merge(state_dir, s["branch"], record, project)
     write(state_dir, s, step="push", expect="push.done",
           settle={"role": "worker", "pr_head": head})
     try:
@@ -2743,20 +2743,21 @@ def run_approved(s, info, board=None, project=None):
     return bool(head) and bool(positive) and results is not None and merge_condition.holds(flow, results, [], head, None)
 
 
-def accept_head(state_dir, run_id, head):
+def accept_head(state_dir, run_id, head, project=None):
     """The orchestrator's decision to accept `head` of the run's PR: stored as `orchestrator:accept` on that head."""
     if not re.fullmatch(r"[0-9a-f]{7,40}", head or ""):
         raise KanbanError(f"{run_id}: {head!r} is not the SHA of a commit")
     with run_lock(state_dir, run_id):
-        s = load(state_dir, run_id)
+        s = load(state_dir, run_id, project)
         write(state_dir, s, decisions=[*(s.get("decisions") or []),
                                        {"role": "orchestrator", "verdict": "accept", "head": head, "at": stamp()}])
     return s
 
 
-def store_base_merge(state_dir, branch, record):
+def store_base_merge(state_dir, branch, record, project=None):
     """A base merge singlepane made on `branch`, recorded on every run of that branch: the run that watches the PR is
-    not the one that made the merge."""
+    not the one that made the merge. The runs of one state directory are the runs of one project, so `project` is the
+    graph each of them follows when it is loaded."""
     for path in run_files(state_dir):
         try:
             found = json.loads(path.read_text())
@@ -2765,7 +2766,7 @@ def store_base_merge(state_dir, branch, record):
         if found.get("branch") != branch or not found.get("id"):
             continue
         with run_lock(state_dir, found["id"]):
-            s = load(state_dir, found["id"])
+            s = load(state_dir, found["id"], project)
             kept = [m for m in s.get("base_merges") or [] if m.get("commit") != record["commit"]]
             write(state_dir, s, base_merges=[*kept, record])
 

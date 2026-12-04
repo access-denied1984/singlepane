@@ -3151,6 +3151,31 @@ class StoredStandRoute(unittest.TestCase):
         self.assertIsNone(json.loads(out.getvalue())["route_start"])
         self.assertEqual((self.file()["route_start"], len(self.file()["history"])), (None, 1))
 
+    def stand_route(self):
+        return {"role": "qa", "stage": "before", "source": "t_0", "findings": []}
+
+    def assert_cleared_once(self):
+        self.assertEqual((self.file()["route_start"], len(self.file()["history"])), (None, 1))
+
+    def test_accept_clears_the_stored_stand_route_once(self):
+        self.shipped_roles()
+        self.stored(route_start=self.stand_route())
+        head = "a" * 40
+        kanban_run.accept_head(self.state_dir, "nt-sync96", head, self.project)
+        self.assert_cleared_once()
+        kanban_run.accept_head(self.state_dir, "nt-sync96", head, self.project)      # a second accept, no write between
+        self.assert_cleared_once()
+        self.assertEqual(len(self.file()["decisions"]), 2)
+
+    def test_a_base_merge_clears_the_stored_stand_route_of_each_run_of_the_branch_once(self):
+        self.shipped_roles()
+        self.stored(route_start=self.stand_route())
+        record = {"commit": "c" * 40, "parents": ["p1", "b1"], "conflicts": False, "regenerated": False,
+                  "base": "master", "base_head": "b1", "at": "2026-12-03T10:00:00Z"}
+        for _ in range(2):
+            kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", record, self.project)
+            self.assert_cleared_once()
+
 
 if __name__ == "__main__":
     unittest.main()

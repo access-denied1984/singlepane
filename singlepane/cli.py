@@ -1530,7 +1530,7 @@ def run_kanban_command(args, machine):
         if args.action == "accept":
             if not re.fullmatch(r"[0-9a-f]{40}", args.head):
                 raise kanban_run.KanbanError(f"{args.head!r} is not a full commit SHA")
-            kanban_run.accept_head(state_dir, args.run, args.head)
+            kanban_run.accept_head(state_dir, args.run, args.head, project)
             print(f"{args.run}: orchestrator:accept on {args.head}")
             return 0
         if args.action == "show":
