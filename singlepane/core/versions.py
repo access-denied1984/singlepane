@@ -171,9 +171,10 @@ SITES_CODE = ("import json, site; found = list(site.getsitepackages()); "
 
 def adapter_sites(python, root):
     """The site directories whose packages the venv of a version must still see: those of `python`, which is where
-    the adapters and their dependencies were installed. A python that is itself an installed version passes on the
+    the adapters and their dependencies were installed. A `python` that is itself an installed version passes on the
     directories its first install recorded."""
-    if own_version(root) is not None:
+    where = Path(os.path.abspath(python))           # a venv's python is a link to the base one: only the directories resolve
+    if (where.parent.resolve() / where.name).is_relative_to(Path(root).resolve() / "versions"):
         recorded = (layout(root) or {}).get("sites")
         if isinstance(recorded, list):
             return recorded
@@ -351,15 +352,19 @@ def apply_pending(projects, state_dir_of, apply, root=None, own_lock_fd=None, sw
     return wanted
 
 
-def after_merge(repo, projects, state_dir_of, apply, root=None, python=None, **idle_args):
+def install_after_merge(repo, root=None, python=None):
     """After a merge into `repo`: when it is the clone singlepane is installed from, the next version is installed
-    beside the running one, and switched to at once when `apply` allows and singlepane is idle. Returns the commit
-    installed, or None when `repo` is not that clone."""
+    beside the running one. Returns the commit installed, or None when `repo` is not that clone."""
     root = Path(root or default_root())
     found = layout(root)
     if found is None or Path(found["source"]).resolve() != Path(repo).resolve():
         return None
-    commit = install(repo, root, found["bin_dir"], found["command"], python)
-    apply_pending(projects, state_dir_of, apply, root, **idle_args)
-    return commit
+    return install(repo, root, found["bin_dir"], found["command"], python)
 
+
+def after_merge(repo, projects, state_dir_of, apply, root=None, python=None, **idle_args):
+    """`install_after_merge`, and the switch to the new version at once when `apply` allows and singlepane is idle."""
+    commit = install_after_merge(repo, root, python)
+    if commit:
+        apply_pending(projects, state_dir_of, apply, root, **idle_args)
+    return commit

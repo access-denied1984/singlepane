@@ -1200,15 +1200,12 @@ def own_checkout(machine):
     return None if versions.own_version() else own_repo(machine)
 
 
-def work_under_current_version(argv, lock_fd=None):
-    """What a tick, a reconcile and `events run` do before anything else: take the shared activity lock (a switch waits
-    for it) and, when the version this process started from is no longer the current one (a switch happened while it
-    waited), start over from the installed command with the same arguments and lock."""
-    try:
-        versions.enter_activity()
-    except OSError as error:
-        alarms.report(f"activity lock not taken: {error}")
-        return
+invoked_with = []       # the arguments this process was started with (set by `run`), for a start over
+
+
+def restart_from_current(argv, lock_fd=None):
+    """When the version this process runs from is no longer the current one (a switch happened while it waited, or this
+    process made it), starts over from the installed command with the same arguments, lock and configuration."""
     if versions.stale():
         if lock_fd is not None:
             os.set_inheritable(lock_fd, True)
@@ -1216,6 +1213,17 @@ def work_under_current_version(argv, lock_fd=None):
         versions.leave_activity()
         sys.stdout.flush()
         os.execve(command[0], [*command, *argv], versions.child_env(os.environ))
+
+
+def work_under_current_version(argv, lock_fd=None):
+    """What a tick, a reconcile and `events run` do before anything else: take the shared activity lock (a switch waits
+    for it), then `restart_from_current`."""
+    try:
+        versions.enter_activity()
+    except OSError as error:
+        alarms.report(f"activity lock not taken: {error}")
+        return
+    restart_from_current(argv, lock_fd)
 
 
 def update_pass(machine, lock_fd=None):
@@ -1240,7 +1248,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     pass to a new process (`os.execv`): the modules loaded here may be gone or changed. `lock_fd` is the tick's lock
     (`--lock-fd`), kept across that exec. `config_path`: the machine file a retry scheduled by the pass reads."""
     if not dry_run:
-        update_pass(machine, lock_fd)
+        if update_pass(machine, lock_fd):       # switched: the rest of the pass is the new version's
+            restart_from_current(invoked_with, lock_fd)
         try:                                   # a task blocked by hand keeps no worker (no hook runs for that block)
             workers.reconcile(owner_kanban, print, machine.workflow.limits.workers.grace,
                               machine.workflow.limits.workers.kill_wait)
@@ -2163,9 +2172,10 @@ def run(argv=None):
     update.add_argument("--switch", action="store_true", help="switch to the new version now (when singlepane is idle), whatever `update.apply` says")
     update.add_argument("--clone", default=None, help="the clone to install from (default: the one the installed versions came from)")
     args = parser.parse_args(argv)
+    invoked_with[:] = list(sys.argv[1:] if argv is None else argv)
     if args.command in ("tick", "reconcile") and not getattr(args, "dry_run", False) \
             or (args.command == "events" and args.action == "run"):
-        work_under_current_version(list(sys.argv[1:] if argv is None else argv), getattr(args, "lock_fd", None))
+        work_under_current_version(list(invoked_with), getattr(args, "lock_fd", None))
 
     # These need no machine configuration of their own (weekly-report hands its config on to `report`).
     if args.command == "board-requeue":

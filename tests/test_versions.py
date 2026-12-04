@@ -363,6 +363,33 @@ def test_run_tick_runs_the_update_pass_first(cli_world, monkeypatch):
     assert passes == [77]
 
 
+def test_a_tick_that_switched_starts_over_from_the_command(cli_world, monkeypatch):
+    cli, world = cli_world
+    world.install_first()
+    running = versions.current(world.root)
+    world.merge(apply="manual")         # installed, waiting: the tick's own update pass switches
+    monkeypatch.setattr(versions, "own_version", lambda root=None: running)       # this process runs the replaced version
+    monkeypatch.setattr(cli, "invoked_with", ["--config", "/m.toml", "tick", "--lock-fd", "9"])
+    calls = []
+    monkeypatch.setattr(cli.os, "execve", lambda path, argv, env: calls.append((path, argv)) or (_ for _ in ()).throw(Reached()))
+    monkeypatch.setattr(cli.os, "set_inheritable", lambda fd, flag: None)
+    monkeypatch.setattr(cli.workers, "reconcile", lambda *a, **k: pytest.fail("the old code went on"))
+    with pytest.raises(Reached):
+        cli.run_tick(machine_of(world), lambda text: None, False, world.root / "mode.json", lock_fd=9)
+    link = str(world.bin / "singlepane")
+    assert calls == [(link, [link, "--config", "/m.toml", "tick", "--lock-fd", "9"])]
+
+
+def test_a_tick_that_switched_nothing_goes_on_in_the_same_process(cli_world, monkeypatch):
+    cli, world = cli_world
+    world.install_first()
+    monkeypatch.setattr(versions, "own_version", lambda root=None: versions.current(world.root))
+    monkeypatch.setattr(cli.os, "execve", lambda *a: pytest.fail("started over with nothing switched"))
+    monkeypatch.setattr(cli.workers, "reconcile", lambda *a, **k: (_ for _ in ()).throw(Reached()))
+    with pytest.raises(Reached):
+        cli.run_tick(machine_of(world), lambda text: None, False, world.root / "mode.json", lock_fd=9)
+
+
 def test_a_dry_run_tick_does_not_switch(cli_world, monkeypatch):
     cli, world = cli_world
     passes = []
@@ -409,39 +436,79 @@ def test_update_of_a_manual_project_switches_only_with_the_flag(cli_world):
 REPO = Path(__file__).resolve().parent.parent
 
 
-def external_adapter(outer):
-    """A real installed distribution (dist-info with an entry point in the group `harness.adapters`) in `outer`."""
-    (outer / "fake_adapter").mkdir(parents=True)
-    (outer / "fake_adapter" / "__init__.py").write_text(
-        "class Adapter:\n    def __init__(self, settings, secrets):\n        self.settings = settings\n")
-    info = outer / "fake_adapter-1.0.dist-info"
-    info.mkdir()
-    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: fake-adapter\nVersion: 1.0\n")
-    (info / "entry_points.txt").write_text("[harness.adapters]\ntracker.fake = fake_adapter:Adapter\n")
+def build_wheel(into, name, version, files, requires=(), entry_points=""):
+    """A wheel as `pip wheel` makes it: METADATA with `Requires-Dist`, `entry_points.txt` and a RECORD with hashes."""
+    import base64
+    import hashlib
+    import zipfile
+    info = f"{name}-{version}.dist-info"
+    meta = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n" + "".join(f"Requires-Dist: {r}\n" for r in requires)
+    body = {**files, f"{info}/METADATA": meta, f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+    if entry_points:
+        body[f"{info}/entry_points.txt"] = entry_points
+    digest = lambda data: "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data.encode()).digest()).rstrip(b"=").decode()
+    record = "".join(f"{path},{digest(data)},{len(data.encode())}\n" for path, data in body.items()) + f"{info}/RECORD,,\n"
+    wheel = Path(into) / f"{name}-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for path, data in {**body, f"{info}/RECORD": record}.items():
+            archive.writestr(path, data)
+    return wheel
 
 
-def test_a_version_finds_an_adapter_installed_in_the_python_that_installed_it(tmp_path):
+@pytest.fixture
+def adapter_python(tmp_path):
+    """A python (a venv with pip) in which a tracker adapter and the library it needs were installed by `pip install`,
+    the adapter's metadata naming the library: pip resolves the dependency itself."""
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    build_wheel(wheels, "adapter_lib", "2.0", {"adapter_lib.py": "ANSWER = 42\n"})
+    build_wheel(wheels, "real_adapter", "1.0",
+                {"real_adapter/__init__.py": "import adapter_lib\n\n\nclass Adapter:\n    def __init__(self, settings, secrets):\n"
+                                             "        self.settings, self.answer = settings, adapter_lib.ANSWER\n"},
+                requires=["adapter_lib>=2"], entry_points="[harness.adapters]\ntracker.real = real_adapter:Adapter\n")
     outer = tmp_path / "outer"
-    external_adapter(outer)
-    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "singlepane", sites=[outer])
-    version = tmp_path / "share" / "versions" / commit
-    code = ("from singlepane.ports.registry import Registry; "
-            "found = Registry().build('tracker', {'adapter': 'fake', 'option': 7}, None); "
-            "print(type(found).__module__, found.settings)")
-    done = subprocess.run([str(version / "venv" / "bin" / "python"), "-P", "-c", code], capture_output=True, text=True,
+    subprocess.run([sys.executable, "-m", "venv", str(outer)], check=True, capture_output=True)
+    python = outer / "bin" / "python"
+    subprocess.run([str(python), "-m", "pip", "install", "--no-index", "--find-links", str(wheels), "real_adapter"],
+                   check=True, capture_output=True)
+    return python
+
+
+def run_in_version(root, commit, code, tmp_path):
+    version = Path(root) / "versions" / commit
+    return subprocess.run([str(version / "venv" / "bin" / "python"), "-P", "-c", code], capture_output=True, text=True,
                           cwd=tmp_path, env={"PATH": os.environ["PATH"], "PYTHONPATH": str(version / "src")})
-    assert (done.returncode, done.stdout.strip()) == (0, "fake_adapter {'option': 7}"), done.stderr
 
 
-def test_a_version_without_those_directories_does_not_find_the_adapter(tmp_path):
-    outer = tmp_path / "outer"
-    external_adapter(outer)
-    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "singlepane", sites=[])
-    version = tmp_path / "share" / "versions" / commit
-    done = subprocess.run([str(version / "venv" / "bin" / "python"), "-P", "-c",
-                           "from singlepane.ports.registry import Registry; Registry().build('tracker', 'fake', None)"],
-                          capture_output=True, text=True, cwd=tmp_path,
-                          env={"PATH": os.environ["PATH"], "PYTHONPATH": str(version / "src")})
+BUILD = ("from singlepane.ports.registry import Registry; found = Registry().build('tracker', {'adapter': 'real', 'option': 7}, None); "
+         "print(type(found).__module__, found.settings, found.answer)")
+
+
+def test_a_version_keeps_the_adapter_and_its_dependency_installed_in_the_python_that_installed_it(adapter_python, tmp_path):
+    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "singlepane", python=str(adapter_python))
+    done = run_in_version(tmp_path / "share", commit, BUILD, tmp_path)
+    assert (done.returncode, done.stdout.strip()) == (0, "real_adapter {'option': 7} 42"), done.stderr
+
+
+def test_the_adapter_survives_the_switch_to_the_next_version(adapter_python, tmp_path):
+    root, bin_dir = tmp_path / "share", tmp_path / "bin"
+    first = versions.install(REPO, root, bin_dir, "singlepane", python=str(adapter_python))
+    versions.switch(root, first, bin_dir, "singlepane")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(REPO), str(clone)], check=True, capture_output=True)
+    git(clone, "commit", "-q", "--allow-empty", "-m", "next")
+    # the installing python is now a version of singlepane itself: it passes on the sites its first install recorded
+    installed = root / "current" / "venv" / "bin" / "python"
+    second = versions.install(clone, root, bin_dir, "singlepane", python=str(installed))
+    versions.switch(root, second, bin_dir, "singlepane")
+    assert second != first
+    done = run_in_version(root, second, BUILD, tmp_path)
+    assert (done.returncode, done.stdout.strip()) == (0, "real_adapter {'option': 7} 42"), done.stderr
+
+
+def test_a_version_without_those_directories_does_not_find_the_adapter(adapter_python, tmp_path):
+    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "singlepane", python=str(adapter_python), sites=[])
+    done = run_in_version(tmp_path / "share", commit, BUILD, tmp_path)
     assert done.returncode != 0 and "unknown adapter" in done.stderr
 
 
@@ -458,8 +525,8 @@ def test_a_python_that_is_an_installed_version_passes_on_the_recorded_sites(worl
     world.install_first()
     events.write_atomic(versions.layout_file(world.root), __import__("json").dumps(
         {**versions.layout(world.root), "sites": ["/recorded/site"]}))
-    monkeypatch.setattr(versions, "own_version", lambda root=None: "abc")
-    assert versions.adapter_sites(sys.executable, world.root) == ["/recorded/site"]
+    python = world.root / "current" / "venv" / "bin" / "python"
+    assert versions.adapter_sites(str(python), world.root) == ["/recorded/site"]
 
 
 # ─── no process starts between the check and the switch ──────────────────────
