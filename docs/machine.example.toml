@@ -96,7 +96,7 @@ colleagues = "en"     # PR texts and replies
 # max_crash_unblocks = 3
 # max_retries = 3
 # [defaults.workflow.limits.workers]
-# grace = 10.0                     # seconds after SIGTERM (machine-wide stop-all and reconcile use the machine's value)
+# grace = 10.0                     # seconds after SIGTERM (the machine-wide reconcile uses the machine's value)
 # kill_wait = 5.0
 # [defaults.workflow.limits.run_events]
 # ignored_kept = 20

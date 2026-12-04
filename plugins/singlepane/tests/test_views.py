@@ -160,12 +160,12 @@ QUERIES.mode = MODE; QUERIES.controls = CONTROLS;
 QUERIES.queue = {ok: true, queue: [{ref: 'a#1'}, {ref: 'a#2'}, {ref: 'a#3'}],
   problems: [{name: 'git', detail: 'down', blocking: true}, {name: 'gh', detail: 'slow', blocking: false}]};
 const buttons = find(at(Header), 'Button');
-assert.deepEqual(buttons.map(b => b.props.children), ['▶ Start', '⏸ Stop', '⏹ Stop all']);
+assert.deepEqual(buttons.map(b => b.props.children), ['▶ Start', '⏸ Stop']);
 const t = text(at(Header));
 assert(t.includes('next: a#1, a#2') && !t.includes('a#3'), t);
 assert(t.includes('⛔ no new cards — git: down') && t.includes('⚠ gh: slow'), t);
 for (const b of buttons) await b.props.onClick();
-assert.deepEqual(calls.map(c => c[0]), ['/switch/start', '/switch/stop', '/switch/stop-all']);
+assert.deepEqual(calls.map(c => c[0]), ['/switch/start', '/switch/stop']);
 assert(calls.every(c => c[1].method === 'POST'));
 ''')
 

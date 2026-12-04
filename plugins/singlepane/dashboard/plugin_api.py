@@ -10,7 +10,7 @@ GET  /mode      the work mode in force (`mode show --json`)
 POST /mode      switch it: {kind, max_active, start, end, every_min, today}
 GET  /controls  the owner's controls: queue, jobs, approvals, projects (`controls show --json`)
 POST /controls  change some of them: {queue} | {jobs} | {approvals} | {policy} | {skip}
-POST /switch/{stop|stop-all|start}   the header buttons
+POST /switch/{stop|start}   the header buttons
 GET  /tracker/{project}/{epics|cards}   the queue picker's lists (cached 5 min; ?fresh=true reads now)
 GET  /history/{task|review}/{project}/{number}   one page of the read-only history of a card or a colleague PR
                       (?after=<cursor>&limit=<n>&question=<id>); sends nothing, runs no model, writes nothing
