@@ -189,8 +189,21 @@ The member merge (`group_delivery.merge_member`, run by `local_delivery.merge_in
 equal to the expected head when the caller names one; the ref moves by `update-ref <ref> <new> <old>`, so a head that moved
 meanwhile moves nothing; membership is read back from the ref (`in_group`); no status is written. A member of another group
 and a group whose branch is checked out in a worktree are refused. A group head that went ahead of the member goes back to
-the member's worker as a merge of the group branch into the member's branch. Delivering the group head and finishing its
-members are separate steps; the batch path below stays until its own change removes it.
+the member's worker as a merge of the group branch into the member's branch.
+
+The group head is delivered by its last card (the open card last in the merge order) through the ordinary
+`kanban_run.deliver`, from its worktree on the group branch, once every other member is in the group or closed
+(`local_delivery.group_problems`): the commits above the target carry a member's `Task:` line; the project check runs
+once on the head; `[merge] requires` is read on the group head like on a PR head (`local_delivery.group_condition`,
+`approver = run`: a result counts for the head it names, a head that moved gets `after_push` and `on_reset` once); the
+project's table of deliveries decides `plain`, `before` (the step `qa` on the head, the merge after its `pass`) or
+`after` (the owner's Yes before the merge, the step after it) for the whole group (a QA block of the epic or any card).
+The merge is one `--no-ff` merge of the checked SHA under `integration.lock`, with the group ref read again inside it: a
+ref that moved merges nothing and the new head is checked. A negative result of a checking role (not the writer or the
+reviewer, whose results are routed when their board task is read) follows that role's `on.<verdict>` route with the group
+head and its cards as findings, once per result. After the merge the roles of `merge.after_merge` run as for any run, and
+the cards are finished in the group's order. A group that keeps checkpoints of retired members is still delivered by
+`local_delivery.deliver_batch`.
 
 ## Local delivery of a batch
 
@@ -250,7 +263,7 @@ a production project's `projects/acme.toml` stays `preview`; the machine file re
 `controls.json` and the work mode; nothing else changes.
 
 - Back to the manual path: take the project's queue entries out of `controls.json` (or `singlepane stop`) and wait for the
-  active runs (`singlepane kanban list`) or stop them (`singlepane stop-all`, `singlepane start` to resume); the cards, the
+  active runs (`singlepane kanban list`) or stop them (`stop.running = "stop"` and `singlepane stop`); the cards, the
   claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,
   `kanban sweep`). A project of another delivery keeps its own path.
 - The push rules of a hook: `singlepane project-setting <project> remote` prints the remote's name (an empty line: none, a
@@ -415,9 +428,11 @@ project repository's events with `If-None-Match`; an unchanged feed answers 304,
 rate limit, and a changed one runs `singlepane hook board-done` (one tick under its lock). The interval is GitHub's
 `X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and
 spent the limit. Stop it with `systemctl --user disable --now harness-watch`.
-`singlepane stop` pauses new cards; `singlepane stop-all` also blocks every live board task with
-the owner's reason (no corkboard pin, no orchestrator wake-up) and `singlepane start` resumes exactly those and the
-mode before the stop. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
+`singlepane stop` sets `[queue] intake = off` in the machine file (the machine's `[defaults.workflow.queue]` and each
+project table of the file that sets `intake`) and `singlepane start` sets it back to `on`. What running work does is the
+project's `[stop] running`: `finish` (default) lets running runs end, `stop` ends them through the single-card stop
+(`core/workers.py`). There is no Stop all: a board task is never blocked by Stop. Tasks the old Stop all left blocked
+with its reason are unblocked once by the next tick (or `start`) and the `stopped` field of `controls.json` is dropped. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
 
 ## Work modes
 

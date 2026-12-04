@@ -119,3 +119,7 @@ on_limit = "owner"
 # What happens to a stand lease whose status or release the stand does not confirm (ports/stand_leases.py).
 [presets.default.stand]
 on_unknown = "owner"             # owner: an owner item with the lease evidence (role targets come with the role routes)
+
+# What the owner's Stop does to the runs that already work for the project (the queue's `intake` is set off either way).
+[presets.default.stop]
+running = "finish"               # finish: running runs end by themselves | stop: they are ended through the single-card stop

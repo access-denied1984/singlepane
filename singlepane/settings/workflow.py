@@ -23,6 +23,8 @@ and the key in the message. Each effective value remembers the layer it came fro
                            through the tracker port (`approvals.gate`, action `split`); `auto` writes them at once
     `card_edits.*`         core/card_edits.py: what a `create` that names no `blocked_by` / `queue` takes: `blocked_by`
                            (`current`: the card of the run | `none`) and `queue` (`after_current` | `end` | `none`)
+    `stop.running`         cli.py: what the owner's Stop does to running runs of the project: `finish` lets them end, `stop`
+                           ends them through the single-card stop
     `stand.*`              core/stand_route.py: who hears of a stand lease the stand cannot confirm (`on_unknown`: a
                            workflow target; `owner` today, role targets come with the role routes)
 """
@@ -152,6 +154,7 @@ SCHEMA = {
     "card_edits.blocked_by": choice("current", "none"),
     "card_edits.queue": choice("after_current", "end", "none"),
     "stand.on_unknown": choice("owner"),
+    "stop.running": choice("finish", "stop"),
 }
 PATHS = tuple(SCHEMA)
 SECTIONS = {".".join(path.split(".")[:n]) for path in PATHS for n in range(1, len(path.split(".")))}
@@ -182,7 +185,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "delivery", "grouping", "queue", "merge", "split", "card_edits", "stand"):
+        for root in ("limits", "delivery", "grouping", "queue", "merge", "split", "card_edits", "stand", "stop"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):
