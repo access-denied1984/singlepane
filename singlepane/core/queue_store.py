@@ -192,10 +192,18 @@ class Store:
             return [dict(e) for e in intents]
         return self._change(change)
 
-    def restore_intents(self, kept):
-        """Puts the owner's intents back exactly as `kept` (what `intents()` returned earlier); the other entries stay."""
+    def restore_intents(self, before, written):
+        """Takes back one write of the intents: `before` is what `intents()` returned ahead of it, `written` what it
+        left. The intents the write added go, the ones it dropped return in their place and order; an intent added
+        since by someone else, and every other entry, stays."""
+        gone = {e["id"] for e in written} - {e["id"] for e in before}
+        wanted = {e["id"] for e in before}
+
         def change(entries):
-            entries[:] = [e for e in entries if not _is_intent(e)] + [dict(e) for e in kept]
+            held = {e["id"]: e for e in entries if _is_intent(e)}
+            restored = [held.get(e["id"]) or dict(e) for e in before]
+            added_since = [e for e in entries if _is_intent(e) and e["id"] not in gone and e["id"] not in wanted]
+            entries[:] = [e for e in entries if not _is_intent(e)] + restored + added_since
         return self._change(change)
 
     def import_intents(self, wanted, legacy, *, now):

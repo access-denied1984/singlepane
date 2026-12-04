@@ -228,12 +228,13 @@ def set_controls(path, change, projects=None):
         raise controls.ControlsError(f"unknown project: {project!r}")
     if project is not None and change.get("queue") is not None:
         raise controls.ControlsError("queue, stopped and skip are not per-project controls")
-    store, before = None, None
+    store, before, written = None, None, None
     if change.get("queue") is not None:       # the owner's queue lives in the queue store; it is written first, so a store that cannot be used stops the change before any setting is
         try:
             store = queue_intents.of_machine(path)
             before = store.intents()
             queue_intents.save(store, change["queue"], now=time.time())
+            written = store.intents()
         except queue_store.QueueError as error:
             raise controls.ControlsError(f"queue not written, nothing changed: {error}") from error
     try:
@@ -242,7 +243,7 @@ def set_controls(path, change, projects=None):
                               max_active=change.get("max_active"))
     except BaseException:
         if store is not None:       # the settings were refused: the queue goes back as it was
-            store.restore_intents(before)
+            store.restore_intents(before, written)
         raise
     changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
     for name in changed_jobs:

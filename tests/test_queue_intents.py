@@ -252,3 +252,17 @@ def test_a_settings_error_puts_the_queue_back(tmp_path):
     with pytest.raises(controls.ControlsError):
         cli.set_controls(path, json.dumps({"queue": LIVE[2:3], "approvals": {"merge": "no-such-choice"}}))
     assert queue_intents.load(queue_intents.of_machine(path)) == LIVE[:2]
+
+
+def test_a_settings_error_keeps_an_intent_a_reaction_added_meanwhile(tmp_path):
+    path = tmp_path / "controls.json"
+    cli.set_controls(path, json.dumps({"queue": LIVE[:2]}))
+    store = queue_intents.of_machine(path)
+    real_update = controls.update
+
+    def update_after_a_reaction(*args, **kwargs):       # a reaction enqueues a card between the queue write and the refusal
+        store.add("card_intent", "zz", 99, now=5.0)
+        return real_update(*args, **kwargs)
+    with patch.object(controls, "update", update_after_a_reaction), pytest.raises(controls.ControlsError):
+        cli.set_controls(path, json.dumps({"queue": LIVE[2:3], "approvals": {"merge": "no-such-choice"}}))
+    assert queue_intents.load(store) == LIVE[:2] + [{"kind": "card", "project": "zz", "number": 99}]
