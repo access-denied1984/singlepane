@@ -1,0 +1,218 @@
+"""The next step of a workflow, derived from facts and the journal alone (singlepane/engine/decide.py)."""
+import copy
+from dataclasses import replace
+
+import pytest
+
+from singlepane.engine import decide as decide_module
+from singlepane.engine import ports, settings
+from singlepane.engine.decide import Ask, End, Step, Wait, Workflow, decide
+from singlepane.engine.ports import Facts, Task
+
+WORKFLOW = Workflow.from_settings(settings.load(None, machine_file="/nonexistent/machine.toml"), "task")
+ROUND_LIMIT = {"one more round": "worker", "accept": "checks", "stop": "end"}
+
+
+def facts(**kw):
+    base = dict(task=Task(1, "a task", "open", None), head="h1", base="master", pr=None, checks="none", task_closed=False)
+    return Facts(**{**base, **kw})
+
+
+def e(step, result, head=None, source="role", **extra):
+    return {"step": step, "result": result, "head": head, "source": source, **extra}
+
+
+EARLY = [e("take task", "ok"), e("branch", "ok"), e("merge base", "ok"), e("worker", "done", "h1")]
+REVIEWED = EARLY + [e("reviewer", "go", "h1")]
+CHECKED = REVIEWED + [e("checks", "passed", "h1")]
+PR = dict(pr=7)
+
+CASES = {
+    "fresh task": (facts(head=None), [], Step("take task")),
+    "worker next after the actions": (facts(head=None), EARLY[:3], Step("worker")),
+    "review next": (facts(), EARLY, Step("reviewer")),
+    "review go then checks": (facts(), REVIEWED, Step("checks")),
+    "checks running": (facts(checks="pending"), REVIEWED, Wait("checks")),
+    "checks passed then open PR": (facts(), CHECKED, Step("open PR")),
+    "pr exists skips open PR, waits for the owner": (facts(**PR), CHECKED, Wait("owner yes on merge")),
+    "owner yes present": (facts(**PR), CHECKED + [e("owner yes on merge", "yes", "h1", "owner")], Step("merge")),
+    "owner yes for an older head does not count": (
+        facts(head="h2", **PR), CHECKED + [e("owner yes on merge", "yes", "h1", "owner")], Step("reviewer")),
+    "review no_go goes back to the worker": (facts(), EARLY + [e("reviewer", "no_go", "h1")], Step("worker")),
+    "worker again then review again": (
+        facts(head="h2"), EARLY + [e("reviewer", "no_go", "h1"), e("worker", "done", "h2")], Step("reviewer")),
+    "new head after go: back to the review": (facts(head="h2"), CHECKED, Step("reviewer")),
+    "go recorded by the owner counts": (
+        facts(), EARLY + [e("reviewer", "go", "h1", "owner")], Step("checks")),
+    "go for another head does not count": (
+        facts(head="h2"), EARLY + [e("reviewer", "go", "h1", "owner")], Step("reviewer")),
+    "checks failed goes back to the worker": (
+        facts(), REVIEWED + [e("checks", "failed", "h1")], Step("worker")),
+    "checks result of an old head": (facts(head="h2"), REVIEWED + [e("checks", "passed", "h1")], Step("reviewer")),
+    "base conflict goes to merge base": (facts(conflict=True), CHECKED, Step("merge base")),
+    "round limit asks the owner": (
+        facts(head="h3"),
+        EARLY + [e("reviewer", "no_go", "h1"), e("worker", "done", "h2"), e("reviewer", "no_go", "h2"),
+                 e("worker", "done", "h3"), e("reviewer", "no_go", "h3")],
+        Ask("reviewer: round limit", ROUND_LIMIT)),
+    "owner: one more round": (
+        facts(head="h3"),
+        EARLY + [e("reviewer", "no_go", "h1")] * 3
+        + [e("reviewer", "round limit", "h3", "owner", answer="one more round")], Step("worker")),
+    "owner: accept goes on to checks": (
+        facts(head="h3"),
+        EARLY + [e("reviewer", "no_go", "h1")] * 3
+        + [e("reviewer", "round limit", "h3", "owner", answer="accept")], Step("checks")),
+    "owner: stop ends": (
+        facts(head="h3"),
+        EARLY + [e("reviewer", "no_go", "h1")] * 3
+        + [e("reviewer", "round limit", "h3", "owner", answer="stop")], End("stop")),
+    "rounds restart after the owner's answer": (
+        facts(head="h4"),
+        EARLY + [e("reviewer", "no_go", "h1")] * 3
+        + [e("reviewer", "round limit", "h3", "owner", answer="one more round"),
+           e("worker", "done", "h4"), e("reviewer", "no_go", "h4")], Step("worker")),
+    "a role that needs the owner asks": (
+        facts(), EARLY + [e("reviewer", "escalate", "h1")], Ask("reviewer", {})),
+    "owner declined the merge": (
+        facts(**PR), CHECKED + [e("owner yes on merge", "no", "h1", "owner")], Ask("owner yes on merge", {})),
+    "all steps done": (
+        facts(**PR),
+        CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1"),
+                   e("task status: done", "ok", "h1")], End("done")),
+    "task closed": (facts(task_closed=True), [], End("task closed")),
+    "task closed beats a pending step": (facts(task_closed=True), EARLY, End("task closed")),
+}
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_the_next_step(name):
+    given, journal, expected = CASES[name]
+    assert decide(WORKFLOW, given, journal) == expected
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_the_same_journal_replayed_gives_the_same_answer(name):
+    given, journal, _ = CASES[name]
+    before = copy.deepcopy(journal)
+    first = decide(WORKFLOW, given, journal)
+    assert decide(WORKFLOW, given, journal) == first
+    assert journal == before
+
+
+def test_per_head_comes_from_settings_and_defaults_to_review_checks_owner_yes():
+    assert WORKFLOW.per_head == ("reviewer", "checks", "owner yes on merge")
+    assert settings.load(None, machine_file="/nonexistent/machine.toml").value("workflows.task.per_head") == [
+        "reviewer", "checks", "owner yes on merge"]
+
+
+def test_a_workflow_whose_per_head_is_only_the_checks_keeps_the_review_on_a_new_head():
+    workflow = replace(WORKFLOW, per_head=("checks",))
+    assert decide(workflow, facts(head="h2"), CHECKED) == Step("checks")
+
+
+def test_the_round_limit_comes_from_the_role_settings():
+    workflow = replace(WORKFLOW, rounds={**WORKFLOW.rounds, "reviewer": 1})
+    journal = EARLY + [e("reviewer", "no_go", "h1")]
+    assert decide(workflow, facts(), journal) == Ask("reviewer: round limit", ROUND_LIMIT)
+
+
+def test_which_results_pass_comes_from_settings():
+    assert WORKFLOW.passes["reviewer"] == frozenset({"go"})
+    assert WORKFLOW.passes["checks"] == frozenset({"passed"})
+    strict = replace(WORKFLOW, passes={**WORKFLOW.passes, "reviewer": frozenset({"approved"})})
+    assert decide(strict, facts(), EARLY + [e("reviewer", "go", "h1")]) == Ask("reviewer", {})
+    assert decide(strict, facts(), EARLY + [e("reviewer", "approved", "h1")]) == Step("checks")
+
+
+def test_a_step_with_no_passing_result_in_settings_never_passes():
+    bare = replace(WORKFLOW, passes={})
+    assert decide(bare, facts(head=None), [e("take task", "ok")]) == Ask("take task", {})
+
+
+def test_without_a_round_limit_route_in_settings_the_owner_is_asked_with_no_options():
+    on = {key: value for key, value in WORKFLOW.on.items() if key != "reviewer: round limit"}
+    workflow = replace(WORKFLOW, on=on, rounds={**WORKFLOW.rounds, "reviewer": 1})
+    assert decide(workflow, facts(), EARLY + [e("reviewer", "no_go", "h1")]) == Ask("reviewer: round limit", {})
+
+
+MERGES = [e("merge base", "ok")] * 3
+MERGE_LIMIT = {"one more try": "merge base", "stop": "end"}
+
+
+def test_merge_base_after_a_conflict_has_a_limit_from_settings():
+    assert WORKFLOW.rounds["merge base"] == 3
+    journal = EARLY[:1] + MERGES
+    assert decide(WORKFLOW, facts(conflict=True), journal[:3]) == Step("merge base")
+    assert decide(WORKFLOW, facts(conflict=True), journal) == Ask("merge base: round limit", MERGE_LIMIT)
+
+
+def test_no_conflict_no_merge_base_limit():
+    assert decide(WORKFLOW, facts(), EARLY[:1] + MERGES) == Step("branch")
+
+
+def test_the_owner_answers_the_merge_base_limit():
+    journal = [e("take task", "ok"), e("branch", "ok")] + MERGES
+    stop = journal + [e("merge base", "round limit", None, "owner", answer="stop")]
+    retry = journal + [e("merge base", "round limit", None, "owner", answer="one more try")]
+    assert decide(WORKFLOW, facts(conflict=True), stop) == End("stop")
+    assert decide(WORKFLOW, facts(conflict=True), retry) == Step("merge base")
+
+
+def test_the_conflict_route_and_per_head_are_settings_not_code():
+    bare = Workflow(name="w", steps=WORKFLOW.steps)
+    assert bare.per_head == () and bare.on == {}
+    no_route = replace(WORKFLOW, on={k: v for k, v in WORKFLOW.on.items() if k != "base conflict"})
+    assert decide(no_route, facts(conflict=True), CHECKED) == Ask("base conflict", {})
+    elsewhere = replace(WORKFLOW, on={**WORKFLOW.on, "base conflict": "worker"})
+    assert decide(elsewhere, facts(conflict=True), CHECKED) == Step("worker")
+
+
+def test_there_is_one_facts_and_it_is_the_one_of_ports():
+    assert decide_module.Facts is ports.Facts
+    assert ports.Facts(task=Task(1, "t", "open", None), head=None, base="m", pr=None, checks="none",
+                       task_closed=False).conflict is False
+
+
+def route_of(workflow, route):
+    return replace(workflow, on={**WORKFLOW.on, "base conflict": route})
+
+
+def test_a_conflict_with_no_route_in_settings_asks_the_owner():
+    no_route = replace(WORKFLOW, on={k: v for k, v in WORKFLOW.on.items() if k != "base conflict"})
+    assert decide(no_route, facts(conflict=True), CHECKED) == Ask("base conflict", {})
+
+
+def test_a_conflict_route_to_end_ends():
+    assert decide(route_of(WORKFLOW, "end"), facts(conflict=True), CHECKED) == End("base conflict")
+
+
+ON_CONFLICT = {"ask": {"merge it": "merge base", "give up": "end"}}
+
+
+def test_a_conflict_route_that_asks_asks_with_its_options():
+    workflow = route_of(WORKFLOW, ON_CONFLICT)
+    assert decide(workflow, facts(conflict=True), CHECKED) == Ask("base conflict", ON_CONFLICT["ask"])
+
+
+def test_the_owners_answer_to_a_conflict_question_is_followed():
+    workflow = route_of(WORKFLOW, ON_CONFLICT)
+    merge = CHECKED + [e("base conflict", "ask", None, "owner", answer="merge it")]
+    assert decide(workflow, facts(conflict=True), merge) == Step("merge base")
+    assert decide(workflow, facts(conflict=True), merge + [e("merge base", "ok")]) == Ask("base conflict", ON_CONFLICT["ask"])
+    stop = CHECKED + [e("base conflict", "ask", None, "owner", answer="give up")]
+    assert decide(workflow, facts(conflict=True), stop) == End("give up")
+
+
+def test_a_round_limit_route_that_is_a_step_or_end_is_followed_not_asked():
+    journal = EARLY + [e("reviewer", "no_go", "h1")]
+    limited = replace(WORKFLOW, rounds={**WORKFLOW.rounds, "reviewer": 1})
+    to_step = replace(limited, on={**WORKFLOW.on, "reviewer: round limit": "worker"})
+    to_end = replace(limited, on={**WORKFLOW.on, "reviewer: round limit": "end"})
+    assert decide(to_step, facts(), journal) == Step("worker")
+    assert decide(to_end, facts(), journal) == End("reviewer: round limit")
+
+
+def test_the_merge_base_limit_route_that_is_end_ends():
+    workflow = replace(WORKFLOW, on={**WORKFLOW.on, "merge base: round limit": "end"})
+    assert decide(workflow, facts(conflict=True), EARLY[:1] + MERGES) == End("merge base: round limit")
