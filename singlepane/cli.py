@@ -158,24 +158,38 @@ def notifier(machine):
     return notify
 
 
+def read_pools(machine, only=None):
+    """What each pool of the machine reports, `{pool name: windows or Reading}`; a pool whose limits cannot be read is
+    reported and left out (it is not chosen). `only`: the names to read."""
+    now, found = datetime.now(timezone.utc), {}
+    for name, pool in machine.pools.items():
+        if pool.profile and (only is None or name in only):
+            try:
+                found[name] = read_pool(pool, now)
+            except (usage.UsageError, OSError, ValueError) as error:
+                alarms.report(f"limits of {name} not read, it is not chosen: {error}")
+    return found
+
+
 def pick_pair(machine, args, project):
     """The writer and the reviewer profiles of a new run of `project`: named on the command line, else the least busy
     pools, related by the `pool_rule` of the project's reviewer role (settings/roles.py)."""
     reviewer = kanban_run.run_roles(project)[1]
     rules = {"reviewer_rule": reviewer.pool_rule}
-    usage_of = {}
-    if not (args.worker and args.reviewer):
-        now = datetime.now(timezone.utc)
-        for name, pool in machine.pools.items():
-            if pool.profile:
-                try:
-                    usage_of[name] = read_pool(pool, now)
-                except (usage.UsageError, OSError, ValueError) as error:
-                    alarms.report(f"limits of {name} not read, it is not chosen: {error}")
+    usage_of = {} if args.worker and args.reviewer else read_pools(machine)
     return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
                             worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account,
                             busy=busy_profiles(machine_run_files(machine)),
                             **rules)
+
+
+def pick_profile(machine, project, named=None):
+    """The profile of a run that needs one account (a review of a colleague's PR): the least busy open one as for a
+    card, or `named` when that one is open, may work and is below its concurrency (assign.pick_one)."""
+    by_profile = {pool.profile: name for name, pool in machine.pools.items() if pool.profile}
+    only = {by_profile[named]} if named in by_profile else None
+    return assign.pick_one(machine.pools, read_pools(machine, only), datetime.now(timezone.utc), machine.limits,
+                           named=named, busy=busy_profiles(machine_run_files(machine)))
 
 
 def machine_run_files(machine):
@@ -345,26 +359,16 @@ def run_switch(command, machine, machine_path):
     return 0
 
 
-def entries_pin_comments(queue):
-    """True when the `comment_reply` entries of a project pin the comments on GitHub: its `[queue]` table (`queue`)
-    detects the kind (`sources`) and lets it start (`kinds`). The job `comments_to_me` leaves them to the entries then."""
-    return "comment_reply" in queue.sources and "comment_reply" in queue.kinds
-
-
-def pin_comments(project, pr_fixes):
-    """The owner's job `comments_to_me` (comments_to_me.py) for one project: GitHub and the tracker's notifications.
-    The comments on GitHub are left to the project's `comment_reply` entries when they pin them (`entries_pin_comments`)."""
-    me = subprocess.run(["gh", "api", "user", "--jq", ".login"], cwd=project.repo, check=True, capture_output=True,
-                        text=True).stdout.strip()
-    return comments_to_me.run(comments_to_me.GhApi(project.repo), me,
-                              tracker.notification_events(project, tracker.build(project)),
+def pin_comments(project):
+    """The owner's job `comments_to_me` (comments_to_me.py) for one project: the tracker's notifications. The comments
+    on GitHub are pinned only by the project's `comment_reply` entries, whether or not it enables them."""
+    return comments_to_me.run(tracker.notification_events(project, tracker.build(project)),
                               state_dir_of(project.repo) / "comments-to-me.json", comments_to_me.corkboard_pin,
-                              pr_fixes=pr_fixes, now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                              tracker=project.tracker, github=not entries_pin_comments(project.workflow.queue))
+                              datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), tracker=project.tracker)
 
 
 SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION")
-REVIEW_DRAFTS = Path.home() / ".hermes" / "state" / "pr-review" / "pending.json"   # colleague_reviews.py
+REVIEW_DRAFTS = colleague_reviews.DRAFTS
 
 
 def pr_projects(machine):
@@ -921,10 +925,11 @@ def launch_colleague_review(machine, project, entry, notify, mode_file):
     profile` pins, else the least busy eligible account (`pick_pair`, as for a card). The run ends in a draft the agent
     registers with `review-draft`; the tick's `colleague_reviews.run` asks the owner and posts after his Yes."""
     pr, state_dir, own = entry["payload"], state_dir_of(project.repo), project.workflow.colleague_review
-    if kanban_run.review_run_exists(project, state_dir, pr):
-        raise queue_dispatch.AlreadyStarted()     # the head has its run: another entry or an earlier pass started it
+    if kanban_run.review_run_exists(project, state_dir, pr) or \
+            colleague_reviews.registered(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"]):
+        raise queue_dispatch.AlreadyStarted()     # the head has its run or its draft: an earlier pass, another entry or the cron job
     try:
-        profile = own.profile or pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)[0]
+        profile = pick_profile(machine, project, own.profile or None)
         role = colleague_reviews.role_text(own.role, CRON_JOBS_FILE, config.config_repo())
         kanban_run.review_pr(project, pr, state_dir, profile=profile, role_text=role)
     except (kanban_run.KanbanError, colleague_reviews.RoleError, assign.AssignError, config.ConfigError, OSError,
@@ -955,6 +960,9 @@ def launch_entry(machine, notify, mode_file):
     def launch(entry):
         return LAUNCHERS[entry["kind"]](machine, machine.projects[entry["project"]], entry, notify, mode_file)
     return launch
+
+
+KIND_JOBS = {"pr_fix": "pr_fixes", "colleague_review": "review_colleagues", "comment_reply": "comments_to_me"}     # entry kind -> the job (controls.JOBS) whose switch lets it start
 
 
 def start_queued(machine, queue_settings, project_limits, project_active, budget, notify, mode_file, queue_of, titles):
@@ -994,8 +1002,8 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
     taking = {project.name for project in acting}     # a project that takes no new work keeps its stored entries unstarted
     def startable(name, own):     # a project that takes no new work keeps its stored entries unstarted
         return own if name in taking else dataclasses.replace(own, intake="off")
-    held = {name: frozenset() if controls.load(controls_file, name)["jobs"]["pr_fixes"] else frozenset({"pr_fix"})
-            for name in queue_settings if name in taking}      # `pr_fixes` off: the entries stay stored and unstarted, the ranking of the kinds is the same
+    held = {name: frozenset(kind for kind, job in KIND_JOBS.items() if not controls.load(controls_file, name)["jobs"][job])
+            for name in queue_settings if name in taking}      # a job off: its entries stay stored and unstarted, the ranking of the kinds is the same
     facts = queue_rule.Facts(
         settings={name: startable(name, own) for name, own in queue_settings.items()}, held=held, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
@@ -1085,7 +1093,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             if not project_jobs["comments_to_me"] or not delivery.uses_prs(project):
                 continue
             try:
-                pinned = pin_comments(project, project_jobs["pr_fixes"])
+                pinned = pin_comments(project)
                 if pinned:
                     print(f"{project.name}: {len(pinned)} comment(s) to the owner pinned")
             except (subprocess.CalledProcessError, OSError, ValueError, tracker.TrackerError) as error:

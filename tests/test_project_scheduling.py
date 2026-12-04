@@ -54,7 +54,7 @@ def test_tick_reads_background_jobs_for_each_project(tmp_path):
          patch.object(cli, 'pin_comments', return_value=[]) as pin, \
          patch.object(cli, 'sync_stacks', return_value={}) as sync:
         cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json', config_path=tmp_path / 'machine.toml')
-    assert [(call.args[0].name, call.args[1]) for call in pin.call_args_list] == [('a', False)]
+    assert [call.args[0].name for call in pin.call_args_list] == ['a']
     assert [call.args[1].name for call in sync.call_args_list] == ['b']
 
 

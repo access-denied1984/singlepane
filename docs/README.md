@@ -99,13 +99,18 @@ queued entry of a PR is replaced by the one of its new head | `keep`: the old on
 `<number>#<comment id>` (`#r<id>` for a review comment); the first pass of a project only sets the starting point
 (`comment-replies.json` in its state directory).
 A started `colleague_review` entry is a review run on the Hermes board like a fix (`kanban_run.review_pr`): it holds a slot
-and the account of its profile (`[colleague_review] profile`, else the least busy eligible account as for a card), its role
-text is the file `[colleague_review] role` names in the config repository (empty: the prompt of the cron job
-`pr-review-colleagues`), and the agent registers its draft with `review-draft` and the full head SHA; the tick asks the
-owner and posts after the Yes as before (approval `post_review`). A head that has its run is never started twice. A started
-`comment_reply` entry pins its comment through `comments_to_me.corkboard_pin` (no agent, no slot); the job `comments_to_me`
-then leaves the comments on GitHub to the entries (while `sources` and `kinds` name `comment_reply`) and keeps the tracker's
-notifications; the pin key is the comment's id on both paths, so a comment is pinned once.
+and the account of its profile (`[colleague_review] profile`, else the least busy eligible account as for a card; a pinned
+profile still has to be open, allowed to work and below its concurrency, or the start fails), its role text is the file
+`[colleague_review] role` names in the config repository (empty: the prompt of the cron job `pr-review-colleagues`), and the
+agent registers its draft with `review-draft` and the full head SHA; the tick asks the owner and posts after the Yes as
+before (approval `post_review`). The run ends only when that draft is registered: a finished board task with no draft of
+the head waits for the owner. A head that has its run or its registered draft (the cron job's too) is never started twice;
+a start that stopped before its board task exists is finished by the next one. The entries of a kind start only while the
+job of that kind is on (`pr_fixes`, `review_colleagues`, `comments_to_me`); off, they stay queued.
+A started `comment_reply` entry pins its comment through `comments_to_me.corkboard_pin` (no agent, no slot; a failed
+`hermes corkboard add` fails the start and the entry is tried again). The job `comments_to_me` pins only the tracker's
+notifications: the comments on GitHub are pinned by the entries alone, so a project that wants them names `comment_reply` in
+both `sources` and `kinds`. The pin key is the comment's id, so a comment is pinned once.
 
 `singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
@@ -436,9 +441,9 @@ push; never a rebase or a force push. A conflict or a failing check becomes a bo
 (`kanban_run.sync_pr`, kind `sync`), pushed once checked. An approved PR is synced only when GitHub needs it
 (behind a base that requires it, or in conflict).
 The job `comments_to_me` (`singlepane/adapters/github/comments_to_me.py`, each `tick`, also while paused: it only reads) pins
-on the corkboard what people write to the owner: a GitHub mention, a comment on his PR or issue, a reply to his
-review comment (a review comment on his PR stays with `pr_fixes` while that is on), and the tracker's comment and
-mention notifications. The first pass only sets the starting point.
+on the corkboard the tracker's comment and mention notifications. What people write to the owner on GitHub (a mention, a
+comment on his PR or issue, a reply to his review comment; a review comment on his PR stays with `pr_fixes` while that is
+on) is pinned by the `comment_reply` entries of the queue. The first pass only sets the starting point.
 Reviews of colleagues' PRs (job `review_colleagues`, the cron `pr-review-colleagues`): the agent writes a draft
 (`.md` to read, `.json` to post) and registers it with `singlepane review-draft`; each tick asks the owner through
 the approval `post_review` (`singlepane/adapters/github/colleague_reviews.py`). A Yes posts exactly the draft at the head it

@@ -28,6 +28,7 @@ from ...core import controls
 from ...core.queue_sources import HEAD_CHANGES, SELECTS     # noqa: F401  (the settings the detection is read with)
 
 EVENTS = ("APPROVE", "REQUEST_CHANGES", "COMMENT")
+DRAFTS = Path.home() / ".hermes" / "state" / "pr-review" / "pending.json"     # where `review-draft` registers the drafts
 
 
 class PostError(Exception):
@@ -126,6 +127,14 @@ def add(state, *, repo, pr, sha, review_file, author, title, summary, origin=Non
     save(state, items)
     record(history, item, origin=origin)
     return attempt
+
+
+def registered(state, repo, pr, sha):
+    """True when a draft of PR `pr` at the head `sha` of `repo` was registered in `state`: it waits there, or its history
+    holds a record of it (posted, declined, superseded, ...). Whatever the registering was, there is one review of the head."""
+    where = canonical(repo)
+    return any(canonical(item["repo"]) == where and item["pr"] == pr and item["sha"] == sha
+               for item in (*load(state), *load(history_path(state))))
 
 
 FULL_SHA = re.compile(r"[0-9a-f]{40}")

@@ -34,6 +34,7 @@ from .items import marked
 from ..settings import card_edits as card_edits_data, config, roles as role_data
 from . import review_cap
 from .handoff import HandoffError
+from ..adapters.github import colleague_reviews
 from ..adapters.github.git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
 
@@ -1052,8 +1053,10 @@ def review_run_id(project, pr):
 
 
 def review_run_exists(project, state_dir, pr):
-    """True when the head of `pr` (`{number, sha, ...}`) has its review run already."""
-    return (runs_dir(state_dir) / f"{review_run_id(project, pr)}.json").exists()
+    """True when the head of `pr` (`{number, sha, ...}`) has its review run: one whose board task was created. A start that
+    stopped before its board task (the file is still in PREPARE, with no task) is not a run: the next start finishes it."""
+    path = runs_dir(state_dir) / f"{review_run_id(project, pr)}.json"
+    return path.exists() and bool(json.loads(path.read_text()).get("tasks"))
 
 
 def colleague_review_brief(project, pr, s, role_text):
@@ -1086,15 +1089,19 @@ def review_pr(project, pr, state_dir, *, profile, role_text):
     run_id = review_run_id(project, pr)
     if review_run_exists(project, state_dir, pr):
         raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
-    workspace = runs_dir(state_dir) / f"{run_id}.workspace"
-    workspace.mkdir(parents=True, exist_ok=True)
-    s = {"id": run_id, "ref": f"PR-{pr['number']}", "title": f"PR #{pr['number']}: {pr['title']}", "phase": "PREPARE",
-         "pr": pr_ref(pr.get("url"), pr["sha"], pr["number"]), "review_sha": pr["sha"], "worktree": str(workspace),
-         **identity(project, "review", run_id=run_id, branch=None, pr_number=pr["number"]),
-         "worker": profile, "reviewer": None, "tasks": [], "fixes": 0}
-    write(state_dir, s)
+    if (runs_dir(state_dir) / f"{run_id}.json").exists():     # an earlier start stopped before its board task: finish it
+        s = load(state_dir, run_id)     # with the profile it chose; the idempotency key of the create is the same
+    else:
+        workspace = runs_dir(state_dir) / f"{run_id}.workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+        s = {"id": run_id, "ref": f"PR-{pr['number']}", "title": f"PR #{pr['number']}: {pr['title']}", "phase": "PREPARE",
+             "pr": pr_ref(pr.get("url"), pr["sha"], pr["number"]), "review_sha": pr["sha"], "worktree": str(workspace),
+             **identity(project, "review", run_id=run_id, branch=None, pr_number=pr["number"]),
+             "worker": profile, "reviewer": None, "tasks": [], "fixes": 0}
+        write(state_dir, s)
+    profile = s["worker"]
     created = json.loads(kanban("create", s["title"], "--body", colleague_review_brief(project, pr, s, role_text), "--assignee", profile,
-                                "--workspace", f"dir:{workspace}", "--completion-contract", "local-only", "--max-runtime", "2h",
+                                "--workspace", f"dir:{s['worktree']}", "--completion-contract", "local-only", "--max-runtime", "2h",
                                 "--max-retries", str(project.workflow.limits.board.max_retries),
                                 "--idempotency-key", f"harness:{run_id}", "--json"))
     s["tasks"].append(created["id"])
@@ -1835,8 +1842,13 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return s["phase"]
     if follow_route(project, state_dir, s, shown, pick, notify, tracker=tracker, gate=gate, place=place):
         return s["phase"]
-    if s.get("kind") == "review":      # the agent registered its draft (or said why not): the owner's approval takes it from there
-        write(state_dir, s, phase="REVIEWED", step="run_end", settle={"role": "worker", "state": "done"})
+    if s.get("kind") == "review":
+        if not colleague_reviews.registered(colleague_reviews.DRAFTS, project.repo, s["pr_number"], s["review_sha"]):
+            write(state_dir, s, phase="WAITING_OWNER", error=f"board task {s['tasks'][-1]} done but no draft of PR "
+                  f"#{s['pr_number']} at {s['review_sha']} is registered",
+                  settle={"role": "worker", "state": "failed", "outcome": "no_draft"})
+            return s["phase"]
+        write(state_dir, s, phase="REVIEWED", step="run_end", settle={"role": "worker", "state": "done"})     # the owner's approval takes the draft from here
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
