@@ -2021,6 +2021,76 @@ def run_engine_step(args):
     return 0
 
 
+def engine_of(args):
+    """The engine of the task `args.reference` (`<repository>#<task>`) and the task's number; None and 2 on a bad reference."""
+    from .engine import run as engine_run, settings
+    repository, hash_, number = args.reference.rpartition("#")
+    if not (repository and hash_ and number.isdigit()):
+        print(f"engine: {args.reference!r} is not <repository>#<task>", file=sys.stderr)
+        return None, 0
+    return engine_run.connect(settings.load(repository, args.config), repository), int(number)
+
+
+def run_engine_inbox(args):
+    """`engine inbox`: what the engine asks of the owner, from the journals and the facts."""
+    from .engine import inbox, journal, settings
+    from .ports.tracker import TrackerError
+    engines = {}
+
+    def engine_of_repository(repository):
+        if repository not in engines:
+            try:
+                from .engine import run as engine_run
+                engines[repository] = engine_run.connect(settings.load(repository, args.config), repository)
+            except (settings.SettingsError, TrackerError, OSError, ValueError) as error:
+                print(f"engine: {repository}: {error}", file=sys.stderr)
+                engines[repository] = None
+        return engines[repository]
+    try:
+        items = inbox.listing(journal.state_root(), engine_of_repository)
+    except (TrackerError, OSError, ValueError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    print("\n".join(inbox.render(items)) if items else "the inbox is empty")
+    return 0
+
+
+def run_engine_answer(args):
+    """`engine answer <repository>#<task> <option> [text]`: the owner's answer to the task's question, then one step."""
+    from .engine import inbox, run as engine_run, settings
+    from .ports.tracker import TrackerError
+    try:
+        engine, number = engine_of(args)
+        if engine is None:
+            return 2
+        print(engine_run.render(inbox.answer(engine, number, args.option, args.text)))
+    except inbox.AnswerError as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 2
+    except (settings.SettingsError, TrackerError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def run_engine_chat(args):
+    """`engine chat <repository>#<task>`: the agent session of the task's last role, in Hermes."""
+    from .engine import inbox, settings
+    from .ports.tracker import TrackerError
+    try:
+        engine, number = engine_of(args)
+        if engine is None:
+            return 2
+        argv = inbox.chat_argv(engine, number)
+    except inbox.AnswerError as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 2
+    except (settings.SettingsError, TrackerError, OSError, ValueError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    return subprocess.run(argv).returncode
+
+
 def run_engine_command(args):
     """`engine role-probe`, `engine settings show`, `engine facts` and `engine step`: all read the engine's layered settings."""
     from .engine import probe, settings
@@ -2031,6 +2101,12 @@ def run_engine_command(args):
             return run_engine_tracker(args)
         if args.action == "step":
             return run_engine_step(args)
+        if args.action == "inbox":
+            return run_engine_inbox(args)
+        if args.action == "answer":
+            return run_engine_answer(args)
+        if args.action == "chat":
+            return run_engine_chat(args)
         if args.action == "providers":
             from .engine import providers
             loaded = settings.load(args.repository, args.config)
@@ -2224,6 +2300,13 @@ def run(argv=None):
     eng_tracker.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_step = eng_actions.add_parser("step", help="read the facts and the journal, decide, do one step of the task and record it")
     eng_step.add_argument("reference", metavar="REPOSITORY#TASK")
+    eng_actions.add_parser("inbox", help="what the engine asks of the owner: task, step, question, options, PR, last output")
+    eng_answer = eng_actions.add_parser("answer", help="answer a task's question, then run one step of it")
+    eng_answer.add_argument("reference", metavar="REPOSITORY#TASK")
+    eng_answer.add_argument("option")
+    eng_answer.add_argument("text", nargs="?", default=None, help="a text for the worker or the record")
+    eng_chat = eng_actions.add_parser("chat", help="open the agent session of a task in Hermes")
+    eng_chat.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_providers = eng_actions.add_parser("providers", help="for each role, which model is within its provider's limits (read-only)")
     eng_providers.add_argument("--role", default=None, help="one role (default: every role)")
     eng_providers.add_argument("--repository", default=None, help="the settings repository's layer to read too")

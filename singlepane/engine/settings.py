@@ -58,7 +58,7 @@ def _text(machine=False, enum=()):
 
 
 SPEC = Table({
-    "agent": Table({"command": Leaf("str", machine=True)}),
+    "agent": Table({"command": Leaf("str", machine=True), "chat": Leaf("str", machine=True)}),
     "workflows": Each(Table({
         "starts_from": _text(),
         "steps": Leaf("list"),
@@ -96,6 +96,7 @@ SPEC = Table({
         }),
     })),
     "models": Table({"banned": Leaf("list", empty=True)}),          # provider:model never used
+    "inbox": Table({"actions": Leaf("list", empty=True)}),         # what the owner may do with every inbox entry
     "queue": Table({
         "parallel": Leaf("int", minimum=1),
         "mode": _text(enum=("always", "schedule", "pause")),
@@ -329,6 +330,8 @@ class Settings:
             for path in [p for p in self.values if p.startswith(f"{base}.on.")]:
                 key = path[len(f"{base}.on."):]
                 step, colon, _ = key.partition(":")
+                if self.layer(path) == SHIPPED:     # a shipped route may outlive a replaced `steps`: it does nothing without its step
+                    continue
                 if colon and step not in steps:
                     self.fail(path, f"names {step!r}, which is not in the steps of {workflow}")
                 value = self.values[path][0]

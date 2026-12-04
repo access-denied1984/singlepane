@@ -75,7 +75,17 @@ CASES = {
     "a role that needs the owner asks": (
         facts(), EARLY + [e("reviewer", "escalate", "h1")], Ask("reviewer", {})),
     "owner declined the merge": (
-        facts(**PR), CHECKED + [e("owner yes on merge", "no", "h1", "owner")], Ask("owner yes on merge", {})),
+        facts(**PR), CHECKED + [e("owner yes on merge", "no", "h1", "owner")], Step("worker")),
+    "owner stopped the task at the merge question": (
+        facts(**PR), CHECKED + [e("owner yes on merge", "stop", "h1", "owner")], End("owner yes on merge: stop")),
+    "owner retried a failed worker": (
+        facts(), EARLY + [e("worker", "failed", "h1"), e("worker", "retry", "h1", "owner", action="retry")], Step("worker")),
+    "owner retried a role that went to the owner": (
+        facts(), EARLY + [e("reviewer", "escalate", "h1"), e("reviewer", "retry", "h1", "owner", action="retry")], Step("reviewer")),
+    "owner stopped a task": (
+        facts(), EARLY + [e("reviewer", "escalate", "h1"), e("reviewer", "stop", "h1", "owner", action="stop")], End("stopped by the owner")),
+    "owner stopped a base conflict": (
+        facts(conflict=True), EARLY + [e("base conflict", "stop", "h1", "owner", action="stop")], End("stopped by the owner")),
     "all steps done": (
         facts(**PR),
         CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1"),

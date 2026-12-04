@@ -22,6 +22,13 @@ class Journal:
         self.path = Path(root) if root is not None else state_root()
         self.path = self.path / "journal" / repository / f"{task}.jsonl"
 
+    @staticmethod
+    def tasks(root=None):
+        """`[(repository, task)]` of every journal under `root`: the repository's name may hold a slash."""
+        base = (Path(root) if root is not None else state_root()) / "journal"
+        return sorted((str(file.parent.relative_to(base)), int(file.stem)) for file in base.rglob("*.jsonl")
+                      if file.stem.isdigit())
+
     def append(self, entry):
         """Add one entry (a dict) at the end; returns it with its time."""
         entry = {**entry, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}

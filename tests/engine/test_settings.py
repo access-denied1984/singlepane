@@ -310,3 +310,10 @@ def test_a_passes_entry_at_workflow_level_is_enough(home):
     home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "inspect"]\n[workflows.task.passes]\ninspect = ["fine"]\n'
                           '[roles.inspect]\ninstruction = "roles/x.md"\n')
     assert home.load().value("workflows.task.passes.inspect") == ["fine"]
+
+
+def test_a_workflow_that_merges_without_the_owner_keeps_the_shipped_owner_routes_unused(home):
+    home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "checks", "merge"]\n')
+    loaded = home.load()
+    assert "owner yes on merge" not in loaded.value("workflows.task.steps")
+    assert loaded.value("workflows.task.on.owner yes on merge: no") == "worker"
