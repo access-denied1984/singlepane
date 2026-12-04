@@ -25,6 +25,7 @@ from pathlib import Path
 from ...core.items import marked
 from ...core.language import say
 from ...core import controls
+from ...core.queue_sources import HEAD_CHANGES, SELECTS     # noqa: F401  (the settings the detection is read with)
 
 EVENTS = ("APPROVE", "REQUEST_CHANGES", "COMMENT")
 
@@ -106,6 +107,48 @@ def add(state, *, repo, pr, sha, review_file, author, title, summary, origin=Non
 
 
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
+
+def selected(prs, me, select, teams):
+    """The PRs of colleagues the owner is to review, as `[{number, sha, title, author, url}]` in the order of `prs` (the
+    open pull requests as `gh api repos/{owner}/{repo}/pulls` lists them). `requested_reviewer`: the owner is a requested
+    reviewer; `any_open_pr`: every open PR; `team`: a requested team the owner belongs to, `teams` being the
+    `(organisation, slug)` pairs of his memberships. His own PRs and a bot's are never taken; a draft follows `select` like any open PR."""
+    if select not in SELECTS:
+        raise ValueError(f"unknown select {select!r}; known: {', '.join(SELECTS)}")
+    me = me.lower()
+
+    def asked(pr):
+        if select == "any_open_pr":
+            return True
+        if select == "requested_reviewer":
+            return any(r["login"].lower() == me for r in pr.get("requested_reviewers") or ())
+        organisation = pr["base"]["repo"]["owner"]["login"]
+        return any((organisation, team["slug"]) in teams for team in pr.get("requested_teams") or ())
+
+    return [{"number": pr["number"], "sha": pr["head"]["sha"], "title": pr["title"], "author": pr["user"]["login"],
+             "url": pr["html_url"]}
+            for pr in prs
+            if pr["user"]["login"].lower() != me and pr["user"].get("type") != "Bot" and asked(pr)]
+
+
+def _api(repo, path, paginate=False):
+    argv = ["gh", "api", *(["--paginate", "--jq", ".[]"] if paginate else []), path]      # one item a line
+    out = subprocess.run(argv, cwd=repo, check=True, capture_output=True, text=True).stdout
+    return [json.loads(line) for line in out.splitlines() if line.strip()] if paginate else json.loads(out)
+
+
+def gh_me(repo):
+    return subprocess.run(["gh", "api", "user", "--jq", ".login"], cwd=repo, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def gh_teams(repo):
+    """The `(organisation, slug)` of every team the owner belongs to."""
+    return {(team["organization"]["login"], team["slug"]) for team in _api(repo, "user/teams?per_page=100", paginate=True)}
+
+
+def gh_open_prs(repo):
+    return _api(repo, "repos/{owner}/{repo}/pulls?state=open&per_page=100", paginate=True)
 
 
 def head_problem(repo, pr, sha):

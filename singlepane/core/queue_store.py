@@ -16,6 +16,7 @@ passed as `outside` / `project_outside`.
 import fcntl
 import json
 import os
+import re
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -38,10 +39,16 @@ class Kind:
     valid_ref: Callable[[object], bool]
 
 
+def _matches(pattern):
+    return lambda ref: isinstance(ref, str) and re.fullmatch(pattern, ref) is not None
+
+
 KINDS = {
     "card": Kind(_number),                                   # a card number
     "epic": Kind(lambda ref: isinstance(ref, str) and bool(ref.strip())),   # an epic name
     "pr_fix": Kind(_number),                                 # a pull request number
+    "comment_reply": Kind(_matches(r"[0-9]+(@[0-9a-f]{40})?#r?[0-9]+")),     # `<PR number>@<full head SHA>#<comment id>` (a plain issue has no head: `<number>#<comment id>`), `r` before the id of a review comment
+    "colleague_review": Kind(_matches(r"[0-9]+@[0-9a-f]{40}")),   # `<PR number>@<full head SHA>`: one entry per head
 }
 
 
