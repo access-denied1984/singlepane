@@ -11,8 +11,6 @@ from ...adapters.github.issues_client import gh_token, repo_slug
 from ...adapters.github.issues_transport import GitHubError, Transport
 from ..ports import Pr, StaleHead, Task
 
-STATUS_PREFIX = "status/"       # shipped value of `repositories.<name>.status_prefix`
-MERGE_METHOD = "merge"          # shipped value of `repositories.<name>.merge_method` (merge | squash | rebase)
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
 PASSED = {"success", "neutral", "skipped"}
 PAGE_OF_BLOCKERS = 30       # GitHub's default page; a full page may hide more, so it is not trusted
@@ -53,14 +51,14 @@ def connect(settings, repository):
     slug = slug_of(settings, repository)
     path = settings.value(f"repositories.{repository}.path", ".")
     token_file = settings.value(f"repositories.{repository}.token_file")
-    prefix = settings.value(f"repositories.{repository}.status_prefix", STATUS_PREFIX)
-    method = settings.value(f"repositories.{repository}.merge_method", MERGE_METHOD)
+    prefix = settings.repository_value(repository, "status_prefix")
+    method = settings.repository_value(repository, "merge_method")
     token = (lambda: Path(token_file).expanduser().read_text().strip()) if token_file else (lambda: token_of(path))
     http = Transport(token, fetch_of())
     return GitHubTracker(slug, http, statuses_of(settings, repository), prefix), GitHubCodeHost(slug, http, method)
 
 
-def task_of(row, number, prefix=STATUS_PREFIX):
+def task_of(row, number, prefix):
     if not isinstance(row, dict) or row.get("number") != number or "pull_request" in row \
             or row.get("state") not in ("open", "closed") or not isinstance(row.get("labels"), list):
         raise GitHubError(f"GitHub: #{number} is not an issue with the fields a task needs", 404, "missing")
@@ -70,7 +68,7 @@ def task_of(row, number, prefix=STATUS_PREFIX):
 
 
 class GitHubTracker:
-    def __init__(self, repo, http, statuses, prefix=STATUS_PREFIX):
+    def __init__(self, repo, http, statuses, prefix):
         self.repo, self.http, self.statuses, self.prefix = repo, http, statuses, prefix
 
     def _issue(self, number):
@@ -118,7 +116,7 @@ def pr_of(row):
 
 
 class GitHubCodeHost:
-    def __init__(self, repo, http, merge_method=MERGE_METHOD):
+    def __init__(self, repo, http, merge_method):
         self.repo, self.http, self.merge_method = repo, http, merge_method
 
     def pr_for_branch(self, branch):

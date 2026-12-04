@@ -29,7 +29,7 @@ def world(tmp_path):
     run(repo, "checkout", "-b", "master")
     commit(repo, "a.txt", "one\n")
     run(repo, "push", "origin", "master")
-    git = GitAdapter(repo, base="master", root=tmp_path / "work")
+    git = GitAdapter(repo, "master", tmp_path / "work", "origin", "feat/sp-{number}/{slug}", "sp-{number}")
     return repo, origin, git
 
 
@@ -186,9 +186,41 @@ def test_connect_without_a_base_and_a_host_is_refused(world, tmp_path, monkeypat
         git_module.connect(loaded, "demo")
 
 
-def test_a_branch_template_without_the_task_number_is_refused(world, tmp_path, monkeypatch):
-    from singlepane.engine.adapters import git as git_module
-    loaded = load(tmp_path, monkeypatch, '[repositories.demo]\nbase = "master"\nbranch = "work/{slug}"\n',
-                  f'[repositories.demo]\npath = "{world[0]}"\n')
-    with pytest.raises(ValueError, match="repositories.demo.branch"):
-        git_module.connect(loaded, "demo")
+@pytest.mark.parametrize("key,value", [
+    ("branch", "work/{slug}"), ("branch", "work/{number}-{id}"), ("branch", "work/{number"),
+    ("folder", "shared"), ("folder", "t{number}-{slug}"), ("folder", "{id}-{number}")])
+def test_a_bad_template_is_a_settings_error_naming_the_key(tmp_path, monkeypatch, key, value):
+    from singlepane.engine import settings
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    (tmp_path / "engine.toml").write_text(f'[repositories.demo]\n{key} = "{value}"\n')
+    with pytest.raises(settings.SettingsError, match=f"repositories.demo.{key}"):
+        settings.load("demo", tmp_path / "machine.toml")
+
+
+def test_a_bad_shipped_style_template_is_refused_in_the_repository_defaults_too(tmp_path, monkeypatch):
+    from singlepane.engine import settings
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    (tmp_path / "engine.toml").write_text('[repository_defaults]\nfolder = "same"\n')
+    with pytest.raises(settings.SettingsError, match="repository_defaults.folder"):
+        settings.load("demo", tmp_path / "machine.toml")
+
+
+def test_the_shipped_settings_alone_give_the_shipped_rules(world, tmp_path, monkeypatch):
+    from singlepane.engine import settings
+    from singlepane.engine.adapters import github as github_module, git as git_module
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    (tmp_path / "engine.toml").write_text(f'[repositories.demo]\npath = "{world[0]}"\nbase = "master"\n'
+                                          'tracker = "github:o/n"\n')
+    loaded = settings.load("demo", tmp_path / "machine.toml")
+    git = git_module.connect(loaded, "demo")
+    assert git.branch(TASK) == "feat/sp-161/engine-git-adapter"
+    assert git.folder(TASK).name == "sp-161" and git.remote == "origin"
+    tracker, host = github_module.connect(loaded, "demo")
+    assert tracker.prefix == "status/" and host.merge_method == "merge"
+    assert loaded.layer("repository_defaults.remote") == "shipped"
+
+
+def test_no_constant_of_the_shipped_rules_is_left_in_the_adapters():
+    from singlepane.engine.adapters import github as github_module, git as git_module
+    for module, names in ((git_module, ("BRANCH", "FOLDER", "REMOTE")), (github_module, ("STATUS_PREFIX", "MERGE_METHOD"))):
+        assert not [n for n in names if hasattr(module, n)]
