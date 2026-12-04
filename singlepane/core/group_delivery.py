@@ -14,8 +14,8 @@ as a group, each card of it merged into the epic's group branch.
 - A group head that went ahead of the member (`Stale`) goes back to the member's worker as a merge of the group branch
   into the member's branch; local_delivery.merge_into_group routes it.
 
-Nothing here touches a remote and no status of a card is written. The delivery of the group head and the finish of its
-members are other steps.
+Nothing here touches a remote and no status of a card is written. The group head is delivered by its last card through
+`kanban_run.deliver` (local_delivery.group_condition, `integrate`).
 """
 import re
 import subprocess

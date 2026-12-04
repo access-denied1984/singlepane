@@ -177,8 +177,21 @@ The member merge (`group_delivery.merge_member`, run by `local_delivery.merge_in
 equal to the expected head when the caller names one; the ref moves by `update-ref <ref> <new> <old>`, so a head that moved
 meanwhile moves nothing; membership is read back from the ref (`in_group`); no status is written. A member of another group
 and a group whose branch is checked out in a worktree are refused. A group head that went ahead of the member goes back to
-the member's worker as a merge of the group branch into the member's branch. Delivering the group head and finishing its
-members are separate steps; the batch path below stays until its own change removes it.
+the member's worker as a merge of the group branch into the member's branch.
+
+The group head is delivered by its last card (the open card last in the merge order) through the ordinary
+`kanban_run.deliver`, from its worktree on the group branch, once every other member is in the group or closed
+(`local_delivery.group_problems`): the commits above the target carry a member's `Task:` line; the project check runs
+once on the head; `[merge] requires` is read on the group head like on a PR head (`local_delivery.group_condition`,
+`approver = run`: a result counts for the head it names, a head that moved gets `after_push` and `on_reset` once); the
+project's table of deliveries decides `plain`, `before` (the step `qa` on the head, the merge after its `pass`) or
+`after` (the owner's Yes before the merge, the step after it) for the whole group (a QA block of the epic or any card).
+The merge is one `--no-ff` merge of the checked SHA under `integration.lock`, with the group ref read again inside it: a
+ref that moved merges nothing and the new head is checked. A negative result of a checking role (not the writer or the
+reviewer, whose results are routed when their board task is read) follows that role's `on.<verdict>` route with the group
+head and its cards as findings, once per result. After the merge the roles of `merge.after_merge` run as for any run, and
+the cards are finished in the group's order. A group that keeps checkpoints of retired members is still delivered by
+`local_delivery.deliver_batch`.
 
 ## Local delivery of a batch
 
