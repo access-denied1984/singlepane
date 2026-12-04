@@ -156,7 +156,7 @@ def test_a_step_that_is_not_defined_is_refused(home):
 
 def test_a_workflow_step_may_be_a_role_defined_in_a_layer(home):
     home.repository_layer('[roles.qa]\nmodels = ["codex:terra"]\nverdicts = ["fine"]\npasses = ["fine"]\n[workflows.task]\n'
-                          'steps = ["take task", "branch", "merge base", "worker", "reviewer", "qa", "checks", "owner yes on merge", "merge"]\n')
+                          'steps = ["take task", "branch", "merge base", "worker", "reviewer", "qa", "checks", "merge"]\n')
     assert "qa" in home.load().value("workflows.task.steps")
 
 
@@ -299,7 +299,7 @@ def test_a_limit_names_a_step_of_the_workflow(home):
 
 
 def test_every_step_needs_a_passes_entry(home):
-    layer = home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "inspect"]\n[roles.inspect]\ninstruction = "roles/x.md"\n')
+    layer = home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "inspect"]\n[roles.inspect]\ninstruction = "roles/x.md"\n')
     with pytest.raises(settings.SettingsError) as error:
         home.load()
     text = str(error.value)
@@ -307,6 +307,13 @@ def test_every_step_needs_a_passes_entry(home):
 
 
 def test_a_passes_entry_at_workflow_level_is_enough(home):
-    home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "inspect"]\n[workflows.task.passes]\ninspect = ["fine"]\n'
+    home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "inspect"]\n[workflows.task.passes]\ninspect = ["fine"]\n'
                           '[roles.inspect]\ninstruction = "roles/x.md"\n')
     assert home.load().value("workflows.task.passes.inspect") == ["fine"]
+
+
+def test_a_workflow_that_merges_without_the_owner_keeps_the_shipped_owner_routes_unused(home):
+    home.repository_layer('[workflows.task]\nsteps = ["take task", "branch", "merge base", "worker", "checks", "merge"]\n')
+    loaded = home.load()
+    assert "owner yes on merge" not in loaded.value("workflows.task.steps")
+    assert loaded.value("workflows.task.on.owner yes on merge: no") == "worker"

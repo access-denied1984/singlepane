@@ -330,6 +330,8 @@ class Settings:
             for path in [p for p in self.values if p.startswith(f"{base}.on.")]:
                 key = path[len(f"{base}.on."):]
                 step, colon, _ = key.partition(":")
+                if self.layer(path) == SHIPPED:     # a shipped route may outlive a replaced `steps`: it does nothing without its step
+                    continue
                 if colon and step not in steps:
                     self.fail(path, f"names {step!r}, which is not in the steps of {workflow}")
                 value = self.values[path][0]
