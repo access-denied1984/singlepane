@@ -167,6 +167,47 @@
             "type": "string",
             "minLength": 1
           },
+          "client": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "claude",
+              "codex"
+            ]
+          },
+          "config_dir": {
+            "type": "string",
+            "minLength": 1
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1
+          },
+          "key_file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "spent": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entered by hand until a spend reader exists: nothing measures or writes it."
+          },
+          "credits": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "deny",
+              "allow"
+            ]
+          },
           "limits": {
             "type": "object",
             "additionalProperties": false,
@@ -184,6 +225,19 @@
                 "minimum": 0
               }
             }
+          }
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "banned": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
           }
         }
       }

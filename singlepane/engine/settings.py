@@ -13,6 +13,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..accounts.governor import CREDITS
+
 HERE = Path(__file__).resolve().parent
 DEFAULTS = HERE / "defaults.toml"
 SCHEMA_FILE = HERE / "settings.schema.json"
@@ -36,6 +38,8 @@ class Leaf:
     machine: bool = False        # allowed only in the machine layer
     enum: tuple = ()
     minimum: int | None = None
+    description: str = ""        # shown in the JSON Schema
+    empty: bool = False          # a list may be empty
 
 
 @dataclass(frozen=True)
@@ -76,12 +80,22 @@ SPEC = Table({
         "kind": _text(enum=("subscription", "api_key", "local")),
         "profile": _text(),
         "token_file": Leaf("str", machine=True),
+        "client": _text(enum=("claude", "codex")),      # subscription: which provider's limit windows are read
+        "config_dir": Leaf("str", machine=True),        # claude subscription: the account's CLAUDE_CONFIG_DIR
+        "url": _text(),                                 # local: the OpenAI-compatible base URL that must answer
+        "key_file": Leaf("str", machine=True),          # local: file with the bearer key of the check
+        "timeout": Leaf("int", minimum=1),              # local: seconds the check may take
+        "budget": Leaf("int", minimum=1),               # api_key: the spend that closes it
+        "spent": Leaf("int", machine=True, minimum=0,   # api_key: the spend so far
+                      description="Entered by hand until a spend reader exists: nothing measures or writes it."),
+        "credits": _text(enum=CREDITS),                 # codex subscription: may it go on drawing paid credits past its plan
         "limits": Table({
             "five_hour_max": Leaf("int", minimum=1),
             "weekly_max": Leaf("int", minimum=1),
             "weekly_buffer": Leaf("int", minimum=0),
         }),
     })),
+    "models": Table({"banned": Leaf("list", empty=True)}),          # provider:model never used
     "queue": Table({
         "parallel": Leaf("int", minimum=1),
         "mode": _text(enum=("always", "schedule", "pause")),
@@ -132,8 +146,8 @@ def _leaf_problem(leaf, value):
         if not isinstance(value, bool):
             return "must be true or false"
     elif leaf.kind == "list":
-        if not isinstance(value, list) or not value or not all(isinstance(item, str) and item for item in value):
-            return "must be a non-empty list of strings"
+        if not isinstance(value, list) or not (value or leaf.empty) or not all(isinstance(item, str) and item for item in value):
+            return "must be a list of strings" if leaf.empty else "must be a non-empty list of strings"
     elif leaf.kind == "on":
         if isinstance(value, str) and value:
             return None
@@ -172,6 +186,10 @@ def flatten(table, spec, layer, file, path="", out=None):
 def schema():
     """The JSON Schema of one layer file, derived from `SPEC` (`settings.schema.json` is this, written out)."""
     def leaf(item):
+        found = leaf_type(item)
+        return {**found, "description": item.description} if item.description else found
+
+    def leaf_type(item):
         if item.kind == "str":
             return {"type": "string", "minLength": 1, **({"enum": list(item.enum)} if item.enum else {})}
         if item.kind == "int":
@@ -179,7 +197,7 @@ def schema():
         if item.kind == "bool":
             return {"type": "boolean"}
         if item.kind == "list":
-            return {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+            return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": {"type": "string", "minLength": 1}}
         return {"oneOf": [{"type": "string", "minLength": 1},
                           {"type": "object", "required": ["ask"], "additionalProperties": False,
                            "properties": {"ask": {"type": "object", "minProperties": 1,
