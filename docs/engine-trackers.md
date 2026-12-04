@@ -1,0 +1,49 @@
+# Tracker plugins for the engine
+
+The engine reads and moves tasks through the `Tracker` port (`singlepane/engine/ports.py`). GitHub's adapter ships in the
+core; any other tracker plugs in from its own package, without a change to the core.
+
+## Register
+
+The package declares an entry point in the group `singlepane.engine.trackers`:
+
+    [project.entry-points."singlepane.engine.trackers"]
+    mytracker = "my_package.engine:connect"
+
+The entry-point name is the kind of tracker. A repository selects it by the `tracker` setting, the part before the colon:
+
+    [repositories.myproject]
+    tracker = "mytracker:anything-the-plugin-reads"
+
+The core finds the plugin by that name (`singlepane/engine/trackers.py`). A name that is not registered, a plugin that
+does not import, two plugins with one name, or an object without the port's methods stops the command with a message
+naming the problem and the registered names. Without a colon-prefixed kind the tracker is GitHub's.
+
+## The factory
+
+`connect(settings, repository)` returns the tracker of one repository. `settings` is the engine's loaded settings
+(`singlepane/engine/settings.py`): read the plugin's own keys through `settings.value("repositories.<name>.<key>")`
+and the statuses through `repositories.<name>.statuses.<event>`. Every rule of how work flows stays in the settings; the
+plugin holds none. The code host stays GitHub's, resolved from the repository's `path`.
+
+## The port
+
+The returned object has these methods (`ports.Task` is the value they exchange):
+
+- `task(number) -> Task`: one task read now; `state` is `open` or `closed`, `status` the tracker status of an open task
+  (None when it has none).
+- `queue_candidates() -> list[Task]`: the open tasks in the status the settings map the event `queue` to.
+- `blockers(number) -> list[int]`: the numbers of the tasks that still block this one; raise when the answer is
+  incomplete rather than return a partial list.
+- `set_status(number, event) -> bool`: set the status the settings map `event` to; False when it is already there.
+  Look before writing.
+
+A failure is raised as a subclass of `singlepane.ports.tracker.TrackerError`, so the commands report it instead of
+failing with a traceback.
+
+## Check a plugin without writing
+
+    singlepane engine tracker <repository>#<task>
+
+prints the task list, the task and its blockers. The probe wraps the tracker so that `set_status` is refused before it
+reaches the plugin.

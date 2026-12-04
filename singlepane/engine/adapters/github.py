@@ -48,14 +48,24 @@ def slug_of(settings, repository):
 
 def connect(settings, repository):
     """The tracker and the code host of `repository`, over one transport."""
+    http = transport_of(settings, repository)
     slug = slug_of(settings, repository)
-    path = settings.value(f"repositories.{repository}.path", ".")
-    token_file = settings.value(f"repositories.{repository}.token_file")
     prefix = settings.repository_value(repository, "status_prefix")
     method = settings.repository_value(repository, "merge_method")
-    token = (lambda: Path(token_file).expanduser().read_text().strip()) if token_file else (lambda: token_of(path))
-    http = Transport(token, fetch_of())
     return GitHubTracker(slug, http, statuses_of(settings, repository), prefix), GitHubCodeHost(slug, http, method)
+
+
+def connect_host(settings, repository):
+    """The code host alone of `repository` (its tracker is not GitHub's)."""
+    return GitHubCodeHost(slug_of(settings, repository), transport_of(settings, repository),
+                          settings.repository_value(repository, "merge_method"))
+
+
+def transport_of(settings, repository):
+    path = settings.value(f"repositories.{repository}.path", ".")
+    token_file = settings.value(f"repositories.{repository}.token_file")
+    token = (lambda: Path(token_file).expanduser().read_text().strip()) if token_file else (lambda: token_of(path))
+    return Transport(token, fetch_of())
 
 
 def task_of(row, number, prefix):
