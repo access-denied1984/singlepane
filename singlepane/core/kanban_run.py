@@ -115,6 +115,9 @@ def save(state_dir, s):
 
 
 SCHEMA = 2
+# the phases a run ends in: the project's `on_run_end` commands and the stop of the worktree's processes belong to each
+# (core/run_end.py); a run that goes back to work loses the record of the end it had
+RUN_END_PHASES = ("MERGED", "DECLINED", "REMOVED")
 IMMUTABLE = ("run_id", "kind", "project", "card", "pr_number", "branch", "parent_run")    # fixed when the run starts
 # the attempt state a board task status stands for; a status the board adds later is `unknown`, never a guess
 ATTEMPT_STATE = {"triage": "running", "todo": "running", "ready": "running", "running": "running", "review": "review",
@@ -306,6 +309,8 @@ def write(state_dir, s, *, step=None, expect=None, attempt=None, settle=None, pr
     new = upgrade(copy.deepcopy(s))
     before = (new.get("step") or {}).get("name")
     new.update(fields)
+    if "phase" in fields and fields["phase"] not in RUN_END_PHASES:
+        new.pop("run_end", None)
     if pr is not None:
         new["pr"] = pr
     now = stamp()

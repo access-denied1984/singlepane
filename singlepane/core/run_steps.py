@@ -11,7 +11,7 @@ import subprocess
 
 from . import kanban_run
 
-ENDED = ("DECLINED", "SYNCED", "NO_CHANGES", "PREPARE_FAILED", "REVIEWED")      # nothing left to do, nothing to reconcile
+ENDED = ("DECLINED", "SYNCED", "NO_CHANGES", "PREPARE_FAILED", "REVIEWED", "REMOVED")      # nothing left to do, nothing to reconcile
 OVER = (*ENDED, "MERGED")
 AGENT = "agent:"
 RUN_END = "run_end"

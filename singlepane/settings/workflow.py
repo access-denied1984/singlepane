@@ -13,6 +13,7 @@ and the key in the message. Each effective value remembers the layer it came fro
     `limits.board.*`       core/kanban_run.py: the board's retries and the unblocks of a crashed run
     `limits.workers.*`     core/workers.py: how long a worker process has to end
     `limits.run_events.*`  core/run_events.py: the ignored events a run remembers
+    `limits.run_end.*`     core/run_end.py: the seconds one `on_run_end` command has and the passes a failing end is tried
     `limits.reconcile.*`   the sleep gap of the reconcile pass
     `limits.queue.*`       the order of a card the tracker gives no rank
     `delivery.grouping`    core/group_delivery.py: `epic` merges a card into its epic's group branch, `none` delivers each card alone
@@ -32,6 +33,10 @@ and the key in the message. Each effective value remembers the layer it came fro
                            (`current`: the card of the run | `none`) and `queue` (`after_current` | `end` | `none`)
     `stop.running`         cli.py: what the owner's Stop does to running runs of the project: `finish` lets them end, `stop`
                            ends them through the single-card stop
+    `reconcile.orphans`    core/orphans.py: what a confirmed-deleted card does to its run: `remove` cleans it up when every
+                           safety check holds, `ask` only routes it to `orphans.on_unsafe`
+    `orphans.on_unsafe`    core/orphans.py: where a run goes that is not removed (a check failed, `ask`, an end that kept
+                           failing): a workflow target, `owner` | `orchestrator`
     `stand.*`              core/stand_route.py: who hears of a stand lease the stand cannot confirm (`on_unknown`: a
                            workflow target; `owner` today, role targets come with the role routes)
 """
@@ -40,7 +45,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..core import queue_rule, queue_sources, reactions
+from ..core import orphan_route, queue_rule, queue_sources, reactions
 
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 PRESETS_FILE = DEFAULTS / "workflow.toml"
@@ -149,6 +154,8 @@ SCHEMA = {
     "limits.workers.grace": seconds(0),
     "limits.workers.kill_wait": seconds(0),
     "limits.run_events.ignored_kept": integer(1),
+    "limits.run_end.timeout": seconds(0, positive=True),
+    "limits.run_end.retries": integer(1),
     "limits.reconcile.gap_factor": seconds(0, positive=True),
     "limits.queue.order_fallback": choice("number", "created"),
     "delivery.grouping": choice("epic", "none"),
@@ -173,6 +180,8 @@ SCHEMA = {
     "card_edits.queue": choice("after_current", "end", "none"),
     "stand.on_unknown": choice("owner"),
     "stop.running": choice("finish", "stop"),
+    "reconcile.orphans": choice("ask", "remove"),
+    "orphans.on_unsafe": choice(*orphan_route.TARGETS),
 }
 PATHS = tuple(SCHEMA)
 REACTIONS = "reactions"     # the `[[reactions]]` rows (core/reactions.py): a list of tables, not a value of `SCHEMA`
@@ -207,7 +216,7 @@ class Workflow:
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
         self.reactions = self.values.pop(REACTIONS, ())
-        for root in ("limits", "delivery", "grouping", "queue", "colleague_review", "merge", "split", "card_edits", "stand", "stop"):
+        for root in ("limits", "delivery", "grouping", "queue", "colleague_review", "merge", "split", "card_edits", "stand", "stop", "reconcile", "orphans"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):
