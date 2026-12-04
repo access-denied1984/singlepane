@@ -99,11 +99,18 @@ def run_files(state_dir):
     return sorted(p for p in runs_dir(state_dir).glob("*.json") if not p.name.endswith(".assessment.json"))
 
 
-def load(state_dir, run_id):
+def load(state_dir, run_id, project=None):
+    """The run, upgraded in memory. With the `project` whose graph it follows, a stored route to a stand role of a run
+    that ends no card is cleared and the file rewritten once (`stand_route_fields`); without it the graph is unknown
+    and no route is judged."""
     path = runs_dir(state_dir) / f"{run_id}.json"
     if not path.exists():
         raise KanbanError(f"no kanban run {run_id} in {runs_dir(state_dir)}")
-    return upgrade(json.loads(path.read_text()), board_tasks)
+    s = upgrade(json.loads(path.read_text()), board_tasks)
+    fields = stand_route_fields(s, project) if project is not None and s.get("project") == project.name else {}
+    if fields:
+        write(state_dir, s, **fields)
+    return s
 
 
 def save(state_dir, s):
@@ -154,6 +161,21 @@ def identity(project, kind, *, run_id, branch, card=None, parent_run=None, pr_nu
     """The fields of a schema 2 run that never change, with the empty mutable ones (`attempts`, `step`)."""
     return {"schema": SCHEMA, "run_id": run_id, "kind": kind, "project": project.name, "card": card, "branch": branch,
             "parent_run": parent_run, "pr_number": pr_number, "step": None, "attempts": []}
+
+
+def stand_route_fields(s, project):
+    """The fields that clear a route of the run `s` to a role holding a stand in the graph of `project`, when the run
+    ends no card (`replaces_with_delivery`: a sync or a fix run); empty when it holds none. A route of this kind
+    written before that rule would start a check the run has no card for. The caller names the graph that governs the
+    run: a bulk load (`load`) first checks that the run is the project's own (two projects may share a repository, so
+    a state directory; a schema 1 file records no owner), while the run being executed (`follow_route`) is the
+    project's by construction and is never started on a stand."""
+    named = [key for key in ("route_start", "route_wait")
+             if (s.get(key) or {}).get("role") and replaces_with_delivery(project, s, s[key]["role"])]
+    if not named:
+        return {}
+    note = f"dropped {', '.join(f'{key} to {s[key]['role']}' for key in named)}: the run ends no card, it delivers"
+    return {**dict.fromkeys(named), "history": [*(s.get("history") or []), {"note": note}]}
 
 
 def upgrade(s, board=None):
@@ -428,6 +450,13 @@ def graph_of(project):
     return getattr(project, "roles", None) or role_data.shipped()[role_data.DEFAULT_PRESET]
 
 
+def replaces_with_delivery(project, s, role):
+    """Whether a route to the role named `role` is replaced by delivery in the run `s`: a role that holds a stand
+    checks the card's own work, and a sync or a fix run of an open PR has no card of its own to check."""
+    found = graph_of(project).roles.get(role)
+    return bool(found and found.stand) and not status_journal.ends_card(s)
+
+
 def run_roles(project):
     """`(writer, reviewer)`: the first two enabled roles of the project's chain (settings/roles.py) a card run is made
     of. The reviewer needs a verdict with a neutral effect: the one it ends with at the review limit."""
@@ -597,7 +626,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     target, source = resolve_target(repo, project.target)
     base_ref, parent = (batch["branch"] if batch else source), None     # a batch member is cut from its batch's head
     if on:
-        parent = load(state_dir, on)
+        parent = load(state_dir, on, project)
         if parent.get("phase") != "PR_OPEN":
             raise KanbanError(f"{on} has no open PR to stack on (phase {parent.get('phase')})")
         git(repo, "fetch", "origin", parent["branch"])
@@ -1016,7 +1045,7 @@ def fix_pr(project, number, state_dir, *, worker, reviewer, feedback=pr_feedback
         if original.get('stacked_prs'):
             s['pr_stacked'] = ', '.join(f"#{p['number']}" for p in original['stacked_prs'])
         elif original.get('parent'):
-            parent = load(state_dir, original['parent'])
+            parent = load(state_dir, original["parent"], project)
             if pr['baseRefName'] == parent.get('branch'):
                 s['pr_stacked'] = pr_url(parent)
     if open_items is not None:
@@ -1095,7 +1124,7 @@ def review_pr(project, pr, state_dir, *, profile, role_text):
     if review_run_exists(project, state_dir, pr):
         raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
     if (runs_dir(state_dir) / f"{run_id}.json").exists():     # an earlier start stopped before its board task: finish it
-        s = load(state_dir, run_id)     # with the profile it chose; the idempotency key of the create is the same
+        s = load(state_dir, run_id, project)     # with the profile it chose; the idempotency key of the create is the same
     else:
         workspace = runs_dir(state_dir) / f"{run_id}.workspace"
         workspace.mkdir(parents=True, exist_ok=True)
@@ -1155,7 +1184,7 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
     """A Kanban run that merges a moved base into our PR's branch when the harness cannot do it alone (a conflict,
     or a check that fails after the merge); the harness pushes it once checked (`sync_ready`)."""
     run_id = f"{project.key}-sync{pr['number']}"
-    old = load(state_dir, run_id) if (runs_dir(state_dir) / f"{run_id}.json").exists() else None
+    old = load(state_dir, run_id, project) if (runs_dir(state_dir) / f"{run_id}.json").exists() else None
     if old and old["phase"] != "SYNCED" and old["tasks"]:      # one without a board task never started: redo it
         raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
     repo = Path(project.repo)
@@ -1238,7 +1267,7 @@ def take_in_remote_branch(project, s, worktree, base, state_dir=None):
     if record:
         s["base_merges"] = [*(m for m in s.get("base_merges") or [] if m.get("commit") != record["commit"]), record]
         if state_dir is not None:
-            store_base_merge(state_dir, s["branch"], record)
+            store_base_merge(state_dir, s["branch"], record, project)
     if project.verify:
         code, tail = shell(project.verify.replace("{base}", base), worktree)
         if code:
@@ -1277,7 +1306,7 @@ def sync_ready(project, state_dir, s, notify):
                                           s.get("base_head") or git(worktree, "rev-parse", f"origin/{s['target']}"),
                                           merge_condition.hand_made(worktree), regenerated_by_worker(worktree), stamp())
     if record:
-        store_base_merge(state_dir, s["branch"], record)
+        store_base_merge(state_dir, s["branch"], record, project)
     write(state_dir, s, step="push", expect="push.done",
           settle={"role": "worker", "pr_head": head})
     try:
@@ -1420,7 +1449,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     """A verified fix run with every thread decided: push the fixes, post the replies, request the reviewers
     again, and tell the owner in one line what went out. Set to ask, it waits for his Yes (`awaiting`), and the
     sweep comes back to it."""
-    s = load(state_dir, run_id)
+    s = load(state_dir, run_id, project)
     owner = language.settings_of(project)["owner"]
     notify = language.localized(notify, owner)
     if s.get("kind") != "fix" or s["phase"] != "WAITING_DECISION":
@@ -1811,7 +1840,7 @@ def latest_of(project):
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
             is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, pick=None, place=None):
     """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
-    s = load(state_dir, run_id)
+    s = load(state_dir, run_id, project)
     from . import local_delivery
     notify = language.run_notifier(notify, project, s, wake_stopped)
     local = project.delivery == "local"
@@ -1936,7 +1965,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if s.get("stacked_prs"):
         base = s["stacked_prs"][0]["branch"]
     if s.get("parent"):
-        parent = load(state_dir, s["parent"])
+        parent = load(state_dir, s["parent"], project)
         if parent.get("phase") == "PR_OPEN":
             base = parent["branch"]
     # the card's own first commit (its subject ends with the ref); merged stacked PRs bring commits of their own
@@ -1945,7 +1974,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     title = pr_title(subject, s["ref"])
     link = getattr(tracker, "url", lambda number: "")(s["number"])
     stacked = (", ".join(f"#{p['number']}" for p in s["stacked_prs"]) if s.get("stacked_prs")
-               else pr_url(load(state_dir, s["parent"])) if s.get("parent") and base != latest_base else None)
+               else pr_url(load(state_dir, s["parent"], project)) if s.get("parent") and base != latest_base else None)
     verify = project.verify.replace("{base}", s["base_sha"]) if project.verify else None
     try:
         body = pr_body(s["ref"], link, text, verify, stacked,
@@ -2443,8 +2472,7 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker
     verdict = said if said in role.verdicts else None
     rounds = dict(s.get("rounds") or {})
     outcome = role_data.decide(graph, role.name, meta, rounds.get(role.name, 0))
-    if outcome.kind == "route" and graph.role(outcome.role).stand and not status_journal.ends_card(s):
-        # a sync or a fix run of an open PR has no card of its own for a stand role to check: it delivers
+    if outcome.kind == "route" and replaces_with_delivery(project, s, outcome.role):
         outcome = role_data.Outcome(role_data.DELIVER, failed=outcome.failed)
     if outcome.failed:
         rounds[role.name] = rounds.get(role.name, 0) + 1
@@ -2562,6 +2590,9 @@ def card_edits_of(role, verdict, meta):
 def follow_route(project, state_dir, s, shown, pick, notify, tracker=None, head=None, gate=no_gate, place=None):
     """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
     result. True when the run waits or changed; False when the delivery goes on."""
+    fields = stand_route_fields(s, project)
+    if fields:
+        write(state_dir, s, **fields)
     owed = s.get("route_start")
     if owed and owed["role"] not in graph_of(project).roles:
         alarms.report(f"{s['id']}: the owed route starts the role {owed['role']}, which the graph of "
@@ -2727,20 +2758,21 @@ def run_approved(s, info, board=None, project=None):
     return bool(head) and bool(positive) and results is not None and merge_condition.holds(flow, results, [], head, None)
 
 
-def accept_head(state_dir, run_id, head):
+def accept_head(state_dir, run_id, head, project=None):
     """The orchestrator's decision to accept `head` of the run's PR: stored as `orchestrator:accept` on that head."""
     if not re.fullmatch(r"[0-9a-f]{7,40}", head or ""):
         raise KanbanError(f"{run_id}: {head!r} is not the SHA of a commit")
     with run_lock(state_dir, run_id):
-        s = load(state_dir, run_id)
+        s = load(state_dir, run_id, project)
         write(state_dir, s, decisions=[*(s.get("decisions") or []),
                                        {"role": "orchestrator", "verdict": "accept", "head": head, "at": stamp()}])
     return s
 
 
-def store_base_merge(state_dir, branch, record):
+def store_base_merge(state_dir, branch, record, project=None):
     """A base merge singlepane made on `branch`, recorded on every run of that branch: the run that watches the PR is
-    not the one that made the merge."""
+    not the one that made the merge. A state directory may hold runs of several projects that share a repository:
+    `project` clears a stand route only of the runs it owns."""
     for path in run_files(state_dir):
         try:
             found = json.loads(path.read_text())
@@ -2749,7 +2781,7 @@ def store_base_merge(state_dir, branch, record):
         if found.get("branch") != branch or not found.get("id"):
             continue
         with run_lock(state_dir, found["id"]):
-            s = load(state_dir, found["id"])
+            s = load(state_dir, found["id"], project)
             kept = [m for m in s.get("base_merges") or [] if m.get("commit") != record["commit"]]
             write(state_dir, s, base_merges=[*kept, record])
 
@@ -2939,7 +2971,7 @@ def run_condition(project, state_dir, s, info, flow, board=None, pick=None, trac
     are GitHub's reviews (`github_results`), under `run` the run's review tasks; every other role's results are the
     run's. A head the approval does not reach gets its `on_reset` once, when an earlier head had the approval."""
     try:
-        stored = load(state_dir, s["id"])
+        stored = load(state_dir, s["id"], project)
     except KanbanError:
         stored = {}
     s.update({key: stored[key] for key in ("decisions", "base_merges", "resets") if key in stored})

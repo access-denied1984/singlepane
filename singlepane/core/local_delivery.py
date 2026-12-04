@@ -131,7 +131,7 @@ def unproved_members(project, state_dir, port, view, order):
         if member is last or not member.open or not checkpoint(member.number):
             continue
         try:
-            run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
+            run = kanban_run.load(state_dir, f"{project.key}-{member.number}", project)
         except kanban_run.KanbanError:
             run = {}
         if run.get("phase") not in ("IN_BATCH", "MERGED") or (run.get("checkpoint_proof") or {}).get("verdict") != "pass":
@@ -660,7 +660,7 @@ def release_checkpoints(project, state_dir, s, tracker, notify, qa):
         for member in port.batch(s["number"]).members:
             if member.number == s["number"] or not port.checkpoint(member.number):
                 continue
-            run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
+            run = kanban_run.load(state_dir, f"{project.key}-{member.number}", project)
             client = qa_step.BoardQa(project, state_dir, run, scenario="", qa=choose_qa)
             for record in [*run.get("qa_history", []), run.get("qa", {})]:
                 client.finalize(record)

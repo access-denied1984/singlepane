@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """A card run on the Hermes Kanban board: start makes the worktree and the board task; deliver verifies, pushes and
 opens the PR, or hands a failed check back to the worker; sweep delivers what the board finished."""
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -3094,6 +3096,198 @@ class RunRecord(unittest.TestCase):
         pr = self.on_disk()["pr"]
         self.assertNotEqual(head, "f" * 40)
         self.assertEqual((pr["head"], pr["number"], pr["url"]), ("f" * 40, 1, "https://pr/1"))
+
+
+class StoredStandRoute(unittest.TestCase):
+    """A route to a role that holds a stand, stored in the file of a run that ends no card (a sync or a fix run)."""
+    setUp = KanbanRun.setUp
+    calls = KanbanRun.calls
+    shipped_roles = KanbanRun.shipped_roles
+
+    def stored(self, kind="sync", **route):
+        s = {**kanban_run.identity(self.project, kind, run_id="nt-sync96", branch="feat/nt-7/x", pr_number=9),
+             "id": "nt-sync96", "phase": "RUNNING", "tasks": ["t_0"], "routed": ["t_0"], **route}
+        kanban_run.save(self.state_dir, s)
+        return s
+
+    def follow(self):
+        """One pass of `follow_route` on the stored file as it is, with no clean-up of the load before it."""
+        with mock.patch.object(kanban_run, "upgrade", side_effect=lambda record, *a, **k: record):
+            stored = json.loads((self.state_dir / "kanban" / "nt-sync96.json").read_text())
+            result = kanban_run.follow_route(self.project, self.state_dir, stored, None, self.pick, self.sent.append,
+                                             FakeTracker())
+        return result, stored
+
+    def created(self):
+        return [c for c in self.calls() if c[:2] == ["kanban", "create"]] if self.log.exists() else []
+
+    def test_an_owed_start_of_a_stand_role_in_a_sync_run_is_replaced_by_delivery(self):
+        self.shipped_roles()
+        self.stored(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []})
+        result, after = self.follow()
+        self.assertEqual((result, after.get("route_start"), self.created()), (False, None, []))
+
+    def test_a_waiting_stand_role_in_a_fix_run_is_replaced_by_delivery(self):
+        self.shipped_roles()
+        self.stored("fix", route_wait={"role": "qa", "task": "stand:qa:abc", "source": "t_0", "origin": "t_0",
+                                       "findings": [], "stand": {"head": "abc", "stage": "before"}})
+        result, after = self.follow()
+        self.assertEqual((result, after.get("route_wait"), self.stand.calls), (False, None, []))
+
+    def test_a_card_run_with_the_same_owed_start_still_starts_the_stand_role(self):
+        self.shipped_roles()
+        self.stored("card", route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": [],
+                                         "head": "abc"})
+        with mock.patch.object(kanban_run, "start_route", return_value=True) as start:
+            self.follow()
+        self.assertEqual(start.call_count, 1)
+
+    def file(self):
+        return json.loads((self.state_dir / "kanban" / "nt-sync96.json").read_text())
+
+    def test_loading_a_run_file_clears_a_stored_stand_route_once_and_keeps_it_cleared(self):
+        self.shipped_roles()
+        self.stored(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []},
+                    route_wait={"role": "qa", "task": "x", "stand": {"head": "a", "stage": "before"}})
+        first = kanban_run.load(self.state_dir, "nt-sync96", self.project)
+        self.assertEqual((first.get("route_start"), first.get("route_wait")), (None, None))
+        self.assertEqual(len(first["history"]), 1)
+        stored = self.file()
+        self.assertEqual((stored.get("route_start"), stored.get("route_wait"), len(stored["history"])), (None, None, 1))
+        second = kanban_run.load(self.state_dir, "nt-sync96", self.project)     # no write in between
+        self.assertEqual((second, self.file()), (first, stored))
+
+    def test_loading_leaves_the_stand_route_of_a_card_run_and_other_routes_of_a_sync_run(self):
+        self.shipped_roles()
+        card = {"role": "qa", "stage": "before", "source": "t_0", "findings": []}
+        self.stored("card", route_start=card)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"], card)
+        worker = {"role": "worker", "source": "t_0", "findings": []}
+        self.stored(route_start=worker)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"], worker)
+
+    def graph_with(self, **stand):
+        """The shipped graph with the stand flag of the named roles set."""
+        graph = role_data.shipped()[role_data.DEFAULT_PRESET]
+        roles = {name: replace(role, stand=stand.get(name, role.stand)) for name, role in graph.roles.items()}
+        self.project = replace(self.project, roles=replace(graph, roles=roles))
+
+    def test_a_role_named_qa_that_holds_no_stand_in_the_projects_graph_keeps_its_route(self):
+        self.shipped_roles()
+        self.graph_with(qa=False)
+        route = {"role": "qa", "stage": "before", "source": "t_0", "findings": []}
+        self.stored(route_start=route)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"], route)
+        self.assertNotIn("history", self.file())
+
+    def test_a_custom_role_that_holds_a_stand_is_cleared_on_load(self):
+        self.shipped_roles()
+        self.graph_with(worker=True)
+        self.stored(route_start={"role": "worker", "source": "t_0", "findings": []})
+        self.assertIsNone(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"])
+        self.assertIsNone(self.file()["route_start"])
+
+    def test_kanban_show_clears_the_stored_stand_route_in_the_file(self):
+        from types import SimpleNamespace
+        from singlepane import cli
+        self.shipped_roles()
+        self.stored(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []})
+        args = SimpleNamespace(command="kanban", action="show", run="nt-sync96", config=None)
+        with mock.patch.object(cli, "notifier"), mock.patch.object(cli, "controls_path"), \
+                mock.patch.object(cli, "kanban_project", return_value=self.project), \
+                mock.patch.object(cli, "state_dir_of", return_value=self.state_dir), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.run_kanban_command(args, None), 0)
+        self.assertIsNone(json.loads(out.getvalue())["route_start"])
+        self.assertEqual((self.file()["route_start"], len(self.file()["history"])), (None, 1))
+
+    def stand_route(self):
+        return {"role": "qa", "stage": "before", "source": "t_0", "findings": []}
+
+    def assert_cleared_once(self):
+        self.assertEqual((self.file()["route_start"], len(self.file()["history"])), (None, 1))
+
+    def test_accept_clears_the_stored_stand_route_once(self):
+        self.shipped_roles()
+        self.stored(route_start=self.stand_route())
+        head = "a" * 40
+        kanban_run.accept_head(self.state_dir, "nt-sync96", head, self.project)
+        self.assert_cleared_once()
+        kanban_run.accept_head(self.state_dir, "nt-sync96", head, self.project)      # a second accept, no write between
+        self.assert_cleared_once()
+        self.assertEqual(len(self.file()["decisions"]), 2)
+
+    def test_a_base_merge_clears_the_stored_stand_route_of_each_run_of_the_branch_once(self):
+        self.shipped_roles()
+        self.stored(route_start=self.stand_route())
+        record = {"commit": "c" * 40, "parents": ["p1", "b1"], "conflicts": False, "regenerated": False,
+                  "base": "master", "base_head": "b1", "at": "2026-12-03T10:00:00Z"}
+        for _ in range(2):
+            kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", record, self.project)
+            self.assert_cleared_once()
+
+    def other_project(self, *, qa_stand):
+        """A second project on the same repository (so the same state directory) whose `qa` holds a stand or not."""
+        graph = self.project.roles
+        return replace(self.project, name="other",
+                       roles=replace(graph, roles={**graph.roles, "qa": replace(graph.roles["qa"], stand=qa_stand)}))
+
+    def base_merge_record(self):
+        return {"commit": "c" * 40, "parents": ["p1", "b1"], "conflicts": False, "regenerated": False,
+                "base": "master", "base_head": "b1", "at": "2026-12-03T10:00:00Z"}
+
+    def test_a_project_without_a_stand_on_qa_leaves_the_route_of_a_run_of_another_project_alone(self):
+        self.shipped_roles()
+        route = self.stand_route()
+        self.stored(route_start=route)                      # the run of `self.project`, where qa holds a stand
+        other = self.other_project(qa_stand=False)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", other)["route_start"], route)
+        kanban_run.accept_head(self.state_dir, "nt-sync96", "a" * 40, other)
+        kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", self.base_merge_record(), other)
+        self.assertEqual((self.file()["route_start"], "history" in self.file()), (route, False))
+
+    def test_a_base_merge_of_a_project_with_a_stand_leaves_the_plain_qa_route_of_another_project_alone(self):
+        self.shipped_roles()
+        route = self.stand_route()
+        plain = self.other_project(qa_stand=False)
+        kanban_run.save(self.state_dir, {
+            **kanban_run.identity(plain, "sync", run_id="nt-sync96", branch="feat/nt-7/x", pr_number=9),
+            "id": "nt-sync96", "phase": "RUNNING", "tasks": ["t_0"], "routed": ["t_0"], "route_start": route})
+        kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", self.base_merge_record(), self.project)   # stand here
+        self.assertEqual((self.file()["route_start"], "history" in self.file()), (route, False))
+
+    def test_a_run_of_an_unknown_owner_is_not_judged_by_any_graph(self):
+        self.shipped_roles()
+        route = self.stand_route()
+        self.stored(route_start=route)
+        stored = self.file()
+        del stored["project"]                               # a schema 1 file: `upgrade` sets the owner to None
+        (self.state_dir / "kanban" / "nt-sync96.json").write_text(json.dumps(stored))
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"], route)
+        kanban_run.store_base_merge(self.state_dir, "feat/nt-7/x", self.base_merge_record(), self.project)
+        self.assertEqual(("history" in self.file(), self.file()["route_start"]), (False, route))
+
+    def stored_schema_1(self, **route):
+        """A schema 1 file of a sync run: no `schema`, no `project`, no `attempts`."""
+        s = {"id": "nt-sync96", "kind": "sync", "card": None, "branch": "feat/nt-7/x", "pr_number": 9, "phase": "RUNNING",
+             "tasks": ["t_0"], "routed": ["t_0"], "run_id": "nt-sync96", **route}
+        (self.state_dir / "kanban").mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "kanban" / "nt-sync96.json").write_text(json.dumps(s))
+
+    def test_a_schema_1_run_with_an_owed_stand_start_is_replaced_by_delivery_when_followed(self):
+        self.shipped_roles()
+        self.stored_schema_1(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []})
+        result, after = self.follow()
+        self.assertNotIn("project", after)
+        self.assertEqual((result, after.get("route_start"), self.created()), (False, None, []))
+
+    def test_a_schema_1_run_with_a_waiting_stand_role_is_replaced_by_delivery_when_followed(self):
+        self.shipped_roles()
+        self.stored_schema_1(route_wait={"role": "qa", "task": "stand:qa:abc", "source": "t_0", "origin": "t_0",
+                                         "findings": [], "stand": {"head": "abc", "stage": "before"}})
+        result, after = self.follow()
+        self.assertNotIn("project", after)
+        self.assertEqual((result, after.get("route_wait"), self.stand.calls), (False, None, []))
 
 
 if __name__ == "__main__":

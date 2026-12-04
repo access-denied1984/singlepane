@@ -459,7 +459,7 @@ class Projected:
         """None when the projection's run has no file (it is then written as it always was)."""
         from . import kanban_run
         try:
-            s = run if run is not None and run.get("id") == record["run"] else kanban_run.load(state_dir, record["run"])
+            s = run if run is not None and run.get("id") == record["run"] else kanban_run.load(state_dir, record["run"], project)
         except (kanban_run.KanbanError, OSError, ValueError):
             return None
         return cls(project, state_dir, tracker, s, record["event"])
