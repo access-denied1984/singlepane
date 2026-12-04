@@ -10,9 +10,13 @@ edits and the harness reads on every pass.
 
 When to take new cards and how many at once stay in the work mode (modes.py).
 """
+import fcntl
 import json
+import os
+from contextlib import contextmanager
 from pathlib import Path
 from . import modes
+from .queue_store import REACTION
 
 JOBS = {
     "review_colleagues": False,   # review colleagues' PRs where the owner is a reviewer (drafts only)
@@ -135,6 +139,8 @@ def check_queue(queue):
         elif entry.get("kind") == "card" and isinstance(entry.get("number"), int) and not isinstance(entry["number"], bool):
             key = ("card", entry["project"], entry["number"])
             clean = {"kind": "card", "project": entry["project"], "number": entry["number"]}
+            if entry.get("origin") == REACTION:
+                clean["origin"] = REACTION
         else:
             raise ControlsError(f"queue entry is an epic with a name or a card with a number: {entry!r}")
         if key in seen:
@@ -156,8 +162,29 @@ def check_policy(policy):
     return policy
 
 
+@contextmanager
+def locked(path):
+    """An exclusive `flock` beside the file: the read, the change and the write of one update are not interleaved with
+    another process's."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_name(path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def update(path, *, jobs=None, approvals=None, skip=None, policy=None, project=None, reset=None, max_active=None):
-    """Validates the change, merges it into the file and writes it atomically; a bad value writes nothing."""
+    """Validates the change, merges it into the file and writes it atomically under a lock shared by every writer; a bad
+    value writes nothing."""
+    with locked(path):
+        return _update(path, jobs=jobs, approvals=approvals, skip=skip, policy=policy,
+                       project=project, reset=reset, max_active=max_active)
+
+
+def _update(path, *, jobs, approvals, skip, policy, project, reset, max_active):
     current = load(path)
     per_project = overrides(path)
     left = leftover_stopped(path)
@@ -222,7 +249,7 @@ def update(path, *, jobs=None, approvals=None, skip=None, policy=None, project=N
     if legacy is not None:      # an owner's queue not moved yet is kept, never dropped by an unrelated change (doctor reports it)
         current["queue"] = legacy
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2))
     tmp.replace(path)
     return current

@@ -721,8 +721,70 @@ def queue_closed(project, entry):
 
 
 def queue_dropper(controls_file):
+    """`drop_entry(entry)` of the handlers: the card of the entry leaves the queue store (a reservation stays) and the
+    owner's queue (the intents of the store), so the next sync of the sources does not bring it back."""
     store = queue_intents.of_machine(controls_file)
-    return lambda entry: queue_intents.drop(store, entry)
+
+    def drop(entry):
+        kind, project, ref = entry.get("kind"), entry.get("project"), entry.get("ref", entry.get("number"))
+        if kind in queue_store.KINDS and project and ref is not None:
+            store.drop(f"{kind}:{project}:{ref}")
+        if kind == "card" and project and ref is not None:
+            queue_intents.drop(store, {"kind": "card", "project": project, "number": ref})
+        elif kind == "epic" and project and entry.get("name") is not None:
+            queue_intents.drop(store, entry)
+    return drop
+
+
+def queue_enqueuer(controls_file):
+    """The queue the action `enqueue` of a reaction adds to. A card goes into the owner's queue (`controls.json`), none
+    twice, marked as the reaction's (the project's `sources` leave it in): the planning pass of the tick then reads its
+    readiness (dependencies, waits, closing) and stores it with its number, stack and title like every other card.
+    Another kind is an entry of the queue store marked as the reaction's, so the next sync of the sources keeps it
+    until it starts."""
+    store = queue_intents.of_machine(controls_file)
+
+    def enqueue(project, kind, ref):
+        if kind == "card":
+            asked = {"kind": "card", "project": project.name, "number": ref, "origin": queue_store.REACTION}
+            same = lambda e: e.get("kind") == "card" and e["project"] == project.name and e.get("number") == ref
+            # the owner's own entry of the card becomes the reaction's, where it stands
+            queue_intents.update(store, lambda current: [asked if same(e) else e for e in current]
+                                 if any(same(e) for e in current) else current + [asked], now=time.time())
+            return
+        queue_store.Store(queue_store.path_of(controls_file)).add(
+            kind, project.name, ref, {"origin": queue_store.REACTION}, now=time.time())
+    return enqueue
+
+
+def queue_to_reconcile(controls_file):
+    """The entries a reconcile pass asks the tracker about: the owner's queue and the cards the queue store holds that
+    the owner's queue does not (a card a closed-card check would otherwise never see)."""
+    store = queue_intents.of_machine(controls_file)
+    owned = queue_intents.load(store)
+    seen = {(e["project"], e["number"]) for e in owned if e.get("kind") == "card"}
+    stored = [e for e in store.entries()
+              if e["kind"] == "card" and e["state"] in ("queued", "ignored", "failed")
+              and (e["project"], e["ref"]) not in seen]
+    return owned + stored
+
+
+def queue_reader(controls_file):
+    """`queue_entries(project name)` of the handlers: the entries of the project in the owner's queue and the ones the
+    queue store holds that a reservation does not (a card closed in the tracker leaves both)."""
+    def read(name):
+        store = queue_intents.of_machine(controls_file)
+        stored = [e for e in store.entries()
+                  if e["project"] == name and e["state"] in ("queued", "ignored", "failed") and not queue_store.KINDS[e["kind"]].intent]
+        return controls.project_queue(queue_intents.load(store), name) + stored
+    return read
+
+
+def queue_hooks(controls_file):
+    """What the handlers of every dispatch (the tick, `kanban sweep`, `kanban deliver`, `events run`) need of the queue:
+    the closed-card check, taking an entry out, adding one and reading them."""
+    return dict(entry_closed=queue_closed, drop_entry=queue_dropper(controls_file),
+                enqueue=queue_enqueuer(controls_file), queue_entries=queue_reader(controls_file))
 
 
 def run_reconcile(machine, config_path, lock_fd=None):
@@ -819,12 +881,17 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
         return None
     titles += [{"project": project.name, "number": number, "title": title} for number, title in planned.titles.items()]
     if planned.finished and not dry_run:     # a card closed in the tracker has nothing left to start: it leaves
-        done = set(planned.finished)
-        store = queue_intents.of_machine(controls_path_of_mode(mode_file))
-        for number in done:
-            queue_intents.drop(store, {"kind": "card", "project": project.name, "number": number})
+        drop_finished(controls_path_of_mode(mode_file), project.name, set(planned.finished))
     return SimpleNamespace(planned=planned, ready=[(number, planned.prepared.get(number, [])) for number in planned.ready],
                            state_dir=state_dir, skipped=skipped, skip_file=skip_file, active=active)
+
+
+def drop_finished(controls_file, project_name, done):
+    """The cards of the project that are closed in the tracker leave the owner's queue; the queue is read, filtered and
+    written under one lock, so a card a reaction enqueued meanwhile stays and one it dropped does not come back."""
+    queue_intents.update(queue_intents.of_machine(controls_file), lambda current: [
+        e for e in current
+        if not (e["kind"] == "card" and e["project"] == project_name and e["number"] in done)], now=time.time())
 
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -880,8 +947,8 @@ def wanted_work(machine, project, settings, entries, mode_file, titles, notify, 
     """What the sources of one project list as startable now, `[(kind, ref, payload)]` in the order of the queue store's
     entries: the PRs to fix, the PRs of colleagues to review and the comments to reply to (`stored`: the queued entries the
     store holds, which `keep` and the replies carry on), the ready cards of the queue's card entries and, entry by entry, of its epics (an epic's
-    card has the ref `<epic>#<number>`). A kind the project's `sources` leave out is not read at all; the colleagues' kinds are
-    read whatever its `kinds` say (`kinds` is what may start). `commits` collects what is to run once the entries are stored
+    card has the ref `<epic>#<number>`). A kind the project's `sources` leave out is not read at all, except the cards a reaction queued (`origin` of the
+    owner's queue entry); the colleagues' kinds are read whatever its `kinds` say (`kinds` is what may start). `commits` collects what is to run once the entries are stored
     (the comment cursor)."""
     wanted, cycles = [], {}
     if "pr_fix" in settings.kinds and queue_rule.accepts(settings, "pr_fix") and project in pr_fix_projects(machine):
@@ -898,7 +965,11 @@ def wanted_work(machine, project, settings, entries, mode_file, titles, notify, 
     groups = [("card", [e for e in entries if e["kind"] == "card"])] + \
              [("epic", [e]) for e in entries if e["kind"] == "epic"]
     for kind, group in groups:
-        if not group or kind not in settings.kinds or not queue_rule.accepts(settings, kind):
+        if kind not in settings.kinds:
+            continue
+        if not queue_rule.accepts(settings, kind):     # the sources leave the kind out: only what a reaction asked for is read
+            group = [e for e in group if e.get("origin") == queue_store.REACTION]
+        if not group:
             continue
         plan = plan_cards(machine, project, group, mode_file, titles, False)
         if plan is None:
@@ -907,7 +978,10 @@ def wanted_work(machine, project, settings, entries, mode_file, titles, notify, 
         cycles.update(plan.planned.cycles)
         for number, stack in plan.ready:
             ref = number if kind == "card" else f"{group[0]['name']}#{number}"
-            wanted.append((kind, ref, {"number": number, "on_prs": stack, "title": plan.planned.titles.get(number, "")}))
+            payload = {"number": number, "on_prs": stack, "title": plan.planned.titles.get(number, "")}
+            if kind == "card" and any(e.get("number") == number and e.get("origin") == queue_store.REACTION for e in group):
+                payload["origin"] = queue_store.REACTION     # a reaction asked for it: the project's `sources` do not drop it
+            wanted.append((kind, ref, payload))
     if planned_any:
         state_dir.mkdir(parents=True, exist_ok=True)     # the first tick of a project may be the first thing to write there
         cycles_file = state_dir / "tick-cycles.json"
@@ -1107,8 +1181,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
         try:
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, place=place, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                                                        stop=moved if head_before is not None else None,
-                                                queue=queue_intents.load(queue_intents.of_machine(controls_path_of_mode(mode_file))),
-                                                entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
+                                                queue=queue_to_reconcile(controls_path_of_mode(mode_file)),
+                                                **queue_hooks(controls_path_of_mode(mode_file)),
                                                 workers=machine.event_workers, schedule=event_scheduler(config_path)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
@@ -1313,7 +1387,8 @@ def run_events_command(args, machine):
         place = functools.partial(queue_place.place, controls_path(args.config))
         acting = [p for p in projects if delivery.acts(p)]
         handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate, place=place,
-                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
+                                       wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+                                       **queue_hooks(controls_path(args.config)))
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
                                    schedule=event_scheduler(args.config), retry_given_up=True)
         for run, phase in handlers.changed.items():
@@ -1353,7 +1428,9 @@ def run_kanban_command(args, machine):
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
             for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, place=place, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
-                                                                                       workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
+                                                queue=queue_to_reconcile(controls_path(args.config)),
+                                                **queue_hooks(controls_path(args.config)),
+                                                workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
             # Clean up the lock file if one was passed (set by ``run_board_done``).
@@ -1430,7 +1507,8 @@ def run_kanban_command(args, machine):
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
-                                 schedule=event_scheduler(args.config), gate=gate, place=place, wake_stopped=blocked_hook.wake_stopped))
+                                 schedule=event_scheduler(args.config), gate=gate, place=place, wake_stopped=blocked_hook.wake_stopped,
+                                 **queue_hooks(controls_path(args.config))))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)

@@ -32,6 +32,7 @@ class Tick:
         self.fix_numbers = {name: [] for name in names}
         self.ready = {}
         self.unreadable = set()      # the projects whose PR items cannot be read
+        self.closed = set()          # the cards the tracker has closed
 
     def state(self, name):
         return self.tmp_path / 'state' / name
@@ -54,7 +55,8 @@ class Tick:
 
         def fix(project, number, state, **kwargs):
             self.events.append(('fix', project.name, number))
-        port = SimpleNamespace(card=lambda number: SimpleNamespace(takeable=True, why=None))
+        port = SimpleNamespace(card=lambda number: SimpleNamespace(takeable=number not in self.closed,
+                                                                   why='closed' if number in self.closed else None))
         patches = [(cli.reconcile, 'record', lambda *a: None), (cli, 'poll_cards', lambda *a, **k: None),
                    (cli, 'controls_path_of_mode', lambda mode: self.controls_file),
                    (cli, 'REVIEW_DRAFTS', self.tmp_path / 'pending.json'),
@@ -159,6 +161,15 @@ def test_the_events_carry_the_start_and_are_handled(tmp_path):
     sent, _ = inbox.read(tick.state('a'))
     assert {e['kind'] for e in sent} == {'queue.changed', 'slot.free'}
     assert all(inbox.is_done(tick.state('a'), e['id']) for e in sent)
+
+
+def test_an_entry_a_reaction_queued_starts_when_the_source_lists_nothing(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick)
+    queue_store.Store(queue_store.path_of(tick.controls_file)).add('pr_fix', 'a', 7, {'origin': queue_store.REACTION}, now=1.0)
+    assert tick.run() == [('fix', 'a', 7)]
+    sent, _ = inbox.read(tick.state('a'))
+    assert 'slot.free' in {e['kind'] for e in sent}
 
 
 def test_a_tick_with_nothing_to_start_sends_no_event(tmp_path):
@@ -575,3 +586,65 @@ def test_a_pass_with_unchanged_intents_sends_no_queue_changed_event(tmp_path):
         first = sent.count('queue.changed')
         tick.run(budget=0)
     assert first == 1 and sent.count('queue.changed') == 1       # the second pass changed nothing: no new event
+
+
+def test_a_card_a_reaction_queued_is_planned_and_starts_with_its_payload_when_the_source_lists_nothing_else(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick)
+    enqueue = cli.queue_hooks(tick.controls_file)['enqueue']
+    enqueue(tick.projects['a'], 'card', 5)
+    enqueue(tick.projects['a'], 'card', 5)                 # a retried event adds it once
+    assert [e['number'] for e in queue_intents.load(queue_intents.of_machine(tick.controls_file))] == [5]
+    assert tick.run() == [('card', 'a', 5)]
+    assert not tick.alarms
+    assert tick.run() == [('card', 'a', 5)]                # its run exists now: nothing starts twice
+
+
+def test_a_card_a_reaction_queued_waits_for_the_readiness_of_the_planner(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick)
+    cli.queue_hooks(tick.controls_file)['enqueue'](tick.projects['a'], 'card', 5)
+    tick.ready = {5: []}                                    # the planner finds it not ready (a dependency, a wait)
+    assert tick.run() == []
+    assert stored(tick) == []
+
+
+def test_a_closed_card_only_the_store_holds_is_dropped_by_the_real_sweep_of_the_tick(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick)
+    queue_store.Store(queue_store.path_of(tick.controls_file)).add('card', 'a', 9, {'origin': queue_store.REACTION}, now=1.0)
+    tick.closed = {9}
+    tick.run(budget=0, real_sweep=True)
+    assert stored(tick) == []
+
+
+def test_a_card_a_reaction_queued_starts_though_the_sources_leave_cards_out_and_an_owner_s_card_does_not(tmp_path):
+    tick = Tick(tmp_path, {'a': {'sources': ['pr_fix']}}, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 1})
+    cli.queue_hooks(tick.controls_file)['enqueue'](tick.projects['a'], 'card', 5)
+    assert tick.run() == [('card', 'a', 5)]
+
+
+def test_a_card_the_owner_queued_and_a_reaction_enqueues_is_the_reaction_s(tmp_path):
+    tick = Tick(tmp_path, {'a': {'sources': ['pr_fix']}}, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 5})
+    cli.queue_hooks(tick.controls_file)['enqueue'](tick.projects['a'], 'card', 5)
+    assert len(queue_intents.load(queue_intents.of_machine(tick.controls_file))) == 1
+    assert tick.run() == [('card', 'a', 5)]
+
+
+def test_a_reaction_card_the_store_holds_takes_the_payload_of_the_source_and_starts(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 5})
+    queue_store.Store(queue_store.path_of(tick.controls_file)).add('card', 'a', 5, {'origin': queue_store.REACTION}, now=1.0)
+    assert tick.run() == [('card', 'a', 5)]
+    assert not tick.alarms
+
+
+def test_a_reaction_card_the_store_holds_waits_for_the_readiness_the_planner_reads(tmp_path):
+    tick = Tick(tmp_path, names=('a',))
+    queue(tick, {'kind': 'card', 'number': 5})
+    queue_store.Store(queue_store.path_of(tick.controls_file)).add('card', 'a', 5, {'origin': queue_store.REACTION}, now=1.0)
+    tick.ready = {5: []}
+    assert tick.run() == []
+    assert stored(tick) == []

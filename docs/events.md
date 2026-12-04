@@ -68,6 +68,29 @@ any other torn line: the inbox is read as bytes.
   nothing itself. An unreachable board emits nothing.
 - The effects a delivery repeats are checked first: `gh_open_pr` reuses the open PR of the branch, so a crash after the
   PR was opened and before the run stored it opens no second one.
+- Every handler evaluates the project's `[[reactions]]` (see below) after finding the run; the bodies named by the actions
+  are the ones above: `deliver` (`board.task_done`), `resume` (`run.resume`), `sync` (`reconcile.subject`), `follow_pr`
+  (a merged PR of the run ends it `MERGED` and moves its card; an open PR has no outcome, so nothing else of the watch
+  runs: the move to a newer release is `retarget`, the roles of `merge.after_merge` are `start_role`, the run's next
+  resume does what is owed), `retarget` (the move of the PR to the newest release, nothing else), `start_role` (the
+  next role of `merge.after_merge`), `decline` (a run whose PR is open ends `DECLINED`), `cleanup` (the worktree of an
+  ended run is removed), `enqueue(kind)` (the project's queue gets an entry of the kind for the event's PR, or the
+  run's card. A card goes into the owner's queue once, marked as the reaction's (the project's `queue.sources` keep it), and is planned and started like any queued card; another kind is
+  an entry of the queue store marked as the reaction's, so the sync of the queue's sources keeps it until it starts),
+  `dequeue` (the queue entry of the event leaves the queue store and the owner's queue) and `record` (the event is noted in `ignored_events`).
+  `board.task_done` first follows the route of a verdict (a role the head's reset started, a role after the merge); the
+  rows decide what that does not. `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed`, `pr.review_activity` and
+  `card.closed` have a handler that only reads the rows.
+- A PR event of the forge's poll names a PR and no run: its run is the one that holds the PR (one that is not over
+  before one that is). A PR no run holds changes nothing. A forge that does not answer about the run's PR raises in
+  the predicates `merged`, `merge_final` and `base_equals_head` (the event is retried), so nothing is decided from a
+  guess.
+- A queued entry whose card is closed in the tracker is read as `card.closed`: only the kinds that name one card
+  (`card`, by `number` or the store's `ref`) are asked; its row `dequeue` takes the entry out of the queue. A
+  `card.closed` event of the tracker poll names the card: `dequeue` finds its entries in the owner's queue and in the queue store and drops them from
+  both (a reservation stays), and drops nothing when the card is not queued. Every dispatch (the tick, `kanban sweep`, `kanban deliver`, `events run`) is given the
+  queue; an action with no queue to act on raises, and the event is retried. An action that raises leaves the event for
+  the inbox's retry.
 - Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
   not retried by the inbox: the next `reconcile.subject` of the run emits `run.resume` again.
 
@@ -97,7 +120,7 @@ Predicates: `unanswered_threads(min:int)` open review threads whose last comment
 `live_run(kind:str)` a run of that kind is not over for the subject; `status_is(name:str)` the card's status equals the
 project's named status; `merged` the run's PR is merged; `merge_final` the merge was made by this run and no stacked merge
 is owed; `card_has_new_pr` the event's PR is not yet held by any run of the card; `base_equals_head` the PR's base and
-head commits are equal (nothing to merge); `human_change` the journal judged the card's last status change as made by a
+head commits are equal (nothing to merge; `origin/<base>` is read in the project clone); `human_change` the journal judged the card's last status change as made by a
 human.
 
 Actions (each does its named operation and chooses nothing): `deliver`, `record`, `follow_pr`, `decline`,

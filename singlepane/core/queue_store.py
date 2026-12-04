@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable
 
 STATES = ("queued", "ignored", "running", "done", "failed")
+REACTION = "reaction"       # `payload.origin` of an entry the action `enqueue` of a reaction added
 
 
 class QueueError(Exception):
@@ -142,9 +143,10 @@ class Store:
         """Makes the entries of `project` of the given `kinds` those a source lists now. `wanted` is
         `[(kind, ref, payload)]` in the source's order. A queued, done or failed entry the source does not list leaves,
         a done or failed one is forgotten even when it is listed (the source says the work is open again), a queued one
-        that stays keeps its `added_at`; a reservation, an ignored entry and every other project's entries are not
-        touched. The queued entries of the project follow the source's order after the others. Returns the entries
-        that are queued for the project."""
+        that stays keeps its `added_at`; a queued entry a reaction added (`origin` REACTION) that is not a card is not the
+        source's and stays as it is, but the source listing it takes it over (its payload replaces the reaction's); a reservation, an ignored entry and every other
+        project's entries are not touched. The queued entries of the project follow the source's order after the
+        others. Returns the entries that are queued for the project: the reaction's first, then the source's."""
         kinds = tuple(kind for kind in kinds if kind in KINDS and not KINDS[kind].intent)
 
         def change(entries):
@@ -153,10 +155,16 @@ class Store:
                 if kind not in KINDS or KINDS[kind].intent or not KINDS[kind].valid_ref(ref):
                     raise QueueError(f"{ref!r} is not a reference of kind {kind}")
                 wanted_ids[f"{kind}:{project}:{ref}"] = (kind, ref, payload)
-            managed = lambda e: e["project"] == project and e["kind"] in kinds
+            # an entry a reaction queued (`payload.origin`) stays until it starts or is dropped, unless the source lists it
+            # too (then the source's entry wins: its payload replaces the reaction's) or it is a card (a card is startable
+            # only as the planner reads it, so only the source keeps one)
+            own = lambda e: e["project"] == project and e["kind"] in kinds
+            reacted = lambda e: (e["state"] == "queued" and e["kind"] != "card" and e["id"] not in wanted_ids
+                                 and (e.get("payload") or {}).get("origin") == REACTION)
+            managed = lambda e: own(e) and not reacted(e)
             old = {e["id"]: e for e in entries if managed(e) and e["state"] == "queued"}
             others = [e for e in entries if not (managed(e) and e["state"] in ("queued", "done", "failed"))]
-            held = {e["id"] for e in others if managed(e)}
+            held = {e["id"] for e in others if own(e)}
             queued = []
             for entry_id, (kind, ref, payload) in wanted_ids.items():
                 if entry_id in held:
@@ -169,34 +177,56 @@ class Store:
                 else:
                     entry["payload"] = payload or {}
                 queued.append(entry)
+            reaction = [e for e in others if own(e) and reacted(e)]
             entries[:] = others + queued
-            return [dict(e) for e in queued]
+            return [dict(e) for e in reaction + queued]
         return self._change(change)
 
     def intents(self):
         """The owner's intents, in the owner's order."""
         return [e for e in self.entries() if _is_intent(e)]
 
-    def set_intents(self, wanted, *, now):
-        """Makes the owner's intents exactly `wanted`, `[(kind, project, ref)]` of intent kinds in the owner's order. An
-        intent that stays keeps its entry; the other entries are not touched. Returns the intents."""
+    @staticmethod
+    def _intent_order(wanted):
         order = []
-        for kind, project, ref in wanted:
+        for kind, project, ref, *payload in wanted:
             if kind not in KINDS or not KINDS[kind].intent or not isinstance(project, str) or not project \
                     or not KINDS[kind].valid_ref(ref):
                 raise QueueError(f"{ref!r} is not an intent of kind {kind} in project {project!r}")
-            order.append((f"{kind}:{project}:{ref}", kind, project, ref))
+            order.append((f"{kind}:{project}:{ref}", kind, project, ref, payload[0] if payload else None))
         if len({key for key, *_ in order}) != len(order):
             raise QueueError("an intent is listed twice")
+        return order
 
+    @staticmethod
+    def _replace_intents(entries, order, now):
+        held = {e["id"]: e for e in entries if _is_intent(e)}
+        intents = []
+        for key, kind, project, ref, payload in order:
+            entry = held.get(key)
+            if entry is None:
+                entry = {"id": key, "kind": kind, "project": project, "ref": ref, "payload": payload or {},
+                         "state": "queued", "added_at": now, "attempts": 0, "run": None, "reserved_at": None,
+                         "token": None}
+            elif payload is not None and entry.get("payload") != payload:
+                entry = {**entry, "payload": payload}
+            intents.append(entry)
+        entries[:] = [e for e in entries if not _is_intent(e)] + intents
+        return [dict(e) for e in intents]
+
+    def set_intents(self, wanted, *, now):
+        """Makes the owner's intents exactly `wanted`, `[(kind, project, ref)]` of intent kinds in the owner's order; a
+        fourth element is the intent's payload (`origin` REACTION for a card a reaction asked for). An intent that stays
+        keeps its entry; the other entries are not touched. Returns the intents."""
+        order = self._intent_order(wanted)
+        return self._change(lambda entries: self._replace_intents(entries, order, now))
+
+    def edit_intents(self, edit, *, now):
+        """`set_intents` of what `edit(intents)` returns, `intents` being the owner's intents as they stand under the
+        lock: a change that depends on the queue is not interleaved with another process's. Returns the intents."""
         def change(entries):
-            held = {e["id"]: e for e in entries if _is_intent(e)}
-            intents = [held.get(key) or {"id": key, "kind": kind, "project": project, "ref": ref, "payload": {},
-                                         "state": "queued", "added_at": now, "attempts": 0, "run": None,
-                                         "reserved_at": None, "token": None}
-                       for key, kind, project, ref in order]
-            entries[:] = [e for e in entries if not _is_intent(e)] + intents
-            return [dict(e) for e in intents]
+            wanted = edit([dict(e) for e in entries if _is_intent(e)])
+            return self._replace_intents(entries, self._intent_order(wanted), now)
         return self._change(change)
 
     def restore_intents(self, kept):
@@ -271,6 +301,17 @@ class Store:
                 raise QueueError(f"{entry_id} is {entry['state']}, not {' or '.join(allowed)}")
             entry["state"] = state
             return dict(entry)
+        return self._change(change)
+
+    def drop(self, entry_id):
+        """Takes a queued, ignored or failed entry out of the store: the entry, or None when there is none to take. A
+        reservation is a running dispatcher's and a done entry is history: both stay."""
+        def change(entries):
+            found = next((e for e in entries if e["id"] == entry_id), None)
+            if found is None or found["state"] in ("running", "done"):
+                return None
+            entries.remove(found)
+            return dict(found)
         return self._change(change)
 
     def ignore(self, entry_id):

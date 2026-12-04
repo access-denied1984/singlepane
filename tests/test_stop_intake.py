@@ -176,6 +176,21 @@ class Leftovers(Base):
         self.assertEqual(owner_stop.unblock_leftovers(board, self.controls), [])
         self.assertEqual(board.calls, [])
 
+    def test_a_change_made_while_the_board_is_asked_survives_the_rewrite(self):
+        self.stored()
+        board = Board({"t_a": ("blocked", REASON), "t_b": ("blocked", "a question"), "t_c": ("running", None)})
+        asked = board.__call__
+
+        def enqueue_meanwhile(*args):
+            result = asked(*args)
+            if args[0] == "unblock":
+                controls.update(self.controls, jobs={"stack_sync": False})
+            return result
+        owner_stop.unblock_leftovers(enqueue_meanwhile, self.controls)
+        stored = json.loads(self.controls.read_text())
+        self.assertFalse(stored["jobs"]["stack_sync"])
+        self.assertNotIn("stopped", stored)
+
     def test_a_task_the_board_cannot_be_asked_about_is_kept_for_the_next_pass(self):
         self.stored()
         board = Board({"t_a": ("blocked", REASON), "t_b": ("blocked", "a question")})   # t_c is unknown: show raises

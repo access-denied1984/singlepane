@@ -15,11 +15,13 @@ def place(controls_path, project, number, placement, current):
     if placement == "none":
         return
     store = queue_intents.of_machine(controls_path)
-    queue = queue_intents.load(store)
-    if any(e["kind"] == "card" and e["project"] == project and e["number"] == number for e in queue):
-        return
     entry = {"kind": "card", "project": project, "number": number}
-    at = next((i + 1 for i, e in enumerate(queue)
-               if placement == "after_current" and e["kind"] == "card" and e["project"] == project
-               and e["number"] == current), len(queue))
-    queue_intents.save(store, [*queue[:at], entry, *queue[at:]], now=time.time())
+
+    def inserted(queue):      # read under the store's lock, so a parallel enqueue or place is not overwritten
+        if any(e["kind"] == "card" and e["project"] == project and e["number"] == number for e in queue):
+            return queue
+        at = next((i + 1 for i, e in enumerate(queue)
+                   if placement == "after_current" and e["kind"] == "card" and e["project"] == project
+                   and e["number"] == current), len(queue))
+        return [*queue[:at], entry, *queue[at:]]
+    queue_intents.update(store, inserted, now=time.time())

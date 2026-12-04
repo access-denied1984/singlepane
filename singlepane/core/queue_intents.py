@@ -23,7 +23,10 @@ def of_machine(controls_file):
 
 def as_entry(stored):
     if OWNED[stored["kind"]] == "card":
-        return {"kind": "card", "project": stored["project"], "number": stored["ref"]}
+        entry = {"kind": "card", "project": stored["project"], "number": stored["ref"]}
+        if (stored.get("payload") or {}).get("origin") == queue_store.REACTION:
+            entry["origin"] = queue_store.REACTION      # a reaction asked for the card: the project's `sources` do not drop it
+        return entry
     return {"kind": "epic", "project": stored["project"], "name": stored["ref"]}
 
 
@@ -36,12 +39,32 @@ def load(store):
     return [as_entry(e) for e in store.intents()]
 
 
+def _wanted(queue):
+    entries = list(controls.check_queue(queue))
+    return entries, [(STORED[e["kind"]], e["project"], ref_of(e), {"origin": e["origin"]} if "origin" in e else {})
+                     for e in entries]
+
+
 def save(store, queue, *, now):
     """Makes the owner's queue `queue` (validated like the desktop tab's change: `controls.check_queue`); a bad one
     writes nothing."""
-    entries = list(controls.check_queue(queue))
-    store.set_intents([(STORED[e["kind"]], e["project"], ref_of(e)) for e in entries], now=now)
+    entries, wanted = _wanted(queue)
+    store.set_intents(wanted, now=now)
     return entries
+
+
+def update(store, change, *, now):
+    """Makes the owner's queue `change(queue)`, `queue` being read under the store's lock: a change that depends on the
+    queue (an entry added behind another, a closed card taken out) does not overwrite what another process changed
+    meanwhile. Returns the new queue."""
+    out = []
+
+    def edit(intents):
+        entries, wanted = _wanted(change([as_entry(e) for e in intents]))
+        out[:] = entries
+        return wanted
+    store.edit_intents(edit, now=now)
+    return out
 
 
 def drop(store, entry):
