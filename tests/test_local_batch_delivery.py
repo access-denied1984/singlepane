@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import batch_delivery, qa_step, handoff, local_delivery  # noqa: E402
+from singlepane.core import batch_delivery, qa_step, handoff, local_delivery, group_delivery  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 
 BRANCH = "batch/q-1"
@@ -170,7 +170,7 @@ class RetirementCheckpoint(BatchCase):
 
         self.both_in_batch()
         tree = self.repo / ".worktrees" / "two"
-        state_dir = batch_delivery.common_dir(self.repo) / "harness"
+        state_dir = group_delivery.common_dir(self.repo) / "harness"
         project = SimpleNamespace(repo=self.repo, key="acme", allocations="https://allocation.test")
         scenario = "Восстановить данные до удаления."
         port = SimpleNamespace(checkpoint=lambda number: scenario)
@@ -224,7 +224,7 @@ class RetirementCheckpoint(BatchCase):
         self.assertFalse(checkpoint.retirement_review(review, "worker", base, head))
         self.assertFalse(checkpoint.retirement_review(review, "reviewer", base, "changed head"))
         advanced = self.integrate(self.task("unrelated", 9, path="README.md", text="next\n"), 9)
-        state_dir = batch_delivery.common_dir(self.repo) / "harness"
+        state_dir = group_delivery.common_dir(self.repo) / "harness"
         project = SimpleNamespace(repo=self.repo, key="acme", commit_author=self.identity, utc=True)
         run = {"id": "acme-2", "ref": "ACME-2", "title": "Retirement", "phase": "RUNNING", "number": 2,
                "worktree": str(candidate), "target": "master", "retirement_base": base,
@@ -273,14 +273,14 @@ class IntegrateMember(BatchCase):
         self.assertEqual(git(self.repo, "log", "-1", "--format=%an <%ae>", merge), self.identity)
         self.assertEqual(self.ref("master"), master)
         self.assertEqual((self.status(1), self.port.cards[1]["holder"], self.port.writes), ("in-progress", EXECUTOR, []))
-        self.assertTrue(batch_delivery.in_batch(self.repo, BRANCH, "master", "B.1 #1"))
-        self.assertFalse(batch_delivery.in_batch(self.repo, BRANCH, "master", "B.2 #2"))
+        self.assertTrue(group_delivery.in_batch(self.repo, BRANCH, "master", "B.1 #1"))
+        self.assertFalse(group_delivery.in_batch(self.repo, BRANCH, "master", "B.2 #2"))
         self.assertEqual(git(self.origin, "for-each-ref", "--format=%(refname) %(objectname)"), self.origin_refs)
 
     def test_a_task_of_another_batch_is_refused_and_nothing_moves(self):
         tree = self.task("foreign", 9)
         before = self.ref()
-        with self.assertRaises(batch_delivery.Foreign):
+        with self.assertRaises(group_delivery.Foreign):
             self.integrate(tree, 9)
         self.assertEqual((self.ref(), self.port.writes), (before, []))
 
@@ -288,13 +288,13 @@ class IntegrateMember(BatchCase):
         tree = self.task("one", 1)
         self.port.branch = "batch/other-2"
         before = self.ref()
-        with self.assertRaises(batch_delivery.Foreign):
+        with self.assertRaises(group_delivery.Foreign):
             self.integrate(tree, 1)
         self.assertEqual((self.ref(), self.port.writes), (before, []))
 
     def test_the_check_task_is_not_merged_as_a_task(self):
         tree = self.task("qa", 3)
-        with self.assertRaises(batch_delivery.Foreign):
+        with self.assertRaises(group_delivery.Foreign):
             self.integrate(tree, 3)
 
     def test_the_ref_that_is_not_the_expected_head_is_a_conflict_and_nothing_changes(self):
@@ -302,7 +302,7 @@ class IntegrateMember(BatchCase):
         stale = self.ref()
         self.integrate(self.task("two", 2, path="y.py", text="y = 2\n"), 2)
         moved = self.ref()
-        with self.assertRaises(batch_delivery.RefMoved):
+        with self.assertRaises(group_delivery.RefMoved):
             self.integrate(tree, 1, expected=stale)
         self.assertEqual(self.ref(), moved)
         self.assertEqual(self.status(1), "in-progress")
@@ -320,7 +320,7 @@ class IntegrateMember(BatchCase):
 
         from unittest import mock
         with mock.patch.object(batch_delivery.subprocess, "run", racing):
-            with self.assertRaises(batch_delivery.RefMoved):
+            with self.assertRaises(group_delivery.RefMoved):
                 self.integrate(tree, 1)
         self.assertEqual(self.ref(), git(other, "rev-parse", "HEAD"))
         self.assertEqual(self.status(1), "in-progress")
@@ -329,7 +329,7 @@ class IntegrateMember(BatchCase):
         tree = self.task("one", 1)
         self.integrate(self.task("two", 2, path="y.py", text="y = 2\n"), 2)
         before = self.ref()
-        with self.assertRaises(batch_delivery.Stale):
+        with self.assertRaises(group_delivery.Stale):
             self.integrate(tree, 1)
         self.assertEqual((self.ref(), self.status(1)), (before, "in-progress"))
         git(tree, *ID, "merge", "-q", "-m", "Merge the batch\n\nTask: B.1 #1", BRANCH)
@@ -339,13 +339,13 @@ class IntegrateMember(BatchCase):
     def test_a_dirty_task_worktree_is_not_merged(self):
         tree = self.task("one", 1)
         (tree / "x.py").write_text("dirty\n")
-        with self.assertRaises(batch_delivery.Refused):
+        with self.assertRaises(group_delivery.Refused):
             self.integrate(tree, 1)
 
     def test_a_commit_without_the_tasks_trailer_is_not_merged(self):
         tree = self.task("one", 1, ref="B.2 #2")
         before = self.ref()
-        with self.assertRaises(batch_delivery.Refused):
+        with self.assertRaises(group_delivery.Refused):
             self.integrate(tree, 1)
         self.assertEqual(self.ref(), before)
 
@@ -354,7 +354,7 @@ class IntegrateMember(BatchCase):
         tree = self.task("late", 1, path="x.py", text="x = 3\n")
         self.checker()
         before = self.ref()
-        with self.assertRaises(batch_delivery.CheckerOpen):
+        with self.assertRaises(group_delivery.CheckerOpen):
             self.integrate(tree, 1)
         self.assertEqual(self.ref(), before)
 
@@ -363,7 +363,7 @@ class IntegrateMember(BatchCase):
         common = Path(git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
         before = self.ref()
         with local_delivery.exclusive(common / "integration.lock", 1):
-            with self.assertRaises(batch_delivery.Waiting):
+            with self.assertRaises(group_delivery.Waiting):
                 self.integrate(tree, 1)
         self.assertEqual((self.ref(), self.status(1)), (before, "in-progress"))
 
@@ -378,7 +378,7 @@ class IntegrateMember(BatchCase):
 class Checker(BatchCase):
     def test_the_checker_is_not_taken_before_the_others_are_in_batch(self):
         self.integrate(self.task("one", 1), 1)
-        with self.assertRaises(batch_delivery.NotReady) as stopped:
+        with self.assertRaises(group_delivery.NotReady) as stopped:
             self.checker()
         self.assertIn("B.2", str(stopped.exception))
         self.assertFalse((self.repo / ".worktrees" / "qa").exists())
@@ -396,14 +396,14 @@ class Checker(BatchCase):
 
     def test_only_the_last_card_of_the_queue_is_the_checker(self):
         self.both_in_batch()
-        with self.assertRaises(batch_delivery.Foreign):
+        with self.assertRaises(group_delivery.Foreign):
             batch_delivery.open_checker(self.repo, self.port, 2, self.repo / ".worktrees" / "c2", branch=BRANCH,
                                          target="master")
 
     def test_a_second_checker_worktree_is_refused_by_git_and_leaves_one(self):
         self.both_in_batch()
         self.checker()
-        with self.assertRaises(batch_delivery.CheckerOpen):
+        with self.assertRaises(group_delivery.CheckerOpen):
             batch_delivery.open_checker(self.repo, self.port, 3, self.repo / ".worktrees" / "c2", branch=BRANCH,
                                          target="master")
 
@@ -457,7 +457,7 @@ class Deliver(BatchCase):
         self.port.cards[2].update(open=False, holder=None)
         tree = self.checker()
         self.port.cards[2].update(open=True)      # a member closed meanwhile is open again and was never merged in
-        with self.assertRaises(batch_delivery.NotReady):
+        with self.assertRaises(group_delivery.NotReady):
             self.deliver(tree)
         self.assertEqual(self.tests_run, [])
 
@@ -465,7 +465,7 @@ class Deliver(BatchCase):
         self.all_live_none()
         self.both_in_batch()
         git(self.repo, "worktree", "add", "-q", "-b", "task/elsewhere", str(self.repo / ".worktrees" / "e"), "master")
-        with self.assertRaises(batch_delivery.Foreign):
+        with self.assertRaises(group_delivery.Foreign):
             self.deliver(self.repo / ".worktrees" / "e")
         self.assertEqual(self.tests_run, [])
 
@@ -481,7 +481,7 @@ class Deliver(BatchCase):
             git(path, *ID, "commit", "-q", "-m", "fix\n\nTask: B.3 #3")
             return True
 
-        with self.assertRaises(batch_delivery.Stale):
+        with self.assertRaises(group_delivery.Stale):
             self.deliver(tree, run_tests=moving)
         self.assertEqual((self.ref("master"), self.port.dropped), (master, 0))
 
@@ -496,7 +496,7 @@ class Deliver(BatchCase):
             git(self.repo, "update-ref", f"refs/heads/{BRANCH}", git(self.repo, "rev-parse", "side"))
             return True
 
-        with self.assertRaises(batch_delivery.Stale):
+        with self.assertRaises(group_delivery.Stale):
             self.deliver(tree, run_tests=tests)
         self.assertEqual(self.ref("master"), master)
 
@@ -505,11 +505,11 @@ class Deliver(BatchCase):
         self.both_in_batch()
         tree = self.checker()
         (self.repo / "stray.txt").write_text("x")
-        with self.assertRaises(batch_delivery.Waiting):
+        with self.assertRaises(group_delivery.Waiting):
             self.deliver(tree)
         (self.repo / "stray.txt").unlink()
         git(self.repo, "checkout", "-q", "-b", "elsewhere")
-        with self.assertRaises(batch_delivery.Waiting):
+        with self.assertRaises(group_delivery.Waiting):
             self.deliver(tree)
         git(self.repo, "checkout", "-q", "master")
         self.assertEqual(self.merges("master"), [])
@@ -611,7 +611,7 @@ class Deliver(BatchCase):
         self.check.says(head, "before")
         self.master_goes_ahead("server/other.py")           # the tested head never met this change
         master = self.ref("master")
-        with self.assertRaises(batch_delivery.Stale) as stopped:
+        with self.assertRaises(group_delivery.Stale) as stopped:
             self.deliver(tree)
         self.assertIn("server/other.py", str(stopped.exception))
         self.assertEqual((self.ref("master"), self.merges("master"), self.port.dropped), (master, [], 0))
@@ -637,7 +637,7 @@ class Deliver(BatchCase):
         tree = self.before_the_merge()
         master = self.ref("master")
         self.check.says(self.ref(), "before", sha="0" * 40)         # the QA reports a head that is not this one
-        with self.assertRaises(batch_delivery.Stale):
+        with self.assertRaises(group_delivery.Stale):
             self.deliver(tree)
         self.assertEqual((self.merges("master"), self.ref("master")), ([], master))
 
@@ -645,7 +645,7 @@ class Deliver(BatchCase):
         tree = self.before_the_merge()
         head = self.ref()
         self.check.answers[(head, "before")] = qa_step.Verdict(head, "after", "pass", "x")
-        with self.assertRaises(batch_delivery.Stale):
+        with self.assertRaises(group_delivery.Stale):
             self.deliver(tree)
         self.assertEqual(self.merges("master"), [])
 
@@ -662,7 +662,7 @@ class Deliver(BatchCase):
             git(tree, *ID, "commit", "-q", "-m", "fix\n\nTask: B.3 #3")
             return out
 
-        with self.assertRaises(batch_delivery.Stale):
+        with self.assertRaises(group_delivery.Stale):
             self.deliver(tree, qa=moving)
         self.assertEqual(self.merges("master"), [])
         self.assertNotEqual(self.ref(), old)
@@ -697,13 +697,13 @@ class Deliver(BatchCase):
         self.port.cards[2].update(open=False, holder=None)
         tree = self.checker()
         self.port.cards[2].update(open=True)
-        with self.assertRaises(batch_delivery.NotReady):
+        with self.assertRaises(group_delivery.NotReady):
             self.deliver(tree)
         self.assertEqual((self.check.calls, self.tests_run), ([], []))
 
     def test_the_check_is_not_asked_for_a_card_of_another_batch(self):
         tree = self.before_the_merge()
-        with self.assertRaises(batch_delivery.Foreign):
+        with self.assertRaises(group_delivery.Foreign):
             batch_delivery.deliver(self.repo, self.port, 9, branch=BRANCH, target="master", worktree=tree,
                                    executor=EXECUTOR, run_tests=lambda p: True, qa=self.check, gate=self.gate,
                                    deliveries=TABLE)
@@ -810,7 +810,7 @@ class Deliver(BatchCase):
     def test_nothing_here_ever_marks_a_check_done_that_was_not_brought_for_this_head(self):
         tree, head = self.merged_after_the_gate()
         self.check.says(head, "after", sha="1" * 40)
-        with self.assertRaises(batch_delivery.Stale):
+        with self.assertRaises(group_delivery.Stale):
             self.deliver(tree)
         self.assertNotIn("merged", [w[1] for w in self.port.writes])
 
@@ -862,7 +862,7 @@ class FinalizeThroughTheCaller(BatchCase):
         self.both_in_batch()
         tree = self.checker()
         self.head = self.ref()
-        self.state_dir = batch_delivery.common_dir(self.repo) / "harness"
+        self.state_dir = group_delivery.common_dir(self.repo) / "harness"
         self.project = config.Project(name="acme", repo=self.repo, key="acme", commit_author=self.identity, utc=True,
                                       deliveries=TABLE)
         # the first member of the batch has a scenario of its own, so the check task's finalization runs; it holds no lease

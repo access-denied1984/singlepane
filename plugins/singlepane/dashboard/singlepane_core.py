@@ -131,6 +131,46 @@ def tracker_args(project, what):
     return ["tracker", what, project]
 
 
+HISTORY_KINDS = ("task", "review")
+CURSOR = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
+
+
+def history_args(kind, project, ref, after=None, limit=None, question=None):
+    """`history <kind> <project> <ref>` with the page, cursor and question: a read-only command. Every value is checked
+    here and passed as one `--name=value` argument, so nothing else reaches the command line."""
+    if kind not in HISTORY_KINDS:
+        raise ValueError(f"kind is one of {', '.join(HISTORY_KINDS)}")
+    if not (isinstance(project, str) and PROJECT.match(project)):
+        raise ValueError("a project name")
+    if not (isinstance(ref, str) and ref.isascii() and ref.isdigit()):
+        raise ValueError("a card or PR number")
+    args = ["history", kind, project, ref]
+    if after is not None:
+        if not (isinstance(after, str) and CURSOR.match(after)):
+            raise ValueError("a cursor as the history gave it")
+        args.append(f"--after={after}")
+    if limit is not None:
+        if not (str(limit).isascii() and str(limit).isdigit() and 1 <= int(limit) <= 200):
+            raise ValueError("a limit from 1 to 200")
+        args.append(f"--limit={int(limit)}")
+    if question is not None:
+        if not (isinstance(question, str) and 0 < len(question) <= 300 and question.isprintable()):
+            raise ValueError("a question id as the history gave it")
+        args.append(f"--question={question}")
+    return args
+
+
+def discussion_args(kind, project, ref):
+    """`discussion <kind> <project> <ref>`: the draft of a discussion with an orchestrator, a read-only command."""
+    if kind not in HISTORY_KINDS:
+        raise ValueError(f"kind is one of {', '.join(HISTORY_KINDS)}")
+    if not (isinstance(project, str) and PROJECT.match(project)):
+        raise ValueError("a project name")
+    if not (isinstance(ref, str) and ref.isascii() and ref.isdigit()):
+        raise ValueError("a card or PR number")
+    return ["discussion", kind, project, ref]
+
+
 def command(harness, args, timeout=30):
     """A short command for a button (mode switch): (ok, output). Run it off the event loop."""
     return act(harness, *args, timeout=timeout)

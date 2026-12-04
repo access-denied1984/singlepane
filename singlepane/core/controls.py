@@ -155,7 +155,7 @@ def check_policy(policy):
 
 
 @contextmanager
-def _locked(path):
+def locked(path):
     """An exclusive `flock` beside the file: the read, the change and the write of one update are not interleaved with
     another process's."""
     path = Path(path)
@@ -171,7 +171,7 @@ def _locked(path):
 def update(path, *, queue=None, jobs=None, approvals=None, skip=None, policy=None, project=None, reset=None, max_active=None):
     """Validates the change, merges it into the file and writes it atomically under a lock shared by every writer; a bad
     value writes nothing. `queue` may be a function of the queue read under the lock (a change that depends on it)."""
-    with _locked(path):
+    with locked(path):
         return _update(path, queue=queue, jobs=jobs, approvals=approvals, skip=skip, policy=policy,
                        project=project, reset=reset, max_active=max_active)
 
