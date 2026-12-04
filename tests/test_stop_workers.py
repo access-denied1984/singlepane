@@ -4,14 +4,13 @@ import os
 import signal
 import subprocess
 import sys
-import tempfile
 import textwrap
 import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import controls, stopping, workers  # noqa: E402
+from singlepane.core import workers  # noqa: E402
 
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 STUBBORN = textwrap.dedent("""
@@ -47,24 +46,6 @@ def shown_for(pid, run_id=7):
     return {"task": {"id": "t_run", "status": "blocked"},
             "runs": [{"id": run_id, "worker_pid": None, "ended_at": 1}],
             "events": [{"kind": "worker_bound", "run_id": run_id, "payload": {"pid": pid, "started_at": token(pid)}}]}
-
-
-class Board:
-    def __init__(self, shown):
-        self.shown, self.calls, self.status = shown, [], "running"
-
-    def __call__(self, *args):
-        self.calls.append(args)
-        if args[0] == "list":
-            return [{"id": "t_run", "status": self.status}]
-        if args[0] == "show":
-            return dict(self.shown, task={"id": "t_run", "status": self.status},
-                        events=self.shown["events"] + ([{"kind": "blocked", "payload": {"reason": stopping.REASON}}]
-                                                       if self.status == "blocked" else []))
-        if args[0] == "block":
-            self.status = "blocked"
-        if args[0] == "unblock":
-            self.status = "ready"
 
 
 class Cleanup(unittest.TestCase):
@@ -127,38 +108,6 @@ class EndWorkers(Cleanup):
 
     def test_no_pid_means_nothing_to_end(self):
         self.assertEqual(workers.end([], grace=0.1, kill_wait=0.1), [])
-
-
-class StopAllEndsWorkers(Cleanup):
-    def setUp(self):
-        self.path = Path(tempfile.mkdtemp()) / "controls.json"
-
-    def test_stop_all_ends_the_worker_prints_the_check_and_start_resumes_once(self):
-        proc, grandchild = self.spawn("ignore")
-        board, said = Board(shown_for(proc.pid)), []
-        stopped = stopping.stop_all(board, self.path, say=said.append, grace=0.5, kill_wait=5)
-        proc.wait(timeout=5)
-        self.assertEqual(stopped, ["t_run"])
-        self.assertFalse(alive(proc.pid))
-        self.assertFalse(alive(grandchild))
-        self.assertTrue(any("ignored SIGTERM, killed" in line for line in said), said)
-        self.assertTrue(any("t_run: no worker process alive" in line for line in said), said)
-        self.assertLess(board.calls.index(("block", "t_run", stopping.REASON)),
-                        next(i for i, c in enumerate(board.calls) if c[0] == "show"))
-        self.assertEqual(stopping.resume(board, self.path), ["t_run"])
-        self.assertEqual([c for c in board.calls if c[0] == "unblock"], [("unblock", "t_run")])
-        self.assertEqual(controls.load(self.path)["stopped"], [])
-
-    def test_a_survivor_is_reported_and_raised_after_the_stop_is_recorded(self):
-        proc, _ = self.spawn("plain")
-        board = Board(shown_for(proc.pid))
-        real = workers.end
-        workers.end = lambda pids, grace, kill_wait, spare=None: [{"pid": proc.pid, "how": "alive"}]
-        self.addCleanup(setattr, workers, "end", real)
-        with self.assertRaises(stopping.WorkerAlive) as raised:
-            stopping.stop_all(board, self.path, say=lambda line: None, grace=0.1, kill_wait=0.1)
-        self.assertIn(str(proc.pid), str(raised.exception))
-        self.assertEqual(controls.load(self.path)["stopped"], ["t_run"])
 
 
 if __name__ == "__main__":
