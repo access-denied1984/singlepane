@@ -143,7 +143,7 @@ def rehearse(api, token_file, work):
         return done.returncode, done.stdout, done.stderr
 
     def plan(numbers):
-        (work / "controls.json").write_text(json.dumps({"queue": [
+        harness("controls", "set", json.dumps({"queue": [
             {"kind": "card", "project": "sandbox", "number": n} for n in numbers]}))
         code, out, err = harness("tick", "--dry-run", "--json")
         found = json.loads(out.strip().splitlines()[-1]) if code == 0 and out.strip() else {"queue": [], "waiting": []}

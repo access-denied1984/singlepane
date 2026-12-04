@@ -1042,7 +1042,9 @@ class Tick(unittest.TestCase):
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
         controls_file, mode = work / "controls.json", work / "mode.json"
         (work / "state").mkdir()
-        controls.update(controls_file, queue=[{"kind": "card", "project": "p", "number": n} for n in (1, 2)],
+        from singlepane.core import queue_intents
+        queue_intents.save(queue_intents.of_machine(controls_file), [{"kind": "card", "project": "p", "number": n} for n in (1, 2)], now=0.0)
+        controls.update(controls_file,
                         jobs={"comments_to_me": True, "stack_sync": True})
         project = Project(name="p", repo=str(work), key="acme", delivery="local")
         machine = config.Machine({}, {}, None, {"p": project})

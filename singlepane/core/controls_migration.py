@@ -2,7 +2,7 @@
 
 What has a place today moves:
 
-    `queue`               -> the queue store's entries (`queue.json`), in the owner's order
+    `queue`               -> the queue store's intents (`queue.json`), in the owner's order
     `skip`                -> ignored entries of the store
     `policy.priority`     -> `[queue] kinds` (the machine's value in `[defaults.workflow.queue]`, a project's own in
                              `[projects.<name>.workflow.queue]` of the machine file)
@@ -23,7 +23,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import controls, queue_rule, queue_store
+from . import controls, queue_intents, queue_rule, queue_store
 
 MARKER = "controls-migrated.json"
 BACKUP = "controls-backup-"
@@ -139,7 +139,7 @@ def migrate(machine_path, *, now):
         raise controls.ControlsError("controls.json is not an object")
     entries = list(controls.check_queue(stored.get("queue") or []))
     skipped = controls.check_skip(stored.get("skip") or [])
-    wanted = [(e["kind"], e["project"], e["number"] if e["kind"] == "card" else e["name"]) for e in entries]
+    wanted = [(queue_intents.STORED[e["kind"]], e["project"], queue_intents.ref_of(e)) for e in entries]
     ignored = [("card", e["project"], e["number"]) for e in skipped]
     machine = config.load(machine_path)
     settings, kept = plan_settings(stored, machine)
@@ -175,9 +175,33 @@ def migrate(machine_path, *, now):
                 replace(queue_file, before_queue)
         report["status"] = "failed"
         return report
-    replace(marker, json.dumps({key: report[key] for key in ("backup", "queue", "ignored", "settings", "kept", "left")},
-                               ensure_ascii=False, indent=2).encode())
+    done = {key: report[key] for key in ("backup", "queue", "ignored", "settings", "kept", "left")}
+    done["intents"] = done["queue"]      # already intents of the store: `upgrade` has nothing to turn
+    replace(marker, json.dumps(done, ensure_ascii=False, indent=2).encode())
     return report
+
+
+def upgrade(where, store, *, now):
+    """A queue migrated before the owner's intents moved into the store sits there as startable `card`/`epic` entries,
+    which the plan sweeps. The first reader after the switch turns the marker's queue into intents (only while the store
+    holds none, so a later change of the owner stands) and notes it in the marker, which makes the step happen once."""
+    marker = Path(where) / MARKER
+    if not marker.exists():
+        return
+    try:
+        done = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(done, dict) or "intents" in done:
+        return
+    wanted, legacy = [], set()
+    for entry_id in done.get("queue") or []:
+        kind, project, ref = str(entry_id).split(":", 2)
+        legacy.add(entry_id)
+        wanted.append((queue_intents.STORED[kind], project, int(ref) if kind == "card" else ref))
+    store.import_intents(wanted, legacy, now=now)
+    replace(marker, json.dumps(dict(done, intents=[f"{k}:{p}:{r}" for k, p, r in wanted]), ensure_ascii=False,
+                               indent=2).encode())
 
 
 def verify(machine_path, store, wanted, ignored, settings, controls_file, controls_before):

@@ -6,7 +6,7 @@ generated files is finished by the project's `regenerate_on_conflict` commands f
 release is left alone unless GitHub needs it updated (behind a base that requires it, or in conflict).
 
 `git` is the work on the repository (RealGit; a fake in the tests); the state file remembers which PRs a worker
-has, so a conflict is handed over once.
+has and the head each had then, so a conflict is handed over once per head.
 """
 import fcntl
 import json
@@ -81,6 +81,8 @@ def run_pass(prs, git, notify, state_path, busy):
         if not behind:
             handed.pop(key, None)          # a worker's merge landed (or the base came back): free again
             continue
+        if key in handed and handed[key] != pr.get("headRefOid"):
+            del handed[key]                # the head moved since the hand-over: a new conflict is a new task
         if not needs(pr, behind, stacked=pr["baseRefName"] in ours) or key in handed:
             continue
         result, detail = git.merge_and_check(pr)
@@ -90,7 +92,7 @@ def run_pass(prs, git, notify, state_path, busy):
             notify(say("stack_sync", number=pr["number"], title=pr["title"], base=pr["baseRefName"]))
             continue
         git.start_task(pr, result, detail)
-        handed[key] = result
+        handed[key] = pr.get("headRefOid")       # the head the worker was handed
         done[pr["number"]] = "task"
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(handed))

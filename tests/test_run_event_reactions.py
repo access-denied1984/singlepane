@@ -425,28 +425,28 @@ class QueueEntries(Reacting):
         self.assertEqual(len(store.entries()), 1)
 
     def test_a_closed_card_leaves_the_queue_store_and_the_owner_s_queue(self):
-        from singlepane.core import controls
+        from singlepane.core import queue_intents
         controls_file = self.state_dir / "controls.json"
-        controls.update(controls_file, queue=[{"kind": "card", "project": "p", "number": 9},
-                                              {"kind": "card", "project": "p", "number": 8}])
         store = queue_store.Store(queue_store.path_of(controls_file))
+        queue_intents.save(queue_intents.of_machine(controls_file), [{"kind": "card", "project": "p", "number": 9},
+                                                                    {"kind": "card", "project": "p", "number": 8}], now=0.0)
         for number in (9, 8):
             store.add("card", "p", number, {"origin": queue_store.REACTION}, now=1.0)
         store.add("card", "q", 9, now=1.0)
         events.append(self.state_dir, events.event("poll", "card.closed", "p", "card:9", {"number": 9}))
         self.dispatch(self.handlers(**cli.queue_hooks(controls_file)).table())
-        self.assertEqual([e["id"] for e in store.entries()], ["card:p:8", "card:q:9"])
-        self.assertEqual([e["number"] for e in controls.load(controls_file)["queue"]], [8])
+        self.assertEqual([e["id"] for e in store.entries() if e["kind"] == "card"], ["card:p:8", "card:q:9"])
+        self.assertEqual([e["number"] for e in queue_intents.load(store)], [8])
 
     def test_a_closed_card_of_a_queue_entry_leaves_the_store_too(self):
-        from singlepane.core import controls
+        from singlepane.core import queue_intents
         controls_file = self.state_dir / "controls.json"
         entry = {"kind": "card", "project": "p", "number": 9}
-        controls.update(controls_file, queue=[entry])
         store = queue_store.Store(queue_store.path_of(controls_file))
+        queue_intents.save(queue_intents.of_machine(controls_file), [entry], now=0.0)
         store.add("card", "p", 9, {"number": 9}, now=1.0)
         self.reconcile(self.handlers(**{**cli.queue_hooks(controls_file), "entry_closed": lambda project, e: True}), entry)
-        self.assertEqual((store.entries(), controls.load(controls_file)["queue"]), ([], []))
+        self.assertEqual((store.entries(), queue_intents.load(store)), ([], []))
 
     def test_a_closed_card_that_holds_a_slot_keeps_its_reservation(self):
         controls_file = self.state_dir / "controls.json"

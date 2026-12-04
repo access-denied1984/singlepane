@@ -12,9 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane.core import stack_sync  # noqa: E402
 
 
-def pr(number, head, base, decision=None, state="BLOCKED"):
+def pr(number, head, base, decision=None, state="BLOCKED", oid=None):
     return {"number": number, "headRefName": head, "baseRefName": base, "reviewDecision": decision,
-            "mergeStateStatus": state, "isDraft": False, "title": f"PR {number}"}
+            "mergeStateStatus": state, "isDraft": False, "title": f"PR {number}", "headRefOid": oid}
 
 
 class Order(unittest.TestCase):
@@ -105,6 +105,15 @@ class Run(unittest.TestCase):
         self.run_once([pr(1, "a", "release", state="DIRTY")], git)
         self.run_once([pr(1, "a", "release", state="DIRTY")], git)
         self.assertEqual((git.pushed, git.tasks), ([], [(1, "conflict")]))
+
+    def test_a_conflict_after_the_head_moved_goes_to_a_worker_again(self):
+        # the worker's merge moved the head, then the base moved again before a pass saw the PR not behind
+        git = Git(behind={"a"}, conflicts={"a"})
+        self.run_once([pr(1, "a", "release", state="DIRTY", oid="h1")], git)
+        self.run_once([pr(1, "a", "release", state="DIRTY", oid="h1")], git)
+        self.assertEqual(git.tasks, [(1, "conflict")])
+        self.run_once([pr(1, "a", "release", state="DIRTY", oid="h2")], git)
+        self.assertEqual(git.tasks, [(1, "conflict"), (1, "conflict")])
 
     def test_a_failed_check_after_the_merge_goes_to_a_worker_and_nothing_is_pushed(self):
         git = Git(behind={"a"}, failing={"a"})

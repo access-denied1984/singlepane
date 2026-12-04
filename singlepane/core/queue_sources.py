@@ -31,22 +31,6 @@ class PrFixSource:
         return [Detection("pr_fix", self.project, number) for number in self.numbers()]
 
 
-class ControlsSource:
-    """The cards and epics of the owner's queue in `controls.json` (`controls.load(...)["queue"]`)."""
-
-    def __init__(self, queue):
-        self.queue = queue
-
-    def detect(self):
-        found = []
-        for entry in self.queue:
-            if entry["kind"] == "card":
-                found.append(Detection("card", entry["project"], entry["number"]))
-            elif entry["kind"] == "epic":
-                found.append(Detection("epic", entry["project"], entry["name"]))
-        return found
-
-
 class ColleagueReviewSource:
     """The pull requests of colleagues that ask the owner for a review: one `colleague_review` entry per PR head, ref
     `<number>@<full head SHA>`. `prs()` is the project's current selection (`colleague_reviews.selected`), `queued` the

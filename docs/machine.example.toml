@@ -100,6 +100,13 @@ colleagues = "en"     # PR texts and replies
 # kill_wait = 5.0
 # [defaults.workflow.limits.run_events]
 # ignored_kept = 20
+# [defaults.workflow.limits.run_end]
+# timeout = 120                    # seconds one `on_run_end` command of a project has
+# retries = 3                      # passes a failing run end is tried, then it goes to `orphans.on_unsafe`
+# [defaults.workflow.reconcile]
+# orphans = "ask"                  # ask | remove: what a card the tracker deleted does to its runs
+# [defaults.workflow.orphans]
+# on_unsafe = "owner"              # owner | orchestrator: where a run goes that is not removed
 # [defaults.workflow.limits.reconcile]
 # gap_factor = 2
 # [defaults.workflow.limits.queue]

@@ -82,22 +82,6 @@ class PrFixSource:
         assert 'a' in report.call_args.args[0]
 
 
-class ControlsSource:
-    def test_a_queued_card_and_epic_become_entries_once(self, tmp_path):
-        controls_file = tmp_path / 'controls.json'
-        controls.update(controls_file, queue=[{'kind': 'card', 'project': 'a', 'number': 5},
-                                              {'kind': 'epic', 'project': 'b', 'name': 'Big epic'}])
-        for _ in range(2):
-            cli.feed_controls_queue(tmp_path / 'mode.json')
-        entries = queue_of(tmp_path).entries()
-        assert [(e['id'], e['kind'], e['project'], e['ref']) for e in entries] == [
-            ('card:a:5', 'card', 'a', 5), ('epic:b:Big epic', 'epic', 'b', 'Big epic')]
-
-    def test_an_empty_queue_adds_nothing(self, tmp_path):
-        cli.feed_controls_queue(tmp_path / 'mode.json')
-        assert queue_of(tmp_path).entries() == []
-
-
 class FeedInterface:
     def test_feed_adds_the_detections_of_every_source_with_dedupe_by_entry_id(self, tmp_path):
         store = queue_of(tmp_path)
@@ -196,5 +180,5 @@ class SeenOfFeed:
         assert seen == {'b': [7]}
 
 
-for _cls in (PrFixSource, ControlsSource, FeedInterface, StartPrFixes, SeenOfFeed):
+for _cls in (PrFixSource, FeedInterface, StartPrFixes, SeenOfFeed):
     globals()[f'Test{_cls.__name__}'] = _cls

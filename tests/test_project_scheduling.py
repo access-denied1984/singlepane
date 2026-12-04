@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from singlepane import cli
 from singlepane.settings import config, workflow
-from singlepane.core import controls
+from singlepane.core import controls, queue_intents
 
 
 def test_tick_keeps_pending_reviews_unasked_while_all_projects_are_off(tmp_path):
@@ -83,7 +83,8 @@ def test_mixed_priorities_obey_pass_order_and_project_limit(tmp_path, mixed, ini
                 for name in ('a', 'b')}
     machine = config.Machine({}, {}, None, projects)
     controls_file = tmp_path / 'controls.json'
-    controls.update(controls_file, queue=[{'kind': 'card', 'project': n, 'number': 1} for n in projects],
+    queue_intents.save(queue_intents.of_machine(controls_file), [{'kind': 'card', 'project': n, 'number': 1} for n in projects], now=0.0)
+    controls.update(controls_file,
                     jobs={'pr_fixes': True})
     if mixed == 'mixed':
         controls.update(controls_file, project='a', max_active=1)
