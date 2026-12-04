@@ -1742,14 +1742,17 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
             is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, pick=None):
     """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
     s = load(state_dir, run_id)
-    from . import local_delivery
+    from . import handoff, local_delivery
     notify = language.run_notifier(notify, project, s, wake_stopped)
     local = project.delivery == "local"
     if s["phase"] not in ("RUNNING", "VERIFY_FIX", item_gate.ITEMS_OPEN) + (("STATUS_PENDING",) if local else ()):
         return s["phase"]
     batch = s.get("batch") if local else None
+    # the head of a group is delivered like any run; a group that keeps checkpoints of retired members still goes by
+    # `deliver_batch`, which holds their proofs
+    legacy = batch if batch and not (batch["checker"] and not local_delivery.checkpointed(handoff.build(tracker, project), s)) else None
     if local and s["phase"] == "STATUS_PENDING":       # merged already: only the status is left (local_delivery.py)
-        if batch:
+        if legacy:
             return local_delivery.deliver_batch(project, state_dir, s, tracker, notify,
                                                 git(s["worktree"], "rev-parse", "HEAD"), gate=gate, qa=qa)
         return local_delivery.settle(project, state_dir, s, tracker, notify, qa)
@@ -1797,11 +1800,11 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         write(state_dir, s)
     if s.get("stacked_prs") and not local:
         leave_gone_stack(state_dir, s, worktree)
-    if batch and local_delivery.batch_merged(project, s, head):
+    if legacy and local_delivery.batch_merged(project, s, head):
         return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
-    if local and not batch and local_delivery.merged_in(project.repo, s["target"], head):
+    if local and not legacy and local_delivery.merged_in(project.repo, s["target"], head):
         # a pass that died between the merge and the record: Git says it is merged, only the status is left
-        return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
+        return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa, pick=pick)
     if not (batch and batch["checker"]) and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") == "0":
         write(state_dir, s, phase="NO_CHANGES", step="run_end", settle={"role": "worker", "state": "done", "pr_head": head})
         notify(say("no_commit", ref=s["ref"], title=s["title"], board=s["tasks"][-1]))
@@ -1810,7 +1813,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         stopped = local_delivery.precheck(project, state_dir, s, tracker, notify, head)
         if stopped:
             return stopped
-    if batch:      # a member has no check of its own, the check task runs the final one on the batch head
+    if legacy:      # a member has no check of its own, the check task runs the final one on the batch head
         return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
     if project.verify and s.get("verified") != head:
         write(state_dir, s, step="verify", expect="check.finished",
@@ -1827,7 +1830,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     write(state_dir, s, step=name if entering else None, expect=expect, verified=head,
           settle={"role": "worker", "state": "done", "pr_head": head})
     if local:                  # the merge into the local target, not a push and a pull request
-        return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
+        return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa, pick=pick)
     text = run_pr_text(s, shown)
     problem = pr_text_problem(text, language.settings_of(project)["colleagues"])
     if problem:

@@ -285,7 +285,15 @@ def precheck(project, state_dir, s, tracker, notify, head):
     if stopped:
         return stopped
     batch = s.get("batch")
-    if batch and batch["checker"]:        # the commits of the whole batch are checked by its delivery (a member's `Task:`)
+    if batch and batch["checker"]:        # the commits of the whole group carry a member's `Task:`
+        waiting, problems = group_problems(project, port, s, head)
+        if waiting:
+            return wait(state_dir, s, notify, waiting)
+        if problems:
+            return kanban_run.verify_failed(
+                project, state_dir, s, f"The commits above {s['target']} are not in order:\n- " + "\n- ".join(problems)
+                + "\n\nEvery commit of the group carries the `Task:` line of one of its cards. Reword the messages, "
+                + kanban_run.RERUN + ".", notify)
         problems = []
     else:                                 # a member's commits above its batch branch, a single card's above the target
         problems = message_problems(Path(s["worktree"]), batch["branch"] if batch else s["target"], head,
@@ -300,6 +308,21 @@ def precheck(project, state_dir, s, tracker, notify, head):
                                         notify)
     s["trailer"] = look.reference
     return None
+
+
+def group_problems(project, port, s, head):
+    """`(waiting, problems)` of the group head before its delivery: `waiting` names the members not in the group yet
+    (text, or None), `problems` the commits above the target that carry no `Task:` line of a member. A group that is
+    gone (its epic closed) has neither."""
+    from . import batch_delivery, group_delivery
+    view = port.batch(s["number"])
+    if view is None:
+        return None, []
+    branch, order = s["batch"]["branch"], group_delivery.settings(project)[1]
+    behind = batch_delivery.waiting_members(project.repo, view, branch, s["target"], order)
+    if behind:
+        return f"{branch}: not in the group yet: " + ", ".join(m.task_id for m in behind), []
+    return None, batch_delivery.commit_problems(Path(s["worktree"]), s["target"], head, view.members)
 
 
 def author_of(project):
@@ -355,6 +378,12 @@ def merge_locked(project, s, head, title, reference):
     found = merged_in(repo, target, head)
     if found:
         return "merged", found
+    batch = s.get("batch")
+    if batch and batch["checker"]:        # the group ref is read again inside the lock: only the checked head is merged
+        from . import batch_delivery
+        now = batch_delivery.ref_of(repo, batch["branch"])
+        if now != head:
+            return "moved", now
     if s.get("live_mode") == "before":
         from . import batch_delivery
         moved = batch_delivery.untested_paths(repo, target, head, project.deliveries)
@@ -493,7 +522,7 @@ def live_gate(project, state_dir, s, port, notify, head, gate, qa, tracker):
     return None
 
 
-def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
+def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None, pick=None):
     """The merge of the checked head, then its status. Returns the run's phase."""
     port = handoff.build(tracker, project)
     look = port.look(s["number"])
@@ -502,7 +531,11 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
         stopped = changed_under_the_run(state_dir, s, notify, look) or item_gate.enforce(project, state_dir, s, notify)
         if stopped:
             return stopped
-        if look.live or s.get("live_mode"):
+        if grouped(s):
+            stopped = group_condition(project, state_dir, s, port, notify, head, pick)
+            if stopped:
+                return stopped
+        if has_live_step(port, s, look) or s.get("live_mode"):
             stopped = live_gate(project, state_dir, s, port, notify, head, gate, qa, tracker)
             if stopped:
                 return stopped
@@ -516,6 +549,9 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
         return wait(state_dir, s, notify, say("ld_lock_busy"))
     if outcome == "wait":
         return wait(state_dir, s, notify, detail)
+    if outcome == "moved":            # the group head is not the one that was checked: the next pass checks the new one
+        return wait(state_dir, s, notify, f"{s['batch']['branch']} moved to {detail[:9]} after {head[:9]} was checked: "
+                                          "nothing is merged, the new head is checked first")
     s.pop("waiting", None)            # the next wait is a new one, told again (saved by whatever follows)
     if outcome == "conflict":
         return kanban_run.verify_failed(
@@ -533,7 +569,7 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
         return stop(state_dir, s, notify, detail, say("ld_git_refused", target=s["target"], detail=detail))
     s.pop("waiting", None)
     s.update(phase=PENDING, merged=detail, merged_head=head)
-    if look.live or s.get("live_mode"):
+    if has_live_step(port, s, look) or s.get("live_mode"):
         s["live_mode"] = s.get("live_mode") or "after"
     kanban_run.write(state_dir, s)
     return settle(project, state_dir, s, tracker, notify, qa)
@@ -542,6 +578,8 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
 def finish(project, state_dir, s, tracker, port, executor):
     """The merge's write of the card, journaled: `port.finish` is the write and runs every time (it finishes what a
     stopped one left); a card whose status cannot be read now stays pending like any other stopped write."""
+    if grouped(s):
+        settle_group(project, port, s, executor)
     merged = getattr(port, "merged", None) or config.status_event(project.statuses, "merged")
     if not merged:
         return port.finish(s["number"], executor)
@@ -603,6 +641,84 @@ def settle(project, state_dir, s, tracker, notify, qa=None):
     kanban_run.write(state_dir, s, phase="MERGED", step="run_end", **after_merge_fields(project, s))
     notify(say("ld_merged", ref=s["ref"], title=s["title"], target=s["target"], merged=s["merged"][:9]))
     return s["phase"]
+
+
+# -- the group head ------------------------------------------------------------------------------------------
+
+
+def grouped(s):
+    """Whether the run is the last card of its group: it works on the group branch itself, its head is the group head
+    and its delivery is the group's."""
+    batch = s.get("batch")
+    return bool(batch and batch["checker"])
+
+
+def has_live_step(port, s, look):
+    """Whether the delivery has a live check to decide on: the card's own, or for the group head any card of the group
+    (the epic's `## QA` block included)."""
+    if grouped(s):
+        view = port.batch(s["number"])
+        return bool(view and (view.live or any(member.live for member in view.members)))
+    return look.live
+
+
+def settle_group(project, port, s, executor):
+    """The members of the group other than the head's own card are finished in the group's order, each read back, as the
+    merge of the group head says they are in the target; a failed write stays a stopped status write of the run (the
+    next pass repeats it, no second merge)."""
+    from . import batch_delivery
+    view = port.batch(s["number"])
+    if view is None:
+        return
+    others = tuple(member for member in view.members if member.number != s["number"])
+    try:
+        batch_delivery.settle_members(port, s["number"], s["batch"]["branch"], others, batch_delivery.MERGED, executor,
+                                      s["merged"])
+    except batch_delivery.StatusPending as error:
+        raise handoff.HandoffError(str(error)) from error
+
+
+def checkpointed(port, s):
+    """Whether the group keeps checkpoints of retired members: such a group is still delivered by `deliver_batch`
+    (the proofs, their review and their cleanup are its)."""
+    view = port.batch(s["number"])
+    return bool(getattr(port, "checkpoint_dependencies", lambda number: ())(s["number"])
+                or (view and any(getattr(port, "checkpoint", lambda number: "")(member.number)
+                                 for member in view.members if member.number != s["number"])))
+
+
+def group_condition(project, state_dir, s, port, notify, head, pick=None):
+    """The workflow's `[merge] requires` on the group head, read from the run's own results as for any run: a result
+    counts for the head it names, a moved head gets `after_push` and `on_reset` once. Returns the phase to stop with,
+    or None when the condition holds. A negative result of a role other than the writer's and the reviewer's (their
+    results are routed when their board task is read) follows that role's route with the evidence of the group; the
+    same result is routed once."""
+    from types import SimpleNamespace
+    from . import merge_condition
+    flow = SimpleNamespace(**{**vars(merge_condition.effective(project)), "approver": "run"})
+    info = {"headRefOid": head, "baseRefName": s["target"], "number": None}
+    if kanban_run.run_condition(project, state_dir, s, info, flow, pick=pick):
+        return None
+    graph, chain = kanban_run.graph_of(project), {role.name for role in kanban_run.run_roles(project)}
+    branch = s["batch"]["branch"]
+    for pair in dict.fromkeys(pair for group in flow.requires for pair in group):
+        role = pair.partition(":")[0]
+        found = merge_condition.latest(s.get("results") or [], role, head)
+        if role in chain or role not in graph.roles or not found or found["effect"] != "negative":
+            continue
+        source = f"group:{role}:{head[:12]}:{found.get('attempt') or found['at']}"
+        if source in (s.get("routed") or []):
+            continue
+        view = port.batch(s["number"])
+        cards = ", ".join(f"{member.reference} {member.title}" for member in view.members) if view else s["ref"]
+        run = {"summary": f"{role} gave {found['verdict']} on the head {head} of the group {branch}",
+               "metadata": {"verdict": found["verdict"], "head": head,
+                            "findings": [f"{role}: {found['verdict']} on the group head {head} of {branch}, the merge "
+                                         f"of the cards {cards}"]}}
+        if kanban_run.apply_result(project, state_dir, s, graph.roles[role], run, source, pick, notify):
+            return s["phase"]
+    return wait(state_dir, s, notify, f"the merge condition does not hold for the head {head[:9]} of the group {branch} "
+                                      f"(requires {' or '.join(' and '.join(g) for g in flow.requires)})")
 
 
 # -- a batch -------------------------------------------------------------------------------------------------
