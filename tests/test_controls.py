@@ -15,6 +15,22 @@ class Store(unittest.TestCase):
     def setUp(self):
         self.path = Path(tempfile.mkdtemp()) / "controls.json"
 
+    def test_concurrent_queue_changes_from_processes_lose_nothing(self):
+        import subprocess
+        code = ("import sys; sys.path.insert(0, sys.argv[1])\n"
+                "from singlepane.core import controls\n"
+                "for n in range(int(sys.argv[3]), int(sys.argv[3]) + 15):\n"
+                "    controls.update(sys.argv[2], queue=lambda q, n=n: q + [{'kind': 'card', 'project': 'p', 'number': n}])\n")
+        root = str(Path(__file__).resolve().parent.parent)
+        procs = [subprocess.Popen([sys.executable, "-c", code, root, str(self.path), str(start)]) for start in (0, 100, 200, 300)]
+        self.assertEqual([p.wait() for p in procs], [0] * 4)
+        self.assertEqual(len(controls.load(self.path)["queue"]), 60)
+
+    def test_queue_function_sees_the_queue_it_changes(self):
+        controls.update(self.path, queue=[{"kind": "card", "project": "p", "number": 1}])
+        out = controls.update(self.path, queue=lambda q: q + [{"kind": "card", "project": "p", "number": 2}])
+        self.assertEqual([e["number"] for e in out["queue"]], [1, 2])
+
     def test_project_overrides_inherit_and_survive_default_and_queue_changes(self):
         controls.update(self.path, project="a", jobs={"pr_fixes": False}, approvals={"merge": "ask"}, policy={"on_comment": "fix"})
         controls.update(self.path, approvals={"merge": "auto"}, queue=[])

@@ -654,11 +654,9 @@ def queue_dropper(controls_file):
         kind, project, ref = entry.get("kind"), entry.get("project"), entry.get("ref", entry.get("number"))
         if kind in queue_store.KINDS and project and ref is not None:
             queue_store.Store(queue_store.path_of(controls_file)).drop(f"{kind}:{project}:{ref}")
-        current = controls.load(controls_file)["queue"]
         same = lambda e: e == entry or (kind == "card" and e.get("kind") == "card" and e.get("project") == project
                                         and e.get("number") == ref)
-        if any(same(e) for e in current):
-            controls.update(controls_file, queue=[e for e in current if not same(e)])
+        controls.update(controls_file, queue=lambda current: [e for e in current if not same(e)])
     return drop
 
 
@@ -670,12 +668,11 @@ def queue_enqueuer(controls_file):
     until it starts."""
     def enqueue(project, kind, ref):
         if kind == "card":
-            current = controls.load(controls_file)["queue"]
             asked = {"kind": "card", "project": project.name, "number": ref, "origin": queue_store.REACTION}
             same = lambda e: e.get("kind") == "card" and e["project"] == project.name and e.get("number") == ref
-            if asked not in current:     # the owner's own entry of the card becomes the reaction's, where it stands
-                controls.update(controls_file, queue=[asked if same(e) else e for e in current] if any(same(e) for e in current)
-                                else current + [asked])
+            # the owner's own entry of the card becomes the reaction's, where it stands
+            controls.update(controls_file, queue=lambda current: [asked if same(e) else e for e in current]
+                            if any(same(e) for e in current) else current + [asked])
             return
         queue_store.Store(queue_store.path_of(controls_file)).add(
             kind, project.name, ref, {"origin": queue_store.REACTION}, now=time.time())

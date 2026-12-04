@@ -10,7 +10,10 @@ edits and the harness reads on every pass.
 
 When to take new cards and how many at once stay in the work mode (modes.py).
 """
+import fcntl
 import json
+import os
+from contextlib import contextmanager
 from pathlib import Path
 from . import modes
 from .queue_store import REACTION
@@ -144,8 +147,29 @@ def check_policy(policy):
     return policy
 
 
+@contextmanager
+def _locked(path):
+    """An exclusive `flock` beside the file: the read, the change and the write of one update are not interleaved with
+    another process's."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_name(path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=None, policy=None, project=None, reset=None, max_active=None):
-    """Validates the change, merges it into the file and writes it atomically; a bad value writes nothing."""
+    """Validates the change, merges it into the file and writes it atomically under a lock shared by every writer; a bad
+    value writes nothing. `queue` may be a function of the queue read under the lock (a change that depends on it)."""
+    with _locked(path):
+        return _update(path, queue=queue, jobs=jobs, approvals=approvals, stopped=stopped, skip=skip, policy=policy,
+                       project=project, reset=reset, max_active=max_active)
+
+
+def _update(path, *, queue, jobs, approvals, stopped, skip, policy, project, reset, max_active):
     current = load(path)
     per_project = overrides(path)
     if project is not None and (not isinstance(project, str) or not project):
@@ -175,6 +199,8 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
             if not isinstance(target.get(group, {}), dict):
                 raise ControlsError("invalid project controls")
             target[group] = dict(target.get(group, {}))
+    if callable(queue):
+        queue = queue(list(current["queue"]))
     if queue is not None:
         current["queue"] = list(check_queue(queue))
     for name, value in (jobs or {}).items():
@@ -208,7 +234,7 @@ def update(path, *, queue=None, jobs=None, approvals=None, stopped=None, skip=No
     current["per_project"] = per_project
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(current, ensure_ascii=False, indent=2))
     tmp.replace(path)
     return current
