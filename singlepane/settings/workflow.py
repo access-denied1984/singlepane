@@ -18,7 +18,17 @@ and the key in the message. Each effective value remembers the layer it came fro
     `grouping.order`       core/group_delivery.py: the order members merge into a group branch: `epic` (the epic's blocker order) | `number`
     `queue.*`              core/queue_rule.py: the rule that picks what starts when a slot frees, and its kinds, tiebreak,
                            intake and sources
+    `colleague_review.*`   core/queue_sources.py: which open PRs of colleagues become `colleague_review` entries (`select`:
+                           `requested_reviewer` | `any_open_pr` | `team`) and what a new head does to the queued entry of
+                           its PR (`on_head_change`: `supersede` | `keep`); `profile` pins the Hermes profile of the review run
+                           (empty: the least busy eligible account, as for cards) and `role` names the file of the
+                           config repository that holds the review role text (empty: the prompt of the cron job
+                           `pr-review-colleagues`)
     `merge.*`              core/merge_condition.py: the merge condition and what a new push does to an approval
+    `split.mode`           core/kanban_run.py: `ask` waits for the owner's Yes before the card edits of a result are written
+                           through the tracker port (`approvals.gate`, action `split`); `auto` writes them at once
+    `card_edits.*`         core/card_edits.py: what a `create` that names no `blocked_by` / `queue` takes: `blocked_by`
+                           (`current`: the card of the run | `none`) and `queue` (`after_current` | `end` | `none`)
     `stop.running`         cli.py: what the owner's Stop does to running runs of the project: `finish` lets them end, `stop`
                            ends them through the single-card stop
     `stand.*`              core/stand_route.py: who hears of a stand lease the stand cannot confirm (`on_unknown`: a
@@ -29,7 +39,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..core import queue_rule
+from ..core import queue_rule, queue_sources
 
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 PRESETS_FILE = DEFAULTS / "workflow.toml"
@@ -75,6 +85,13 @@ def text(value):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"a non-empty text, not {value!r}")
     return value
+
+
+def optional_text(value):
+    """A text, or the empty one: the setting is not set."""
+    if not isinstance(value, str):
+        raise ValueError(f"a text (empty: not set), not {value!r}")
+    return value.strip()
 
 
 def backoff(value):
@@ -140,12 +157,19 @@ SCHEMA = {
     "queue.tiebreak": choice(*queue_rule.TIEBREAKS),
     "queue.intake": choice(*queue_rule.INTAKES),
     "queue.sources": name_list(queue_rule.KIND_NAMES, "kinds", empty=True),
+    "colleague_review.select": choice(*queue_sources.SELECTS),
+    "colleague_review.on_head_change": choice(*queue_sources.HEAD_CHANGES),
+    "colleague_review.profile": optional_text,
+    "colleague_review.role": optional_text,
     "merge.mode": choice("ask", "auto"),
     "merge.approver": choice("github", "run"),
     "merge.requires": requires,
     "merge.after_push": choice("reset", "keep_if_clean_base_merge"),
     "merge.on_reset": on_reset,
     "merge.after_merge": role_names,
+    "split.mode": choice("ask", "auto"),
+    "card_edits.blocked_by": choice("current", "none"),
+    "card_edits.queue": choice("after_current", "end", "none"),
     "stand.on_unknown": choice("owner"),
     "stop.running": choice("finish", "stop"),
 }
@@ -178,7 +202,7 @@ class Workflow:
 
     def __init__(self, preset, values, layers):
         self.preset, self.values, self.layers = preset, dict(values), dict(layers)
-        for root in ("limits", "delivery", "grouping", "queue", "merge", "stand", "stop"):
+        for root in ("limits", "delivery", "grouping", "queue", "colleague_review", "merge", "split", "card_edits", "stand", "stop"):
             setattr(self, root, self._tree(root))
 
     def _tree(self, root):

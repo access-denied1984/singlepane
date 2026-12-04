@@ -12,8 +12,8 @@ agent-coordination.md) itself, in this order:
   and passes the repository's `commit-msg` hook, the project check passed on that head; then, under the runbook's
   `integration.lock`, `git merge --no-ff` into the target in the main tree, which must be clean and on the target.
   A conflict is aborted at once and goes back to the worker as a merge of the target into the task branch (the
-  check runs again on the new head); a refused merge (the hook) and a card that changed under the run (another holder) stop with the owner. A card with a live step follows the runbook's table (batch_delivery.py,
-  `classify`): the step `qa` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. Nothing is fetched, pushed or opened: no pull request stands in for the base.
+  check runs again on the new head); a refused merge (the hook) and a card that changed under the run (another holder) stop with the owner. A card with a live step follows the runbook's table (`live_gate`):
+  the step `qa` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. Nothing is fetched, pushed or opened: no pull request stands in for the base.
 - the status: after the merge the run is `STATUS_PENDING` and the card is finished through the handoff port
   (handoff.py). A stop between the merge and the status is settled from Git: the next pass finds the head in the
   target and finishes the status without a second merge. A failed write never frees the card (READY) or finishes
@@ -83,12 +83,12 @@ def worktrees(repo):
     return found
 
 
-def batch_of(project, number, run_id, port):
+def batch_of(project, number, run_id, port, state_dir=None):
     """`{"branch", "checker"}` when the card belongs to an open batch (the port's `batch`), else None. `checker` is the
     last card of the batch: it delivers it. The batch branch is made from the target when the first card of the batch is
     taken. The last card before every other card is in the batch or closed is a refusal: the run waits for the tick or
     the owner to start it later."""
-    from . import batch_delivery, group_delivery       # they build on this module's lock and Git helpers
+    from . import group_delivery       # it builds on this module's lock and Git helpers
     if group_delivery.settings(project)[0] == "none":      # one card per delivery: no group, no group branch
         return None
     read = getattr(port, "batch", None)
@@ -107,15 +107,36 @@ def batch_of(project, number, run_id, port):
                                          f"{made.stderr.strip()[-200:]}")
     order = group_delivery.settings(project)[1]
     try:
-        batch_delivery.require_order(view, order)
-    except batch_delivery.Refused as error:
+        group_delivery.require_order(view, order)
+    except group_delivery.Refused as error:
         raise kanban_run.KanbanError(f"{run_id}: {error}") from error
-    checker = batch_delivery.checker_of(view, order).number == number      # the last card in the merge order
-    waiting = batch_delivery.waiting_members(project.repo, view, view.branch, project.target, order) if checker else []
+    checker = group_delivery.checker_of(view, order).number == number      # the last card in the merge order
+    waiting = (group_delivery.waiting_members(project.repo, view, view.branch, project.target, order)
+               + unproved_members(project, state_dir, port, view, order)) if checker else []
     if waiting:
         raise kanban_run.KanbanError(f"{run_id} is the last card of {view.branch}: it is not taken before every other "
                                      "card is in the batch or closed: " + ", ".join(m.task_id for m in waiting))
     return {"branch": view.branch, "checker": checker}
+
+
+def unproved_members(project, state_dir, port, view, order):
+    """The open members of the group, the head aside, whose `## QA checkpoint` has no passing proof yet: a merge into
+    the group branch is not enough, the member stays `RUNNING` until its checkpoint passes (a failed or unfinished
+    checkpoint leaves no passing proof), so the head neither starts nor delivers before it."""
+    from . import group_delivery
+    last = group_delivery.checker_of(view, order)
+    checkpoint = getattr(port, "checkpoint", lambda number: "")
+    unproved = []
+    for member in view.members:
+        if member is last or not member.open or not checkpoint(member.number):
+            continue
+        try:
+            run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
+        except kanban_run.KanbanError:
+            run = {}
+        if run.get("phase") not in ("IN_BATCH", "MERGED") or (run.get("checkpoint_proof") or {}).get("verdict") != "pass":
+            unproved.append(member)
+    return unproved
 
 
 def require_checkpoints(port, number, run_id, *, head=None):
@@ -130,7 +151,7 @@ def require_checkpoints(port, number, run_id, *, head=None):
             raise kanban_run.KanbanError(f"{run_id}: no verified QA checkpoint for {refs}: not taken")
 
 
-def take(project, number, run_id, port, before_claim=None):
+def take(project, number, run_id, port, before_claim=None, state_dir=None):
     """Reads the card and claims it for the run's executor; returns the `Look` and its batch (None for a single
     card). Every refusal is a `KanbanError` raised before anything exists: no worktree, no branch, no board task."""
     executor = executor_of(run_id)
@@ -145,7 +166,7 @@ def take(project, number, run_id, port, before_claim=None):
     if look.holder is None and not look.takeable:
         raise kanban_run.KanbanError(f"{run_id} is not takeable now (status or form): not taken")
     require_checkpoints(port, number, run_id)
-    batch = batch_of(project, number, run_id, port)
+    batch = batch_of(project, number, run_id, port, state_dir)
     try:
         if before_claim is not None:
             before_claim()          # the marker of the write, stored before the claim writes
@@ -171,7 +192,7 @@ def start(project, number, state_dir, tracker, *, make, on=None, on_prs=()):
             raise kanban_run.KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
         # before the claim moves the card: the status to give back, and the marker of the claim's write
         intent, store_marker = status_journal.before_claim(project, state_dir, run_id, tracker, number)
-        look, batch = take(project, number, run_id, port, store_marker)
+        look, batch = take(project, number, run_id, port, store_marker, state_dir)
         made = {}              # filled by `worktree add` itself, once it succeeded: the only proof of ownership
         try:
             return make(trailer=look.reference, executor=executor_of(run_id), made=made, batch=batch, intent=intent)
@@ -286,7 +307,7 @@ def precheck(project, state_dir, s, tracker, notify, head):
         return stopped
     batch = s.get("batch")
     if batch and batch["checker"]:        # the commits of the whole group carry a member's `Task:`
-        waiting, problems = group_problems(project, port, s, head)
+        waiting, problems = group_problems(project, state_dir, port, s, head)
         if waiting:
             return wait(state_dir, s, notify, waiting)
         if problems:
@@ -310,19 +331,20 @@ def precheck(project, state_dir, s, tracker, notify, head):
     return None
 
 
-def group_problems(project, port, s, head):
+def group_problems(project, state_dir, port, s, head):
     """`(waiting, problems)` of the group head before its delivery: `waiting` names the members not in the group yet
     (text, or None), `problems` the commits above the target that carry no `Task:` line of a member. A group that is
     gone (its epic closed) has neither."""
-    from . import batch_delivery, group_delivery
+    from . import group_delivery
     view = port.batch(s["number"])
     if view is None:
         return None, []
     branch, order = s["batch"]["branch"], group_delivery.settings(project)[1]
-    behind = batch_delivery.waiting_members(project.repo, view, branch, s["target"], order)
+    behind = (group_delivery.waiting_members(project.repo, view, branch, s["target"], order)
+              + unproved_members(project, state_dir, port, view, order))
     if behind:
         return f"{branch}: not in the group yet: " + ", ".join(m.task_id for m in behind), []
-    return None, batch_delivery.commit_problems(Path(s["worktree"]), s["target"], head, view.members)
+    return None, group_delivery.commit_problems(Path(s["worktree"]), s["target"], head, view.members)
 
 
 def author_of(project):
@@ -380,13 +402,13 @@ def merge_locked(project, s, head, title, reference):
         return "merged", found
     batch = s.get("batch")
     if batch and batch["checker"]:        # the group ref is read again inside the lock: only the checked head is merged
-        from . import batch_delivery
-        now = batch_delivery.ref_of(repo, batch["branch"])
+        from . import group_delivery
+        now = group_delivery.ref_of(repo, batch["branch"])
         if now != head:
             return "moved", now
     if s.get("live_mode") == "before":
-        from . import batch_delivery
-        moved = batch_delivery.untested_paths(repo, target, head, project.deliveries)
+        from . import group_delivery
+        moved = group_delivery.untested_paths(repo, target, head, project.deliveries)
         if moved:
             return "stale", moved
     if main_tree_dirty(repo):
@@ -450,10 +472,22 @@ def step_of(project, state_dir, s, tracker, qa, *, scenario=None, workspace=None
     runs = [json.loads(path.read_text()) for path in kanban_run.run_files(state_dir)]
     taken = {run.get(key) for run in runs if run["id"] == s["id"] or (branch and (run.get("batch") or {}).get("branch") == branch)
              for key in ("worker", "reviewer")}
+    port = handoff.build(tracker, project)
     if scenario is None:
-        scenario = handoff.build(tracker, project).scenario(number)
+        scenario = port.scenario(number)
+    retain = retain or retains(port, s)
     return qa_step.BoardQa(project, state_dir, s, scenario=scenario, workspace=workspace, retain=retain,
                            qa=choose_qa, link=getattr(tracker, "url", lambda n: None)(number), taken=taken - {None})
+
+
+def retains(port, s):
+    """Whether the run is the group head and a card of its group has a checkpoint: the allocations of the QA steps are
+    kept until the merge and released by `release_checkpoints`."""
+    if not grouped(s):
+        return False
+    view = port.batch(s["number"])
+    checkpoint = getattr(port, "checkpoint", lambda number: "")
+    return bool(view and any(checkpoint(member.number) for member in view.members if member.number != s["number"]))
 
 
 def merge_question(s, head):
@@ -466,23 +500,23 @@ def check_result(project, state_dir, s, notify, head, stage, step, branch, merge
     """`(verdict, None)` when the step passed for this head, else `(None, phase)`: what the run is left in. A result for
     another head, a head that moved and a lease that ran out change nothing; a failure goes back to the worker (before
     the merge) or to the owner (after it); a step that cannot answer stops with the owner."""
-    from . import batch_delivery, qa_step
+    from . import group_delivery
     try:
-        verdict = batch_delivery.qa_of(project.repo, branch, head, step, stage, merged)
-    except batch_delivery.QaFailed as error:
+        verdict = group_delivery.qa_of(project.repo, branch, head, step, stage, merged)
+    except group_delivery.QaFailed as error:
         if error.merged:
             return None, stop(state_dir, s, notify, "live check failed",
                     say("ld_live_failed", evidence=error.evidence))
         return None, kanban_run.verify_failed(project, state_dir, s, f"The live check of the head {head[:9]} failed. "
                                               f"Evidence:\n\n{error.evidence}\n\nFix it, " + kanban_run.RERUN + ".",
                                               notify)
-    except batch_delivery.QaLeaseLost as error:
+    except group_delivery.QaLeaseLost as error:
         return None, wait(state_dir, s, notify, say("ld_lease_expired", error=error))
-    except batch_delivery.CheckPending as error:
+    except group_delivery.CheckPending as error:
         return None, wait(state_dir, s, notify, say("ld_step_unconfirmed", error=error))
-    except batch_delivery.Stale:
+    except group_delivery.Stale:
         return None, s["phase"]            # the head moved or the answer is for another one: the next pass asks again
-    except batch_delivery.QaBroken as error:
+    except group_delivery.QaBroken as error:
         return None, stop(state_dir, s, notify, str(error), say("ld_step_broken", error=error))
     if verdict is None:
         return None, wait(state_dir, s, notify, say("ld_check_running", stage=say("ld_before" if stage == "before" else "ld_after"),
@@ -501,9 +535,9 @@ def declined(state_dir, s, notify, head):
 def live_gate(project, state_dir, s, port, notify, head, gate, qa, tracker):
     """Before the merge of a card with a live step: the runbook's table. Returns the phase to stop with, or None when the
     merge may go on. `before` (a delivery path changed): the step `qa` first. `after`: the owner's Yes first."""
-    from . import batch_delivery
+    from . import group_delivery
     repo = project.repo
-    touches = batch_delivery.delivery_of(batch_delivery.changed(repo, git(repo, "merge-base", s["target"], head), head),
+    touches = group_delivery.delivery_of(group_delivery.changed(repo, git(repo, "merge-base", s["target"], head), head),
                                          project.deliveries)       # a new head or new paths make the mode again
     if s.get("live_mode") != ("before" if touches else "after"):
         s["live_mode"] = "before" if touches else "after"
@@ -527,6 +561,12 @@ def integrate(project, state_dir, s, tracker, notify, head, gate=None, qa=None, 
     port = handoff.build(tracker, project)
     look = port.look(s["number"])
     gate = gate or kanban_run.no_gate
+    if grouped(s):
+        from . import group_delivery
+        try:
+            retirement_proved(project, port, s, head)
+        except group_delivery.BatchError as error:
+            return stop(state_dir, s, notify, str(error), say("ld_batch_refuses", error=error))
     if not merged_in(project.repo, s["target"], head):      # the check ran long: the card may have moved meanwhile
         stopped = changed_under_the_run(state_dir, s, notify, look) or item_gate.enforce(project, state_dir, s, notify)
         if stopped:
@@ -579,7 +619,7 @@ def finish(project, state_dir, s, tracker, port, executor):
     """The merge's write of the card, journaled: `port.finish` is the write and runs every time (it finishes what a
     stopped one left); a card whose status cannot be read now stays pending like any other stopped write."""
     if grouped(s):
-        settle_group(project, port, s, executor)
+        settle_group(project, state_dir, tracker, port, s, executor)
     merged = getattr(port, "merged", None) or config.status_event(project.statuses, "merged")
     if not merged:
         return port.finish(s["number"], executor)
@@ -595,6 +635,37 @@ def after_merge_fields(project, s):
     return {"after_merge": due} if due else {}
 
 
+def release_checkpoints(project, state_dir, s, tracker, notify, qa):
+    """After the merge of a group head, before any card is settled: the allocations its QA steps and the checkpoints of
+    its members kept are released and read back. An unconfirmed release waits and is repeated by the next pass (no second
+    merge); named cleanup blockers stop with the owner once. Returns the phase to stop with, or None."""
+    from . import qa_step
+    port = handoff.build(tracker, project)
+    if not retains(port, s):
+        return None
+    try:
+        step = step_of(project, state_dir, s, tracker, qa)
+        for member in port.batch(s["number"]).members:
+            if member.number == s["number"] or not port.checkpoint(member.number):
+                continue
+            run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
+            client = qa_step.BoardQa(project, state_dir, run, scenario="", qa=choose_qa)
+            for record in [*run.get("qa_history", []), run.get("qa", {})]:
+                client.finalize(record)
+        for record in [*s.get("qa_history", []), s.get("qa", {})]:
+            step.finalize(record)
+    except qa_step.CleanupBlocked as error:
+        if s.get("cleanup_blocked") != str(error):
+            s.update(phase=PENDING, cleanup_blocked=str(error))
+            kanban_run.write(state_dir, s)
+            notify(say("ld_cleanup_unconfirmed", ref=s["ref"], title=s["title"], error=error))
+        return s["phase"]
+    except qa_step.QaError as error:
+        return wait(state_dir, s, notify, say("ld_delete_unconfirmed", error=error))
+    s.pop("cleanup_blocked", None)
+    return None
+
+
 def settle_live(project, state_dir, s, tracker, notify, qa):
     """The status of a merged card with a live step: `merged` once the step `qa` has passed: before the merge, or on
     the merged head after it. Until then the card stays with its executor."""
@@ -606,6 +677,9 @@ def settle_live(project, state_dir, s, tracker, notify, qa):
                                           step_of(project, state_dir, s, tracker, qa), s["branch"], s["merged"])
             if verdict is None:
                 return phase
+        released = release_checkpoints(project, state_dir, s, tracker, notify, qa)
+        if released:
+            return released
         finish(project, state_dir, s, tracker, port, executor)
     except handoff.HandoffError as error:
         if s.get("status_error") != str(error):
@@ -629,6 +703,9 @@ def settle(project, state_dir, s, tracker, notify, qa=None):
         return settle_live(project, state_dir, s, tracker, notify, qa)
     port = handoff.build(tracker, project)
     try:
+        released = release_checkpoints(project, state_dir, s, tracker, notify, qa)
+        if released:
+            return released
         finish(project, state_dir, s, tracker, port, s.get("executor") or executor_of(s["id"]))
     except handoff.HandoffError as error:
         if s.get("status_error") != str(error):
@@ -662,29 +739,56 @@ def has_live_step(port, s, look):
     return look.live
 
 
-def settle_group(project, port, s, executor):
-    """The members of the group other than the head's own card are finished in the group's order, each read back, as the
-    merge of the group head says they are in the target; a failed write stays a stopped status write of the run (the
-    next pass repeats it, no second merge)."""
-    from . import batch_delivery
+def settle_group(project, state_dir, tracker, port, s, executor):
+    """The members of the group other than the head's own card finish with the group's one merge: each card's status
+    is written in the group's order through the journal of the member's own run (a card with no run is written by the
+    port), each read back, and the member's run ends `MERGED`. A failed write stays a stopped status write of the head's
+    run: the next pass repeats it from Git and the tracker, writes only what is left and makes no second merge."""
+    from . import group_delivery
     view = port.batch(s["number"])
     if view is None:
         return
+    branch = s["batch"]["branch"]
     others = tuple(member for member in view.members if member.number != s["number"])
+    runs = member_runs(state_dir, branch, {member.number for member in others})
+    slug = getattr(port, "merged", None) or config.status_event(project.statuses, "merged")
+
+    def write(member, status, holder):
+        run = runs.get(member.number)
+
+        def setter(_):
+            port.settle(member.number, status, holder)
+        if run is None or not slug:
+            return setter(status)
+        if status_journal.write_status(project, state_dir, tracker, run, "merged", slug, setter=setter) \
+                == status_journal.DEFERRED:
+            raise handoff.HandoffError(f"#{member.number}: the card's status cannot be read now, so nothing was written")
     try:
-        batch_delivery.settle_members(port, s["number"], s["batch"]["branch"], others, batch_delivery.MERGED, executor,
-                                      s["merged"])
-    except batch_delivery.StatusPending as error:
+        group_delivery.settle_members(port, s["number"], branch, others, group_delivery.MERGED, executor, s["merged"],
+                                      write=write)
+    except group_delivery.StatusPending as error:
         raise handoff.HandoffError(str(error)) from error
+    finally:        # a member whose card reads back closed has its run ended, also when a later member stopped the call
+        now = port.batch(s["number"])
+        holding = {m.number for m in now.members if m.open} if now is not None and now.branch == branch else set()
+        for number, run in runs.items():
+            if number not in holding:
+                kanban_run.write(state_dir, run, phase="MERGED", merged=s["merged"], merged_head=s.get("merged_head"),
+                                 step="run_end")
 
 
-def checkpointed(port, s):
-    """Whether the group keeps checkpoints of retired members: such a group is still delivered by `deliver_batch`
-    (the proofs, their review and their cleanup are its)."""
-    view = port.batch(s["number"])
-    return bool(getattr(port, "checkpoint_dependencies", lambda number: ())(s["number"])
-                or (view and any(getattr(port, "checkpoint", lambda number: "")(member.number)
-                                 for member in view.members if member.number != s["number"])))
+def member_runs(state_dir, branch, numbers):
+    """The runs that hold their members in the group `branch` (`IN_BATCH`), by card number."""
+    found = {}
+    for path in kanban_run.run_files(state_dir):
+        try:
+            run = kanban_run.load(state_dir, path.stem)
+        except (kanban_run.KanbanError, OSError, ValueError):
+            continue
+        if run.get("phase") == "IN_BATCH" and (run.get("batch") or {}).get("branch") == branch \
+                and kanban_run.card_number(run) in numbers:
+            found[kanban_run.card_number(run)] = run
+    return found
 
 
 def group_condition(project, state_dir, s, port, notify, head, pick=None):
@@ -721,45 +825,60 @@ def group_condition(project, state_dir, s, port, notify, head, pick=None):
                                       f"(requires {' or '.join(' and '.join(g) for g in flow.requires)})")
 
 
-# -- a batch -------------------------------------------------------------------------------------------------
+# -- a group member -------------------------------------------------------------------------------------------------
 
 
-def batch_merged(project, s, head):
-    """Whether Git shows this run's work merged: a member's head in its batch branch, the batch head in the target."""
+def merge_into_group(project, state_dir, s, tracker, notify, head, expected=None):
+    """The member merge of a delivery group (group_delivery.merge_member) for a run: returns the merge commit, or None
+    when the run is not merged and has been dealt with. A group that went ahead of the card (a conflict to resolve) goes
+    to the card's worker, as the project check's failure does; a condition that clears by itself (an earlier member not
+    in the group, a busy lock) keeps the run `RUNNING`; any other refusal stops the run for the owner. No status of a
+    card is written."""
+    from . import group_delivery
+    grouping, order = group_delivery.settings(project)
     batch = s["batch"]
-    return merged_in(project.repo, batch["branch"] if not batch["checker"] else s["target"], head)
+    try:
+        merge = group_delivery.merge_member(
+            project.repo, handoff.build(tracker, project), s["number"], Path(s["worktree"]), grouping=grouping,
+            order=order, target=s["target"], branch=batch["branch"], expected=expected, identity=author_of(project),
+            utc=project.utc, wait=LOCK_WAIT)
+    except group_delivery.Stale as error:
+        kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge {batch['branch']}`, "
+                                 f"give the merge commit the line `Task: {s['trailer']}`, resolve conflicts if any, "
+                                 "run the project check again.", notify)
+        return None
+    except (group_delivery.Waiting, group_delivery.NotReady) as error:
+        wait(state_dir, s, notify, str(error))
+        return None
+    except group_delivery.BatchError as error:
+        stop(state_dir, s, notify, str(error), say("ld_batch_refuses", error=error))
+        return None
+    if merge is None:       # grouping went to `none`, or the card left its epic, since the run was made
+        stop(state_dir, s, notify, "the card is in no group", say("ld_batch_refuses", error="the card is in no group"))
+        return None
+    s.pop("waiting", None)
+    return merge
 
 
-def final_check(project, state_dir, s, box):
-    """The check task's final run of the project check on the batch head: once per head, the run's `verified` says so."""
-    def run(path):
-        head = git(path, "rev-parse", "HEAD")
-        if s.get("verified") == head or not project.verify:
-            return True
-        code, tail = kanban_run.verified_by(state_dir, s, project.verify.replace("{base}", s["base_sha"]), path)
-        s.setdefault("verify", []).append({"sha": head, "exit": code, "tail": tail[-800:]})
-        if code:
-            box["tail"] = tail
-            kanban_run.write(state_dir, s)
-            return False
-        s["verified"] = head
-        kanban_run.write(state_dir, s, settle={"role": "worker", "pr_head": head})
-        return True
-    return run
+def member_merged(project, s, head):
+    """Whether Git shows a member's head merged into its group branch."""
+    return merged_in(project.repo, s["batch"]["branch"], head)
 
 
 def member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa):
-    from . import batch_delivery, checkpoint
+    """The pre-retirement check of a member's `## QA checkpoint`: its scenario runs on a detached checkout of the group
+    branch head and the proof is stored with the run. Returns None once the proof stands, else the phase to wait in."""
+    from . import checkpoint, group_delivery
 
     branch = s["batch"]["branch"]
-    head = batch_delivery.ref_of(project.repo, branch)
+    head = group_delivery.ref_of(project.repo, branch)
     digest = checkpoint.scenario_digest(scenario)
     if not project.allocations:
         return wait(state_dir, s, notify, say("ld_no_allocation"))
     workspace = Path(s["worktree"]).with_name(f"{s['id']}-checkpoint-{head}")
     if not workspace.exists():
         git(project.repo, "worktree", "add", "--detach", str(workspace), head)
-    if git(workspace, "rev-parse", "HEAD") != head or not batch_delivery.clean(workspace):
+    if git(workspace, "rev-parse", "HEAD") != head or not group_delivery.clean(workspace):
         return wait(state_dir, s, notify, say("ld_dirty_tree", head=head[:9]))
     step = step_of(project, state_dir, s, tracker, qa, scenario=scenario, workspace=workspace, retain=True)
     if s.get("checkpoint_scenario_digest") != digest:
@@ -768,9 +887,9 @@ def member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa
         s["checkpoint_scenario_digest"] = digest
         kanban_run.write(state_dir, s)
     try:
-        verdict = batch_delivery.qa_of(project.repo, branch, head, step, checkpoint.STAGE)
-    except (batch_delivery.QaFailed, batch_delivery.QaLeaseLost, batch_delivery.QaBroken,
-            batch_delivery.CheckPending, batch_delivery.Stale) as error:
+        verdict = group_delivery.qa_of(project.repo, branch, head, step, checkpoint.STAGE)
+    except (group_delivery.QaFailed, group_delivery.QaLeaseLost, group_delivery.QaBroken,
+            group_delivery.CheckPending, group_delivery.Stale) as error:
         return wait(state_dir, s, notify, f"pre-retirement QA: {error}")
     if verdict is None:
         return wait(state_dir, s, notify, say("ld_qa_running", head=head[:9]))
@@ -784,17 +903,20 @@ def member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa
 
 
 def refresh_checkpoint(project, state_dir, s, tracker, notify, qa):
-    from . import batch_delivery, checkpoint
+    """A member waiting in its group with a proof: a proof the group branch has outgrown is made again, unless a
+    dependent that retires over it is in the group already. A proof that cannot be made again sends the run back to the
+    worker."""
+    from . import checkpoint, group_delivery
 
     branch = s["batch"]["branch"]
-    if batch_delivery.branch_worktrees(project.repo, branch):
+    if group_delivery.branch_worktrees(project.repo, branch):
         return
     port = handoff.build(tracker, project)
     scenario = port.checkpoint(s["number"])
     if not scenario or port.batch(s["number"]) is None:
         return
-    head = batch_delivery.ref_of(project.repo, branch)
-    if batch_delivery.merged_in(project.repo, s["target"], head):
+    head = group_delivery.ref_of(project.repo, branch)
+    if merged_in(project.repo, s["target"], head):
         return
     proof = s.get("checkpoint_proof") or {}
     for path in kanban_run.run_files(state_dir):
@@ -802,7 +924,7 @@ def refresh_checkpoint(project, state_dir, s, tracker, notify, qa):
         if (dependent.get("retirement_base") == proof.get("sha")
                 and (dependent.get("batch") or {}).get("branch") == branch and dependent.get("trailer")
                 and dependent.get("retirement_reviewed_head")
-                and batch_delivery.in_batch(project.repo, branch, s["target"], dependent["trailer"])):
+                and group_delivery.in_batch(project.repo, branch, s["target"], dependent["trailer"])):
             return
     if not checkpoint.valid_proof(proof, s["number"], branch, head, scenario):
         s.pop("checkpoint_proof", None)
@@ -815,193 +937,45 @@ def refresh_checkpoint(project, state_dir, s, tracker, notify, qa):
         kanban_run.write(state_dir, s)
 
 
-def checkpoint_finalization(project, state_dir, s, port, step):
-    from . import qa_step
-
-    def finalize(head):
-        if s.get("cleanup_head") != head:
-            s["cleanup_head"] = head
-            kanban_run.write(state_dir, s)
-        view = port.batch(s["number"])
-        for member in view.members:
-            if member.number == s["number"] or not port.checkpoint(member.number):
-                continue
-            run = kanban_run.load(state_dir, f"{project.key}-{member.number}")
-            client = qa_step.BoardQa(project, state_dir, run, scenario="", qa=choose_qa)
-            for record in [*run.get("qa_history", []), run.get("qa", {})]:
-                client.finalize(record)
-        for record in [*s.get("qa_history", []), s.get("qa", {})]:
-            step.finalize(record)
-
-    def check(head, stage):
-        verdict = (s.get("qa") or {}).get("verdict")
-        if s.get("cleanup_head") == head and verdict and verdict.get("outcome") == "pass":
-            return qa_step.Verdict(**verdict)
-        return step(head, stage)
-
-    return check, finalize
+def retirement_proved(project, port, s, head):
+    """A card that retires the old paths of a checkpointed member: its head is reviewed over the proved base, and until
+    it is merged the base still has a proof. Raises `Refused` (nothing was changed) or `KanbanError`."""
+    from . import group_delivery
+    if not getattr(port, "checkpoint_dependencies", lambda number: ())(s["number"]):
+        return
+    base = s.get("retirement_base")
+    if not (base and s.get("retirement_reviewed_head") == head and group_delivery.is_ancestor(project.repo, base, head)):
+        raise group_delivery.Refused("retirement head is not reviewed over the proved base")
+    if not merged_in(project.repo, s["target"], head):
+        require_checkpoints(port, s["number"], s["id"], head=base)
 
 
-def merge_into_group(project, state_dir, s, tracker, notify, head, expected=None):
-    """The member merge of a delivery group (group_delivery.merge_member) for a run: returns the merge commit, or None
-    when the run is not merged and has been dealt with. A group that went ahead of the card (a conflict to resolve) goes
-    to the card's worker, as the project check's failure does; a condition that clears by itself (an earlier member not
-    in the group, a busy lock) keeps the run `RUNNING`; any other refusal stops the run for the owner. No status of a
-    card is written."""
-    from . import batch_delivery, group_delivery
-    grouping, order = group_delivery.settings(project)
-    batch = s["batch"]
-    try:
-        merge = group_delivery.merge_member(
-            project.repo, handoff.build(tracker, project), s["number"], Path(s["worktree"]), grouping=grouping,
-            order=order, target=s["target"], branch=batch["branch"], expected=expected, identity=author_of(project),
-            utc=project.utc, wait=LOCK_WAIT)
-    except batch_delivery.Stale as error:
-        kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge {batch['branch']}`, "
-                                 f"give the merge commit the line `Task: {s['trailer']}`, resolve conflicts if any, "
-                                 "run the project check again.", notify)
-        return None
-    except (batch_delivery.Waiting, batch_delivery.NotReady) as error:
-        wait(state_dir, s, notify, str(error))
-        return None
-    except batch_delivery.BatchError as error:
-        stop(state_dir, s, notify, str(error), say("ld_batch_refuses", error=error))
-        return None
-    if merge is None:       # grouping went to `none`, or the card left its epic, since the run was made
-        stop(state_dir, s, notify, "the card is in no group", say("ld_batch_refuses", error="the card is in no group"))
-        return None
-    s.pop("waiting", None)
-    return merge
-
-
-def deliver_batch(project, state_dir, s, tracker, notify, head, gate=None, qa=None):
-    """One pass of a batch run whose board task is done: a member is merged into its batch branch (no check of its own:
-    the final run is the check task's), the check task runs the final check on the batch head, then the runbook's table:
-    the step `qa` before the merge, or the owner's Yes (`approvals.gate`) before it and the step after. A refusal
-    that clears by itself keeps the run `RUNNING` with `waiting`; a stop after the merge is `STATUS_PENDING` and the next
-    pass finishes it from Git without a second merge (a merged batch whose check after the merge runs stays there)."""
-    from . import batch_delivery, group_delivery, qa_step
-    if s["phase"] != PENDING:
-        stopped = item_gate.enforce(project, state_dir, s, notify)
-        if stopped:
-            return stopped
+def deliver_member(project, state_dir, s, tracker, notify, head, qa=None):
+    """One pass of a group member whose board task is done: the member is merged into its group branch (no check of its
+    own: the project check runs once, on the group head, by the last card) and the run waits as `IN_BATCH` until the
+    group is merged. A member with a `## QA checkpoint` first runs it on the group branch and keeps the proof. A refusal
+    that clears by itself keeps the run `RUNNING` with `waiting`."""
+    from . import group_delivery
+    stopped = item_gate.enforce(project, state_dir, s, notify)
+    if stopped:
+        return stopped
     port = handoff.build(tracker, project)
-    batch, executor = s["batch"], s.get("executor") or executor_of(s["id"])
-    gate = gate or kanban_run.no_gate
-    given = dict(identity=author_of(project), utc=project.utc)
-    box = {}
-
-    def ask(at):
-        return gate(project.name, "merge", f"{s['id']}@{at[:12]}", link=getattr(tracker, "url", lambda n: None)(s["number"]),
-                    title=f"Merge the batch {batch['branch']} into {s['target']}?",
-                    question=f"«{s['title']}»: the final check passed at {at[:9]}. Yes merges the batch into the local "
-                             f"{s['target']}; its live check follows the merge.")
-
     try:
-        retirement_base = s.get("retirement_base")
-        if getattr(port, "checkpoint_dependencies", lambda number: ())(s["number"]):
-            if not (retirement_base and s.get("retirement_reviewed_head") == head
-                    and batch_delivery.is_ancestor(project.repo, retirement_base, head)):
-                raise batch_delivery.Refused("retirement head is not reviewed over the proved base")
-            if not batch_delivery.merged_in(project.repo, s["target"], head):
-                require_checkpoints(port, s["number"], s["id"], head=retirement_base)
-        if not batch["checker"]:
-            kanban_run.write(state_dir, s, step="merging", expect="merge.done")
-            merge = merge_into_group(project, state_dir, s, tracker, notify, head, expected=retirement_base)
-            if merge is None:      # routed to the worker, waiting or stopped: the run has been dealt with
-                return s["phase"]
-            scenario = getattr(port, "checkpoint", lambda number: "")(s["number"])
-            if scenario:
-                pending = member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa)
-                if pending is not None:
-                    return pending
-            result = None
-        else:
-            checkpoint_read = getattr(port, "checkpoint", lambda number: "")
-            view = port.batch(s["number"])
-            retained = bool(view and any(checkpoint_read(member.number) for member in view.members
-                                         if member.number != s["number"]))
-            step = step_of(project, state_dir, s, tracker, qa, retain=retained)
-            finalize = None
-            if retained:
-                step, finalize = checkpoint_finalization(project, state_dir, s, port, step)
-            result = batch_delivery.deliver(project.repo, port, s["number"], branch=batch["branch"],
-                                            target=s["target"], worktree=Path(s["worktree"]), executor=executor,
-                                            run_tests=final_check(project, state_dir, s, box),
-                                            qa=step, gate=ask, finalize=finalize, deliveries=project.deliveries,
-                                            on_merge=lambda at: kanban_run.write(
-                                                state_dir, s, step="merging",
-                                                expect="merge.done"),
-                                            order=group_delivery.settings(project)[1], **given)
-            merge = result.merged
-    except batch_delivery.StatusPending as error:
-        s.update(phase=PENDING, merged=error.merge, merged_head=head)
-        kanban_run.write(state_dir, s)
-        if s.get("status_error") != str(error):
-            s["status_error"] = str(error)
-            kanban_run.write(state_dir, s)
-            notify(say("ld_merge_failed", ref=s["ref"], title=s["title"], error=error))
-        return s["phase"]
-    except (batch_delivery.Waiting, batch_delivery.NotReady) as error:
-        return wait(state_dir, s, notify, str(error))
-    except batch_delivery.TestsFailed as error:
-        return kanban_run.verify_failed(project, state_dir, s, f"The final check failed on the batch head: {error}\n\n"
-                                        f"```\n{box.get('tail', '')}\n```", notify)
-    except batch_delivery.QaFailed as error:
-        if error.merged:
-            s.update(phase=PENDING, merged=error.merged, merged_head=head)
-            kanban_run.write(state_dir, s)
-            return stop(state_dir, s, notify, "live check failed",
-                        say("ld_live_failed_batch", evidence=error.evidence))
-        return kanban_run.verify_failed(project, state_dir, s, f"The live check of the batch head {head[:9]} failed. "
-                                        f"Evidence:\n\n{error.evidence}\n\nFix it in {s['worktree']}, run the project "
-                                        "check again.", notify)
-    except batch_delivery.QaLeaseLost as error:
-        return wait(state_dir, s, notify, say("ld_lease_expired", error=error))
-    except qa_step.CleanupBlocked as error:
-        if s.get("cleanup_blocked") != str(error):
-            s.update(phase=PENDING, cleanup_blocked=str(error))
-            kanban_run.write(state_dir, s)
-            notify(say("ld_cleanup_unconfirmed", ref=s["ref"], title=s["title"], error=error))
-        return s["phase"]
-    except batch_delivery.CheckPending as error:
-        return wait(state_dir, s, notify, say("ld_delete_unconfirmed", error=error))
-    except batch_delivery.Declined:
-        return declined(state_dir, s, notify, head)
-    except batch_delivery.Conflict as error:
-        return kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge "
-                                        f"{s['target']}`, give the merge commit the line `Task: {s['trailer']}`, resolve "
-                                        "it, run the project check again.", notify)
-    except batch_delivery.TargetMoved as error:      # the check is void: waiting would repeat the same check for ever
-        return kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge "
-                                        f"{s['target']}`, give the merge commit the line `Task: {s['trailer']}`, resolve "
-                                        "conflicts if any, run the project check again.", notify)
-    except batch_delivery.Stale as error:
-        if batch["checker"]:                  # the head moved while the final check ran: the next pass runs it again
-            return s["phase"]
-        return kanban_run.verify_failed(project, state_dir, s, f"{error}. In {s['worktree']} run `git merge "
-                                        f"{batch['branch']}`, give the merge commit the line `Task: {s['trailer']}`, "
-                                        "resolve conflicts if any, run the check again.", notify)
-    except batch_delivery.BatchError as error:
+        retirement_proved(project, port, s, head)
+    except group_delivery.BatchError as error:
         return stop(state_dir, s, notify, str(error), say("ld_batch_refuses", error=error))
-    s.pop("status_error", None)
-    if result is not None and result.phase == "PAUSED":
-        return wait(state_dir, s, notify, say("ld_owner_word_batch", branch=batch["branch"], target=s["target"], head=head[:9]))
-    if result is not None and result.phase == "CHECKING":
-        return wait(state_dir, s, notify, say("ld_batch_check", head=head[:9], branch=batch["branch"]))
-    s.pop("waiting", None)
-    if result is None:
-        s.update(phase="IN_BATCH", merged=merge, merged_head=head)
-        kanban_run.write(state_dir, s, step="run_end", settle={"role": "worker", "state": "done", "pr_head": head})
-        notify(say("ld_in_batch", ref=s["ref"], title=s["title"], branch=batch["branch"], merge=merge[:9]))
+    kanban_run.write(state_dir, s, step="merging", expect="merge.done")
+    merge = merge_into_group(project, state_dir, s, tracker, notify, head, expected=s.get("retirement_base"))
+    if merge is None:      # routed to the worker, waiting or stopped: the run has been dealt with
         return s["phase"]
-    if result.phase == "LIVE_PENDING":      # merged; the check after the merge runs: the batch line stays until it passed
-        s.update(phase=PENDING, merged=merge, merged_head=head)
-        kanban_run.write(state_dir, s, step="merging", expect="check.finished",
-                         settle={"role": "worker", "state": "done", "pr_head": head})
-        return wait(state_dir, s, notify, say("ld_batch_merged_waits", target=s["target"], merge=merge[:9], head=head[:9]))
-    s.update(phase="MERGED", merged=merge, merged_head=head, live_mode=result.mode)
+    scenario = getattr(port, "checkpoint", lambda number: "")(s["number"])
+    if scenario:
+        pending = member_checkpoint(project, state_dir, s, tracker, port, notify, scenario, qa)
+        if pending is not None:
+            return pending
+    s.pop("status_error", None)
+    s.pop("waiting", None)
+    s.update(phase="IN_BATCH", merged=merge, merged_head=head)
     kanban_run.write(state_dir, s, step="run_end", settle={"role": "worker", "state": "done", "pr_head": head})
-    notify(say("ld_batch_done", ref=s["ref"], title=s["title"], branch=batch["branch"], target=s["target"],
-               merge=merge[:9], live=say("ld_batch_live") if result.mode in ("before", "after") else ""))
+    notify(say("ld_in_batch", ref=s["ref"], title=s["title"], branch=s["batch"]["branch"], merge=merge[:9]))
     return s["phase"]

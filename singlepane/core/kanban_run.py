@@ -27,13 +27,14 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import action_run, alarms, clone_sync, item_collection, item_gate, language, merge_condition, pr_rules, projection, regenerate, status_journal
+from . import action_run, alarms, card_edits, clone_sync, item_collection, item_gate, language, merge_condition, pr_rules, projection, regenerate, status_journal
 from .language import say
 from . import items
 from .items import marked
-from ..settings import config, roles as role_data
+from ..settings import card_edits as card_edits_data, config, roles as role_data
 from . import review_cap
 from .handoff import HandoffError
+from ..adapters.github import colleague_reviews
 from ..adapters.github.git_tools import TargetError, gh_open_pr, git, resolve_target, slug
 
 
@@ -544,8 +545,8 @@ def brief(project, issue, s):
         *language_lines(project),
         "## How to work",
         "- First check the size: when the card holds several independent mechanisms, so one PR would be hard to "
-        "review, stop before any code and call kanban_block with \"Split needed: <the parts you see>\" (the "
-        "architect splits cards, not you).",
+        "review, write no code and finish with the verdict `split` and the parts you see in the summary (the "
+        "architect splits cards, not you). Finish every task with a verdict; never block it.",
         "- TDD as AGENTS.md says: list the cases, write the failing tests first, run them red, then the code.",
         *([f"- Project notes: {project.notes.strip()}"] if project.notes else []),
         *([tests_line(verify)] if verify else []),
@@ -617,20 +618,20 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     else:
         retirement = False
     if batch and (batch["checker"] or retirement):
-        from . import batch_delivery, local_delivery
-        if batch["checker"]:
+        from . import local_delivery, group_delivery
+        if batch["checker"]:        # the last card of the group works on the group branch itself
             branch = batch["branch"]
 
         def open_checked_branch():
             local_delivery.require_checkpoints(port, number, run_id)
-            base = batch_delivery.ref_of(repo, batch["branch"]) if retirement else None
+            base = group_delivery.ref_of(repo, batch["branch"]) if retirement else None
             if batch["checker"]:
-                batch_delivery.add_checker(repo, branch, worktree)
+                group_delivery.add_checker(repo, branch, worktree)
             else:
                 git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base)
             return base
 
-        retirement_base = batch_delivery.locked(repo, batch_delivery.LOCK_WAIT, open_checked_branch)
+        retirement_base = group_delivery.locked_integration(repo, local_delivery.LOCK_WAIT, open_checked_branch)
     else:
         git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
     if made is not None:       # the proof that this call made them, for a cleanup after a later failure; the stamp
@@ -1041,6 +1042,70 @@ def recover_fix(project, state_dir, s, tracker=None):
     s['tasks'].append(created['id'])
     write(state_dir, s, phase='RUNNING', attempt={'role': 'worker', 'board_task': created['id']})
     move(project, tracker, s, 'fix', state_dir=state_dir)
+    return s
+
+
+REVIEW_DRAFT_DIR = "~/.hermes/state/pr-review"     # where a review run writes its draft (the role text names it)
+
+
+def review_run_id(project, pr):
+    return f"{project.key}-review{pr['number']}-{pr['sha']}"
+
+
+def review_run_exists(project, state_dir, pr):
+    """True when the head of `pr` (`{number, sha, ...}`) has its review run: one whose board task was created. A start that
+    stopped before its board task (the file is still in PREPARE, with no task) is not a run: the next start finishes it."""
+    path = runs_dir(state_dir) / f"{review_run_id(project, pr)}.json"
+    return path.exists() and bool(json.loads(path.read_text()).get("tasks"))
+
+
+def colleague_review_brief(project, pr, s, role_text):
+    """The board task of a review run: the one PR at its full head, the role text as it stands in its source, and what
+    the run does with the draft (it posts nothing: the harness posts after the owner's Yes)."""
+    names = {audience: language.name_of(language.settings_of(project)[audience]) for audience, *_ in AUDIENCES}
+    draft = f"{REVIEW_DRAFT_DIR}/{pr['number']}-{pr['sha']}-board"     # not the cron job's file name: the two never share a draft file
+    register = (f"env -u PYTHONPATH harness review-draft --repo {project.repo} --pr {pr['number']} --sha {pr['sha']} "
+                f"--review {draft}.json --run {s['id']} --author {pr['author']} --title {json.dumps(pr['title'])} "
+                "--summary \"<verdict>, <k> blocker(s)\"")
+    lines = [f"Review pull request #{pr['number']} \"{pr['title']}\" by {pr['author']} ({pr['url']}) for the owner, at its head "
+             f"{pr['sha']} and no other PR. The repository is {project.repo}: read it with `git -C {project.repo} fetch origin` "
+             "and `git show`, never check out anything there; the workspace of this task is empty.",
+             "",
+             "## Role", role_text.strip(), "",
+             "## This run (it replaces what the role text says about the monitor, the PR list, the paths and the reply)",
+             f"- The PR, its head and the repository are the ones above; review nothing else.",
+             f"- Write the draft to {draft}.md (to read) and {draft}.json (the format of the role text).",
+             f"- Register it with the full 40-character head SHA: `{register}`. It is refused when the head has moved.",
+             "- Post nothing to GitHub: no review, no comment, no reaction. The harness posts the draft after the owner's Yes.",
+             "- When the draft is registered, call kanban_complete with a one-line summary: the verdict and the number of blockers.",
+             "",
+             *language_lines(project)]
+    return "\n".join(lines).replace("<owner language>", names["owner"])
+
+
+def review_pr(project, pr, state_dir, *, profile, role_text):
+    """A Kanban run that reviews one colleague's PR at one head (`pr`: `{number, sha, title, author, url}`) and ends in a
+    draft the agent registers (`review-draft`); posting stays with the owner's approval."""
+    run_id = review_run_id(project, pr)
+    if review_run_exists(project, state_dir, pr):
+        raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
+    if (runs_dir(state_dir) / f"{run_id}.json").exists():     # an earlier start stopped before its board task: finish it
+        s = load(state_dir, run_id)     # with the profile it chose; the idempotency key of the create is the same
+    else:
+        workspace = runs_dir(state_dir) / f"{run_id}.workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+        s = {"id": run_id, "ref": f"PR-{pr['number']}", "title": f"PR #{pr['number']}: {pr['title']}", "phase": "PREPARE",
+             "pr": pr_ref(pr.get("url"), pr["sha"], pr["number"]), "review_sha": pr["sha"], "worktree": str(workspace),
+             **identity(project, "review", run_id=run_id, branch=None, pr_number=pr["number"]),
+             "worker": profile, "reviewer": None, "tasks": [], "fixes": 0}
+        write(state_dir, s)
+    profile = s["worker"]
+    created = json.loads(kanban("create", s["title"], "--body", colleague_review_brief(project, pr, s, role_text), "--assignee", profile,
+                                "--workspace", f"dir:{s['worktree']}", "--completion-contract", "local-only", "--max-runtime", "2h",
+                                "--max-retries", str(project.workflow.limits.board.max_retries),
+                                "--idempotency-key", f"harness:{run_id}", "--json"))
+    s["tasks"].append(created["id"])
+    write(state_dir, s, phase="RUNNING", attempt={"role": "worker", "board_task": created["id"]})
     return s
 
 
@@ -1484,7 +1549,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
 
 PHASES = {"STATUS_PENDING": "RUN", "RUNNING": "RUN", "VERIFY_FIX": "RUN", "ITEMS_OPEN": "RUN", "PREPARE": "RUN", "WAITING_DECISION": "RUN",
           "WAITING_OWNER": "WAITING_OWNER", "NO_CHANGES": "WAITING_OWNER", "PREPARE_FAILED": "STOPPED",
-          "PR_OPEN": "DONE", "PUBLISHED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED", "IN_BATCH": "DONE"}
+          "PR_OPEN": "DONE", "PUBLISHED": "DONE", "REVIEWED": "DONE", "MERGED": "MERGED", "PAUSED": "PAUSED", "IN_BATCH": "DONE"}
 OUTCOMES = {"review_requested": "handed to review", "changes_requested": "changes requested", "completed": "approved",
             "blocked": "asked the owner", None: "working"}
 
@@ -1739,22 +1804,18 @@ def latest_of(project):
 
 
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
-            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, pick=None):
+            is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, pick=None, place=None):
     """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
     s = load(state_dir, run_id)
-    from . import handoff, local_delivery
+    from . import local_delivery
     notify = language.run_notifier(notify, project, s, wake_stopped)
     local = project.delivery == "local"
     if s["phase"] not in ("RUNNING", "VERIFY_FIX", item_gate.ITEMS_OPEN) + (("STATUS_PENDING",) if local else ()):
         return s["phase"]
     batch = s.get("batch") if local else None
-    # the head of a group is delivered like any run; a group that keeps checkpoints of retired members still goes by
-    # `deliver_batch`, which holds their proofs
-    legacy = batch if batch and not (batch["checker"] and not local_delivery.checkpointed(handoff.build(tracker, project), s)) else None
+    # the head of a group is delivered like any run; a member only joins the group branch
+    member = batch if batch and not batch["checker"] else None
     if local and s["phase"] == "STATUS_PENDING":       # merged already: only the status is left (local_delivery.py)
-        if legacy:
-            return local_delivery.deliver_batch(project, state_dir, s, tracker, notify,
-                                                git(s["worktree"], "rev-parse", "HEAD"), gate=gate, qa=qa)
         return local_delivery.settle(project, state_dir, s, tracker, notify, qa)
     shown = board_task(s["tasks"][-1])
     follow_board(state_dir, s, shown)
@@ -1775,7 +1836,15 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return s["phase"]
     if status != "done":
         return s["phase"]
-    if follow_route(project, state_dir, s, shown, pick, notify):
+    if follow_route(project, state_dir, s, shown, pick, notify, tracker=tracker, gate=gate, place=place):
+        return s["phase"]
+    if s.get("kind") == "review":
+        if not colleague_reviews.live_draft(colleague_reviews.DRAFTS, project.repo, s["pr_number"], s["review_sha"], run=s["id"]):
+            write(state_dir, s, phase="WAITING_OWNER", error=f"board task {s['tasks'][-1]} done but no draft of PR "
+                  f"#{s['pr_number']} at {s['review_sha']} that reached the owner is registered by this run",
+                  settle={"role": "worker", "state": "failed", "outcome": "no_draft"})
+            return s["phase"]
+        write(state_dir, s, phase="REVIEWED", step="run_end", settle={"role": "worker", "state": "done"})     # the owner's approval takes the draft from here
         return s["phase"]
     move_out_of_git(state_dir, s)
     if s.get("kind") == "fix":
@@ -1800,9 +1869,9 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         write(state_dir, s)
     if s.get("stacked_prs") and not local:
         leave_gone_stack(state_dir, s, worktree)
-    if legacy and local_delivery.batch_merged(project, s, head):
-        return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
-    if local and not legacy and local_delivery.merged_in(project.repo, s["target"], head):
+    if member and local_delivery.member_merged(project, s, head):
+        return local_delivery.deliver_member(project, state_dir, s, tracker, notify, head, qa=qa)
+    if local and not member and local_delivery.merged_in(project.repo, s["target"], head):
         # a pass that died between the merge and the record: Git says it is merged, only the status is left
         return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa, pick=pick)
     if not (batch and batch["checker"]) and git(worktree, "rev-list", "--count", f"{s['base']}..HEAD") == "0":
@@ -1813,8 +1882,8 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         stopped = local_delivery.precheck(project, state_dir, s, tracker, notify, head)
         if stopped:
             return stopped
-    if legacy:      # a member has no check of its own, the check task runs the final one on the batch head
-        return local_delivery.deliver_batch(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa)
+    if member:      # a member has no check of its own, the last card runs the project check on the group head
+        return local_delivery.deliver_member(project, state_dir, s, tracker, notify, head, qa=qa)
     if project.verify and s.get("verified") != head:
         write(state_dir, s, step="verify", expect="check.finished",
               settle={"role": "worker", "pr_head": head})
@@ -2071,8 +2140,27 @@ def route_brief(project, s, role, profile, source, findings, attempt):
         f"Complete this task with `kanban_complete`, a summary of your decision and `metadata={{\"verdict\": <one of: "
         f"{', '.join(options)}>}}`. When only some findings go on to the role the verdict leads to, add "
         "`\"route_findings\": [<numbers from 1>]`; the others become notes of the PR. Never block the task: a "
-        "verdict is the only way out."]) + (f"\n\nAttempt {attempt + 1}: the earlier one ended without a verdict of your role."
+        "verdict is the only way out.",
+        *card_edit_lines(found)]) + (f"\n\nAttempt {attempt + 1}: the earlier one ended without a verdict of your role."
                                            if attempt else "")
+
+
+def card_edit_lines(role):
+    """How a role writes cards: `metadata.card_edits`, and what its verdicts require of it."""
+    needs = [f"`{verdict}` needs {' and '.join(f'a `{op}`' for op in ops)}" for verdict, ops in role.requires.items()]
+    return ["", "Cards change only through `\"card_edits\"` in the same metadata, a list of `{\"op\": ...}` tables: "
+            "`narrow` {card, title?, body}, `create` {title, body, labels?, blocked_by?, queue?} (`queue`: "
+            "`after_current` | `end` | `none`; a `blocked_by` or `queue` left out takes the project's setting), "
+            "`link` {card, blocked_by: [card]}, `close` {card, reason: completed | not_planned}."
+            + (f" A verdict without its edits fails the attempt and you run again: {'; '.join(needs)}." if needs else "")]
+
+
+def edit_gate(project, s, role, verdict, source, edits, gate):
+    """`go`, `wait` or `stop` for writing the edits of a result: the project's `split.mode` through the owner's gate."""
+    lines = "\n".join(f"- {edit['op']} {edit.get('card', edit.get('title', ''))}" for edit in edits)
+    return gate(project.name, "split", f"{s['id']}/{source}", title=f"Write the card edits of {s['ref']}?",
+                question=f"{s['ref']} «{s['title']}»: the {role.name} ended with `{verdict}` and these card edits:\n"
+                         f"{lines}\nYes writes them.", link=None, mode=project.workflow.split.mode)
 
 
 def owner_item(project, state_dir, s, source, role, verdict, summary, findings):
@@ -2232,11 +2320,12 @@ def start_route(project, state_dir, s, role, source, findings, pick):
     return True
 
 
-def apply_result(project, state_dir, s, role, run, source, pick, notify):
+def apply_result(project, state_dir, s, role, run, source, pick, notify, tracker=None, gate=no_gate, place=None):
     """Follows the result of `role` on board task `source` along the workflow: the verdict decides where the run goes,
     a missing or foreign verdict is a failed attempt of the role (it runs again until its `round_limit`, then
     `on_limit`). True when the run waits or has changed (the delivery goes no further this pass), False when the
-    delivery goes on. The verdict is stored as a decision on the head it was given for, so that the merge condition
+    delivery goes on. The card edits of the result are written through `tracker` (`card_edits.apply`) once the
+    owner's gate lets them (`split.mode`); until it does the run waits and nothing is written. The verdict is stored as a decision on the head it was given for, so that the merge condition
     reads it (`merge_condition`); the chain task the result came from is marked as handled."""
     graph = graph_of(project)
     meta = run.get("metadata") or {}
@@ -2246,6 +2335,21 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
     outcome = role_data.decide(graph, role.name, meta, rounds.get(role.name, 0))
     if outcome.failed:
         rounds[role.name] = rounds.get(role.name, 0) + 1
+    edits = card_edits_of(role, verdict, meta)
+    declined = False
+    if edits and outcome.kind != "retry":
+        answer = edit_gate(project, s, role, verdict, source, edits, gate)
+        if answer == "wait":
+            return True
+        if answer == "stop":
+            edits, declined = [], True
+            outcome = role_data.Outcome(role_data.OWNER, failed=outcome.failed)
+        else:
+            if tracker is None:
+                raise KanbanError(f"{s['id']}: the card edits of board task {source} have no tracker to go to")
+            kept = dict(s.get("card_edits") or {})
+            card_edits.apply(project, tracker, place, edits, card_number(s), kept.get(source, []),
+                             lambda written: write(state_dir, s, card_edits={**kept, source: written}))
     waiting = s.get("route_wait") or {}
     after_merge = s.get("after_merge") if s["phase"] == "MERGED" else None     # a role of the merged target (or its route)
     carried = waiting.get("findings") if waiting.get("task") == source else None
@@ -2254,6 +2358,8 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
     own = [str(f).strip() for f in listed if str(f).strip()] if isinstance(listed, list) else []
     findings = carried if carried is not None and not own else findings_of(role, verdict, run)
     summary = (run.get("summary") or "").strip()
+    if declined:
+        summary = f"{summary}\nThe owner declined the card edits of this result.".strip()
     if carried is not None and not own:
         chosen = meta.get("route_findings")
         picked = [n for n in chosen if type(n) is int and 1 <= n <= len(findings)] if isinstance(chosen, list) else None
@@ -2328,7 +2434,15 @@ def apply_result(project, state_dir, s, role, run, source, pick, notify):
     return True
 
 
-def follow_route(project, state_dir, s, shown, pick, notify):
+def card_edits_of(role, verdict, meta):
+    """The checked edits of a result that serve its verdict (none when it has none, or when the result fails its
+    attempt: that one writes nothing)."""
+    if verdict is None or role_data.edits_problem(role, verdict, meta):
+        return []
+    return card_edits_data.parse(meta)
+
+
+def follow_route(project, state_dir, s, shown, pick, notify, tracker=None, gate=no_gate, place=None):
     """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
     result. True when the run waits or changed; False when the delivery goes on."""
     owed = s.get("route_start")
@@ -2362,14 +2476,14 @@ def follow_route(project, state_dir, s, shown, pick, notify):
         found = graph_of(project).roles[waiting["role"]]
         run = completion(routed) or {}
         follow_board(state_dir, s, routed)
-        return apply_result(project, state_dir, s, found, run, waiting["task"], pick, notify)
+        return apply_result(project, state_dir, s, found, run, waiting["task"], pick, notify, tracker, gate, place)
     last = s["tasks"][-1]
     if last in (s.get("routed") or []):
         return False
     result = chain_result(project, s, shown)
     if result is None:
         return False
-    return apply_result(project, state_dir, s, result[0], result[1], last, pick, notify)
+    return apply_result(project, state_dir, s, result[0], result[1], last, pick, notify, tracker, gate, place)
 
 
 PR_FIELDS = "state,isDraft,reviewDecision,reviews,mergeStateStatus,baseRefName,headRefOid,number"
@@ -2657,7 +2771,7 @@ def offer_merge(project, state_dir, s, info, notify, gate, merge, latest, board=
 def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_view=gh_pr_view, gate=no_gate,
           post=None, merge=gh_merge, latest_release=latest_of, is_ancestor=git_is_ancestor, retarget=gh_retarget,
           qa=None, wake=None, wake_stopped=None, pick=None, stop=None, fast_forward=clone_sync.fast_forward, workers=1,
-          schedule=None, queue=(), entry_closed=None, drop_entry=None):
+          schedule=None, queue=(), entry_closed=None, drop_entry=None, place=None):
     """Delivers every run of every project whose board task is done and moves the card of a merged PR; returns
     `{run: phase}` of what changed. Appends a `reconcile.subject` event for each run and dispatches the inbox
     (run_events.py): each run is handled by one dispatcher at a time, `workers` runs at once. `wake(run)` calls the
@@ -2673,4 +2787,4 @@ def sweep(projects, state_dir_of, tracker_for, notify, open_pr=gh_open_pr, pr_vi
                             pr_view=pr_view, gate=gate, post=post, merge=merge, latest_release=latest_release,
                             is_ancestor=is_ancestor, retarget=retarget, qa=qa, wake=wake, wake_stopped=wake_stopped,
                             pick=pick, fast_forward=fast_forward, entry_closed=entry_closed,
-                            drop_entry=drop_entry)
+                            drop_entry=drop_entry, place=place)

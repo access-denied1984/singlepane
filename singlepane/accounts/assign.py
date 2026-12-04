@@ -131,3 +131,33 @@ def pick_qa(pools, usage, now, limits, taken=(), busy=(), role="qa"):
     free = [name for name in open_pools if pools[name].profile not in set(taken)] or open_pools
     best = min(free, key=lambda name: (round(_pressure(usage[name], now, limits), 6), order.index(name)))
     return pools[best].profile
+
+
+def pick_one(pools, usage, now, limits, role="worker", named=None, busy=()):
+    """The profile of a run that needs one account and no partner (a review of a colleague's PR). The least busy open
+    pool whose `roles` allow `role`; or, when `named`, that pool's profile, kept only if it too may take the role, its
+    limit gate is open and it is below its `concurrency` (an explicit choice skips the choosing, not the gates)."""
+    order = [name for name, pool in pools.items() if pool.profile and not pool.by_name_only]
+    by_profile = {pool.profile: name for name, pool in pools.items() if pool.profile}
+    if named is not None:
+        if named not in by_profile:
+            raise AssignError(f"no pool runs the profile {named!r}; profiles: {', '.join(by_profile) or 'none'}")
+        name = by_profile[named]
+        if not _may(pools[name], role):
+            raise AssignError(f"{named} may not work as the {role} (roles: {', '.join(pools[name].roles)})")
+        if name not in usage:
+            raise AssignError(f"{named}: its limits were not read")
+        is_open, reason = _verdict(usage[name], now, limits)
+        if not is_open:
+            raise AssignError(f"{named} is closed: {reason}")
+        if name not in _free_of(pools, [name], busy):
+            raise AssignError(f"{named} is at its concurrency of {pools[name].concurrency}")
+        return named
+    reasons = {name: _verdict(usage[name], now, limits) for name in order if name in usage}
+    free = _free_of(pools, order, busy)
+    open_pools = [name for name in order if reasons.get(name, (False,))[0] and name in free and _may(pools[name], role)]
+    if not open_pools:
+        closed = "; ".join(f"{name}: {reason}" for name, (_, reason) in reasons.items()) or "no pool could be read"
+        raise AssignError(f"no open pool for the {role} ({closed})")
+    best = min(open_pools, key=lambda name: (round(_pressure(usage[name], now, limits), 6), order.index(name)))
+    return pools[best].profile

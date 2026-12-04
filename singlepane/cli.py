@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import card_poll, alarms, approvals, architect_split, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, workers, modes, next_cards, planning, queue_dispatch, queue_intents, queue_rule, queue_sources, queue_store, report
+from .core import card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_dispatch, queue_intents, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox
 from .core.language import say
@@ -158,24 +158,38 @@ def notifier(machine):
     return notify
 
 
+def read_pools(machine, only=None):
+    """What each pool of the machine reports, `{pool name: windows or Reading}`; a pool whose limits cannot be read is
+    reported and left out (it is not chosen). `only`: the names to read."""
+    now, found = datetime.now(timezone.utc), {}
+    for name, pool in machine.pools.items():
+        if pool.profile and (only is None or name in only):
+            try:
+                found[name] = read_pool(pool, now)
+            except (usage.UsageError, OSError, ValueError) as error:
+                alarms.report(f"limits of {name} not read, it is not chosen: {error}")
+    return found
+
+
 def pick_pair(machine, args, project):
     """The writer and the reviewer profiles of a new run of `project`: named on the command line, else the least busy
     pools, related by the `pool_rule` of the project's reviewer role (settings/roles.py)."""
     reviewer = kanban_run.run_roles(project)[1]
     rules = {"reviewer_rule": reviewer.pool_rule}
-    usage_of = {}
-    if not (args.worker and args.reviewer):
-        now = datetime.now(timezone.utc)
-        for name, pool in machine.pools.items():
-            if pool.profile:
-                try:
-                    usage_of[name] = read_pool(pool, now)
-                except (usage.UsageError, OSError, ValueError) as error:
-                    alarms.report(f"limits of {name} not read, it is not chosen: {error}")
+    usage_of = {} if args.worker and args.reviewer else read_pools(machine)
     return assign.pick_pair(machine.pools, usage_of, datetime.now(timezone.utc), machine.limits,
                             worker=args.worker, reviewer=args.reviewer, other_account=machine.review_other_account,
                             busy=busy_profiles(machine_run_files(machine)),
                             **rules)
+
+
+def pick_profile(machine, project, named=None):
+    """The profile of a run that needs one account (a review of a colleague's PR): the least busy open one as for a
+    card, or `named` when that one is open, may work and is below its concurrency (assign.pick_one)."""
+    by_profile = {pool.profile: name for name, pool in machine.pools.items() if pool.profile}
+    only = {by_profile[named]} if named in by_profile else None
+    return assign.pick_one(machine.pools, read_pools(machine, only), datetime.now(timezone.utc), machine.limits,
+                           named=named, busy=busy_profiles(machine_run_files(machine)))
 
 
 def machine_run_files(machine):
@@ -210,6 +224,50 @@ def controls_path(machine_path):
 
 
 CRON_JOBS = {"review_colleagues": "pr-review-colleagues"}   # a job that is a Hermes cron job, by its name
+ENTRY_KINDS = {"review_colleagues": "colleague_review"}     # the entry kind that takes a cron job's work over when a project's `[queue] sources` name it
+CRON_JOBS_FILE = Path.home() / ".hermes" / "cron" / "jobs.json"     # Hermes' cron jobs: their state, and the review role text until `[colleague_review] role` names a file
+
+
+def cron_scheduled(job_name):
+    """True when Hermes' cron job `job_name` is on its schedule (it may start a run); False when it is paused or not there."""
+    try:
+        data = json.loads(Path(CRON_JOBS_FILE).read_text())
+    except (OSError, ValueError):
+        return False
+    jobs = data.get("jobs", []) if isinstance(data, dict) else data
+    job = next((j for j in jobs if isinstance(j, dict) and j.get("name") == job_name), None)
+    return bool(job) and job.get("enabled", True) is not False and job.get("state") != "paused"
+
+
+def switch_cron(job_name, on):
+    """`hermes cron resume|pause`; False (and a line on stderr) when it did not take."""
+    done = subprocess.run(["hermes", "cron", "resume" if on else "pause", job_name], capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        print(f"harness: cron job {job_name} not switched: {(done.stderr or done.stdout).strip()[-200:]}", file=sys.stderr)
+    return not done.returncode
+
+
+def cron_wanted(name, path, projects):
+    """Whether the cron job of job `name` is to run: some project has the job on and keeps the work with the cron job,
+    that is, does not name the job's entry kind (`ENTRY_KINDS`) in its `[queue] sources`. A project that does has the
+    entries do that work, and the cron job would do it a second time."""
+    if not projects:
+        return controls.load(path)["jobs"][name]
+    return any(controls.load(path, own)["jobs"][name] and ENTRY_KINDS.get(name) not in projects[own].workflow.queue.sources
+               for own in projects)
+
+
+def pause_taken_over_crons(path, projects):
+    """Pauses each cron job that is on its schedule while it is not wanted (`cron_wanted`): the owner switched it off, or
+    the entries took its work over. It never resumes one: a job the owner paused by hand stays paused. Returns the
+    names of the jobs that are still scheduled although unwanted (the pause did not take)."""
+    left = []
+    for name, job_name in CRON_JOBS.items():
+        if cron_scheduled(job_name) and not cron_wanted(name, path, projects):
+            switch_cron(job_name, False)
+            if cron_scheduled(job_name):
+                left.append(name)
+    return left
 
 
 def run_controls_migrate(config_path):
@@ -258,12 +316,7 @@ def set_controls(path, change, projects=None):
     changed_jobs = set((change.get("jobs") or {})) | {field[5:] for field in change.get("reset") or [] if field.startswith("jobs.")}
     for name in changed_jobs:
         if name in CRON_JOBS:
-            value = any(controls.load(path, name_)["jobs"][name] for name_ in projects) if projects else controls.load(path)["jobs"][name]
-            done = subprocess.run(["hermes", "cron", "resume" if value else "pause", CRON_JOBS[name]],
-                                  capture_output=True, text=True, timeout=60)
-            if done.returncode:
-                print(f"harness: cron job {CRON_JOBS[name]} not switched: {(done.stderr or done.stdout).strip()[-200:]}",
-                      file=sys.stderr)
+            switch_cron(CRON_JOBS[name], cron_wanted(name, path, projects))
     return out
 
 
@@ -360,19 +413,16 @@ def run_switch(command, machine, machine_path):
     return 0
 
 
-def pin_comments(project, pr_fixes):
-    """The owner's job `comments_to_me` (comments_to_me.py) for one project: GitHub and the tracker's notifications."""
-    me = subprocess.run(["gh", "api", "user", "--jq", ".login"], cwd=project.repo, check=True, capture_output=True,
-                        text=True).stdout.strip()
-    return comments_to_me.run(comments_to_me.GhApi(project.repo), me,
-                              tracker.notification_events(project, tracker.build(project)),
+def pin_comments(project):
+    """The owner's job `comments_to_me` (comments_to_me.py) for one project: the tracker's notifications. The comments
+    on GitHub are pinned only by the project's `comment_reply` entries, whether or not it enables them."""
+    return comments_to_me.run(tracker.notification_events(project, tracker.build(project)),
                               state_dir_of(project.repo) / "comments-to-me.json", comments_to_me.corkboard_pin,
-                              pr_fixes=pr_fixes, now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                              tracker=project.tracker)
+                              datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), tracker=project.tracker)
 
 
 SYNC_BUSY = ("PREPARE", "RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "WAITING_DECISION")
-REVIEW_DRAFTS = Path.home() / ".hermes" / "state" / "pr-review" / "pending.json"   # colleague_reviews.py
+REVIEW_DRAFTS = colleague_reviews.DRAFTS
 
 
 def pr_projects(machine):
@@ -777,16 +827,72 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
                            state_dir=state_dir, skipped=skipped, skip_file=skip_file, active=active)
 
 
-def wanted_work(machine, project, settings, entries, mode_file, titles, notify):
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+GITHUB_ERRORS = (subprocess.SubprocessError, OSError, ValueError, KeyError)
+
+
+FIRST_LOOKBACK = timedelta(days=1)     # how far back the first pass reads the comments written to the owner
+
+
+def new_replies(project, pr_fixes, now, commits):
+    """The comments written to the owner since the last pass of the project, `[{ref, payload}]`. The cursor
+    (`comment-replies.json`: the start of the last pass and the refs found then) moves only when the function appended to
+    `commits` runs, which the tick does once the entries are in the store: a failure in between reads the comments again.
+    The first pass reads FIRST_LOOKBACK back."""
+    file = state_dir_of(project.repo) / "comment-replies.json"
+    state = json.loads(file.read_text()) if file.exists() else {
+        "since": (datetime.strptime(now, TIME_FORMAT) - FIRST_LOOKBACK).strftime(TIME_FORMAT), "last": []}
+    gh = comments_to_me.GhApi(project.repo)
+    found = [r for r in comments_to_me.replies(gh, colleague_reviews.gh_me(project.repo), pr_fixes, state["since"])
+             if r["ref"] not in state.get("last", ())]
+
+    def commit():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"since": now, "last": [r["ref"] for r in found]}))
+    commits.append(commit)
+    return found
+
+
+def colleague_work(project, settings, pr_fixes, stored, now, commits):
+    """What the sources of colleagues' work list for one project, `[(kind, ref, payload)]`: its `colleague_review` entries
+    (the open PRs `[colleague_review] select` takes, one per head) and `comment_reply` entries (one per comment). A
+    source that cannot read GitHub is reported and keeps the project's queued entries of its kind."""
+    own, wanted = project.workflow.colleague_review, []
+
+    def prs():
+        me = colleague_reviews.gh_me(project.repo)
+        teams = colleague_reviews.gh_teams(project.repo) if own.select == "team" else set()
+        return colleague_reviews.selected(colleague_reviews.gh_open_prs(project.repo), me, own.select, teams)
+    sources = {"colleague_review": queue_sources.ColleagueReviewSource(project.name, prs, own.on_head_change, stored),
+               "comment_reply": queue_sources.CommentReplySource(project.name, lambda: new_replies(project, pr_fixes, now, commits), stored)}
+    for kind, source in sources.items():
+        if not queue_rule.accepts(settings, kind):     # `sources` says what is detected; `kinds` only what may start
+            continue
+        try:
+            wanted += [(d.kind, d.ref, d.payload) for d in source.detect()]
+        except GITHUB_ERRORS as error:
+            alarms.report(f"{kind} of {project.name} not read: {error}")
+            wanted += [(e["kind"], e["ref"], e["payload"]) for e in stored if e["kind"] == kind]
+    return wanted
+
+
+def wanted_work(machine, project, settings, entries, mode_file, titles, notify, stored=(), commits=None):
     """What the sources of one project list as startable now, `[(kind, ref, payload)]` in the order of the queue store's
-    entries: the PRs to fix, the ready cards of the queue's card entries and, entry by entry, of its epics (an epic's
-    card has the ref `<epic>#<number>`). A kind the project's `kinds` or `sources` leave out is not read at all."""
+    entries: the PRs to fix, the PRs of colleagues to review and the comments to reply to (`stored`: the queued entries the
+    store holds, which `keep` and the replies carry on), the ready cards of the queue's card entries and, entry by entry, of its epics (an epic's
+    card has the ref `<epic>#<number>`). A kind the project's `sources` leave out is not read at all; the colleagues' kinds are
+    read whatever its `kinds` say (`kinds` is what may start). `commits` collects what is to run once the entries are stored
+    (the comment cursor)."""
     wanted, cycles = [], {}
     if "pr_fix" in settings.kinds and queue_rule.accepts(settings, "pr_fix") and project in pr_fix_projects(machine):
         try:
             wanted += [("pr_fix", number, {}) for number in collect_pr_fixes(machine, project, mode_file)]
         except FIX_ERRORS as error:
             alarms.report(f"PR fixes of {project.name} not started: {error}")
+    if project in pr_projects(machine):
+        wanted += colleague_work(project, settings, controls.load(controls_path_of_mode(mode_file), project.name)["jobs"]["pr_fixes"],
+                                 [e for e in stored if e["project"] == project.name and e["state"] == "queued"],
+                                 datetime.now(timezone.utc).strftime(TIME_FORMAT), [] if commits is None else commits)
     state_dir, speak = state_dir_of(project.repo), owner_in(notify, project)
     planned_any = False
     groups = [("card", [e for e in entries if e["kind"] == "card"])] + \
@@ -821,40 +927,93 @@ def wanted_work(machine, project, settings, entries, mode_file, titles, notify):
     return wanted
 
 
-def launch_entry(machine, notify, mode_file):
-    """`launch(entry)` of the queue filler: the run of a PR fix or of a card (a `card` entry or one card of an `epic`)."""
-    def launch(entry):
-        project = machine.projects[entry["project"]]
-        if entry["kind"] == "pr_fix":
-            try:
-                start_pr_fix(machine, project, entry["ref"], notify, mode_file)
-            except FIX_ERRORS as error:
-                alarms.report(f"PR fixes of {project.name} not started: {error}")
-                raise queue_dispatch.LaunchFailed(str(error)) from error
-            return f"fix:{entry['ref']}"
-        number, stack = entry["payload"]["number"], entry["payload"]["on_prs"]
-        state_dir = state_dir_of(project.repo)
-        if number in {int(s["number"]) for s in (json.loads(path.read_text()) for path in kanban_run.run_files(state_dir))
-                      if s.get("number")}:
-            raise queue_dispatch.AlreadyStarted()     # the same card came by another entry and has its run now
-        tracker_ = tracker_for(project)
+def launch_pr_fix(machine, project, entry, notify, mode_file):
+    try:
+        start_pr_fix(machine, project, entry["ref"], notify, mode_file)
+    except FIX_ERRORS as error:
+        alarms.report(f"PR fixes of {project.name} not started: {error}")
+        raise queue_dispatch.LaunchFailed(str(error)) from error
+    return f"fix:{entry['ref']}"
 
-        def start(number, stack):
-            worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
-            try:
-                kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
-            except (kanban_run.KanbanError, handoff.HandoffError) as error:
-                raise next_cards.StartFailed(str(error)) from error
-            modes.started(mode_file, datetime.now().astimezone())
-        skip_file = state_dir / "next-skipped.json"
-        skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
-        next_cards.run([(number, stack)], lambda _: entry["payload"]["title"], 0, 1, start, owner_in(notify, project),
-                       skipped, lambda n, key=project.key: f"{key}-{n}".upper())
-        skip_file.write_text(json.dumps(sorted(skipped)))
-        if number in skipped:
-            raise queue_dispatch.LaunchFailed(f"card {number} did not start")
-        return f"card:{number}"
+
+def launch_card(machine, project, entry, notify, mode_file):
+    """The run of a card (a `card` entry or one card of an `epic`)."""
+    number, stack = entry["payload"]["number"], entry["payload"]["on_prs"]
+    state_dir = state_dir_of(project.repo)
+    if number in {int(s["number"]) for s in (json.loads(path.read_text()) for path in kanban_run.run_files(state_dir))
+                  if s.get("number")}:
+        raise queue_dispatch.AlreadyStarted()     # the same card came by another entry and has its run now
+    tracker_ = tracker_for(project)
+
+    def start(number, stack):
+        worker, reviewer = pick_pair(machine, argparse.Namespace(worker=None, reviewer=None), project)
+        try:
+            kanban_run.start(project, number, state_dir, tracker_, worker=worker, reviewer=reviewer, on_prs=stack)
+        except (kanban_run.KanbanError, handoff.HandoffError) as error:
+            raise next_cards.StartFailed(str(error)) from error
+        modes.started(mode_file, datetime.now().astimezone())
+    skip_file = state_dir / "next-skipped.json"
+    skipped = set(json.loads(skip_file.read_text())) if skip_file.exists() else set()
+    next_cards.run([(number, stack)], lambda _: entry["payload"]["title"], 0, 1, start, owner_in(notify, project),
+                   skipped, lambda n, key=project.key: f"{key}-{n}".upper())
+    skip_file.write_text(json.dumps(sorted(skipped)))
+    if number in skipped:
+        raise queue_dispatch.LaunchFailed(f"card {number} did not start")
+    return f"card:{number}"
+
+
+def launch_colleague_review(machine, project, entry, notify, mode_file):
+    """The review run of one PR head on the Hermes Kanban board, like a fix: the profile is the one `[colleague_review]
+    profile` pins, else the least busy eligible account (`pick_pair`, as for a card). The run ends in a draft the agent
+    registers with `review-draft`; the tick's `colleague_reviews.run` asks the owner and posts after his Yes."""
+    pr, state_dir, own = entry["payload"], state_dir_of(project.repo), project.workflow.colleague_review
+    run_id = kanban_run.review_run_id(project, pr)
+    job_name, controls_path = CRON_JOBS["review_colleagues"], controls_path_of_mode(mode_file)
+    if pause_taken_over_crons(controls_path, machine.projects):     # the cron job reviews the same heads: only one of the two may be on
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: the cron job {job_name} is still on")
+        raise queue_dispatch.LaunchFailed(f"cron job {job_name} could not be paused")
+    if cron_scheduled(job_name):      # one global job: it stays on while another project keeps its reviews with it, and reviews this head too
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: the cron job {job_name} is kept on by another project")
+        raise queue_dispatch.LaunchFailed(f"cron job {job_name} is kept on by another project")
+    if kanban_run.review_run_exists(project, state_dir, pr) or \
+            not colleague_reviews.claim(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"], run_id):
+        raise queue_dispatch.AlreadyStarted()     # the head has its run, its draft, the cron job's files, or a start that holds it
+    try:
+        profile = pick_profile(machine, project, own.profile or None)
+        role = colleague_reviews.role_text(own.role, CRON_JOBS_FILE, config.config_repo())
+        kanban_run.review_pr(project, pr, state_dir, profile=profile, role_text=role)
+    except (kanban_run.KanbanError, colleague_reviews.RoleError, assign.AssignError, config.ConfigError, OSError,
+            subprocess.SubprocessError) as error:
+        colleague_reviews.release(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"], run_id)
+        alarms.report(f"review of PR #{pr['number']} in {project.name} not started: {error}")
+        raise queue_dispatch.LaunchFailed(str(error)) from error
+    modes.started(mode_file, datetime.now().astimezone())
+    return f"review:{entry['ref']}"
+
+
+def launch_comment_reply(machine, project, entry, notify, mode_file):
+    """The pin of one comment written to the owner: no agent, so no slot is held (`queue_dispatch.SLOTLESS`). The
+    corkboard drops a second pin of the same comment (`comments_to_me.note_of`)."""
+    try:
+        comments_to_me.corkboard_pin(comments_to_me.reply_note(entry["payload"]))
+    except (OSError, subprocess.SubprocessError) as error:
+        alarms.report(f"the comment {entry['ref']} in {project.name} not pinned: {error}")
+        raise queue_dispatch.LaunchFailed(str(error)) from error
+    return f"pin:{entry['ref']}"
+
+
+LAUNCHERS = {"pr_fix": launch_pr_fix, "card": launch_card, "epic": launch_card,
+             "colleague_review": launch_colleague_review, "comment_reply": launch_comment_reply}     # kind -> launcher(machine, project, entry, notify, mode_file) -> the label of the run
+
+
+def launch_entry(machine, notify, mode_file):
+    """`launch(entry)` of the queue filler: the launcher of the entry's kind (`LAUNCHERS`)."""
+    def launch(entry):
+        return LAUNCHERS[entry["kind"]](machine, machine.projects[entry["project"]], entry, notify, mode_file)
     return launch
+
+
+KIND_JOBS = {"pr_fix": "pr_fixes", "colleague_review": "review_colleagues", "comment_reply": "comments_to_me"}     # entry kind -> the job (controls.JOBS) whose switch lets it start
 
 
 def start_queued(machine, queue_settings, project_limits, project_active, budget, notify, mode_file, queue_of, titles):
@@ -878,9 +1037,12 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
         try:
             before = {e["id"] for e in store.entries()      # what `sync` returns: the startable entries, never the owner's intents
                       if e["project"] == project.name and e["state"] == "queued" and not queue_store.KINDS[e["kind"]].intent}
+            commits = []
             queued = queue_rule.sync(store, settings, project.name,
                                      wanted_work(machine, project, settings, controls.project_queue(queue_of, project.name),
-                                                 mode_file, titles, notify), now=clock())
+                                                 mode_file, titles, notify, stored=store.entries(), commits=commits), now=clock())
+            for commit in commits:     # the sources' cursors move once their entries are stored
+                commit()
         except Exception as error:     # no project after this one is read: nothing later starts either
             alarms.report(f"{project.name}: planning or starting stopped: {type(error).__name__}: {error}")
             break
@@ -892,8 +1054,8 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
     taking = {project.name for project in acting}     # a project that takes no new work keeps its stored entries unstarted
     def startable(name, own):     # a project that takes no new work keeps its stored entries unstarted
         return own if name in taking else dataclasses.replace(own, intake="off")
-    held = {name: frozenset({"pr_fix"}) for name in queue_settings      # `pr_fixes` off: the entries stay stored and unstarted, the ranking of the kinds is the same
-            if name in taking and not controls.load(controls_file, name)["jobs"]["pr_fixes"]}
+    held = {name: frozenset(kind for kind, job in KIND_JOBS.items() if not controls.load(controls_file, name)["jobs"][job])
+            for name in queue_settings if name in taking}      # a job off: its entries stay stored and unstarted, the ranking of the kinds is the same
     facts = queue_rule.Facts(
         settings={name: startable(name, own) for name, own in queue_settings.items()}, held=held, machine_limit=budget, rule=machine.workflow.queue.rule,
         project_limits={name: None if limit is None else max(0, limit - project_active[name])
@@ -937,12 +1099,13 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             alarms.report(f"tasks of the removed Stop all not unblocked: {error}")
         poll_cards(machine, mode_file)
         gate = functools.partial(approvals.gate, controls_path_of_mode(mode_file), notify=notify)
+        place = functools.partial(queue_place.place, controls_path_of_mode(mode_file))
         swept = [p for p in machine.projects.values() if delivery.acts(p)]
         own = own_repo(machine)
         head_before = repo_head(own) if own else None
         moved = lambda: head_before is not None and repo_head(own) not in (None, head_before)
         try:
-            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, place=place, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                                                        stop=moved if head_before is not None else None,
                                                 queue=queue_intents.load(queue_intents.of_machine(controls_path_of_mode(mode_file))),
                                                 entry_closed=queue_closed, drop_entry=queue_dropper(controls_path_of_mode(mode_file)),
@@ -967,6 +1130,8 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     if health["stop"]:
         budget, why = 0, say("health_stop", names="; ".join(p["name"] for p in health["problems"] if p["blocking"]))
     controls_file = controls_path_of_mode(mode_file)
+    if not dry_run:     # before anything starts: a project that has entries review colleagues' PRs leaves the cron job no second review
+        pause_taken_over_crons(controls_file, machine.projects)
     if not dry_run and (Path(REVIEW_DRAFTS).exists() or
                         any(controls.load(controls_file, name)["jobs"]["review_colleagues"] for name in machine.projects)):
         try:
@@ -982,7 +1147,7 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
             if not project_jobs["comments_to_me"] or not delivery.uses_prs(project):
                 continue
             try:
-                pinned = pin_comments(project, project_jobs["pr_fixes"])
+                pinned = pin_comments(project)
                 if pinned:
                     print(f"{project.name}: {len(pinned)} comment(s) to the owner pinned")
             except (subprocess.CalledProcessError, OSError, ValueError, tracker.TrackerError) as error:
@@ -1058,6 +1223,32 @@ def run_tick(machine, notify, dry_run, mode_file, as_json=False, lock_fd=None, c
     return 0
 
 
+def run_history_command(args, machine):
+    """Read-only: prints one page as JSON; a subject, cursor or question that is not valid is `{"ok": false, ...}`."""
+    try:
+        project = kanban_project(machine, args.project)
+    except config.ConfigError:
+        print(json.dumps({"ok": False, "error": "unauthorised_subject", "detail": None}))
+        return 0
+    print(json.dumps(history_view.show(args.kind, project, args.ref, state_dir=state_dir_of(project.repo),
+                                        review_file=colleague_reviews.history_path(REVIEW_DRAFTS), after=args.after,
+                                        limit=args.limit, question=args.question), ensure_ascii=False))
+    return 0
+
+
+def run_discussion_command(args, machine):
+    """Read-only: prints the discussion draft of a subject as JSON; a subject or profile that is not there is `{"ok": false, ...}`."""
+    try:
+        project = kanban_project(machine, args.project)
+    except config.ConfigError:
+        print(json.dumps({"ok": False, "error": "unauthorised_subject", "detail": None}))
+        return 0
+    print(json.dumps(discussion.draft(args.kind, project, args.ref, machine_profile=machine.discussion_profile,
+                                      state_dir=state_dir_of(project.repo),
+                                      review_file=colleague_reviews.history_path(REVIEW_DRAFTS)), ensure_ascii=False))
+    return 0
+
+
 def kanban_project(machine, run_or_project):
     for name, project in machine.projects.items():
         if run_or_project in (name, project.key) or run_or_project.startswith(f"{project.key}-"):
@@ -1119,8 +1310,9 @@ def run_events_command(args, machine):
     if args.action == "run":
         notify = notifier(machine)
         gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
+        place = functools.partial(queue_place.place, controls_path(args.config))
         acting = [p for p in projects if delivery.acts(p)]
-        handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate,
+        handlers = run_events.Handlers(acting, state_dir_of, tracker_for, notify, gate=gate, place=place,
                                        wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped)
         done = run_events.dispatch(acting, state_dir_of, handlers.table(), notify, workers=machine.event_workers,
                                    schedule=event_scheduler(args.config), retry_given_up=True)
@@ -1151,6 +1343,7 @@ def run_events_command(args, machine):
 def run_kanban_command(args, machine):
     notify = notifier(machine)
     gate = functools.partial(approvals.gate, controls_path(args.config), notify=notify)
+    place = functools.partial(queue_place.place, controls_path(args.config))
     try:
         if args.action == "sweep":
             # Lock on the passed fd if provided (held for sweep lifetime).
@@ -1159,7 +1352,7 @@ def run_kanban_command(args, machine):
                 import fcntl
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             swept = [p for p in machine.projects.values() if delivery.acts(p)]
-            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
+            for run, phase in (kanban_run.sweep(swept, state_dir_of, tracker_for, notify, gate=gate, place=place, wake=blocked_hook.wake_owner_threads, wake_stopped=blocked_hook.wake_stopped,
                                                                                        workers=machine.event_workers, schedule=event_scheduler(args.config)).items()
                                if swept else ()):
                 print(f"{run} {phase}")
@@ -1194,6 +1387,10 @@ def run_kanban_command(args, machine):
                         print(f"{s['id']:<16}{s['phase']:<15}{kanban_run.pr_url(s) or (s['tasks'] or ['-'])[-1]}  {s['title']}")
             if args.json:
                 print(json.dumps(views, ensure_ascii=False))
+            return 0
+        if args.action == "history":
+            project = kanban_project(machine, args.project)
+            print(json.dumps(task_history.history(project, state_dir_of(project.repo), args.number), ensure_ascii=False))
             return 0
         if args.action == "start":
             project = acting_project(kanban_project(machine, args.project))
@@ -1233,7 +1430,7 @@ def run_kanban_command(args, machine):
             print(json.dumps(kanban_run.load(state_dir, args.run), indent=2, ensure_ascii=False))
             return 0
         print(run_events.deliver(project, state_dir_of, tracker_for, notify, args.run, workers=machine.event_workers,
-                                 schedule=event_scheduler(args.config), gate=gate, wake_stopped=blocked_hook.wake_stopped))
+                                 schedule=event_scheduler(args.config), gate=gate, place=place, wake_stopped=blocked_hook.wake_stopped))
         return 0
     except (kanban_run.KanbanError, handoff.HandoffError) as error:
         print(f"harness: {error}", file=sys.stderr)
@@ -1592,9 +1789,23 @@ def run(argv=None):
     draft.add_argument("--pr", type=int, required=True)
     draft.add_argument("--sha", required=True, help="the head the review was written for")
     draft.add_argument("--review", required=True, help="the draft as JSON (colleague_reviews.py)")
+    draft.add_argument("--run", help="the board run that wrote the draft (its id, from its brief); the cron job gives none")
     draft.add_argument("--author", required=True)
     draft.add_argument("--title", required=True)
     draft.add_argument("--summary", required=True, help="verdict and blocker count, for the owner's question")
+    hist = commands.add_parser("history", help="one page of the read-only history of a task or a colleague PR review (JSON)")
+    hist.add_argument("kind", choices=history_view.KINDS)
+    hist.add_argument("project")
+    hist.add_argument("ref", type=int, help="the card number (task) or the PR number (review)")
+    hist.add_argument("--after", help="the cursor the previous page returned")
+    hist.add_argument("--limit", type=int, help=f"events per page (1 to {history_view.MAX_LIMIT})")
+    hist.add_argument("--question", help="show the events of exactly this owner question")
+    hist.add_argument("--json", action="store_true", help="accepted for the plugin API; the output is always JSON")
+    talk = commands.add_parser("discussion", help="the draft of a separate discussion with an orchestrator about a task or a colleague PR review (JSON, read-only)")
+    talk.add_argument("kind", choices=history_view.KINDS)
+    talk.add_argument("project")
+    talk.add_argument("ref", type=int, help="the card number (task) or the PR number (review)")
+    talk.add_argument("--json", action="store_true", help="accepted for the plugin API; the output is always JSON")
     flow = commands.add_parser("workflow", help="the workflow document: the limits and merge settings of a project")
     flow.add_argument("action", choices=("show",))
     flow.add_argument("project", nargs="?", help="a project of the machine config (default: the machine's own document)")
@@ -1712,6 +1923,9 @@ def run(argv=None):
     kb_accept.add_argument("head", help="the full SHA of the PR head")
     kb_actions.add_parser("deliver", help="board task done: verify, push, open the PR").add_argument("run")
     kb_actions.add_parser("show", help="the run's state").add_argument("run")
+    kb_history = kb_actions.add_parser("history", help="the ordered history of a card and its fix, sync and QA runs (JSON, read-only)")
+    kb_history.add_argument("project")
+    kb_history.add_argument("number", type=int)
     sweep = kb_actions.add_parser("sweep", help="deliver every run whose board task is done (for cron)")
     sweep.add_argument("--lock", help="lock file path to clean up after the sweep")
     sweep.add_argument("--lock-fd", type=int, help="file descriptor to lock (held for sweep lifetime)")
@@ -1723,9 +1937,6 @@ def run(argv=None):
     inbox.add_argument("action", choices=("run", "list", "show"))
     inbox.add_argument("id", nargs="?", help="show: the event id")
     inbox.add_argument("--json", action="store_true", help="list: the events as JSON")
-    split = commands.add_parser("architect-split", help="hand a too-big card to the architect, detached; the owner "
-                                "hears when the draft is written")
-    split.add_argument("args", nargs="*", metavar="task-id card-ref why")
     requeue = commands.add_parser("board-requeue", help="put a board task the unblock-loop breaker parked in "
                                   "triage back in the work pool")
     requeue.add_argument("args", nargs="*", metavar="task-id")
@@ -1746,8 +1957,6 @@ def run(argv=None):
     args = parser.parse_args(argv)
 
     # These need no machine configuration of their own (weekly-report hands its config on to `report`).
-    if args.command == "architect-split":
-        return architect_split.run(args.args)
     if args.command == "board-requeue":
         return board_requeue.run(args.args)
     if args.command == "weekly-report":
@@ -1780,10 +1989,18 @@ def run(argv=None):
             return run_kanban_command(args, machine)
         if args.command == "events":
             return run_events_command(args, machine)
+        if args.command == "history":
+            return run_history_command(args, machine)
+        if args.command == "discussion":
+            return run_discussion_command(args, machine)
         if args.command == "review-draft":
+            problem = colleague_reviews.head_problem(args.repo, args.pr, args.sha)
+            if problem:
+                print(f"review-draft: {problem}; nothing registered", file=sys.stderr)
+                return 1
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary,
-                                  origin=colleague_reviews.origin_from_env(os.environ))
+                                  origin=colleague_reviews.origin_from_env(os.environ), run=args.run)
             subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0

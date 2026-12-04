@@ -63,8 +63,7 @@ any other torn line: the inbox is read as bytes.
 ## Handlers (Annex T)
 - `board.task_done`: the run's delivery in the phases `RUNNING`, `VERIFY_FIX`, `ITEMS_OPEN`, `STATUS_PENDING`; in any
   other phase the event is recorded on the run (`ignored_events`) and changes nothing.
-- `run.resume`: what a waiting run does by itself (items resume, orchestrator wake, publishing decided fixes, the batch
-  checkpoint, the watch of an open PR) and the delivery of a run whose board task is done.
+- `run.resume`: what a waiting run does by itself (items resume, orchestrator wake, publishing decided fixes, the group checkpoint, the watch of an open PR) and the delivery of a run whose board task is done.
 - `reconcile.subject`: reads the run's board task and emits `board.task_done` (done) or `run.resume`; it acts on
   nothing itself. An unreachable board emits nothing.
 - The effects a delivery repeats are checked first: `gh_open_pr` reuses the open PR of the branch, so a crash after the

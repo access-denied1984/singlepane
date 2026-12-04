@@ -9,7 +9,7 @@ from singlepane.settings import config, workflow
 from singlepane.core import controls, queue_intents
 
 
-def test_tick_discards_pending_reviews_even_when_all_projects_are_off(tmp_path):
+def test_tick_keeps_pending_reviews_unasked_while_all_projects_are_off(tmp_path):
     project = config.Project(name='a', repo=str(tmp_path / 'a'), key='A', tracker='acme', delivery='local')
     machine = config.Machine({}, {}, None, {'a': project})
     drafts = tmp_path / 'drafts.json'
@@ -20,7 +20,7 @@ def test_tick_discards_pending_reviews_even_when_all_projects_are_off(tmp_path):
          patch.object(cli.modes, 'allowed', return_value=(0, '')), patch.object(cli, 'collect_pr_fixes', return_value=[]), \
          patch.object(cli.colleague_reviews, 'gh_head') as head:
         cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json', config_path=tmp_path / 'machine.toml')
-    assert json.loads(drafts.read_text()) == []
+    assert json.loads(drafts.read_text()) == [{'repo': project.repo, 'pr': 1, 'sha': 'abc'}]
     head.assert_not_called()
 
 
@@ -54,7 +54,7 @@ def test_tick_reads_background_jobs_for_each_project(tmp_path):
          patch.object(cli, 'pin_comments', return_value=[]) as pin, \
          patch.object(cli, 'sync_stacks', return_value={}) as sync:
         cli.run_tick(machine, lambda _: None, False, tmp_path / 'mode.json', config_path=tmp_path / 'machine.toml')
-    assert [(call.args[0].name, call.args[1]) for call in pin.call_args_list] == [('a', False)]
+    assert [call.args[0].name for call in pin.call_args_list] == ['a']
     assert [call.args[1].name for call in sync.call_args_list] == ['b']
 
 

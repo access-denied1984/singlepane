@@ -8,6 +8,10 @@
 # default 15. After a gap over twice this, `singlepane watch` reconciles at once. A fact of this machine.
 # reconcile_every = 15
 
+# The Hermes profile a discussion draft with an orchestrator opens on (`singlepane discussion`) when the project names no
+# `discussion_profile` of its own (in its projects/<name>.toml or [projects.<name>]). No default: with neither, the draft says so.
+# discussion_profile = "orchestrator"
+
 [pools.claude-personal]
 client = "claude"
 env = { CLAUDE_CONFIG_DIR = "~/.claude" }
@@ -109,7 +113,12 @@ colleagues = "en"     # PR texts and replies
 # kinds = ["pr_fix", "comment_reply", "colleague_review", "card", "epic"]   # a kind left out never starts
 # tiebreak = "queue_order"         # queue_order | oldest
 # intake = "on"                    # off: nothing new starts
-# sources = ["card", "epic", "pr_fix"]   # kinds the detections add entries for
+# sources = ["card", "epic", "pr_fix", "comment_reply"]   # kinds the detections add entries for
+# [defaults.workflow.colleague_review]   # core/queue_sources.py: colleagues' PRs as queue entries (when `sources` names the kind)
+# select = "requested_reviewer"    # requested_reviewer | any_open_pr | team (a requested team the owner belongs to)
+# on_head_change = "supersede"     # supersede: the queued entry of a PR is replaced by its new head's | keep: both stay
+# profile = ""                     # the Hermes profile that reviews; empty: the least busy eligible account
+# role = ""                        # a file of the config repository with the review role text; empty: the cron job `pr-review-colleagues`
 # [defaults.workflow.merge]        # shown only, until the merge condition reads it
 # mode = "ask"
 # after_merge = []                 # event roles that run, in order, on the merged target; a negative verdict follows the role's route

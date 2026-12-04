@@ -32,6 +32,13 @@ def fake_hermes_first_on_path(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_machine_cron_jobs(monkeypatch, tmp_path):
+    """No test reads the jobs file of the machine's Hermes (the state of the cron job `pr-review-colleagues`)."""
+    from singlepane import cli
+    monkeypatch.setattr(cli, "CRON_JOBS_FILE", tmp_path / "no-cron-jobs.json")
+
+
+@pytest.fixture(autouse=True)
 def no_item_recollection(monkeypatch):
     """A gate re-reads the board and GitHub (`kanban_run.recollect`); tests of delivery do not, a test of a gate
     patches it with what arrives."""

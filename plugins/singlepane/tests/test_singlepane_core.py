@@ -205,6 +205,24 @@ class Controls(unittest.TestCase):
             with self.subTest(project=project, what=what), self.assertRaises(ValueError):
                 harness_core.tracker_args(project, what)
 
+    def test_history_args_are_a_read_only_command_with_every_value_checked(self):
+        args = harness_core.history_args("review", "acme-cc", "489", after="abc-_9", limit="25", question="harness:post_review:489@aa")
+        self.assertEqual(args, ["history", "review", "acme-cc", "489", "--after=abc-_9", "--limit=25",
+                                "--question=harness:post_review:489@aa"])
+        self.assertEqual(harness_core.history_args("task", "acme-cc", "7"), ["history", "task", "acme-cc", "7"])
+        for bad in (("rm", "acme-cc", "1"), ("task", "x; rm", "1"), ("task", "acme-cc", "1a"),
+                    ("task", "acme-cc", "-1"), ("task", "acme-cc", "1", "a b"), ("task", "acme-cc", "1", None, "0"),
+                    ("task", "acme-cc", "1", None, "x"), ("task", "acme-cc", "1", None, None, "x" * 400),
+                    ("task", "acme-cc", "1", None, None, "a\nb")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                harness_core.history_args(*bad)
+
+    def test_discussion_args_are_a_read_only_command_with_every_value_checked(self):
+        self.assertEqual(harness_core.discussion_args("review", "acme-cc", "489"), ["discussion", "review", "acme-cc", "489"])
+        for bad in (("rm", "acme-cc", "1"), ("task", "x; rm", "1"), ("task", "acme-cc", "1a"), ("task", "acme-cc", "-1")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                harness_core.discussion_args(*bad)
+
 
 if __name__ == "__main__":
     unittest.main()
