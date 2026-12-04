@@ -6,6 +6,17 @@ from datetime import timedelta
 WEEK = timedelta(days=7)
 
 
+CREDITS = ("deny", "allow")   # may a pool go on drawing paid credits past its plan's windows
+CREDITS_DEFAULT = "deny"
+
+
+def check_credits(where, value):
+    """The value of a `credits` setting, or a ValueError naming where it is and the allowed ones."""
+    if value not in CREDITS:
+        raise ValueError(f"{where}: credits must be one of {', '.join(map(repr, CREDITS))}, not {value!r}")
+    return value
+
+
 @dataclass(frozen=True)
 class Limits:
     five_hour_max: int = 85   # a turn that starts here can still finish before 100%
@@ -13,6 +24,7 @@ class Limits:
     weekly_buffer: int = 10   # percentage points ahead of an even pace
     queue_reservation_expiry: int = 600   # seconds before a reservation with no run is released
     queue_max_retries: int = 0            # times a failed queue entry is retried before it waits for the owner
+    credits: str = CREDITS_DEFAULT        # the machine's default of a pool's `credits`: "deny" | "allow"
 
 
 def verdict(five_hour, week, now, limits):
@@ -22,6 +34,36 @@ def verdict(five_hour, week, now, limits):
     if week.used_pct >= limits.weekly_max:
         return False, f"week at {week.used_pct}% (max {limits.weekly_max}%)"
     return True, "ok"
+
+
+def _reset_text(window, now):
+    if window.resets_at is None:
+        return "reset time unknown"
+    at = window.resets_at
+    return f"resets {at:%H:%M} UTC" if at - now < timedelta(days=1) else f"resets {at:%a %H:%M} UTC"
+
+
+def _blocking_window(five_hour, week):
+    """The window the pool waits for: the exhausted one; of two exhausted, the later reset (unknown counts as latest)."""
+    full = [w for w in (five_hour, week) if w.used_pct >= 100] or [five_hour, week]
+    unknown = [w for w in full if w.resets_at is None]
+    return unknown[0] if unknown else max(full, key=lambda w: w.resets_at)
+
+
+def pool_verdict(reading, now, limits):
+    """(open, reason) of a pool's windows read from its provider. A Codex account past its plan draws paid credits:
+    the pool's `credits` setting ("deny" | "allow") decides whether it stays open; a reached spend control closes it
+    under both. The reason is plain words, the same in `status`, the widget and the pool choice."""
+    five_hour, week = reading
+    credits = getattr(reading, "credits", None)
+    if credits is not None and credits.spend_control_reached:
+        return False, "spend control reached, no paid credits may be drawn"
+    if credits is not None and credits.out_of_plan:
+        if getattr(reading, "policy", "deny") == "allow":
+            return (True, "on credits") if credits.has_credits else (False, "plan limit used; no credits left")
+        used = _blocking_window(five_hour, week)
+        return False, f"plan limit used, {_reset_text(used, now)}; credits not allowed"
+    return verdict(five_hour, week, now, limits)
 
 
 FIVE_HOURS = timedelta(hours=5)

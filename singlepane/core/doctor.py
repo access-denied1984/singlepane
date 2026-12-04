@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..accounts.endpoint import Reading
-from ..accounts.governor import pressure, verdict
+from ..accounts.governor import pool_verdict, pressure
 from ..accounts.usage import UsageError, read_pool
 from . import approvals
 
@@ -141,7 +141,7 @@ def pool_model(machine, now):
         if isinstance(windows, Reading):
             continue
         five_hour, week = windows
-        if verdict(five_hour, week, now, machine.limits)[0]:
+        if pool_verdict(windows, now, machine.limits)[0]:
             candidates.append((pressure(five_hour, week, now, machine.limits), pool.profile))
     if not candidates:
         return False, "no eligible cloud pool for the model check"
