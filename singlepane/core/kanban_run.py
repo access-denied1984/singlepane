@@ -2629,23 +2629,27 @@ def store_base_merge(state_dir, branch, record):
 def github_results(info, role, graph=None):
     """`[result]` of GitHub's reviews of the PR as the reviewer's: the decision or each reviewer's latest review on the
     head it names is the reviewer role's positive verdict on that head; a rejection is its negative verdict of no head
-    in particular (it holds whatever the head, as `github_rejected` has it). Rejections come last, so they cancel the
-    approvals. The verdict names are the role's own (`merge_condition.bridged`)."""
+    in particular (it holds whatever the head, as `github_rejected` has it). Each result carries the time GitHub gave its
+    review (`at`, "" when it gave none), so `ordered` can place it among the run's own results. The verdict names are the role's own (`merge_condition.bridged`)."""
     head = info.get("headRefOid")
     latest = {}
     for review in info.get("reviews") or []:
         if review.get("author") and review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             latest[review["author"]["login"]] = review
     if info.get("reviewDecision"):
-        goes = [head] if info["reviewDecision"] == "APPROVED" else []
+        decided = "APPROVED" if info["reviewDecision"] == "APPROVED" else "CHANGES_REQUESTED"
+        stated = [r for r in latest.values() if r["state"] == decided]
+        goes = [(head, max([r.get("submittedAt") or "" for r in stated] or [""]))] if info["reviewDecision"] == "APPROVED" else []
         rejected = info["reviewDecision"] == "CHANGES_REQUESTED"
+        rejected_at = max([r.get("submittedAt") or "" for r in stated] or [""])
     else:
-        goes = [(r.get("commit") or {}).get("oid") for r in latest.values() if r["state"] == "APPROVED"]
+        goes = [((r.get("commit") or {}).get("oid"), r.get("submittedAt") or "") for r in latest.values() if r["state"] == "APPROVED"]
         rejected = any(r["state"] == "CHANGES_REQUESTED" for r in latest.values())
+        rejected_at = max([r.get("submittedAt") or "" for r in latest.values() if r["state"] == "CHANGES_REQUESTED"] or [""])
     positive = merge_condition.bridged(role, "positive", graph)
     negative = merge_condition.bridged(role, "negative", graph)
-    return [*([merge_condition.result(role, positive, oid, "", graph=graph) for oid in goes if oid] if positive else []),
-            *([merge_condition.result(role, negative, None, "", graph=graph, effect="negative")] if rejected else [])]
+    return [*([merge_condition.result(role, positive, oid, at, graph=graph) for oid, at in goes if oid] if positive else []),
+            *([merge_condition.result(role, negative, None, rejected_at, graph=graph, effect="negative")] if rejected else [])]
 
 
 def role_profile(project, s, role, pick=None):
@@ -2751,6 +2755,13 @@ def route_refused_reset(project, state_dir, s, head):
     return False
 
 
+def ordered(github, own):
+    """GitHub's results and the run's own in the order they happened (`at`: GitHub's review time against the board's
+    run time), so the latest result of a role decides: a sync review's old no_go does not cover a later GitHub
+    approval. A GitHub result with no time sorts first, as the results of the reviews did before they had one."""
+    return sorted([*github, *own], key=lambda r: r["at"] or "")
+
+
 def run_condition(project, state_dir, s, info, flow, board=None, pick=None):
     """Whether the run's own results meet `requires` for the PR head. Under `approver = github` the reviewer's results
     are GitHub's reviews (`github_results`), under `run` the run's review tasks; every other role's results are the
@@ -2767,7 +2778,8 @@ def run_condition(project, state_dir, s, info, flow, board=None, pick=None):
         return False
     if flow.approver == "github":
         # the reviewer's own review tasks do not approve under GitHub's approval, but the attempt a reset made does
-        results = github_results(info, reviewer, graph_of(project)) + [r for r in results if r["role"] != reviewer or r.get("reset") or r.get("sync")]
+        results = ordered(github_results(info, reviewer, graph_of(project)),
+                          [r for r in results if r["role"] != reviewer or r.get("reset") or r.get("sync")])
     if results != s.get("results"):
         write(state_dir, s, results=results)
     merges, base = s.get("base_merges") or [], info.get("baseRefName")

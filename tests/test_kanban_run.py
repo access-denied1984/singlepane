@@ -1297,6 +1297,31 @@ class KanbanRun(unittest.TestCase):
         self.board.write_text(json.dumps(board))
         self.assertEqual(self.sweep_with({"reviewDecision": "", "reviews": []}, "go"), [("merge", f"1@{self.HEAD}")])
 
+    def sync_review(self, verdict, started):
+        self.opened_run()
+        self.condition(approver="github", requires=[["reviewer:go"]])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        kanban_run.write(self.state_dir, {"id": "nt-sync1", "kind": "sync", "branch": s["branch"], "pr_number": 1,
+                                          "phase": "RUNNING", "tasks": ["t_s1"], "reviewer": "reviewer",
+                                          "worker": "worker", "title": "T", "ref": "NT-7"})
+        board = json.loads(self.board.read_text())
+        board["t_s1"] = {"task": {"id": "t_s1", "status": "done"}, "events": [],
+                         "runs": [self.verdict(verdict, self.HEAD, started)]}
+        self.board.write_text(json.dumps(board))
+
+    def test_a_github_approval_after_the_no_go_of_a_sync_review_on_the_head_merges(self):
+        self.sync_review("no_go", 1_000_000_000)
+        reviews = [{"author": {"login": "a"}, "state": "APPROVED", "commit": {"oid": self.HEAD},
+                    "submittedAt": "2033-05-18T03:33:20Z"}]
+        self.assertEqual(self.sweep_with({"reviewDecision": "APPROVED", "reviews": reviews}, "go"),
+                         [("merge", f"1@{self.HEAD}")])
+
+    def test_a_no_go_of_a_sync_review_after_the_github_approval_does_not_merge(self):
+        self.sync_review("no_go", 3_000_000_000)
+        reviews = [{"author": {"login": "a"}, "state": "APPROVED", "commit": {"oid": self.HEAD},
+                    "submittedAt": "2033-05-18T03:33:20Z"}]
+        self.assertEqual(self.sweep_with({"reviewDecision": "APPROVED", "reviews": reviews}, "go"), [])
+
     def test_a_project_of_the_old_github_approver_takes_the_workflow_condition(self):
         self.opened_run()                       # merge_approval = github: the old default
         self.assertEqual(self.condition_sweep(), [])
