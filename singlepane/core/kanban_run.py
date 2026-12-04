@@ -99,11 +99,18 @@ def run_files(state_dir):
     return sorted(p for p in runs_dir(state_dir).glob("*.json") if not p.name.endswith(".assessment.json"))
 
 
-def load(state_dir, run_id):
+def load(state_dir, run_id, project=None):
+    """The run, upgraded in memory. With the `project` whose graph it follows, a stored route to a stand role of a run
+    that ends no card is cleared and the file rewritten once (`stand_route_fields`); without it the graph is unknown
+    and no route is judged."""
     path = runs_dir(state_dir) / f"{run_id}.json"
     if not path.exists():
         raise KanbanError(f"no kanban run {run_id} in {runs_dir(state_dir)}")
-    return upgrade(json.loads(path.read_text()), board_tasks)
+    s = upgrade(json.loads(path.read_text()), board_tasks)
+    fields = stand_route_fields(s, project) if project is not None else {}
+    if fields:
+        write(state_dir, s, **fields)
+    return s
 
 
 def save(state_dir, s):
@@ -156,34 +163,24 @@ def identity(project, kind, *, run_id, branch, card=None, parent_run=None, pr_nu
             "parent_run": parent_run, "pr_number": pr_number, "step": None, "attempts": []}
 
 
-def shipped_stand_roles():
-    """The names of the roles that hold a stand in any shipped preset: what a loaded file is checked against, as it
-    does not know its project's graph."""
-    return {name for graph in role_data.shipped().values() for name, role in graph.roles.items() if role.stand}
-
-
-def clear_stand_routes(s, stands):
-    """The run `s` without a route to a stand role it ends no card for (a sync or a fix run), the line in its
-    `history` saying so; `s` itself when it holds none. A route of this kind written before `replaces_with_delivery`
-    existed would start a check the run has no card for."""
-    if status_journal.ends_card(s):
-        return s
-    named = [key for key in ("route_start", "route_wait") if (s.get(key) or {}).get("role") in stands]
+def stand_route_fields(s, project):
+    """The fields that clear a route of the run `s` to a role holding a stand in the graph of `project`, when the run
+    ends no card (`replaces_with_delivery`: a sync or a fix run); empty when it holds none. A route of this kind
+    written before that rule would start a check the run has no card for."""
+    named = [key for key in ("route_start", "route_wait")
+             if (s.get(key) or {}).get("role") and replaces_with_delivery(project, s, s[key]["role"])]
     if not named:
-        return s
+        return {}
     note = f"dropped {', '.join(f'{key} to {s[key]['role']}' for key in named)}: the run ends no card, it delivers"
-    return {**s, **dict.fromkeys(named), "history": [*(s.get("history") or []), {"note": note}]}
+    return {**dict.fromkeys(named), "history": [*(s.get("history") or []), {"note": note}]}
 
 
-def upgrade(s, board=None, stands=None):
+def upgrade(s, board=None):
     """A schema 1 run as a schema 2 record, in memory only: one attempt per board task with what the file does not
     say left `None` (the role, times, head, outcome), the state read from the board task `board(ids)` shows, else
-    `unknown`; a route to a stand role of a run that ends no card is dropped (`clear_stand_routes`, `stands`: the
-    names of the stand roles, those of the shipped presets by default). Nothing is rewritten; the next real change of
-    the run stores it."""
-    stands = shipped_stand_roles() if stands is None else stands
+    `unknown`. Nothing is rewritten; the next real change of the run stores it."""
     if s.get("schema") == SCHEMA:
-        return clear_stand_routes(s, stands)
+        return s
     s = dict(s)
     ids = s.get("tasks") or []
     status = {}
@@ -203,7 +200,7 @@ def upgrade(s, board=None, stands=None):
         s.setdefault(key, value)
     if isinstance(s.get("pr"), str):
         s["pr"] = pr_ref(s["pr"])
-    return clear_stand_routes(s, stands)
+    return s
 
 
 def settle_attempt(s, now=None, *, board_task=None, role=None, **changes):
@@ -1124,7 +1121,7 @@ def review_pr(project, pr, state_dir, *, profile, role_text):
     if review_run_exists(project, state_dir, pr):
         raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
     if (runs_dir(state_dir) / f"{run_id}.json").exists():     # an earlier start stopped before its board task: finish it
-        s = load(state_dir, run_id)     # with the profile it chose; the idempotency key of the create is the same
+        s = load(state_dir, run_id, project)     # with the profile it chose; the idempotency key of the create is the same
     else:
         workspace = runs_dir(state_dir) / f"{run_id}.workspace"
         workspace.mkdir(parents=True, exist_ok=True)
@@ -1184,7 +1181,7 @@ def sync_pr(project, pr, state_dir, *, worker, reviewer, why, detail):
     """A Kanban run that merges a moved base into our PR's branch when the harness cannot do it alone (a conflict,
     or a check that fails after the merge); the harness pushes it once checked (`sync_ready`)."""
     run_id = f"{project.key}-sync{pr['number']}"
-    old = load(state_dir, run_id) if (runs_dir(state_dir) / f"{run_id}.json").exists() else None
+    old = load(state_dir, run_id, project) if (runs_dir(state_dir) / f"{run_id}.json").exists() else None
     if old and old["phase"] != "SYNCED" and old["tasks"]:      # one without a board task never started: redo it
         raise KanbanError(f"{run_id} already has a kanban run; see `singlepane kanban show {run_id}`")
     repo = Path(project.repo)
@@ -1449,7 +1446,7 @@ def publish(project, state_dir, run_id, notify, post=gh, tracker=None, gate=no_g
     """A verified fix run with every thread decided: push the fixes, post the replies, request the reviewers
     again, and tell the owner in one line what went out. Set to ask, it waits for his Yes (`awaiting`), and the
     sweep comes back to it."""
-    s = load(state_dir, run_id)
+    s = load(state_dir, run_id, project)
     owner = language.settings_of(project)["owner"]
     notify = language.localized(notify, owner)
     if s.get("kind") != "fix" or s["phase"] != "WAITING_DECISION":
@@ -1840,7 +1837,7 @@ def latest_of(project):
 def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, post=None, gate=no_gate, latest=None,
             is_ancestor=git_is_ancestor, qa=None, wake_stopped=None, pick=None, place=None):
     """`check(project, state_dir, run) -> step` makes the step `qa` of a run (qa_step.py); None: the board's own."""
-    s = load(state_dir, run_id)
+    s = load(state_dir, run_id, project)
     from . import local_delivery
     notify = language.run_notifier(notify, project, s, wake_stopped)
     local = project.delivery == "local"
@@ -2578,11 +2575,9 @@ def card_edits_of(role, verdict, meta):
 def follow_route(project, state_dir, s, shown, pick, notify, tracker=None, head=None, gate=no_gate, place=None):
     """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
     result. True when the run waits or changed; False when the delivery goes on."""
-    for key in ("route_start", "route_wait"):
-        if (s.get(key) or {}).get("role") and replaces_with_delivery(project, s, s[key]["role"]):
-            write(state_dir, s, **{key: None},
-                  history=[*(s.get("history") or []), {"note": f"dropped {key} to {s[key]['role']}: the run ends "
-                                                                "no card, it delivers"}])
+    fields = stand_route_fields(s, project)
+    if fields:
+        write(state_dir, s, **fields)
     owed = s.get("route_start")
     if owed and owed["role"] not in graph_of(project).roles:
         alarms.report(f"{s['id']}: the owed route starts the role {owed['role']}, which the graph of "
@@ -2960,7 +2955,7 @@ def run_condition(project, state_dir, s, info, flow, board=None, pick=None, trac
     are GitHub's reviews (`github_results`), under `run` the run's review tasks; every other role's results are the
     run's. A head the approval does not reach gets its `on_reset` once, when an earlier head had the approval."""
     try:
-        stored = load(state_dir, s["id"])
+        stored = load(state_dir, s["id"], project)
     except KanbanError:
         stored = {}
     s.update({key: stored[key] for key in ("decisions", "base_merges", "resets") if key in stored})

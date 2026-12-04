@@ -100,7 +100,7 @@ class Handlers:
             return None
         state_dir = self.state_dir_of(project.repo)
         run_id = self.run_of(state_dir, record)
-        run = kanban_run.load(state_dir, run_id) if run_id else None
+        run = kanban_run.load(state_dir, run_id, project) if run_id else None
         notify = language.localized(self.told, language.settings_of(project)["owner"], project)
         return Context(self, record, project, state_dir, notify, run)
 
@@ -229,7 +229,7 @@ class Handlers:
         if run_id is None:
             return None
         notify = language.localized(self.told, language.settings_of(project)["owner"], project)
-        return project, state_dir, notify, kanban_run.load(state_dir, run_id)
+        return project, state_dir, notify, kanban_run.load(state_dir, run_id, project)
 
     def latest(self, project, notify):
         """The release a PR goes to now, resolved once per pass for the project; `TargetError` (told to the owner

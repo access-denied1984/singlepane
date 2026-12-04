@@ -3090,26 +3090,50 @@ class StoredStandRoute(unittest.TestCase):
             self.follow()
         self.assertEqual(start.call_count, 1)
 
-    def test_loading_a_run_file_clears_a_stored_stand_route_once(self):
+    def file(self):
+        return json.loads((self.state_dir / "kanban" / "nt-sync96.json").read_text())
+
+    def test_loading_a_run_file_clears_a_stored_stand_route_once_and_keeps_it_cleared(self):
         self.shipped_roles()
         self.stored(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []},
                     route_wait={"role": "qa", "task": "x", "stand": {"head": "a", "stage": "before"}})
-        first = kanban_run.load(self.state_dir, "nt-sync96")
+        first = kanban_run.load(self.state_dir, "nt-sync96", self.project)
         self.assertEqual((first.get("route_start"), first.get("route_wait")), (None, None))
         self.assertEqual(len(first["history"]), 1)
-        kanban_run.write(self.state_dir, first, step="x")
-        second = kanban_run.load(self.state_dir, "nt-sync96")
-        self.assertEqual(second, first)
-        self.assertEqual(len(second["history"]), 1)
+        stored = self.file()
+        self.assertEqual((stored.get("route_start"), stored.get("route_wait"), len(stored["history"])), (None, None, 1))
+        second = kanban_run.load(self.state_dir, "nt-sync96", self.project)     # no write in between
+        self.assertEqual((second, self.file()), (first, stored))
 
     def test_loading_leaves_the_stand_route_of_a_card_run_and_other_routes_of_a_sync_run(self):
         self.shipped_roles()
         card = {"role": "qa", "stage": "before", "source": "t_0", "findings": []}
         self.stored("card", route_start=card)
-        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96")["route_start"], card)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"], card)
         worker = {"role": "worker", "source": "t_0", "findings": []}
         self.stored(route_start=worker)
-        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96")["route_start"], worker)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"], worker)
+
+    def graph_with(self, **stand):
+        """The shipped graph with the stand flag of the named roles set."""
+        graph = role_data.shipped()[role_data.DEFAULT_PRESET]
+        roles = {name: replace(role, stand=stand.get(name, role.stand)) for name, role in graph.roles.items()}
+        self.project = replace(self.project, roles=replace(graph, roles=roles))
+
+    def test_a_role_named_qa_that_holds_no_stand_in_the_projects_graph_keeps_its_route(self):
+        self.shipped_roles()
+        self.graph_with(qa=False)
+        route = {"role": "qa", "stage": "before", "source": "t_0", "findings": []}
+        self.stored(route_start=route)
+        self.assertEqual(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"], route)
+        self.assertNotIn("history", self.file())
+
+    def test_a_custom_role_that_holds_a_stand_is_cleared_on_load(self):
+        self.shipped_roles()
+        self.graph_with(worker=True)
+        self.stored(route_start={"role": "worker", "source": "t_0", "findings": []})
+        self.assertIsNone(kanban_run.load(self.state_dir, "nt-sync96", self.project)["route_start"])
+        self.assertIsNone(self.file()["route_start"])
 
 
 if __name__ == "__main__":
