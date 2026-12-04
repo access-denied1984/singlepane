@@ -552,6 +552,12 @@ def brief(project, issue, s):
         *(local_commit_lines(s) if s.get("trailer") else [
             f"- Commit on {s['branch']} with explicit paths; the message is a Conventional Commit ending with "
             f"`[{s['ref']}]`. Never push, never open a PR, never write to the tracker: the harness does that."]),
+        *([f"- This change retires old paths over checkpoint `{s['retirement_base']}`. Do not change the replacement. "
+           "If the replacement needs a change, stop and report it: it must be checked before removal.",
+           f"- Reviewer: inspect the entire diff from `{s['retirement_base']}`. Approve only if it leaves the proved "
+           "replacement unchanged except for retiring its legacy paths. On approval complete with "
+           f'`metadata={{"retirement": {{"base": "{s["retirement_base"]}", "head": "<full reviewed SHA>", '
+           '"replacementUnchanged": true}}}`.'] if s.get("retirement_base") else []),
         f"- When done, call kanban_request_review with reviewer \"{s['reviewer']}\"; put what changed and the "
         "commands you ran with their results in the handoff. In metadata.pr_text provide the complete PR text in the "
         "colleagues language: What changed bullets and checks run with their results, separate from the owner summary. "
@@ -603,11 +609,28 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
     ref = f"{project.key}-{number}".upper()
     branch = f"{project.branch_type}/{project.key}-{number}/{slug(issue['title'])}".lower()
     worktree = worktree_path(repo, run_id)
-    if batch and batch["checker"]:        # the last card of the group works on the group branch itself
+    retirement_base = port = None
+    if batch:
+        from . import handoff
+        port = handoff.build(tracker, project)
+        retirement = bool(getattr(port, "checkpoint_dependencies", lambda number: ())(number))
+    else:
+        retirement = False
+    if batch and (batch["checker"] or retirement):
         from . import local_delivery, group_delivery
-        branch = batch["branch"]
-        group_delivery.locked_integration(repo, local_delivery.LOCK_WAIT,
-                                          lambda: group_delivery.add_checker(repo, branch, worktree))
+        if batch["checker"]:        # the last card of the group works on the group branch itself
+            branch = batch["branch"]
+
+        def open_checked_branch():
+            local_delivery.require_checkpoints(port, number, run_id)
+            base = group_delivery.ref_of(repo, batch["branch"]) if retirement else None
+            if batch["checker"]:
+                group_delivery.add_checker(repo, branch, worktree)
+            else:
+                git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base)
+            return base
+
+        retirement_base = group_delivery.locked_integration(repo, local_delivery.LOCK_WAIT, open_checked_branch)
     else:
         git(repo, "worktree", "add", "-q", "-b", branch, str(worktree), base_ref)
     if made is not None:       # the proof that this call made them, for a cleanup after a later failure; the stamp
@@ -640,6 +663,7 @@ def make_run(project, number, state_dir, tracker, *, worker, reviewer, on=None, 
          "start_sha": git(worktree, "rev-parse", "--short", "HEAD"),
          "worktree": str(worktree), "parent": on,
          **identity(project, "card", run_id=run_id, branch=branch, card=number, parent_run=on),
+         **({"retirement_base": retirement_base} if retirement_base else {}),
          **({"trailer": trailer, "executor": executor} if trailer else {}), **({"batch": batch} if batch else {}),
          "stacked_prs": [{"number": n, "branch": b} for n, b in stack],
          "merging": [{"number": n, "branch": b, "conflicts": git(worktree, "diff", "--name-only", "--diff-filter=U").splitlines()
@@ -1762,10 +1786,18 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         return verify_failed(project, state_dir, s, "The worktree has uncommitted changes after review: commit "
                              "them (or remove them), then request review again.", notify)
     head = git(worktree, "rev-parse", "HEAD")
+    if s.get("retirement_base") and s.get("retirement_reviewed_head") != head:
+        from . import checkpoint
+        if not checkpoint.retirement_review(shown, s["reviewer"], s["retirement_base"], head):
+            return verify_failed(project, state_dir, s,
+                                 "The retirement review must attest that the replacement is unchanged, for the full "
+                                 f"base `{s['retirement_base']}` and head `{head}`. Request that review again.", notify)
+        s["retirement_reviewed_head"] = head
+        write(state_dir, s)
     if s.get("stacked_prs") and not local:
         leave_gone_stack(state_dir, s, worktree)
     if member and local_delivery.member_merged(project, s, head):
-        return local_delivery.deliver_member(project, state_dir, s, tracker, notify, head)
+        return local_delivery.deliver_member(project, state_dir, s, tracker, notify, head, qa=qa)
     if local and not member and local_delivery.merged_in(project.repo, s["target"], head):
         # a pass that died between the merge and the record: Git says it is merged, only the status is left
         return local_delivery.integrate(project, state_dir, s, tracker, notify, head, gate=gate, qa=qa, pick=pick)
@@ -1778,7 +1810,7 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
         if stopped:
             return stopped
     if member:      # a member has no check of its own, the last card runs the project check on the group head
-        return local_delivery.deliver_member(project, state_dir, s, tracker, notify, head)
+        return local_delivery.deliver_member(project, state_dir, s, tracker, notify, head, qa=qa)
     if project.verify and s.get("verified") != head:
         write(state_dir, s, step="verify", expect="check.finished",
               settle={"role": "worker", "pr_head": head})

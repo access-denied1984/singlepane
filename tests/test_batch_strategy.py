@@ -577,6 +577,178 @@ class Live(BatchCase):
         self.assertEqual(self.port.dropped, 1)
 
 
+class ProofStep(Step):
+    """The step `qa` of a checkpoint: it stores the Allocation and the QA task in the run as the real step does, and
+    keeps what was released."""
+
+    def __init__(self, run):
+        super().__init__()
+        self.run, self.released, self.release_raises = run, [], []
+
+    def __call__(self, head, stage):
+        self.run["qa"] = {"sha": head, "stage": stage, "allocation": "a-1", "task": "t_qa"}
+        return super().__call__(head, stage)
+
+    def finalize(self, record):
+        self.released.append(dict(record))
+        if self.release_raises:
+            raise self.release_raises.pop(0)
+
+
+class Checkpoints(BatchCase):
+    """A group whose card 7 has a `## QA checkpoint`: the scenario runs on the group branch once the card is in, its
+    proof is stored with the run, a card that retires over it waits for the proof, and the checkpoint's resources are
+    released after the group is merged."""
+
+    def setUp(self):
+        super().setUp()
+        self.project = dataclasses.replace(self.project, allocations="https://allocation.test")
+        self.port.checkpoint = lambda number: "restore the data" if number == 7 else ""
+        self.port.checkpoint_dependencies = lambda number: (7,) if number == 8 else ()
+        self.port.checkpoint_blockers = lambda number, head=None: (
+            () if number != 8 or self.run_of(7).get("checkpoint_proof") else (7,))
+        self.steps, self.member_released = {}, []
+        patcher = mock.patch.object(qa_step.BoardQa, "finalize", autospec=True,
+                                    side_effect=lambda client, record: self.member_released.append(dict(record)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def check_for(self, project, state_dir, s):
+        self.check_runs.append(s["id"])
+        return self.steps.setdefault(s["id"], ProofStep(s))
+
+    def step_of_run(self, number):
+        return self.steps[f"acme-{number}"]
+
+    def proved_member(self):
+        """Card 7 is done, merged into the group, and its checkpoint passed on the group head."""
+        self.work(7)
+        self.assertEqual(self.sweep(), {})
+        head = self.ref()
+        self.step_of_run(7).says(head, "pre-retirement")
+        self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
+        return head
+
+    def retiring_member(self, head):
+        s = self.start(8)
+        tree = Path(s["worktree"])
+        (tree / "y.py").write_text("y = 2\n")
+        git(tree, "add", "y.py")
+        git(tree, *ID, "commit", "-q", "-m", f"feat: card 8\n\nTask: {self.port.cards[8]['reference']}")
+        tip = git(tree, "rev-parse", "HEAD")
+        retirement = {"base": head, "head": tip, "replacementUnchanged": True}
+        self.answer_of(s["tasks"][-1], [{"profile": "w", "outcome": "review_requested", "summary": "Done",
+                                         "metadata": {"pr_text": "## What changed\n- X.\n\n## Checks\n- Tests passed."}},
+                                        {**self.review(s["tasks"][-1], "go", tip),
+                                         "metadata": {"verdict": "go", "head": tip, "retirement": retirement}}])
+        return s
+
+    def checker_done(self):
+        s = self.start(9)
+        (Path(s["worktree"]) / "ok.flag").write_text("")
+        self.worker_done(s, self.review(s["tasks"][-1], "go", self.ref()))
+        return s
+
+    def test_a_member_with_a_checkpoint_waits_for_its_proof_and_the_dependent_cannot_start(self):
+        self.work(7)
+        self.assertEqual(self.sweep(), {})
+        head = self.ref()
+        self.assertEqual(git(self.repo, "rev-parse", f"{head}^2"), git(self.run_of(7)["worktree"], "rev-parse", "HEAD"))
+        self.assertEqual((self.run_of(7)["phase"], "checkpoint_proof" in self.run_of(7)), ("RUNNING", False))
+        self.assertEqual(self.step_of_run(7).calls, [(head, "pre-retirement")])
+        with self.assertRaisesRegex(kanban_run.KanbanError, "no verified QA checkpoint for #7"):
+            self.start(8)
+        self.step_of_run(7).says(head, "pre-retirement", outcome="fail")
+        self.assertEqual(self.sweep(), {})
+        self.assertNotIn("checkpoint_proof", self.run_of(7))
+        self.step_of_run(7).says(head, "pre-retirement")
+        self.assertEqual(self.sweep(), {"acme-7": "IN_BATCH"})
+        proof = self.run_of(7)["checkpoint_proof"]
+        self.assertEqual((proof["sha"], proof["branch"], proof["allocationId"], proof["evidenceRef"], proof["verdict"]),
+                         (head, BRANCH, "a-1", "t_qa", "pass"))
+
+    def test_the_dependent_is_cut_from_the_proved_head_and_merges_only_over_it(self):
+        head = self.proved_member()
+        s8 = self.retiring_member(head)
+        self.assertEqual(s8["retirement_base"], head)
+        self.assertEqual(self.sweep(), {"acme-8": "IN_BATCH"})
+        self.assertEqual(git(self.repo, "rev-parse", f"{self.ref()}^1"), head)
+
+    def test_a_dependent_without_the_review_of_the_replacement_goes_back_and_merges_nothing(self):
+        head = self.proved_member()
+        s8 = self.retiring_member(head)
+        tip = git(s8["worktree"], "rev-parse", "HEAD")
+        self.answer_of(s8["tasks"][-1], [{"profile": "r", "outcome": "completed",
+                                          "metadata": {"verdict": "go", "head": tip}}])
+        self.assertEqual(self.sweep(), {"acme-8": "VERIFY_FIX"})
+        self.assertEqual(self.ref(), head)
+
+    def test_a_retirement_head_not_reviewed_over_the_proved_base_is_refused_and_one_whose_proof_is_gone_waits(self):
+        head = self.proved_member()
+        s8 = self.retiring_member(head)
+        tip = git(s8["worktree"], "rev-parse", "HEAD")
+        run = {**self.run_of(8), "retirement_reviewed_head": None}
+        with self.assertRaisesRegex(group_delivery.Refused, "not reviewed over the proved base"):
+            local_delivery.retirement_proved(self.project, self.port, run, tip)
+        run["retirement_reviewed_head"] = tip
+        local_delivery.retirement_proved(self.project, self.port, run, tip)
+        run7 = self.run_of(7)
+        run7.pop("checkpoint_proof")
+        kanban_run.save(self.state_dir, run7)
+        with self.assertRaisesRegex(kanban_run.KanbanError, "no verified QA checkpoint for #7"):
+            local_delivery.retirement_proved(self.project, self.port, run, tip)
+
+    def test_the_checkpoint_resources_are_released_after_the_group_merge_and_the_statuses_follow(self):
+        head = self.proved_member()
+        self.retiring_member(head)
+        self.assertEqual(self.sweep(), {"acme-8": "IN_BATCH"})
+        self.checker_done()
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual([self.run_of(n)["phase"] for n in (7, 8, 9)], ["MERGED"] * 3)
+        self.assertEqual(self.statuses(), ["merged"] * 3)
+        self.assertEqual([record["task"] for record in self.member_released], ["t_qa"])
+        self.assertEqual(len(git(self.repo, "rev-list", "--merges", "--first-parent", "master").splitlines()), 1)
+
+    def test_a_group_without_a_dependent_still_runs_the_checkpoint_and_releases_it(self):
+        self.port.checkpoint_dependencies = lambda number: ()
+        head = self.proved_member()
+        self.work(8, "y.py", "y = 2\n")
+        self.assertEqual(self.sweep(), {"acme-8": "IN_BATCH"})
+        self.assertEqual(self.step_of_run(7).calls[0], (head, "pre-retirement"))
+        self.checker_done()
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual(self.statuses(), ["merged"] * 3)
+        self.assertEqual(len(self.member_released), 1)
+
+    def release_group(self, *raises):
+        self.port.checkpoint_dependencies = lambda number: ()
+        self.proved_member()
+        self.work(8, "y.py", "y = 2\n")
+        self.sweep()
+        s = self.checker_done()
+        self.steps["acme-9"] = ProofStep(s)
+        self.steps["acme-9"].release_raises = list(raises)
+
+    def test_an_unconfirmed_release_waits_and_the_next_pass_finishes_without_a_second_merge(self):
+        self.release_group(qa_step.AllocationOpen("closing"))
+        self.sweep()
+        merges = git(self.repo, "rev-list", "--merges", "--first-parent", "master").splitlines()
+        self.assertEqual((len(merges), self.port.writes), (1, []))
+        self.assertEqual(self.run_of(9)["phase"], "STATUS_PENDING")
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual(git(self.repo, "rev-list", "--merges", "--first-parent", "master").splitlines(), merges)
+        self.assertEqual(self.statuses(), ["merged"] * 3)
+
+    def test_named_cleanup_blockers_stop_once_and_settle_no_card(self):
+        self.release_group(qa_step.CleanupBlocked("blockers"), qa_step.CleanupBlocked("blockers"))
+        self.sweep()
+        self.assertIn("blockers", self.run_of(9)["cleanup_blocked"])
+        told = len(self.sent)
+        self.sweep()
+        self.assertEqual((len(self.sent), self.port.writes), (told, []))
+        self.assertEqual(self.run_of(9)["phase"], "STATUS_PENDING")
+
+
 class GroupHead(BatchCase):
     """The group head goes through the ordinary delivery (`kanban_run.deliver`): the project check on the head, the
     workflow's merge condition on the head, one merge of the checked SHA, the roles of `after_merge`."""
