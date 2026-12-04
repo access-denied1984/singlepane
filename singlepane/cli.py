@@ -801,13 +801,17 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
         return None
     titles += [{"project": project.name, "number": number, "title": title} for number, title in planned.titles.items()]
     if planned.finished and not dry_run:     # a card closed in the tracker has nothing left to start: it leaves
-        done = set(planned.finished)
-        current = controls.load(controls_path_of_mode(mode_file))
-        controls.update(controls_path_of_mode(mode_file), queue=[
-            e for e in current["queue"]
-            if not (e["kind"] == "card" and e["project"] == project.name and e["number"] in done)])
+        drop_finished(controls_path_of_mode(mode_file), project.name, set(planned.finished))
     return SimpleNamespace(planned=planned, ready=[(number, planned.prepared.get(number, [])) for number in planned.ready],
                            state_dir=state_dir, skipped=skipped, skip_file=skip_file, active=active)
+
+
+def drop_finished(controls_file, project_name, done):
+    """The cards of the project that are closed in the tracker leave the owner's queue; the queue is read, filtered and
+    written under one lock, so a card a reaction enqueued meanwhile stays and one it dropped does not come back."""
+    controls.update(controls_file, queue=lambda current: [
+        e for e in current
+        if not (e["kind"] == "card" and e["project"] == project_name and e["number"] in done)])
 
 
 def wanted_work(machine, project, settings, entries, mode_file, titles, notify):
