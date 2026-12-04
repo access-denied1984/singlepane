@@ -71,12 +71,20 @@ SPEC = Table({
         "kind": _text(enum=("subscription", "api_key", "local")),
         "profile": _text(),
         "token_file": Leaf("str", machine=True),
+        "client": _text(enum=("claude", "codex")),      # subscription: which provider's limit windows are read
+        "config_dir": Leaf("str", machine=True),        # claude subscription: the account's CLAUDE_CONFIG_DIR
+        "url": _text(),                                 # local: the OpenAI-compatible base URL that must answer
+        "key_file": Leaf("str", machine=True),          # local: file with the bearer key of the check
+        "timeout": Leaf("int", minimum=1),              # local: seconds the check may take
+        "budget": Leaf("int", minimum=1),               # api_key: the spend that closes it
+        "spent": Leaf("int", machine=True, minimum=0),  # api_key: the spend so far
         "limits": Table({
             "five_hour_max": Leaf("int", minimum=1),
             "weekly_max": Leaf("int", minimum=1),
             "weekly_buffer": Leaf("int", minimum=0),
         }),
     })),
+    "models": Table({"banned": Leaf("list")}),          # provider:model never used
     "queue": Table({
         "parallel": Leaf("int", minimum=1),
         "mode": _text(enum=("always", "schedule", "pause")),
