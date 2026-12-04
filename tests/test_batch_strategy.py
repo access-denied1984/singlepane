@@ -552,6 +552,63 @@ class Live(BatchCase):
         self.assertEqual(self.statuses(), ["merged"] * 3)
         self.assertEqual((self.merges(), self.port.dropped), (merges, 1))
 
+    def head_checkpoint(self):
+        """The group head has a `## QA checkpoint` of its own: it runs no checkpoint step, its scenario is in the final QA."""
+        self.port.checkpoint = lambda number: "restore the data" if number == 9 else ""
+
+    def test_the_head_checkpoint_before_the_merge_closes_the_group_only_on_a_pass(self):
+        self.head_checkpoint()
+        self.server_batch()
+        head, master = self.ref(), self.ref("master")
+        self.assertEqual(self.sweep(), {})                                   # the final QA has not answered
+        self.assertEqual((self.run_of(9)["phase"], self.ref("master"), self.merges(), self.port.dropped),
+                         ("RUNNING", master, [], 0))
+        self.assertEqual(self.statuses(), ["in-progress"] * 3)
+        self.assertNotIn("checkpoint_proof", self.run_of(9))
+        self.step.says(head, "before", "fail", "the data is not restored")
+        self.assertEqual(self.sweep(), {"acme-9": "VERIFY_FIX"})             # a failed one closes nothing
+        self.assertEqual((self.ref("master"), self.merges(), self.port.dropped), (master, [], 0))
+        self.assertEqual(self.statuses(), ["in-progress"] * 3)
+        self.assertIn("the data is not restored", self.body_of(self.created()[-1]))
+        self.assertEqual(self.step.calls, [(head, "before")] * 2)            # only the final QA stage is asked
+
+    def test_the_head_checkpoint_passed_before_the_merge_closes_the_group(self):
+        self.head_checkpoint()
+        self.server_batch()
+        self.step.says(self.ref(), "before")
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual((self.statuses(), len(self.merges()), self.port.dropped), (["merged"] * 3, 1, 1))
+
+    def merged_head_awaiting_qa(self):
+        self.head_checkpoint()
+        self.members_in()
+        self.checker()
+        head = self.ref()
+        self.answer = "go"
+        self.assertEqual(self.sweep(), {"acme-9": "STATUS_PENDING"})         # merged, the final QA is awaited
+        self.assertEqual((self.statuses(), self.port.dropped), (["in-progress"] * 3, 0))
+        return head
+
+    def test_the_head_checkpoint_unfinished_after_the_merge_closes_nothing(self):
+        self.merged_head_awaiting_qa()
+        self.assertEqual(self.sweep(), {})
+        self.assertEqual((self.run_of(9)["phase"], self.statuses(), self.port.dropped),
+                         ("STATUS_PENDING", ["in-progress"] * 3, 0))
+
+    def test_the_head_checkpoint_failed_after_the_merge_closes_nothing(self):
+        head = self.merged_head_awaiting_qa()
+        self.step.says(head, "after", "fail", "the data is not restored")
+        self.assertNotEqual(self.sweep().get("acme-9"), "MERGED")
+        self.assertEqual((self.statuses(), self.port.dropped), (["in-progress"] * 3, 0))
+        self.assertNotEqual(self.run_of(9)["phase"], "MERGED")
+
+    def test_the_head_checkpoint_passed_after_the_merge_closes_the_group(self):
+        head = self.merged_head_awaiting_qa()
+        merges = self.merges()
+        self.step.says(head, "after")
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual((self.statuses(), self.merges(), self.port.dropped), (["merged"] * 3, merges, 1))
+
     def test_no_from_the_gate_ends_the_run_without_a_merge(self):
         self.members_in()
         self.checker()
