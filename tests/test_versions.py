@@ -745,11 +745,18 @@ def test_a_tick_from_an_installed_version_does_not_restart_when_the_clone_moves(
 # ─── a real tracker adapter and a real start over ───────────────────────────
 
 def adapter_package():
-    """The folder of an external tracker adapter package, or None: `SINGLEPANE_ADAPTER_SRC` (the package folder) and
-    `SINGLEPANE_ADAPTER_KIND` (the tracker kind it registers) name it."""
+    """(package folder, tracker kind) of an external tracker adapter, or None. `SINGLEPANE_ADAPTER_SRC` (the package folder) and
+    `SINGLEPANE_ADAPTER_KIND` name it; else a checkout `singlepane-<kind>` beside this repository holding `singlepane_<kind>`."""
     named, kind = os.environ.get("SINGLEPANE_ADAPTER_SRC"), os.environ.get("SINGLEPANE_ADAPTER_KIND")
-    path = Path(named) if named else None
-    return (path, kind) if path and kind and (path / "__init__.py").is_file() else None
+    if named and kind:
+        path = Path(named)
+        return (path, kind) if (path / "__init__.py").is_file() else None
+    for base in REPO.parents[:3]:
+        for checkout in sorted(base.glob("singlepane-*")):
+            kind = checkout.name.removeprefix("singlepane-")
+            if (checkout / f"singlepane_{kind}" / "__init__.py").is_file():
+                return checkout / f"singlepane_{kind}", kind
+    return None
 
 
 ADAPTER_BUILD = (
@@ -786,7 +793,7 @@ def install_two_versions(tmp_path, root=None):
 def test_a_real_tracker_adapter_is_built_by_the_installed_version_and_by_the_next_one_after_the_switch(tmp_path):
     found = adapter_package()
     if found is None:
-        pytest.skip("no adapter package here: set SINGLEPANE_ADAPTER_SRC to its folder and SINGLEPANE_ADAPTER_KIND to its tracker kind")
+        pytest.skip("no adapter package here: put a `singlepane-<kind>` checkout beside this repository, or set SINGLEPANE_ADAPTER_SRC and SINGLEPANE_ADAPTER_KIND")
     package, kind = found
     root, bin_dir, first, second = install_two_versions(tmp_path)
     for commit in (first, second):
