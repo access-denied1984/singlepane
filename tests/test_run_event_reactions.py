@@ -424,6 +424,40 @@ class QueueEntries(Reacting):
         hooks["enqueue"](self.project, "pr_fix", 1)
         self.assertEqual(len(store.entries()), 1)
 
+    def test_a_closed_card_leaves_the_queue_store_and_the_owner_s_queue(self):
+        from singlepane.core import controls
+        controls_file = self.state_dir / "controls.json"
+        controls.update(controls_file, queue=[{"kind": "card", "project": "p", "number": 9},
+                                              {"kind": "card", "project": "p", "number": 8}])
+        store = queue_store.Store(queue_store.path_of(controls_file))
+        for number in (9, 8):
+            store.add("card", "p", number, {"origin": queue_store.REACTION}, now=1.0)
+        store.add("card", "q", 9, now=1.0)
+        events.append(self.state_dir, events.event("poll", "card.closed", "p", "card:9", {"number": 9}))
+        self.dispatch(self.handlers(**cli.queue_hooks(controls_file)).table())
+        self.assertEqual([e["id"] for e in store.entries()], ["card:p:8", "card:q:9"])
+        self.assertEqual([e["number"] for e in controls.load(controls_file)["queue"]], [8])
+
+    def test_a_closed_card_of_a_queue_entry_leaves_the_store_too(self):
+        from singlepane.core import controls
+        controls_file = self.state_dir / "controls.json"
+        entry = {"kind": "card", "project": "p", "number": 9}
+        controls.update(controls_file, queue=[entry])
+        store = queue_store.Store(queue_store.path_of(controls_file))
+        store.add("card", "p", 9, {"number": 9}, now=1.0)
+        self.reconcile(self.handlers(**{**cli.queue_hooks(controls_file), "entry_closed": lambda project, e: True}), entry)
+        self.assertEqual((store.entries(), controls.load(controls_file)["queue"]), ([], []))
+
+    def test_a_closed_card_that_holds_a_slot_keeps_its_reservation(self):
+        controls_file = self.state_dir / "controls.json"
+        store = queue_store.Store(queue_store.path_of(controls_file))
+        store.add("card", "p", 9, now=1.0)
+        store.reserve("card:p:9", now=1.0, machine_limit=1, project_limit=None)
+        events.append(self.state_dir, events.event("poll", "card.closed", "p", "card:9", {"number": 9}))
+        self.dispatch(self.handlers(**cli.queue_hooks(controls_file)).table())
+        self.assertEqual([(e["id"], e["state"]) for e in store.entries()], [("card:p:9", "running")])
+        self.assertEqual(events.retries(self.state_dir), {})
+
     def test_enqueue_of_a_kind_the_event_does_not_name_raises(self):
         self.with_rows({"event": "pr.closed", "do": ["enqueue(epic)"]})
         self.opened_run()

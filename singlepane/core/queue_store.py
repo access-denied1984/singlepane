@@ -123,9 +123,10 @@ class Store:
         """Makes the entries of `project` of the given `kinds` those a source lists now. `wanted` is
         `[(kind, ref, payload)]` in the source's order. A queued, done or failed entry the source does not list leaves,
         a done or failed one is forgotten even when it is listed (the source says the work is open again), a queued one
-        that stays keeps its `added_at`; a queued entry a reaction added (`origin` REACTION) is not the source's and stays; a reservation, an ignored entry and every other project's entries are not
-        touched. The queued entries of the project follow the source's order after the others. Returns the entries
-        that are queued for the project."""
+        that stays keeps its `added_at`; a queued entry a reaction added (`origin` REACTION) is not the source's and
+        stays as it is (the source listing it too adds nothing); a reservation, an ignored entry and every other
+        project's entries are not touched. The queued entries of the project follow the source's order after the
+        others. Returns the entries that are queued for the project: the reaction's first, then the source's."""
         def change(entries):
             wanted_ids, kept = {}, {}
             for kind, ref, payload in wanted:
@@ -133,11 +134,12 @@ class Store:
                     raise QueueError(f"{ref!r} is not a reference of kind {kind}")
                 wanted_ids[f"{kind}:{project}:{ref}"] = (kind, ref, payload)
             # an entry a reaction queued (`payload.origin`) stays until it starts or is dropped, whatever the source lists
-            managed = lambda e: e["project"] == project and e["kind"] in kinds \
-                and not (e["state"] == "queued" and (e.get("payload") or {}).get("origin") == REACTION)
+            own = lambda e: e["project"] == project and e["kind"] in kinds
+            reacted = lambda e: e["state"] == "queued" and (e.get("payload") or {}).get("origin") == REACTION
+            managed = lambda e: own(e) and not reacted(e)
             old = {e["id"]: e for e in entries if managed(e) and e["state"] == "queued"}
             others = [e for e in entries if not (managed(e) and e["state"] in ("queued", "done", "failed"))]
-            held = {e["id"] for e in others if managed(e)}
+            held = {e["id"] for e in others if own(e)}
             queued = []
             for entry_id, (kind, ref, payload) in wanted_ids.items():
                 if entry_id in held:
@@ -150,8 +152,9 @@ class Store:
                 else:
                     entry["payload"] = payload or {}
                 queued.append(entry)
+            reaction = [e for e in others if own(e) and reacted(e)]
             entries[:] = others + queued
-            return [dict(e) for e in queued]
+            return [dict(e) for e in reaction + queued]
         return self._change(change)
 
     def adopt(self, wanted, ignored=(), *, now):
@@ -191,6 +194,17 @@ class Store:
                 raise QueueError(f"{entry_id} is {entry['state']}, not {' or '.join(allowed)}")
             entry["state"] = state
             return dict(entry)
+        return self._change(change)
+
+    def drop(self, entry_id):
+        """Takes a queued, ignored or failed entry out of the store: the entry, or None when there is none to take. A
+        reservation is a running dispatcher's and a done entry is history: both stay."""
+        def change(entries):
+            found = next((e for e in entries if e["id"] == entry_id), None)
+            if found is None or found["state"] in ("running", "done"):
+                return None
+            entries.remove(found)
+            return dict(found)
         return self._change(change)
 
     def ignore(self, entry_id):

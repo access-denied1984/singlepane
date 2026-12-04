@@ -648,9 +648,17 @@ def queue_closed(project, entry):
 
 
 def queue_dropper(controls_file):
+    """`drop_entry(entry)` of the handlers: the card of the entry leaves the queue store (a reservation stays) and the
+    owner's queue in `controls.json`, so the next sync of the sources does not bring it back."""
     def drop(entry):
-        current = controls.load(controls_file)
-        controls.update(controls_file, queue=[e for e in current["queue"] if e != entry])
+        kind, project, ref = entry.get("kind"), entry.get("project"), entry.get("ref", entry.get("number"))
+        if kind in queue_store.KINDS and project and ref is not None:
+            queue_store.Store(queue_store.path_of(controls_file)).drop(f"{kind}:{project}:{ref}")
+        current = controls.load(controls_file)["queue"]
+        same = lambda e: e == entry or (kind == "card" and e.get("kind") == "card" and e.get("project") == project
+                                        and e.get("number") == ref)
+        if any(same(e) for e in current):
+            controls.update(controls_file, queue=[e for e in current if not same(e)])
     return drop
 
 
@@ -664,8 +672,13 @@ def queue_enqueuer(controls_file):
 
 
 def queue_reader(controls_file):
-    """`queue_entries(project name)` of the handlers: the entries of the owner's queue of the project."""
-    return lambda name: controls.project_queue(controls.load(controls_file)["queue"], name)
+    """`queue_entries(project name)` of the handlers: the entries of the project in the owner's queue and the ones the
+    queue store holds that a reservation does not (a card closed in the tracker leaves both)."""
+    def read(name):
+        stored = [e for e in queue_store.Store(queue_store.path_of(controls_file)).entries()
+                  if e["project"] == name and e["state"] in ("queued", "ignored", "failed")]
+        return controls.project_queue(controls.load(controls_file)["queue"], name) + stored
+    return read
 
 
 def queue_hooks(controls_file):

@@ -236,6 +236,18 @@ class Sync(unittest.TestCase):
         self.store.ignore("card:p:1")
         self.assertEqual(self.sync([("card", 1, {})]), [("card:p:1", "ignored")])
 
+    def test_a_reaction_entry_the_source_lists_too_is_stored_once(self):
+        self.store.add("card", "p", 1, {"origin": queue_store.REACTION}, now=1.0)
+        self.assertEqual(self.sync([("card", 1, {"number": 1}), ("card", 2, {})]),
+                         [("card:p:1", "queued"), ("card:p:2", "queued")])
+        self.assertEqual(self.store.entries()[0]["payload"], {"origin": queue_store.REACTION})
+
+    def test_the_sync_returns_the_reaction_entries_when_the_source_lists_nothing(self):
+        self.store.add("pr_fix", "p", 7, {"origin": queue_store.REACTION}, now=1.0)
+        self.store.add("pr_fix", "q", 8, {"origin": queue_store.REACTION}, now=1.0)
+        got = queue_rule.sync(self.store, settings(), "p", [], now=2.0)
+        self.assertEqual([e["id"] for e in got], ["pr_fix:p:7"])
+
 
 class Reserve(unittest.TestCase):
     def setUp(self):

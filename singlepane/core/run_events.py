@@ -624,25 +624,27 @@ def do_enqueue(context, kind):
     context.handlers.enqueue(context.project, kind, ref)
 
 
-def queued_card(context):
-    """The entry of the owner's queue of the card a `card.*` event is about, or None when it is not queued."""
+def queued_cards(context):
+    """The entries of the queue of the card a `card.*` event is about (the owner's and the store's), none when it is not
+    queued."""
     number = context.data.get("number") if context.event.startswith("card.") else None
     if number is None:
-        return None
+        return []
     if context.handlers.queue_entries is None:
         raise reactions.ReactionError("dequeue: the queue cannot be read")
-    return next((entry for entry in context.handlers.queue_entries(context.project.name)
-                 if entry.get("project") == context.project.name and CARD_OF.get(entry.get("kind"), lambda e: None)(entry)
-                 == number), None)
+    return [entry for entry in context.handlers.queue_entries(context.project.name)
+            if entry.get("project") == context.project.name
+            and CARD_OF.get(entry.get("kind"), lambda e: None)(entry) == number]
 
 
 def do_dequeue(context):
-    entry = context.entry or queued_card(context)
-    if entry is None:
+    entries = [context.entry] if context.entry else queued_cards(context)
+    if not entries:
         return                  # nothing of the subject is queued
     if context.handlers.drop_entry is None:
         raise reactions.ReactionError("dequeue: no queue to drop from")
-    context.handlers.drop_entry(entry)
+    for entry in entries:
+        context.handlers.drop_entry(entry)
 
 
 def do_start_role(context, role):

@@ -77,7 +77,7 @@ any other torn line: the inbox is read as bytes.
   next role of `merge.after_merge`), `decline` (a run whose PR is open ends `DECLINED`), `cleanup` (the worktree of an
   ended run is removed), `enqueue(kind)` (the project's queue gets an entry of the kind for the event's PR, or the
   run's card; the entry is marked as the reaction's, so the sync of the queue's sources keeps it until it starts),
-  `dequeue` (the queue entry of the event leaves the queue) and `record` (the event is noted in `ignored_events`).
+  `dequeue` (the queue entry of the event leaves the queue store and the owner's queue) and `record` (the event is noted in `ignored_events`).
   `board.task_done` first follows the route of a verdict (a role the head's reset started, a role after the merge); the
   rows decide what that does not. `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed`, `pr.review_activity` and
   `card.closed` have a handler that only reads the rows.
@@ -87,8 +87,8 @@ any other torn line: the inbox is read as bytes.
   guess.
 - A queued entry whose card is closed in the tracker is read as `card.closed`: only the kinds that name one card
   (`card`, by `number` or the store's `ref`) are asked; its row `dequeue` takes the entry out of the queue. A
-  `card.closed` event of the tracker poll names the card: `dequeue` finds its entry in the owner's queue, and drops
-  nothing when it is not queued. Every dispatch (the tick, `kanban sweep`, `kanban deliver`, `events run`) is given the
+  `card.closed` event of the tracker poll names the card: `dequeue` finds its entries in the owner's queue and in the queue store and drops them from
+  both (a reservation stays), and drops nothing when the card is not queued. Every dispatch (the tick, `kanban sweep`, `kanban deliver`, `events run`) is given the
   queue; an action with no queue to act on raises, and the event is retried. An action that raises leaves the event for
   the inbox's retry.
 - Failures of the other paths of `run.resume` (items resume, orchestrator wake, checkpoint) are reported as before and
