@@ -45,12 +45,14 @@ def written_to_me(gh, me, pr_fixes, since):
 
 def replies(gh, me, pr_fixes, since):
     """The comments written to the owner since `since` as queue detections `[{ref, payload}]`. The ref is
-    `<number>#<comment id>`, a review comment's id has an `r` (GitHub numbers the two kinds apart)."""
+    `<number>@<full head SHA>#<comment id>` (a plain issue has no head: `<number>#<comment id>`); a review comment's
+    id has an `r` (GitHub numbers the two kinds apart). The head is the PR's head when the comment is read."""
     found = []
     for comment, review in written_to_me(gh, me, pr_fixes, since):
         url = comment["pull_request_url" if review else "issue_url"]
         number = int(url.rsplit("/", 1)[1])
-        found.append({"ref": f"{number}#{'r' if review else ''}{comment['id']}",
+        head = gh.head_of(url)
+        found.append({"ref": f"{number}{'@' + head if head else ''}#{'r' if review else ''}{comment['id']}",
                       "payload": {"number": number, "comment_id": comment["id"], "review": review,
                                   "author": comment["user"]["login"], "url": comment["html_url"],
                                   "title": gh.title_of(url), "text": short(comment.get("body")),
@@ -99,7 +101,7 @@ class GhApi:
 
     def __init__(self, repo_dir):
         self.repo_dir = repo_dir
-        self._authors, self._titles, self._review = {}, {}, {}
+        self._authors, self._titles, self._review, self._pulls, self._heads = {}, {}, {}, {}, {}
 
     def api(self, path, paginate=False):
         argv = ["gh", "api", *(["--paginate", "--jq", ".[]"] if paginate else []), path]   # one item a line
@@ -117,6 +119,7 @@ class GhApi:
         if number not in self._authors:
             issue = self.api(f"repos/{{owner}}/{{repo}}/issues/{number}")
             self._authors[number], self._titles[number] = issue["user"]["login"], f"#{number} {issue['title']}"
+            self._pulls[number] = "pull_request" in issue
         return number
 
     def author_of(self, url):
@@ -124,6 +127,15 @@ class GhApi:
 
     def title_of(self, url):
         return self._titles[self._issue(url)]
+
+    def head_of(self, url):
+        """The head SHA of the pull request the comment's `issue_url` / `pull_request_url` names; None for a plain issue."""
+        number = self._issue(url)
+        if not self._pulls[number]:
+            return None
+        if number not in self._heads:
+            self._heads[number] = self.api(f"repos/{{owner}}/{{repo}}/pulls/{number}")["head"]["sha"]
+        return self._heads[number]
 
     def review_comment_author(self, cid):
         if cid not in self._review:

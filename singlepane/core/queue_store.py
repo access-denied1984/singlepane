@@ -47,7 +47,7 @@ KINDS = {
     "card": Kind(_number),                                   # a card number
     "epic": Kind(lambda ref: isinstance(ref, str) and bool(ref.strip())),   # an epic name
     "pr_fix": Kind(_number),                                 # a pull request number
-    "comment_reply": Kind(_matches(r"[0-9]+#r?[0-9]+")),     # `<PR or issue number>#<comment id>`, `r` before the id of a review comment
+    "comment_reply": Kind(_matches(r"[0-9]+(@[0-9a-f]{40})?#r?[0-9]+")),     # `<PR number>@<full head SHA>#<comment id>` (a plain issue has no head: `<number>#<comment id>`), `r` before the id of a review comment
     "colleague_review": Kind(_matches(r"[0-9]+@[0-9a-f]{40}")),   # `<PR number>@<full head SHA>`: one entry per head
 }
 

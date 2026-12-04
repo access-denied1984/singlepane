@@ -112,7 +112,7 @@ def selected(prs, me, select, teams):
     """The PRs of colleagues the owner is to review, as `[{number, sha, title, author, url}]` in the order of `prs` (the
     open pull requests as `gh api repos/{owner}/{repo}/pulls` lists them). `requested_reviewer`: the owner is a requested
     reviewer; `any_open_pr`: every open PR; `team`: a requested team the owner belongs to, `teams` being the
-    `(organisation, slug)` pairs of his memberships. His own PRs, a bot's and drafts are never taken."""
+    `(organisation, slug)` pairs of his memberships. His own PRs and a bot's are never taken; a draft follows `select` like any open PR."""
     if select not in SELECTS:
         raise ValueError(f"unknown select {select!r}; known: {', '.join(SELECTS)}")
     me = me.lower()
@@ -128,7 +128,7 @@ def selected(prs, me, select, teams):
     return [{"number": pr["number"], "sha": pr["head"]["sha"], "title": pr["title"], "author": pr["user"]["login"],
              "url": pr["html_url"]}
             for pr in prs
-            if not pr.get("draft") and pr["user"]["login"].lower() != me and pr["user"].get("type") != "Bot" and asked(pr)]
+            if pr["user"]["login"].lower() != me and pr["user"].get("type") != "Bot" and asked(pr)]
 
 
 def _api(repo, path, paginate=False):

@@ -771,27 +771,34 @@ def plan_cards(machine, project, entries, mode_file, titles, dry_run):
                            state_dir=state_dir, skipped=skipped, skip_file=skip_file, active=active)
 
 
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 UNLAUNCHED_KINDS = frozenset({"comment_reply", "colleague_review"})     # detected into the queue, but nothing launches them yet: they stay queued
 GITHUB_ERRORS = (subprocess.SubprocessError, OSError, ValueError, KeyError)
 
 
-def new_replies(project, settings, now):
-    """The comments written to the owner since the last pass of the project, `[{ref, payload}]`. The first pass only sets
-    the starting point, so turning the source on does not queue the history."""
+FIRST_LOOKBACK = timedelta(days=1)     # how far back the first pass reads the comments written to the owner
+
+
+def new_replies(project, pr_fixes, now, commits):
+    """The comments written to the owner since the last pass of the project, `[{ref, payload}]`. The cursor
+    (`comment-replies.json`: the start of the last pass and the refs found then) moves only when the function appended to
+    `commits` runs, which the tick does once the entries are in the store: a failure in between reads the comments again.
+    The first pass reads FIRST_LOOKBACK back."""
     file = state_dir_of(project.repo) / "comment-replies.json"
-    state = json.loads(file.read_text()) if file.exists() else None
-    found = []
-    if state is not None:
-        gh = comments_to_me.GhApi(project.repo)
-        found = [r for r in comments_to_me.replies(gh, colleague_reviews.gh_me(project.repo), queue_rule.accepts(settings, "pr_fix"),
-                                                   state["since"]) if r["ref"] not in state.get("last", ())]
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(json.dumps({"since": now, "last": [r["ref"] for r in found] if state is None else
-                                sorted({r["ref"] for r in found} | set(state.get("last", ()))) if False else [r["ref"] for r in found]}))
+    state = json.loads(file.read_text()) if file.exists() else {
+        "since": (datetime.strptime(now, TIME_FORMAT) - FIRST_LOOKBACK).strftime(TIME_FORMAT), "last": []}
+    gh = comments_to_me.GhApi(project.repo)
+    found = [r for r in comments_to_me.replies(gh, colleague_reviews.gh_me(project.repo), pr_fixes, state["since"])
+             if r["ref"] not in state.get("last", ())]
+
+    def commit():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"since": now, "last": [r["ref"] for r in found]}))
+    commits.append(commit)
     return found
 
 
-def colleague_work(project, settings, stored, now):
+def colleague_work(project, settings, pr_fixes, stored, now, commits):
     """What the sources of colleagues' work list for one project, `[(kind, ref, payload)]`: its `colleague_review` entries
     (the open PRs `[colleague_review] select` takes, one per head) and `comment_reply` entries (one per comment). A
     source that cannot read GitHub is reported and keeps the project's queued entries of its kind."""
@@ -802,9 +809,9 @@ def colleague_work(project, settings, stored, now):
         teams = colleague_reviews.gh_teams(project.repo) if own.select == "team" else set()
         return colleague_reviews.selected(colleague_reviews.gh_open_prs(project.repo), me, own.select, teams)
     sources = {"colleague_review": queue_sources.ColleagueReviewSource(project.name, prs, own.on_head_change, stored),
-               "comment_reply": queue_sources.CommentReplySource(project.name, lambda: new_replies(project, settings, now), stored)}
+               "comment_reply": queue_sources.CommentReplySource(project.name, lambda: new_replies(project, pr_fixes, now, commits), stored)}
     for kind, source in sources.items():
-        if kind not in settings.kinds or not queue_rule.accepts(settings, kind):
+        if not queue_rule.accepts(settings, kind):     # `sources` says what is detected; `kinds` only what may start
             continue
         try:
             wanted += [(d.kind, d.ref, d.payload) for d in source.detect()]
@@ -814,11 +821,13 @@ def colleague_work(project, settings, stored, now):
     return wanted
 
 
-def wanted_work(machine, project, settings, entries, mode_file, titles, notify, stored=()):
+def wanted_work(machine, project, settings, entries, mode_file, titles, notify, stored=(), commits=None):
     """What the sources of one project list as startable now, `[(kind, ref, payload)]` in the order of the queue store's
     entries: the PRs to fix, the PRs of colleagues to review and the comments to reply to (`stored`: the queued entries the
     store holds, which `keep` and the replies carry on), the ready cards of the queue's card entries and, entry by entry, of its epics (an epic's
-    card has the ref `<epic>#<number>`). A kind the project's `kinds` or `sources` leave out is not read at all."""
+    card has the ref `<epic>#<number>`). A kind the project's `sources` leave out is not read at all; the colleagues' kinds are
+    read whatever its `kinds` say (`kinds` is what may start). `commits` collects what is to run once the entries are stored
+    (the comment cursor)."""
     wanted, cycles = [], {}
     if "pr_fix" in settings.kinds and queue_rule.accepts(settings, "pr_fix") and project in pr_fix_projects(machine):
         try:
@@ -826,8 +835,9 @@ def wanted_work(machine, project, settings, entries, mode_file, titles, notify, 
         except FIX_ERRORS as error:
             alarms.report(f"PR fixes of {project.name} not started: {error}")
     if project in pr_projects(machine):
-        wanted += colleague_work(project, settings, [e for e in stored if e["project"] == project.name and e["state"] == "queued"],
-                                 datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        wanted += colleague_work(project, settings, controls.load(controls_path_of_mode(mode_file), project.name)["jobs"]["pr_fixes"],
+                                 [e for e in stored if e["project"] == project.name and e["state"] == "queued"],
+                                 datetime.now(timezone.utc).strftime(TIME_FORMAT), [] if commits is None else commits)
     state_dir, speak = state_dir_of(project.repo), owner_in(notify, project)
     planned_any = False
     groups = [("card", [e for e in entries if e["kind"] == "card"])] + \
@@ -918,9 +928,12 @@ def start_queued(machine, queue_settings, project_limits, project_active, budget
             continue
         try:
             before = {e["id"] for e in store.entries() if e["project"] == project.name and e["state"] == "queued"}
+            commits = []
             queued = queue_rule.sync(store, settings, project.name,
                                      wanted_work(machine, project, settings, controls.project_queue(queue_of, project.name),
-                                                 mode_file, titles, notify, stored=store.entries()), now=clock())
+                                                 mode_file, titles, notify, stored=store.entries(), commits=commits), now=clock())
+            for commit in commits:     # the sources' cursors move once their entries are stored
+                commit()
         except Exception as error:     # no project after this one is read: nothing later starts either
             alarms.report(f"{project.name}: planning or starting stopped: {type(error).__name__}: {error}")
             break

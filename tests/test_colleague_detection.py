@@ -1,6 +1,7 @@
 """Detection of `colleague_review` and `comment_reply` queue entries: the PRs that ask the owner for a review (`select`),
 what a new head does to the entry of a PR (`on_head_change`) and the comments written to the owner."""
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -51,9 +52,14 @@ class TestSelect:
         assert colleague_reviews.selected([pull(1, teams=["core"], org="acme")], ME, "team", {("other", "core")}) == []
 
     @pytest.mark.parametrize("select", colleague_reviews.SELECTS)
-    def test_the_owners_own_pr_and_a_draft_are_never_taken(self, select):
-        prs = [pull(1, author=ME, reviewers=[ME], teams=["core"]), pull(2, draft=True, reviewers=[ME], teams=["core"])]
+    def test_the_owners_own_pr_is_never_taken(self, select):
+        prs = [pull(1, author=ME, reviewers=[ME], teams=["core"])]
         assert colleague_reviews.selected(prs, ME, select, {("acme", "core")}) == []
+
+    @pytest.mark.parametrize("select", colleague_reviews.SELECTS)
+    def test_a_draft_follows_the_select_like_any_open_pr(self, select):
+        prs = [pull(1, draft=True, reviewers=[ME], teams=["core"]), pull(2, draft=True)]
+        assert numbers(colleague_reviews.selected(prs, ME, select, {("acme", "core")})) == ([1, 2] if select == "any_open_pr" else [1])
 
     def test_an_unknown_select_is_refused(self):
         with pytest.raises(ValueError):
@@ -137,7 +143,7 @@ class TestInTheStore:
         with pytest.raises(queue_store.QueueError):
             queue_store.Store(tmp_path / "q.json").add("colleague_review", "p", ref, now=1.0)
 
-    @pytest.mark.parametrize("ref", ["7", "7#", "7#x", "x#1", 7])
+    @pytest.mark.parametrize("ref", ["7", "7#", "7#x", "x#1", 7, "7@abc#1", f"7@{SHA1}", f"7@{SHA1}#"])
     def test_a_comment_reply_ref_is_a_number_and_a_comment_id(self, tmp_path, ref):
         with pytest.raises(queue_store.QueueError):
             queue_store.Store(tmp_path / "q.json").add("comment_reply", "p", ref, now=1.0)
@@ -146,8 +152,9 @@ class TestInTheStore:
 class FakeGh:
     """Comments as `gh api repos/{owner}/{repo}/issues/comments` and `.../pulls/comments` list them."""
 
-    def __init__(self, issue=(), review=(), authors=None):
+    def __init__(self, issue=(), review=(), authors=None, heads=None):
         self.issue, self.review, self.authors = list(issue), list(review), authors or {}
+        self.heads = {"3": SHA1} if heads is None else heads      # PR number -> head SHA; a number not here is a plain issue
 
     def issue_comments(self, since):
         return self.issue
@@ -163,6 +170,9 @@ class FakeGh:
 
     def review_comment_author(self, cid):
         return self.authors[f"c{cid}"]
+
+    def head_of(self, url):
+        return self.heads.get(url.rsplit("/", 1)[1])
 
 
 def comment(cid, body, *, login="colleague", number=3, at="2026-12-01T10:00:00Z", kind="User"):
@@ -186,7 +196,7 @@ class TestCommentReply:
 
     def test_a_comment_mentioning_the_owner_is_a_reply_to_make(self):
         found = self.replies(FakeGh([comment(11, f"@{ME} please look")], authors={"3": "colleague"}))
-        assert [(r["ref"], r["payload"]["author"], r["payload"]["number"]) for r in found] == [("3#11", "colleague", 3)]
+        assert [(r["ref"], r["payload"]["author"], r["payload"]["number"]) for r in found] == [(f"3@{SHA1}#11", "colleague", 3)]
 
     def test_the_owners_own_comment_gives_none(self):
         assert self.replies(FakeGh([comment(11, f"@{ME} note to self", login=ME)], authors={"3": ME})) == []
@@ -198,17 +208,28 @@ class TestCommentReply:
         assert self.replies(FakeGh([comment(11, "hello")], authors={"3": "colleague"})) == []
 
     def test_a_comment_on_the_owners_pr_is_a_reply_to_make(self):
-        assert [r["ref"] for r in self.replies(FakeGh([comment(12, "why?")], authors={"3": ME}))] == ["3#12"]
+        assert [r["ref"] for r in self.replies(FakeGh([comment(12, "why?")], authors={"3": ME}))] == [f"3@{SHA1}#12"]
 
     def test_a_review_comment_has_an_id_of_its_own(self):
         found = self.replies(FakeGh(issue=[comment(5, f"@{ME} x")], review=[review_comment(5, f"@{ME} y")],
                                     authors={"3": "colleague"}))
-        assert sorted(r["ref"] for r in found) == ["3#5", "3#r5"]
+        assert sorted(r["ref"] for r in found) == [f"3@{SHA1}#5", f"3@{SHA1}#r5"]
 
     def test_a_review_comment_on_the_owners_pr_is_left_to_pr_fixes_while_they_are_on(self):
         gh = FakeGh(review=[review_comment(6, "rename it")], authors={"3": ME})
         assert self.replies(gh, pr_fixes=True) == []
-        assert [r["ref"] for r in self.replies(gh, pr_fixes=False)] == ["3#r6"]
+        assert [r["ref"] for r in self.replies(gh, pr_fixes=False)] == [f"3@{SHA1}#r6"]
+
+    def test_a_comment_on_a_pr_is_keyed_by_the_head_it_was_read_on(self):
+        first = self.replies(FakeGh([comment(11, f"@{ME} x")], authors={"3": "colleague"}, heads={"3": SHA1}))
+        second = self.replies(FakeGh([comment(11, f"@{ME} x")], authors={"3": "colleague"}, heads={"3": SHA2}))
+        again = self.replies(FakeGh([comment(11, f"@{ME} x")], authors={"3": "colleague"}, heads={"3": SHA1}))
+        assert [r["ref"] for r in first] == [f"3@{SHA1}#11"] and [r["ref"] for r in second] == [f"3@{SHA2}#11"]
+        assert [r["ref"] for r in again] == [r["ref"] for r in first]
+
+    def test_a_comment_on_a_plain_issue_has_no_head_in_its_key(self):
+        found = self.replies(FakeGh([comment(13, f"@{ME} x", number=9)], authors={"9": "colleague"}))
+        assert [r["ref"] for r in found] == ["9#13"]
 
     def test_an_older_comment_than_the_starting_point_gives_none(self):
         assert self.replies(FakeGh([comment(11, f"@{ME} x", at="2026-11-30T23:59:59Z")], authors={"3": "colleague"})) == []
@@ -218,16 +239,16 @@ class TestCommentSource:
     def detect(self, found, queued=()):
         return queue_sources.CommentReplySource("p", lambda: found, queued).detect()
 
-    FOUND = [{"ref": "3#11", "payload": {"number": 3, "author": "colleague", "url": "u", "title": "t", "text": "x"}}]
+    FOUND = [{"ref": f"3@{SHA1}#11", "payload": {"number": 3, "author": "colleague", "url": "u", "title": "t", "text": "x"}}]
 
     def test_a_reply_becomes_a_comment_reply_detection(self):
         got = self.detect(self.FOUND)
-        assert [(d.kind, d.project, d.ref) for d in got] == [("comment_reply", "p", "3#11")]
+        assert [(d.kind, d.project, d.ref) for d in got] == [("comment_reply", "p", f"3@{SHA1}#11")]
 
     def test_a_queued_reply_stays_listed_until_something_starts_it(self, tmp_path):
         store = sync_store(tmp_path, [(d.kind, d.ref, d.payload) for d in self.detect(self.FOUND)])
         sync_store(tmp_path, [(d.kind, d.ref, d.payload) for d in self.detect([], store.entries())])
-        assert [e["id"] for e in store.entries()] == ["comment_reply:p:3#11"]
+        assert [e["id"] for e in store.entries()] == [f"comment_reply:p:3@{SHA1}#11"]
 
 
 def project_of(tmp_path, tables=None):
@@ -258,10 +279,13 @@ class TestWanted:
     def setup_method(self):
         self.prs, self.comments = [], []
 
-    def wanted(self, tmp_path, tables=None, stored=(), sources=("colleague_review", "comment_reply")):
+    def wanted(self, tmp_path, tables=None, stored=(), sources=("colleague_review", "comment_reply"), kinds=None, commits=None,
+               pr_fixes=False):
         project = project_of(tmp_path, tables)
         machine = config.Machine({}, {}, None, {"p": project})
-        settings = queue_rule.Settings(**{**queue_rule.DEFAULTS, "sources": frozenset(sources)})
+        settings = queue_rule.Settings(**{**queue_rule.DEFAULTS, "sources": frozenset(sources),
+                                          **({} if kinds is None else {"kinds": tuple(kinds)})})
+        self.asked = []
         state = tmp_path / "state"
         with patch.object(cli, "state_dir_of", lambda repo: state), \
              patch.object(cli, "pr_projects", lambda machine: [project]), \
@@ -269,9 +293,15 @@ class TestWanted:
              patch.object(colleague_reviews, "gh_me", lambda repo: ME), \
              patch.object(colleague_reviews, "gh_teams", lambda repo: {("acme", "core")}), \
              patch.object(colleague_reviews, "gh_open_prs", lambda repo: self.prs), \
-             patch.object(comments_to_me, "GhApi", lambda repo: FakeGh(self.comments, authors={"3": "colleague"})):
+             patch.object(cli.controls, "load", lambda file, name=None: {"jobs": {"pr_fixes": pr_fixes}}), \
+             patch.object(comments_to_me, "GhApi", lambda repo: self.gh()):
             return cli.wanted_work(machine, project, settings, [], tmp_path / "mode.json", {}, lambda text: None,
-                                   stored=list(stored))
+                                   stored=list(stored), commits=commits)
+
+    def gh(self):
+        gh = FakeGh(self.comments, authors={"3": "colleague"})
+        gh.issue_comments = lambda since: (self.asked.append(since), gh.issue)[1]
+        return gh
 
     def test_the_default_select_lists_the_pr_that_requests_the_owner(self, tmp_path):
         self.prs = [pull(1, reviewers=[ME]), pull(2)]
@@ -287,21 +317,40 @@ class TestWanted:
         self.prs = [pull(1, reviewers=[ME])]
         assert self.wanted(tmp_path, sources=("card",)) == []
 
-    def test_the_first_pass_for_comments_sets_the_starting_point_only(self, tmp_path):
-        self.comments = [comment(11, f"@{ME} hi")]
-        assert self.wanted(tmp_path) == []
-        state = json.loads((tmp_path / "state" / "comment-replies.json").read_text())
-        assert "since" in state
+    def test_the_kinds_setting_does_not_gate_detection(self, tmp_path):
+        self.prs = [pull(1, reviewers=[ME])]
+        got = self.wanted(tmp_path, kinds=["card"], sources=("colleague_review",))
+        assert [ref for _, ref, _ in got] == [f"1@{SHA1}"]
 
-    def test_a_comment_after_the_starting_point_is_listed_once(self, tmp_path):
+    def test_the_first_pass_for_comments_reads_a_day_back_and_lists_the_comment_found(self, tmp_path):
+        hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime(cli.TIME_FORMAT)
+        week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime(cli.TIME_FORMAT)
+        self.comments = [comment(11, f"@{ME} hi", at=hour_ago), comment(12, f"@{ME} old", at=week_ago)]
+        got = self.wanted(tmp_path)
+        assert [ref for _, ref, _ in got] == [f"3@{SHA1}#11"]
+        assert len(self.asked) == 1 and week_ago < self.asked[0] < hour_ago      # GitHub was asked, from a day back
+
+    def test_the_cursor_moves_only_when_the_commit_runs(self, tmp_path):
+        (tmp_path / "state").mkdir()
+        file = tmp_path / "state" / "comment-replies.json"
+        file.write_text(json.dumps({"since": SINCE, "last": []}))
+        self.comments = [comment(11, f"@{ME} hi")]
+        commits = []
+        self.wanted(tmp_path, commits=commits)
+        assert json.loads(file.read_text())["since"] == SINCE and len(commits) == 1
+        commits[0]()
+        assert json.loads(file.read_text())["since"] > SINCE
+        again = self.wanted(tmp_path)
+        assert again == []     # the comment of the last pass is not listed twice
+
+    @pytest.mark.parametrize("pr_fixes,listed", [(True, False), (False, True)])
+    def test_a_review_comment_on_the_owners_pr_follows_the_pr_fixes_job(self, tmp_path, pr_fixes, listed):
         (tmp_path / "state").mkdir()
         (tmp_path / "state" / "comment-replies.json").write_text(json.dumps({"since": SINCE, "last": []}))
-        self.comments = [comment(11, f"@{ME} hi")]
-        first = self.wanted(tmp_path)
-        assert [ref for _, ref, _ in first] == ["3#11"]
-        queued = [{"kind": "comment_reply", "project": "p", "ref": "3#11", "state": "queued", "payload": first[0][2]}]
-        again = self.wanted(tmp_path, stored=queued)
-        assert [ref for _, ref, _ in again] == ["3#11"]
+        self.comments = []
+        self.gh = lambda: FakeGh(review=[review_comment(6, "rename it")], authors={"3": ME})
+        got = self.wanted(tmp_path, sources=("comment_reply", "pr_fix"), pr_fixes=pr_fixes)
+        assert bool(got) is listed
 
 
 def test_the_two_kinds_never_start_for_want_of_a_launcher():
@@ -346,6 +395,24 @@ class TestTick:
         self.run(tick, [pull(1, SHA1, reviewers=[ME])])
         self.run(tick, [pull(1, SHA2, reviewers=[ME])])
         assert self.entries(tick) == [(f"colleague_review:a:1@{SHA2}", "queued")]
+
+    def test_a_failure_between_detection_and_the_sync_keeps_the_comment_for_the_next_pass(self, tmp_path):
+        tick = self.tick(tmp_path)
+        state = tick.state("a")
+        state.mkdir(parents=True)
+        file = state / "comment-replies.json"
+        file.write_text(json.dumps({"since": SINCE, "last": []}))
+        gh = FakeGh([comment(11, f"@{ME} hi")], authors={"3": "colleague"})
+        with patch.object(comments_to_me, "GhApi", lambda repo: gh), \
+             patch.object(queue_store.Store, "sync", side_effect=queue_store.QueueError("disk full")):
+            self.run(tick, [])
+        assert json.loads(file.read_text())["since"] == SINCE and self.entries(tick) == []
+        with patch.object(comments_to_me, "GhApi", lambda repo: gh):
+            self.run(tick, [])
+        assert self.entries(tick) == [(f"comment_reply:a:3@{SHA1}#11", "queued")]
+        with patch.object(comments_to_me, "GhApi", lambda repo: gh):
+            self.run(tick, [])
+        assert self.entries(tick) == [(f"comment_reply:a:3@{SHA1}#11", "queued")]
 
     def test_keep_holds_both_heads(self, tmp_path):
         tick = self.tick(tmp_path, "keep")
