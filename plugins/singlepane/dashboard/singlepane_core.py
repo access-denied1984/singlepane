@@ -160,6 +160,17 @@ def history_args(kind, project, ref, after=None, limit=None, question=None):
     return args
 
 
+def discussion_args(kind, project, ref):
+    """`discussion <kind> <project> <ref>`: the draft of a discussion with an orchestrator, a read-only command."""
+    if kind not in HISTORY_KINDS:
+        raise ValueError(f"kind is one of {', '.join(HISTORY_KINDS)}")
+    if not (isinstance(project, str) and PROJECT.match(project)):
+        raise ValueError("a project name")
+    if not (isinstance(ref, str) and ref.isascii() and ref.isdigit()):
+        raise ValueError("a card or PR number")
+    return ["discussion", kind, project, ref]
+
+
 def command(harness, args, timeout=30):
     """A short command for a button (mode switch): (ok, output). Run it off the event loop."""
     return act(harness, *args, timeout=timeout)
