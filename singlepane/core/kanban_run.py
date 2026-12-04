@@ -1063,9 +1063,9 @@ def colleague_review_brief(project, pr, s, role_text):
     """The board task of a review run: the one PR at its full head, the role text as it stands in its source, and what
     the run does with the draft (it posts nothing: the harness posts after the owner's Yes)."""
     names = {audience: language.name_of(language.settings_of(project)[audience]) for audience, *_ in AUDIENCES}
-    draft = f"{REVIEW_DRAFT_DIR}/{pr['number']}-{pr['sha']}"
+    draft = f"{REVIEW_DRAFT_DIR}/{pr['number']}-{pr['sha']}-board"     # not the cron job's file name: the two never share a draft file
     register = (f"env -u PYTHONPATH harness review-draft --repo {project.repo} --pr {pr['number']} --sha {pr['sha']} "
-                f"--review {draft}.json --author {pr['author']} --title {json.dumps(pr['title'])} "
+                f"--review {draft}.json --run {s['id']} --author {pr['author']} --title {json.dumps(pr['title'])} "
                 "--summary \"<verdict>, <k> blocker(s)\"")
     lines = [f"Review pull request #{pr['number']} \"{pr['title']}\" by {pr['author']} ({pr['url']}) for the owner, at its head "
              f"{pr['sha']} and no other PR. The repository is {project.repo}: read it with `git -C {project.repo} fetch origin` "
@@ -1843,9 +1843,9 @@ def deliver(project, state_dir, run_id, tracker, notify, open_pr=gh_open_pr, pos
     if follow_route(project, state_dir, s, shown, pick, notify, tracker=tracker, gate=gate, place=place):
         return s["phase"]
     if s.get("kind") == "review":
-        if not colleague_reviews.registered(colleague_reviews.DRAFTS, project.repo, s["pr_number"], s["review_sha"]):
+        if not colleague_reviews.live_draft(colleague_reviews.DRAFTS, project.repo, s["pr_number"], s["review_sha"], run=s["id"]):
             write(state_dir, s, phase="WAITING_OWNER", error=f"board task {s['tasks'][-1]} done but no draft of PR "
-                  f"#{s['pr_number']} at {s['review_sha']} is registered",
+                  f"#{s['pr_number']} at {s['review_sha']} that reached the owner is registered by this run",
                   settle={"role": "worker", "state": "failed", "outcome": "no_draft"})
             return s["phase"]
         write(state_dir, s, phase="REVIEWED", step="run_end", settle={"role": "worker", "state": "done"})     # the owner's approval takes the draft from here

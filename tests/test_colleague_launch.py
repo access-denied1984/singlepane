@@ -15,7 +15,7 @@ import pytest
 
 from singlepane import cli
 from singlepane.adapters.github import colleague_reviews, comments_to_me
-from singlepane.core import controls, kanban_run, queue_dispatch, queue_store, run_steps
+from singlepane.core import controls, kanban_run, queue_dispatch, queue_rule, queue_store, run_steps
 from singlepane.settings import config, workflow
 
 REAL_PIN = comments_to_me.corkboard_pin     # before any test replaces it
@@ -79,10 +79,16 @@ def drafts(tmp_path, monkeypatch):
     return path
 
 
-def register(drafts, project, sha=SHA, number=7, name="draft"):
-    """What `review-draft` stores for a review of PR `number` at `sha`."""
+def register(drafts, project, sha=SHA, number=7, name="draft", run=None):
+    """What `review-draft` stores for a review of PR `number` at `sha`; `run`: the board run that registered it."""
     return colleague_reviews.add(drafts, repo=project.repo, pr=number, sha=sha, review_file=drafts.parent / f"{name}.json",
-                                 author="colleague", title="Faster x", summary="ok")
+                                 author="colleague", title="Faster x", summary="ok", run=run)
+
+
+def mark(drafts, attempt, **changes):
+    """Changes the history record of a registered draft (what the tick does to it)."""
+    history = colleague_reviews.history_path(drafts)
+    colleague_reviews.save(history, [{**r, **changes} if r["attempt"] == attempt else r for r in colleague_reviews.load(history)])
 
 
 class TestSettings:
@@ -158,7 +164,7 @@ class TestReviewRun:
     def test_a_done_board_task_with_the_draft_registered_ends_the_run_with_no_pr_and_no_worktree(self, tmp_path, board, drafts):
         project, state = project_in(tmp_path), tmp_path / "state"
         s = kanban_run.review_pr(project, PR, state, profile="p", role_text="R")
-        register(drafts, project)
+        register(drafts, project, run=s["id"])
         board.set_status("t_1", "done")
         assert self.deliver(project, state, s) == "REVIEWED"
         assert kanban_run.load(state, s["id"])["phase"] in run_steps.ENDED
@@ -166,7 +172,7 @@ class TestReviewRun:
     def test_a_draft_already_posted_and_in_the_history_counts_as_registered(self, tmp_path, board, drafts):
         project, state = project_in(tmp_path), tmp_path / "state"
         s = kanban_run.review_pr(project, PR, state, profile="p", role_text="R")
-        register(drafts, project)
+        register(drafts, project, run=s["id"])
         colleague_reviews.save(drafts, [])      # the tick took it from the pending ones; the history keeps it
         board.set_status("t_1", "done")
         assert self.deliver(project, state, s) == "REVIEWED"
@@ -183,9 +189,45 @@ class TestReviewRun:
     def test_a_draft_of_another_head_or_another_pr_is_not_this_runs_draft(self, tmp_path, board, drafts, registered):
         project, state = project_in(tmp_path), tmp_path / "state"
         s = kanban_run.review_pr(project, PR, state, profile="p", role_text="R")
-        register(drafts, project, **registered)
+        register(drafts, project, run=s["id"], **registered)
         board.set_status("t_1", "done")
         assert self.deliver(project, state, s) == "WAITING_OWNER"
+
+    def done_with(self, tmp_path, board, drafts, *, own=True, other=None, then=None):
+        """A review run whose board task is done; `own`: the run registered its draft; `other`: a draft of the head from
+        another source (the cron job: no run id); `then(attempt)`: what happened to the run's draft afterwards."""
+        project, state = project_in(tmp_path), tmp_path / "state"
+        s = kanban_run.review_pr(project, PR, state, profile="p", role_text="R")
+        if other:
+            register(drafts, project, name="cron")
+        attempt = register(drafts, project, name="run", run=s["id"]) if own else None
+        if then:
+            then(attempt)
+        board.set_status("t_1", "done")
+        return self.deliver(project, state, s), kanban_run.load(state, s["id"])
+
+    def test_a_draft_of_the_cron_job_is_not_the_runs_result(self, tmp_path, board, drafts):
+        phase, stored = self.done_with(tmp_path, board, drafts, own=False, other=True)
+        assert phase == "WAITING_OWNER" and "no draft" in stored["error"]
+
+    @pytest.mark.parametrize("state", ["disabled", "unreadable", "stale_head"])
+    def test_a_draft_dropped_without_the_owners_answer_is_not_the_runs_result(self, tmp_path, board, drafts, state):
+        phase, stored = self.done_with(tmp_path, board, drafts, then=lambda a: mark(drafts, a, state=state))
+        assert phase == "WAITING_OWNER" and "no draft" in stored["error"]
+
+    @pytest.mark.parametrize("state", ["accepted", "declined", "refused"])
+    def test_a_draft_that_reached_the_owners_answer_is_the_runs_result(self, tmp_path, board, drafts, state):
+        phase, _ = self.done_with(tmp_path, board, drafts, then=lambda a: (colleague_reviews.save(drafts, []), mark(drafts, a, state=state)))
+        assert phase == "REVIEWED"
+
+    def test_a_draft_the_cron_job_replaced_with_a_draft_of_the_same_head_is_still_the_runs_result(self, tmp_path, board, drafts):
+        """The cron job registered after the run: its draft is the one the owner is asked about, the run's was superseded by it."""
+        phase, _ = self.done_with(tmp_path, board, drafts, then=lambda a: register(drafts, project_in(tmp_path), name="cron"))
+        assert phase == "REVIEWED"
+
+    def test_a_draft_superseded_by_one_of_a_newer_head_is_not_the_runs_result(self, tmp_path, board, drafts):
+        phase, _ = self.done_with(tmp_path, board, drafts, then=lambda a: register(drafts, project_in(tmp_path), sha="d" * 40))
+        assert phase == "WAITING_OWNER"
 
     def test_an_archived_board_task_waits_for_the_owner(self, tmp_path, board):
         project, state = project_in(tmp_path), tmp_path / "state"
@@ -324,6 +366,71 @@ class TestColleagueReviewLaunch(Launching):
         with pytest.raises(queue_dispatch.AlreadyStarted):
             self.launch("colleague_review", REF, PR)
 
+    @pytest.mark.parametrize("state", ["disabled", "unreadable", "stale_head", "superseded"])
+    def test_a_draft_dropped_without_an_answer_does_not_make_it_already_started(self, drafts, state):
+        mark(drafts, register(drafts, self.project), state=state)
+        colleague_reviews.save(drafts, [])
+        assert self.launch("colleague_review", REF, PR) == f"review:{REF}"
+
+    def test_the_head_the_cron_job_is_writing_makes_it_already_started(self, drafts):
+        """The cron job writes its draft files before it registers them: the head is taken from then on."""
+        drafts.parent.mkdir(parents=True)
+        (drafts.parent / f"7-{SHA}.md").write_text("draft")
+        with pytest.raises(queue_dispatch.AlreadyStarted):
+            self.launch("colleague_review", REF, PR)
+        assert self.reviews == []
+
+    def test_a_head_another_starter_holds_is_already_started(self, drafts):
+        """The claim of a start that has no run file or draft yet (it is picking its profile, or creating its board task)."""
+        assert colleague_reviews.claim(drafts, self.project.repo, 7, SHA, "another-start")
+        with pytest.raises(queue_dispatch.AlreadyStarted):
+            self.launch("colleague_review", REF, PR)
+        assert self.reviews == []
+
+    def test_a_started_review_holds_the_head_against_a_later_start_of_the_other_kind(self, drafts):
+        """A run started first: the cron side's claim of the same head is refused (the order run, then cron)."""
+        self.launch("colleague_review", REF, PR)
+        assert not colleague_reviews.claim(drafts, self.project.repo, 7, SHA, "cron")
+
+    def test_a_start_that_failed_gives_the_head_back(self, drafts, monkeypatch):
+        def refuse(*args, **kwargs):
+            raise kanban_run.KanbanError("no board")
+        monkeypatch.setattr(cli.kanban_run, "review_pr", refuse)
+        with pytest.raises(queue_dispatch.LaunchFailed):
+            self.launch("colleague_review", REF, PR)
+        monkeypatch.setattr(cli.kanban_run, "review_pr", lambda project, pr, state, **kw: self.reviews.append(pr) or {})
+        assert self.launch("colleague_review", REF, PR) == f"review:{REF}"
+
+    def test_a_start_after_one_that_stopped_before_its_board_task_goes_on(self, drafts):
+        """The claim of the interrupted start is the same run's: the next start finishes it."""
+        colleague_reviews.claim(drafts, self.project.repo, 7, SHA, kanban_run.review_run_id(self.project, PR))
+        assert self.launch("colleague_review", REF, PR) == f"review:{REF}"
+
+    def test_the_two_sides_claim_the_head_once_even_at_the_same_moment(self, drafts):
+        import threading
+        won, barrier = [], threading.Barrier(8)
+
+        def side(n):
+            barrier.wait()
+            won.append(colleague_reviews.claim(drafts, self.project.repo, 7, SHA, f"holder{n}"))
+        threads = [threading.Thread(target=side, args=(n,)) for n in range(8)]
+        [th.start() for th in threads]
+        [th.join() for th in threads]
+        assert won.count(True) == 1
+
+    def test_the_cron_job_registering_after_the_run_started_leaves_one_question_for_the_owner(self, drafts):
+        self.launch("colleague_review", REF, PR)
+        register(drafts, self.project, name="cron")
+        register(drafts, self.project, name="run", run=kanban_run.review_run_id(self.project, PR))
+        assert [i["sha"] for i in colleague_reviews.load(drafts)] == [SHA]
+
+    def test_a_head_the_owner_already_sent_is_not_queued_again_by_a_second_draft(self, drafts):
+        first = register(drafts, self.project, name="cron")
+        colleague_reviews.save(drafts, [])
+        mark(drafts, first, state="accepted")
+        assert register(drafts, self.project, name="run", run="r") == first
+        assert colleague_reviews.load(drafts) == []
+
     def test_a_draft_of_an_earlier_head_does_not(self, drafts):
         register(drafts, self.project, sha="d" * 40)
         assert self.launch("colleague_review", REF, PR) == f"review:{REF}"
@@ -431,6 +538,18 @@ class TestCorkboardRefusal(Launching):
         assert self.alarms
 
 
+class TestDefaultSources:
+    """The job no longer pins the comments on GitHub: a project that sets nothing gets them from the entries."""
+
+    def test_comment_reply_is_a_source_by_default(self):
+        settings = queue_rule.settings_of(workflow.build(project={}, project_name="a").queue)
+        assert queue_rule.accepts(settings, "comment_reply") and "comment_reply" in settings.kinds
+        assert not queue_rule.accepts(settings, "colleague_review")     # the cron job still reviews until the cutover
+
+    def test_the_document_shows_what_the_rule_uses(self):
+        assert "comment_reply" in workflow.build(project={}, project_name="a").queue.sources
+
+
 class TestSlots:
     """A started review holds its slot; a pin frees it at once. One tick, the entries detected by the real sources."""
     SINCE = "2026-12-01T00:00:00Z"
@@ -494,13 +613,14 @@ class TestDraftOfTheRun:
 
     def test_the_draft_of_a_started_review_is_stored_under_the_full_sha_and_goes_to_the_approval_path(self, tmp_path, board, monkeypatch):
         project = project_in(tmp_path)
-        kanban_run.review_pr(project, PR, tmp_path / "state", profile="p", role_text="THE ROLE")
+        s_id = kanban_run.review_pr(project, PR, tmp_path / "state", profile="p", role_text="THE ROLE")["id"]
         create = board.tasks()["t_1"]["args"]
         body = create[create.index("--body") + 1]
         line = next(l for l in body.splitlines() if "review-draft" in l and "--sha" in l)
         words = line.split()
         sha = words[words.index("--sha") + 1]
         assert sha == SHA and len(sha) == 40
+        assert words[words.index("--run") + 1] == s_id and f"{SHA}-board" in body     # the run's own draft files
         machine, pending, review = tmp_path / "machine.toml", tmp_path / "pending.json", tmp_path / "r.json"
         machine.write_text(f'[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "{project.repo}"\nkey = "ACME"\n')
         review.write_text(json.dumps({"event": "COMMENT", "body": "ok", "comments": []}))
@@ -509,9 +629,10 @@ class TestDraftOfTheRun:
                 mock.patch.object(cli.subprocess, "Popen"), \
                 contextlib.redirect_stderr(io.StringIO()):
             code = cli.main(["--config", str(machine), "review-draft", "--repo", project.repo, "--pr", "7", "--sha", sha,
-                             "--review", str(review), "--author", "colleague", "--title", "Faster x", "--summary", "s"])
+                             "--review", str(review), "--author", "colleague", "--title", "Faster x", "--summary", "s",
+                             "--run", s_id])
         assert code == 0
-        assert [i["sha"] for i in colleague_reviews.load(pending)] == [SHA]
+        assert [(i["sha"], i["run"]) for i in colleague_reviews.load(pending)] == [(SHA, s_id)]
         gated = []
         controls_file = tmp_path / "controls.json"
         controls.update(controls_file, jobs={"review_colleagues": True})

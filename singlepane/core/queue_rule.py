@@ -26,7 +26,7 @@ KIND_NAMES = ("pr_fix", "comment_reply", "colleague_review", "card", "epic")   #
 TIEBREAKS = ("queue_order", "oldest")
 INTAKES = ("on", "off")
 DEFAULTS = {"rule": "kinds_then_order", "kinds": KIND_NAMES, "tiebreak": "queue_order", "intake": "on",
-            "sources": frozenset({"card", "epic", "pr_fix"})}
+            "sources": frozenset({"card", "epic", "pr_fix", "comment_reply"})}
 
 
 class RuleError(Exception):

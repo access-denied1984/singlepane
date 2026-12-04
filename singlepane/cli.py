@@ -925,15 +925,17 @@ def launch_colleague_review(machine, project, entry, notify, mode_file):
     profile` pins, else the least busy eligible account (`pick_pair`, as for a card). The run ends in a draft the agent
     registers with `review-draft`; the tick's `colleague_reviews.run` asks the owner and posts after his Yes."""
     pr, state_dir, own = entry["payload"], state_dir_of(project.repo), project.workflow.colleague_review
+    run_id = kanban_run.review_run_id(project, pr)
     if kanban_run.review_run_exists(project, state_dir, pr) or \
-            colleague_reviews.registered(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"]):
-        raise queue_dispatch.AlreadyStarted()     # the head has its run or its draft: an earlier pass, another entry or the cron job
+            not colleague_reviews.claim(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"], run_id):
+        raise queue_dispatch.AlreadyStarted()     # the head has its run, its draft, the cron job's files, or a start that holds it
     try:
         profile = pick_profile(machine, project, own.profile or None)
         role = colleague_reviews.role_text(own.role, CRON_JOBS_FILE, config.config_repo())
         kanban_run.review_pr(project, pr, state_dir, profile=profile, role_text=role)
     except (kanban_run.KanbanError, colleague_reviews.RoleError, assign.AssignError, config.ConfigError, OSError,
             subprocess.SubprocessError) as error:
+        colleague_reviews.release(REVIEW_DRAFTS, project.repo, pr["number"], pr["sha"], run_id)
         alarms.report(f"review of PR #{pr['number']} in {project.name} not started: {error}")
         raise queue_dispatch.LaunchFailed(str(error)) from error
     modes.started(mode_file, datetime.now().astimezone())
@@ -1705,6 +1707,7 @@ def run(argv=None):
     draft.add_argument("--pr", type=int, required=True)
     draft.add_argument("--sha", required=True, help="the head the review was written for")
     draft.add_argument("--review", required=True, help="the draft as JSON (colleague_reviews.py)")
+    draft.add_argument("--run", help="the board run that wrote the draft (its id, from its brief); the cron job gives none")
     draft.add_argument("--author", required=True)
     draft.add_argument("--title", required=True)
     draft.add_argument("--summary", required=True, help="verdict and blocker count, for the owner's question")
@@ -1895,7 +1898,7 @@ def run(argv=None):
                 return 1
             colleague_reviews.add(REVIEW_DRAFTS, repo=args.repo, pr=args.pr, sha=args.sha, review_file=args.review,
                                   author=args.author, title=args.title, summary=args.summary,
-                                  origin=colleague_reviews.origin_from_env(os.environ))
+                                  origin=colleague_reviews.origin_from_env(os.environ), run=args.run)
             subprocess.Popen([sys.executable, "-m", "singlepane", "hook", "board-done"],   # ask now
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return 0

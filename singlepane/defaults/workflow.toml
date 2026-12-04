@@ -43,7 +43,7 @@ rule = "kinds_then_order"        # the rule that picks the entry (the machine's 
 kinds = ["pr_fix", "comment_reply", "colleague_review", "card", "epic"]   # kind order; a kind left out never starts
 tiebreak = "queue_order"         # within a kind: queue_order | oldest
 intake = "on"                    # on | off: off starts nothing new for the project
-sources = ["card", "epic", "pr_fix"]   # kinds the detections add entries for
+sources = ["card", "epic", "pr_fix", "comment_reply"]   # kinds the detections add entries for; `comment_reply` pins the comments to the owner (the job no longer does)
 
 # Colleagues' PRs as queue entries (core/queue_sources.py): one `colleague_review` entry per PR head, when `sources` names the kind.
 [presets.default.colleague_review]

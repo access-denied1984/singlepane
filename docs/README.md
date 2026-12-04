@@ -104,13 +104,17 @@ profile still has to be open, allowed to work and below its concurrency, or the 
 `[colleague_review] role` names in the config repository (empty: the prompt of the cron job `pr-review-colleagues`), and the
 agent registers its draft with `review-draft` and the full head SHA; the tick asks the owner and posts after the Yes as
 before (approval `post_review`). The run ends only when that draft is registered: a finished board task with no draft of
-the head waits for the owner. A head that has its run or its registered draft (the cron job's too) is never started twice;
-a start that stopped before its board task exists is finished by the next one. The entries of a kind start only while the
+the head waits for the owner. A head is taken once: a start claims it (`claims.json` beside the pending drafts, under a lock) and is refused when a live
+draft of the head is registered, when the cron job already writes its draft files (`<PR>-<sha>.md|.json`), or when another
+start holds it; the run's own draft files and `review-draft --run` keep it apart from the cron job's, and the run ends
+only with a draft of its own that reached the owner's question (not one the cron job registered, nor one dropped
+unanswered). A review the cron job started before it wrote any file cannot be seen: its draft then replaces the run's
+pending one, so the owner is asked once. A start that stopped before its board task exists is finished by the next one. The entries of a kind start only while the
 job of that kind is on (`pr_fixes`, `review_colleagues`, `comments_to_me`); off, they stay queued.
 A started `comment_reply` entry pins its comment through `comments_to_me.corkboard_pin` (no agent, no slot; a failed
 `hermes corkboard add` fails the start and the entry is tried again). The job `comments_to_me` pins only the tracker's
-notifications: the comments on GitHub are pinned by the entries alone, so a project that wants them names `comment_reply` in
-both `sources` and `kinds`. The pin key is the comment's id, so a comment is pinned once.
+notifications: the comments on GitHub are pinned by the entries alone, so `comment_reply` is one of the default `sources`
+(a project that lists `sources` itself must name it to keep these pins). The pin key is the comment's id, so a comment is pinned once.
 
 `singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the

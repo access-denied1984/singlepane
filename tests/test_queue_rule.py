@@ -28,13 +28,13 @@ def ids(entries):
 
 
 class Settings(unittest.TestCase):
-    def test_the_defaults_are_the_old_priority_and_the_three_detected_kinds(self):
+    def test_the_defaults_are_the_old_priority_and_the_four_detected_kinds(self):
         got = workflow.build().queue
         self.assertEqual(got.rule, "kinds_then_order")
         self.assertEqual(tuple(got.kinds), ("pr_fix", "comment_reply", "colleague_review", "card", "epic"))
         self.assertEqual(got.tiebreak, "queue_order")
         self.assertEqual(got.intake, "on")
-        self.assertEqual(set(got.sources), {"card", "epic", "pr_fix"})
+        self.assertEqual(set(got.sources), {"card", "epic", "pr_fix", "comment_reply"})
 
     def test_a_layer_overrides_single_keys(self):
         got = workflow.build(project={"queue": {"kinds": ["card", "pr_fix"], "intake": "off"}}, project_name="p").queue
@@ -144,9 +144,9 @@ class Sources(unittest.TestCase):
         self.assertFalse(queue_rule.accepts(only, "pr_fix"))
         self.assertFalse(queue_rule.accepts(only, "epic"))
 
-    def test_the_default_sources_are_card_epic_and_pr_fix(self):
+    def test_the_default_sources_are_card_epic_pr_fix_and_comment_reply(self):
         got = settings()
-        self.assertEqual({k for k in queue_rule.KIND_NAMES if queue_rule.accepts(got, k)}, {"card", "epic", "pr_fix"})
+        self.assertEqual({k for k in queue_rule.KIND_NAMES if queue_rule.accepts(got, k)}, {"card", "epic", "pr_fix", "comment_reply"})
 
     def test_add_stores_an_accepted_kind_and_drops_the_others(self):
         with tempfile.TemporaryDirectory() as tmp:
