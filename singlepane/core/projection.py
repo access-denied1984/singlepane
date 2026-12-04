@@ -133,7 +133,10 @@ def apply(tracker, record, journal=None):
             return SKIPPED                      # closed as not planned or a duplicate: not this projection's close
         step = "status"
         if journal is not None:
-            if journal.write(status) in (status_journal.HELD, status_journal.DEFERRED):
+            outcome = journal.write(status)
+            if outcome == status_journal.SKIPPED:
+                return SKIPPED                  # the tracker confirmed the card deleted: nothing to move
+            if outcome in (status_journal.HELD, status_journal.DEFERRED):
                 return PENDING
         elif tracker.status(number) != status:
             tracker.set_status(number, status)

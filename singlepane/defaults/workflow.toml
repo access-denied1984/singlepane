@@ -79,9 +79,33 @@ do = ["record"]
 event = "run.resume"
 do = ["resume"]
 
+# A run that ended without a merge gives its card the status of the claim back (a sync or a fix of an open PR ends no card:
+# the journal skips it). Evaluated where a run owes it, by the handlers that follow every event of the run.
+[[presets.default.reactions]]
+event = "reconcile.subject"
+phases = ["DECLINED", "NO_CHANGES", "PREPARE_FAILED"]
+when = ["not merged"]
+do = ["status(restore_intent)"]
+
 [[presets.default.reactions]]
 event = "reconcile.subject"
 do = ["sync"]
+
+# What a human's change of the card's status during a run does (core/status_journal.py judges it and records it).
+[[presets.default.reactions]]
+event = "card.changed"
+when = ["human_change", "status_is(intent)"]
+do = ["owner_item(stop_run)", "status(hold)"]
+
+[[presets.default.reactions]]
+event = "card.changed"
+when = ["human_change", "status_is(closed)"]
+do = ["owner_item(stop_run)", "status(hold)"]
+
+[[presets.default.reactions]]
+event = "card.changed"
+when = ["human_change"]
+do = ["status(recompute)"]
 
 [[presets.default.reactions]]
 event = "card.closed"
