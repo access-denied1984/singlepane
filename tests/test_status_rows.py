@@ -8,7 +8,7 @@ import pytest
 from singlepane.core import kanban_run, reactions, run_events, status_journal
 from singlepane.core.items import Store
 from singlepane.settings import config, workflow
-from tests.test_status_journal import EVENTS, Tracker, history, items, reload
+from test_status_journal import EVENTS, Tracker, history, items, reload
 
 
 def project_of(tmp_path, rows=None):
