@@ -9,6 +9,7 @@ through `kanban_run.start` and `kanban_run.sweep` (what `harness kanban start` a
 """
 import dataclasses
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -19,6 +20,8 @@ from singlepane.core import group_delivery, local_delivery, qa_step, handoff, ka
 from singlepane.settings import workflow  # noqa: E402
 from singlepane.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
+from test_forgejo_workflow import FlowCase  # noqa: E402
+from singlepane.adapters.forgejo.forgejo_local import ForgejoBatch  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
 from test_qa_step import Board as QaBoard  # noqa: E402
 
@@ -632,6 +635,130 @@ class Live(BatchCase):
         self.assertEqual(git(self.repo, "rev-list", "--merges", "--first-parent", "master").splitlines(), merges)
         self.assertEqual(self.statuses(), ["merged"] * 3)
         self.assertEqual(self.port.dropped, 1)
+
+class AdapterBatch(BatchHandoff):
+    """The batch port whose live flags, scenarios and checkpoints are the Forgejo adapter's (`ForgejoBatch`) over the
+    cards of a fake Forgejo server; claims, statuses and the open flags stay the fake's."""
+
+    def __init__(self, real):
+        super().__init__()
+        self.real = real
+
+    def batch(self, number):
+        view = super().batch(number)
+        if view is None:
+            return None
+        real = self.real.batch(number)
+        live = {member.number: member.live for member in real.members}
+        return dataclasses.replace(view, live=real.live, members=tuple(
+            dataclasses.replace(member, live=live[member.number]) for member in view.members))
+
+    def scenario(self, number):
+        return self.real.scenario(number)
+
+    def checkpoint(self, number):
+        return self.real.checkpoint(number)
+
+
+class HeadCheckpoint(BatchCase):
+    """The group head's own `## QA checkpoint` is the only live scenario of the group: the live flag and the scenario of
+    the final QA come from the real adapter, not from a flag set for every card. The final QA is the board's own
+    (`qa_step.BoardQa`, recorded), so what it is handed is what the group head's QA would walk."""
+
+    SCENARIO = "Restore the data and open the page."
+
+    touch_server, server_batch = Live.touch_server, Live.server_batch
+
+    def setUp(self):
+        super().setUp()
+        self.project = dataclasses.replace(self.project, deliveries={"server": ("server/",)})
+        environment = dict(os.environ)
+        cards = FlowCase("setUp")                    # the fake Forgejo server and the workflow over it
+        cards.setUp()
+        self.addCleanup(cards.doCleanups)
+        os.environ.update(environment)               # its setUp cleared the environment (config repository, PATH)
+        self.scenarios = []
+        scenarios = self.scenarios
+        step = self.step
+
+        class Recorded:
+            def __init__(self, project, state_dir, run, *, scenario, **_):
+                self.scenario = scenario
+
+            def __call__(self, head, stage):
+                scenarios.append(self.scenario)
+                return step(head, stage)
+
+        patch = mock.patch.object(qa_step, "BoardQa", Recorded)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for number in range(1, 6):                   # the epic is 6, its cards 7, 8 and 9
+            cards.add(f"F-{number}", "idea")
+        epic = cards.add("Q-1", "idea")
+        self.assertEqual(epic, 6)
+        for task_id in ("B-1", "B-2"):
+            cards.add(task_id, "ready", parent=epic)
+        cards.add("B-3", "ready", parent=epic,
+                  extra=f"\n## QA\n{self.SCENARIO}\n\n## QA checkpoint\npre-retirement\n")
+        self.port = AdapterBatch(ForgejoBatch(cards.flow()))
+        self.port.branch = BRANCH
+        self.tracker = FakeTracker(self.port)
+
+    def sweep(self):
+        return kanban_run.sweep([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
+                                self.sent.append, open_pr=self.no_pr, gate=self.gate, qa=None)
+
+    def test_only_the_head_is_live_and_the_final_qa_is_handed_its_scenario(self):
+        view = self.port.batch(9)
+        self.assertEqual([(member.number, member.live) for member in view.members], [(7, False), (8, False), (9, True)])
+        self.assertEqual(self.port.scenario(9), f"### B-3\n{self.SCENARIO}")
+        self.server_batch()
+        self.sweep()
+        self.assertEqual(self.scenarios, [f"### B-3\n{self.SCENARIO}"])
+
+    def test_before_the_merge_it_closes_the_group_only_on_a_pass(self):
+        self.server_batch()
+        head, master = self.ref(), self.ref("master")
+        self.assertEqual(self.sweep(), {})                                   # the final QA has not answered
+        self.assertEqual((self.run_of(9)["phase"], self.ref("master"), self.merges(), self.port.dropped),
+                         ("RUNNING", master, [], 0))
+        self.step.says(head, "before", "fail", "the data is not restored")
+        self.assertEqual(self.sweep(), {"acme-9": "VERIFY_FIX"})
+        self.assertEqual((self.ref("master"), self.merges(), self.port.dropped), (master, [], 0))
+        self.assertEqual(self.statuses(), ["in-progress"] * 3)
+        self.assertEqual(set(self.scenarios), {f"### B-3\n{self.SCENARIO}"})
+
+    def test_before_the_merge_a_pass_closes_the_group(self):
+        self.server_batch()
+        self.step.says(self.ref(), "before")
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual((self.statuses(), len(self.merges()), self.port.dropped), (["merged"] * 3, 1, 1))
+
+    def awaiting_after(self):
+        self.members_in()
+        self.checker()
+        head = self.ref()
+        self.answer = "go"
+        self.assertEqual(self.sweep(), {"acme-9": "STATUS_PENDING"})         # merged, the final QA is awaited
+        self.assertEqual((self.statuses(), self.port.dropped), (["in-progress"] * 3, 0))
+        return head
+
+    def test_after_the_merge_nothing_closes_without_an_answer_or_on_a_failure(self):
+        head = self.awaiting_after()
+        self.assertEqual(self.sweep(), {})
+        self.assertEqual((self.run_of(9)["phase"], self.statuses(), self.port.dropped),
+                         ("STATUS_PENDING", ["in-progress"] * 3, 0))
+        self.step.says(head, "after", "fail", "the data is not restored")
+        self.assertNotEqual(self.sweep().get("acme-9"), "MERGED")
+        self.assertEqual((self.statuses(), self.port.dropped), (["in-progress"] * 3, 0))
+        self.assertEqual(set(self.scenarios), {f"### B-3\n{self.SCENARIO}"})
+
+    def test_after_the_merge_a_pass_closes_the_group(self):
+        head = self.awaiting_after()
+        self.step.says(head, "after")
+        self.assertEqual(self.sweep(), {"acme-9": "MERGED"})
+        self.assertEqual((self.statuses(), self.port.dropped), (["merged"] * 3, 1))
+
 
 
 class ProofStep(Step):
