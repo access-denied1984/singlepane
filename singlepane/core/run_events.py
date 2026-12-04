@@ -352,6 +352,12 @@ class Handlers:
         except (subprocess.CalledProcessError, OSError, ValueError):
             return
         write = kanban_run.write
+        if info.get("state") == "OPEN" and not (s.get("route_wait") or s.get("route_start")):
+            try:        # a refused review of the head's reset goes the way of its role's route
+                kanban_run.route_refused_reset(project, state_dir, s, info.get("headRefOid"))
+            except (kanban_run.KanbanError, subprocess.CalledProcessError, OSError, ValueError) as error:
+                alarms.report(f"{s['id']}: the result of the review of the reset not read: {error}")
+            s = kanban_run.load(state_dir, s["id"])
         if info.get("state") == "OPEN" and (s.get("route_wait") or s.get("route_start")):
             # the role the head's reset started: its result follows the workflow (a route, a retry, `on_limit`)
             try:

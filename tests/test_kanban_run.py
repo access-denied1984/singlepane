@@ -1220,18 +1220,107 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual([i["id"] for i in Store(self.state_dir).read("run:nt-7")["items"]], [f"merge-reset:{self.HEAD}"])
         self.assertEqual(self.delta_creates(), [])
 
-    def test_a_delta_review_that_names_another_head_does_not_approve_it(self):
+    def test_a_delta_review_that_names_a_later_head_approves_that_head(self):
         later = "c0c0c0c0c0c0"
         self.opened_run()
         self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta")
         approved = [self.verdict("go", "01d123def456", 10)]
         self.condition_sweep(approved)                          # the delta task for HEAD is t_2
         self.board_set("t_2", "done", runs=[self.verdict("go", later, 30)])
-        self.assertEqual(self.condition_sweep(approved, head=later), [])      # it reviewed HEAD, not `later`
+        self.assertEqual(self.condition_sweep(approved, head=later), [("merge", f"1@{later}")])   # it reviewed `later`
+        self.assertEqual(len(self.delta_creates()), 1)
+        self.assertEqual(self.condition_sweep(approved), [])                                      # and says nothing of HEAD
+        self.assertEqual(len(self.delta_creates()), 1)
+
+    def test_the_reviewer_of_a_sync_run_on_the_pr_approves_the_head_it_names(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        kanban_run.write(self.state_dir, {"id": "nt-sync1", "kind": "sync", "branch": s["branch"], "pr_number": 1,
+                                          "phase": "RUNNING", "tasks": ["t_s1"], "reviewer": "reviewer",
+                                          "worker": "worker", "title": "T", "ref": "NT-7"})
+        board = json.loads(self.board.read_text())
+        board["t_s1"] = {"task": {"id": "t_s1", "status": "done"}, "events": [], "runs": [
+            {"id": 71, "profile": "worker", "outcome": "review_requested", "started_at": 5, "metadata": {}},
+            self.verdict("go", self.HEAD, 10)]}
+        self.board.write_text(json.dumps(board))
+        self.assertEqual(self.condition_sweep(), [("merge", f"1@{self.HEAD}")])
+        self.assertEqual([(r["role"], r["verdict"], r["head"]) for r in kanban_run.load(self.state_dir, "nt-7")["results"]],
+                         [("reviewer", "go", self.HEAD)])
+
+    def test_the_reviewer_of_a_sync_run_on_another_branch_does_not_count(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]])
+        kanban_run.write(self.state_dir, {"id": "nt-sync2", "kind": "sync", "branch": "other", "pr_number": 2,
+                                          "phase": "RUNNING", "tasks": ["t_s1"], "reviewer": "reviewer",
+                                          "worker": "worker", "title": "T", "ref": "NT-8"})
+        board = json.loads(self.board.read_text())
+        board["t_s1"] = {"task": {"id": "t_s1", "status": "done"}, "events": [], "runs": [self.verdict("go", self.HEAD, 10)]}
+        self.board.write_text(json.dumps(board))
+        self.assertEqual(self.condition_sweep(), [])
+
+    def test_a_no_go_of_the_reset_review_goes_to_the_worker_with_its_findings(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        approved = [self.verdict("go", "01d123def456", 10)]
+        self.condition_sweep(approved)
+        self.board_set("t_2", "done", runs=[self.verdict("no_go", self.HEAD, 30, findings=["a.py:3 leaks a handle"])])
+        self.assertEqual(self.condition_sweep(approved), [])
         self.assertEqual(self.merged, [])
-        self.assertEqual(len(self.delta_creates()), 2)         # `later` got its own delta
-        self.board_set("t_2", "done", runs=[self.verdict("go", self.HEAD, 30)])
-        self.assertEqual(self.condition_sweep(approved), [("merge", f"1@{self.HEAD}")])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        self.assertEqual(s["phase"], "RUNNING")
+        [fix] = self.creates_for("worker")[-1:]
+        self.assertIn("a.py:3 leaks a handle", fix[fix.index("--body") + 1])
+        self.assertEqual(s["tasks"][-1], "t_3")
+        self.assertIsNone(s.get("route_wait"))
+
+    def test_a_no_go_of_the_reset_review_on_a_later_head_goes_to_the_worker(self):
+        self.opened_run()
+        self.condition(requires=[["reviewer:go"]], on_reset="reviewer:delta")
+        approved = [self.verdict("go", "01d123def456", 10)]
+        self.condition_sweep(approved)
+        later = "7a7a7a7a7a7a"
+        self.board_set("t_2", "done", runs=[self.verdict("no_go", later, 30, findings=["b.py:9 drops a row"])])
+        self.assertEqual(self.condition_sweep(approved, head=later), [])
+        [fix] = self.creates_for("worker")[-1:]
+        self.assertIn("b.py:9 drops a row", fix[fix.index("--body") + 1])
+
+    def test_under_githubs_approval_the_reviewer_of_a_sync_run_on_the_pr_still_counts(self):
+        self.opened_run()
+        self.condition(approver="github", requires=[["reviewer:go"]])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        kanban_run.write(self.state_dir, {"id": "nt-sync1", "kind": "sync", "branch": s["branch"], "pr_number": 1,
+                                          "phase": "RUNNING", "tasks": ["t_s1"], "reviewer": "reviewer",
+                                          "worker": "worker", "title": "T", "ref": "NT-7"})
+        board = json.loads(self.board.read_text())
+        board["t_s1"] = {"task": {"id": "t_s1", "status": "done"}, "events": [], "runs": [self.verdict("go", self.HEAD, 10)]}
+        self.board.write_text(json.dumps(board))
+        self.assertEqual(self.sweep_with({"reviewDecision": "", "reviews": []}, "go"), [("merge", f"1@{self.HEAD}")])
+
+    def sync_review(self, verdict, started):
+        self.opened_run()
+        self.condition(approver="github", requires=[["reviewer:go"]])
+        s = kanban_run.load(self.state_dir, "nt-7")
+        kanban_run.write(self.state_dir, {"id": "nt-sync1", "kind": "sync", "branch": s["branch"], "pr_number": 1,
+                                          "phase": "RUNNING", "tasks": ["t_s1"], "reviewer": "reviewer",
+                                          "worker": "worker", "title": "T", "ref": "NT-7"})
+        board = json.loads(self.board.read_text())
+        board["t_s1"] = {"task": {"id": "t_s1", "status": "done"}, "events": [],
+                         "runs": [self.verdict(verdict, self.HEAD, started)]}
+        self.board.write_text(json.dumps(board))
+
+    def test_a_github_approval_after_the_no_go_of_a_sync_review_on_the_head_merges(self):
+        self.sync_review("no_go", 1_000_000_000)
+        reviews = [{"author": {"login": "a"}, "state": "APPROVED", "commit": {"oid": self.HEAD},
+                    "submittedAt": "2033-05-18T03:33:20Z"}]
+        self.assertEqual(self.sweep_with({"reviewDecision": "APPROVED", "reviews": reviews}, "go"),
+                         [("merge", f"1@{self.HEAD}")])
+
+    def test_a_no_go_of_a_sync_review_after_the_github_approval_does_not_merge(self):
+        self.sync_review("no_go", 3_000_000_000)
+        reviews = [{"author": {"login": "a"}, "state": "APPROVED", "commit": {"oid": self.HEAD},
+                    "submittedAt": "2033-05-18T03:33:20Z"}]
+        self.assertEqual(self.sweep_with({"reviewDecision": "APPROVED", "reviews": reviews}, "go"), [])
 
     def test_a_project_of_the_old_github_approver_takes_the_workflow_condition(self):
         self.opened_run()                       # merge_approval = github: the old default

@@ -2451,6 +2451,11 @@ def follow_route(project, state_dir, s, shown, pick, notify, tracker=None, gate=
     """The roles' results on the run's last done board task: a pending role's task is read first, else the chain's own
     result. True when the run waits or changed; False when the delivery goes on."""
     owed = s.get("route_start")
+    if owed and owed["role"] not in graph_of(project).roles:
+        alarms.report(f"{s['id']}: the owed route starts the role {owed['role']}, which the graph of "
+                      f"{project.name} does not have; dropped, the delivery goes on")
+        write(state_dir, s, route_start=None)
+        owed = None
     if owed:
         if start_route(project, state_dir, s, owed["role"], owed["source"], owed["findings"], pick):
             return True
@@ -2543,18 +2548,38 @@ def github_rejected(info):
     return any(r["state"] == "CHANGES_REQUESTED" for r in latest.values())
 
 
-def board_results(s, board=None, role="reviewer", graph=None):
+def sync_runs_of(state_dir, s):
+    """The sync runs (`sync_pr`) on the PR branch of run `s`: their reviewer's results are about the same PR."""
+    if state_dir is None or not s.get("branch"):
+        return []
+    found = []
+    for path in run_files(state_dir):
+        try:
+            other = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if other.get("kind") == "sync" and other.get("branch") == s["branch"] and other.get("id") != s.get("id"):
+            found.append(other)
+    return found
+
+
+def board_results(s, board=None, role="reviewer", graph=None, state_dir=None):
     """`[result]` of the run (core/merge_condition.py), oldest first: the completions of the run's board tasks that are
     attempts of a role, and the orchestrator's decisions stored on the run. A run is an attempt of the role the reset
     named when its task came from a reset, else of the role of the attempt that holds it (`board_run`, or the whole
-    task when it is none of the run's own), else of the reviewer `role` when the run's reviewer profile ran it. None
-    when a task that could not be read may hold a later refusal: the review is not confirmed."""
+    task when it is none of the run's own), else of the reviewer `role` when the run's reviewer profile ran it. With a
+    `state_dir`, the tasks of the sync runs on the PR branch count the same way, their own reviewer's runs as the
+    reviewer's. None when a task that could not be read may hold a later refusal: the review is not confirmed."""
     resets = {r["task"]: r for r in (s.get("resets") or {}).values() if r.get("task")}
-    held = [a for a in s.get("attempts") or [] if a.get("role") not in (None, "worker", "reviewer")]
+    sources = [s, *sync_runs_of(state_dir, s)]
+    held = [a for src in sources for a in src.get("attempts") or [] if a.get("role") not in (None, "worker", "reviewer")]
     by_run = {a["board_run"]: a["role"] for a in held if a.get("board_run")}
-    by_task = {a["board_task"]: a["role"] for a in held
-               if a.get("board_task") and a["board_task"] not in s.get("tasks", []) and a["board_task"] not in resets}
-    ids = list(dict.fromkeys([*s.get("tasks", []), *resets, *by_task]))
+    own = list(dict.fromkeys(task for src in sources for task in src.get("tasks", [])))
+    by_task = {a["board_task"]: a["role"] for a in held if a.get("board_task") and a["board_task"] not in own
+               and a["board_task"] not in resets}
+    reviewers = {task: src.get("reviewer") for src in sources[1:] for task in src.get("tasks", [])}
+    synced = set(reviewers) - set(s.get("tasks", []))
+    ids = list(dict.fromkeys([*own, *resets, *by_task]))
     shown_tasks = (board or board_tasks)(ids)
     if len(shown_tasks) != len(ids):
         return None
@@ -2563,10 +2588,11 @@ def board_results(s, board=None, role="reviewer", graph=None):
         task = (shown.get("task") or {}).get("id") or ids[index]
         for run in shown.get("runs", []):
             who = (resets[task]["role"] if task in resets else by_task.get(task) or by_run.get(run.get("id"))
-                   or (role if run.get("profile") == s.get("reviewer") else None))
+                   or (role if run.get("profile") == reviewers.get(task, s.get("reviewer")) else None))
             if who and run.get("outcome"):
                 runs.append((int(run.get("started_at") or 0), len(runs), task,
-                             {**run, "role": who, "at": board_time(run.get("ended_at") or run.get("started_at"))}))
+                             {**run, "role": who, "at": board_time(run.get("ended_at") or run.get("started_at")),
+                              **({"sync": True} if task in synced else {})}))
     runs.sort(key=lambda item: item[:2])
     found = merge_condition.results_of(role, [(task, run) for _, _, task, run in runs], s.get("attempts") or [], resets, graph)
     decided = [merge_condition.result(d["role"], d["verdict"], d["head"], d["at"], graph=graph) for d in s.get("decisions") or []]
@@ -2616,23 +2642,27 @@ def store_base_merge(state_dir, branch, record):
 def github_results(info, role, graph=None):
     """`[result]` of GitHub's reviews of the PR as the reviewer's: the decision or each reviewer's latest review on the
     head it names is the reviewer role's positive verdict on that head; a rejection is its negative verdict of no head
-    in particular (it holds whatever the head, as `github_rejected` has it). Rejections come last, so they cancel the
-    approvals. The verdict names are the role's own (`merge_condition.bridged`)."""
+    in particular (it holds whatever the head, as `github_rejected` has it). Each result carries the time GitHub gave its
+    review (`at`, "" when it gave none), so `ordered` can place it among the run's own results. The verdict names are the role's own (`merge_condition.bridged`)."""
     head = info.get("headRefOid")
     latest = {}
     for review in info.get("reviews") or []:
         if review.get("author") and review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             latest[review["author"]["login"]] = review
     if info.get("reviewDecision"):
-        goes = [head] if info["reviewDecision"] == "APPROVED" else []
+        decided = "APPROVED" if info["reviewDecision"] == "APPROVED" else "CHANGES_REQUESTED"
+        stated = [r for r in latest.values() if r["state"] == decided]
+        goes = [(head, max([r.get("submittedAt") or "" for r in stated] or [""]))] if info["reviewDecision"] == "APPROVED" else []
         rejected = info["reviewDecision"] == "CHANGES_REQUESTED"
+        rejected_at = max([r.get("submittedAt") or "" for r in stated] or [""])
     else:
-        goes = [(r.get("commit") or {}).get("oid") for r in latest.values() if r["state"] == "APPROVED"]
+        goes = [((r.get("commit") or {}).get("oid"), r.get("submittedAt") or "") for r in latest.values() if r["state"] == "APPROVED"]
         rejected = any(r["state"] == "CHANGES_REQUESTED" for r in latest.values())
+        rejected_at = max([r.get("submittedAt") or "" for r in latest.values() if r["state"] == "CHANGES_REQUESTED"] or [""])
     positive = merge_condition.bridged(role, "positive", graph)
     negative = merge_condition.bridged(role, "negative", graph)
-    return [*([merge_condition.result(role, positive, oid, "", graph=graph) for oid in goes if oid] if positive else []),
-            *([merge_condition.result(role, negative, None, "", graph=graph, effect="negative")] if rejected else [])]
+    return [*([merge_condition.result(role, positive, oid, at, graph=graph) for oid, at in goes if oid] if positive else []),
+            *([merge_condition.result(role, negative, None, rejected_at, graph=graph, effect="negative")] if rejected else [])]
 
 
 def role_profile(project, s, role, pick=None):
@@ -2716,6 +2746,35 @@ def reset_review(project, state_dir, s, flow, previous, head, number=None, pick=
           expect="pr.merged")
 
 
+def route_refused_reset(project, state_dir, s, head):
+    """A reset review of the PR's current head that ended with a negative verdict of its role follows that role's
+    route (`no_go -> worker`) with its findings, once: the task becomes the run's `route_wait` and `follow_route`
+    reads its result. A role that waits on its own (`trigger = event`) already has that. True when it was set."""
+    graph = graph_of(project)
+    for entry in (s.get("resets") or {}).values():
+        task, found = entry.get("task"), graph.roles.get(entry.get("role"))
+        if not task or found is None or task in (s.get("routed") or []):
+            continue
+        shown = board_task(task)
+        if shown["task"]["status"] != "done":
+            continue
+        meta = (completion(shown) or {}).get("metadata") or {}
+        said = meta.get("verdict")
+        if not isinstance(said, str) or found.effect(said) != "negative" or (meta.get("head") or entry.get("to")) != head:
+            continue
+        write(state_dir, s, route_wait={"role": found.name, "task": task, "source": task, "origin": task,
+                                        "findings": None})
+        return True
+    return False
+
+
+def ordered(github, own):
+    """GitHub's results and the run's own in the order they happened (`at`: GitHub's review time against the board's
+    run time), so the latest result of a role decides: a sync review's old no_go does not cover a later GitHub
+    approval. A GitHub result with no time sorts first, as the results of the reviews did before they had one."""
+    return sorted([*github, *own], key=lambda r: r["at"] or "")
+
+
 def run_condition(project, state_dir, s, info, flow, board=None, pick=None):
     """Whether the run's own results meet `requires` for the PR head. Under `approver = github` the reviewer's results
     are GitHub's reviews (`github_results`), under `run` the run's review tasks; every other role's results are the
@@ -2726,13 +2785,14 @@ def run_condition(project, state_dir, s, info, flow, board=None, pick=None):
         stored = {}
     s.update({key: stored[key] for key in ("decisions", "base_merges", "resets") if key in stored})
     reviewer = run_roles(project)[1].name
-    results = board_results(s, board, reviewer, graph_of(project))
+    results = board_results(s, board, reviewer, graph_of(project), state_dir)
     head = info.get("headRefOid")
     if results is None or not head:
         return False
     if flow.approver == "github":
         # the reviewer's own review tasks do not approve under GitHub's approval, but the attempt a reset made does
-        results = github_results(info, reviewer, graph_of(project)) + [r for r in results if r["role"] != reviewer or r.get("reset")]
+        results = ordered(github_results(info, reviewer, graph_of(project)),
+                          [r for r in results if r["role"] != reviewer or r.get("reset") or r.get("sync")])
     if results != s.get("results"):
         write(state_dir, s, results=results)
     merges, base = s.get("base_merges") or [], info.get("baseRefName")
