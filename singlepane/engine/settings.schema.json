@@ -239,6 +239,26 @@
           "token_file": {
             "type": "string",
             "minLength": 1
+          },
+          "merge_method": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "merge",
+              "squash",
+              "rebase"
+            ]
+          },
+          "status_prefix": {
+            "type": "string",
+            "minLength": 1
+          },
+          "statuses": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         }
       }
