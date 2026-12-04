@@ -4,7 +4,7 @@ import time
 
 from .adapters.hermes_agent import HermesAgent
 from .agent import FINISHED
-from ..settings import roles
+from . import settings
 
 PROMPT = """{brief}
 
@@ -13,24 +13,16 @@ answer. Then write the file .singlepane/result.json in your working folder (crea
 {{"verdict": "<one of: {verdicts}>", "data": {{"note": "<one short sentence>"}}}} and write nothing else there."""
 
 
-def brief_text(role):
-    path = roles.BRIEFS / f"{role}.md"
+def brief_text(role, loaded):
+    path = settings.instruction_path(loaded.value(f"roles.{role}.instruction"), loaded.repo)
     return path.read_text() if path.is_file() else f"You are the {role} role."
 
 
-def role_effort(role):
-    """The effort the shipped role settings give the role, else medium."""
-    for graph in roles.shipped().values():
-        if role in graph.roles and graph.roles[role].effort:
-            return graph.roles[role].effort
-    return "medium"
-
-
-def run(role, model, folder, profile_of, effort=None, command=None, state=None, timeout=900, out=print):
-    adapter = HermesAgent(profile_of=profile_of, command=command, state=state)
-    verdicts = {"reviewer": "go, no_go"}.get(role, "done")
-    handle = adapter.start(role, model, folder, PROMPT.format(brief=brief_text(role), verdicts=verdicts),
-                           effort or role_effort(role))
+def run(role, model, folder, loaded, effort=None, command=None, state=None, timeout=900, out=print):
+    adapter = HermesAgent(profile_of=lambda name: loaded.value(f"providers.{name}.profile") or name, command=command, state=state)
+    verdicts = ", ".join(loaded.value(f"roles.{role}.verdicts", ["done"]))
+    handle = adapter.start(role, model, folder, PROMPT.format(brief=brief_text(role, loaded), verdicts=verdicts),
+                           effort or loaded.value(f"roles.{role}.effort", "medium"))
     out(f"agent {handle} started")
     deadline = time.monotonic() + timeout
     while adapter.poll(handle) != FINISHED:

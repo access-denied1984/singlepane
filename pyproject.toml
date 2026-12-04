@@ -29,4 +29,4 @@ norecursedirs = ["extras"]       # the extras suites run on their own: PYTHONPAT
 pythonpath = ["."]
 
 [tool.setuptools.package-data]
-singlepane = ["client/*.json", "ports/schemas/*.json", "defaults/*.toml", "defaults/roles/*.md", "engine/*.toml"]
+singlepane = ["client/*.json", "ports/schemas/*.json", "defaults/*.toml", "defaults/roles/*.md", "engine/*.toml", "engine/*.json", "engine/roles/*.md"]
