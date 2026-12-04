@@ -1,0 +1,69 @@
+"""What the engine needs from the outside: a tracker (tasks), a code host (branches' PRs, checks, merge), and the facts
+it reads from them before every decision.
+
+Nothing is kept between decisions: `read_facts` asks again each time. Every action that changes the outside first
+looks whether it is already done (a status already set, a PR already open, a PR already merged at that head).
+"""
+from dataclasses import dataclass
+from typing import Protocol
+
+CHECKS = ("passed", "failed", "pending", "none")
+
+
+class StaleHead(Exception):
+    """A merge was asked for a head that is no longer the PR's head; nothing was merged."""
+
+
+@dataclass(frozen=True)
+class Task:
+    number: int
+    title: str
+    state: str                  # open | closed
+    status: str | None          # the tracker status of an open task (e.g. ready), None when it has none
+    url: str = ""
+
+
+@dataclass(frozen=True)
+class Pr:
+    number: int
+    state: str                  # open | closed | merged
+    head: str                   # the head commit
+    base: str                   # the base branch
+    branch: str
+    url: str = ""
+
+
+@dataclass(frozen=True)
+class Facts:
+    task: Task
+    head: str | None            # the head commit of the task's PR, else of its branch; None without a branch
+    base: str                   # the PR's base branch, else the repository's
+    pr: int | None              # the PR's number
+    checks: str                 # one of CHECKS, for `head`
+    task_closed: bool
+
+
+class Tracker(Protocol):
+    def task(self, number: int) -> Task: ...
+    def queue_candidates(self) -> list[Task]: ...
+    def set_status(self, number: int, event: str) -> bool: ...       # to the status the settings map `event` to; False when already there
+    def blockers(self, number: int) -> list[int]: ...                # the numbers of the tasks that still block this one
+
+
+class CodeHost(Protocol):
+    def pr_for_branch(self, branch: str) -> Pr | None: ...
+    def open_pr(self, branch: str, base: str, title: str, body: str) -> Pr: ...   # the open PR of the branch; created only when there is none
+    def merge(self, pr: int, head: str) -> bool: ...   # only if the PR's head is `head` (else StaleHead); False when merged at it already
+    def checks(self, head: str) -> str: ...
+    def branch_head(self, branch: str) -> str | None: ...
+    def default_branch(self) -> str: ...
+
+
+def read_facts(tracker, host, number, branch, base=None):
+    """The facts of task `number` and of the PR of `branch` (None: the task has no branch yet), read now."""
+    task = tracker.task(number)
+    pr = host.pr_for_branch(branch) if branch else None
+    head = pr.head if pr else (host.branch_head(branch) if branch else None)
+    return Facts(task=task, head=head, base=pr.base if pr else (base or host.default_branch()),
+                 pr=pr.number if pr else None, checks=host.checks(head) if head else "none",
+                 task_closed=task.state == "closed")
