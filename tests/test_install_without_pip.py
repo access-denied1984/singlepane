@@ -171,7 +171,7 @@ def test_the_pth_makes_the_package_importable_outside_the_clone(home):
     site = home.root / "usersite"
     site.mkdir()
     (site / pathinstall.PTH_NAME).write_text((home.site / pathinstall.PTH_NAME).read_text())
-    done = subprocess.run([sys.executable, "-S", "-c", f"import site; site.addsitedir({str(site)!r}); import singlepane; print(singlepane.__file__)"],
+    done = subprocess.run([sys.executable, "-I", "-S", "-c", f"import site; site.addsitedir({str(site)!r}); import singlepane; print(singlepane.__file__)"],
                           capture_output=True, text=True, cwd=home.tmp)
     assert done.returncode == 0, done.stderr
     assert Path(done.stdout.strip()).resolve().is_relative_to((home.root / "current" / "src").resolve()), done.stdout
