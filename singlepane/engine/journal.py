@@ -1,0 +1,56 @@
+"""The journal of one task: append-only JSON lines, the only record of what happened (the engine keeps no other state).
+
+One file per repository and task: `~/.local/state/singlepane/journal/<repository>/<task>.jsonl` (under `$XDG_STATE_HOME`
+when it is set). An entry is an object; the engine's own are `{step, result, head, source}` (see decide.py), `at` is added
+on append. An append is one `write` of one whole line on a file opened for append, under a lock, so concurrent writers
+never interleave; a reader ignores a last line that is cut short.
+"""
+import fcntl
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def state_root():
+    base = os.environ.get("XDG_STATE_HOME")
+    return (Path(base) if base else Path.home() / ".local" / "state") / "singlepane"
+
+
+class Journal:
+    def __init__(self, repository, task, root=None):
+        self.path = Path(root) if root is not None else state_root()
+        self.path = self.path / "journal" / repository / f"{task}.jsonl"
+
+    def append(self, entry):
+        """Add one entry (a dict) at the end; returns it with its time."""
+        entry = {**entry, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        line = (json.dumps(entry, ensure_ascii=False) + "\n").encode()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.write(fd, line)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return entry
+
+    def read(self):
+        """Every entry, oldest first; [] before the first append."""
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        lines = text.split("\n")
+        entries = []
+        for number, line in enumerate(lines):
+            if not line.strip():
+                continue
+            try:
+                entries.append(json.loads(line))
+            except json.JSONDecodeError:
+                if number == len(lines) - 1:      # a write cut short at the end
+                    break
+                raise ValueError(f"{self.path}: line {number + 1} is not JSON")
+        return entries

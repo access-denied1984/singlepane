@@ -42,6 +42,8 @@ rounds = 3
 [workflows.task]
 starts_from = "tracker: queue"
 steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "open PR", "owner yes on merge", "merge", "task status: done"]
+# `per_head` are the steps whose result counts only for the head it was made on: a new head sends the workflow back to the first of them.
+per_head = ["reviewer", "checks", "owner yes on merge"]
 
 [workflows.task.on]
 "reviewer: no_go" = "worker"

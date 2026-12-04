@@ -269,3 +269,9 @@ def test_shipped_models_resolve_to_shipped_providers_with_their_own_name_as_prof
         assert loaded.value(f"roles.{role}.models") == ["claude:sonnet", "codex:terra"]
     for provider in ("claude", "codex"):
         assert loaded.value(f"providers.{provider}.profile") == provider
+
+
+def test_per_head_must_name_steps_of_the_workflow(home):
+    home.repository_layer('[workflows.task]\nper_head = ["nonsense"]\n')
+    with pytest.raises(settings.SettingsError, match="per_head names 'nonsense'"):
+        home.load()

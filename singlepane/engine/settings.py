@@ -57,6 +57,7 @@ SPEC = Table({
     "workflows": Each(Table({
         "starts_from": _text(),
         "steps": Leaf("list"),
+        "per_head": Leaf("list"),
         "on": Each(Leaf("on")),
     })),
     "roles": Each(Table({
@@ -251,6 +252,9 @@ class Settings:
             for step in steps:
                 if step not in ACTIONS and step not in roles:
                     self.fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(ACTIONS)}")
+            for step in self.value(f"{base}.per_head", []):
+                if step not in steps and self.layer(f"{base}.per_head") != SHIPPED:   # the shipped list may outlive a replaced `steps`
+                    self.fail(f"{base}.per_head", f"names {step!r}, which is not in the steps of {workflow}")
             for path in [p for p in self.values if p.startswith(f"{base}.on.")]:
                 key = path[len(f"{base}.on."):]
                 step, colon, _ = key.partition(":")
