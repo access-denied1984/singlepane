@@ -253,12 +253,44 @@ def prs_to_review(engine, workflow, since):
     return Found([(Ref(repository, workflow, str(pull.number), prefix), pull.head) for pull in engine.host.open_prs() if wanted(pull)])
 
 
+# ---- a mention
+
+def mention_facts(engine, ref, entries):
+    """The facts of mention `ref`: the comment now; `closed` when it was deleted. A failed read raises, and nothing is decided on it."""
+    loaded, repository = engine.loaded, engine.repository
+    found = engine.tracker.mention(ref.id)
+    base = loaded.value(f"repositories.{repository}.base")
+    if found is None:
+        return Facts(task=None, head=None, base=base, pr=None, checks="none", closed=True, title=ref.id)
+    return Facts(task=None, head=None, base=base, pr=None, checks="none", closed=False, mention=found,
+                 title=f"{found.author} mentioned you ({found.where})", url=found.url)
+
+
+def mention_describe(engine, facts):
+    found = facts.mention
+    return f"Mentioned in {found.where} #{found.number} by {found.author}\n{found.url}\n{found.body}"
+
+
+def mention_fingerprint(facts):
+    return (facts.closed, facts.mention.updated if facts.mention else None)
+
+
+def mentions_of_me(engine, workflow, since):
+    """The mentions of me changed since the starting point, as references of `workflow`; the version is the comment's update time."""
+    prefix = engine.loaded.workflow_value(engine.repository, workflow, "prefix") or ""
+    found = engine.tracker.mentions(engine.host.me(), since)
+    return Found([(Ref(engine.repository, workflow, item.id, prefix), item.updated) for item in found])
+
+
 def pr_branch(engine, facts):
     """The branch of a PR of mine; a colleague's PR has none (it is read at exactly its head in a detached worktree)."""
     pr = engine.host.pr(facts.pr)
     return pr.branch if pr.author == engine.host.me() else None
 
 
+
 WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before),
-            "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint)}
-SOURCES = {"tracker queue": Source("task", tracker_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review)}
+            "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint),
+            "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
+SOURCES = {"tracker queue": Source("task", tracker_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
+           "mentions": Source("mention", mentions_of_me)}

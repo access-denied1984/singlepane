@@ -100,6 +100,9 @@ class FakeTracker:
     def epic_tasks(self, number):
         return []
 
+    def mentions(self, me, since):
+        return []
+
 
 class FakeHost:
     heads = {}                          # branch -> head, for the branches a test moves
@@ -107,6 +110,7 @@ class FakeHost:
     def pr_for_branch(self, branch): return None
     def branch_head(self, branch): return self.heads.get(branch)
     def default_branch(self): return "main"
+    def me(self): return "me"
     def checks(self, head): return "none"
     def open_prs(self): return []
     def me(self): return "me"
@@ -666,7 +670,7 @@ def test_a_checkout_that_cannot_fast_forward_is_an_inbox_entry_and_no_restart(ma
     assert found.exit_code is None
     entries = Journal(REPOSITORY, 0, machine.state).read()
     assert [e["asked"] for e in entries if "asked" in e] == ["daemon: cannot update"]       # once, not at every poll
-    assert "diverged" in entries[0]["reason"]
+    assert "diverged" in next(e for e in entries if "asked" in e)["reason"]
     items = inbox.listing(machine.state, lambda repository: None)
     assert [(i.reference, i.step) for i in items] == [("demo#0", "daemon: cannot update")]
 
