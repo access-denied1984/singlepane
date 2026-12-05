@@ -37,6 +37,7 @@ from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
 from . import guard, probe, providers, settings
+from . import pr_body as pr_body_text
 from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
 from .decide import OWNER_YES, RETARGET, SPLIT_TASK, Ask, End, Step, Wait, Workflow, decide
 from .journal import Journal
@@ -108,6 +109,7 @@ class Ctx:
 # ---- tracker actions
 
 TRACKER = {"take task": "taken", "task status: done": "done"}      # step -> the event of the settings' statuses
+PR_BODY = "pr_body"         # a journal entry `{pr_body: <digest of the text>, head}`: the body the PR has had since its last write
 CLOSE = "close task"        # closes the merged task in the tracker, with the reason of the setting `close_reason`
 
 
@@ -221,11 +223,35 @@ def command_recover(ctx, step, started):
     return Done("passed" if found["exit"] == 0 else "failed", data, info.get("head"))
 
 
+def pr_body(ctx):
+    """The PR's body from the settings' template and the journal of the current head."""
+    value = lambda key: ctx.loaded.repository_value(ctx.engine.repository, key)
+    closing = ctx.tracker.closing_reference(ctx.task.number)       # what makes the tracker close the task on merge
+    return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.task, closing, value("pr_body_check_lines"))
+
+
 def host_open_pr(ctx, step):
-    task = ctx.task
-    closing = ctx.tracker.closing_reference(task.number)       # what makes the tracker close the task on merge
-    pr = ctx.host.open_pr(ctx.branch, ctx.facts.base, task.title, f"{task.title}\n\nTask: {task.url}" + (f"\n{closing}" if closing else ""))
+    body = pr_body(ctx)
+    pr = ctx.host.open_pr(ctx.branch, ctx.facts.base, ctx.task.title, body)
+    ctx.journal.append({PR_BODY: pr_body_text.digest(body), "head": pr.head, "source": "engine"})
     return Done("ok", head=pr.head)
+
+
+def sync_pr_body(ctx):
+    """A PR that is open gets its body written again when the text changed (a new head, checks, a review): once per text."""
+    if ctx.facts.pr is None or ctx.facts.head is None or ctx.facts.task_closed \
+            or any(e.get("step") == "merge" and e.get("result") == "ok" for e in ctx.entries):
+        return None
+    body = pr_body(ctx)
+    known = [e[PR_BODY] for e in ctx.entries if PR_BODY in e]
+    if known and known[-1] == pr_body_text.digest(body):
+        return None
+    try:
+        ctx.host.edit_pr(ctx.facts.pr, body)
+    except guard.Forbidden as error:
+        return refuse(ctx, "update PR body", error)
+    ctx.journal.append({PR_BODY: pr_body_text.digest(body), "head": ctx.facts.head, "source": "engine"})
+    return None
 
 
 def host_merge(ctx, step):
@@ -497,6 +523,8 @@ def step(engine, number):
         ctx = Ctx(engine, number, journal, entries, facts)
         if (found := recover(ctx)) is not None:
             return found
+        if (refused := sync_pr_body(ctx)) is not None:
+            return refused
         decision = decide(workflow, facts, entries)
         if isinstance(decision, Step):
             return run_step(ctx, decision.name)

@@ -158,6 +158,8 @@ SPEC = Table({
         "checks_from": _text(enum=CHECKS_FROM),     # where the step `checks` reads its result: codehost | command | both
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
+        "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
+        "pr_body_check_lines": Leaf("int", minimum=1),      # the last lines of the checks output the PR body carries
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
@@ -175,6 +177,8 @@ SPEC = Table({
         "stack_on_blockers": Leaf("bool"),
         "wait_for_blockers": Leaf("bool"),
         "checks_from": _text(enum=CHECKS_FROM),
+        "pr_body": _text(),
+        "pr_body_check_lines": Leaf("int", minimum=1),
         "status_prefix": _text(),
         "branch": _text(),
         "folder": _text(),
