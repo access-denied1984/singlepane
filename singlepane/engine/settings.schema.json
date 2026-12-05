@@ -466,6 +466,11 @@
               "minimum": 1
             }
           },
+          "conflict_rounds": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many base conflicts in a row a role resolves before the owner is asked (`base conflict: round limit`); they use up none of the role's `rounds`."
+          },
           "on": {
             "type": "object",
             "additionalProperties": {
@@ -1110,6 +1115,11 @@
                     "type": "integer",
                     "minimum": 1
                   }
+                },
+                "conflict_rounds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "How many base conflicts in a row a role resolves before the owner is asked (`base conflict: round limit`); they use up none of the role's `rounds`."
                 },
                 "on": {
                   "type": "object",

@@ -29,7 +29,10 @@ Replay rules:
 - a result that routes to `split task` (an owner's yes to a split) is done by the engine, and the task ends with it;
 - rounds are the entries of a step since the owner last answered its round limit; when a result routed back reaches a
   role's `rounds`, or a base conflict meets a step that has run its `limits` (`merge base`), the owner is asked with the
-  options of `"<step>: round limit"` (none in settings: no options).
+  options of `"<step>: round limit"` (none in settings: no options);
+- a role run started for a base conflict (it follows an aborted `merge base`) is no round of the role: such runs are counted
+  apart, and `conflict_rounds` of them in a row ask the owner with the options of `"base conflict: round limit"`; a
+  `merge base: ok` that needed no agent restarts the count.
 """
 import hashlib
 from dataclasses import dataclass, field
@@ -37,7 +40,7 @@ from dataclasses import dataclass, field
 from .ports import Facts
 from .settings import END
 from .agent import FAILED
-from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, own
+from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, own
 
 NOTHING = "nothing to do"       # the end of a workflow whose `starts_when` does not hold at its first round
 
@@ -96,6 +99,7 @@ class Workflow:
     waits: dict = field(default_factory=dict)       # step -> a Facts attribute: the step waits while it is truthy
     rounds: dict = field(default_factory=dict)      # step -> how many runs before the owner is asked (roles' rounds, workflow limits)
     passes: dict = field(default_factory=dict)      # step -> the results that pass
+    conflict_rounds: int = 5                        # base conflicts resolved in a row before the owner is asked (`base conflict: round limit`)
     specs: dict = field(default_factory=lambda: dict(ENGINE_OWN))   # step -> its StepSpec (what it can do); decide reads nothing else
 
     def spec(self, step):
@@ -114,7 +118,8 @@ class Workflow:
         passes = {step: frozenset(found.value(f"roles.{step}.passes", []) if step in roles else listed.get(step, [])) for step in steps}
         per = {fact: tuple(step for step in steps_listed if step in steps) for fact, steps_listed in value("per", {}).items()}
         kept = {**ENGINE_OWN, **{step: specs[step] for step in steps if step in specs}}
-        return cls(name, steps, on, per, value("again_when", ""), value("starts_when", ""), waits_of(found, repository, name), rounds, passes, kept)
+        return cls(name, steps, on, per, value("again_when", ""), value("starts_when", ""), waits_of(found, repository, name), rounds, passes,
+                   value("conflict_rounds", 5), kept)
 
 
 @dataclass(frozen=True)
@@ -140,10 +145,12 @@ class End:
 
 class _Replay:
     """What the journal says: `done` {step: (entry, passed)}, the owner's open `question`, the `end` reason, `counts` of
-    runs per step and the `conflict_answer` (the target the step the owner chose for a base conflict, until that step has run)."""
+    runs per step (a run started for a base conflict is no round of its step), the `conflicts` resolved in a row and the
+    `conflict_answer` (the target the step the owner chose for a base conflict, until that step has run)."""
 
     def __init__(self):
         self.done, self.counts = {}, {}
+        self.conflicts = 0
         self.question = self.end = self.conflict_answer = self.effect = None
 
 
@@ -170,7 +177,11 @@ def _replay(workflow, journal):
                 if skipped not in done:
                     done[skipped] = (entry, True)
 
+    conflicted = resolving = False      # the base conflicts until a merge goes through or another step runs / its resolution has not been merged yet
     for entry in journal:
+        if entry.get("aborted") == MERGE_BASE:
+            conflicted = resolving = True
+            continue
         step, result = entry.get("step"), entry.get("result")
         if entry.get("action") in OWNER_ACTIONS:      # the owner's retry or stop of any asked step
             if entry["action"] == STOP:
@@ -181,6 +192,16 @@ def _replay(workflow, journal):
                     done.pop(later, None)
                 counts[step] = 0
             state.question = None
+            continue
+        if step == CONFLICT and result == LIMIT:        # the owner's answer to `base conflict: round limit`
+            route = workflow.on.get(f"{CONFLICT}: {LIMIT}")
+            options = route["ask"] if isinstance(route, dict) else {}
+            if entry.get("answer") in options:
+                state.conflicts = 0
+                state.conflict_answer = options[entry["answer"]]
+                if state.conflict_answer == END:
+                    state.end = entry["answer"]
+                    break
             continue
         if step == CONFLICT:
             route = workflow.on.get(CONFLICT)
@@ -203,7 +224,17 @@ def _replay(workflow, journal):
             state.conflict_answer = None
         key = f"{step}: {result}"
         route = workflow.on.get(key)
-        counts[step] = 0 if result == LIMIT else counts.get(step, 0) + 1
+        if step == MERGE_BASE and result == "ok":       # the resolution is merged in; a merge that needed no agent restarts the count
+            if not resolving:
+                state.conflicts = 0
+            resolving = False
+        conflict_run = conflicted and step == workflow.on.get(CONFLICT)
+        if step == MERGE_BASE and result == "ok" or not conflict_run and step != MERGE_BASE:
+            conflicted = False                          # the merge went through, or another step ran: the conflict is behind
+        if conflict_run:
+            state.conflicts += 1
+        else:
+            counts[step] = 0 if result == LIMIT else counts.get(step, 0) + 1
         if state.question and state.question.step == key:
             state.question = None
         if isinstance(route, dict):
@@ -353,6 +384,13 @@ def _conflict(workflow, state):
         return End(CONFLICT)
     if not isinstance(route, str):
         return _asked(CONFLICT, route)
+    if state.conflicts >= workflow.conflict_rounds:
+        at = workflow.on.get(f"{CONFLICT}: {LIMIT}")
+        if at == END:
+            return End(f"{CONFLICT}: {LIMIT}")
+        if isinstance(at, str):
+            return Step(at)
+        return _asked(f"{CONFLICT}: {LIMIT}", at)
     limit = workflow.rounds.get(route)
     if limit is not None and state.counts.get(route, 0) >= limit:
         at = workflow.on.get(f"{route}: {LIMIT}")

@@ -494,3 +494,44 @@ def test_push_failures_route_back_to_the_worker_in_the_shipped_workflow():
     assert WORKFLOW.on["push: moved"] == "worker" and WORKFLOW.on["push: changed"] == "worker"
     assert decide(WORKFLOW, facts(), EARLY[:4] + [e("push", "moved", "h1")]) == Step("worker")
     assert decide(WORKFLOW, facts(), EARLY[:4] + [e("push", "changed", "h1")]) == Step("worker")
+
+
+ABORT = {"aborted": "merge base", "reason": "the base conflicts", "source": "engine"}
+BEGIN = {"started": "worker", "handle": "w", "source": "engine"}
+CONFLICT_RUN = [ABORT, BEGIN, e("worker", "done", "h1")]
+CONFLICT_LIMIT = {"one more round": "worker", "stop": "end"}
+
+
+def test_base_conflicts_do_not_use_up_the_rounds_of_the_worker():
+    journal = EARLY + [e("reviewer", "no_go", "h1")] + CONFLICT_RUN * 3
+    assert decide(WORKFLOW, facts(conflict=True), journal) == Step("worker")
+
+
+def test_the_conflicts_in_a_row_have_a_limit_of_their_own_from_settings():
+    assert WORKFLOW.conflict_rounds == 5 and WORKFLOW.on["base conflict: round limit"]["ask"] == CONFLICT_LIMIT
+    workflow = replace(WORKFLOW, conflict_rounds=2)
+    assert decide(workflow, facts(conflict=True), EARLY + CONFLICT_RUN * 1) == Step("worker")
+    assert decide(workflow, facts(conflict=True), EARLY + CONFLICT_RUN * 2) == Ask("base conflict: round limit", CONFLICT_LIMIT)
+
+
+def test_three_no_go_rounds_still_ask_the_worker_limit():
+    journal = EARLY + [e("checks", "failed", "h1"), e("worker", "done", "h1")] * 3
+    assert decide(WORKFLOW, facts(conflict=True), journal) == Ask("worker: round limit", WORKER_LIMIT)
+
+
+def test_a_clean_merge_restarts_the_conflict_count():
+    workflow = replace(WORKFLOW, conflict_rounds=2)
+    journal = EARLY[:2] + CONFLICT_RUN + [e("merge base", "ok")] + [e("merge base", "ok")] + CONFLICT_RUN
+    assert decide(workflow, facts(conflict=True), journal) == Step("worker")
+    assert decide(workflow, facts(conflict=True), EARLY[:2] + CONFLICT_RUN + [e("merge base", "ok")] + CONFLICT_RUN) \
+        == Ask("base conflict: round limit", CONFLICT_LIMIT)
+
+
+def test_the_owner_answers_the_conflict_limit():
+    workflow = replace(WORKFLOW, conflict_rounds=2)
+    journal = EARLY + CONFLICT_RUN * 2
+    stop = journal + [e("base conflict", "round limit", None, "owner", answer="stop")]
+    retry = journal + [e("base conflict", "round limit", None, "owner", answer="one more round")]
+    assert decide(workflow, facts(conflict=True), stop) == End("stop")
+    assert decide(workflow, facts(conflict=True), retry) == Step("worker")
+    assert decide(workflow, facts(conflict=True), retry + CONFLICT_RUN) == Step("worker")

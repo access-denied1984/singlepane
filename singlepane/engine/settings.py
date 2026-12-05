@@ -99,6 +99,7 @@ WORKFLOW = Table({
     "waits": Each(_text()),                 # step -> a Facts attribute: the step waits while it is truthy
     "passes": Each(Leaf("list")),
     "limits": Each(Leaf("int", minimum=1)),
+    "conflict_rounds": Leaf("int", minimum=1, description="How many base conflicts in a row a role resolves before the owner is asked (`base conflict: round limit`); they use up none of the role's `rounds`."),
     "on": Each(Leaf("on")),
 })
 
