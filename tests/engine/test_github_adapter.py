@@ -602,14 +602,166 @@ def test_me_without_a_login_is_an_error():
         host.me()
 
 
+# ---- reviews and mentions
+
+ME = "access-denied1984"
+HEAD21 = "1dd13025be37784f43863e4a518b9298f800481b"
+MARKER = "<!-- singlepane access-denied1984/harness-sandbox#review-21 pr reviewer 1 0 -->"
+MY_REVIEWS = [6203682986, 6203683129, 6203683245, 6203822032, 6203979021]   # recorded in the sandbox, PR #21
+
+
+def synthetic(name, key="rows"):
+    """Rows built by hand from a GitHub docs page (named in the file's `source`), not recorded: see the fixture."""
+    data = fixture(name)
+    assert data["synthetic"] and data["source"].startswith("https://docs.github.com/")
+    return data[key]
+DRAFT = {"event": "COMMENT", "body": "looks odd", "comments": [{"path": "README.md", "line": 3, "body": "why"}]}
+
+
+def serving(routes):
+    """A transport over `routes`: url -> (status, rows, next url or None); every request is kept in `seen`."""
+    seen = []
+
+    def fetch(method, url, headers, body):
+        seen.append((method, url, json.loads(body) if body else None))
+        status, payload, more = routes.get(url, (404, {"message": "not routed"}, None))
+        return status, ({"link": f'<{more}>; rel="next"'} if more else {}), json.dumps(payload).encode()
+    return Transport(lambda: "t", fetch), seen
+
+
+def review_host(routes):
+    routes = {f"{API}/user": (200, fixture("user"), None), **routes}
+    http, seen = serving(routes)
+    return github.GitHubCodeHost(SANDBOX, http, "merge"), seen
+
+
+REVIEWS_URL = f"{API}/repos/{SANDBOX}/pulls/21/reviews"
+
+
+def test_reviews_by_reads_two_pages_and_keeps_only_mine():
+    rows = fixture("reviews") + synthetic("review_other")      # the other user's review is built from the docs
+    host, _ = review_host({f"{REVIEWS_URL}?per_page=100": (200, rows[:2], f"{API}/page2"), f"{API}/page2": (200, rows[2:], None)})
+    found = host.reviews_by(21, ME)
+    assert [r["id"] for r in found] == MY_REVIEWS
+    assert found[-1] == {"id": 6203979021, "commit": HEAD21, "body": rows[4]["body"], "state": "COMMENTED"}
+
+
+@pytest.mark.parametrize("draft", [{**DRAFT, "comments": [{"path": "a", "line": 0, "body": "x"}]},
+                                   {**DRAFT, "event": "MERGE"}, {**DRAFT, "comments": [{"path": "a", "line": True, "body": "x"}]},
+                                   {**DRAFT, "body": 5}, {"body": "x"}])
+def test_post_review_with_an_invalid_draft_is_a_value_error_and_calls_nothing(draft):
+    host, seen = review_host({})
+    with pytest.raises(ValueError):
+        host.post_review(21, HEAD21, draft, MARKER)
+    assert seen == []
+
+
+def test_post_review_returns_my_review_that_holds_the_marker_without_posting():
+    host, seen = review_host({f"{REVIEWS_URL}?per_page=100": (200, fixture("reviews"), None)})
+    assert host.post_review(21, HEAD21, DRAFT, MARKER) == "6203979021"
+    assert [m for m, _, _ in seen if m != "GET"] == []
+
+
+def test_post_review_with_the_same_body_but_another_marker_posts():
+    other = "<!-- singlepane access-denied1984/harness-sandbox#review-21 pr reviewer 2 0 -->"
+    host, seen = review_host({f"{REVIEWS_URL}?per_page=100": (200, fixture("reviews"), None),
+                              REVIEWS_URL: (200, fixture("review_post"), None)})
+    assert host.post_review(21, HEAD21, {**DRAFT, "body": "first look"}, other) == "6203981300"
+    posts = [(u, b) for m, u, b in seen if m == "POST"]
+    assert posts == [(REVIEWS_URL, {"commit_id": HEAD21, "event": "COMMENT", "body": f"first look\n\n{other}",
+                                    "comments": [{"path": "README.md", "line": 3, "side": "RIGHT", "body": "why"}]})]
+
+
+def test_a_marker_in_someone_elses_review_is_not_mine():
+    rows = [{**r, "user": {"login": "colleague", "type": "User"}} for r in fixture("reviews")]
+    host, seen = review_host({f"{REVIEWS_URL}?per_page=100": (200, rows, None), REVIEWS_URL: (200, fixture("review_post"), None)})
+    assert host.post_review(21, HEAD21, DRAFT, MARKER) == "6203981300"
+
+
+def mention_tracker(issue_rows, pull_rows, extra=None):
+    routes = {f"{API}/repos/{SANDBOX}/issues/comments?since=S&per_page=100": (200, issue_rows, None),
+              f"{API}/repos/{SANDBOX}/pulls/comments?since=S&per_page=100": (200, pull_rows, None), **(extra or {})}
+    http, seen = serving(routes)
+    return github.GitHubTracker(SANDBOX, http, {}, "status/"), seen
+
+
+ISSUE_ROWS, PULL_ROWS = synthetic("mentions_other", "issue_rows"), synthetic("mentions_other", "pull_rows")
+
+
+def test_mentions_match_me_not_meow_and_leave_out_mine_and_bots():
+    tracker, _ = mention_tracker(fixture("issue_comments_since") + ISSUE_ROWS, fixture("pull_comments_since") + PULL_ROWS)
+    found = tracker.mentions(ME, "S")
+    assert [(m.id, m.where, m.number, m.author) for m in found] == [
+        ("issue-5001", "issue", 21, "colleague"), ("issue-5006", "issue", 21, "colleague"), ("review-6001", "review", 21, "colleague")]
+    assert found[0].body.startswith("@access-denied1984") and found[0].updated == "2026-12-05T15:10:00Z"
+    assert found[0].url.endswith("#issuecomment-5001") and found[2].url.endswith("#discussion_r6001")
+
+
+def test_my_own_comment_is_not_a_mention_whatever_the_case_of_my_login():
+    mine = [{**ISSUE_ROWS[0], "id": 8, "user": {"login": ME.upper(), "type": "User"}}]
+    tracker, _ = mention_tracker(mine, [])
+    assert tracker.mentions(ME, "S") == []
+
+
+def test_mention_ids_of_the_two_lists_never_collide():
+    same = [{**ISSUE_ROWS[0], "id": 9}]
+    pulls = [{**PULL_ROWS[0], "id": 9}]
+    tracker, _ = mention_tracker(same, pulls)
+    assert sorted(m.id for m in tracker.mentions(ME, "S")) == ["issue-9", "review-9"]
+
+
+def test_mentions_without_a_since_ask_for_no_date():
+    http, seen = serving({f"{API}/repos/{SANDBOX}/issues/comments?per_page=100": (200, [], None),
+                          f"{API}/repos/{SANDBOX}/pulls/comments?per_page=100": (200, [], None)})
+    assert github.GitHubTracker(SANDBOX, http, {}, "status/").mentions(ME, "") == []
+
+
+def test_mentions_follow_the_link_header():
+    rows = ISSUE_ROWS
+    base = f"{API}/repos/{SANDBOX}/issues/comments?since=S&per_page=100"
+    tracker, _ = mention_tracker(rows[:1], [], {base: (200, rows[:1], f"{API}/p2"), f"{API}/p2": (200, rows[1:], None)})
+    assert [m.id for m in tracker.mentions(ME, "S")] == ["issue-5001", "issue-5006"]
+
+
+def test_mention_reads_one_comment_of_either_kind():
+    tracker, seen = mention_tracker([], [], {f"{API}/repos/{SANDBOX}/issues/comments/5001": (200, ISSUE_ROWS[0], None),
+                                             f"{API}/repos/{SANDBOX}/pulls/comments/6001": (200, PULL_ROWS[0], None)})
+    assert tracker.mention("issue-5001").id == "issue-5001"
+    assert tracker.mention("review-6001").where == "review"
+
+
+def test_a_deleted_mention_is_none_and_a_failed_read_is_an_error():
+    url = f"{API}/repos/{SANDBOX}/issues/comments/5"
+    tracker, _ = mention_tracker([], [], {url: (404, fixture("comment_404"), None)})
+    assert tracker.mention("issue-5") is None
+    tracker, _ = mention_tracker([], [], {url: (500, {"message": "boom"}, None)})
+    with pytest.raises(github.GitHubError):
+        tracker.mention("issue-5")
+
+
+def test_a_mention_id_that_is_neither_kind_is_a_value_error():
+    tracker, seen = mention_tracker([], [])
+    with pytest.raises(ValueError):
+        tracker.mention("pr-5")
+    assert seen == []
+
+
+def test_the_fork_pr_names_its_own_repository_and_lists_the_requested_reviewers():
+    rows = fixture("pulls") + synthetic("pull_fork")
+    prs = {p.number: p for p in map(github.pr_of, rows)}
+    assert prs[77].head_repo == "forker/harness-sandbox" != SANDBOX
+    assert prs[21].head_repo == SANDBOX
+    assert prs[77].requested == ("rev-one", "rev-two")
+
+
 # ---- replies and resolving (recorded in the sandbox, PR #21: reply_review, reply_conversation, resolve)
 
 from singlepane.engine import guard      # noqa: E402
 
-MARKER = "<!-- singlepane o/r#pr-21 reply in threads 1 T -->"
+REPLY_MARKER = "<!-- singlepane o/r#pr-21 reply in threads 1 T -->"
 FIRST_THREAD, SECOND_THREAD = "PRRT_kwDOV0xIv87AHO09", "PRRT_kwDOV0xIv87AHO16"
 FIRST_COMMENT = 4811483217
-ME = {("GET", f"{API}/user"): (200, fixture("user"))}
+ME_USER = {("GET", f"{API}/user"): (200, fixture("user"))}
 REVIEW_REPLY = ("POST", f"{API}/repos/{SANDBOX}/pulls/21/comments/{FIRST_COMMENT}/replies")
 CONVERSATION_REPLY = ("POST", f"{API}/repos/{SANDBOX}/issues/21/comments")
 COMMENTS = ("GET", f"{API}/repos/{SANDBOX}/issues/21/comments?per_page=100")
@@ -624,17 +776,17 @@ def mutations(replay):
 
 
 def test_a_reply_in_a_review_thread_goes_to_the_replies_of_its_first_comment_and_returns_the_new_id():
-    host, replay = sandbox(recorded_graphql, {**ME, REVIEW_REPLY: (201, fixture("reply_review"))})
-    assert host.reply(21, FIRST_THREAD, "done", MARKER) == str(fixture("reply_review")["id"])
+    host, replay = sandbox(recorded_graphql, {**ME_USER, REVIEW_REPLY: (201, fixture("reply_review"))})
+    assert host.reply(21, FIRST_THREAD, "done", REPLY_MARKER) == str(fixture("reply_review")["id"])
     ((method, url, body),) = posts(replay)
-    assert (method, url) == REVIEW_REPLY and body["body"] == f"done\n\n{MARKER}"
+    assert (method, url) == REVIEW_REPLY and body["body"] == f"done\n\n{REPLY_MARKER}"
 
 
 def test_a_reply_in_the_conversation_is_a_comment_of_the_pr():
-    host, replay = sandbox(recorded_graphql, {**ME, CONVERSATION_REPLY: (201, fixture("reply_conversation"))})
-    assert host.reply(21, "conversation", "done", MARKER) == str(fixture("reply_conversation")["id"])
+    host, replay = sandbox(recorded_graphql, {**ME_USER, CONVERSATION_REPLY: (201, fixture("reply_conversation"))})
+    assert host.reply(21, "conversation", "done", REPLY_MARKER) == str(fixture("reply_conversation")["id"])
     ((method, url, body),) = posts(replay)
-    assert (method, url) == CONVERSATION_REPLY and body["body"].endswith(MARKER)
+    assert (method, url) == CONVERSATION_REPLY and body["body"].endswith(REPLY_MARKER)
 
 
 def conversation_with(body, login="access-denied1984"):
@@ -643,21 +795,21 @@ def conversation_with(body, login="access-denied1984"):
 
 
 def test_my_comment_holding_the_marker_is_returned_without_a_post():
-    host, replay = sandbox(recorded_graphql, {**ME, **conversation_with(f"done\n\n{MARKER}")})
-    assert host.reply(21, "conversation", "done", MARKER) == "9000000000"
+    host, replay = sandbox(recorded_graphql, {**ME_USER, **conversation_with(f"done\n\n{REPLY_MARKER}")})
+    assert host.reply(21, "conversation", "done", REPLY_MARKER) == "9000000000"
     assert posts(replay) == []
 
 
 def test_my_comment_with_the_same_text_but_no_marker_is_not_a_reply_already_posted():
-    host, replay = sandbox(recorded_graphql, {**ME, **conversation_with("done"), CONVERSATION_REPLY: (201, fixture("reply_conversation"))})
-    assert host.reply(21, "conversation", "done", MARKER) == str(fixture("reply_conversation")["id"])
+    host, replay = sandbox(recorded_graphql, {**ME_USER, **conversation_with("done"), CONVERSATION_REPLY: (201, fixture("reply_conversation"))})
+    assert host.reply(21, "conversation", "done", REPLY_MARKER) == str(fixture("reply_conversation")["id"])
     assert len(posts(replay)) == 1
 
 
 def test_someone_elses_comment_holding_the_marker_does_not_count():
-    host, replay = sandbox(recorded_graphql, {**ME, **conversation_with(f"x {MARKER}", "other"),
+    host, replay = sandbox(recorded_graphql, {**ME_USER, **conversation_with(f"x {REPLY_MARKER}", "other"),
                                               CONVERSATION_REPLY: (201, fixture("reply_conversation"))})
-    host.reply(21, "conversation", "done", MARKER)
+    host.reply(21, "conversation", "done", REPLY_MARKER)
     assert len(posts(replay)) == 1
 
 
@@ -666,16 +818,16 @@ def test_a_reply_whose_post_failed_unsure_is_found_by_its_marker_instead_of_post
 
     def comments(_):
         state["n"] += 1
-        return 200, (fixture("issue_comments") if state["n"] == 1 else conversation_with(f"done\n\n{MARKER}")[COMMENTS][1])
-    host, replay = sandbox(recorded_graphql, {**ME, COMMENTS: (200, comments), CONVERSATION_REPLY: (502, {"message": "x"})})
-    assert host.reply(21, "conversation", "done", MARKER) == "9000000000"
+        return 200, (fixture("issue_comments") if state["n"] == 1 else conversation_with(f"done\n\n{REPLY_MARKER}")[COMMENTS][1])
+    host, replay = sandbox(recorded_graphql, {**ME_USER, COMMENTS: (200, comments), CONVERSATION_REPLY: (502, {"message": "x"})})
+    assert host.reply(21, "conversation", "done", REPLY_MARKER) == "9000000000"
     assert len(posts(replay)) == 1
 
 
 def test_a_reply_to_a_thread_the_pr_does_not_have_is_refused_before_any_post():
-    host, replay = sandbox(recorded_graphql, ME)
+    host, replay = sandbox(recorded_graphql, ME_USER)
     with pytest.raises(ValueError, match="PRRT_nope"):
-        host.reply(21, "PRRT_nope", "done", MARKER)
+        host.reply(21, "PRRT_nope", "done", REPLY_MARKER)
     assert posts(replay) == []
 
 
@@ -702,9 +854,9 @@ def test_the_conversation_cannot_be_resolved_and_an_unknown_thread_is_refused():
 
 
 def test_the_guard_refuses_a_reply_with_a_forbidden_word_and_makes_no_call():
-    host, replay = sandbox(recorded_graphql, {**ME, REVIEW_REPLY: (201, fixture("reply_review"))})
+    host, replay = sandbox(recorded_graphql, {**ME_USER, REVIEW_REPLY: (201, fixture("reply_review"))})
     wrapped = guard.Host(host, guard.Guard(lambda: ["quuxbert"]))
     with pytest.raises(guard.Forbidden):
-        wrapped.reply(21, FIRST_THREAD, "fixed the Quuxbert case", MARKER)
+        wrapped.reply(21, FIRST_THREAD, "fixed the Quuxbert case", REPLY_MARKER)
     assert replay.seen == []
-    assert wrapped.reply(21, FIRST_THREAD, "fixed", MARKER)          # a clean text goes through
+    assert wrapped.reply(21, FIRST_THREAD, "fixed", REPLY_MARKER)          # a clean text goes through

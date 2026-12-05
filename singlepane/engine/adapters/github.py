@@ -4,18 +4,21 @@ checks come from the REST API. Every read asks GitHub now; every write first loo
 The transport and its failure classes are those of the issue tracker client (`adapters/github/issues_transport.py`);
 a failure is a `GitHubError` carrying its `reason` and whether it may have written (`write`).
 """
+import re
 import time
 import urllib.parse
 from pathlib import Path
 
 from ...adapters.github.issues_client import gh_token, repo_slug
 from ...adapters.github.issues_transport import GitHubError, Transport
-from ..ports import Comment, IncompleteRead, Pr, StaleHead, Task, Thread
+from ..ports import Comment, IncompleteRead, Mention, Pr, StaleHead, Task, Thread
 
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
 PASSED = {"success", "neutral", "skipped"}
 THREADS_PAGE = 50           # review threads per GraphQL page
 COMMENTS_PAGE = 50          # comments of one thread per GraphQL page
+REVIEW_EVENTS = ("APPROVE", "REQUEST_CHANGES", "COMMENT")
+MENTION_KINDS = {"issue": "issues", "review": "pulls"}      # where -> the REST collection of its comments
 PAGE_OF_BLOCKERS = 30       # GitHub's default page; a full page may hide more, so it is not trusted
 
 
@@ -95,6 +98,26 @@ def task_of(row, number, prefix):
     return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "", row.get("body") or "")
 
 
+def is_bot(row):
+    user = row.get("user") or {}
+    return user.get("type") == "Bot" or (user.get("login") or "").endswith("[bot]")
+
+
+def names(body, login):
+    """Whether `body` mentions `@login` as a whole name (not `@login-x`, not `me@login`)."""
+    return re.search(rf"(?<![\w-])@{re.escape(login)}(?![\w-])", body or "", re.IGNORECASE) is not None
+
+
+def mention_of(where, row):
+    """The `Mention` of a REST comment row of an issue or PR (`issue`) or of a PR diff (`review`); None for a row without its fields."""
+    link = row.get("issue_url") if where == "issue" else row.get("pull_request_url")
+    number = (link or "").rpartition("/")[2]
+    if not isinstance(row.get("id"), int) or not number.isdigit():
+        return None
+    return Mention(f"{where}-{row['id']}", where, int(number), (row.get("user") or {}).get("login") or "ghost", row.get("body") or "",
+                   row.get("html_url") or "", row.get("updated_at") or "")
+
+
 class GitHubTracker:
     def __init__(self, repo, http, statuses, prefix):
         self.repo, self.http, self.statuses, self.prefix = repo, http, statuses, prefix
@@ -145,6 +168,32 @@ class GitHubTracker:
                 have[task["title"]] = row["number"]
             made.append(have[task["title"]])
         return made
+
+    def mentions(self, me, since):
+        """The comments (of issues and PRs, then of PR diffs) changed since `since` that name `@me`, not mine and not a bot's."""
+        found = []
+        for where, collection in MENTION_KINDS.items():
+            query = {"since": since} if since else None
+            for row in self.http.pages(f"/repos/{self.repo}/{collection}/comments", query):
+                if (mention := mention_of(where, row)) and mention.author.lower() != me.lower() and names(row["body"], me) and not is_bot(row):
+                    found.append(mention)
+        return found
+
+    def mention(self, id):
+        """The mention `id` (`issue-<n>` | `review-<n>`) now; None when its comment was deleted; a failed read is an error."""
+        where, _, number = id.partition("-")
+        if where not in MENTION_KINDS or not number.isdigit():
+            raise ValueError(f"{id!r} is not a mention id (issue-<n> or review-<n>)")
+        try:
+            row = self.http.get(f"/repos/{self.repo}/{MENTION_KINDS[where]}/comments/{number}")
+        except GitHubError as error:
+            if error.reason == "missing":
+                return None
+            raise
+        mention = mention_of(where, row)
+        if mention is None:
+            raise GitHubError(f"GitHub: comment {id} has not the fields a mention needs", reason="invalid")
+        return mention
 
     def _status(self, event):
         if event not in self.statuses:
@@ -202,6 +251,20 @@ def graphql_comment(node):
 
 def by_age(comments):
     return tuple(sorted(comments, key=lambda comment: int(comment.id)))
+
+
+def checked(draft):
+    """The inline comments of a review draft; `ValueError` naming what is wrong when the draft is not postable."""
+    if not isinstance(draft, dict) or draft.get("event") not in REVIEW_EVENTS:
+        raise ValueError(f"a review draft needs an event of {', '.join(REVIEW_EVENTS)}")
+    if not isinstance(draft.get("body", ""), str):
+        raise ValueError("a review draft's body is text")
+    comments = draft.get("comments") or []
+    for comment in comments:
+        if not isinstance(comment, dict) or not isinstance(comment.get("path"), str) or not comment["path"] \
+                or not isinstance(comment.get("body"), str) or type(comment.get("line")) is not int or comment["line"] < 1:
+            raise ValueError("an inline comment of a review needs a path, a body and a line of 1 or more")
+    return comments
 
 
 class GitHubCodeHost:
@@ -329,6 +392,25 @@ class GitHubCodeHost:
         if info["hasNextPage"] and (not cursor or cursor == before):
             raise IncompleteRead("a page says there is more but gives no new cursor")
         return cursor
+
+    def reviews_by(self, pr, me):
+        """My reviews of the PR, every page: `[{id, commit, body, state}]`."""
+        rows = self.http.pages(f"/repos/{self.repo}/pulls/{pr}/reviews")
+        return [{"id": row["id"], "commit": row.get("commit_id") or "", "body": row.get("body") or "", "state": row.get("state") or ""}
+                for row in rows if (row.get("user") or {}).get("login") == me]
+
+    def post_review(self, pr, head, draft, marker):
+        """Post `draft` as a review of `head`; my review that holds `marker` is returned instead of posting a second one.
+        An invalid draft is a `ValueError` before any call."""
+        comments = checked(draft)
+        for review in self.reviews_by(pr, self.me()):
+            if marker in review["body"]:
+                return str(review["id"])
+        body = f"{draft.get('body') or ''}\n\n{marker}".strip()
+        row, _ = self.http.send("POST", f"/repos/{self.repo}/pulls/{pr}/reviews",
+                                {"commit_id": head, "event": draft["event"], "body": body,
+                                 "comments": [{"path": c["path"], "line": c["line"], "side": "RIGHT", "body": c["body"]} for c in comments]})
+        return str(row["id"])
 
     def retarget(self, pr, base):
         if self._pr(pr).base == base:
