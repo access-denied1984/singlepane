@@ -119,6 +119,8 @@ SPEC = Table({
         "safety_interval": Leaf("int", minimum=1),      # seconds between two passes over every task, the rare safety net
         "watch_interval": Leaf("int", minimum=1),       # seconds between two looks at what the machine itself shows (agents, answers, settings files)
         "failures": Leaf("int", minimum=1),             # the same step failing this many times in a row goes to the inbox
+        "restart_on_update": Leaf("bool"),              # restart (exit 75) between steps when the base of `code_repository` moved
+        "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
         "branch": _text(),              # the task's branch name, with {number} and {slug}
