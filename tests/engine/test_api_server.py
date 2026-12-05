@@ -41,7 +41,7 @@ def ask(port, path, headers=None, method="GET", data=None):
 
 def call(server, listener, path="/api/test", headers=None, query=None, method="GET"):
     port = server.local_port if listener == "local" else server.public_port
-    return api.route(listener, method, path, query or {}, {"host": f"127.0.0.1:{port}", **(headers or {})}, b"", server=server)
+    return api.route(listener, method, path, query or {}, {"host": f"127.0.0.1:{port}", **(headers or {})}, b"")
 
 
 def test_local_requires_bearer(server, loaded, test_route):
@@ -100,3 +100,10 @@ def test_the_two_ports_must_differ(tmp_path):
     (tmp_path / "engine.toml").write_text("[api]\nport = 9000\npublic_port = 9000\n")
     with pytest.raises(settings.SettingsError, match="api.public_port"):
         settings.load(None, machine_file=tmp_path / "machine.toml")
+
+
+def test_bearer_over_socket(server, loaded, test_route):
+    token = api.token(loaded)
+    assert ask(server.local_port, "/api/test")[0] == 401
+    assert ask(server.local_port, "/api/test", {"Authorization": f"Bearer {token}"})[0] == 200
+    assert ask(server.local_port, f"/api/test?auth={token}")[0] == 200

@@ -22,6 +22,7 @@ LOCAL, PUBLIC = "local", "public"
 WEB = Path(__file__).resolve().parent.parent / "web"
 ROUTES = {}             # (method, path) -> handler(server, query, headers, body) -> (status, json-able)
 HOST = "127.0.0.1"
+ACTIVE = None           # the running Server, set by Server.start and cleared by Server.stop
 METHODS = ("GET", "POST", "PUT", "DELETE", "OPTIONS")
 
 
@@ -73,8 +74,11 @@ def bearer(headers, query):
     return query.get("auth")
 
 
-def route(listener, method, path, query, headers, body, *, server):
-    """One request -> (status, headers, body). `headers` have lower-case names."""
+def route(listener, method, path, query, headers, body):
+    """One request -> (status, headers, body). `headers` have lower-case names. Served by the running `Server`."""
+    server = ACTIVE
+    if server is None:
+        return reply(503, {"error": "api server not running"})
     if listener == LOCAL:
         port = server.local_port
         if headers.get("host") not in (f"{HOST}:{port}", f"localhost:{port}"):
@@ -126,8 +130,7 @@ class Server:
                 body = self.rfile.read(size) if size else b""
                 headers = {name.lower(): value for name, value in self.headers.items()}
                 try:
-                    status, out, content = route(listener, self.command, parts.path, dict(parse_qsl(parts.query)), headers, body,
-                                                 server=owner)
+                    status, out, content = route(listener, self.command, parts.path, dict(parse_qsl(parts.query)), headers, body)
                 except Exception as error:      # a failing handler must not drop the connection
                     status, out, content = reply(500, {"error": f"internal error: {error}"})
                 self.send_response(status)
@@ -144,6 +147,7 @@ class Server:
         return Handler
 
     def start(self):
+        global ACTIVE
         self.token = token(self.loaded)
         try:
             for listener, port in zip((LOCAL, PUBLIC), self.ports):
@@ -159,8 +163,12 @@ class Server:
             thread = threading.Thread(target=found.serve_forever, daemon=True, name="api")
             thread.start()
             self.threads.append(thread)
+        ACTIVE = self
 
     def stop(self):
+        global ACTIVE
+        if ACTIVE is self:
+            ACTIVE = None
         for found in self.listeners.values():
             found.shutdown()
             found.server_close()
