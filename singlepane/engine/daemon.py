@@ -9,8 +9,9 @@ named by an answer: the signal). The queue's order, mode and numbers are setting
 
 Changes that wake a task, each naming one task:
 - the poll (every `daemon.poll_interval`): a task of the tracker's queue not yet known, or a known task whose facts (its
-  status, state, head, PR, checks) differ from the last read;
-- an agent finished: its process is gone (looked at every `daemon.watch_interval`);
+  status, state, head, PR, checks) differ from the last read; a task whose facts did not differ at its last read is read
+  again only every `daemon.quiet_poll_interval` (a step of it, or a change, makes the next poll read it);
+- an agent finished: its process is gone (looked at every `daemon.watch_interval`); a journal is read again only when its file changed, so a watch pass with nothing new reads no file and calls nothing outside;
 - an inbox answer: `engine answer` writes the answer and a wake file instead of running a step when a daemon runs;
 - a settings file changed: the settings are read again and every task is woken once, one after the other;
 - the safety pass (every `daemon.safety_interval`): every task, whatever changed.
@@ -207,13 +208,15 @@ def split(reference):
     return repository, int(number)
 
 
+def handles_of(entries):
+    """The handle of the last start of each started and unfinished role step."""
+    return [handles[-1] for started in run.unfinished(entries).values()
+            if (handles := [e["handle"] for e in started if e.get("handle")])]
+
+
 def agent_running(engine, entries):
     """Whether the agent of a started and unfinished role step still runs, by its handle."""
-    for started in run.unfinished(entries).values():
-        handles = [e["handle"] for e in started if e.get("handle")]
-        if handles and engine.agent.poll(handles[-1]) == RUNNING:
-            return True
-    return False
+    return any(engine.agent.poll(handle) == RUNNING for handle in handles_of(entries))
 
 
 # ---- the daemon's own code
@@ -258,6 +261,8 @@ class Known:
     number: int
     fingerprint: object = None      # the facts as last read by the poll
     ended: bool = False
+    read_at: float = 0.0            # when the poll last read its facts
+    quiet: bool = False             # they did not differ at that read: the next read waits `daemon.quiet_poll_interval`
     retry: bool = False             # try again at the next poll (a failure, or a wait that nothing outside will end)
 
 
@@ -270,6 +275,7 @@ class Daemon:
         self.loaded = load(None, self.machine_file)
         self.known, self.woken, self.busy, self.flying = {}, {}, {}, set()
         self.cache, self.discovered = {}, count()
+        self.handles = {}               # reference -> (the journal file's stamp, the handles of its unfinished steps): the watch reads a journal again only when it changed
         self.sequence = {}
         self.epics = {}                 # reference of an epic -> the references of its tasks, in dependency order
         self.next_poll = 0.0
@@ -436,7 +442,8 @@ class Daemon:
         for reference, known in list(self.known.items()):
             if known.repository != repository or known.ended or reference in self.busy or reference in self.flying:
                 continue
-            if self.changed(engine, known):
+            resting = known.quiet and self.clock() - known.read_at < self.value("daemon.quiet_poll_interval")
+            if not resting and self.changed(engine, known):
                 self.wake(reference, "changed on the host")
             elif known.retry and not gave_up(self.journal(engine, known.number).read()):
                 self.wake(reference, "tried again")
@@ -458,6 +465,8 @@ class Daemon:
         fingerprint = (task.state, task.status, facts.head, facts.pr, facts.checks, facts.base_ahead, facts.conflict,
                        facts.base, facts.wanted, facts.blocked)
         before, known.fingerprint = known.fingerprint, fingerprint
+        known.read_at = self.clock()
+        known.quiet = before == fingerprint or before is None
         return before is not None and before != fingerprint
 
     def read_wakes(self):
@@ -468,6 +477,18 @@ class Daemon:
                 self.known[reference].ended = False
                 self.woken[reference] = "inbox answer"
 
+    def handles_in(self, engine, reference, number):
+        """The handles of the task's unfinished steps; its journal is read only when the file changed since the last look."""
+        path = self.journal(engine, number).path
+        try:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except FileNotFoundError:
+            stamp = None
+        if reference not in self.handles or self.handles[reference][0] != stamp:
+            self.handles[reference] = (stamp, handles_of(self.journal(engine, number).read()) if stamp else [])
+        return self.handles[reference][1]
+
     def watch_agents(self):
         """A task whose agent was running and is not any more is woken: the agent's exit."""
         now = set()
@@ -475,7 +496,7 @@ class Daemon:
             engine = self.engine(known.repository)
             if known.ended or reference in self.busy or engine is None:
                 continue
-            if agent_running(engine, self.journal(engine, known.number).read()):
+            if any(engine.agent.poll(handle) == RUNNING for handle in self.handles_in(engine, reference, known.number)):
                 now.add(reference)
         for reference in sorted(self.flying - now - set(self.busy)):
             self.wake(reference, "agent finished")
@@ -532,6 +553,7 @@ class Daemon:
         for reference, future in list(self.busy.items()):
             if future.done():
                 del self.busy[reference]
+                self.known[reference].quiet = False     # the step may have moved the facts: the next poll reads them
                 try:
                     self.settle(reference, future.result())
                 except Exception as error:      # the step raised: not an outcome

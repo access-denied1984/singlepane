@@ -4,6 +4,7 @@ checks come from the REST API. Every read asks GitHub now; every write first loo
 The transport and its failure classes are those of the issue tracker client (`adapters/github/issues_transport.py`);
 a failure is a `GitHubError` carrying its `reason` and whether it may have written (`write`).
 """
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -19,6 +20,9 @@ PAGE_OF_BLOCKERS = 30       # GitHub's default page; a full page may hide more, 
 def fetch_of():
     """The network call of the transport (None: the real one); tests replace this."""
     return None
+
+
+clock = time.monotonic     # tests replace this
 
 
 def token_of(path):
@@ -64,8 +68,20 @@ def connect_host(settings, repository):
 def transport_of(settings, repository):
     path = settings.value(f"repositories.{repository}.path", ".")
     token_file = settings.value(f"repositories.{repository}.token_file")
-    token = (lambda: Path(token_file).expanduser().read_text().strip()) if token_file else (lambda: token_of(path))
+    token = (lambda: Path(token_file).expanduser().read_text().strip()) if token_file else kept(
+        lambda: token_of(path), settings.value("daemon.token_lifetime", 300))
     return Transport(token, fetch_of())
+
+
+def kept(ask, lifetime):
+    """`ask` (a process each time) remembered for `lifetime` seconds."""
+    held = []
+
+    def token():
+        if not held or clock() - held[0] >= lifetime:
+            held[:] = [clock(), ask()]
+        return held[1]
+    return token
 
 
 def task_of(row, number, prefix):
