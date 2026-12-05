@@ -79,7 +79,7 @@ class Mention:
 
 @dataclass(frozen=True)
 class Facts:
-    task: Task
+    task: Task | None           # None for a reference that is no task (a PR, a mention)
     head: str | None            # the head commit of the task's PR, else of its branch; None without a branch
     base: str                   # the PR's base branch, else the repository's
     pr: int | None              # the PR's number
@@ -92,6 +92,8 @@ class Facts:
     threads: tuple = ()         # Thread values of the PR's unresolved threads, all of them
     needs_work: tuple = ()      # sorted (thread id, comment id, updated) of the comments needing work
     commit: str | None = None   # the local HEAD of the reference's worktree (None without one)
+    title: str = ""              # what the reference is called (the task's title)
+    url: str = ""                # where to see it
 
     @property
     def checks_pending(self) -> bool:

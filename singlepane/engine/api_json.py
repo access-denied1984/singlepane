@@ -35,10 +35,11 @@ def item(found, qid):
             "workflow": found.workflow, "id": found.id, "number": found.number}
 
 
-def detail(engine, ref, entries, step=None, pr=None):
-    """The task's page: its tracker facts and the whole journal, closed tasks included; `step`/`pr` are the caller's reads."""
-    found = engine.tracker.task(int(ref.id))
-    closed = found.state == "closed"
+def detail(engine, ref, entries, step=None, pr=None, facts=None):
+    """The reference's page: its facts and the whole journal, closed ones included; `step`/`pr`/`facts` are the caller's reads."""
+    from . import run       # run is no business of the shapes above
+    found = facts or run.read(engine, ref, entries)
+    closed = found.closed
     return {"ref": ref.text(), "workflow": ref.workflow, "id": ref.id, "number": number_of(engine.loaded, ref), "title": found.title, "closed": closed, "pr": null(pr),
             "step": None if closed else step, "history": [{**entry, "index": index} for index, entry in enumerate(entries)]}
 

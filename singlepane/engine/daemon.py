@@ -57,6 +57,7 @@ from . import api, api_json, chat, events, funnel, inbox, notify, refs, run, set
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
+from .works_on import queued_tasks
 from .ports import NotifyError
 
 UNIT = "singlepane-engine.service"
@@ -158,46 +159,6 @@ def rank(order, discovered):
     """`{reference: position}`: the owner's `order` first, then the others as discovered."""
     place = {reference: index for index, reference in enumerate(order)}
     return {reference: place.get(reference, len(order) + index) for index, reference in enumerate(discovered)}
-
-
-def _blockers(tracker, number):
-    try:
-        return tracker.blockers(number)
-    except Exception:       # unreadable: the order ignores it (the task itself waits, see ports.stacking)
-        return []
-
-
-def dependency_order(tracker, members):
-    """`members` (task numbers) with each after the members that block it, ties by number; a cycle's tasks are left out."""
-    blocking = {number: {b for b in _blockers(tracker, number) if b in members} for number in members}
-    ordered = []
-    while True:
-        ready = sorted(n for n, waits in blocking.items() if n not in ordered and waits <= set(ordered))
-        if not ready:
-            return ordered
-        ordered.append(ready[0])
-
-
-def queued_tasks(tracker):
-    """`(numbers, epics)`: the tasks of the tracker's queue, an epic replaced by its open tasks in dependency order, and
-    `{epic: [its tasks]}`."""
-    numbers, epics, plain, slots = [], {}, [], []
-    for task in tracker.queue_candidates():
-        members = tracker.epic_tasks(task.number)
-        if not members:
-            plain.append(task.number)
-            slots.append(len(numbers))
-            numbers.append(None)        # a plain task keeps its place; the plain ones fill the places by dependency
-            continue
-        open_members = [n for n in members if tracker.task(n).state == "open"]
-        epics[task.number] = dependency_order(tracker, open_members)
-        numbers += [n for n in epics[task.number] if n not in numbers]
-    ordered = dependency_order(tracker, plain)
-    ordered += [n for n in plain if n not in ordered]       # a cycle is no reason to leave a task out
-    for slot, number in zip(slots, ordered):
-        numbers[slot] = number
-    numbers = [n for i, n in enumerate(numbers) if n not in numbers[:i]]
-    return numbers, epics
 
 
 def handles_of(entries):
@@ -479,16 +440,15 @@ class Daemon:
         entries = self.journal(engine, ref).read()
         cleaned = any(e.get("step") == "cleanup" and e.get("result") == "ok" for e in entries)
         found = self.add(ref, "journal")
-        if cleaned and engine.tracker.task(int(ref.id)).state == "closed":
+        if cleaned and run.read(engine, ref, entries).closed:
             found.ended = True
             self.woken.pop(ref.text(), None)
 
     def changed(self, engine, known):
         """Whether the facts of the task differ from the last poll's; the first read changes nothing."""
-        task = engine.tracker.task(inbox.task_number(known.ref))
-        facts = run.read(engine, inbox.task_number(known.ref), engine.git.branch(task))
-        fingerprint = (task.state, task.status, facts.head, facts.pr, facts.checks, facts.base_ahead, facts.conflict,
-                       facts.base, facts.wanted, facts.blocked)
+        entries = self.journal(engine, known.ref).read()
+        facts = run.read(engine, known.ref, entries)
+        fingerprint = run.works_on_of(engine, known.ref).fingerprint(facts)
         before, known.fingerprint = known.fingerprint, fingerprint
         known.read_at = self.clock()
         known.quiet = before == fingerprint or before is None
@@ -562,7 +522,7 @@ class Daemon:
                     del self.woken[reference]       # held back by its blockers: no slot; the poll wakes it when they change
                     continue
                 self.log(f"{reference}: step ({self.woken.pop(reference)})")
-                future = self.pool.submit(self.step, self.cache[known.repository], inbox.task_number(known.ref))
+                future = self.pool.submit(self.step, self.cache[known.repository], known.ref)
                 future.add_done_callback(lambda _: self.kick.set())
                 self.busy[reference] = future
                 slots -= 1
@@ -573,7 +533,7 @@ class Daemon:
         """Whether a task that has not begun is held back by its blockers (`facts.blocked`); logged as the wait it is."""
         engine = self.engine(known.repository)
         try:
-            held = run.read(engine, inbox.task_number(known.ref)).blocked
+            held = run.read(engine, known.ref).blocked
         except Exception:
             return False        # not read: the step reads it again and fails or waits on its own
         if held:
@@ -836,17 +796,15 @@ def at_text(entries):
     return datetime.fromisoformat(stamp).astimezone().strftime("%Y-%m-%d %H:%M") if stamp else ""
 
 
-def step_of(engine, number, entries):
+def step_of(engine, ref, entries, facts=None):
     """What the task's workflow is at, from the facts and the journal (the same replay a step does)."""
     if not entries:
         return "queued"
     asked = inbox.open_ask(entries)
     if inbox.held(asked):
         return f"asks: {asked['asked']}"
-    task = engine.tracker.task(number)
-    branch = engine.git.branch(task)
-    facts = run.read(engine, number, branch)
-    decision = decide(engine.workflow or Workflow.from_settings(engine.loaded, "task", run.STEPS, engine.repository), facts, entries)
+    facts = facts or run.read(engine, ref, entries)
+    decision = decide(run.workflow_of(engine, ref), facts, entries)
     if isinstance(decision, Step):
         return decision.name
     if isinstance(decision, End):
@@ -867,17 +825,17 @@ def task_rows(loaded, engines, state):
             if ref not in wanted:
                 wanted.append(ref)
         for ref in wanted:
-            number = int(ref.id)
-            task = engine.tracker.task(number)
-            if task.state == "closed":
-                continue
             entries = Journal(repository, ref.name(), engine.state).read()
-            pr = engine.host.pr_for_branch(engine.git.branch(task))
+            facts = run.read(engine, ref, entries)
+            if facts.closed:
+                continue
+            branch = run.works_on_of(engine, ref).branch(engine, facts)
+            pr = engine.host.pr_for_branch(branch) if branch else None
             asked = inbox.open_ask(entries)
             state_name = ("running" if agent_running(engine, entries) else "asks the owner" if inbox.held(asked)
                           else "waiting" if entries else "queued")
             found[ref.text()] = (bool(entries), Row(
-                ref.text(), task.title, step_of(engine, number, entries), state_name, at_text(entries),
+                ref.text(), facts.title, step_of(engine, ref, entries, facts), state_name, at_text(entries),
                 inbox.last_output(engine, entries), pr.url if pr else "none", ref.workflow, ref.id, api_json.number_of(loaded, ref)))
     place = rank(loaded.value("queue.order"), list(found))
     return [found[r][1] for r in sorted(found, key=lambda r: (not found[r][0], place[r]))]
