@@ -56,6 +56,16 @@ def held(asked):
     return asked is not None and asked.get("source") in HELD
 
 
+def qid_of(ref, entries):
+    """`<ref>@<k>`, `k` the absolute index of the open question among `entries`; None when nothing is asked."""
+    for index in range(len(entries) - 1, -1, -1):
+        if "step" in entries[index]:
+            return None
+        if "asked" in entries[index]:
+            return f"{ref}@{index}"
+    return None
+
+
 def step_of(asked):
     return asked["asked"].partition(": ")[0]
 

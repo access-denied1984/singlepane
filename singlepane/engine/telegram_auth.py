@@ -46,21 +46,8 @@ def check(init_data, bot_token, owners, max_age, now):
     return user
 
 
-def token_of(loaded, environ_file=None):
-    """The bot token of the active `telegram.via` (`bot`: the `telegram.token_file`; `hermes`: the variable named by
-    `telegram.target` in `~/.hermes/.env`), or None when there is none. Never printed or logged."""
-    if loaded.value("telegram.via", "bot") == "hermes":
-        name = loaded.value("telegram.target", "TELEGRAM_BOT_TOKEN")
-        file = Path(environ_file) if environ_file else Path.home() / ".hermes" / ".env"
-        try:
-            lines = file.read_text().splitlines()
-        except OSError:
-            return None
-        for line in lines:
-            key, _, value = line.partition("=")
-            if key.strip().removeprefix("export ").strip() == name:
-                return value.strip().strip("\"'") or None
-        return None
+def token_of(loaded):
+    """The bot token in `telegram.token_file`, or None when there is none. Never printed or logged."""
     file = loaded.value("telegram.token_file")
     if not file:
         return None

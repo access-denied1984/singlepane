@@ -70,15 +70,3 @@ def test_the_token_comes_from_the_token_file(tmp_path):
 def test_the_owners_are_whole_numbers(tmp_path):
     with pytest.raises(settings.SettingsError, match="telegram.owners"):
         load(tmp_path, '[telegram]\nowners = ["42"]\n')
-
-
-def test_the_hermes_token_is_read_by_name_from_its_env_file(tmp_path):
-    env = tmp_path / ".env"
-    env.write_text("OTHER=1\nTELEGRAM_BOT_TOKEN='123:TEST'\n")
-
-    class Loaded:
-        def value(self, key, default=None):
-            return {"telegram.via": "hermes"}.get(key, default)
-
-    assert telegram_auth.token_of(Loaded(), env) == TOKEN
-    assert telegram_auth.token_of(Loaded(), tmp_path / "missing") is None
