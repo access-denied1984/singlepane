@@ -1855,7 +1855,7 @@
     "user_view_type": "public"
    }
   },
-  "body": "[HSBX-2](https://tracker.ctrln.tech/nootools/task/HSBX-2)\n\n## What changed\n- Implemented calc.mul with usual, zero, negative and unsupported-operand tests; commit d846a9a (range a927679..d846a9a). Before implementation, `python3 -m unittest discover -s tests -v` failed all four new tests with `AttributeError: module 'calc' has no attribute 'mul'`; after the commit, `python3 -m unittest discover -s tests` passed all 8 tests and `git diff --check a927679..HEAD` passed.\n\n## Checks\n- `python3 -m unittest discover -s tests` \u2014 passed (exit 0).\n\n## Notes\n- Stacked on https://github.com/access-denied1984/harness-sandbox/pull/1: merge that PR first.",
+  "body": "[TASK-2](https://tracker.example/task/TASK-2)\n\n## What changed\n- Implemented calc.mul with usual, zero, negative and unsupported-operand tests; commit d846a9a (range a927679..d846a9a). Before implementation, `python3 -m unittest discover -s tests -v` failed all four new tests with `AttributeError: module 'calc' has no attribute 'mul'`; after the commit, `python3 -m unittest discover -s tests` passed all 8 tests and `git diff --check a927679..HEAD` passed.\n\n## Checks\n- `python3 -m unittest discover -s tests` \u2014 passed (exit 0).\n\n## Notes\n- Stacked on https://github.com/access-denied1984/harness-sandbox/pull/1: merge that PR first.",
   "closed_at": null,
   "comments_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/issues/2/comments",
   "commits_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/2/commits",
@@ -2008,7 +2008,7 @@
   "review_comments_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/2/comments",
   "state": "open",
   "statuses_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/statuses/d846a9a8a1184333d739621c064af064ed61e6ee",
-  "title": "feat: add multiplication [HSBX-2]",
+  "title": "feat: add multiplication [TASK-2]",
   "updated_at": "2026-11-19T20:27:46Z",
   "url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/2",
   "user": {
@@ -2194,7 +2194,7 @@
     "user_view_type": "public"
    }
   },
-  "body": "[HSBX-1](https://tracker.ctrln.tech/nootools/task/HSBX-1)\n\n## What changed\n- Implemented calc.sub(a, b) and tests for positive, negative, and zero results. Before implementation, `python3 -m unittest discover -s tests -v` failed all three new tests with `AttributeError: module 'calc' has no attribute 'sub'`; after commit, `python3 -m unittest discover -s tests` passed all 4 tests, and `git diff --check` passed.\n\n## Checks\n- `python3 -m unittest discover -s tests` \u2014 passed (exit 0).",
+  "body": "[TASK-1](https://tracker.example/task/TASK-1)\n\n## What changed\n- Implemented calc.sub(a, b) and tests for positive, negative, and zero results. Before implementation, `python3 -m unittest discover -s tests -v` failed all three new tests with `AttributeError: module 'calc' has no attribute 'sub'`; after commit, `python3 -m unittest discover -s tests` passed all 4 tests, and `git diff --check` passed.\n\n## Checks\n- `python3 -m unittest discover -s tests` \u2014 passed (exit 0).",
   "closed_at": null,
   "comments_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/issues/1/comments",
   "commits_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/1/commits",
@@ -2347,7 +2347,7 @@
   "review_comments_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/1/comments",
   "state": "open",
   "statuses_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/statuses/a927679269314c6c5aef1ef88deb2f76e7a5ec88",
-  "title": "feat: add subtraction [HSBX-1]",
+  "title": "feat: add subtraction [TASK-1]",
   "updated_at": "2026-11-19T20:22:53Z",
   "url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/1",
   "user": {
