@@ -239,6 +239,11 @@
           "type": "integer",
           "minimum": 1
         },
+        "poll_timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
         "token_file": {
           "type": "string",
           "minLength": 1
