@@ -217,7 +217,7 @@ def drive(engine, count):
 
 
 def engine_step(engine):
-    return run.step(engine, NUMBER)
+    return run.step(engine, TASK)
 
 
 def test_a_task_goes_from_take_to_done_through_a_no_go_review(tmp_path):
@@ -252,7 +252,8 @@ def test_every_step_is_recorded_before_and_after_with_the_head(tmp_path):
     take = [e for e in entries if e.get("started") == "take task"]
     assert take and take[0]["source"] == "engine"
     names = [e.get("started") or e.get("step") for e in entries]
-    assert names.index("take task") < names.index("branch") and entries[0] == take[0]       # the start comes first
+    assert names.index("take task") < names.index("branch") and entries[1] == take[0]       # the start comes first, after taking the branch
+    assert entries[0]["run"] == "taken" and entries[0]["branch"] == world.branch and take[0]["branch"] == world.branch
     worker = [e for e in entries if e.get("step") == "worker"][0]
     assert worker["result"] == "done" and worker["head"] is None and worker["data"]["commit"] == "c1"     # nothing is pushed by it
     assert world.remote.get(world.branch) is None
@@ -311,7 +312,7 @@ def test_an_agent_started_before_a_crash_is_read_by_its_handle_not_started_again
     drive(engine, 3)
     engine_step(engine)                             # the worker is started and its handle written
     fresh = run.Engine(LOADED, REPOSITORY, engine.tracker, engine.host, engine.git, agent, state=engine.state, choose=PICK)
-    assert label(run.step(fresh, NUMBER)) == ("worker", "done")
+    assert label(run.step(fresh, TASK)) == ("worker", "done")
     assert len(agent.started) == 1
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import daemon, decide, run, settings
+from singlepane.engine import daemon, decide, run, settings, works_on
 from singlepane.engine.agent import FINISHED, UNKNOWN
 from singlepane.engine.decide import Ask, End, Step, Wait, Workflow
 from singlepane.engine.journal import Journal
@@ -156,7 +156,7 @@ def go(engine, number, until):
     """Step task `number` until the step named `until` has run (or the engine waits/asks); the steps seen."""
     seen = []
     for _ in range(40):
-        outcome = run.step(engine, number)
+        outcome = run.step(engine, Ref(engine.repository, 'task', str(number), ''))
         seen.append(run.render(outcome))
         if outcome.decision in (Wait("owner yes on merge"),) or (isinstance(outcome.decision, (Wait, Ask, End))):
             break
@@ -183,33 +183,33 @@ def test_the_second_task_of_an_epic_branches_from_the_first_ones_pr_and_is_retar
     say_yes(tmp_path, 1, "head-1")
     assert go(engine, 1, "merge")[-1].startswith("step merge: ok")
     world.ahead[("feat/sp-2/x", "main")] = 3                  # the merge put commits on main that the branch lacks
-    assert run.render(run.step(engine, 2)) == "step retarget: ok"
+    assert run.render(run.step(engine, Ref(engine.repository, 'task', str(2), ''))) == "step retarget: ok"
     assert world.retargets == [(world.prs["feat/sp-2/x"].number, "main")] and world.prs["feat/sp-2/x"].base == "main"
-    assert run.render(run.step(engine, 2)) == "step merge base: ok"       # main is merged in: a new head, reviewed again
+    assert run.render(run.step(engine, Ref(engine.repository, 'task', str(2), ''))) == "step merge base: ok"       # main is merged in: a new head, reviewed again
     assert world.merged_bases[-1] == ("sp-2", "main")
 
 
 def test_a_task_waits_while_its_blocker_has_no_open_pr(tmp_path):
     world, engine = build(tmp_path)
-    outcome = run.step(engine, 2)
+    outcome = run.step(engine, Ref(engine.repository, 'task', str(2), ''))
     assert outcome.decision == Wait("blocked by #1") and Journal(REPOSITORY, 2, tmp_path / "state").read() == []
 
 
 def test_plain_queued_tasks_follow_their_blockers_a_waits_then_b_stacks_on_a_pr_or_starts_from_the_base(tmp_path):
     world, engine = build(tmp_path)
     world.members, world.queued = {}, [2, 1]
-    assert daemon.queued_tasks(engine.tracker)[0] == [1, 2]          # the blocker first, whatever the queue's order
-    assert run.step(engine, 2).decision == Wait("blocked by #1") and world.prepared == []
-    assert run.render(run.step(engine, 2)) == "wait blocked by #1"
+    assert works_on.queued_tasks(engine.tracker)[0] == [1, 2]          # the blocker first, whatever the queue's order
+    assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Wait("blocked by #1") and world.prepared == []
+    assert run.render(run.step(engine, Ref(engine.repository, 'task', str(2), ''))) == "wait blocked by #1"
     go(engine, 1, None)                                              # A's PR opens
-    assert run.step(engine, 2).decision == Step("take task")
+    assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Step("take task")
     go(engine, 2, "branch")
     assert {base for number, base in world.prepared if number == 2} == {"feat/sp-1/x"}
 
 
 def test_a_blocker_that_closes_before_the_task_starts_lets_it_start_from_the_base(tmp_path):
     world, engine = build(tmp_path)
-    assert run.step(engine, 2).decision == Wait("blocked by #1")
+    assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Wait("blocked by #1")
     world.states[1] = "closed"
     go(engine, 2, "branch")
     assert {base for number, base in world.prepared if number == 2} == {"main"}
@@ -218,7 +218,7 @@ def test_a_blocker_that_closes_before_the_task_starts_lets_it_start_from_the_bas
 def test_blockers_that_cannot_be_read_hold_the_task_with_the_reason(tmp_path):
     world, engine = build(tmp_path)
     world.unreadable = "a blocker of #2 is in another repository"
-    decision = run.step(engine, 2).decision
+    decision = run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision
     assert decision == Wait("blockers unreadable: a blocker of #2 is in another repository")
     assert world.prepared == []
 
@@ -226,7 +226,7 @@ def test_blockers_that_cannot_be_read_hold_the_task_with_the_reason(tmp_path):
 def test_a_task_is_not_held_when_wait_for_blockers_is_off(tmp_path):
     (tmp_path / "engine.toml").write_text("[skills]\nadapter = \"none\"\n[repository_defaults]\nwait_for_blockers = false\n")
     world, engine = build(tmp_path, loaded=settings.load(None, machine_file=tmp_path / "machine.toml"))
-    assert run.step(engine, 2).decision == Step("take task")
+    assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Step("take task")
 
 
 def test_the_shipped_setting_waits():
@@ -237,7 +237,7 @@ def test_a_task_is_not_stacked_when_the_setting_is_off(tmp_path):
     (tmp_path / "engine.toml").write_text("[skills]\nadapter = \"none\"\n[repository_defaults]\nstack_on_blockers = false\n")
     world, engine = build(tmp_path, loaded=settings.load(None, machine_file=tmp_path / "machine.toml"))
     go(engine, 1, None)
-    assert run.step(engine, 2).decision == Step("take task")        # no stacking, so no waiting for the blocker's PR either
+    assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Step("take task")        # no stacking, so no waiting for the blocker's PR either
     assert world.prs["feat/sp-1/x"].base == "main"
 
 
@@ -296,7 +296,7 @@ def test_a_split_is_asked_and_on_yes_made_in_the_tracker_and_the_task_ends(tmp_p
     assert outcome.decision == Step("split task") and world.created == [(1, "part one"), (1, "part two")]
     entry = [x for x in Journal(REPOSITORY, 1, tmp_path / "state").read() if x.get("step") == "split task"][0]
     assert entry["result"] == "ok" and entry["data"] == {"tasks": [100, 101]}
-    assert run.step(engine, 1).decision == End("split into sub-tasks")
+    assert run.step(engine, Ref(engine.repository, 'task', str(1), '')).decision == End("split into sub-tasks")
 
 
 def test_a_split_without_tasks_is_refused_and_creates_nothing(tmp_path):
@@ -318,21 +318,21 @@ def test_the_worker_is_told_the_shape_of_a_split(tmp_path):
 def test_dependency_order_puts_a_blocker_first_whatever_the_numbers():
     class T:
         def blockers(self, number): return {3: [7], 7: [], 5: [3]}[number]
-    assert daemon.dependency_order(T(), [3, 5, 7]) == [7, 3, 5]
-    assert daemon.dependency_order(T(), [5, 3]) == [3, 5]       # an outside blocker is not this epic's order
+    assert works_on.dependency_order(T(), [3, 5, 7]) == [7, 3, 5]
+    assert works_on.dependency_order(T(), [5, 3]) == [3, 5]       # an outside blocker is not this epic's order
 
 
 def test_a_cycle_is_left_out():
     class T:
         def blockers(self, number): return {1: [2], 2: [1], 3: []}[number]
-    assert daemon.dependency_order(T(), [1, 2, 3]) == [3]
+    assert works_on.dependency_order(T(), [1, 2, 3]) == [3]
 
 
 def test_an_epic_in_the_queue_is_its_open_tasks_and_not_itself(tmp_path):
     world, engine = build(tmp_path)
-    assert daemon.queued_tasks(engine.tracker) == ([1, 2], {9: [1, 2]})
+    assert works_on.queued_tasks(engine.tracker) == ([1, 2], {9: [1, 2]})
     world.states[1] = "closed"
-    assert daemon.queued_tasks(engine.tracker) == ([2], {9: [2]})
+    assert works_on.queued_tasks(engine.tracker) == ([2], {9: [2]})
 
 
 def test_the_daemon_knows_the_tasks_of_an_epic_and_the_owners_order_names_the_epic(tmp_path):

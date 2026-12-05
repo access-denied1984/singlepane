@@ -245,3 +245,52 @@ def test_a_stacked_task_starts_from_its_blockers_branch_and_counts_and_merges_th
     run(folder, "push", "origin", f"HEAD:refs/heads/{git.branch(blocker)}")
     assert git.base_ahead(git.branch(TASK), git.branch(blocker)) == 1
     assert git.merge_base(mine, git.branch(blocker)) == "merged" and (Path(mine) / "more.txt").exists()
+
+
+def test_worktree_makes_one_folder_per_branch_and_reuses_it(world, tmp_path):
+    repo, origin, git = world
+    folder = git.worktree("feat/x", str(tmp_path / "work" / "pr-1"), None)
+    assert Path(folder).is_dir() and run(folder, "branch", "--show-current") == "feat/x"
+    assert run(folder, "rev-parse", "HEAD") == run(repo, "rev-parse", "origin/master")      # from the remote's base when it has no such branch
+    again = git.worktree("feat/x", str(tmp_path / "work" / "other"), None)
+    assert again == folder and not (tmp_path / "work" / "other").exists()
+
+
+def test_worktree_starts_from_the_remote_branch_or_from_start(world, tmp_path):
+    repo, origin, git = world
+    run(repo, "checkout", "-q", "-b", "feat/y")
+    commit(repo, "y.txt")
+    run(repo, "push", "-q", "origin", "feat/y")
+    run(repo, "checkout", "-q", "master")
+    run(repo, "branch", "-D", "feat/y")
+    folder = git.worktree("feat/y", "pr-2", None)         # a relative folder is under the worktrees directory
+    assert folder == str(tmp_path / "work" / "pr-2") and (Path(folder) / "y.txt").exists()
+    assert not (Path(git.worktree("feat/z", "pr-3", "origin/master")) / "y.txt").exists()
+
+
+def fake_pull(repo, origin):
+    """A commit of `refs/pull/1/head` in the origin that no branch there holds, as GitHub keeps a fork's PR."""
+    run(repo, "checkout", "-q", "-b", "from-fork")
+    commit(repo, "fork.txt")
+    sha = run(repo, "rev-parse", "HEAD")
+    run(repo, "push", "-q", "origin", f"{sha}:refs/pull/1/head")
+    run(repo, "checkout", "-q", "master")
+    run(repo, "branch", "-D", "from-fork")
+    return sha
+
+
+def test_checkout_commit_gives_a_detached_worktree_at_the_commit(world, tmp_path):
+    repo, origin, git = world
+    sha = fake_pull(repo, origin)
+    folder = git.checkout_commit("pull/1/head", sha, str(tmp_path / "work" / "review-1"))
+    assert run(folder, "rev-parse", "HEAD") == sha and run(folder, "branch", "--show-current") == ""
+    assert (Path(folder) / "fork.txt").exists()
+    assert git.checkout_commit("pull/1/head", sha, folder) == folder       # repeated: the same
+
+
+def test_checkout_commit_refuses_a_commit_the_ref_does_not_hold(world, tmp_path):
+    repo, origin, git = world
+    fake_pull(repo, origin)
+    with pytest.raises(ValueError, match="0{40}"):
+        git.checkout_commit("pull/1/head", "0" * 40, str(tmp_path / "work" / "review-1"))
+    assert not (tmp_path / "work" / "review-1").exists()

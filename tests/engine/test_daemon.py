@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from singlepane import cli
-from singlepane.engine import daemon, inbox, run, settings
+from singlepane.engine import daemon, inbox, run, settings, works_on
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decide import Wait, Step
 from singlepane.engine.journal import Journal
@@ -141,7 +141,8 @@ class Machine:
     def connect(self, loaded, repository):
         return run.Engine(loaded, repository, self.tracker, self.host, self.git, self.agent, state=self.state)
 
-    def step(self, engine, number):
+    def step(self, engine, ref):
+        number = int(ref.id)
         self.calls.append(number)
         return self.behaviour(engine, number)
 
@@ -573,7 +574,7 @@ def test_a_queued_task_moves_to_the_merge_question_with_no_command(tmp_path, mon
             break
     assert world.created == 1 and world.status == "taken"          # the PR is open, nobody ran a command
     found.tick()
-    assert fakes.journal(tmp_path).read()[-1].get("asked") == "owner yes on merge" and not world.merged
+    assert [e["asked"] for e in fakes.journal(tmp_path).read() if "asked" in e][-1] == "owner yes on merge" and not world.merged
     assert [m["role"] for m in agent.started] == ["worker", "reviewer", "worker", "reviewer"]
 
 
@@ -583,7 +584,7 @@ def test_plain_queued_tasks_are_ordered_by_their_blockers(machine):
     for number in (1, 2, 3):
         machine.tracker.add(number)
     machine.tracker.blocks[1] = [3]
-    assert daemon.queued_tasks(machine.tracker)[0] == [2, 3, 1]
+    assert works_on.queued_tasks(machine.tracker)[0] == [2, 3, 1]
 
 
 def test_a_task_held_by_a_blocker_without_a_pr_takes_no_slot(machine):

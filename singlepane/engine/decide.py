@@ -261,7 +261,7 @@ def _fresh(workflow, step, entry, facts, journal):
                for fact, listed in workflow.per.items() if step in listed)
 
 
-def _waiting(workflow, decision):
+def waiting(workflow, decision):
     return isinstance(decision, Wait) and decision.step in {f"{step}: {fact}" for step, fact in workflow.waits.items()}
 
 
@@ -292,7 +292,7 @@ def decide(workflow, facts, journal):
     if last in state.done and state.done[last][1]:
         return End("done")                  # the round's last step is done: `per` facts apply only to a round not finished
     following = _next(workflow, state, facts, entries)
-    if facts.conflict and not _waiting(workflow, following):
+    if facts.conflict and not waiting(workflow, following):
         outcome = _conflict(workflow, state)
         if outcome:
             return outcome

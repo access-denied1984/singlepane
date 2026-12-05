@@ -157,7 +157,8 @@ rounds = 3
 [workflows.task]
 prefix = ""                                  # its references are bare numbers: `owner/name#12`; another workflow's start with its own prefix, e.g. `pr-`
 id_pattern = "[1-9][0-9]*"                   # what follows the prefix: the task's number
-starts_from = "tracker: queue"
+works_on = "task"                            # the registry entry its references are read through (how facts are read, what a role is told)
+starts_from = "tracker queue"                # where its references come from: a source that yields what it works on
 steps = ["take task", "branch", "merge base", "worker", "push", "reviewer", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task"]
 # `per.<fact>` are the steps whose result counts only for the value the fact had then: a change sends the workflow back to the first of them.
 # `head`: the head of the PR or remote branch; `commit`: the local HEAD of the worktree (a new local commit is pushed again); `threads`: the comments needing work.
