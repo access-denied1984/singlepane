@@ -768,7 +768,28 @@ function HistoryTab({ initial = {} }) {
 }
 
 // the limit windows, one header and six tabs: cards and their progress are on the Kanban board, questions to the owner on Corkboard
+// the engine's own page (the one the Mini App and `engine open` show), embedded; the address carries the token
+function EnginePage() {
+  const { data, isError, error } = useQuery({ queryKey: [ID, 'page'], queryFn: () => rest('/page'), staleTime: 60_000 })
+  if (isError) return jsx('div', { className: 'text-sm text-(--ui-text-secondary)', children: `Backend unreachable: ${error?.message ?? error}` })
+  if (!data) return jsx('div', { className: 'text-sm text-(--ui-text-tertiary)', children: 'loading…' })
+  if (!data.url) return jsx('div', { className: 'text-sm text-(--ui-text-secondary)', children: data.error ?? 'singlepane is offline' })
+  return jsx('iframe', { src: data.url, title: 'singlepane', className: 'h-full min-h-[40rem] w-full rounded-md border border-(--ui-stroke-secondary)' })
+}
+
+// the tab "old" holds the earlier page; removed in part 7
 function Page() {
+  const [top, setTop] = useState('page')
+  return jsxs('div', {
+    className: 'flex h-full flex-col gap-3 p-4',
+    children: [
+      jsx(Tabs, { tabs: [{ id: 'page', label: 'Singlepane' }, { id: 'old', label: 'old' }], value: top, onChange: setTop }),
+      top === 'page' ? jsx(EnginePage, {}) : jsx(OldPage, {})
+    ]
+  })
+}
+
+function OldPage() {
   const [tab, setTab] = useState('queue')
   const [project, setProject] = useState('')
   const tabs = [{ id: 'queue', label: 'Queue' }, { id: 'capacity', label: 'Capacity' }, { id: 'prs', label: 'Our PRs' },
