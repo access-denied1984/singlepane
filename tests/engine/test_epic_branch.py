@@ -12,7 +12,7 @@ import pytest
 from singlepane.engine import decide, epics, guard, run, settings, works_on
 from singlepane.engine.decide import Step, Wait, Workflow
 from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Facts, Pr, Task
+from singlepane.engine.ports import Comment, Facts, Pr, Task, Thread
 from singlepane.engine.refs import Ref
 from singlepane.engine.vocabulary import ENGINE_OWN
 from tests.engine import test_run as base
@@ -36,6 +36,7 @@ class Outside:
     closed: list = field(default_factory=list)
     bodies: list = field(default_factory=list)
     retargets: list = field(default_factory=list)
+    threads: list = field(default_factory=list)     # the unresolved threads of every PR
 
 
 class Tracker:
@@ -81,7 +82,7 @@ class Host:
     def default_branch(self): return "master"
     def me(self): return "me"
     def checks(self, head): return "passed"
-    def threads(self, pr): return []
+    def threads(self, pr): return list(self.w.threads)
     def open_prs(self): return []
 
     def open_pr(self, branch, base, title, body):
@@ -133,8 +134,26 @@ def workflow(name, steps, waits=None, on=None, per=None):
 
 PR_STEPS = ["branch", "merge base", "push", "open PR", "merge", "task status: done", "close task"]
 LOCAL_STEPS = ["branch", "merge base", "merge locally", "task status: done", "close task"]
-PR_FLOW = workflow("task", PR_STEPS, {"merge": ["earlier_members_pending"]}, per={"commit": ("push",)})
-LOCAL_FLOW = workflow("task local", LOCAL_STEPS, {"merge locally": ["earlier_members_pending"]})
+
+
+def _machine_with(loaded, line):
+    import tempfile
+    folder = Path(tempfile.mkdtemp(prefix="engine-test-"))
+    (folder / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.demo]\n{line}\n')
+    return folder / "machine.toml"
+
+
+def shipped(name, steps):
+    """The shipped table `name` cut down to `steps`: its waits, routes, limits and per-fact steps are the shipped ones."""
+    loaded = settings.load("demo", _machine_with(None, ""))
+    full = Workflow.from_settings(loaded, name, run.STEPS, "demo")
+    return Workflow(name, tuple(steps), full.on, {fact: tuple(s for s in listed if s in steps) for fact, listed in full.per.items()}, full.again_when,
+                    full.starts_when, full.waits, full.rounds, {s: full.passes[s] for s in steps}, full.conflict_rounds,
+                    {**ENGINE_OWN, **{s: run.STEPS[s] for s in steps if s in run.STEPS}})
+
+
+PR_FLOW = shipped("task", PR_STEPS)
+LOCAL_FLOW = shipped("task local", LOCAL_STEPS)
 
 
 class Harness:
@@ -249,6 +268,14 @@ def test_members_are_delivered_in_the_epics_order_whatever_order_they_are_ready_
     assert [m for m in merged if m.startswith("merge ")] == [f"merge {remote.w.prs[f'feat/sp-{n}/task-{n}']['number']}" for n in (13, 12, 11)]
 
 
+def test_unresolved_comments_hold_a_member_that_is_next_in_the_epics_order_through_the_shipped_waits(remote):
+    remote.deliver(11, ("merge", "ok"))
+    remote.w.threads = [Thread("t1", "a.py", 1, False, (Comment("c1", "someone", "fix it", "2026-01-01", False),))]
+    remote.deliver(12, ("merge: needs_work", None))                              # #12 is next, a comment needs work: the shipped waits hold it
+    remote.w.threads = []
+    assert remote.until(12, ("merge", "ok"))[-1] == ("merge", "ok")
+
+
 def test_an_epic_that_is_delivered_sends_its_members_to_the_target_and_their_prs_are_retargeted_with_the_closing_reference(remote):
     remote.deliver(13, ("open PR", "ok"))
     remote.epic_journal().append({"step": "merge", "result": "ok", "head": "x", "data": {"target": "master", "merged": "y"}, "source": "engine"})
@@ -337,13 +364,6 @@ def test_the_shipped_task_workflow_holds_the_merge_for_threads_and_for_earlier_m
     assert decide.waits_of(off, "demo", "task") == {"merge": ["earlier_members_pending"]}
 
 
-def _machine_with(loaded, line):
-    import tempfile
-    folder = Path(tempfile.mkdtemp(prefix="engine-test-"))
-    (folder / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.demo]\n{line}\n')
-    return folder / "machine.toml"
-
-
 def test_a_shipped_merge_waits_on_the_first_fact_that_is_true():
     loaded = settings.load("demo", _machine_with(None, ""))
     flow = Workflow.from_settings(loaded, "task local", run.STEPS, "demo")
@@ -364,9 +384,38 @@ def test_the_step_epic_branch_chooses_the_pair_makes_the_branch_and_is_skipped_o
     assert run.STEPS["epic branch"].skip_if == "epic_branch_ready"
 
 
-def test_the_shipped_tables_send_a_changed_delivery_back_to_merge_base():
-    loaded = settings.load("demo", _machine_with(None, ""))
-    for name, step in (("task", "merge"), ("task local", "merge locally")):
-        assert Workflow.from_settings(loaded, name, run.STEPS, "demo").on[f"{step}: changed"] == "merge base"
+def _entries(*pairs, head="h"):
+    return [{"step": step, "result": result, "head": head} for step, result in pairs]
+
+
+@pytest.mark.parametrize("name, delivering", (("task", "merge"), ("task local", "merge locally")))
+def test_a_changed_delivery_in_the_shipped_tables_goes_back_through_merge_base_reviewer_checks_and_the_yes(name, delivering):
+    flow = Workflow.from_settings(settings.load("demo", _machine_with(None, "")), name, run.STEPS, "demo")
+    facts = lambda head: Facts(task=Task(7, "t", "open", None), head=head, base="master", pr=None, checks="passed", closed=False)
+    base = [("take task", "ok"), ("branch", "ok"), ("merge base", "ok")]
+    if name == "task":
+        base = base + [("push", "ok"), ("open PR", "ok")]
+    entries = _entries(*base, ("worker", "done"), ("reviewer", "go"), ("checks", "passed"), ("owner yes on merge", "yes"), (delivering, "changed"))
+    assert decide.decide(flow, facts("h"), entries) == Step("merge base")
+    entries += _entries(("merge base", "ok"), head="h2")
+    again = [decide.decide(flow, facts("h2"), entries)]
+    again_steps = (("worker", "done"), ("push", "ok"), ("reviewer", "go"), ("checks", "passed"), ("open PR", "ok"), ("owner yes on merge", "yes"))
+    for step, result in (again_steps if name == "task" else [x for x in again_steps if x[0] in flow.steps]):
+        assert again[-1] == (Wait(step) if step == "owner yes on merge" else Step(step))   # the yes is an ask: the owner is waited for
+        entries += _entries((step, result), head="h2")
+        again.append(decide.decide(flow, facts("h2"), entries))
+    assert again[-1] == Step(delivering)
+
+
+def test_the_shipped_status_steps_are_skipped_for_a_task_delivered_into_an_epic_branch():
     for status in ("task status: done", "close task"):
         assert run.STEPS[status].skip_if == "in_epic_branch"
+
+
+def test_a_delivery_killed_after_its_head_reached_the_target_counts_the_epic_as_delivered(remote):
+    remote.step(11)
+    head = remote.git.branch_head("master", "local")
+    remote.epic_journal().append({"started": "merge", "head": "0" * 40})
+    assert epics.epic_delivered(remote.engine, 10, ("master", EPIC_BRANCH), False) is False
+    remote.epic_journal().append({"started": "merge", "head": head})
+    assert epics.epic_delivered(remote.engine, 10, ("master", EPIC_BRANCH), False) is True
