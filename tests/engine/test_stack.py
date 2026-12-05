@@ -247,11 +247,11 @@ def test_the_shipped_setting_stacks():
 # ---- decide
 
 def facts(**kw):
-    base = dict(task=Task(1, "t", "open", None), head="h1", base="main", pr=None, checks="none", task_closed=False)
+    base = dict(task=Task(1, "t", "open", None), head="h1", base="main", pr=None, checks="none", closed=False)
     return Facts(**{**base, **kw})
 
 
-WORKFLOW = Workflow.from_settings(LOADED, "task")
+WORKFLOW = Workflow.from_settings(LOADED, "task", run.STEPS)
 
 
 def e(step, result, head=None, source="role", **extra):

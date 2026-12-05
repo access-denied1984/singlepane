@@ -16,7 +16,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from . import agents, api_json, refs, run
-from .decide import ACTIONS, LIMIT, RETRY, Workflow
+from .decide import Workflow
+from .vocabulary import LIMIT, OWNER_ACTIONS, RETRY
 from .journal import NOTICES, Journal
 
 
@@ -47,7 +48,7 @@ class Item:
 
 
 def workflow_of(engine):
-    return engine.workflow or Workflow.from_settings(engine.loaded, "task")
+    return engine.workflow or Workflow.from_settings(engine.loaded, "task", run.STEPS, engine.repository)
 
 
 def open_ask(entries):
@@ -95,7 +96,7 @@ def own_options(workflow, asked):
 
 def actions_of(engine, workflow, asked):
     """The settings' `inbox.actions` that apply to this question (a retry needs a step of the workflow)."""
-    wanted = [a for a in engine.loaded.value("inbox.actions", []) if a in ACTIONS]
+    wanted = [a for a in engine.loaded.value("inbox.actions", []) if a in OWNER_ACTIONS]
     return [a for a in wanted if a != RETRY or step_of(asked) in workflow.steps]
 
 

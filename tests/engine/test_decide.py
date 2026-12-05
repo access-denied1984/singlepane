@@ -5,16 +5,16 @@ from dataclasses import replace
 import pytest
 
 from singlepane.engine import decide as decide_module
-from singlepane.engine import ports, settings
+from singlepane.engine import ports, run, settings, vocabulary
 from singlepane.engine.decide import Ask, End, Step, Wait, Workflow, decide
 from singlepane.engine.ports import Facts, Task
 
-WORKFLOW = Workflow.from_settings(settings.load(None, machine_file="/nonexistent/machine.toml"), "task")
+WORKFLOW = Workflow.from_settings(settings.load(None, machine_file="/nonexistent/machine.toml"), "task", run.STEPS)
 ROUND_LIMIT = {"one more round": "worker", "accept": "checks", "stop": "end"}
 
 
 def facts(**kw):
-    base = dict(task=Task(1, "a task", "open", None), head="h1", base="master", pr=None, checks="none", task_closed=False)
+    base = dict(task=Task(1, "a task", "open", None), head="h1", base="master", pr=None, checks="none", closed=False)
     return Facts(**{**base, **kw})
 
 
@@ -95,18 +95,18 @@ CASES = {
         CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1"),
                    e("task status: done", "ok", "h1")], Step("close task")),
     "closed by its PR's merge: the status is set": (
-        facts(task_closed=True, **PR),
+        facts(closed=True, **PR),
         CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1")], Step("task status: done")),
     "closed by its PR's merge: the task is closed": (
-        facts(task_closed=True, **PR),
+        facts(closed=True, **PR),
         CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1"),
                    e("task status: done", "ok", "h1")], Step("close task")),
     "closed by its PR's merge: all steps done": (
-        facts(task_closed=True, **PR),
+        facts(closed=True, **PR),
         CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1"),
                    e("task status: done", "ok", "h1"), e("close task", "ok", "h1")], End("done")),
-    "task closed": (facts(task_closed=True), [], End("task closed")),
-    "task closed beats a pending step": (facts(task_closed=True), EARLY, End("task closed")),
+    "task closed": (facts(closed=True), [], End("task closed")),
+    "task closed beats a pending step": (facts(closed=True), EARLY, End("task closed")),
 }
 
 
@@ -215,7 +215,7 @@ def test_the_conflict_route_and_per_head_are_settings_not_code():
 def test_there_is_one_facts_and_it_is_the_one_of_ports():
     assert decide_module.Facts is ports.Facts
     assert ports.Facts(task=Task(1, "t", "open", None), head=None, base="m", pr=None, checks="none",
-                       task_closed=False).conflict is False
+                       closed=False).conflict is False
 
 
 def route_of(workflow, route):
@@ -266,3 +266,89 @@ def test_a_merge_base_limit_route_that_is_a_step_is_followed_not_asked():
     workflow = replace(WORKFLOW, on={**WORKFLOW.on, "base conflict": "merge base", "merge base: round limit": "worker"},
                        rounds={**WORKFLOW.rounds, "merge base": 3})
     assert decide(workflow, facts(conflict=True), EARLY[:1] + MERGES) == Step("worker")
+
+
+# ---- the step registry: decide names no step
+
+NAMES = ("owner yes on merge", "open PR", "checks", "merge base", "merge", "retarget", "split task", "base conflict",
+         "round limit", "retry", "stop")
+
+
+@pytest.mark.parametrize("module", [decide_module, settings])
+def test_decide_and_settings_hold_no_step_event_or_action_name(module):
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(module))
+    docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                  if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body
+                  and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+    found = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+             and id(node) not in docstrings}
+    assert found.isdisjoint(NAMES), sorted(found & set(NAMES))
+
+
+def test_the_vocabulary_holds_the_engines_own_words():
+    assert {"retarget", "split task", "cleanup"} <= {n for n, s in vocabulary.ENGINE_OWN.items() if s.engine_own}
+    assert vocabulary.EVENTS == {"base conflict": "conflict", "round limit": None}
+    assert vocabulary.OWNER_ACTIONS == ("retry", "stop")
+
+
+RENAMED = {"open PR": "open request", "owner yes on merge": "approve", "checks": "ci", "merge base": "sync", "merge": "ship"}
+
+
+def renamed(text):
+    if not isinstance(text, str):
+        return text
+    for old, new in RENAMED.items():
+        if text == old or text.startswith(old + ":"):
+            return new + text[len(old):]
+    return text
+
+
+def rename_route(route):
+    return {"ask": {k: renamed(v) for k, v in route["ask"].items()}} if isinstance(route, dict) else renamed(route)
+
+
+def renamed_workflow():
+    specs = {**{renamed(n): s for n, s in run.STEPS.items() if n in RENAMED},
+             **{n: s for n, s in run.STEPS.items() if n not in RENAMED}}
+    specs["open request"] = run.StepSpec("codehost", skip_if="pr")
+    specs["approve"] = run.StepSpec("ask", auto_yes="merge_without_owner")
+    specs["ci"] = run.StepSpec("codehost", wait_while="checks_pending")
+    specs["sync"] = run.StepSpec("git", redo_while="base_ahead", until="ship")
+    specs["ship"] = run.StepSpec("codehost", final=True)
+    return replace(WORKFLOW, steps=tuple(renamed(s) for s in WORKFLOW.steps), per_head=tuple(renamed(s) for s in WORKFLOW.per_head),
+                   on={renamed(k): rename_route(v) for k, v in WORKFLOW.on.items()},
+                   rounds={renamed(k): v for k, v in WORKFLOW.rounds.items()},
+                   passes={renamed(k): v for k, v in WORKFLOW.passes.items()}, specs=specs)
+
+
+def rename_decision(decision):
+    if isinstance(decision, Ask):
+        return Ask(renamed(decision.step), {k: renamed(v) for k, v in decision.options.items()})
+    if isinstance(decision, (Step, Wait)):
+        return type(decision)(renamed(decision.name if isinstance(decision, Step) else decision.step))
+    return decision
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_a_workflow_with_renamed_steps_decides_as_the_shipped_one(name):
+    given, journal, expected = CASES[name]
+    renamed_journal = [{**entry, "step": renamed(entry["step"])} if "step" in entry else entry for entry in journal]
+    expected = rename_decision(expected)
+    if isinstance(expected, End):
+        expected = End(renamed(expected.reason))
+    assert decide(renamed_workflow(), given, renamed_journal) == expected
+
+
+def test_a_final_step_named_ship_keeps_a_closed_tasks_later_steps_running():
+    flow = Workflow("w", ("ship", "after"), passes={"ship": frozenset({"ok"}), "after": frozenset({"ok"})},
+                    specs={"ship": run.StepSpec("codehost", final=True), "after": run.StepSpec("tracker")})
+    assert decide(flow, facts(closed=True), [e("ship", "ok")]) == Step("after")
+    assert decide(flow, facts(closed=True), []) == End("task closed")
+    plain = replace(flow, specs={"ship": run.StepSpec("codehost"), "after": run.StepSpec("tracker")})
+    assert decide(plain, facts(closed=True), [e("ship", "ok")]) == End("task closed")
+
+
+def test_checks_pending_is_a_property_of_the_facts():
+    assert facts(checks="pending").checks_pending and not facts(checks="passed").checks_pending

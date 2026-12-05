@@ -73,11 +73,15 @@ class Facts:
     base: str                   # the PR's base branch, else the repository's
     pr: int | None              # the PR's number
     checks: str                 # one of CHECKS, for `head`
-    task_closed: bool
+    closed: bool                # the task is closed
     base_ahead: int = 0         # commits the base has that the branch has not (0 without git or branch)
     conflict: bool = False      # the branch's worktree holds an unfinished base merge with conflicts
     wanted: str = ""            # the base the task should be on now: its blocker's branch while that has an open PR, else the repository's ("": not read)
     blocked: tuple = ()         # what holds the task back: the open blockers with no open PR (numbers), or why they cannot be read (text)
+
+    @property
+    def checks_pending(self) -> bool:
+        return self.checks == "pending"
 
 
 class NotifyError(Exception):
@@ -169,6 +173,6 @@ def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, 
     own = pr.base if pr else wanted
     return Facts(task=task, head=head, base=own,
                  pr=pr.number if pr else None, checks=host.checks(head) if head and host_checks else "none",
-                 task_closed=task.state == "closed",
+                 closed=task.state == "closed",
                  base_ahead=git.base_ahead(branch, own) if git and branch else 0,
                  conflict=git.conflict(branch) if git and branch else False, wanted=wanted, blocked=blocked)
