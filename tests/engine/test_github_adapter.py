@@ -600,3 +600,111 @@ def test_me_without_a_login_is_an_error():
     host, _ = sandbox(None, {("GET", f"{API}/user"): (200, {})})
     with pytest.raises(github.GitHubError):
         host.me()
+
+
+# ---- replies and resolving (recorded in the sandbox, PR #21: reply_review, reply_conversation, resolve)
+
+from singlepane.engine import guard      # noqa: E402
+
+MARKER = "<!-- singlepane o/r#pr-21 reply in threads 1 T -->"
+FIRST_THREAD, SECOND_THREAD = "PRRT_kwDOV0xIv87AHO09", "PRRT_kwDOV0xIv87AHO16"
+FIRST_COMMENT = 4811483217
+ME = {("GET", f"{API}/user"): (200, fixture("user"))}
+REVIEW_REPLY = ("POST", f"{API}/repos/{SANDBOX}/pulls/21/comments/{FIRST_COMMENT}/replies")
+CONVERSATION_REPLY = ("POST", f"{API}/repos/{SANDBOX}/issues/21/comments")
+COMMENTS = ("GET", f"{API}/repos/{SANDBOX}/issues/21/comments?per_page=100")
+
+
+def posts(replay):
+    return [(m, u, b) for m, u, b in replay.writes if u != GRAPHQL]
+
+
+def mutations(replay):
+    return [b for m, u, b in replay.writes if u == GRAPHQL and "resolveReviewThread" in b["query"]]
+
+
+def test_a_reply_in_a_review_thread_goes_to_the_replies_of_its_first_comment_and_returns_the_new_id():
+    host, replay = sandbox(recorded_graphql, {**ME, REVIEW_REPLY: (201, fixture("reply_review"))})
+    assert host.reply(21, FIRST_THREAD, "done", MARKER) == str(fixture("reply_review")["id"])
+    ((method, url, body),) = posts(replay)
+    assert (method, url) == REVIEW_REPLY and body["body"] == f"done\n\n{MARKER}"
+
+
+def test_a_reply_in_the_conversation_is_a_comment_of_the_pr():
+    host, replay = sandbox(recorded_graphql, {**ME, CONVERSATION_REPLY: (201, fixture("reply_conversation"))})
+    assert host.reply(21, "conversation", "done", MARKER) == str(fixture("reply_conversation")["id"])
+    ((method, url, body),) = posts(replay)
+    assert (method, url) == CONVERSATION_REPLY and body["body"].endswith(MARKER)
+
+
+def conversation_with(body, login="access-denied1984"):
+    rows = fixture("issue_comments") + [{**fixture("issue_comments")[0], "id": 9000000000, "body": body, "user": {"login": login, "type": "User"}}]
+    return {COMMENTS: (200, rows)}
+
+
+def test_my_comment_holding_the_marker_is_returned_without_a_post():
+    host, replay = sandbox(recorded_graphql, {**ME, **conversation_with(f"done\n\n{MARKER}")})
+    assert host.reply(21, "conversation", "done", MARKER) == "9000000000"
+    assert posts(replay) == []
+
+
+def test_my_comment_with_the_same_text_but_no_marker_is_not_a_reply_already_posted():
+    host, replay = sandbox(recorded_graphql, {**ME, **conversation_with("done"), CONVERSATION_REPLY: (201, fixture("reply_conversation"))})
+    assert host.reply(21, "conversation", "done", MARKER) == str(fixture("reply_conversation")["id"])
+    assert len(posts(replay)) == 1
+
+
+def test_someone_elses_comment_holding_the_marker_does_not_count():
+    host, replay = sandbox(recorded_graphql, {**ME, **conversation_with(f"x {MARKER}", "other"),
+                                              CONVERSATION_REPLY: (201, fixture("reply_conversation"))})
+    host.reply(21, "conversation", "done", MARKER)
+    assert len(posts(replay)) == 1
+
+
+def test_a_reply_whose_post_failed_unsure_is_found_by_its_marker_instead_of_posted_twice():
+    state = {"n": 0}
+
+    def comments(_):
+        state["n"] += 1
+        return 200, (fixture("issue_comments") if state["n"] == 1 else conversation_with(f"done\n\n{MARKER}")[COMMENTS][1])
+    host, replay = sandbox(recorded_graphql, {**ME, COMMENTS: (200, comments), CONVERSATION_REPLY: (502, {"message": "x"})})
+    assert host.reply(21, "conversation", "done", MARKER) == "9000000000"
+    assert len(posts(replay)) == 1
+
+
+def test_a_reply_to_a_thread_the_pr_does_not_have_is_refused_before_any_post():
+    host, replay = sandbox(recorded_graphql, ME)
+    with pytest.raises(ValueError, match="PRRT_nope"):
+        host.reply(21, "PRRT_nope", "done", MARKER)
+    assert posts(replay) == []
+
+
+def test_resolve_calls_the_mutation_and_says_so():
+    def graphql(v):
+        return (200, fixture("resolve")) if "threadId" in v else recorded_graphql(v)
+    host, replay = sandbox(graphql)
+    assert host.resolve(21, FIRST_THREAD) is True
+    assert [m["variables"]["threadId"] for m in mutations(replay)] == [FIRST_THREAD]
+
+
+def test_resolve_on_a_resolved_thread_is_false_and_makes_no_call():
+    host, replay = sandbox(recorded_graphql)
+    assert host.resolve(21, SECOND_THREAD) is False
+    assert mutations(replay) == []
+
+
+def test_the_conversation_cannot_be_resolved_and_an_unknown_thread_is_refused():
+    host, replay = sandbox(recorded_graphql)
+    for thread in ("conversation", "PRRT_nope"):
+        with pytest.raises(ValueError):
+            host.resolve(21, thread)
+    assert mutations(replay) == []
+
+
+def test_the_guard_refuses_a_reply_with_a_forbidden_word_and_makes_no_call():
+    host, replay = sandbox(recorded_graphql, {**ME, REVIEW_REPLY: (201, fixture("reply_review"))})
+    wrapped = guard.Host(host, guard.Guard(lambda: ["quuxbert"]))
+    with pytest.raises(guard.Forbidden):
+        wrapped.reply(21, FIRST_THREAD, "fixed the Quuxbert case", MARKER)
+    assert replay.seen == []
+    assert wrapped.reply(21, FIRST_THREAD, "fixed", MARKER)          # a clean text goes through
