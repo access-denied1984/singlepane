@@ -17,7 +17,9 @@ Replay rules:
   `waits` (step -> Facts attribute) holds a step back while the attribute is truthy;
 - a result that `on` routes (`"reviewer: no_go" = "worker"`) sends the workflow back to that step: it and every later step
   are undone; a route forward marks the step done; `end` ends the workflow;
-- a result that passes nothing and routes nowhere (`escalate`, an owner's `no`) is a question for the owner;
+- a result that passes nothing and routes nowhere (`escalate`, `ask_owner`, an owner's `no`) is a question for the owner,
+  and so is an `asked` entry of the daemon or the guard (a forbidden word, "gave up"): while a question is open nothing
+  else runs, whatever the facts do (base ahead, conflict, new head), until the owner answers or acts (a failed run is no question yet: a base conflict may start it again);
 - the base moving on (`facts.base_ahead`) undoes `merge base` until the `merge` step is done: it is merged in again by
   the engine itself (an agent only on a conflict), the new head then sends a `per_head` step back;
 - a task whose blocker has no open PR to stack on, or cannot be read (`facts.blocked`), waits (`blocked by #N`) before its first step; one whose PR is not on the
@@ -33,7 +35,8 @@ from dataclasses import dataclass, field
 
 from .ports import Facts
 from .settings import END
-from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, StepSpec, own
+from .agent import FAILED
+from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, StepSpec, own
 
 NOTHING = "nothing to do"       # the end of a workflow whose `starts_when` does not hold at its first round
 
@@ -275,6 +278,10 @@ def decide(workflow, facts, journal):
         return End(state.end)
     if state.question:
         return state.question
+    if asked := _held(journal):
+        return asked
+    if open_step := next((s for s in workflow.steps if _unanswered(workflow, facts, state, entries, s)), None):
+        return Ask(open_step, {})
     if state.effect:
         return Step(state.effect)
     if facts.blocked and not any("step" in e or "started" in e for e in entries):
@@ -299,7 +306,7 @@ def _next(workflow, state, facts, entries):
             return Step(step)               # the base moved on: merged in again, until the task's PR is merged
         if found and _fresh(workflow, step, found[0], facts, entries):
             if not found[1]:
-                return Ask(step, {})
+                return Ask(step, {})            # a failed run: the base conflict above may have started it again
             continue
         if spec.skip_if and getattr(facts, spec.skip_if):
             continue
@@ -309,6 +316,23 @@ def _next(workflow, state, facts, entries):
             return Wait(step)
         return Step(step)
     return End("done")
+
+
+def _unanswered(workflow, facts, state, entries, step):
+    """A step whose latest result passes nothing and routes nowhere and is not a failed run: a question for the owner while
+    that result stands, whatever the facts became since (a new head does not take the question back)."""
+    found = state.done.get(step)
+    return bool(found) and not found[1] and found[0].get("result") != FAILED
+
+
+def _held(journal):
+    """The question of the daemon or the guard (an `asked` entry) that no step or start has followed since, else None."""
+    for entry in reversed(journal):
+        if "step" in entry or "started" in entry:
+            return None
+        if "asked" in entry:
+            return Ask(entry["asked"], dict(entry.get("options") or {})) if entry.get("source") in HELD else None
+    return None
 
 
 def _conflict(workflow, state):
