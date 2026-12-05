@@ -37,6 +37,39 @@ class Inline:
         return future
 
 
+class Held:
+    """A pool that keeps each step running until the test lets it end."""
+
+    def __init__(self):
+        self.waiting = []
+
+    def submit(self, function, *args):
+        from concurrent.futures import Future
+        future = Future()
+        self.waiting.append((future, function, args))
+        return future
+
+    def release(self):
+        waiting, self.waiting = self.waiting, []
+        for future, function, args in waiting:
+            future.set_result(function(*args))
+
+
+class FakeCheckout:
+    """The checkout the daemon runs from: its commit, and an update that may be refused."""
+
+    def __init__(self, head="c1"):
+        self.commit, self.refused, self.updates = head, None, []
+
+    def head(self):
+        return self.commit
+
+    def update(self, remote, base):
+        self.updates.append((remote, base))
+        if self.refused:
+            raise daemon.CannotUpdate(self.refused)
+
+
 class FakeAgent:
     def __init__(self):
         self.state = {}
@@ -67,8 +100,10 @@ class FakeTracker:
 
 
 class FakeHost:
+    heads = {}                          # branch -> head, for the branches a test moves
+
     def pr_for_branch(self, branch): return None
-    def branch_head(self, branch): return None
+    def branch_head(self, branch): return self.heads.get(branch)
     def default_branch(self): return "main"
     def checks(self, head): return "none"
 
@@ -126,7 +161,8 @@ class Machine:
         return Outcome(Step("worker"), "started")
 
     def daemon(self, **options):
-        found = daemon.Daemon(self.machine, state=self.state, connect=self.connect, step=self.step, pool=Inline(),
+        options.setdefault("pool", Inline())
+        found = daemon.Daemon(self.machine, state=self.state, connect=self.connect, step=self.step,
                               clock=lambda: self.time, now=lambda: self.clock_now, log=lambda text: None, **options)
         return found
 
@@ -578,3 +614,116 @@ def test_wait_for_blockers_off_starts_a_held_task(machine):
     machine.tracker.blocks[1] = [9]
     machine.daemon().tick()
     assert machine.calls == [1]
+
+
+# ---- the restart on new code
+
+CODE = '[daemon]\ncode_repository = "demo"\n'
+
+
+def moving(machine, text=CODE, **options):
+    """A daemon whose code is at `c1` while the base of `code_repository` is at `c1`; the test moves it."""
+    machine.set(text + "[queue]\nparallel = 1\n")
+    machine.host.heads = {"main": "c1"}
+    machine.checkout = FakeCheckout("c1")
+    return machine.daemon(checkout=machine.checkout, **options)
+
+
+def test_a_moved_base_stops_new_steps_waits_for_the_running_one_and_exits_75(machine):
+    pool = Held()
+    found = moving(machine, pool=pool)
+    machine.tracker.add(1)
+    machine.tracker.add(2)
+    found.tick()
+    assert machine.calls == []                      # held: the step of task 1 runs
+    machine.host.heads["main"] = "c2"
+    machine.time += 61
+    found.tick()
+    assert found.exit_code is None and not machine.checkout.updates     # a step still runs: wait for it
+    pool.release()
+    found.tick()
+    assert machine.calls == [1] and 2 not in machine.calls               # nothing new started
+    assert found.exit_code == daemon.RESTART_CODE == 75
+    assert machine.checkout.updates == [("origin", "main")]              # fast-forwarded before the exit
+
+
+def test_a_checkout_that_cannot_fast_forward_is_an_inbox_entry_and_no_restart(machine):
+    found = moving(machine)
+    machine.checkout.refused = "diverged"
+    machine.host.heads["main"] = "c2"
+    machine.time += 61
+    found.tick()
+    found.tick()
+    assert found.exit_code is None
+    entries = Journal(REPOSITORY, 0, machine.state).read()
+    assert [e["asked"] for e in entries if "asked" in e] == ["daemon: cannot update"]       # once, not at every poll
+    assert "diverged" in entries[0]["reason"]
+    items = inbox.listing(machine.state, lambda repository: None)
+    assert [(i.reference, i.step) for i in items] == [("demo#0", "daemon: cannot update")]
+
+
+def test_restart_on_update_false_does_nothing(machine):
+    found = moving(machine, CODE + "restart_on_update = false\n")
+    machine.host.heads["main"] = "c2"
+    machine.time += 61
+    machine.tracker.add(1)
+    found.tick()
+    assert found.exit_code is None and machine.calls == [1] and not machine.checkout.updates
+
+
+def test_without_code_repository_nothing_happens(machine):
+    found = moving(machine, "")
+    machine.host.heads["main"] = "c2"
+    machine.time += 61
+    found.tick()
+    assert found.exit_code is None and not machine.checkout.updates
+
+
+def test_a_base_equal_to_the_start_commit_changes_nothing(machine):
+    found = moving(machine)
+    machine.time += 61
+    found.tick()
+    assert found.exit_code is None and not machine.checkout.updates
+
+
+def test_a_package_not_in_a_git_checkout_is_logged_and_never_restarts(machine):
+    machine.set(CODE)
+    machine.host.heads = {"main": "c2"}
+    found = machine.daemon(checkout=FakeCheckout(None))
+    found.tick()
+    assert found.exit_code is None
+
+
+def test_the_unit_restarts_the_service_on_the_restart_code():
+    text = daemon.unit_text(Path("/home/x/machine.toml"), python="/usr/bin/python3", path="/usr/bin")
+    assert "RestartForceExitStatus=75" in text
+
+
+def test_the_checkout_fast_forwards_a_real_repository(tmp_path):
+    def git(where, *args):
+        return subprocess.run(["git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    origin, mine = tmp_path / "origin", tmp_path / "mine"
+    origin.mkdir()
+    git(origin, "init", "-b", "main")
+    (origin / "a").write_text("1")
+    (origin / "__init__.py").write_text("")       # the package's own file, tracked
+    git(origin, "add", "a", "__init__.py")
+    git(origin, "commit", "-m", "one")
+    subprocess.run(["git", "clone", str(origin), str(mine)], check=True, capture_output=True)
+    checkout = daemon.Checkout(mine)
+    first = checkout.head()
+    assert first == git(origin, "rev-parse", "HEAD")
+    (origin / "a").write_text("2")
+    git(origin, "commit", "-am", "two")
+    checkout.update("origin", "main")
+    assert checkout.head() == git(origin, "rev-parse", "HEAD") != first
+    (mine / "a").write_text("dirty")
+    git(origin, "commit", "--allow-empty", "-m", "three")
+    with pytest.raises(daemon.CannotUpdate):
+        checkout.update("origin", "main")
+    git(mine, "checkout", "--", "a")
+    git(mine, "commit", "--allow-empty", "-m", "mine")
+    with pytest.raises(daemon.CannotUpdate):                # diverged
+        checkout.update("origin", "main")
+    assert daemon.Checkout(tmp_path).head() is None         # not a checkout

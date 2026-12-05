@@ -23,11 +23,12 @@ class Journal:
         self.path = self.path / "journal" / repository / f"{task}.jsonl"
 
     @staticmethod
-    def tasks(root=None):
-        """`[(repository, task)]` of every journal under `root`: the repository's name may hold a slash."""
+    def tasks(root=None, notices=False):
+        """`[(repository, task)]` of every journal under `root`: the repository's name may hold a slash. Journal 0 of a
+        repository is the daemon's own notices (no task): listed only with `notices`."""
         base = (Path(root) if root is not None else state_root()) / "journal"
         return sorted((str(file.parent.relative_to(base)), int(file.stem)) for file in base.rglob("*.jsonl")
-                      if file.stem.isdigit())
+                      if file.stem.isdigit() and (notices or int(file.stem) > 0))
 
     def append(self, entry):
         """Add one entry (a dict) at the end; returns it with its time."""

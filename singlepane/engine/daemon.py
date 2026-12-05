@@ -25,6 +25,13 @@ An epic in the tracker's queue (a task with sub-tasks: `Tracker.epic_tasks`) is 
 ties by number); the epic itself is no task of the queue, and `queue.order` naming it places its tasks. A task waits while a blocker
 has no open PR to stack on (`decide`), so the order of an epic is kept by the facts, not by the order of the steps.
 
+The daemon runs the code of its own checkout (`daemon.code_repository`: the repository whose base it runs from; unset = off).
+It reads the checkout's commit at start, and at each poll the base head of that repository through the code host. When the
+head differs and `daemon.restart_on_update` is on, no new step starts; once the running steps have ended (agents are not
+waited for: they run on and are found again by their handles) the checkout is fast-forwarded to the base (`git fetch`, then
+`git merge --ff-only`; a dirty or diverged checkout is the inbox entry `daemon: cannot update` of the journal `<repository>#0`,
+and no restart) and the daemon exits with code 75, which the unit (`RestartForceExitStatus=75`) starts again.
+
 A task whose step fails (is refused, or raises) `daemon.failures` times in a row gets one inbox entry (`<step>: gave up`,
 options retry and stop) and no more tries; before that, a failure is tried again at the next poll, not at once.
 """
@@ -32,6 +39,7 @@ import fcntl
 import os
 import re
 import shlex
+import subprocess
 import signal
 import sys
 import threading
@@ -51,6 +59,8 @@ from .journal import Journal, state_root
 
 UNIT = "singlepane-engine.service"
 GAVE_UP = "gave up"
+RESTART_CODE = 75           # the daemon's exit when its code moved: `RestartForceExitStatus=75` of the unit starts it again
+NOT_UPDATED = "daemon: cannot update"
 STEPS_AT_MOST = 1000        # one tick never loops longer than this (a step that always leads to another)
 
 
@@ -206,6 +216,40 @@ def agent_running(engine, entries):
     return False
 
 
+# ---- the daemon's own code
+
+class CannotUpdate(Exception):
+    """The checkout cannot be fast-forwarded (dirty, diverged, or git failed); the message says why."""
+
+
+class Checkout:
+    """The git checkout the daemon's code runs from."""
+
+    def __init__(self, folder=None):
+        self.folder = Path(folder) if folder is not None else Path(__file__).resolve().parents[1]
+
+    def git(self, *args):
+        found = subprocess.run(["git", "-C", str(self.folder), *args], capture_output=True, text=True)
+        if found.returncode:
+            raise CannotUpdate((found.stderr or found.stdout).strip() or f"git {args[0]} failed")
+        return found.stdout.strip()
+
+    def head(self):
+        """The commit of the code, or None when the package is not run from a git checkout (an installed wheel)."""
+        try:
+            self.git("ls-files", "--error-unmatch", "__init__.py")        # the folder's own files are tracked
+            return self.git("rev-parse", "HEAD")
+        except (CannotUpdate, OSError):
+            return None
+
+    def update(self, remote, base):
+        """Fast-forward to `<remote>/<base>`; CannotUpdate on a dirty or diverged checkout."""
+        if self.git("status", "--porcelain", "--untracked-files=no"):
+            raise CannotUpdate("the checkout has uncommitted changes")
+        self.git("fetch", remote, base)
+        self.git("merge", "--ff-only", "FETCH_HEAD")
+
+
 # ---- the daemon
 
 @dataclass
@@ -219,7 +263,7 @@ class Known:
 
 class Daemon:
     def __init__(self, machine_file, *, state=None, connect=run.connect, step=run.step, pool=None, clock=time.time,
-                 now=datetime.now, log=print, load=settings.load):
+                 now=datetime.now, log=print, load=settings.load, checkout=None):
         self.machine_file, self.state, self.connect, self.step = Path(machine_file), state, connect, step
         self.pool = pool or ThreadPoolExecutor(max_workers=32)
         self.clock, self.now, self.log, self.load = clock, now, log, load
@@ -232,6 +276,11 @@ class Daemon:
         self.next_safety = self.clock() + self.loaded.value("daemon.safety_interval")
         self.seen = self.signature()
         self.kick = threading.Event()
+        self.checkout = checkout or Checkout()
+        self.started_at = self.checkout.head()      # the commit of the code this daemon runs
+        self.moved_to = None                        # the base head the code must be brought to: no new step starts
+        self.failed_for = None                      # the base head the update was refused for (the entry is written once)
+        self.exit_code = None
 
     # settings
 
@@ -312,7 +361,60 @@ class Daemon:
 
     # the changes
 
+    def code_base(self):
+        """`(repository, base, remote)` of the code the daemon runs from, or None when the restart is off."""
+        repository = self.value("daemon.code_repository")
+        if not repository or not self.value("daemon.restart_on_update"):
+            return None
+        if self.started_at is None:
+            return None
+        base = self.loaded.value(f"repositories.{repository}.base")
+        return repository, base, self.loaded.repository_value(repository, "remote")
+
+    def look_at_code(self):
+        """Read the base head of `code_repository`; when it differs from the commit the code started at, stop dispatching."""
+        found = self.code_base()
+        if found is None:
+            return
+        repository, base, remote = found
+        engine = self.engine(repository)
+        if engine is None:
+            return
+        try:
+            base = base or engine.host.default_branch()
+            head = engine.host.branch_head(base)
+        except Exception as error:          # the host may fail in any way: the next poll looks again
+            self.log(f"engine: {repository}: the code's base could not be read: {error}")
+            return
+        if head and head != self.started_at and head != self.moved_to:
+            self.log(f"the code of {repository} moved to {head[:12]}: no new step starts; restarting when the running steps end")
+        self.moved_to = head if head and head != self.started_at else None
+
+    def update_code(self):
+        """With no step running and the code moved: fast-forward the checkout and ask to exit with `RESTART_CODE`."""
+        repository, base, remote = self.code_base() or (None, None, None)
+        if repository is None or self.moved_to is None or self.busy:
+            return
+        engine = self.engine(repository)
+        try:
+            self.checkout.update(remote, base or engine.host.default_branch())
+        except CannotUpdate as error:
+            if self.failed_for != self.moved_to:
+                self.failed_for = self.moved_to
+                self.log(f"engine: {NOT_UPDATED}: {error}")
+                Journal(repository, 0, engine.state).append(
+                    {"asked": NOT_UPDATED, "options": {}, "head": self.moved_to, "reason": str(error), "source": "daemon"})
+            self.moved_to = None            # no restart: dispatching goes on until the base moves again
+            return
+        notices = Journal(repository, 0, engine.state)
+        if inbox.open_ask(notices.read()):          # an earlier refusal is over
+            notices.append({"step": "daemon", "result": "updated", "head": self.moved_to, "source": "daemon"})
+        self.log(f"the code is at {self.moved_to[:12]}: exiting with {RESTART_CODE} to start again on it")
+        self.exit_code = RESTART_CODE
+        self.kick.set()
+
     def poll(self):
+        self.look_at_code()
         for repository, engine in self.engines().items():
             try:
                 self.poll_repository(repository, engine)
@@ -388,7 +490,7 @@ class Daemon:
     def dispatch(self):
         """Start the steps the queue lets start now; how many were started."""
         slots = self.value("queue.parallel") - len(set(self.busy) | self.flying)
-        allowed = self.may_start()
+        allowed = self.may_start() and self.moved_to is None
         for reference in [r for r in self.woken if r in self.flying]:
             del self.woken[reference]       # its agent runs: the step would only wait
         entries = {}
@@ -496,6 +598,7 @@ class Daemon:
             self.harvest()
             if not self.dispatch():
                 break
+        self.update_code()
 
     def serve(self, stop):
         server = api.Server(self, self.loaded)
@@ -504,7 +607,7 @@ class Daemon:
         except OSError as error:        # the API is not the daemon's work: a taken port must not stop the queue
             self.log(f"engine: the API is not started: {error}")
             server = None
-        while not stop.is_set():
+        while not stop.is_set() and self.exit_code is None:
             try:
                 self.tick()
             except Exception as error:      # the daemon outlives any one failing pass
@@ -527,7 +630,7 @@ def unit_text(machine_file, python=None, path=None):
     return "\n".join([
         "[Unit]", "Description=singlepane engine daemon: keeps the queue and moves workflows on", "After=network-online.target", "",
         "[Service]", "Type=simple", f"Environment=PATH={path}", f"ExecStart={command.replace('%', '%%')}",
-        "Restart=on-failure", "RestartSec=10", "KillMode=process", "",
+        "Restart=on-failure", "RestartForceExitStatus=75", "RestartSec=10", "KillMode=process", "",
         "[Install]", "WantedBy=default.target", ""])
 
 
@@ -545,7 +648,8 @@ def install(machine_file, directory=None):
 
 
 def run_daemon(machine_file, log=print):
-    """Serve in the foreground until SIGTERM or SIGINT; AlreadyRunning when another daemon holds the lock."""
+    """Serve in the foreground until SIGTERM or SIGINT, or until the code moved; the exit code (0, or `RESTART_CODE`).
+    AlreadyRunning when another daemon holds the lock."""
     found = Daemon(machine_file, log=lambda text: log(f"{datetime.now():%Y-%m-%d %H:%M:%S} {text}"))
     stop = threading.Event()
     for name in (signal.SIGTERM, signal.SIGINT):
@@ -553,8 +657,10 @@ def run_daemon(machine_file, log=print):
     with serving(found.state):
         found.log(f"daemon started: mode {found.value('queue.mode')}, parallel {found.value('queue.parallel')}, "
                   f"repositories {', '.join(found.served()) or 'none'}")
+        found.log(f"daemon code at {found.started_at or 'no git checkout (no restart on update)'}")
         found.serve(stop)
         found.log("daemon stopped")
+    return found.exit_code or 0
 
 
 @dataclass(frozen=True)

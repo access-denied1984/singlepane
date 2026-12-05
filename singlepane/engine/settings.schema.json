@@ -331,6 +331,13 @@
         "failures": {
           "type": "integer",
           "minimum": 1
+        },
+        "restart_on_update": {
+          "type": "boolean"
+        },
+        "code_repository": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
