@@ -457,8 +457,21 @@
           "waits": {
             "type": "object",
             "additionalProperties": {
-              "type": "string",
-              "minLength": 1
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              ],
+              "description": "step -> a Facts attribute, or a list of them: the step waits while one of them is truthy."
             }
           },
           "passes": {
@@ -833,6 +846,20 @@
           "minLength": 1,
           "description": "The message of a local merge commit and of a merge the engine pushes: {number} and {title} of the task."
         },
+        "epic_branch": {
+          "type": "boolean",
+          "description": "true: the tasks of an epic that is in the queue are delivered into the epic's own branch, and the epic into the target."
+        },
+        "epic_branch_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The name of an epic's branch: {number} and {slug} (of the title) of the epic."
+        },
+        "epic_folder": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The worktree folder of an epic's branch: a template ending with {number}, its literal start unlike any other folder's."
+        },
         "merge_via": {
           "type": "string",
           "minLength": 1,
@@ -992,6 +1019,20 @@
             "type": "string",
             "minLength": 1,
             "description": "The message of a local merge commit and of a merge the engine pushes: {number} and {title} of the task."
+          },
+          "epic_branch": {
+            "type": "boolean",
+            "description": "true: the tasks of an epic that is in the queue are delivered into the epic's own branch, and the epic into the target."
+          },
+          "epic_branch_name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The name of an epic's branch: {number} and {slug} (of the title) of the epic."
+          },
+          "epic_folder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The worktree folder of an epic's branch: a template ending with {number}, its literal start unlike any other folder's."
           },
           "merge_via": {
             "type": "string",
@@ -1196,8 +1237,21 @@
                 "waits": {
                   "type": "object",
                   "additionalProperties": {
-                    "type": "string",
-                    "minLength": 1
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    ],
+                    "description": "step -> a Facts attribute, or a list of them: the step waits while one of them is truthy."
                   }
                 },
                 "passes": {

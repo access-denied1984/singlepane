@@ -108,6 +108,10 @@ class Facts:
     mention: "Mention | None" = None    # the comment a mention reference is about (None once it is deleted)
     target: str = ""            # the repository's target for this task: the branch its step `branch` journalled ("": not resolved yet, or not read)
     checkout_busy: bool = False     # the checkout a local merge updates is not on the target or has changes (read only for a workflow with a step that waits on it)
+    epic: int | None = None         # the epic in the queue (and not delivered) whose branch the task is delivered into, when the setting `epic_branch` is on
+    in_epic_branch: bool = False    # the task is delivered into its epic's branch (the epic has chosen it): its statuses and closing wait for the epic
+    epic_branch_ready: bool = False     # the epic's branch exists where the workflow reads its base from
+    earlier_members_pending: bool = False   # an earlier member of the task's epic (blockers first, ties by number) is open and not in the epic branch
 
     @property
     def checks_pending(self) -> bool:
@@ -183,6 +187,9 @@ class Git(Protocol):
     def prepare(self, task: Task, base: str | None = None, base_from: str = "remote", fetch: bool = True) -> str: ...   # the folder of the task's worktree on its branch (started from `base`; `base_from` remote | local; `git fetch` only when `fetch`); created only when missing
     def branches(self, pattern: str, where: str, fetch: bool) -> list[tuple[str, int]]: ...   # (name, commit unix time) of the branches matching `pattern` on the remote or the local ones
     def branch_head(self, branch: str, where: str) -> str | None: ...   # the commit of a local or remote-tracking branch, no worktree involved
+    def worktree_of(self, branch: str) -> str | None: ...             # the folder of the branch's worktree; None without one
+    def worktree(self, branch: str, folder: str, start: str, fetch: bool = True) -> str: ...   # the folder of the branch's worktree, made at `folder` from `start` when missing
+    def ensure_branch(self, name: str, start: str, publish: bool) -> bool: ...   # the epic branch at `start` when missing (`publish`: on the remote, which is then the source of truth); True when made. The caller holds the integration lock
     def commit(self, branch: str) -> str | None: ...                  # the local HEAD of the branch's worktree; None without a worktree
     def base_ahead(self, branch: str, base: str | None = None, base_from: str = "remote", fetch: bool = True) -> int: ...   # how many commits the base has that `branch` has not
     def merge_base(self, folder: str, base: str | None = None, base_from: str = "remote", fetch: bool = True) -> str: ...   # merged | conflict (the conflict is left in the folder for an agent)
@@ -205,40 +212,56 @@ class Git(Protocol):
     def merge_outgoing(self, target: str, new: str) -> list[str]: ...         # the texts `push_merge` would publish (branch, messages of the commits the remote lacks)
 
 
-def stacking(tracker, host, git, number, default, stack=True, wait=True):
+def stacking(tracker, host, git, number, default, stack=True, wait=True, epic=None):
     """`(the base task `number` should be on, what it waits for)`: the branch of the first open blocker whose PR is open
     (the task is stacked on it; `stack`), else `default`; the wait (`wait`) is the open blockers with no open PR, as numbers,
-    and a reason (text) when the blockers or their PRs cannot be read: the task does not start on a guess."""
-    if not stack and not wait:
+    and a reason (text) when the blockers or their PRs cannot be read: the task does not start on a guess.
+
+    `epic` (epics.Route): the task is delivered into its epic's branch. That branch is `default` once the epic has chosen it; a blocker inside the epic
+    is waited for until it is delivered into that branch and never stacked on; with a local workflow no blocker is stacked on, and one outside the epic
+    is waited for until its journal says its work is in its target."""
+    if epic is not None and epic.branch:
+        default = epic.branch
+    if not stack and not wait and epic is None:
         return default, ()
     try:
         blockers = sorted(tracker.blockers(number))
-        offered = {}
+        offered, held = {}, []
         for blocker in blockers:
-            pr = host.pr_for_branch(git.branch(tracker.task(blocker)))
-            if pr is not None and pr.state == "open":
-                offered[blocker] = pr.branch
+            if epic is not None and epic.member(blocker):
+                if not epic.delivered(blocker):
+                    held.append(blocker)
+            elif epic is not None and epic.local:
+                if not epic.done(blocker):
+                    held.append(blocker)
+            else:
+                pr = host.pr_for_branch(git.branch(tracker.task(blocker)))
+                if pr is not None and pr.state == "open":
+                    offered[blocker] = pr.branch
+                else:
+                    held.append(blocker)
     except Exception as error:      # an unreadable blocker (another repository, a failed read) is not "no blocker"
         return default, ((f"blockers unreadable: {error}",) if wait else ())
-    waiting = tuple(b for b in blockers if b not in offered) if wait else ()
-    return (offered[min(offered)] if offered and stack else default), waiting
+    return (offered[min(offered)] if offered and stack else default), (tuple(held) if wait else ())
 
 
 def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, host_checks=True, wait=None,
-               target=None, base_from="remote", fetch=True):
+               target=None, base_from="remote", fetch=True, epic=None):
     """The facts of task `number` and of the PR of `branch` (None: the task has no branch yet), read now. `stack`: a task
     whose blocker has an open PR is based on that PR's branch (the setting `stack_on_blockers`); `wait` (default: as `stack`)
     holds a task back while a blocker has no open PR (the setting `wait_for_blockers`). `target`: the task's target branch as its
     journal holds it ("" when not resolved yet); None reads the repository's `base`, else the code host's default branch as before.
-    `base_from` and `fetch` go to every git call that reads the base."""
+    `base_from` and `fetch` go to every git call that reads the base. `epic`: the task is delivered into its epic's branch (epics.Route)."""
     task = tracker.task(number)
     if base_from == "local":
-        return local_facts(tracker, task, branch, base, git, target)
+        return local_facts(tracker, task, branch, base, git, target, epic, stack if wait is None else wait)
     pr = host.pr_for_branch(branch) if branch else None
     head = pr.head if pr else (host.branch_head(branch) if branch else None)
     default = target if target is not None else (base or host.default_branch())
-    wanted, blocked = stacking(tracker, host, git, number, default, stack, stack if wait is None else wait) \
-        if (stack or wait) and git is not None else (default, ())
+    if epic is not None and epic.target:
+        default = epic.target
+    wanted, blocked = stacking(tracker, host, git, number, default, stack, stack if wait is None else wait, epic) \
+        if (stack or wait or epic is not None) and git is not None else (default, ())
     own = pr.base if pr else wanted
     return Facts(task=task, head=head, base=own,
                  pr=pr.number if pr else None, checks=host.checks(head) if head and host_checks else "none",
@@ -248,12 +271,15 @@ def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, 
                  commit=git.commit(branch) if git and branch else None, target=default or "")
 
 
-def local_facts(tracker, task, branch, base, git, target):
+def local_facts(tracker, task, branch, base, git, target, epic=None, wait=False):
     """The facts of a task of a workflow with `base_from = "local"`: no code host is asked. The head is the local branch's (None before it exists),
     there is no PR and the checks come from the command; the target is the journalled one, else the repository's `base` ("" when none is known)."""
     default = target if target is not None else (base or "")
+    if epic is not None and epic.target:
+        default = epic.target
+    wanted, blocked = stacking(tracker, None, git, task.number, default, False, wait, epic) if epic is not None else (default, ())
     head = git.branch_head(branch, "local") if branch else None
-    return Facts(task=task, head=head, base=default, pr=None, checks="none", closed=task.state == "closed",
-                 base_ahead=git.base_ahead(branch, default, "local", False) if branch and default else 0,
-                 conflict=git.conflict(branch) if branch else False, wanted=default, blocked=(),
+    return Facts(task=task, head=head, base=wanted, pr=None, checks="none", closed=task.state == "closed",
+                 base_ahead=git.base_ahead(branch, wanted, "local", False) if branch and wanted else 0,
+                 conflict=git.conflict(branch) if branch else False, wanted=wanted, blocked=blocked,
                  commit=git.commit(branch) if branch else None, target=default)
