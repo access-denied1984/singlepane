@@ -125,6 +125,8 @@ SPEC = Table({
     }),
     "daemon": Table({
         "poll_interval": Leaf("int", minimum=1),        # seconds between two reads of the trackers and code hosts
+        "quiet_poll_interval": Leaf("int", minimum=1),  # seconds before a task whose facts did not change is read again (poll_interval while they change)
+        "token_lifetime": Leaf("int", minimum=1),       # seconds the code host login token is kept before `gh auth token` is asked again
         "safety_interval": Leaf("int", minimum=1),      # seconds between two passes over every task, the rare safety net
         "watch_interval": Leaf("int", minimum=1),       # seconds between two looks at what the machine itself shows (agents, answers, settings files)
         "failures": Leaf("int", minimum=1),             # the same step failing this many times in a row goes to the inbox

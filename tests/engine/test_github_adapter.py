@@ -417,3 +417,22 @@ def test_split_creates_the_missing_sub_issues_and_not_those_already_there():
     assert tracker.split(9, [{"title": "part one", "body": ""}, {"title": "part two", "body": "b"}]) == [30, 31]
     assert replay.writes == [("POST", url("/issues"), {"title": "part two", "body": "b"}),
                              ("POST", url("/issues/9/sub_issues"), {"sub_issue_id": 555})]
+
+
+# ---- the login token is asked for once for a while, not by every request (`gh auth token` is a process each time)
+
+def test_the_login_token_is_asked_once_within_its_lifetime(home, monkeypatch):
+    asked, now = [], [100.0]
+    monkeypatch.setattr(github, "token_of", lambda path: asked.append(path) or "t0ken")
+    monkeypatch.setattr(github, "clock", lambda: now[0])
+    loaded = settings.load("singlepane", home)
+    lifetime = loaded.value("daemon.token_lifetime")
+    http = github.transport_of(loaded, "singlepane")
+    assert [http.token() for _ in range(5)] == ["t0ken"] * 5
+    assert len(asked) == 1
+    now[0] += lifetime - 1
+    http.token()
+    assert len(asked) == 1
+    now[0] += 2                                     # the lifetime is over: the login is asked again
+    http.token()
+    assert len(asked) == 2

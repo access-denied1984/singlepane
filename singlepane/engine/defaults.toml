@@ -24,6 +24,8 @@ order = []                       # the owner's order, e.g. ["acme/app#12", "acme
 # The daemon (`singlepane engine daemon`): what it reads and when. Seconds.
 [daemon]
 poll_interval = 60               # the trackers and code hosts are read; a task whose facts changed is woken
+quiet_poll_interval = 300        # a task whose facts did not change at the last read is read again only this often (a change is followed at `poll_interval`)
+token_lifetime = 300             # the code host login (`gh auth token`, a process each time) is asked for again after this many seconds
 safety_interval = 3600           # the rare pass that wakes every task, whatever changed
 watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at
 failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries

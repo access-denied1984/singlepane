@@ -332,6 +332,14 @@
           "type": "integer",
           "minimum": 1
         },
+        "quiet_poll_interval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "token_lifetime": {
+          "type": "integer",
+          "minimum": 1
+        },
         "safety_interval": {
           "type": "integer",
           "minimum": 1
