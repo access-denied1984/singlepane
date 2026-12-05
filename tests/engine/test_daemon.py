@@ -833,10 +833,8 @@ def test_woken_tasks_waiting_for_a_slot_do_not_read_their_journals_each_pass(mac
 
 PR_WORKFLOW = """
 [repository_defaults]
-workflows = ["task", "pr"]
-[workflows.pr]
-prefix = "pr-"
-id_pattern = "[0-9]+"
+workflows = ["task", "pr comments"]
+[workflows."pr comments"]
 works_on = "fake pr"
 starts_from = "fake prs"
 steps = ["worker"]
@@ -873,7 +871,7 @@ def poll_again(machine, found):
 
 
 def test_a_workflow_the_repository_does_not_list_never_calls_its_source(machine, prs):
-    machine.set("[queue]\nparallel = 1\n" + PR_WORKFLOW.replace('["task", "pr"]', '["task"]'))
+    machine.set("[queue]\nparallel = 1\n" + PR_WORKFLOW.replace('["task", "pr comments"]', '["task"]'))
     prs.found = [(3, "v1")]
     machine.tracker.add(1)
     found = machine.daemon()
@@ -888,7 +886,7 @@ def test_the_first_poll_of_a_workflow_that_starts_from_now_writes_one_starting_p
     found.tick()
     poll_again(machine, found)
     points = [e for e in Journal(REPOSITORY, 0, machine.state).read() if "started_from" in e]
-    assert [e["started_from"] for e in points] == ["pr"]
+    assert [e["started_from"] for e in points] == ["pr comments"]
     assert prs.since == [points[0]["at"]] * 2
 
 
@@ -923,7 +921,7 @@ def holding(machine):
 
 
 def test_workflow_order_steps_a_woken_pr_before_a_task_with_one_slot(machine, prs):
-    machine.set('[queue]\nparallel = 1\nworkflow_order = ["pr", "task"]\n' + PR_WORKFLOW)
+    machine.set('[queue]\nparallel = 1\nworkflow_order = ["pr comments", "task"]\n' + PR_WORKFLOW)
     machine.tracker.add(12)
     prs.found = [(3, "v1")]
     machine.by_ref = holding(machine)
@@ -981,7 +979,7 @@ def test_a_cleaned_last_round_ends_a_closed_reference_but_a_cleanup_before_a_lat
         journal.append({**entry, "source": "engine"})
     found = machine.daemon()
     engine = found.engine(REPOSITORY)
-    ref = Ref(REPOSITORY, "pr", "3", "pr-")
+    ref = Ref(REPOSITORY, "pr comments", "3", "pr-")
     monkeypatch.setattr(run, "read", lambda *a, **k: Facts(None, None, "main", None, "none", True))
     found.add_begun(engine, ref)
     assert not found.known[ref.text()].ended            # its cleanup is of an earlier round
@@ -1003,5 +1001,5 @@ def test_tasks_show_the_workflow_of_each_reference(machine, prs):
     machine.tracker.add(1)
     found = machine.daemon()
     rows = daemon.task_rows(found.loaded, found.engines(), machine.state)
-    assert {row.reference: row.workflow for row in rows} == {f"{REPOSITORY}#1": "task", f"{REPOSITORY}#pr-3": "pr"}
+    assert {row.reference: row.workflow for row in rows} == {f"{REPOSITORY}#1": "task", f"{REPOSITORY}#pr-3": "pr comments"}
     assert "workflow: pr" in "\n".join(daemon.render_tasks(rows))

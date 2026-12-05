@@ -9,8 +9,9 @@ The engine knows no workflow by name: a workflow's settings pick one of each.
 from dataclasses import dataclass, replace
 from typing import Callable
 
-from .ports import Facts, read_facts
-from .refs import Ref
+from .journal import Journal
+from .ports import Facts, IncompleteRead, read_facts
+from .refs import Ref, of_name
 from .settings import EVERYONE
 
 
@@ -117,28 +118,122 @@ def tracker_queue(engine, workflow, since):
                  {text(epic): [text(n) for n in members] for epic, members in epics.items()})
 
 
-# ---- a pull request
+# ---- a PR and its comment threads
+
+UNREADABLE = (("?", "unreadable", ""),)     # what `needs_work` holds when the threads cannot be read to the end: the PR is looked at, never skipped
+
+
+def handled_comments(engine, pr):
+    """`{thread id: {comment id: updated}}`: what every journal of a reference to PR `pr` (a workflow that works on a PR) recorded as handled."""
+    handled = {}
+    for repository, name in Journal.all(engine.state):
+        if repository != engine.repository:
+            continue
+        try:
+            ref = of_name(engine.loaded, repository, name)
+        except ValueError:
+            continue
+        if ref.id != str(pr) or engine.loaded.workflow_value(repository, ref.workflow, "works_on") != "pr":
+            continue
+        for entry in Journal(repository, name, engine.state).read():
+            for thread, comments in ((entry.get("data") or {}).get("handled") or {}).items():
+                handled.setdefault(thread, {}).update(comments)
+    return handled
+
+
+def comments_needing_work(engine, pr, threads):
+    """The sorted `(thread id, comment id, updated)` of the comments of `threads` that someone but me wrote, that are no bot's, and that
+    neither a journal handled nor a comment of mine in the same thread answered (mine is later than their last edit)."""
+    me, handled = engine.host.me().lower(), handled_comments(engine, pr)
+    found = []
+    for thread in threads:
+        answered = max((c.updated for c in thread.comments if c.author.lower() == me), default="")
+        for comment in thread.comments:
+            if comment.author.lower() == me or comment.bot or comment.updated < answered:
+                continue
+            if handled.get(thread.id, {}).get(comment.id) != comment.updated:
+                found.append((thread.id, comment.id, comment.updated))
+    return tuple(sorted(found))
+
+
+def needs_work(engine, pr):
+    """The comments of PR `pr` that need work now (the C6 rule); a read that could not be finished counts the PR as needing work."""
+    try:
+        threads = [t for t in engine.host.threads(pr) if not t.resolved]
+    except IncompleteRead:
+        return UNREADABLE
+    return comments_needing_work(engine, pr, threads)
+
 
 def pr_facts(engine, ref, entries):
-    """The facts of the PR `ref`: its head and state, and whether this head is `reviewed` already: a review of mine at the head
-    (the setting `review_reviewed_by_owner_counts`), or the owner's `no` for it in the journal."""
+    """The facts of the PR `ref` names: its head and base, whether it is closed or merged, its unresolved threads and what needs work in them,
+    and whether this head is `reviewed` already: a review of mine at the head (the setting `review_reviewed_by_owner_counts`),
+    or the owner's `no` for it in the journal."""
     number = int(ref.id)
-    pull = engine.host.pr(number)
+    pr = engine.host.pr(number)
+    threads = tuple(t for t in engine.host.threads(number) if not t.resolved)      # IncompleteRead: no decision is made on half a read
+    git, branch = engine.git, pr.branch
     by_hand = engine.loaded.repository_value(engine.repository, "review_reviewed_by_owner_counts") and any(
-        review["commit"] == pull.head for review in engine.host.reviews_by(number, engine.host.me()))
-    refused = any(e.get("source") == "owner" and e.get("result") == "no" and e.get("head") == pull.head for e in entries)
-    return Facts(task=None, head=pull.head, base=pull.base, pr=number, checks="none", closed=pull.state != "open",
-                 reviewed=bool(by_hand or refused), title=pull.title, url=pull.url)
+        review["commit"] == pr.head for review in engine.host.reviews_by(number, engine.host.me()))
+    refused = any(e.get("source") == "owner" and e.get("result") == "no" and e.get("head") == pr.head for e in entries)
+    return Facts(task=None, head=pr.head, base=pr.base, pr=number, checks="none", closed=pr.state != "open",
+                 base_ahead=git.base_ahead(branch, pr.base) if pr.state == "open" else 0,
+                 conflict=git.conflict(branch) if pr.state == "open" else False,
+                 threads=threads, needs_work=comments_needing_work(engine, number, threads), reviewed=bool(by_hand or refused),
+                 title=pr.title, url=pr.url, commit=git.commit(branch))
 
 
 def pr_describe(engine, facts):
     pull = engine.host.pr(facts.pr)
     fork = f"\nFrom the fork {pull.head_repo}" if pull.head_repo != engine.repository else ""
-    return f"PR #{facts.pr}: {facts.title}\n{facts.url}\nby {pull.author}{fork}"
+    wanted = {thread_id for thread_id, _, _ in facts.needs_work}
+    lines = [f"PR #{facts.pr}: {facts.title}", facts.url, f"by {pull.author}{fork}"]
+    for thread in facts.threads:
+        if thread.id not in wanted:
+            continue
+        where = f"{thread.path}:{thread.line}" if thread.path else "the conversation"
+        lines += ["", f"Thread {thread.id} ({where})"]
+        lines += [f"- {c.author} ({c.id}): {c.body}" for c in thread.comments]
+    return "\n".join(lines)
 
 
 def pr_fingerprint(facts):
-    return (facts.closed, facts.head, facts.base, facts.reviewed, facts.needs_work)
+    return (facts.head, facts.base, facts.pr, facts.closed, facts.base_ahead, facts.conflict, facts.commit, facts.needs_work,
+            tuple(t.id for t in facts.threads), facts.reviewed)
+
+
+# ---- the open PRs
+
+def task_branches(engine):
+    """The branches of the references that have a journal and work on a task (read from the registry entry `task`, so no step name is involved)."""
+    loaded, found = engine.loaded, set()
+    for repository, name in Journal.all(engine.state):
+        if repository != engine.repository:
+            continue
+        try:
+            ref = of_name(loaded, repository, name)
+            if loaded.workflow_value(repository, ref.workflow, "works_on") != "task":
+                continue
+            task = engine.tracker.task(int(ref.id))
+            found.add(WORKS_ON["task"].branch(engine, Facts(task=task, head=None, base="", pr=None, checks="none", closed=False)))
+        except Exception:       # a journal that is no task's or a task that cannot be read now names no branch
+            continue
+    return found
+
+
+def our_prs(engine, workflow, since):
+    """The open PRs of this repository's own branches that `pr_comments_on` says to look after, as references of `workflow`;
+    the version of one is the code host's mark of its last change. One listing, whatever the number of PRs."""
+    loaded, repository = engine.loaded, engine.repository
+    prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
+    prs = [pr for pr in engine.host.open_prs() if pr.state == "open" and pr.head_repo == repository]
+    if prs and loaded.repository_value(repository, "pr_comments_on") == "mine":
+        me = engine.host.me()
+        prs = [pr for pr in prs if pr.author == me]
+    elif prs:
+        branches = task_branches(engine)
+        prs = [pr for pr in prs if pr.branch in branches]
+    return Found([(Ref(repository, workflow, str(pr.number), prefix), pr.updated) for pr in prs])
 
 
 def prs_to_review(engine, workflow, since):
@@ -183,7 +278,7 @@ def mentions_of_me(engine, workflow, since):
 
 
 WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before),
-            "pr": WorksOn(pr_facts, pr_describe, lambda engine, facts: None, pr_fingerprint),
+            "pr": WorksOn(pr_facts, pr_describe, lambda engine, facts: engine.host.pr(facts.pr).branch, pr_fingerprint),
             "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
-SOURCES = {"tracker queue": Source("task", tracker_queue), "PRs to review": Source("pr", prs_to_review),
+SOURCES = {"tracker queue": Source("task", tracker_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
            "mentions": Source("mention", mentions_of_me)}
