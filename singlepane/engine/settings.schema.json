@@ -49,6 +49,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "edit_retries": {
+          "type": "integer",
+          "minimum": 1
+        },
         "events_keep": {
           "type": "integer",
           "minimum": 100
