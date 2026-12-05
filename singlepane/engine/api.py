@@ -18,6 +18,9 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
+from . import api_json, inbox
+from .journal import Journal
+
 LOCAL, PUBLIC = "local", "public"
 WEB = Path(__file__).resolve().parent.parent / "web"
 ROUTES = {}             # (method, path) -> handler(server, query, headers, body) -> (status, json-able)
@@ -55,6 +58,57 @@ def health(server):
     telegram = "ok" if loaded.value("telegram.via") in ("bot", "hermes") else "not set up (telegram.via)"
     return reply(200, {"ok": True, "version": version(), "at": datetime.now().astimezone().isoformat(timespec="seconds"),
                        "telegram": telegram})
+
+
+def get_tasks(server, query, headers, body):
+    from . import daemon        # the daemon imports this module
+    daemon_ = server.daemon
+    rows = daemon.task_rows(server.loaded, daemon_.engines(), daemon_.state)
+    return 200, [api_json.task(row) for row in rows]
+
+
+def get_task(server, query, headers, body):
+    from . import daemon
+    try:
+        repository, number = api_json.parse_ref(query.get("ref", ""))
+    except ValueError as error:
+        return 400, {"error": str(error)}
+    engine = server.daemon.engines().get(repository)
+    if engine is None:
+        return 404, {"error": f"unknown repository {repository!r}"}
+    entries = Journal(repository, number, engine.state).read()
+    found = engine.tracker.task(number)
+    step = pr = None
+    if found.state != "closed":
+        step = daemon.step_of(engine, number, entries)
+        pull = engine.host.pr_for_branch(engine.git.branch(found))
+        pr = pull.url if pull else None
+    return 200, api_json.detail(engine, number, entries, step, pr)
+
+
+def get_inbox(server, query, headers, body):
+    state = server.daemon.state
+    engines = server.daemon.engines()
+    out = []
+    for found in inbox.listing(state, engines.get):
+        number = found.number
+        if number == 0:     # the daemon's own notice: no task to answer
+            continue
+        repository = found.reference.rpartition("#")[0]
+        qid = inbox.qid_of(found.reference, Journal(repository, number, state).read())
+        if qid:
+            out.append(api_json.item(found, qid))
+    return 200, out
+
+
+def get_queue(server, query, headers, body):
+    from . import daemon
+    rows = daemon.task_rows(server.loaded, server.daemon.engines(), server.daemon.state)
+    return 200, api_json.queue(server.loaded, rows)
+
+
+ROUTES.update({("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+               ("GET", "/api/queue"): get_queue})
 
 
 def static(path):
