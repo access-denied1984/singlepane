@@ -53,7 +53,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import api, events, funnel, inbox, run, settings, watch
+from . import api, chat, events, funnel, inbox, run, settings, watch
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
@@ -278,6 +278,7 @@ class Daemon:
         self.cache, self.discovered = {}, count()
         self.handles = {}               # reference -> (the journal file's stamp, the handles of its unfinished steps): the watch reads a journal again only when it changed
         self.sequence = {}
+        self.chatting = {}              # reference -> the future of a chat flush in the pool
         self.epics = {}                 # reference of an epic -> the references of its tasks, in dependency order
         self.next_poll = 0.0
         self.next_safety = self.clock() + self.loaded.value("daemon.safety_interval")
@@ -561,6 +562,33 @@ class Daemon:
                     self.settle(reference, future.result())
                 except Exception as error:      # the step raised: not an outcome
                     self.failed(reference, error)
+                self.flush_chat(*split(reference))
+        for reference, future in list(self.chatting.items()):
+            if future.done():
+                del self.chatting[reference]
+                if future.exception() is not None:
+                    self.log(f"engine: {reference}: the chat flush failed: {future.exception()!r}")
+
+    def flush_chat(self, repository, number):
+        """Send the owner's queued messages of a task whose role is not running (after its step, and at start); in the pool."""
+        reference, engine = reference_of(repository, number), self.engine(repository)
+        if engine is None or reference in self.chatting:
+            return
+        try:
+            if not chat.pending(engine, number) or agent_running(engine, self.journal(engine, number).read()):
+                return
+        except (OSError, ValueError) as error:
+            self.log(f"engine: {reference}: the chat outbox is not read: {error}")
+            return
+        future = self.pool.submit(chat.flush, engine, number)
+        future.add_done_callback(lambda _: self.kick.set())
+        self.chatting[reference] = future
+
+    def flush_chats(self):
+        """At start: the messages a stopped daemon left (queued, or sending without a reply) are sent now, or when their role ends."""
+        for repository, number in chat.tasks(self.state):
+            if repository in self.served():
+                self.flush_chat(repository, number)
 
     def settle(self, reference, outcome):
         known = self.known[reference]
@@ -652,6 +680,7 @@ class Daemon:
             self.log(f"engine: the API is not started: {error}")
             server = None
         self.reconcile_funnel()
+        self.flush_chats()
         while not stop.is_set() and self.exit_code is None:
             try:
                 self.tick()

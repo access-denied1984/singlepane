@@ -71,7 +71,8 @@ def _text(machine=False, enum=()):
 CHECKS_FROM = ("codehost", "command", "both")
 
 SPEC = Table({
-    "agent": Table({"command": Leaf("str", machine=True), "chat": Leaf("str", machine=True)}),
+    "agent": Table({"command": Leaf("str", machine=True), "chat": Leaf("str", machine=True),
+                    "chat_send": Leaf("str")}),    # one message to a task's agent session ({profile} {session} {text}), the reply on stdout
     "api": Table({
         "port": Leaf("int", machine=True, minimum=1, maximum=65535),          # the local listener (127.0.0.1)
         "public_port": Leaf("int", machine=True, minimum=1, maximum=65535),   # the public listener (127.0.0.1, behind a tunnel); not `api.port`
@@ -365,11 +366,24 @@ class Settings:
         if self.value("api.port") == self.value("api.public_port"):
             self.fail("api.public_port", f"must differ from api.port ({self.value('api.port')})")
 
+    def check_chat_send(self):
+        template = self.value("agent.chat_send")
+        if template is None:
+            return
+        try:
+            names = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
+        except ValueError as error:
+            self.fail("agent.chat_send", f"is not a valid template ({error}): {template!r}")
+        needed = {"profile", "session", "text"}
+        if names != needed:
+            self.fail("agent.chat_send", f"must hold exactly the placeholders {sorted(needed)}; it has {sorted(names)}")
+
     def check(self):
         """What refers to something else: a workflow's steps and `on`, a role's models; the templates, the schedule."""
         self.check_templates()
         self.check_schedule()
         self.check_ports()
+        self.check_chat_send()
         providers = self.names("providers")
         for role in self.names("roles"):
             path = f"roles.{role}.models"
