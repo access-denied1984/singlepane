@@ -129,6 +129,7 @@ SPEC = Table({
         "poll_timeout": Leaf("int", minimum=1, maximum=50),                  # seconds one long poll of the own bot's `getUpdates` waits for a tap
         "token_file": Leaf("str", machine=True),                             # the bot token (the Mini App's initData is checked against it)
         "owners": Leaf("list", machine=True, empty=True, items="int"),       # Telegram user ids allowed in; empty = nobody
+        "target": Leaf("str", machine=True),                                 # `via = hermes`: the name of the variable in ~/.hermes/.env that holds the Hermes bot's token
     }),
     "web": Table({
         "origin": _text(),                                                   # the https origin of the Mini App page: the only one the public listener answers with CORS

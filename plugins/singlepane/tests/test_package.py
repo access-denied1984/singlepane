@@ -25,12 +25,14 @@ class Manifests(unittest.TestCase):
         self.assertEqual([p.name for p in (PLUGIN / "desktop").iterdir()], ["plugin.js"])
         self.assertEqual([p.name for p in PLUGIN.iterdir() if p.is_dir() and p.name in ("dashboard", "desktop")].sort(), None)
 
-    def test_register_hook_exists_and_does_nothing(self):
+    def test_register_hook_adds_the_telegram_tap_handler_only(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("singlepane_plugin", PLUGIN / "__init__.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        self.assertIsNone(module.register(object()))
+        seen = []
+        self.assertIsNone(module.register(type("Ctx", (), {"register_telegram_handler": lambda self, factory: seen.append(factory)})()))
+        self.assertEqual(seen, [module.taps_factory])
 
 
 LINK = """

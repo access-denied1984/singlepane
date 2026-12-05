@@ -79,6 +79,7 @@ quiet_hours = []                                    # windows "HH:MM-HH:MM", loc
 max_age = 86400                                     # seconds: initData older than this is refused (the page says "reopen the Mini App")
 poll_timeout = 25                                   # seconds: one long poll of the own bot's getUpdates waits for a button tap
 owners = []                                         # nobody is let in until the machine's engine.toml lists user ids
+target = "TELEGRAM_BOT_TOKEN"                       # with `hermes`: the variable of ~/.hermes/.env that holds the Hermes bot's token (machine layer only)
 
 [web]
 origin = "https://access-denied1984.github.io"      # the page's origin: the public listener answers CORS for it and for no other
