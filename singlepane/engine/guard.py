@@ -60,6 +60,10 @@ class Host(Wrapped):
         self.guard.check("the PR branch", branch)
         return self.inner.open_pr(branch, base, title, body)
 
+    def edit_pr(self, pr, body):
+        self.guard.check("the PR body", body)
+        return self.inner.edit_pr(pr, body)
+
 
 class Git(Wrapped):
     def push(self, folder, expected_remote_head):

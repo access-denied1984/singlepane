@@ -436,3 +436,12 @@ def test_the_login_token_is_asked_once_within_its_lifetime(home, monkeypatch):
     now[0] += 2                                     # the lifetime is over: the login is asked again
     http.token()
     assert len(asked) == 2
+
+
+def test_edit_pr_patches_the_body_and_writes_nothing_when_the_text_is_there():
+    row = {"number": 5, "state": "open", "body": "old", "html_url": "u", "head": {"sha": "a" * 40, "ref": BRANCH},
+           "base": {"ref": "master"}, "merged": False}
+    _, host, replay = make({("GET", url("/pulls/5")): (200, row), ("PATCH", url("/pulls/5")): (200, row)})
+    assert host.edit_pr(5, "new") is True
+    assert replay.writes == [("PATCH", url("/pulls/5"), {"body": "new"})]
+    assert host.edit_pr(5, "old") is False and len(replay.writes) == 1

@@ -66,6 +66,7 @@ class Tracker(Protocol):
 class CodeHost(Protocol):
     def pr_for_branch(self, branch: str) -> Pr | None: ...
     def open_pr(self, branch: str, base: str, title: str, body: str) -> Pr: ...   # the open PR of the branch; created only when there is none
+    def edit_pr(self, pr: int, body: str) -> bool: ...                # set the PR's body; False when it has this text already
     def merge(self, pr: int, head: str) -> bool: ...   # only if the PR's head is `head` (else StaleHead); False when merged at it already
     def retarget(self, pr: int, base: str) -> bool: ...                # move the PR onto `base`; False when it is there already
     def checks(self, head: str) -> str: ...

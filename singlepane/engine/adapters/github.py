@@ -195,6 +195,13 @@ class GitHubCodeHost:
         self.http.send("PATCH", f"/repos/{self.repo}/pulls/{pr}", {"base": base})
         return True
 
+    def edit_pr(self, pr, body):
+        row = self.http.get(f"/repos/{self.repo}/pulls/{pr}")
+        if (row.get("body") or "") == body:
+            return False
+        self.http.send("PATCH", f"/repos/{self.repo}/pulls/{pr}", {"body": body})
+        return True
+
     def open_pr(self, branch, base, title, body):
         existing = self.pr_for_branch(branch)
         if existing and existing.state == "open":
