@@ -87,6 +87,7 @@ class BotNotify:
             except NotifyError as error:
                 for one in out:
                     self.sent.add({"qid": qid, "short": short, "state": "sent", **one})
+                self.sent.add({"qid": qid, "short": short, "state": "sending"})     # last line: notify.run sends the rest again
                 raise NotifyError(f"owner {owner}: {error}") from None
             out.append({"chat": owner, "message": message["message_id"]})
         return out

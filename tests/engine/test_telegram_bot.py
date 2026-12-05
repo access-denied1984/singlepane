@@ -164,18 +164,21 @@ def test_two_owners_both_closed(tmp_path):
 
 
 def test_second_owner_fails_first_kept(tmp_path):
+    from datetime import datetime
+    from tests.engine.test_notify import SET_UP, load
+    loaded = load(tmp_path, SET_UP)
     bot, api, sent = build(tmp_path, owners=(42, 43))
     api.failing = {43}
-    sent.mark_sending(QID)
-    with pytest.raises(NotifyError, match="chat not found"):
-        bot.send(item(), OPEN)
-    assert sent.of(QID)["sent"] == [{"chat": 42, "message": 101}]      # the first owner's message is kept
+    logs = []
+    notify.run(loaded, bot, sent, [item()], datetime(2026, 1, 1, 12), log=logs.append)
+    assert any("chat not found" in line for line in logs)
+    assert sent.open_sent()[QID] == [{"chat": 42, "message": 101}]      # the first owner's message is kept
     api.failing = set()
     api.calls.clear()
-    sent.mark_sending(QID)
-    sent.mark_sent(QID, bot.send(item(), OPEN))
+    notify.run(loaded, bot, sent, [item()], datetime(2026, 1, 1, 12), log=logs.append)
     assert [m["chat_id"] for m in api.of("sendMessage")] == [43]       # only the failed one is sent again
     assert sorted(m["chat"] for m in sent.open_sent()[QID]) == [42, 43]
+    assert sent.pending() == []
 
 
 def test_crash_before_offset_replays_tap_once(tmp_path):
