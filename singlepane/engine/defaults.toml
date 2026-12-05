@@ -28,6 +28,12 @@ safety_interval = 3600           # the rare pass that wakes every task, whatever
 watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at
 failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries
 
+# The HTTP API (singlepane/engine/api.py), served by the daemon on 127.0.0.1 only. Machine layer only.
+[api]
+port = 8765                                         # the local listener: the owner's machine, bearer token
+public_port = 8766                                  # the public listener, reached through a tunnel; must differ from port
+token_file = "~/.local/state/singlepane/api.token"  # created (mode 0600) the first time the API starts
+
 [providers.claude]
 kind = "subscription"            # subscription | api_key | local
 profile = "claude"              # the Hermes profile that runs it

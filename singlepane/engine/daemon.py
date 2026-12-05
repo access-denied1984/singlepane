@@ -44,7 +44,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import inbox, run, settings
+from . import api, inbox, run, settings
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, decide
 from .journal import Journal, state_root
@@ -470,6 +470,12 @@ class Daemon:
                 break
 
     def serve(self, stop):
+        server = api.Server(self, self.loaded)
+        try:
+            server.start()
+        except OSError as error:        # the API is not the daemon's work: a taken port must not stop the queue
+            self.log(f"engine: the API is not started: {error}")
+            server = None
         while not stop.is_set():
             try:
                 self.tick()
@@ -477,6 +483,8 @@ class Daemon:
                 self.log(f"engine: {error!r}")
             self.kick.wait(self.value("daemon.watch_interval"))
             self.kick.clear()
+        if server is not None:
+            server.stop()
         self.pool.shutdown(wait=True)
 
 

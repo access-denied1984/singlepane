@@ -19,6 +19,26 @@
         }
       }
     },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "public_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "token_file": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "workflows": {
       "type": "object",
       "additionalProperties": {
