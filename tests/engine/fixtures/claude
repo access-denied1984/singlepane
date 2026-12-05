@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""A `claude -p` for the engine tests: replays the recorded stream (claude_stream.jsonl) and writes the role's result in its
+working folder. FAKE_RESULT: the text of result.json. FAKE_LOG: a file each start appends its argv to. FAKE_ENV_LOG: a file
+it appends CLAUDE_CONFIG_DIR to."""
+import os
+import sys
+from pathlib import Path
+
+if os.environ.get("FAKE_LOG"):
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write(" ".join(sys.argv[1:]) + "\n")
+if os.environ.get("FAKE_ENV_LOG"):
+    with open(os.environ["FAKE_ENV_LOG"], "a") as log:
+        log.write(os.environ.get("CLAUDE_CONFIG_DIR", "") + "\n")
+sys.stdout.write((Path(__file__).parent / "claude_stream.jsonl").read_text())
+if "FAKE_RESULT" in os.environ:
+    Path(".singlepane").mkdir(exist_ok=True)
+    Path(".singlepane/result.json").write_text(os.environ["FAKE_RESULT"])

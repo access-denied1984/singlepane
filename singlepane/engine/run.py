@@ -227,7 +227,8 @@ def pr_body(ctx):
     """The PR's body from the settings' template and the journal of the current head."""
     value = lambda key: ctx.loaded.repository_value(ctx.engine.repository, key)
     closing = ctx.tracker.closing_reference(ctx.task.number)       # what makes the tracker close the task on merge
-    return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.task, closing, value("pr_body_check_lines"))
+    return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.task, closing, value("pr_body_check_lines"),
+                                ctx.git.folder(ctx.task), str(Path.home()))
 
 
 def host_open_pr(ctx, step):
@@ -588,10 +589,8 @@ def connect(loaded, repository):
     """The engine of `repository` on its real adapters, all built from the settings."""
     from . import trackers
     from .adapters import git
-    from .adapters.hermes_agent import HermesAgent
+    from . import agents
     settings.require_handed_over(loaded, repository)
     tracker, host = trackers.connect(loaded, repository)
-    agent = HermesAgent(profile_of=lambda name: loaded.value(f"providers.{name}.profile") or name,
-                        command=loaded.value("agent.command"))
-    engine = Engine(loaded, repository, tracker, host, git.connect(loaded, repository, host), agent)
+    engine = Engine(loaded, repository, tracker, host, git.connect(loaded, repository, host), agents.connect(loaded))
     return guard.protect(engine) if loaded.value(f"repositories.{repository}.public", False) else engine

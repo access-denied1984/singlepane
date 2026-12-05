@@ -2,6 +2,7 @@
 
 The outside is the fakes of test_run.py; `hermes` is a script on PATH that logs its argv and the agent's starts, in order.
 """
+import copy
 import importlib.util
 import json
 import os
@@ -47,6 +48,9 @@ def hermes(tmp_path, monkeypatch):
 
 def start(tmp_path, script=None, running=0):
     world, agent, engine = build(tmp_path, script or fakes.SCRIPT, running)
+    loaded = copy.copy(fakes.LOADED)                                        # the `hermes` fake on PATH answers the messages
+    loaded.values = {**loaded.values, "agent.adapter": ("hermes", "machine")}
+    engine.loaded = loaded
     original = agent.start
 
     def logged(*args, **kwargs):
@@ -80,7 +84,7 @@ def test_chat_runs_chat_send_with_the_session(tmp_path, hermes):
 def test_a_failing_command_is_a_failed_message(tmp_path, hermes, monkeypatch):
     world, agent, engine = start(tmp_path)
     drive(engine, 5)
-    broken = replace(engine, loaded=Over({"agent.chat_send": "false {profile} {session} {text}"}))
+    broken = replace(engine, loaded=Over({"agent.adapter": "hermes", "agents.hermes.chat_send": "false {profile} {session} {text}"}))
     found = chat.send(broken, NUMBER, "hi")
     assert found["state"] == "failed" and found["error"] and found["reply"] is None
 
@@ -237,8 +241,8 @@ def test_the_daemon_flushes_after_a_step_and_at_start(tmp_path, hermes):
 def test_chat_send_must_hold_its_placeholders(tmp_path):
     machine = tmp_path / "machine.toml"
     machine.write_text("")
-    (tmp_path / "engine.toml").write_text('[agent]\nchat_send = "hermes --resume {session} -q {text}"\n')
-    with pytest.raises(settings.SettingsError, match="agent.chat_send.*profile"):
+    (tmp_path / "engine.toml").write_text('[agents.hermes]\nchat_send = "hermes --resume {session}"\n')
+    with pytest.raises(settings.SettingsError, match="agents.hermes.chat_send.*text"):
         settings.load(None, machine_file=machine)
 
 

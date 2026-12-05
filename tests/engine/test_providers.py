@@ -103,7 +103,7 @@ def test_the_config_dir_of_a_claude_provider_is_a_setting(tmp_path):
     assert seen == ["~/.claude-alt"]
 
 
-LOCAL = '[providers.qwen]\nkind = "local"\nprofile = "local-qwen"\ntimeout = 5\nurl = "http://127.0.0.1:1/v1"\n' \
+LOCAL = '[providers.qwen]\nkind = "local"\ntimeout = 5\nurl = "http://127.0.0.1:1/v1"\n' \
         '[roles.worker]\nmodels = ["qwen:q", "codex:terra"]\n'
 
 
@@ -123,7 +123,7 @@ def test_the_local_check_gets_the_url_and_timeout_of_the_settings(tmp_path):
     assert seen[0].check_url == "http://127.0.0.1:1/v1" and seen[0].check_timeout == 2
 
 
-API = '[providers.router]\nkind = "api_key"\nprofile = "router"\nbudget = 10\nspent = {spent}\n' \
+API = '[providers.router]\nkind = "api_key"\nbudget = 10\nspent = {spent}\n' \
       '[roles.worker]\nmodels = ["router:m", "codex:terra"]\n'
 
 
@@ -140,13 +140,13 @@ def test_an_api_key_provider_over_its_budget_is_closed(tmp_path):
 
 
 def test_an_api_key_provider_without_a_budget_is_a_settings_error(tmp_path):
-    loaded = load(tmp_path, '[providers.router]\nkind = "api_key"\nprofile = "router"\n[roles.worker]\nmodels = ["router:m"]\n')
+    loaded = load(tmp_path, '[providers.router]\nkind = "api_key"\n[roles.worker]\nmodels = ["router:m"]\n')
     with pytest.raises(settings.SettingsError, match="providers.router.budget"):
         providers.choose("worker", loaded, NOW, readers())
 
 
 def test_a_subscription_without_limits_is_a_settings_error(tmp_path):
-    loaded = load(tmp_path, '[providers.pro]\nkind = "subscription"\nprofile = "p"\nclient = "claude"\n'
+    loaded = load(tmp_path, '[providers.pro]\nkind = "subscription"\nclient = "claude"\n'
                             '[roles.worker]\nmodels = ["pro:m"]\n')
     with pytest.raises(settings.SettingsError, match="providers.pro.limits"):
         providers.choose("worker", loaded, NOW, readers(claude=windows(0, 0)))
@@ -241,7 +241,7 @@ def test_an_api_key_provider_without_spent_is_a_settings_error(tmp_path):
 
 
 def test_a_codex_provider_without_credits_is_a_settings_error(tmp_path):
-    loaded = load(tmp_path, '[providers.plus]\nkind = "subscription"\nprofile = "p"\nclient = "codex"\n'
+    loaded = load(tmp_path, '[providers.plus]\nkind = "subscription"\nclient = "codex"\n'
                             '[providers.plus.limits]\nfive_hour_max = 85\nweekly_max = 95\nweekly_buffer = 10\n'
                             '[roles.worker]\nmodels = ["plus:m"]\n')
     with pytest.raises(settings.SettingsError, match="providers.plus.credits"):
