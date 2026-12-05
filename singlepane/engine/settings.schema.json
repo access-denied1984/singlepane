@@ -328,6 +328,10 @@
           "items": {
             "type": "integer"
           }
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
