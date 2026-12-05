@@ -860,3 +860,42 @@ def test_the_guard_refuses_a_reply_with_a_forbidden_word_and_makes_no_call():
         wrapped.reply(21, FIRST_THREAD, "fixed the Quuxbert case", REPLY_MARKER)
     assert replay.seen == []
     assert wrapped.reply(21, FIRST_THREAD, "fixed", REPLY_MARKER)          # a clean text goes through
+
+
+# ---- the epic of a task: GraphQL `issue.parent`, recorded in access-denied1984/harness-sandbox (#23 under epic #22, plain #24)
+
+def sandbox_tracker(answer):
+    replay = Replay({("POST", GRAPHQL): (200, lambda body: (200, answer(body["variables"])))})
+    return github.GitHubTracker(SANDBOX, Transport(lambda: "t0ken", replay), {}, "status/"), replay
+
+
+def recorded_parent(variables):
+    recorded = fixture("issue_parent")
+    return {recorded[key]["number"]: recorded[key]["answer"] for key in ("sub_task", "plain")}[variables["number"]]
+
+
+def test_epic_of_a_sub_task_is_its_parents_number():
+    tracker, replay = sandbox_tracker(recorded_parent)
+    assert tracker.epic_of(23) == 22
+
+
+def test_epic_of_a_plain_task_is_none():
+    tracker, _ = sandbox_tracker(recorded_parent)
+    assert tracker.epic_of(24) is None
+
+
+def test_epic_of_asks_the_repository_of_the_tracker():
+    seen = []
+    tracker, _ = sandbox_tracker(lambda variables: seen.append(variables) or recorded_parent(variables))
+    tracker.epic_of(23)
+    assert seen == [{"owner": "access-denied1984", "name": "harness-sandbox", "number": 23}]
+
+
+def test_epic_of_a_failed_read_is_a_tracker_error():
+    from singlepane.ports.tracker import TrackerError
+    tracker, _ = sandbox_tracker(lambda variables: {"data": None, "errors": [{"type": "NOT_FOUND"}]})
+    with pytest.raises(TrackerError):
+        tracker.epic_of(23)
+    tracker, _ = sandbox_tracker(lambda variables: {"data": {"repository": {"issue": None}}})
+    with pytest.raises(TrackerError):
+        tracker.epic_of(23)

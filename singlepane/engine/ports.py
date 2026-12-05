@@ -132,6 +132,7 @@ class Tracker(Protocol):
     def close(self, number: int, reason: str) -> bool: ...           # close the task with `reason` (the setting close_reason); False when already closed
     def closing_reference(self, number: int) -> str: ...             # the words for a PR body that make the tracker close the task on merge ("" when it has none)
     def epic_tasks(self, number: int) -> list[int]: ...              # the numbers of the tasks an epic groups, open or closed; [] for a task that is not an epic
+    def epic_of(self, number: int) -> int | None: ...                # the epic the task is a sub-task of; None for a task in none; TrackerError on a failed read
     def split(self, number: int, tasks: list[dict]) -> list[int]: ...   # create `tasks` ({title, body}) as sub-tasks of `number`; one already there (same title) is not made again; their numbers
     def mentions(self, me: str, since: str) -> list[Mention]: ...     # the comments changed since `since` that name `@me`, not mine, not bots'
     def mention(self, id: str) -> Mention | None: ...                 # None when deleted; TrackerError on a failed read

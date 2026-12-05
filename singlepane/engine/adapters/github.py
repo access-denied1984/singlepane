@@ -157,6 +157,15 @@ class GitHubTracker:
     def epic_tasks(self, number):
         return [row["number"] for row in self._members(number)]
 
+    def epic_of(self, number):
+        owner, name = self.repo.split("/", 1)
+        data = self.http.graphql(PARENT, {"owner": owner, "name": name, "number": number})
+        issue = (data.get("repository") or {}).get("issue")
+        if not isinstance(issue, dict):
+            raise GitHubError(f"GitHub: #{number} is not readable; its epic is unknown", reason="invalid")
+        parent = issue.get("parent")
+        return parent["number"] if parent else None
+
     def split(self, number, tasks):
         """The tasks as sub-issues of `number`; a sub-issue with the title of one is taken as made already."""
         have = {row.get("title"): row["number"] for row in self._members(number)}
@@ -226,6 +235,7 @@ node(id:$thread){... on PullRequestReviewThread{comments(first:$comments,after:$
 nodes{databaseId author{login __typename} body updatedAt}}}}}"""
 
 
+PARENT = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){parent{number}}}}"""
 RESOLVE = """mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}"""
 
 
