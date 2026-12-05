@@ -80,6 +80,25 @@ class GitAdapter:
         done = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "--verify", "-q", ref], capture_output=True, text=True)
         return done.stdout.strip() if done.returncode == 0 else None
 
+    def worktree_of(self, branch):
+        """The folder of the worktree `branch` is checked out in; None without one."""
+        folder = self._worktrees().get(branch)
+        return folder if folder and Path(folder).is_dir() else None
+
+    def ensure_branch(self, name, start, publish):
+        """The branch `name` at `start` (a ref) when it is missing; True when it was made. `publish`: the remote is the source of truth: a remote branch of that
+        name is kept as it is (fetched, nothing local moved, nothing pushed); else `start`'s commit is pushed as it, with no local branch made. Without
+        `publish` the local branch is made. The caller holds the integration lock."""
+        if not publish:
+            if self._exists(f"refs/heads/{name}"):
+                return False
+            run_git(self.repo, "branch", name, start)
+            return True
+        if run_git(self.repo, "ls-remote", self.remote, f"refs/heads/{name}").split():
+            self.fetch(f"refs/heads/{name}:refs/remotes/{self.remote}/{name}")
+            return False
+        return self.push_branch(name, run_git(self.repo, "rev-parse", start).strip(), None)
+
     def worktree(self, branch, folder, start, fetch=True):
         """The folder of the worktree of `branch`: the one it has already (wherever it is), else `folder` made on it, from the remote
         branch when there is one, else from `start`, else from the remote base."""

@@ -83,6 +83,11 @@ class Git(Wrapped):
         self.guard.check("a commit to push", *self.inner.merge_outgoing(name, source))
         return self.inner.push_branch(name, source, expected)
 
+    def ensure_branch(self, name, start, publish):
+        if publish:
+            self.guard.check("an epic branch to push", *self.inner.merge_outgoing(name, start))
+        return self.inner.ensure_branch(name, start, publish)
+
     def push_merge(self, target, expected, new):
         self.guard.check("a merge commit to push", *self.inner.merge_outgoing(target, new))
         return self.inner.push_merge(target, expected, new)

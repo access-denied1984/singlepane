@@ -57,3 +57,8 @@ def routable():
 
 MERGE_METHODS = ("merge", "squash", "rebase")      # how the code host may merge a PR (the setting `merge_method`)
 MERGE_VIA = ("host", "push")      # how a code host merge is made (the setting `merge_via`)
+
+
+def fact_list(named):
+    """The Facts attributes a `waits` entry names: one name, or a list of them."""
+    return [named] if isinstance(named, str) else list(named)

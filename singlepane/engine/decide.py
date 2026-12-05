@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from .ports import Facts
 from .settings import END
 from .agent import FAILED
-from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, own
+from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, fact_list, own
 
 NOTHING = "nothing to do"       # the end of a workflow whose `starts_when` does not hold at its first round
 
@@ -77,11 +77,12 @@ def recorded_value(fact, facts, journal):
 
 def waits_of(found, repository, name):
     """The `waits` of a workflow: the settings' table, without the entries that wait for comment threads when the repository's
-    `merge_waits_for_threads` is off."""
-    waits = found.workflow_value(repository, name, "waits", {})
+    `merge_waits_for_threads` is off; each step's value is the list of the facts it waits for (every one must be false for the step to go on)."""
+    waits = {step: fact_list(named) for step, named in found.workflow_value(repository, name, "waits", {}).items()}
     if repository is None or found.repository_value(repository, "merge_waits_for_threads"):
         return waits
-    return {step: fact for step, fact in waits.items() if fact != THREADS_FACT}
+    kept = {step: [fact for fact in named if fact != THREADS_FACT] for step, named in waits.items()}
+    return {step: named for step, named in kept.items() if named}
 
 
 ROLE = StepSpec("role")         # a step the registry does not know is a role
@@ -96,7 +97,7 @@ class Workflow:
     per: dict = field(default_factory=dict)         # fact (a key of PER) -> the steps whose result counts only for the value it had then
     again_when: str = ""                            # a key of PER: a round ended on another value of it starts again
     starts_when: str = ""                           # a Facts attribute that must be truthy to start a round
-    waits: dict = field(default_factory=dict)       # step -> a Facts attribute: the step waits while it is truthy
+    waits: dict = field(default_factory=dict)       # step -> the Facts attributes it waits for: the step waits while one of them is truthy
     rounds: dict = field(default_factory=dict)      # step -> how many runs before the owner is asked (roles' rounds, workflow limits)
     passes: dict = field(default_factory=dict)      # step -> the results that pass
     conflict_rounds: int = 5                        # base conflicts resolved in a row before the owner is asked (`base conflict: round limit`)
@@ -304,7 +305,7 @@ def _fresh(workflow, step, entry, facts, journal):
 
 
 def waiting(workflow, decision):
-    return isinstance(decision, Wait) and decision.step in {f"{step}: {fact}" for step, fact in workflow.waits.items()}
+    return isinstance(decision, Wait) and decision.step in {f"{step}: {fact}" for step, named in workflow.waits.items() for fact in fact_list(named)}
 
 
 def decide(workflow, facts, journal):
@@ -352,8 +353,8 @@ def _next(workflow, state, facts, entries):
             continue
         if spec.skip_if and getattr(facts, spec.skip_if):
             continue
-        if step in workflow.waits and getattr(facts, workflow.waits[step]):
-            return Wait(f"{step}: {workflow.waits[step]}")
+        if held := next((fact for fact in fact_list(workflow.waits.get(step, ())) if getattr(facts, fact)), None):
+            return Wait(f"{step}: {held}")
         if spec.kind == "ask":
             return Wait(step)
         if spec.wait_while and getattr(facts, spec.wait_while):

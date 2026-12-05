@@ -17,7 +17,7 @@ from pathlib import Path
 from ..accounts.governor import CREDITS
 from .agents import AGENTS
 from .skills import SKILL_SETS
-from .vocabulary import MERGE_METHODS, MERGE_VIA, routable
+from .vocabulary import MERGE_METHODS, MERGE_VIA, fact_list, routable
 
 HERE = Path(__file__).resolve().parent
 DEFAULTS = HERE / "defaults.toml"
@@ -42,7 +42,7 @@ class NotHandedOver(SettingsError, ValueError):
 
 @dataclass(frozen=True)
 class Leaf:
-    kind: str                    # str | int | bool | list | on
+    kind: str                    # str | int | bool | list | authors | on | text_or_list
     machine: bool = False        # allowed only in the machine layer
     enum: tuple = ()
     minimum: int | None = None
@@ -101,7 +101,7 @@ WORKFLOW = Table({
     "fetch": Leaf("bool", description="false: the workflow runs no `git fetch`; the remote-tracking refs are used as they are."),
     "starts_from_now": Leaf("bool", description="true: the source is asked only for what is newer than the moment the daemon first polled this workflow of the repository."),
     "takes_slot": Leaf("bool", description="false: a step of its references runs whatever `queue.parallel` says and takes none of its slots."),
-    "waits": Each(_text()),                 # step -> a Facts attribute: the step waits while it is truthy
+    "waits": Each(Leaf("text_or_list", description="step -> a Facts attribute, or a list of them: the step waits while one of them is truthy.")),
     "passes": Each(Leaf("list")),
     "limits": Each(Leaf("int", minimum=1)),
     "conflict_rounds": Leaf("int", minimum=1, description="How many base conflicts in a row a role resolves before the owner is asked (`base conflict: round limit`); they use up none of the role's `rounds`."),
@@ -210,6 +210,9 @@ SPEC = Table({
         "status_prefix": _text(),       # the label prefix that encodes a status on GitHub
         "require_up_to_date": Leaf("bool", description="true: a merge needs the target's head in the head it merges; a head that lacks it is `behind` and the target is merged in again first."),
         "merge_message": Leaf("str", description="The message of a local merge commit and of a merge the engine pushes: {number} and {title} of the task."),
+        "epic_branch": Leaf("bool", description="true: the tasks of an epic that is in the queue are delivered into the epic's own branch, and the epic into the target."),
+        "epic_branch_name": Leaf("str", description="The name of an epic's branch: {number} and {slug} (of the title) of the epic."),
+        "epic_folder": Leaf("str", description="The worktree folder of an epic's branch: a template ending with {number}, its literal start unlike any other folder's."),
         "merge_via": Leaf("str", enum=MERGE_VIA, description="How a code host merge is made: `host` (the host's merge button, the target checked after it) or `push` (the engine builds the merge commit and pushes it over the exact target head)."),
         "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
@@ -240,6 +243,9 @@ SPEC = Table({
         "token_file": Leaf("str", machine=True),
         "require_up_to_date": Leaf("bool", description="true: a merge needs the target's head in the head it merges; a head that lacks it is `behind` and the target is merged in again first."),
         "merge_message": Leaf("str", description="The message of a local merge commit and of a merge the engine pushes: {number} and {title} of the task."),
+        "epic_branch": Leaf("bool", description="true: the tasks of an epic that is in the queue are delivered into the epic's own branch, and the epic into the target."),
+        "epic_branch_name": Leaf("str", description="The name of an epic's branch: {number} and {slug} (of the title) of the epic."),
+        "epic_folder": Leaf("str", description="The worktree folder of an epic's branch: a template ending with {number}, its literal start unlike any other folder's."),
         "merge_via": Leaf("str", enum=MERGE_VIA, description="How a code host merge is made: `host` (the host's merge button, the target checked after it) or `push` (the engine builds the merge commit and pushes it over the exact target head)."),
         "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),
@@ -309,6 +315,9 @@ def _leaf_problem(leaf, value):
                 return "must be a list of whole numbers"
         elif not isinstance(value, list) or not (value or leaf.empty) or not all(isinstance(item, str) and item for item in value):
             return "must be a list of strings" if leaf.empty else "must be a non-empty list of strings"
+    elif leaf.kind == "text_or_list":
+        if not (isinstance(value, str) and value) and not (isinstance(value, list) and value and all(isinstance(item, str) and item for item in value)):
+            return "must be a name or a non-empty list of names"
     elif leaf.kind == "authors":
         if value != EVERYONE and not (isinstance(value, list) and value and all(isinstance(item, str) and item for item in value)):
             return f'must be "{EVERYONE}" or a non-empty list of logins'
@@ -366,6 +375,8 @@ def schema():
         if item.kind == "list":
             inner = {"int": {"type": "integer"}, "list": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}}
             return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": inner.get(item.items, {"type": "string", "minLength": 1})}
+        if item.kind == "text_or_list":
+            return {"oneOf": [{"type": "string", "minLength": 1}, {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}]}
         if item.kind == "authors":
             return {"oneOf": [{"const": EVERYONE}, {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}]}
         return {"oneOf": [{"type": "string", "minLength": 1},
@@ -653,12 +664,13 @@ class Settings:
         starts = self.value(f"{base}.starts_when", "")
         if starts and starts not in facts:
             self.fail(f"{base}.starts_when", f"names {starts!r}, which is not an attribute of the facts")
-        for step, fact in self.table(f"{base}.waits").items():
+        for step, named in self.table(f"{base}.waits").items():
             path = f"{base}.waits.{step}"
             if step not in steps and self.layer(path) != SHIPPED:
                 self.fail(path, f"names {step!r}, which is not in the steps of {workflow}")
-            if fact not in facts:
-                self.fail(path, f"names {fact!r}, which is not an attribute of the facts")
+            for fact in fact_list(named):
+                if fact not in facts:
+                    self.fail(path, f"names {fact!r}, which is not an attribute of the facts")
 
     def lines(self):
         return [f"{path} = {json.dumps(value)}  ({layer})" for path, (value, layer) in self.values.items()]

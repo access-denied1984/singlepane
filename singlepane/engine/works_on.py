@@ -9,6 +9,7 @@ The engine knows no workflow by name: a workflow's settings pick one of each.
 from dataclasses import dataclass, replace
 from typing import Callable
 
+from . import epics
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
@@ -66,18 +67,23 @@ def task_facts(engine, ref, entries):
     loaded, repository = engine.loaded, engine.repository
     number = int(ref.id)
     task = engine.tracker.task(number)
+    base_from = loaded.workflow_value(repository, ref.workflow, "base_from", "remote")
+    route = epics.route(engine, ref, number, base_from == "local")
     found = read_facts(engine.tracker, engine.host, number, engine.git.branch(task), loaded.value(f"repositories.{repository}.base"),
                        engine.git, loaded.repository_value(repository, "stack_on_blockers"),
                        checks_from(loaded, repository, ref.workflow) != "command",
                        loaded.repository_value(repository, "wait_for_blockers"),
                        target=known_target(loaded, repository, ref.workflow, entries),
-                       base_from=loaded.workflow_value(repository, ref.workflow, "base_from", "remote"),
-                       fetch=loaded.workflow_value(repository, ref.workflow, "fetch", True))
+                       base_from=base_from, fetch=loaded.workflow_value(repository, ref.workflow, "fetch", True), epic=route)
     found = replace(found, title=found.task.title, url=found.task.url)
+    if route is not None:
+        found = replace(found, epic=route.epic, in_epic_branch=bool(route.branch) and found.wanted == route.branch, epic_branch_ready=route.ready(),
+                        earlier_members_pending=route.earlier_pending(number))
     delivered_to = found.wanted or found.target
     if delivered_to and any(STEPS[step].wait_while == CHECKOUT_BUSY for step in workflow_of(engine, ref).steps if step in STEPS):
-        found = replace(found, checkout_busy=engine.git.checkout_busy(delivered_to, engine.git.main_checkout()))
-    if found.pr is not None and THREADS_FACT in waits_of(loaded, repository, ref.workflow).values():
+        checkout = (epics.checkout_of(engine, found.wanted) or "") if found.in_epic_branch else engine.git.main_checkout()
+        found = replace(found, checkout_busy=bool(checkout) and engine.git.checkout_busy(delivered_to, checkout))
+    if found.pr is not None and any(THREADS_FACT in named for named in waits_of(loaded, repository, ref.workflow).values()):
         found = replace(found, needs_work=needs_work(engine, found.pr))     # the merge waits for what it names; a task not waiting reads no threads
     return found
 
@@ -88,7 +94,8 @@ def task_describe(engine, facts):
 
 def task_fingerprint(facts):
     return (facts.task.state, facts.task.status, facts.head, facts.pr, facts.checks, facts.base_ahead, facts.conflict,
-            facts.base, facts.wanted, facts.blocked) + ((True,) if facts.checkout_busy else ())
+            facts.base, facts.wanted, facts.blocked) + ((True,) if facts.checkout_busy else ()) \
+        + ((facts.epic, facts.in_epic_branch, facts.earlier_members_pending) if facts.epic is not None else ())
 
 
 def task_before(ctx):

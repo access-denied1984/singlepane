@@ -194,8 +194,9 @@ head = ["reviewer", "checks", "owner yes on merge"]
 commit = ["push"]
 
 # `waits` holds a step back while a fact is truthy; the merge waits for comment threads that need work while `merge_waits_for_threads`.
+# A list holds the step back while any of its facts is truthy: `earlier_members_pending` is true for a task delivered into an epic branch while an earlier member of the epic is not in it yet.
 [workflows.task.waits]
-merge = "needs_work"
+merge = ["needs_work", "earlier_members_pending"]
 
 # The workflow "task -> merged into the target branch, locally": the same task, with no PR and no code host. It is not enabled (`workflows` of the
 # repository lists `task` instead); a repository enables it in place of `task` (the two share the empty prefix, and a journal of one is continued by the other).
@@ -216,6 +217,9 @@ steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "o
 [workflows."task local".per]
 head = ["reviewer", "checks", "owner yes on merge"]
 
+[workflows."task local".waits]
+"merge locally" = ["earlier_members_pending"]
+
 [workflows."task local".passes]
 "take task" = ["ok"]
 "branch" = ["ok"]
@@ -231,6 +235,7 @@ head = ["reviewer", "checks", "owner yes on merge"]
 "checks: failed" = "worker"
 "checks: changed" = "worker"                 # the worktree held uncommitted work, or changed while the command ran: the worker commits it
 "merge locally: behind" = "merge base"       # the target moved on: merged in again, then checked again
+"merge locally: changed" = "merge base"      # the epic of the task was delivered or its branch moved meanwhile: the new target is merged in, then checked again
 "base conflict" = "worker"
 "base conflict: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 "reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
@@ -285,6 +290,7 @@ head = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
 "push: moved" = "worker"                    # the remote branch moved on: the worker sees what is there
 "push: changed" = "worker"                  # the worktree moved on after the owner's yes for the push
 "merge: behind" = "merge base"              # the target has what the PR's head has not: merged in again, then checked again
+"merge: changed" = "merge base"             # the epic of the task was delivered or its branch moved meanwhile: the new target is merged in, then checked again
 "base conflict" = "worker"                  # the worker resolves the merge left in the worktree; then merge base goes on
 "base conflict: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 "reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
@@ -364,6 +370,9 @@ merge_method = "merge"               # merge | squash | rebase
 require_up_to_date = true            # a merge needs the target's head in the head it merges; a head without it is `behind` and the target is merged in again first
 merge_message = "Merge #{number}: {title}"   # the message of a local merge commit (and of a merge the engine pushes): {number} and {title} of the task
 merge_via = "host"                   # host: the code host merges (the target checked after it) | push: the engine builds the merge commit and pushes it over the exact target head
+epic_branch = false                  # true: the tasks of an epic in the queue are delivered into the epic's own branch (made from the target), the epic into the target
+epic_branch_name = "epic/{number}-{slug}"   # the epic branch: {number} and {slug} (of the title) of the epic, rendered once and journalled
+epic_folder = "epic-{number}"        # the worktree folder of the epic branch, under the worktrees directory
 close_reason = "completed"           # why a merged task is closed (step `close task`); GitHub: completed | not_planned
 stack_on_blockers = true          # a task whose blocker has an open PR branches from it, and is retargeted when the blocker merges
 wait_for_blockers = true          # a task whose blocker is open and has no PR yet waits for it (a blocker with an open PR is stacked on)

@@ -43,7 +43,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, guard, probe, providers, refs, settings, skills, targets
+from . import agents, epics, guard, probe, providers, refs, settings, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN
 from .decide import PER, RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, begun, current_round, decide, entry_value, last_ended, recorded_value, waiting
@@ -210,12 +210,46 @@ def git_branch(ctx, step):
     if step != "branch" or ctx.task is None:
         workspace(ctx)
         return Done("ok")
+    if ctx.facts.epic is not None:
+        return epic_member_branch(ctx)
     try:
         target = ctx.facts.target or targets.of_settings(ctx.loaded, ctx.engine.repository, ctx.ref.workflow, ctx.git, ctx.host)
     except targets.NoTarget as error:
         return Done("no target", note=f"{error}: set repositories.{ctx.engine.repository}.base to a branch, or to a glob that matches one")
     workspace(ctx, ctx.facts.wanted or target)
     return Done("ok", {"target": target})
+
+
+def make_epic_branch(ctx, epic):
+    """`(target, branch)` of `epic` with the branch made where the workflow reads its base from: chosen now when nobody has (journalled in the epic's journal),
+    made when missing and published when that is the remote; a `Done("no target")` when the target cannot be known."""
+    try:
+        target, name = epics.choose(ctx.engine, ctx.ref, epic)
+    except targets.NoTarget as error:
+        return Done("no target", note=f"{error}: set repositories.{ctx.engine.repository}.base to a branch, or to a glob that matches one")
+    base_from, _ = ctx.source()
+    start = targets.ref_of(repository_value(ctx, "remote"), target, base_from)
+    with ctx.git.integration_lock(ctx.loaded.value("daemon.lock_wait")):
+        ctx.git.ensure_branch(name, start, base_from == "remote")
+    return target, name
+
+
+def epic_member_branch(ctx):
+    """The branch of a member of an epic whose branch is its target: it starts from the epic branch. The task's own `data.target` stays the epic's
+    target, which its statuses use."""
+    made = make_epic_branch(ctx, ctx.facts.epic)
+    if isinstance(made, Done):
+        return made
+    target, name = made
+    stacked = ctx.facts.wanted not in ("", target, name)        # on a blocker's PR outside the epic: that rule is today's
+    workspace(ctx, ctx.facts.wanted if stacked else name)
+    return Done("ok", {"target": target, "epic": ctx.facts.epic, "epic_branch": name})
+
+
+def git_epic_branch(ctx, step):
+    """The step of an epic: its branch exists (the reference is the epic's number)."""
+    made = make_epic_branch(ctx, int(ctx.ref.id))
+    return made if isinstance(made, Done) else Done("ok", {"target": made[0], "epic_branch": made[1]})
 
 
 def remote_head(ctx):
@@ -330,14 +364,42 @@ def git_merge_locally(ctx, step):
         return Aborted("there is no target or no checked head to merge")
     wait = ctx.loaded.value("daemon.lock_wait")
     try:
-        with ctx.git.integration_lock(wait):
-            return merge_under_lock(ctx, step, target, head)
+        with epic_delivery(ctx) as stopped:
+            if stopped is not None:
+                return stopped
+            with ctx.git.integration_lock(wait):
+                return merge_under_lock(ctx, step, target, head)
     except LockTimeout:
         return Pending(f"the integration lock is held (waited {wait}s)")
 
 
+@contextmanager
+def epic_delivery(ctx):
+    """A member delivered into its epic's branch is delivered under the epic's lock, after the order is looked at again: yields the `Done`/`Pending` that
+    stops the delivery (the epic was delivered or the branch changed meanwhile: `changed`; an earlier member is not in yet: wait), else None."""
+    if not ctx.facts.in_epic_branch:
+        yield None
+        return
+    with epics.lock(ctx.engine, ctx.facts.epic):
+        found = epics.recheck(ctx)
+        if found is None:
+            yield None
+        elif found[0] == "changed":
+            yield Done("changed", {"reason": found[1], "wanted": ctx.facts.wanted}, head=ctx.facts.head)
+        else:
+            yield Pending(found[1])
+
+
+def delivery_checkout(ctx, target):
+    """The checkout a local merge updates: the epic's worktree for a member of an epic (made when missing), else the repository's own checkout."""
+    if not ctx.facts.in_epic_branch:
+        return ctx.git.main_checkout()
+    folder = repository_value(ctx, "epic_folder").format(number=ctx.facts.epic)
+    return ctx.git.worktree(target, folder, targets.ref_of(repository_value(ctx, "remote"), target, "local"), fetch=False)
+
+
 def merge_under_lock(ctx, step, target, head):
-    git, checkout = ctx.git, ctx.git.main_checkout()
+    git, checkout = ctx.git, delivery_checkout(ctx, target)
     plan = git.prepare_merge(target, head, merge_text(ctx), ctx.loaded.repository_value(ctx.engine.repository, "require_up_to_date"), checkout)
     if plan.outcome == "already":
         return already_merged(ctx, step, target, head, plan.old, checkout)
@@ -414,7 +476,7 @@ def git_push_target(ctx, step):
 
 
 GIT = {"review checkout": git_review_checkout, "branch": git_branch, "pr branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup,
-       "merge locally": git_merge_locally, "push target": git_push_target}
+       "merge locally": git_merge_locally, "push target": git_push_target, "epic branch": git_epic_branch}
 
 
 def git_run(ctx, step):
@@ -495,7 +557,7 @@ def command_recover(ctx, step, started):
 def pr_body(ctx):
     """The PR's body from the settings' template and the journal of the current head."""
     value = lambda key: ctx.loaded.repository_value(ctx.engine.repository, key)
-    closing = ctx.tracker.closing_reference(ctx.task.number)       # what makes the tracker close the task on merge
+    closing = "" if ctx.facts.in_epic_branch else ctx.tracker.closing_reference(ctx.task.number)       # what makes the tracker close the task on merge: not into an epic branch
     return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.task, closing, value("pr_body_check_lines"),
                                 ctx.git.folder(ctx.task), str(Path.home()))
 
@@ -541,6 +603,11 @@ def host_merge(ctx, step):
     by the code host's merge (`merge_via = host`; the target is checked after it) or by a merge commit the engine pushes over the exact target head (`push`)."""
     if ctx.facts.pr is None:
         return Aborted("there is no PR to merge")
+    with epic_delivery(ctx) as stopped:
+        return stopped if stopped is not None else host_merge_now(ctx, step)
+
+
+def host_merge_now(ctx, step):
     pull = ctx.host.pr_for_branch(ctx.branch)           # read before the merge: its URL goes into the journal
     target, head = ctx.facts.base, ctx.facts.head
     fetch = ctx.source()[1]
@@ -969,8 +1036,9 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "push target": StepSpec("git", approved_by="owner yes on push target"),
     "owner yes on push target": StepSpec("ask", approves="target"),
     "owner yes on merge": StepSpec("ask", auto_yes="merge_without_owner"),
-    "task status: done": StepSpec("tracker"),
-    CLOSE: StepSpec("tracker"),
+    "task status: done": StepSpec("tracker", skip_if="in_epic_branch"),
+    CLOSE: StepSpec("tracker", skip_if="in_epic_branch"),
+    "epic branch": StepSpec("git", skip_if="epic_branch_ready"),
     **ENGINE_OWN,
 }
 

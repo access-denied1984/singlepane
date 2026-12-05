@@ -1,0 +1,372 @@
+"""The tasks of an epic are delivered into the epic's branch (singlepane/engine/epics.py, run.py, works_on.py, ports.py).
+
+Real git (a bare `origin` and a clone); the tracker and the code host are fakes that keep one world: an epic #10 with the tasks #11, #12 (blocked
+by #11) and #13. The journals are real ones in a temporary folder. The workflows are the shipped tables, or short ones defined here.
+"""
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from singlepane.engine import decide, epics, guard, run, settings, works_on
+from singlepane.engine.decide import Step, Wait, Workflow
+from singlepane.engine.journal import Journal
+from singlepane.engine.ports import Facts, Pr, Task
+from singlepane.engine.refs import Ref
+from singlepane.engine.vocabulary import ENGINE_OWN
+from tests.engine import test_run as base
+from tests.engine.test_git_adapter import commit, run as sh, world  # noqa: F401  (fixture)
+
+EPIC_BRANCH = "epic/10-epic-ten"
+REMOTE = '[skills]\nadapter = "none"\n[repositories.demo]\nbase = "master"\nepic_branch = true\n{more}\n'
+LOCAL = ('[skills]\nadapter = "none"\n[repository_defaults]\nworkflows = ["task local", "pr comments", "pr review", "mention"]\n'
+         '[repositories.demo]\nbase = "master"\nepic_branch = true\n{more}\n')
+
+
+@dataclass
+class Outside:
+    """One world: the tasks and their epic, the PRs of the code host, and what was written to the tracker."""
+    states: dict = field(default_factory=lambda: {10: "open", 11: "open", 12: "open", 13: "open", 20: "open"})
+    blockers: dict = field(default_factory=lambda: {11: [], 12: [11], 13: []})
+    epic_of: dict = field(default_factory=lambda: {11: 10, 12: 10, 13: 10})
+    queue: list = field(default_factory=lambda: [10])
+    prs: dict = field(default_factory=dict)         # branch -> {number, base, state, merge_commit, body}
+    statuses: list = field(default_factory=list)
+    closed: list = field(default_factory=list)
+    bodies: list = field(default_factory=list)
+    retargets: list = field(default_factory=list)
+
+
+class Tracker:
+    def __init__(self, w): self.w = w
+
+    def task(self, number):
+        return Task(number, f"epic ten" if number == 10 else f"task {number}", self.w.states[number], "queue", f"https://t/{number}", "body")
+
+    def queue_candidates(self): return [self.task(n) for n in self.w.queue]
+    def blockers(self, number): return [b for b in self.w.blockers.get(number, []) if self.w.states[b] == "open"]
+    def epic_tasks(self, number): return [n for n, e in self.w.epic_of.items() if e == number]
+    def epic_of(self, number): return self.w.epic_of.get(number)
+    def mentions(self, me, since): return []
+    def closing_reference(self, number): return f"Closes #{number}"
+
+    def set_status(self, number, event):
+        self.w.statuses.append((number, event))
+        return True
+
+    def close(self, number, reason):
+        self.w.closed.append(number)
+        self.w.states[number] = "closed"
+        return True
+
+
+class Host:
+    """The code host over the real `origin`: a merge is made in the bare repository."""
+
+    def __init__(self, w, origin):
+        self.w, self.origin = w, origin
+
+    def rhead(self, branch):
+        done = subprocess.run(["git", "-C", str(self.origin), "rev-parse", "--verify", "-q", f"refs/heads/{branch}"], capture_output=True, text=True)
+        return done.stdout.strip() or None
+
+    def _pr(self, branch):
+        found = self.w.prs[branch]
+        return Pr(found["number"], found["state"], self.rhead(branch), found["base"], branch, "https://pr", merge_commit=found["merge_commit"], commits=1)
+
+    def pr_for_branch(self, branch): return self._pr(branch) if branch in self.w.prs else None
+    def pr(self, number): return next(self._pr(b) for b, f in self.w.prs.items() if f["number"] == number)
+    def branch_head(self, branch): return self.rhead(branch)
+    def default_branch(self): return "master"
+    def me(self): return "me"
+    def checks(self, head): return "passed"
+    def threads(self, pr): return []
+    def open_prs(self): return []
+
+    def open_pr(self, branch, base, title, body):
+        self.w.prs[branch] = {"number": 100 + len(self.w.prs), "base": base, "state": "open", "merge_commit": "", "body": body}
+        self.w.bodies.append((branch, body))
+        return self._pr(branch)
+
+    def edit_pr(self, number, body):
+        branch = next(b for b, f in self.w.prs.items() if f["number"] == number)
+        self.w.bodies.append((branch, body))
+        self.w.prs[branch]["body"] = body
+        return True
+
+    def retarget(self, number, new):
+        branch = next(b for b, f in self.w.prs.items() if f["number"] == number)
+        self.w.retargets.append((number, new))
+        self.w.prs[branch]["base"] = new
+        return True
+
+    def first_parents(self, sha, count):
+        return sh(self.origin, "rev-list", "--first-parent", f"--max-count={count + 1}", sha).split()[1:count + 1]
+
+    def merge(self, number, head):
+        branch = next(b for b, f in self.w.prs.items() if f["number"] == number)
+        found = self.w.prs[branch]
+        old = sh(self.origin, "rev-parse", f"refs/heads/{found['base']}")
+        tree = sh(self.origin, "merge-tree", "--write-tree", old, head).splitlines()[0]
+        new = sh(self.origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-p", old, "-p", head, "-m", f"merge {number}")
+        sh(self.origin, "update-ref", f"refs/heads/{found['base']}", new, old)
+        found.update(state="merged", merge_commit=new)
+        return True
+
+
+class Raising:
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            raise AssertionError(f"the code host was called: {name}")
+        return call
+
+
+def workflow(name, steps, waits=None, on=None, per=None):
+    specs = {**ENGINE_OWN, **{step: run.STEPS[step] for step in steps if step in run.STEPS}}
+    passes = {step: frozenset({"ok"}) for step in steps}
+    passes["checks"] = frozenset({"passed"})
+    return Workflow(name, tuple(steps), {"merge: behind": "merge base", "merge: changed": "merge base", "merge locally: behind": "merge base",
+                                         "merge locally: changed": "merge base", **(on or {})},
+                    per or {}, waits=waits or {}, passes=passes, specs=specs)
+
+
+PR_STEPS = ["branch", "merge base", "push", "open PR", "merge", "task status: done", "close task"]
+LOCAL_STEPS = ["branch", "merge base", "merge locally", "task status: done", "close task"]
+PR_FLOW = workflow("task", PR_STEPS, {"merge": ["earlier_members_pending"]}, per={"commit": ("push",)})
+LOCAL_FLOW = workflow("task local", LOCAL_STEPS, {"merge locally": ["earlier_members_pending"]})
+
+
+class Harness:
+    def __init__(self, tmp_path, monkeypatch, world, text, flow, host_raises=False, tracker_world=None):
+        self.repo, self.origin, self.git = world
+        monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+        (tmp_path / "engine.toml").write_text(text.format(more=""))
+        self.tmp, self.w = tmp_path, tracker_world or Outside()
+        self.host = Raising() if host_raises else Host(self.w, self.origin)
+        loaded = settings.load("demo", tmp_path / "machine.toml")
+        self.engine = run.Engine(loaded, "demo", Tracker(self.w), self.host, self.git, base.Agent(base.World(tmp_path), {}),
+                                 state=tmp_path / "state", choose=base.PICK, workflow=flow)
+        self.workflow = "task local" if "task local" in text else "task"
+
+    def ref(self, number):
+        return Ref("demo", self.workflow, str(number), "")
+
+    def journal(self, number):
+        return Journal("demo", str(number), self.tmp / "state")
+
+    def epic_journal(self):
+        return Journal("demo", "epic-10", self.tmp / "state")
+
+    def step(self, number):
+        outcome = run.step(self.engine, self.ref(number))
+        d = outcome.decision
+        return (d.name if isinstance(d, Step) else getattr(d, "step", None) or d.reason, outcome.result)
+
+    def until(self, number, wanted, limit=12):
+        seen = []
+        for _ in range(limit):
+            seen.append(self.step(number))
+            if seen[-1] == wanted or seen[-1][1] is None:
+                return seen
+        raise AssertionError(f"never reached {wanted}: {seen}")
+
+    def work(self, number):
+        """The worker's commit in the task's worktree."""
+        folder = self.git.folder(Task(number, f"task {number}", "open", None))
+        commit(folder, f"t{number}.txt", f"task {number}\n")
+        return folder
+
+    def deliver(self, number, last):
+        """The task's steps up to `last` (a step, result), a commit of the worker after `branch`."""
+        assert self.step(number) == ("branch", "ok")
+        self.work(number)
+        return self.until(number, last)
+
+
+@pytest.fixture
+def remote(tmp_path, monkeypatch, world):  # noqa: F811
+    return Harness(tmp_path, monkeypatch, world, REMOTE, PR_FLOW)
+
+
+@pytest.fixture
+def local(tmp_path, monkeypatch, world):  # noqa: F811
+    return Harness(tmp_path, monkeypatch, world, LOCAL, LOCAL_FLOW, host_raises=True)
+
+
+# ---- the PR workflow
+
+def test_the_first_member_makes_the_epic_branch_and_starts_from_it_and_its_pr_targets_it(remote):
+    assert remote.step(11) == ("branch", "ok")
+    assert remote.epic_journal().read()[-1]["epic_branch"] == EPIC_BRANCH and remote.epic_journal().read()[-1]["target"] == "master"
+    assert sh(remote.origin, "rev-parse", f"refs/heads/{EPIC_BRANCH}") == sh(remote.origin, "rev-parse", "refs/heads/master")
+    assert remote.git.branch_head(EPIC_BRANCH, "local") is None               # the remote is the source of truth: nothing local is made
+    remote.work(11)
+    assert remote.until(11, ("open PR", "ok"))[-1] == ("open PR", "ok")
+    assert remote.w.prs["feat/sp-11/task-11"]["base"] == EPIC_BRANCH
+    assert "Closes #11" not in remote.w.prs["feat/sp-11/task-11"]["body"]
+
+
+def test_a_delivered_member_records_target_and_merge_and_skips_its_statuses_and_the_epic_journal_holds_only_the_pair(remote):
+    remote.deliver(11, ("merge", "ok"))
+    done = [e for e in remote.journal(11).read() if e.get("step") == "merge"][-1]["data"]
+    epic_head = sh(remote.origin, "rev-parse", f"refs/heads/{EPIC_BRANCH}")
+    assert done["target"] == EPIC_BRANCH and done["merged"] == epic_head
+    assert remote.w.statuses == [] and remote.w.closed == []
+    assert [sorted(e) for e in remote.epic_journal().read() if "step" in e] == []
+    assert sh(remote.origin, "rev-parse", "refs/heads/master") != epic_head       # the target is untouched
+
+
+def test_a_blocked_member_waits_while_the_blockers_pr_is_open_and_starts_from_the_epic_head_when_it_is_in(remote):
+    remote.deliver(11, ("open PR", "ok"))
+    assert remote.step(12)[0] == "blocked by #11"                                 # no stacking inside an epic
+    assert remote.git.branch_head("feat/sp-12/task-12", "local") is None
+    assert remote.until(11, ("merge", "ok"))[-1] == ("merge", "ok")
+    assert remote.step(12) == ("branch", "ok")
+    folder = remote.git.folder(Task(12, "task 12", "open", None))
+    assert (Path(folder) / "t11.txt").exists()
+
+
+def test_a_member_starts_from_the_remote_epic_head_and_the_local_epic_branch_and_its_worktree_stay_where_they_were(remote):
+    remote.step(11)
+    stale = remote.git.worktree(EPIC_BRANCH, "epic-10", f"origin/{EPIC_BRANCH}")
+    before = sh(stale, "rev-parse", "HEAD")
+    remote.work(11)
+    remote.until(11, ("merge", "ok"))
+    assert sh(stale, "rev-parse", "HEAD") == before == sh(remote.repo, "rev-parse", EPIC_BRANCH)
+    assert remote.step(12) == ("branch", "ok")
+    folder = remote.git.folder(Task(12, "task 12", "open", None))
+    assert (Path(folder) / "t11.txt").exists()
+    assert sh(stale, "rev-parse", "HEAD") == before and not (Path(stale) / "t11.txt").exists()
+
+
+def test_members_are_delivered_in_the_epics_order_whatever_order_they_are_ready_in(remote):
+    remote.deliver(11, ("merge", "ok"))
+    remote.deliver(13, ("merge: earlier_members_pending", None))                 # #12 is earlier: #13 is ready and waits
+    remote.deliver(12, ("merge", "ok"))
+    assert remote.until(13, ("merge", "ok"))[-1] == ("merge", "ok")
+    merged = sh(remote.origin, "log", "--first-parent", "--format=%s", EPIC_BRANCH).splitlines()
+    assert [m for m in merged if m.startswith("merge ")] == [f"merge {remote.w.prs[f'feat/sp-{n}/task-{n}']['number']}" for n in (13, 12, 11)]
+
+
+def test_an_epic_that_is_delivered_sends_its_members_to_the_target_and_their_prs_are_retargeted_with_the_closing_reference(remote):
+    remote.deliver(13, ("open PR", "ok"))
+    remote.epic_journal().append({"step": "merge", "result": "ok", "head": "x", "data": {"target": "master", "merged": "y"}, "source": "engine"})
+    assert remote.step(13) == ("retarget", "ok")
+    assert remote.w.retargets == [(100, "master")]
+    remote.step(13)
+    assert "Closes #13" in remote.w.prs["feat/sp-13/task-13"]["body"]
+
+
+def test_a_member_whose_epic_is_delivered_after_the_facts_were_read_is_changed_and_nothing_is_merged(remote, monkeypatch):
+    remote.deliver(13, ("merge: earlier_members_pending", None))
+    remote.deliver(11, ("merge", "ok"))
+    remote.deliver(12, ("merge", "ok"))
+    remote.until(13, ("push", "ok"))
+    entered = epics.lock
+
+    def late(engine, number):
+        remote.epic_journal().append({"step": "merge", "result": "ok", "head": "x", "data": {"target": "master", "merged": "y"}, "source": "engine"})
+        return entered(engine, number)
+    monkeypatch.setattr(epics, "lock", late)
+    assert remote.step(13) == ("merge", "changed")
+    assert remote.w.prs["feat/sp-13/task-13"]["state"] == "open"
+
+
+def test_an_epic_that_is_not_in_the_queue_leaves_the_task_on_the_target(remote):
+    remote.w.queue = []
+    remote.deliver(11, ("open PR", "ok"))
+    assert remote.w.prs["feat/sp-11/task-11"]["base"] == "master" and remote.epic_journal().read() == []
+
+
+def test_epic_branch_off_is_todays_behaviour(tmp_path, monkeypatch, world):  # noqa: F811
+    harness = Harness(tmp_path, monkeypatch, world, REMOTE.replace("epic_branch = true", "epic_branch = false"), PR_FLOW)
+    harness.deliver(11, ("open PR", "ok"))
+    assert harness.w.prs["feat/sp-11/task-11"]["base"] == "master" and harness.epic_journal().read() == []
+
+
+def test_the_guard_refuses_an_epic_branch_with_a_forbidden_word_before_anything_is_pushed(remote):
+    protected = guard.protect(remote.engine, terms=lambda: ["epic"])
+    with pytest.raises(guard.Forbidden):
+        protected.git.ensure_branch(EPIC_BRANCH, "origin/master", True)
+    assert remote.host.rhead(EPIC_BRANCH) is None
+
+
+# ---- the local workflow: no code host
+
+def test_a_local_member_merges_into_the_epic_worktree_and_the_target_and_main_checkout_stay(local):
+    master = sh(local.repo, "rev-parse", "master")
+    local.deliver(11, ("merge locally", "ok"))
+    assert sh(local.repo, "rev-parse", "master") == master and sh(local.repo, "status", "--porcelain") == ""
+    epic_head = sh(local.repo, "rev-parse", EPIC_BRANCH)
+    folder = local.git.worktree_of(EPIC_BRANCH)
+    assert sh(folder, "rev-parse", "HEAD") == epic_head and (Path(folder) / "t11.txt").exists()
+    done = [e for e in local.journal(11).read() if e.get("step") == "merge locally"][-1]["data"]
+    assert done["target"] == EPIC_BRANCH and done["merged"] == epic_head
+    assert local.w.statuses == [] and local.w.closed == []
+
+
+def test_a_local_member_blocked_by_a_task_outside_the_epic_waits_on_its_journal_and_never_stacks(local):
+    local.w.blockers[13] = [20]
+    assert local.step(13) == ("blocked by #20", None)                           # no journal: held while it is open
+    local.journal(20).append({"step": "branch", "result": "ok", "head": None, "data": {"target": "master"}, "source": "engine"})
+    assert local.step(13) == ("blocked by #20", None)
+    local.journal(20).append({"step": "merge locally", "result": "ok", "head": "h", "data": {"target": "master", "merged": sh(local.repo, "rev-parse", "master")}, "source": "engine"})
+    assert local.step(13) == ("branch", "ok")
+
+
+def test_a_local_member_waits_for_the_earlier_members_and_is_held_by_a_busy_epic_worktree(local):
+    local.deliver(11, ("merge locally", "ok"))
+    local.deliver(13, ("merge locally: earlier_members_pending", None))
+    local.deliver(12, ("merge locally", "ok"))
+    folder = local.git.worktree_of(EPIC_BRANCH)
+    (Path(folder) / "mine.txt").write_text("a user's file\n")
+    assert local.until(13, ("merge locally: checkout_busy", None))[-1] == ("merge locally: checkout_busy", None)
+    (Path(folder) / "mine.txt").unlink()
+    assert local.until(13, ("merge locally", "ok"))[-1] == ("merge locally", "ok")
+
+
+# ---- the shipped workflows
+
+def test_the_shipped_task_workflow_holds_the_merge_for_threads_and_for_earlier_members_and_the_setting_only_drops_the_threads():
+    loaded = settings.load(None, base.no_skills_machine())
+    waits = decide.waits_of(loaded, None, "task")
+    assert waits == {"merge": ["needs_work", "earlier_members_pending"]}
+    assert decide.waits_of(loaded, "demo", "task local") == {"merge locally": ["earlier_members_pending"]}
+    off = settings.load("demo", _machine_with(loaded, 'merge_waits_for_threads = false'))
+    assert decide.waits_of(off, "demo", "task") == {"merge": ["earlier_members_pending"]}
+
+
+def _machine_with(loaded, line):
+    import tempfile
+    folder = Path(tempfile.mkdtemp(prefix="engine-test-"))
+    (folder / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.demo]\n{line}\n')
+    return folder / "machine.toml"
+
+
+def test_a_shipped_merge_waits_on_the_first_fact_that_is_true():
+    loaded = settings.load("demo", _machine_with(None, ""))
+    flow = Workflow.from_settings(loaded, "task local", run.STEPS, "demo")
+    done = [{"step": s, "result": r, "head": "h"} for s, r in (("take task", "ok"), ("branch", "ok"), ("merge base", "ok"))]
+    facts = Facts(task=Task(7, "t", "open", None), head="h", base="master", pr=None, checks="none", closed=False, earlier_members_pending=True)
+    journal = done + [{"step": "worker", "result": "done", "head": "h"}, {"step": "reviewer", "result": "go", "head": "h"},
+                      {"step": "checks", "result": "passed", "head": "h"}, {"step": "owner yes on merge", "result": "yes", "head": "h"}]
+    assert decide.decide(flow, facts, journal) == Wait("merge locally: earlier_members_pending")
+    assert flow.on["merge locally: changed"] == "merge base"
+
+
+def test_the_step_epic_branch_chooses_the_pair_makes_the_branch_and_is_skipped_once_it_exists(tmp_path, monkeypatch, world):  # noqa: F811
+    flow = workflow("epic", ["epic branch"])
+    harness = Harness(tmp_path, monkeypatch, world, REMOTE, flow)
+    assert harness.step(10) == ("epic branch", "ok")
+    assert (harness.epic_journal().read()[-1]["target"], harness.epic_journal().read()[-1]["epic_branch"]) == ("master", EPIC_BRANCH)
+    assert harness.host.rhead(EPIC_BRANCH) == harness.host.rhead("master")
+    assert run.STEPS["epic branch"].skip_if == "epic_branch_ready"
+
+
+def test_the_shipped_tables_send_a_changed_delivery_back_to_merge_base():
+    loaded = settings.load("demo", _machine_with(None, ""))
+    for name, step in (("task", "merge"), ("task local", "merge locally")):
+        assert Workflow.from_settings(loaded, name, run.STEPS, "demo").on[f"{step}: changed"] == "merge base"
+    for status in ("task status: done", "close task"):
+        assert run.STEPS[status].skip_if == "in_epic_branch"
