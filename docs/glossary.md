@@ -14,6 +14,7 @@ added here first.
 | **provider** | where a model comes from: a subscription (Claude, Codex), an API key billed per token, a local model; each has its own limits, set in settings | `claude-personal` (subscription), `openrouter` (API key), `local-qwen` (local) |
 | **model** | a model at a provider, written `provider:model` | `codex:terra`, `local-qwen:qwen` |
 | **verdict** | the result of a role | reviewer: `go` (good), `no_go` (not good) |
+| **target** | the branch a task's work is delivered into, set by the repository's `base`: a branch name, or a glob (`release-*`) resolved once by `base_order` and `base_date_pattern`; the step `branch` records it in the journal, so a newer release branch never moves a task under way | `release-05-12` |
 | **head** | the latest commit of a PR; a review or a check counts only for the head it was made on | |
 | **inbox** | everything waiting for the owner: questions, yes/no requests, "gave up" reports; each inbox entry has action buttons | |
 | **port / adapter** | a port is what singlepane can do with one kind of system (tracker, git, agent); an adapter does it for one system (GitHub, Forgejo, Hermes) | |

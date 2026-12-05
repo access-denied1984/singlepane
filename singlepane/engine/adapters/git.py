@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 from ...adapters.github.git_tools import git as run_git, slug
+from .. import targets
 from ..ports import RemoteMoved
 
 IDENTITY = ("-c", "user.name=singlepane", "-c", "user.email=singlepane@localhost")   # only when git has none
@@ -18,9 +19,7 @@ def connect(settings, repository, host=None):
     and folder templates and remote, all from the settings (the shipped values are `repository_defaults` in defaults.toml)."""
     key = lambda name: f"repositories.{repository}.{name}"
     path = Path(settings.value(key("path"), ".")).expanduser()
-    base = settings.value(key("base")) or (host.default_branch() if host else None)
-    if not base:
-        raise ValueError(f"engine: repository {repository!r} has no base: set {key('base')} or give the code host")
+    base = settings.value(key("base"))      # a name, a glob or unset: the target of a task is resolved by `targets` and journalled
     root = settings.value(key("worktrees")) or path.resolve().parent / f"{path.resolve().name}-worktrees"
     return GitAdapter(path, base, Path(root).expanduser(), settings.repository_value(repository, "remote"),
                       settings.repository_value(repository, "branch"), settings.repository_value(repository, "folder"))
@@ -55,14 +54,38 @@ class GitAdapter:
         path = Path(folder)
         return path if path.is_absolute() else self.root / path
 
-    def worktree(self, branch, folder, start):
+    def ref_of(self, target, base_from="remote"):
+        """The ref `target` is read from: `<remote>/<target>` for `remote`, the local branch for `local`."""
+        return targets.ref_of(self.remote, target, base_from)
+
+    def branches(self, pattern, where, fetch):
+        """`[(name, commit unix time)]` of the branches matching `pattern` on the remote (`where = "remote"`, the remote's name
+        stripped) or the local ones; `git fetch` first only when `fetch`."""
+        if fetch:
+            run_git(self.repo, "fetch", self.remote)
+        prefix = f"refs/remotes/{self.remote}/" if where == "remote" else "refs/heads/"
+        rows = run_git(self.repo, "for-each-ref", "--format=%(refname)%09%(committerdate:unix)", f"{prefix}{pattern}")
+        found = []
+        for row in rows.splitlines():
+            ref, stamp = row.split("\t", 1)
+            found.append((ref.removeprefix(prefix), int(stamp)))
+        return found
+
+    def branch_head(self, branch, where):
+        """The commit of the branch `branch` (local, or the remote's tracking ref); None when there is none. No worktree is involved."""
+        ref = f"refs/remotes/{self.remote}/{branch}" if where == "remote" else f"refs/heads/{branch}"
+        done = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "--verify", "-q", ref], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    def worktree(self, branch, folder, start, fetch=True):
         """The folder of the worktree of `branch`: the one it has already (wherever it is), else `folder` made on it, from the remote
         branch when there is one, else from `start`, else from the remote base."""
         existing = self._worktrees().get(branch)
         if existing and Path(existing).is_dir():
             return existing
         target = self._folder_of(folder)
-        run_git(self.repo, "fetch", self.remote)
+        if fetch:
+            run_git(self.repo, "fetch", self.remote)
         target.parent.mkdir(parents=True, exist_ok=True)
         if self._exists(f"refs/heads/{branch}"):
             run_git(self.repo, "worktree", "add", str(target), branch)
@@ -92,8 +115,8 @@ class GitAdapter:
             raise ValueError(f"the worktree {target} is not at {commit}")
         return str(target)
 
-    def prepare(self, task, base=None):
-        return self.worktree(self.branch(task), str(self.folder(task)), f"{self.remote}/{base or self.base}")
+    def prepare(self, task, base=None, base_from="remote", fetch=True):
+        return self.worktree(self.branch(task), str(self.folder(task)), self.ref_of(base or self.base, base_from), fetch)
 
     def commit(self, branch):
         folder = self._worktrees().get(branch)
@@ -101,11 +124,12 @@ class GitAdapter:
             return None
         return run_git(folder, "rev-parse", "HEAD").strip()
 
-    def base_ahead(self, branch, base=None):
+    def base_ahead(self, branch, base=None, base_from="remote", fetch=True):
         if not self._exists(f"refs/heads/{branch}"):      # no branch yet: nothing to be behind
             return 0
-        run_git(self.repo, "fetch", self.remote)
-        return int(run_git(self.repo, "rev-list", "--count", f"{branch}..{self.remote}/{base or self.base}"))
+        if fetch:
+            run_git(self.repo, "fetch", self.remote)
+        return int(run_git(self.repo, "rev-list", "--count", f"{branch}..{self.ref_of(base or self.base, base_from)}"))
 
     def _unfinished(self, folder):
         merging = subprocess.run(["git", "-C", str(folder), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
@@ -116,26 +140,36 @@ class GitAdapter:
         folder = self._worktrees().get(branch)
         return bool(folder) and Path(folder).is_dir() and self._unfinished(folder)
 
-    def merge_base(self, folder, base=None):
+    def merge_base(self, folder, base=None, base_from="remote", fetch=True):
         if self._unfinished(folder):
             return "conflict"
-        run_git(folder, "fetch", self.remote)
+        if fetch:
+            run_git(folder, "fetch", self.remote)
         has_identity = subprocess.run(["git", "-C", str(folder), "config", "user.email"], capture_output=True).returncode == 0
         args = () if has_identity else IDENTITY
         try:
-            run_git(folder, *args, "merge", "--no-edit", f"{self.remote}/{base or self.base}")
+            run_git(folder, *args, "merge", "--no-edit", self.ref_of(base or self.base, base_from))
         except subprocess.CalledProcessError:
             if self._unfinished(folder):
                 return "conflict"
             raise
         return "merged"
 
+    def _public(self):
+        """The arguments that leave out what the remote base shows publicly already: the base itself, every branch a glob base
+        matches, or (no base set here: the target is the host's default) everything the remote has."""
+        if not self.base:
+            return ["--not", f"--remotes={self.remote}"]
+        if any(c in self.base for c in "*?["):
+            return ["--not", f"--glob=refs/remotes/{self.remote}/{self.base}"]
+        return [f"^{self.remote}/{self.base}"]
+
     def outgoing(self, folder, expected_remote_head):
         """The texts a push would publish: the branch's name and the message of each commit that neither the branch's remote
         head nor the remote base has (what the base already shows publicly is not this push's)."""
         branch = run_git(folder, "branch", "--show-current")
         known = [f"^{expected_remote_head}"] if expected_remote_head else []
-        log = run_git(folder, "log", "--format=%B%x00", "HEAD", *known, f"^{self.remote}/{self.base}")
+        log = run_git(folder, "log", "--format=%B%x00", "HEAD", *known, *self._public())
         return [branch, *(message.strip() for message in log.split("\0") if message.strip())]
 
     def push(self, folder, expected_remote_head):

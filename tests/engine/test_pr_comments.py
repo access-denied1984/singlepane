@@ -56,7 +56,7 @@ class Tracker:
 class Git:
     def branch(self, task): return f"feat/sp-{task.number}/x"
     def commit(self, branch): return "c0"
-    def base_ahead(self, branch, base=None): return 0
+    def base_ahead(self, branch, base=None, *_): return 0
     def conflict(self, branch): return False
 
 
@@ -416,9 +416,9 @@ class FlowGit(Git):
 
     def commit(self, branch): return self.f.local
     def outgoing(self, folder, expected): return [BRANCH]
-    def merge_base(self, folder, base=None): return "merged"
+    def merge_base(self, folder, base=None, *_): return "merged"
 
-    def worktree(self, branch, folder, start):
+    def worktree(self, branch, folder, start, **_):
         self.f.worktrees.append((branch, folder, start))
         path = self.f.tmp / "wt"
         if not path.exists():

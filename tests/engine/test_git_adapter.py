@@ -170,25 +170,25 @@ def test_connect_reads_path_base_root_templates_and_remote_from_settings(world, 
     assert Path(git.prepare(TASK)) == tmp_path / "trees" / "t161"
 
 
-def test_connect_defaults_are_the_shipped_values_and_base_falls_back_to_the_code_host(world, tmp_path, monkeypatch):
+def test_connect_defaults_are_the_shipped_values_and_a_base_is_not_asked_of_the_code_host(world, tmp_path, monkeypatch):
     from singlepane.engine.adapters import git as git_module
     repo = world[0]
     loaded = load(tmp_path, monkeypatch, "", f'[repositories.demo]\npath = "{repo}"\n')
 
     class Host:
-        def default_branch(self): return "trunk"
+        def default_branch(self): raise AssertionError("asked")
 
     git = git_module.connect(loaded, "demo", Host())
-    assert git.base == "trunk" and git.remote == "origin"
+    assert git.base is None and git.remote == "origin"
     assert git.branch(TASK) == "feat/sp-161/engine-git-adapter"
     assert git.folder(TASK) == repo.parent / "repo-worktrees" / "sp-161"
 
 
-def test_connect_without_a_base_and_a_host_is_refused(world, tmp_path, monkeypatch):
+def test_connect_without_a_base_has_none_and_asks_no_host(world, tmp_path, monkeypatch):
+    """The target is resolved per task by `targets` and journalled; the adapter holds no guess of it."""
     from singlepane.engine.adapters import git as git_module
     loaded = load(tmp_path, monkeypatch, "", f'[repositories.demo]\npath = "{world[0]}"\n')
-    with pytest.raises(ValueError, match="base"):
-        git_module.connect(loaded, "demo")
+    assert git_module.connect(loaded, "demo").base is None
 
 
 @pytest.mark.parametrize("key,value", [

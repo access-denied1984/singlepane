@@ -28,7 +28,7 @@ class Host:
 
 class Git:
     def commit(self, branch): return "c0"
-    def base_ahead(self, branch, base=None): return 0
+    def base_ahead(self, branch, base=None, *_): return 0
     def conflict(self, branch): return False
 
 
@@ -181,7 +181,7 @@ class ReviewHost:
 class ReviewGit:
     def __init__(self, world): self.w = world
     def commit(self, branch): return None
-    def base_ahead(self, branch, base): return 0
+    def base_ahead(self, branch, base, *_): return 0
     def conflict(self, branch): return False
 
     def checkout_commit(self, fetch_ref, commit, folder):

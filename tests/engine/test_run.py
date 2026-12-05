@@ -123,17 +123,17 @@ class Git:
     def branch(self, task): return self.w.branch
     def folder(self, task): return str(self.w.tmp / "sp-7")
 
-    def prepare(self, task, base=None):
+    def prepare(self, task, base=None, *_):
         Path(self.folder(task)).mkdir(exist_ok=True)
         subprocess.run(["git", "init", "-q", self.folder(task)], check=True)
         return self.folder(task)
 
-    def base_ahead(self, branch, base=None): return 0
+    def base_ahead(self, branch, base=None, *_): return 0
     def commit(self, branch): return self.w.local
     def conflict(self, branch): return self.w.conflict
     def outgoing(self, folder, expected_remote_head): return [self.w.branch, "calc: add power"]
 
-    def merge_base(self, folder, base=None):
+    def merge_base(self, folder, base=None, *_):
         if self.w.merge_conflict:
             self.w.conflict = True
             return "conflict"
@@ -804,9 +804,9 @@ def test_merge_base_with_the_base_ahead_merges_and_the_following_push_publishes_
     drive(engine, 6)
     assert world.remote[world.branch] == "c1"
     world.base_ahead = 1
-    engine.git.base_ahead = lambda branch, base=None: world.base_ahead
+    engine.git.base_ahead = lambda branch, base=None, *_: world.base_ahead
 
-    def merge_base(folder, base=None):
+    def merge_base(folder, base=None, *_):
         world.base_ahead, world.local = 0, "merged"
         return "merged"
     engine.git.merge_base = merge_base
