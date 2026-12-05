@@ -1,0 +1,172 @@
+"""Chat with a task's agent: the owner's messages to the session of the task's last role (`POST /api/chat`).
+
+The outbox is `<state>/chat/<repository>/<n>.jsonl`, append-only, one line per change of a message:
+`{id, text, state: "queued", at}` -> `{id, state: "sending"}` -> `{id, state: "replied", reply, session}` or
+`{id, state: "failed", error}`. A message is what its lines say together (the last state wins); `sending` is shown as `sent`.
+Nothing else is kept: the reply is whatever `agent.chat_send` prints.
+
+Who may talk when:
+- `send` runs under the task's step lock (the one `run.step` holds), so a step cannot start a role between its check and the
+  message being admitted. A role step of the task running: the message is queued, and flushed after the step. No session and
+  no role running: `NoSession`.
+- A step that decides to START a role flushes the outbox first (`run.step`); recovery of a finished role never waits, since it
+  is what records the session. The daemon flushes after a task's step ends and once at start.
+- `flush` takes the task's flush lock, so one process sends at a time and, whoever holds it, a `sending` message nobody sends is
+  left from a crash: it is sent again (at least once). The session is read at flush time. A message that finds no session
+  while no role runs is `failed` with `no agent session`.
+"""
+import fcntl
+import shlex
+import subprocess
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import events, inbox
+from .journal import Journal, state_root
+
+QUEUED, SENDING, REPLIED, FAILED = "queued", "sending", "replied", "failed"
+NO_SESSION = "no agent session"
+OPEN = (QUEUED, SENDING)
+SHOWN = {SENDING: "sent"}           # the page's states: queued | sent | replied | failed
+
+
+class NoSessionYet(inbox.NoSession):
+    """No session is recorded and no role runs: there is nobody to talk to."""
+
+
+def outbox(engine, number):
+    """The outbox of task `number`, read and appended like a journal."""
+    box = Journal(engine.repository, number, engine.state)
+    root = Path(engine.state) if engine.state is not None else state_root()
+    box.path = root / "chat" / engine.repository / f"{number}.jsonl"
+    return box
+
+
+def tasks(state):
+    """`[(repository, task)]` that have an outbox under `state`."""
+    base = (Path(state) if state is not None else state_root()) / "chat"
+    return sorted((str(file.parent.relative_to(base)), int(file.stem)) for file in base.rglob("*.jsonl") if file.stem.isdigit())
+
+
+def fold(entries):
+    """`{id: message}` in the order the messages were admitted; a message is its lines put together."""
+    found = {}
+    for entry in entries:
+        message = found.setdefault(entry["id"], {"id": entry["id"], "text": None, "state": QUEUED, "reply": None, "session": None,
+                                                 "error": None})
+        message.update({key: value for key, value in entry.items() if key in message})
+    return found
+
+
+def chat_json(engine, number, message):
+    return {"id": message["id"], "ref": f"{engine.repository}#{number}", "text": message["text"],
+            "state": SHOWN.get(message["state"], message["state"]), "reply": message["reply"], "session": message["session"],
+            "error": message["error"]}
+
+
+def pending(engine, number):
+    """Whether the outbox of task `number` holds a message not yet replied or failed."""
+    return any(message["state"] in OPEN for message in fold(outbox(engine, number).read()).values())
+
+
+def emit(engine, number, message):
+    """The state change as an event of the global log, after it is written; the page re-reads on connect, so a failure loses nothing."""
+    try:
+        events.Log(engine.state, engine.loaded.value("api.events_keep")).append("chat", {"chat": chat_json(engine, number, message)})
+    except OSError:
+        pass
+
+
+def record(engine, number, box, entry):
+    box.append(entry)
+    emit(engine, number, fold(box.read())[entry["id"]])
+
+
+def get(engine, number, id):
+    """The message `id` of task `number` as `ChatJson`; `KeyError` when the task has no such message."""
+    return chat_json(engine, number, fold(outbox(engine, number).read())[id])
+
+
+def running(engine, number):
+    """Whether a role step of the task is started and unfinished: its agent runs, or ended and `run.recover` has not yet
+    recorded its session. Either way nothing is sent: the session is chosen after recovery."""
+    from . import daemon        # the daemon imports this module
+    return bool(daemon.handles_of(Journal(engine.repository, number, engine.state).read()))
+
+
+def send(engine, number, text):
+    """Admit the owner's `text` for the agent of task `number`; the reply when it is not busy, else the queued message.
+
+    `NoSessionYet` when there is no session to talk to and no role about to record one; `inbox.AnswerError("busy")` when the
+    task's step lock stays taken for `inbox.answer_wait` seconds."""
+    journal = Journal(engine.repository, number, engine.state)
+    box = outbox(engine, number)
+    message = uuid.uuid4().hex
+    with inbox.step_lock(journal, engine.loaded.value("inbox.answer_wait")):
+        busy = running(engine, number)
+        if not busy:
+            try:
+                inbox.chat_target(engine, number)
+            except inbox.NoSession:
+                raise NoSessionYet("no agent session yet") from None
+        record(engine, number, box, {"id": message, "text": text, "state": QUEUED})
+    if not busy:
+        flush(engine, number)
+    return get(engine, number, message)
+
+
+@contextmanager
+def flushing(box):
+    path = box.path.with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def run_command(engine, profile, session, text):
+    """`(reply, error)` of one message sent through `agent.chat_send`."""
+    argv = [word.format(profile=profile, session=session, text=text) for word in shlex.split(engine.loaded.value("agent.chat_send"))]
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    except OSError as error:
+        return None, f"{argv[0]}: {error}"
+    if done.returncode:
+        return None, ((done.stderr or done.stdout).strip()[-300:] or f"exit code {done.returncode}")
+    return reply_of(done.stdout), None
+
+
+def reply_of(output):
+    """What the agent said: the output without the trailing `session_id: ...` line of `hermes chat -Q`."""
+    lines = output.rstrip().split("\n")
+    if lines and lines[-1].startswith("session_id:"):
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+def flush(engine, number):
+    """Send the queued (and the unfinished `sending`) messages of task `number`, oldest first, while no role of it runs.
+
+    Marks each `sending`, runs `agent.chat_send` with the session of the last role at this moment and records `replied` or
+    `failed`; the messages this call settled, as `ChatJson`."""
+    box = outbox(engine, number)
+    settled = []
+    with flushing(box):
+        while True:
+            todo = [m for m in fold(box.read()).values() if m["state"] in OPEN]
+            if not todo or running(engine, number):
+                return settled
+            message = todo[0]
+            record(engine, number, box, {"id": message["id"], "state": SENDING})
+            try:
+                profile, session = inbox.chat_target(engine, number)
+            except inbox.NoSession:
+                record(engine, number, box, {"id": message["id"], "state": FAILED, "error": NO_SESSION})
+            except inbox.AnswerError as error:
+                record(engine, number, box, {"id": message["id"], "state": FAILED, "error": str(error)})
+            else:
+                answer, error = run_command(engine, profile, session, message["text"])
+                record(engine, number, box, {"id": message["id"], "state": FAILED, "error": error} if error is not None else
+                       {"id": message["id"], "state": REPLIED, "reply": answer, "session": session})
+            settled.append(get(engine, number, message["id"]))

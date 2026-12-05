@@ -223,8 +223,12 @@ def record(engine, number, option, text=None):
     journal.append(entry)
 
 
-def chat_argv(engine, number):
-    """The command that opens the agent session of task `number`: its last role's session under that role's profile."""
+class NoSession(AnswerError):
+    """No role of the task has recorded an agent session (yet)."""
+
+
+def chat_target(engine, number):
+    """`(profile, session)` of task `number`: its last role's session under that role's provider profile."""
     entries = Journal(engine.repository, number, engine.state).read()
     roles = engine.loaded.names("roles")
     for index in range(len(entries) - 1, -1, -1):
@@ -232,11 +236,16 @@ def chat_argv(engine, number):
         if entry.get("step") in roles and entry.get("session"):
             break
     else:
-        raise AnswerError(f"no agent session is recorded for {engine.repository}#{number}")
+        raise NoSession(f"no agent session is recorded for {engine.repository}#{number}")
     model = next((e["model"] for e in reversed(entries[:index]) if e.get("started") == entry["step"] and e.get("model")), "")
     provider = model.partition(":")[0]
     profile = engine.loaded.value(f"providers.{provider}.profile") or provider
     if not profile:
         raise AnswerError(f"the model of {entry['step']} is not recorded: no profile to open its session with")
-    command = engine.loaded.value("agent.chat")
-    return [word.format(profile=profile, session=entry["session"]) for word in shlex.split(command)]
+    return profile, entry["session"]
+
+
+def chat_argv(engine, number):
+    """The command that opens the agent session of task `number`: its last role's session under that role's profile."""
+    profile, session = chat_target(engine, number)
+    return [word.format(profile=profile, session=session) for word in shlex.split(engine.loaded.value("agent.chat"))]

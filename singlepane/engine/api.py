@@ -20,7 +20,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import api_json, events, inbox, machine_file, settings, telegram_auth
+from . import api_json, chat, events, inbox, machine_file, settings, telegram_auth
 from .journal import Journal
 
 LOCAL, PUBLIC = "local", "public"
@@ -160,6 +160,44 @@ def post_answer(server, query, headers, body):
     return 200, {"ok": True}
 
 
+def post_chat(server, query, headers, body):
+    """`POST /api/chat {ref, text}`: the owner's message to the task's agent. 200 with the reply, 202 while it is queued behind a
+    running role step; 409 when there is no agent session and no role about to record one."""
+    try:
+        given = json.loads(body or b"{}")
+        reference, text = given["ref"], given["text"]
+        if not (isinstance(reference, str) and isinstance(text, str) and text.strip()):
+            raise TypeError
+        repository, number = api_json.parse_ref(reference)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 400, {"error": "expected {ref, text}"}
+    engine = server.daemon.engines().get(repository)
+    if engine is None:
+        return 404, {"error": f"unknown repository {repository!r}"}
+    try:
+        found = chat.send(engine, number, text)
+    except chat.NoSessionYet as error:
+        return 409, {"error": str(error)}
+    except inbox.AnswerError as error:
+        return 409, {"error": str(error)}
+    return (202 if found["state"] in ("queued", "sent") else 200), found
+
+
+def get_chat(server, query, headers, body):
+    """`GET /api/chat?ref=&id=`: one message and its state."""
+    try:
+        repository, number = api_json.parse_ref(query.get("ref", ""))
+    except ValueError as error:
+        return 400, {"error": str(error)}
+    engine = server.daemon.engines().get(repository)
+    if engine is None:
+        return 404, {"error": f"unknown repository {repository!r}"}
+    try:
+        return 200, chat.get(engine, number, query.get("id", ""))
+    except KeyError:
+        return 404, {"error": "no such message"}
+
+
 def put_queue(server, query, headers, body):
     """`PUT /api/queue {order?, mode?, parallel?}`: the keys go into the machine's engine.toml (one line each, the rest of the
     file stays); the daemon's settings are read again, then `queue` is appended to the event log (C2.1)."""
@@ -189,7 +227,7 @@ def put_queue(server, query, headers, body):
     return status, found
 
 
-ROUTES.update({("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+ROUTES.update({("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue})
 
 
