@@ -40,6 +40,9 @@ def load(which=None):
     for p in patches:
         p.start()
     try:
+        # under pytest `plugins/` is on sys.path and makes `singlepane` the plugin folder; the gateway has no such entry
+        for name in [n for n in sys.modules if n == "singlepane" or n.startswith("singlepane.")]:
+            del sys.modules[name]
         spec.loader.exec_module(module)
     finally:
         for p in reversed(patches):
@@ -105,7 +108,7 @@ class Routes(unittest.TestCase):
             ("GET", "/queue"), ("GET", "/controls"), ("POST", "/controls"), ("POST", "/switch/{button}"),
             ("GET", "/tracker/{project}/{what}"), ("GET", "/mode"), ("POST", "/mode"),
             ("GET", "/limits"), ("POST", "/limits/refresh"), ("GET", "/history/{kind}/{project}/{ref}"),
-            ("GET", "/discussion/{kind}/{project}/{ref}")})
+            ("GET", "/discussion/{kind}/{project}/{ref}"), ("GET", "/page")})
 
     def test_epics_are_read_off_the_event_loop(self):
         source = (DASHBOARD / "plugin_api.py").read_text()
@@ -267,3 +270,21 @@ class HandlerCallsTick(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Page(unittest.TestCase):
+    """GET /page: the address of the engine's own page, the one the Mini App and `engine open` show."""
+
+    def test_the_url_comes_from_the_engine_settings_and_the_token_file(self):
+        import tempfile
+        api = load(lambda name: None)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            config = home / ".config" / "singlepane"
+            config.mkdir(parents=True)
+            token = home / "api.token"
+            token.write_text("s3cret\n")
+            (config / "engine.toml").write_text(f'[api]\nport = 9123\ntoken_file = "{token}"\n')
+            with mock.patch.object(Path, "home", return_value=home):
+                result = asyncio.run(api.router.routes[("GET", "/page")]())
+        self.assertEqual(result, {"url": "http://127.0.0.1:9123/#auth=s3cret"})
