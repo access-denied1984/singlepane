@@ -38,9 +38,9 @@ def post(url, payload, timeout):
 
 
 class BotNotify:
-    def __init__(self, token, owners, http, sent, answer, poll_timeout=25, log=print):
+    def __init__(self, token, owners, http, sent, answer, poll_timeout=25, log=print, menu_url=None):
         self.token, self.owners, self.http, self.sent, self.answer = token, list(owners), http, sent, answer
-        self.poll_timeout, self.log = poll_timeout, log
+        self.poll_timeout, self.log, self.menu_url = poll_timeout, log, menu_url
         self.offset_file = Path(sent.path).parent.parent / "telegram.offset"
         self.stopped, self.thread = threading.Event(), None
 
@@ -107,9 +107,19 @@ class BotNotify:
 
     # taps
 
+    def set_menu(self):
+        """The bot's menu button opens the Mini App (`web_app`); a refusal is logged, it never stops the taps."""
+        if not self.menu_url:
+            return
+        try:
+            self.call("setChatMenuButton", {"menu_button": {"type": "web_app", "text": "singlepane", "web_app": {"url": self.menu_url}}})
+        except NotifyError as error:
+            self.log(f"engine: telegram menu button: {error}")
+
     def taps(self, timeout):
         """Starts the poll thread (once); the taps are handled in it, so there is nothing to return."""
         if self.thread is None or not self.thread.is_alive():
+            self.set_menu()
             self.poll_timeout = timeout or self.poll_timeout
             self.stopped.clear()
             self.thread = threading.Thread(target=self.loop, daemon=True, name="telegram-taps")
@@ -202,7 +212,8 @@ def build(loaded, log=print, answer=None, sent=None, http=post, **_):
     if not token:
         raise NotifyError("telegram.token_file is empty")
     return BotNotify(token, loaded.value("telegram.owners"), http, sent or notify.Sent(), answer or (lambda *_: "already answered"),
-                     loaded.value("telegram.poll_timeout"), log)
+                     loaded.value("telegram.poll_timeout"), log,
+                     notify.open_url(loaded, None, None) if loaded.value("web.api_url") else None)
 
 
 notify.NOTIFIERS["bot"] = build
