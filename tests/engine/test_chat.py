@@ -28,7 +28,7 @@ def load(name, file):
 
 
 fakes = load("engine_test_run_fakes", "test_run.py")
-NUMBER, REPOSITORY, build, drive, engine_step, journal = fakes.NUMBER, fakes.REPOSITORY, fakes.build, fakes.drive, fakes.engine_step, fakes.journal
+NUMBER, TASK, REPOSITORY, build, drive, engine_step, journal = fakes.NUMBER, fakes.TASK, fakes.REPOSITORY, fakes.build, fakes.drive, fakes.engine_step, fakes.journal
 HERMES = "#!{python}\nimport json, os, sys\nwith open(os.environ['CHAT_LOG'], 'a') as log:\n    log.write(json.dumps(sys.argv[1:]) + '\\n')\nprint('echo: ' + sys.argv[-1])\nprint()\nprint('session_id: ' + sys.argv[sys.argv.index('--resume') + 1])\n"
 
 
@@ -72,11 +72,11 @@ def handle_of(agent, role):
 def test_chat_runs_chat_send_with_the_session(tmp_path, hermes):
     world, agent, engine = start(tmp_path)
     drive(engine, 5)                                        # the worker is done and its session recorded
-    found = chat.send(engine, NUMBER, "what did you do?")
+    found = chat.send(engine, TASK, "what did you do?")
     assert hermes()[1:] == [["-p", "claude", "chat", "-Q", "--resume", sessions(tmp_path)[-1], "-q", "what did you do?"]]
     assert found["state"] == "replied" and found["reply"] == "echo: what did you do?"        # the trailing session_id line is not the reply
     assert found["ref"] == f"{REPOSITORY}#{NUMBER}" and found["text"] == "what did you do?" and found["error"] is None
-    assert chat.get(engine, NUMBER, found["id"]) == found
+    assert chat.get(engine, TASK, found["id"]) == found
     lines = [json.loads(line) for line in (tmp_path / "state" / "chat" / REPOSITORY / f"{NUMBER}.jsonl").read_text().splitlines()]
     assert [(line["id"], line["state"]) for line in lines] == [(found["id"], s) for s in ("queued", "sending", "replied")]
 
@@ -85,7 +85,7 @@ def test_a_failing_command_is_a_failed_message(tmp_path, hermes, monkeypatch):
     world, agent, engine = start(tmp_path)
     drive(engine, 5)
     broken = replace(engine, loaded=Over({"agent.adapter": "hermes", "agents.hermes.chat_send": "false {profile} {session} {text}"}))
-    found = chat.send(broken, NUMBER, "hi")
+    found = chat.send(broken, TASK, "hi")
     assert found["state"] == "failed" and found["error"] and found["reply"] is None
 
 
@@ -107,12 +107,12 @@ def test_while_agent_runs_is_queued_then_flushed(tmp_path, hermes):
     drive(engine, 5)
     agent.running = 50
     engine_step(engine)                                     # the reviewer starts
-    found = chat.send(engine, NUMBER, "hello")
+    found = chat.send(engine, TASK, "hello")
     assert found["state"] == "queued" and hermes() == [["START", "worker"], ["START", "reviewer"]]
-    assert chat.flush(engine, NUMBER) == []                 # its agent still runs: nothing is sent
+    assert chat.flush(engine, TASK) == []                 # its agent still runs: nothing is sent
     agent.waiting[handle_of(agent, "reviewer")] = 0
     engine_step(engine)                                     # recovery records the reviewer's result and its session
-    settled = chat.flush(engine, NUMBER)
+    settled = chat.flush(engine, TASK)
     assert [m["state"] for m in settled] == ["replied"] and settled[0]["session"] == "s-" + handle_of(agent, "reviewer")
     assert hermes()[-1][4:6] == ["--resume", "s-" + handle_of(agent, "reviewer")]
 
@@ -122,16 +122,16 @@ def test_next_role_waits_for_pending_chat(tmp_path, hermes):
     drive(engine, 5)
     agent.running = 50
     engine_step(engine)                                     # the reviewer starts (it will say no_go)
-    assert chat.send(engine, NUMBER, "wait for me")["state"] == "queued"
+    assert chat.send(engine, TASK, "wait for me")["state"] == "queued"
     agent.waiting[handle_of(agent, "reviewer")] = 0
     recovered = engine_step(engine)
-    assert recovered.result == "no_go" and chat.pending(engine, NUMBER)        # recovery is never held back by the chat
+    assert recovered.result == "no_go" and chat.pending(engine, TASK)        # recovery is never held back by the chat
     assert [e[0] for e in hermes()].count("START") == 2
     started = engine_step(engine)                           # the next worker: the message goes first, with the reviewer's session
     assert started.result == "started"
     log = hermes()
     assert log[-2][:2] == ["-p", "claude"] and log[-1] == ["START", "worker"]
-    assert log[-2][5] == "s-" + handle_of(agent, "reviewer") and not chat.pending(engine, NUMBER)
+    assert log[-2][5] == "s-" + handle_of(agent, "reviewer") and not chat.pending(engine, TASK)
 
 
 def test_chat_admitted_during_dispatch_race(tmp_path, hermes):
@@ -149,7 +149,7 @@ def test_chat_admitted_during_dispatch_race(tmp_path, hermes):
     stepping.start()
     assert inside.wait(10)
     sent = []
-    talking = threading.Thread(target=lambda: sent.append(chat.send(engine, NUMBER, "race")))
+    talking = threading.Thread(target=lambda: sent.append(chat.send(engine, TASK, "race")))
     talking.start()
     talking.join(0.3)
     assert talking.is_alive() and sent == []                # admitted only under the step lock
@@ -163,22 +163,22 @@ def test_chat_admitted_during_dispatch_race(tmp_path, hermes):
 def test_restart_resends_sending_without_reply(tmp_path, hermes):
     world, agent, engine = start(tmp_path)
     drive(engine, 5)
-    box = chat.outbox(engine, NUMBER)
+    box = chat.outbox(engine, TASK)
     box.append({"id": "m1", "text": "again", "state": "queued"})
     box.append({"id": "m1", "state": "sending"})            # the daemon died while it was being sent
-    assert chat.pending(engine, NUMBER)
-    settled = chat.flush(engine, NUMBER)
+    assert chat.pending(engine, TASK)
+    settled = chat.flush(engine, TASK)
     assert [(m["id"], m["state"], m["reply"]) for m in settled] == [("m1", "replied", "echo: again")]
-    assert len(hermes()) == 2 and chat.flush(engine, NUMBER) == []         # sent again, once: at least once, no more
+    assert len(hermes()) == 2 and chat.flush(engine, TASK) == []         # sent again, once: at least once, no more
 
 
 def test_no_session_409(tmp_path, hermes):
     world, agent, engine = start(tmp_path)
     with pytest.raises(chat.NoSessionYet, match="no agent session yet"):
-        chat.send(engine, NUMBER, "anyone?")
+        chat.send(engine, TASK, "anyone?")
     drive(engine, 3)                                        # steps of the engine, no role yet
     with pytest.raises(chat.NoSessionYet):
-        chat.send(engine, NUMBER, "anyone?")
+        chat.send(engine, TASK, "anyone?")
     assert not (tmp_path / "state" / "chat").exists() and hermes() == []
     server = type("S", (), {"daemon": type("D", (), {"engines": lambda self: {REPOSITORY: engine}})()})()
     status, body = api.post_chat(server, {}, {}, json.dumps({"ref": f"{REPOSITORY}#{NUMBER}", "text": "anyone?"}).encode())
@@ -190,12 +190,12 @@ def test_first_agent_running_queues_then_uses_its_session(tmp_path, hermes):
     agent.running = 50
     drive(engine, 4)                                        # the first worker runs: no session yet
     assert sessions(tmp_path) == []
-    found = chat.send(engine, NUMBER, "first words")
+    found = chat.send(engine, TASK, "first words")
     assert found["state"] == "queued"
     agent.waiting[handle_of(agent, "worker")] = 0
     engine_step(engine)                                     # recovery records the worker's session
-    assert chat.get(engine, NUMBER, found["id"])["state"] == "queued"
-    settled = chat.flush(engine, NUMBER)
+    assert chat.get(engine, TASK, found["id"])["state"] == "queued"
+    settled = chat.flush(engine, TASK)
     assert settled[0]["state"] == "replied" and settled[0]["session"] == sessions(tmp_path)[0]
     assert hermes()[-1][4:6] == ["--resume", sessions(tmp_path)[0]]
 
@@ -204,27 +204,27 @@ def test_step_without_session_fails_queued_message(tmp_path, hermes):
     world, agent, engine = start(tmp_path)
     agent.running = 50
     drive(engine, 4)
-    found = chat.send(engine, NUMBER, "first words")
+    found = chat.send(engine, TASK, "first words")
     agent.done[handle_of(agent, "worker")]["session"] = None        # the agent ended without naming a session
     agent.waiting[handle_of(agent, "worker")] = 0
     engine_step(engine)
     assert sessions(tmp_path) == []
-    settled = chat.flush(engine, NUMBER)
+    settled = chat.flush(engine, TASK)
     assert [(m["state"], m["error"]) for m in settled] == [("failed", "no agent session")]
-    assert chat.get(engine, NUMBER, found["id"])["state"] == "failed" and hermes() == [["START", "worker"]]
+    assert chat.get(engine, TASK, found["id"])["state"] == "failed" and hermes() == [["START", "worker"]]
 
 
 def test_reply_session_equals_journal_session(tmp_path, hermes):
     world, agent, engine = start(tmp_path)
     drive(engine, 5)
-    found = chat.send(engine, NUMBER, "which session?")
+    found = chat.send(engine, TASK, "which session?")
     assert found["session"] == sessions(tmp_path)[-1] == "s-" + handle_of(agent, "worker")
 
 
 def test_the_daemon_flushes_after_a_step_and_at_start(tmp_path, hermes):
     world, agent, engine = start(tmp_path)
     drive(engine, 5)
-    box = chat.outbox(engine, NUMBER)
+    box = chat.outbox(engine, TASK)
     box.append({"id": "m1", "text": "left behind", "state": "queued"})
     found = daemon.Daemon.__new__(daemon.Daemon)
     found.state, found.chatting, found.log = engine.state, {}, print
@@ -233,9 +233,9 @@ def test_the_daemon_flushes_after_a_step_and_at_start(tmp_path, hermes):
     found.served = lambda: [REPOSITORY]
     submitted = []
     found.pool = type("P", (), {"submit": lambda self, f, *a: submitted.append((f, a)) or Future()})()
-    found.journal = lambda engine, number: Journal(REPOSITORY, number, engine.state)
+    found.journal = lambda engine, ref: Journal(REPOSITORY, ref.name(), engine.state)
     found.flush_chats()
-    assert submitted == [(chat.flush, (engine, NUMBER))]
+    assert submitted == [(chat.flush, (engine, TASK))]
 
 
 def test_chat_send_must_hold_its_placeholders(tmp_path):
@@ -250,10 +250,10 @@ def test_finished_but_unrecovered_role_keeps_the_message_queued(tmp_path, hermes
     world, agent, engine = start(tmp_path)
     agent.running = 50
     drive(engine, 4)
-    found = chat.send(engine, NUMBER, "first words")
+    found = chat.send(engine, TASK, "first words")
     agent.running = 0                                       # the agent ended while nobody recovered it
     agent.waiting[handle_of(agent, "worker")] = 0
-    assert chat.flush(engine, NUMBER) == []
-    assert chat.get(engine, NUMBER, found["id"])["state"] == "queued"
+    assert chat.flush(engine, TASK) == []
+    assert chat.get(engine, TASK, found["id"])["state"] == "queued"
     engine_step(engine)                                     # recovery records the session
-    assert chat.flush(engine, NUMBER)[0]["session"] == sessions(tmp_path)[0]
+    assert chat.flush(engine, TASK)[0]["session"] == sessions(tmp_path)[0]

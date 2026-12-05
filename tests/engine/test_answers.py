@@ -65,7 +65,7 @@ def test_answer_wakes_the_daemon(tmp_path, monkeypatch):
 
 def test_cli_answer_without_daemon_runs_a_step(tmp_path, monkeypatch, capsys):
     world, engine = at_merge_question(tmp_path)
-    monkeypatch.setattr(cli, "engine_of", lambda args: (engine, NUMBER))
+    monkeypatch.setattr(cli, "engine_of", lambda args: (engine, fakes.TASK))
     assert not daemon.running(engine.state)
     code = cli.run(["engine", "answer", REF, "yes"])
     assert code == 0 and "step merge" in capsys.readouterr().out and world.merged
@@ -215,7 +215,7 @@ def test_bad_option_409_with_options(tmp_path):
 
 def test_answer_waits_at_most_answer_wait_then_busy(tmp_path):
     world, engine = at_merge_question(tmp_path)
-    engine.loaded = SimpleNamespace(value=lambda key: 1 if key == "inbox.answer_wait" else None)
+    engine.loaded.values["inbox.answer_wait"] = (1, "machine")
     with inbox.step_lock(journal(tmp_path), 1):
         with pytest.raises(inbox.AnswerError, match="busy"):
             inbox.answer_qid(engine, open_qid(tmp_path), "yes", None)

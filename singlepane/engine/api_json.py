@@ -4,15 +4,19 @@ No import of the daemon: it imports the API. `Row` and `Item` are read by their 
 """
 from urllib.parse import unquote
 
+from . import refs
 
-def parse_ref(text):
-    """`<repository>#<n>`, as sent in a query (still URL-encoded, or already decoded) -> (repository, n); ValueError when it is none."""
+
+def parse_ref(loaded, text):
+    """`Ref.text()` as sent in a query (still URL-encoded, or already decoded) -> `Ref`; ValueError when it is none."""
     if "#" not in text:
         text = unquote(text)
-    repository, _, number = text.rpartition("#")
-    if not repository or not number.isdigit():
-        raise ValueError(f"{text!r} is not <repository>#<number>")
-    return repository, int(number)
+    return refs.parse(loaded, text)
+
+
+def number_of(loaded, ref):
+    """The `number` of an object about `ref` (C2): its int id when its workflow has no prefix (a task), else None."""
+    return int(ref.id) if loaded.workflow_value(ref.repository, ref.workflow, "prefix") == "" else None
 
 
 def null(value):
@@ -21,19 +25,21 @@ def null(value):
 
 def task(row):
     return {"ref": row.reference, "title": row.title, "step": row.step, "state": row.state, "since": null(row.since),
-            "last_output": null(row.last_output), "pr": null(row.pr)}
+            "last_output": null(row.last_output), "pr": null(row.pr),
+            "workflow": row.workflow, "id": row.id, "number": row.number}
 
 
 def item(found, qid):
     return {"qid": qid, "ref": found.reference, "title": found.title, "step": found.step, "options": list(found.options),
-            "pr": null(found.pr), "output": null(found.output), "head": null(found.head)}
+            "pr": null(found.pr), "output": null(found.output), "head": null(found.head),
+            "workflow": found.workflow, "id": found.id, "number": found.number}
 
 
-def detail(engine, number, entries, step=None, pr=None):
+def detail(engine, ref, entries, step=None, pr=None):
     """The task's page: its tracker facts and the whole journal, closed tasks included; `step`/`pr` are the caller's reads."""
-    found = engine.tracker.task(number)
+    found = engine.tracker.task(int(ref.id))
     closed = found.state == "closed"
-    return {"ref": f"{engine.repository}#{number}", "title": found.title, "closed": closed, "pr": null(pr),
+    return {"ref": ref.text(), "workflow": ref.workflow, "id": ref.id, "number": number_of(engine.loaded, ref), "title": found.title, "closed": closed, "pr": null(pr),
             "step": None if closed else step, "history": [{**entry, "index": index} for index, entry in enumerate(entries)]}
 
 
@@ -45,13 +51,13 @@ def queue(loaded, rows):
 def items(state, engine_of):
     """The `ItemJson`s of every open question of a task under `state` (`engine_of(repository)`: its engine, None to skip)."""
     from . import inbox         # the inbox imports run, which is no business of the shapes above
-    from .journal import Journal
+    from .journal import NOTICES, Journal
     out = []
     for found in inbox.listing(state, engine_of):
-        if found.number == 0:       # the daemon's own notice: no task to answer
+        if found.id == NOTICES:     # the daemon's own notice: nothing to answer
             continue
         repository = found.reference.rpartition("#")[0]
-        qid = inbox.qid_of(found.reference, Journal(repository, found.number, state).read())
+        qid = inbox.qid_of(found.reference, Journal(repository, found.reference.rpartition("#")[2], state).read())
         if qid:
             out.append(item(found, qid))
     return out

@@ -1,6 +1,6 @@
-"""The owner's inbox: `engine inbox`, `engine answer <repository>#<task> <option> [text]`, `engine chat <repository>#<task>`.
+"""The owner's inbox: `engine inbox`, `engine answer <reference> <option> [text]`, `engine chat <reference>`.
 
-No second store: an entry is the last `asked` entry of a task's journal (written by run.py) with no step recorded after it.
+No second store: an entry is the last `asked` entry of a reference's journal (written by run.py) with no step or start recorded after it.
 It shows the task, the question (`asked`: a step, or `<step>: round limit`), the options, the PR and the last output of a
 role, read from the journal and the facts.
 
@@ -15,9 +15,9 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from . import agents, run
+from . import agents, api_json, refs, run
 from .decide import ACTIONS, LIMIT, RETRY, Workflow
-from .journal import Journal
+from .journal import NOTICES, Journal
 
 
 class AnswerError(Exception):
@@ -34,14 +34,16 @@ class BadOption(AnswerError):
 
 @dataclass(frozen=True)
 class Item:
-    reference: str              # <repository>#<task>
-    number: int
+    reference: str              # Ref.text()
+    id: str                     # the reference's id; "0" for a notice of the daemon
     title: str
     step: str                   # what is asked: a step, or "<step>: round limit"
     options: list
     pr: str | None
     output: str                 # the last output of a role of the task
     head: str | None
+    workflow: str = ""          # the reference's workflow ("" for a notice of the daemon)
+    number: int | None = None   # the id as a number for a workflow with no prefix (a task), else None
 
 
 def workflow_of(engine):
@@ -49,9 +51,9 @@ def workflow_of(engine):
 
 
 def open_ask(entries):
-    """The last `asked` entry that no step has followed, else None."""
+    """The last `asked` entry that no step or start has followed, else None."""
     for index in range(len(entries) - 1, -1, -1):
-        if "step" in entries[index]:
+        if "step" in entries[index] or "started" in entries[index]:
             return None
         if "asked" in entries[index]:
             return entries[index]
@@ -69,7 +71,7 @@ def held(asked):
 def qid_of(ref, entries):
     """`<ref>@<k>`, `k` the absolute index of the open question among `entries`; None when nothing is asked."""
     for index in range(len(entries) - 1, -1, -1):
-        if "step" in entries[index]:
+        if "step" in entries[index] or "started" in entries[index]:
             return None
         if "asked" in entries[index]:
             return f"{ref}@{index}"
@@ -111,36 +113,51 @@ def last_output(engine, entries):
     return ""
 
 
-def item_of(engine, number, entries):
+def task_number(ref):
+    """The tracker's number of a reference to a task: the id of its workflow's references is the number."""
+    return int(ref.id)
+
+
+def journal_of(engine, ref):
+    return Journal(ref.repository, ref.name(), engine.state)
+
+
+def item_of(engine, ref, entries):
     asked = open_ask(entries)
     if asked is None:
         return None
-    task = engine.tracker.task(number)
+    task = engine.tracker.task(task_number(ref))
     if task.state == "closed":
         return None
     pr = engine.host.pr_for_branch(engine.git.branch(task))
-    return Item(f"{engine.repository}#{number}", number, task.title, asked["asked"],
+    return Item(ref.text(), ref.id, task.title, asked["asked"],
                 options_of(engine, asked), pr.url if pr else None, last_output(engine, entries),
-                asked.get("head"))
+                asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
 
 
-def find(engine, number):
-    """The inbox entry of task `number`, or None when nothing is asked of the owner."""
-    return item_of(engine, number, Journal(engine.repository, number, engine.state).read())
+def find(engine, ref):
+    """The inbox entry of reference `ref`, or None when nothing is asked of the owner."""
+    return item_of(engine, ref, journal_of(engine, ref).read())
 
 
 def listing(state, engine_of):
     """Every entry of the journals under `state`; `engine_of(repository)` is the repository's engine (None: skip it)."""
     items = []
-    for repository, number in Journal.tasks(state, notices=True):
-        asked = open_ask(Journal(repository, number, state).read())
+    for repository, name in Journal.all(state, notices=True):
+        asked = open_ask(Journal(repository, name, state).read())
         if not asked:
             continue
-        if number == 0:         # the daemon's own notice (it belongs to no task): nothing to look up, no answer to give
-            items.append(Item(f"{repository}#0", 0, "daemon", asked["asked"], [], None, asked.get("reason", ""), None))
+        if name == NOTICES:     # the daemon's own notice (it belongs to no reference): nothing to look up, no answer to give
+            items.append(Item(f"{repository}#{NOTICES}", NOTICES, "daemon", asked["asked"], [], None, asked.get("reason", ""), None))
             continue
         engine = engine_of(repository)
-        if engine is not None and (item := find(engine, number)):
+        if engine is None:
+            continue
+        try:
+            ref = refs.of_name(engine.loaded, repository, name)
+        except ValueError:      # a journal no workflow of the settings names: nothing to ask
+            continue
+        if item := find(engine, ref):
             items.append(item)
     return items
 
@@ -177,33 +194,35 @@ def answer_qid(engine, qid, option, text=None):
     the open question, then the daemon is woken. `AnswerError("already answered")` when it is not."""
     from . import daemon        # the daemon imports this module
     reference, _, _ = qid.rpartition("@")
-    repository, _, number = reference.rpartition("#")
-    if repository != engine.repository or not number.isdigit():
+    try:
+        ref = refs.parse(engine.loaded, reference)
+    except ValueError:
+        raise AnswerError(f"{qid!r} is not a question of {engine.repository}") from None
+    if ref.repository != engine.repository:
         raise AnswerError(f"{qid!r} is not a question of {engine.repository}")
-    journal = Journal(engine.repository, int(number), engine.state)
+    journal = journal_of(engine, ref)
     with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
-        if qid_of(reference, journal.read()) != qid:
+        if qid_of(ref.text(), journal.read()) != qid:
             raise AnswerError("already answered")
-        record(engine, int(number), option, text)
-    daemon.wake(engine.state, reference)
+        record(engine, ref, option, text)
+    daemon.wake(engine.state, ref.text())
 
 
-def answer(engine, number, option, text=None):
-    """Answer the open question of task `number` (through `answer_qid`) and run one step; its `Outcome`."""
-    reference = f"{engine.repository}#{number}"
-    qid = qid_of(reference, Journal(engine.repository, number, engine.state).read())
+def answer(engine, ref, option, text=None):
+    """Answer the open question of reference `ref` (through `answer_qid`) and run one step; its `Outcome`."""
+    qid = qid_of(ref.text(), journal_of(engine, ref).read())
     if qid is None:
-        raise AnswerError(f"nothing is asked of the owner on {reference}")
+        raise AnswerError(f"nothing is asked of the owner on {ref.text()}")
     answer_qid(engine, qid, option, text)
-    return run.step(engine, number)
+    return run.step(engine, task_number(ref))
 
 
-def record(engine, number, option, text=None):
-    """Write the owner's answer into the journal of task `number` (the daemon, when one runs, moves the task on)."""
-    journal = Journal(engine.repository, number, engine.state)
+def record(engine, ref, option, text=None):
+    """Write the owner's answer into the journal of `ref` (the daemon, when one runs, moves the workflow on)."""
+    journal = journal_of(engine, ref)
     asked = open_ask(journal.read())
     if asked is None:
-        raise AnswerError(f"nothing is asked of the owner on {engine.repository}#{number}")
+        raise AnswerError(f"nothing is asked of the owner on {ref.text()}")
     options = options_of(engine, asked)
     if option not in options:
         raise BadOption(f"{option!r} is not an option of {asked['asked']!r} (options: {', '.join(options) or 'none'})", options)
@@ -226,17 +245,17 @@ class NoSession(AnswerError):
     """No role of the task has recorded an agent session (yet)."""
 
 
-def chat_target(engine, number):
-    """`(model, session, folder)` of task `number`: its last role's session, the model that role ran with and where it ran
+def chat_target(engine, ref):
+    """`(model, session, folder)` of reference `ref`: its last role's session, the model that role ran with and where it ran
     (`folder` None when unknown)."""
-    entries = Journal(engine.repository, number, engine.state).read()
+    entries = journal_of(engine, ref).read()
     roles = engine.loaded.names("roles")
     for index in range(len(entries) - 1, -1, -1):
         entry = entries[index]
         if entry.get("step") in roles and entry.get("session"):
             break
     else:
-        raise NoSession(f"no agent session is recorded for {engine.repository}#{number}")
+        raise NoSession(f"no agent session is recorded for {ref.text()}")
     begun = next((e for e in reversed(entries[:index]) if e.get("started") == entry["step"] and e.get("model")), {})
     model = begun.get("model", "")
     if not model:
@@ -244,13 +263,13 @@ def chat_target(engine, number):
     return model, entry["session"], begun.get("folder")
 
 
-def chat_command(engine, number):
-    """`(argv, env, folder)` that opens the agent session of task `number`: its last role's, as the chosen adapter's `chat` says;
+def chat_command(engine, ref):
+    """`(argv, env, folder)` that opens the agent session of `ref`: its last role's, as the chosen adapter's `chat` says;
     `env` is what the adapter adds to the environment, `folder` where the role ran (None when unknown)."""
-    model, session, folder = chat_target(engine, number)
+    model, session, folder = chat_target(engine, ref)
     return agents.chat_argv(engine.loaded, model, session), agents.agent_env(engine.loaded, model), folder
 
 
-def chat_argv(engine, number):
-    """The command that opens the agent session of task `number`."""
-    return chat_command(engine, number)[0]
+def chat_argv(engine, ref):
+    """The command that opens the agent session of `ref`."""
+    return chat_command(engine, ref)[0]

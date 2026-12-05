@@ -84,6 +84,17 @@ ADAPTER = Table({
     "profiles": Each(_text()),                  # Hermes: provider -> the profile that runs it
 })
 
+WORKFLOW = Table({
+    "prefix": Leaf("str", empty=True, description="How the references of this workflow start after `#`: empty, or lowercase words ending in `-` (C1)."),
+    "id_pattern": _text(),                  # the regular expression the rest of the reference must match
+    "starts_from": _text(),
+    "steps": Leaf("list"),
+    "per_head": Leaf("list"),
+    "passes": Each(Leaf("list")),
+    "limits": Each(Leaf("int", minimum=1)),
+    "on": Each(Leaf("on")),
+})
+
 # `[skills.superpowers.<agent>]`: where an agent keeps the skills of the set, and how the set is installed for it.
 SKILL_PLACES = Table({
     "dirs": Leaf("list", machine=True),         # folders (globs, `~` allowed) holding `<skill>/SKILL.md`
@@ -124,14 +135,7 @@ SPEC = Table({
         "enabled": Leaf("bool", machine=True),                               # the daemon turns the Tailscale Funnel on at start (else off)
         "port": Leaf("int", machine=True, minimum=1, maximum=65535),         # the https port of the Funnel
     }),
-    "workflows": Each(Table({
-        "starts_from": _text(),
-        "steps": Leaf("list"),
-        "per_head": Leaf("list"),
-        "passes": Each(Leaf("list")),
-        "limits": Each(Leaf("int", minimum=1)),
-        "on": Each(Leaf("on")),
-    })),
+    "workflows": Each(WORKFLOW),
     "roles": Each(Table({
         "instruction": _text(),
         "models": Leaf("list"),
@@ -216,6 +220,7 @@ SPEC = Table({
         "worktrees": Leaf("str", machine=True),   # the directory of the worktrees; unset: "<repository folder>-worktrees" beside it
         "remote": _text(),
         "statuses": Each(_text()),      # workflow event (queue, taken, done, ...) -> the tracker's status name
+        "workflows": Each(WORKFLOW),    # the repository's own value of any key of `[workflows.<name>]`, leaf by leaf
     })),
 })
 
@@ -237,8 +242,8 @@ def join(path, key):
 def _leaf_problem(leaf, value):
     """Why `value` does not fit `leaf`, or None."""
     if leaf.kind == "str":
-        if not isinstance(value, str) or not value:
-            return "must be a non-empty string"
+        if not isinstance(value, str) or not (value or leaf.empty):
+            return "must be a string" if leaf.empty else "must be a non-empty string"
         if leaf.enum and value not in leaf.enum:
             return f"must be one of {', '.join(leaf.enum)}"
     elif leaf.kind == "int":
@@ -303,7 +308,7 @@ def schema():
 
     def leaf_type(item):
         if item.kind == "str":
-            return {"type": "string", "minLength": 1, **({"enum": list(item.enum)} if item.enum else {})}
+            return {"type": "string", **({} if item.empty else {"minLength": 1}), **({"enum": list(item.enum)} if item.enum else {})}
         if item.kind == "int":
             return {"type": "integer", **({"minimum": item.minimum} if item.minimum is not None else {}),
                                      **({"maximum": item.maximum} if item.maximum is not None else {})}
@@ -371,6 +376,18 @@ class Settings:
     def repository_value(self, repository, key):
         """`repositories.<name>.<key>`, else the shipped `repository_defaults.<key>`."""
         return self.value(f"repositories.{repository}.{key}", self.value(f"repository_defaults.{key}"))
+
+    def workflow_value(self, repository, workflow, key, default=None):
+        """`repositories.<repository>.workflows.<workflow>.<key>`, else `workflows.<workflow>.<key>` (C5). A leaf is replaced
+        whole; a table key (`per`, `on`, `passes`, `limits`) is the shipped table with the repository's leaves laid over it."""
+        paths = (f"repositories.{repository}.workflows.{workflow}.{key}", f"workflows.{workflow}.{key}")
+        for path in paths:
+            if path in self.values:
+                return self.values[path][0]
+        found = {}
+        for path in reversed(paths):
+            found.update(self.table(path))
+        return found or default
 
     def table(self, path):
         """The leaves directly under `path` (a table whose keys the owner chooses, e.g. `agents.codex.models`): `{key: value}`."""
@@ -450,6 +467,9 @@ class Settings:
         self.check_web()
         self.check_ports()
         self.check_chat_send()
+        from . import refs      # refs reads settings
+        for repository in ["", *self.names("repositories")]:
+            refs.prefixes(self, repository)
         providers = self.names("providers")
         for role in self.names("roles"):
             path = f"roles.{role}.models"

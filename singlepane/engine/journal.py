@@ -1,4 +1,4 @@
-"""The journal of one task: append-only JSON lines, the only record of what happened (the engine keeps no other state).
+"""The journal of one reference: append-only JSON lines, the only record of what happened (the engine keeps no other state).
 
 One file per repository and task: `~/.local/state/singlepane/journal/<repository>/<task>.jsonl` (under `$XDG_STATE_HOME`
 when it is set). An entry is an object; the engine's own are `{step, result, head, source}` (see decide.py), `at` is added
@@ -8,6 +8,7 @@ never interleave; a last line cut short is dropped by the next append (under the
 import fcntl
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,18 +18,22 @@ def state_root():
     return (Path(base) if base else Path.home() / ".local" / "state") / "singlepane"
 
 
+NOTICES = "0"       # the journal of a repository's own notices and starting points: no reference
+
+
 class Journal:
-    def __init__(self, repository, task, root=None):
+    def __init__(self, repository, name, root=None):
         self.path = Path(root) if root is not None else state_root()
-        self.path = self.path / "journal" / repository / f"{task}.jsonl"
+        self.path = self.path / "journal" / repository / f"{name}.jsonl"
 
     @staticmethod
-    def tasks(root=None, notices=False):
-        """`[(repository, task)]` of every journal under `root`: the repository's name may hold a slash. Journal 0 of a
-        repository is the daemon's own notices (no task): listed only with `notices`."""
+    def all(root=None, notices=False):
+        """`[(repository, name)]` of every journal under `root`: the repository's name may hold a slash, `name` is the file stem
+        (`<prefix><id>`, see refs.py). Journal 0 of a repository is the daemon's own notices: listed only with `notices`."""
         base = (Path(root) if root is not None else state_root()) / "journal"
-        return sorted((str(file.parent.relative_to(base)), int(file.stem)) for file in base.rglob("*.jsonl")
-                      if file.stem.isdigit() and (notices or int(file.stem) > 0))
+        found = [(str(file.parent.relative_to(base)), file.stem) for file in base.rglob("*.jsonl")
+                 if notices or file.stem != NOTICES]
+        return sorted(found, key=lambda pair: (pair[0], (0, int(pair[1])) if re.fullmatch(r"\d+", pair[1]) else (1, pair[1])))
 
     def append(self, entry):
         """Add one entry (a dict) at the end; returns it with its time."""
