@@ -21,7 +21,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, machine_file, notify, report, settings, telegram_auth
+from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, telegram_auth
 from .journal import Journal
 
 LOCAL, PUBLIC = "local", "public"
@@ -124,15 +124,15 @@ def get_task(server, query, headers, body):
         return 404, {"error": str(error)}
     except ValueError as error:
         return 400, {"error": str(error)}
-    number = inbox.task_number(ref)
     entries = inbox.journal_of(engine, ref).read()
-    found = engine.tracker.task(number)
+    facts = run.read(engine, ref, entries)
     step = pr = None
-    if found.state != "closed":
-        step = daemon.step_of(engine, number, entries)
-        pull = engine.host.pr_for_branch(engine.git.branch(found))
+    if not facts.closed:
+        step = daemon.step_of(engine, ref, entries, facts)
+        branch = run.works_on_of(engine, ref).branch(engine, facts)
+        pull = engine.host.pr_for_branch(branch) if branch else None
         pr = pull.url if pull else None
-    return 200, api_json.detail(engine, ref, entries, step, pr)
+    return 200, api_json.detail(engine, ref, entries, step, pr, facts)
 
 
 def get_inbox(server, query, headers, body):

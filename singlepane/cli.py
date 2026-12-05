@@ -2031,7 +2031,7 @@ def run_engine_step(args):
     repository, number = ref.repository, int(ref.id)
     try:
         engine = engine_run.connect(loaded, repository)
-        print(engine_run.render(engine_run.step(engine, number)))
+        print(engine_run.render(engine_run.step(engine, ref)))
     except (settings.SettingsError, TrackerError, OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"engine: {error}", file=sys.stderr)
         return 1

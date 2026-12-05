@@ -377,9 +377,20 @@
             "type": "string",
             "minLength": 1
           },
+          "works_on": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the workflow works on: a key of the registry `WORKS_ON` (how its facts are read, what a role is told, which branch it uses)."
+          },
           "starts_from": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "Where its references come from: a key of the registry `SOURCES` whose `yields` is the `works_on` of the workflow."
+          },
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The worktree folder of a reference that has none by its branch: a template ending with `{id}`, its literal start unlike any other workflow's."
           },
           "steps": {
             "type": "array",
@@ -905,9 +916,20 @@
                   "type": "string",
                   "minLength": 1
                 },
+                "works_on": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "What the workflow works on: a key of the registry `WORKS_ON` (how its facts are read, what a role is told, which branch it uses)."
+                },
                 "starts_from": {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "description": "Where its references come from: a key of the registry `SOURCES` whose `yields` is the `works_on` of the workflow."
+                },
+                "folder": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The worktree folder of a reference that has none by its branch: a template ending with `{id}`, its literal start unlike any other workflow's."
                 },
                 "steps": {
                   "type": "array",
