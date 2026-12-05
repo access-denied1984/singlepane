@@ -13,6 +13,7 @@ from singlepane import cli
 from singlepane.engine import api, api_json, chat, daemon, settings
 from singlepane.engine.inbox import Item
 from singlepane.engine.journal import Journal
+from singlepane.engine.refs import Ref
 from tests.engine.test_api_server import ask, loaded, server  # noqa: F401  (fixtures)
 
 WEB = Path(api.__file__).resolve().parent.parent / "web"
@@ -40,19 +41,22 @@ def test_index_has_the_six_sections_and_no_remote_script():
     assert "telegram.org" not in (WEB / "index.html").read_text()
 
 
+LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
+
+
 def shapes(tmp_path):
     row = daemon.Row("a/b#5", "t", "worker", "waiting", "2026-12-01 10:00", "out", "https://x/pr/1")
     task = SimpleNamespace(state="open", title="t")
-    engine = SimpleNamespace(repository="a/b", state=tmp_path, tracker=SimpleNamespace(task=lambda n: task))
-    journal = Journal("a/b", 5, tmp_path)
+    engine = SimpleNamespace(repository="a/b", state=tmp_path, loaded=LOADED, tracker=SimpleNamespace(task=lambda n: task))
+    journal = Journal("a/b", "5", tmp_path)
     journal.append({"step": "worker", "result": "done"})
     loaded_ = SimpleNamespace(value={"queue.mode": "always", "queue.parallel": 1}.get)
     message = {"id": "m1", "text": "hi", "state": "queued", "reply": None, "session": None, "error": None}
     return {"TaskJson": api_json.task(row),
-            "ItemJson": api_json.item(Item("a/b#5", 5, "t", "owner yes on merge", ["yes"], None, "", "abc"), "a/b#5@1"),
-            "DetailJson": api_json.detail(engine, 5, journal.read(), "worker", None),
+            "ItemJson": api_json.item(Item("a/b#5", "5", "t", "owner yes on merge", ["yes"], None, "", "abc"), "a/b#5@1"),
+            "DetailJson": api_json.detail(engine, Ref("a/b", "task", "5", ""), journal.read(), "worker", None),
             "QueueJson": api_json.queue(loaded_, [row]),
-            "ChatJson": chat.chat_json(engine, 5, message)}
+            "ChatJson": chat.chat_json(engine, Ref("a/b", "task", "5", ""), message)}
 
 
 def test_fields_are_a_subset_of_the_api_shapes(tmp_path):

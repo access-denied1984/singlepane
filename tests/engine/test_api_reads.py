@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api, api_json, daemon, inbox
+from singlepane.engine import api, api_json, daemon, inbox, settings
+from singlepane.engine.refs import Ref
 from singlepane.engine.inbox import Item
 from singlepane.engine.journal import Journal
 
@@ -20,25 +21,28 @@ def test_tasks_maps_none_pr_to_null():
     assert found["ref"] == "a/b#5" and found["last_output"] == "worker: done"
 
 
+LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
+
+
 def test_ref_with_slash_round_trips():
-    assert api_json.parse_ref("a%2Fb%2363") == ("a/b", 63)
-    assert api_json.parse_ref("a/b#63") == ("a/b", 63)
+    assert api_json.parse_ref(LOADED, "a%2Fb%2363") == Ref("a/b", "task", "63")
+    assert api_json.parse_ref(LOADED, "a/b#63").text() == "a/b#63"
     with pytest.raises(ValueError):
-        api_json.parse_ref("nonsense")
+        api_json.parse_ref(LOADED, "nonsense")
 
 
 def engine_of(tmp_path, state="closed"):
     task = SimpleNamespace(state=state, title="done thing")
-    return SimpleNamespace(repository="a/b", state=tmp_path, tracker=SimpleNamespace(task=lambda n: task),
+    return SimpleNamespace(repository="a/b", state=tmp_path, loaded=LOADED, tracker=SimpleNamespace(task=lambda n: task),
                            host=SimpleNamespace(pr_for_branch=lambda b: None), git=SimpleNamespace(branch=lambda t: "br"))
 
 
 def test_detail_of_a_closed_task(tmp_path):
     engine = engine_of(tmp_path)
-    journal = Journal("a/b", 3, tmp_path)
+    journal = Journal("a/b", "3", tmp_path)
     for entry in ({"step": "worker", "result": "done"}, {"step": "reviewer", "result": "go"}, {"step": "merge", "result": "merged"}):
         journal.append(entry)
-    found = api_json.detail(engine, 3, journal.read())
+    found = api_json.detail(engine, Ref("a/b", "task", "3", ""), journal.read())
     assert found["closed"] is True and found["step"] is None and found["pr"] is None and found["ref"] == "a/b#3"
     assert [e["index"] for e in found["history"]] == [0, 1, 2] and found["history"][1]["result"] == "go"
 
@@ -47,7 +51,7 @@ def test_inbox_items_carry_qid():
     entries = [{"step": "worker", "result": "done"}] + [{"step": "x", "result": "y"}] * 5 + [{"asked": "owner yes on merge", "options": {}}, ]
     assert inbox.qid_of("a/b#5", entries) == "a/b#5@6"
     assert inbox.qid_of("a/b#5", entries + [{"step": "owner yes on merge", "result": "yes"}]) is None
-    found = api_json.item(Item("a/b#5", 5, "t", "owner yes on merge", ["yes"], None, "", "abc"), "a/b#5@7")
+    found = api_json.item(Item("a/b#5", "5", "t", "owner yes on merge", ["yes"], None, "", "abc"), "a/b#5@7")
     assert found["qid"] == "a/b#5@7" and found["pr"] is None and found["output"] is None and found["head"] == "abc"
 
 
@@ -72,3 +76,13 @@ def test_routes_are_registered_and_json_serializable(tmp_path, monkeypatch):
     assert status == 200 and json.dumps(found) and found[0]["pr"] is None
     assert api.ROUTES[("GET", "/api/queue")](server, {}, {}, b"")[1]["order"] == ["a/b#5"]
     assert api.ROUTES[("GET", "/api/inbox")](server, {}, {}, b"") == (200, [])
+
+
+def test_a_task_reference_answers_with_its_workflow_id_and_number(tmp_path):
+    engine = engine_of(tmp_path)
+    Journal("a/b", "12", tmp_path).append({"step": "worker", "result": "done"})
+    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"a/b": engine}, state=tmp_path), loaded=LOADED)
+    status, body = api.ROUTES[("GET", "/api/task")](server, {"ref": "a%2Fb%2312"}, {}, b"")
+    assert status == 200
+    assert (body["ref"], body["id"], body["workflow"], body["number"]) == ("a/b#12", "12", "task", 12)
+    assert api.ROUTES[("GET", "/api/task")](server, {"ref": "a%2Fb%23y-1"}, {}, b"")[0] == 400

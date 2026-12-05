@@ -17,9 +17,11 @@ from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decide import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Pr, RemoteMoved, StaleHead, Task
+from singlepane.engine.refs import Ref
 
 REPOSITORY = "demo"
 NUMBER = 7
+TASK = Ref(REPOSITORY, "task", str(NUMBER), "")      # the reference of the task under test
 
 
 class Crash(BaseException):
@@ -402,7 +404,7 @@ def test_every_action_step_of_the_settings_is_in_the_registry():
 def test_the_cli_refuses_a_reference_without_a_task(capsys):
     from singlepane import cli
     assert cli.run(["engine", "step", "demo"]) == 2
-    assert "not <repository>#<task>" in capsys.readouterr().err
+    assert "'demo' is not <repository>#<reference>" in capsys.readouterr().err
 
 
 def test_a_finished_task_has_its_worktree_cleaned_up_once(tmp_path):

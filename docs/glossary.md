@@ -18,7 +18,8 @@ added here first.
 | **inbox** | everything waiting for the owner: questions, yes/no requests, "gave up" reports; each inbox entry has action buttons | |
 | **port / adapter** | a port is what singlepane can do with one kind of system (tracker, git, agent); an adapter does it for one system (GitHub, Forgejo, Hermes) | |
 | **daemon** | the background program of singlepane: notices changes, keeps the queue, starts workflows | |
-| **journal** | the ordered record of everything that happened in the workflow of one task | |
+| **journal** | the ordered record of everything that happened to one reference | |
+| **reference** | what a journal, an inbox entry or an event is about: `<repository>#<prefix><id>`, the prefix and the id pattern being settings of the workflow (`prefix`, `id_pattern`); journal `0` of a repository holds its notices and is no reference | `acme/app#12` (a task), `acme/app#pr-5` (a PR) |
 | **settings** | all behaviour that changes without code; three layers: shipped < settings repository < the machine's file | |
 | **spec / plan** | a spec says what is built and how it works; a plan is the tasks that build it and their order | |
 | **part** | a stage of building singlepane that ends with a working result | |

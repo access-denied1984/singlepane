@@ -323,7 +323,7 @@ def test_engine_facts_prints_the_facts_of_a_task(home, monkeypatch, capsys):
 
 def test_engine_facts_with_a_bad_reference_is_a_usage_error(home, capsys):
     assert cli.run(["--config", str(home), "engine", "facts", "singlepane"]) == 2
-    assert "<repository>#<task>" in capsys.readouterr().err
+    assert "<repository>#<reference>" in capsys.readouterr().err
 
 
 # ---- the merge method and the status prefix are settings of the repository

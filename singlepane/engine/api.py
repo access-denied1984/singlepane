@@ -19,7 +19,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import api_json, chat, events, inbox, machine_file, notify, report, settings, telegram_auth
 from .journal import Journal
@@ -92,6 +92,23 @@ def health(server):
                        "telegram": telegram})
 
 
+class UnknownRepository(LookupError):
+    pass
+
+
+def locate(server, text):
+    """`(engine, Ref)` of a reference as sent (URL-encoded or not), read with the settings of its repository's engine;
+    ValueError when it is no reference, `UnknownRepository` when no served repository has it."""
+    text = text if "#" in text else unquote(text)
+    repository = text.rpartition("#")[0]
+    if not repository:
+        raise ValueError(f"{text!r} is not <repository>#<reference>")
+    engine = server.daemon.engines().get(repository)
+    if engine is None:
+        raise UnknownRepository(f"unknown repository {repository!r}")
+    return engine, api_json.parse_ref(engine.loaded, text)
+
+
 def get_tasks(server, query, headers, body):
     from . import daemon        # the daemon imports this module
     daemon_ = server.daemon
@@ -102,20 +119,20 @@ def get_tasks(server, query, headers, body):
 def get_task(server, query, headers, body):
     from . import daemon
     try:
-        repository, number = api_json.parse_ref(query.get("ref", ""))
+        engine, ref = locate(server, query.get("ref", ""))
+    except UnknownRepository as error:
+        return 404, {"error": str(error)}
     except ValueError as error:
         return 400, {"error": str(error)}
-    engine = server.daemon.engines().get(repository)
-    if engine is None:
-        return 404, {"error": f"unknown repository {repository!r}"}
-    entries = Journal(repository, number, engine.state).read()
+    number = inbox.task_number(ref)
+    entries = inbox.journal_of(engine, ref).read()
     found = engine.tracker.task(number)
     step = pr = None
     if found.state != "closed":
         step = daemon.step_of(engine, number, entries)
         pull = engine.host.pr_for_branch(engine.git.branch(found))
         pr = pull.url if pull else None
-    return 200, api_json.detail(engine, number, entries, step, pr)
+    return 200, api_json.detail(engine, ref, entries, step, pr)
 
 
 def get_inbox(server, query, headers, body):
@@ -135,12 +152,11 @@ def post_answer(server, query, headers, body):
         qid, option, text = given["qid"], given["option"], given.get("text")
         if not (isinstance(qid, str) and isinstance(option, str) and (text is None or isinstance(text, str))):
             raise TypeError
-        repository, _ = api_json.parse_ref(qid.rpartition("@")[0])
+        engine, _ = locate(server, qid.rpartition("@")[0])
+    except UnknownRepository as error:
+        return 404, {"error": str(error)}
     except (ValueError, KeyError, TypeError, AttributeError):
         return 400, {"error": "expected {qid, option, text?}"}
-    engine = server.daemon.engines().get(repository)
-    if engine is None:
-        return 404, {"error": f"unknown repository {repository!r}"}
     try:
         inbox.answer_qid(engine, qid, option, text)
     except inbox.BadOption as error:
@@ -158,14 +174,13 @@ def post_chat(server, query, headers, body):
         reference, text = given["ref"], given["text"]
         if not (isinstance(reference, str) and isinstance(text, str) and text.strip()):
             raise TypeError
-        repository, number = api_json.parse_ref(reference)
+        engine, ref = locate(server, reference)
+    except UnknownRepository as error:
+        return 404, {"error": str(error)}
     except (ValueError, KeyError, TypeError, AttributeError):
         return 400, {"error": "expected {ref, text}"}
-    engine = server.daemon.engines().get(repository)
-    if engine is None:
-        return 404, {"error": f"unknown repository {repository!r}"}
     try:
-        found = chat.send(engine, number, text)
+        found = chat.send(engine, ref, text)
     except chat.NoSessionYet as error:
         return 409, {"error": str(error)}
     except inbox.AnswerError as error:
@@ -176,14 +191,13 @@ def post_chat(server, query, headers, body):
 def get_chat(server, query, headers, body):
     """`GET /api/chat?ref=&id=`: one message and its state."""
     try:
-        repository, number = api_json.parse_ref(query.get("ref", ""))
+        engine, ref = locate(server, query.get("ref", ""))
+    except UnknownRepository as error:
+        return 404, {"error": str(error)}
     except ValueError as error:
         return 400, {"error": str(error)}
-    engine = server.daemon.engines().get(repository)
-    if engine is None:
-        return 404, {"error": f"unknown repository {repository!r}"}
     try:
-        return 200, chat.get(engine, number, query.get("id", ""))
+        return 200, chat.get(engine, ref, query.get("id", ""))
     except KeyError:
         return 404, {"error": "no such message"}
 
@@ -194,15 +208,14 @@ def get_report(server, query, headers, body):
     name = query.get("week") or report.week_of(datetime.now(tz))
     engines = server.daemon.engines()
     state = server.daemon.state
-    by_ref = {f"{repository}#{number}": Journal(repository, number, state).read()
-              for repository, number in Journal.tasks(state)}
+    by_ref = {f"{repository}#{name}": Journal(repository, name, state).read() for repository, name in Journal.all(state)}
 
     def pr_of(reference):
         """The URL of the task's PR from the code host; None (logged) when the task, branch or PR cannot be read."""
         try:
-            repository, number = api_json.parse_ref(reference)
-            engine = engines[repository]
-            pull = engine.host.pr_for_branch(engine.git.branch(engine.tracker.task(number)))
+            ref = api_json.parse_ref(server.loaded, reference)
+            engine = engines[ref.repository]
+            pull = engine.host.pr_for_branch(engine.git.branch(engine.tracker.task(inbox.task_number(ref))))
             return pull.url if pull is not None and pull.url else None
         except Exception as error:
             logging.getLogger(__name__).warning("report: no PR for %s: %s", reference, error)
@@ -230,7 +243,7 @@ def put_queue(server, query, headers, body):
             if not (isinstance(given["order"], list) and all(isinstance(item, str) and item for item in given["order"])):
                 raise ValueError
             for item in given["order"]:
-                api_json.parse_ref(item)
+                api_json.parse_ref(server.loaded, item)
     except ValueError:
         return 400, {"error": "expected {order?: [ref], mode?: str, parallel?: int} with at least one key"}
     try:
@@ -251,19 +264,23 @@ def queue_task(server, query, headers, body):
     """`POST /api/queue/tasks {ref}`: the task (or epic) goes to the tracker's `queue` status; the daemon finds it on its next poll."""
     try:
         given = json.loads(body or b"{}")
-        repository, number = api_json.parse_ref(given["ref"])
+        _, ref = locate(server, given["ref"])
+    except UnknownRepository as error:
+        return 404, {"error": str(error)}
     except (ValueError, KeyError, TypeError, AttributeError):
-        return 400, {"error": "expected {ref: <repository>#<number>}"}
-    return set_queue_status(server, query, headers, repository, number, "queue")
+        return 400, {"error": "expected {ref: <repository>#<reference>}"}
+    return set_queue_status(server, query, headers, ref.repository, inbox.task_number(ref), "queue")
 
 
 def unqueue_task(server, query, headers, body):
     """`DELETE /api/queue/tasks?ref=`: the task goes back to the tracker's `backlog` status."""
     try:
-        repository, number = api_json.parse_ref(query.get("ref", ""))
+        _, ref = locate(server, query.get("ref", ""))
+    except UnknownRepository as error:
+        return 404, {"error": str(error)}
     except ValueError as error:
         return 400, {"error": str(error)}
-    return set_queue_status(server, query, headers, repository, number, "backlog")
+    return set_queue_status(server, query, headers, ref.repository, inbox.task_number(ref), "backlog")
 
 
 def set_queue_status(server, query, headers, repository, number, event):
