@@ -40,7 +40,7 @@ def at_round_limit(tmp_path):
 
 def at_merge_question(tmp_path):
     world, agent, engine = build(tmp_path, SCRIPT)
-    drive(engine, 13)
+    drive(engine, 15)
     assert engine_step(engine).decision == decide.Wait("owner yes on merge")
     return world, agent, engine
 
@@ -115,7 +115,7 @@ def test_a_failed_worker_asks_the_owner_and_an_answer_is_the_steps_own_result(tm
     outcome = inbox.answer(engine, TASK, "done", "I fixed it by hand")
     entry = [e for e in journal(tmp_path).read() if e.get("source") == "owner"][0]
     assert (entry["step"], entry["result"], entry["data"]) == ("worker", "done", {"text": "I fixed it by hand"})
-    assert label(outcome)[0] == "reviewer"
+    assert label(outcome)[0] == "push"
 
 
 def test_no_with_a_text_goes_back_to_the_worker_who_is_told_the_text(tmp_path):

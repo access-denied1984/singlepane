@@ -17,6 +17,10 @@ workflow of the settings; this module only does the step `decide` names.
 The engine names an agent's handle and journals it before the agent starts, so a kill at any point leaves either no agent
 (the adapter says `unknown` for the handle: the step starts again under a new one) or one known by its handle.
 
+A step that changes the worktree (a writing role, `merge base`) pushes nothing: its result entry records `data: {commit, remote, folder}`
+(the folder's HEAD after, the remote branch head when it started) and the step `push` publishes, over that remote head and never forced;
+a question records the `commit` (and the `per` values) it was asked for, and its answer counts for them only.
+
 A base conflict is left in the worktree by `merge base` (recorded as an aborted step, not a result); the settings route
 `base conflict` to a role (shipped: the worker), whose prompt then says it resolves the unfinished merge; `merge base`
 goes on after it. A write refused for a forbidden word (guard.py) aborts the step and asks the owner (`<step>: forbidden word`).
@@ -32,14 +36,14 @@ import fcntl
 import json
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
 from . import agents, guard, probe, providers, refs, settings, skills
 from . import pr_body as pr_body_text
-from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
-from .decide import RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, decide
+from .agent import FINISHED, RESULT_FILE, UNKNOWN
+from .decide import PER, RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, begun, current_round, decide, entry_value, last_ended, recorded_value
 from .journal import Journal
 from .ports import RemoteMoved, StaleHead, read_facts
 from .vocabulary import ENGINE_OWN, StepSpec
@@ -75,6 +79,7 @@ class Done:
     source: str = "engine"
     session: str | None = None
     note: str = ""
+    commit: str | None = None   # an owner's yes counts for this local commit only
 
 
 @dataclass(frozen=True)
@@ -95,9 +100,15 @@ class Kind:
     ready: object = None        # (ctx, step) -> Pending | None; a Pending stops before anything is recorded or done
 
 
+def workflow_of(engine):
+    return engine.workflow or Workflow.from_settings(engine.loaded, "task", STEPS, engine.repository)
+
+
 class Ctx:
-    def __init__(self, engine, number, journal, entries, facts):
+    def __init__(self, engine, number, journal, entries, facts, workflow=None):
         self.engine, self.number, self.journal, self.entries, self.facts = engine, number, journal, entries, facts
+        self.workflow = workflow or workflow_of(engine)
+        self.round = current_round(self.workflow, facts, entries)[0]
         self.loaded, self.tracker, self.host, self.git, self.agent = (
             engine.loaded, engine.tracker, engine.host, engine.git, engine.agent)
         self.task, self.branch, self.model = facts.task, engine.git.branch(facts.task), None
@@ -105,6 +116,11 @@ class Ctx:
     def fresh_head(self):
         pr = self.host.pr_for_branch(self.branch)
         return pr.head if pr else self.host.branch_head(self.branch)
+
+    def per(self, head):
+        """`{fact: value}` of the facts the workflow's `per` names except `head`, as an entry made now records them."""
+        now = replace(self.facts, head=head, commit=self.git.commit(self.branch))
+        return {fact: recorded_value(fact, now, self.round) for fact in self.workflow.per if fact != "head"}
 
 
 # ---- tracker actions
@@ -150,13 +166,52 @@ def git_branch(ctx, step):
 
 def git_merge_base(ctx, step):
     folder = ctx.git.prepare(ctx.task, ctx.facts.base)
+    remote = ctx.host.branch_head(ctx.branch)
     if ctx.git.merge_base(folder, ctx.facts.base) == "conflict":        # left in the folder for the role that the settings route it to
         return Aborted("the base conflicts: the merge is left unfinished in the worktree")
+    return Done("ok", changed(ctx, folder, remote))
+
+
+def changed(ctx, folder, remote):
+    """`data` of a step that changed the worktree: the folder's HEAD now, the remote branch head when the step started, the folder.
+    Nothing is pushed by it: the step `push` publishes."""
+    return {"commit": ctx.git.commit(ctx.branch), "remote": remote, "folder": str(folder)}
+
+
+def approval(ctx, step):
+    """The answer of the ask step that approves `step`'s write, when the workflow lists it: its latest entry of the round, else None."""
+    ask = STEPS[step].approved_by
+    if not ask or ask not in ctx.workflow.steps:
+        return None
+    return next((e for e in reversed(ctx.round) if e.get("step") == ask and e.get("result") == "yes"), None)
+
+
+def expected_remote(ctx):
+    """The remote branch head the push goes over: the one the earliest step that changed the worktree since the last `push: ok`
+    saw; for a result recorded before `data.remote` existed (the old code pushed it), the remote branch head now."""
+    since = [e for e in ctx.entries[last_index(ctx.entries, "push", "ok") + 1:] if "step" in e]
+    first = next((e for e in since if "remote" in (e.get("data") or {})), None)
+    return first["data"]["remote"] if first else ctx.host.branch_head(ctx.branch)
+
+
+def last_index(entries, step, result):
+    return max((i for i, e in enumerate(entries) if e.get("step") == step and e.get("result") == result), default=-1)
+
+
+def git_push(ctx, step):
+    folder = ctx.git.prepare(ctx.task, ctx.facts.base)
+    commit = ctx.git.commit(ctx.branch)
+    answer = approval(ctx, step)
+    if answer is not None and answer.get("commit") is not None and answer["commit"] != commit:
+        return Done("changed", {"approved": answer["commit"], "commit": commit}, head=ctx.facts.head)
+    remote = ctx.host.branch_head(ctx.branch)
+    if remote == commit:                                   # published already (the engine died after the push)
+        return Done("ok", {"commit": commit}, head=commit)
     try:
-        ctx.git.push(folder, ctx.host.branch_head(ctx.branch))
+        ctx.git.push(folder, expected_remote(ctx))
     except RemoteMoved as error:
-        return Done(FAILED, {"reason": str(error)})
-    return Done("ok")
+        return Done("moved", {"reason": str(error)}, head=ctx.facts.head)
+    return Done("ok", {"commit": commit}, head=commit)
 
 
 def git_cleanup(ctx, step):
@@ -164,7 +219,7 @@ def git_cleanup(ctx, step):
     return Done("ok")
 
 
-GIT = {"branch": git_branch, "merge base": git_merge_base, "cleanup": git_cleanup}
+GIT = {"branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup}
 
 
 def git_run(ctx, step):
@@ -173,8 +228,9 @@ def git_run(ctx, step):
 
 # ---- code host actions
 
-def checks_from(loaded, repository):
-    return loaded.repository_value(repository, "checks_from")
+def checks_from(loaded, repository, workflow):
+    """Where the checks of `workflow` come from: its own `checks_from`, else the repository's."""
+    return loaded.workflow_value(repository, workflow, "checks_from") or loaded.repository_value(repository, "checks_from")
 
 
 def command_check(ctx):
@@ -187,7 +243,7 @@ def command_check(ctx):
 def host_checks(ctx, step):
     """`checks_from`: the code host's result (`codehost`); the repository's `check` command run in the task's worktree
     (`command`); both: the host first, a failed or pending host result ends the step, else the command decides."""
-    head, source = ctx.facts.head, checks_from(ctx.loaded, ctx.engine.repository)
+    head, source = ctx.facts.head, checks_from(ctx.loaded, ctx.engine.repository, ctx.workflow.name)
     if not head:
         return Done("none", head=head)
     if source != "command":
@@ -197,6 +253,8 @@ def host_checks(ctx, step):
         if source == "codehost" or result == "failed":
             return Done(result, head=head)
     command = ctx.loaded.value(f"repositories.{ctx.engine.repository}.check")
+    if not command and source == "command":
+        return Done("none", head=head)                  # nothing ran: there is no command to run
     if not command:
         return Aborted(f"checks_from is {source!r} but [repositories.{ctx.engine.repository}] has no `check` command")
     folder = ctx.git.prepare(ctx.task, ctx.facts.base)
@@ -300,7 +358,9 @@ def host_recover(ctx, step, started):
 
 def question(ctx, step, options, source="engine", **more):
     """Record a question for the owner once: not again while nothing has happened since the same one."""
-    entry = {"asked": step, "options": options, "head": ctx.facts.head, **more}
+    entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": ctx.facts.commit, **more}
+    if per := {fact: PER[fact](ctx.facts, ctx.round) for fact in ctx.workflow.per if fact != "head"}:
+        entry["per"] = per
     asked = [i for i, e in enumerate(ctx.entries) if "asked" in e]
     if asked:
         last = ctx.entries[asked[-1]]
@@ -420,12 +480,8 @@ def role_recover(ctx, step, started):
         return Pending(f"agent {info['handle']} is running")
     found = ctx.agent.result(info["handle"])
     verdict, data, head = found["verdict"], found["data"], info.get("head")
-    if ctx.loaded.value(f"roles.{step}.writes_code") and verdict in ctx.loaded.value(f"roles.{step}.passes", []):
-        try:
-            ctx.git.push(info["folder"], info.get("remote"))
-        except RemoteMoved as error:
-            verdict, data = FAILED, {"reason": str(error)}
-        head = ctx.fresh_head()
+    if ctx.loaded.value(f"roles.{step}.writes_code"):       # nothing is pushed: the step `push` publishes what the role committed
+        data = {**(data if isinstance(data, dict) else {}), **changed(ctx, info["folder"], info.get("remote"))}
     return Done(verdict, data, head, "role", found.get("session"))
 
 
@@ -440,6 +496,8 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "take task": StepSpec("tracker"),
     "branch": StepSpec("git"),
     "merge base": StepSpec("git", redo_while="base_ahead", until="merge"),
+    "push": StepSpec("git", approved_by="owner yes on push"),
+    "owner yes on push": StepSpec("ask"),
     "checks": StepSpec("codehost", wait_while="checks_pending"),
     "open PR": StepSpec("codehost", skip_if="pr"),
     "merge": StepSpec("codehost", final=True),
@@ -485,6 +543,10 @@ def unfinished(entries):
 def record(ctx, step, done):
     head = done.head if done.head is not None else ctx.fresh_head()
     entry = {"step": step, "result": done.result, "head": head, "source": done.source}
+    if done.commit is not None:
+        entry["commit"] = done.commit
+    if per := ctx.per(head):
+        entry["per"] = per
     if done.data:
         entry["data"] = done.data
     if done.session:
@@ -542,7 +604,7 @@ def read(engine, number, branch=None):
     branch = branch or engine.git.branch(engine.tracker.task(number))
     return read_facts(engine.tracker, engine.host, number, branch, engine.loaded.value(f"repositories.{engine.repository}.base"),
                       engine.git, engine.loaded.repository_value(engine.repository, "stack_on_blockers"),
-                      checks_from(engine.loaded, engine.repository) != "command",
+                      checks_from(engine.loaded, engine.repository, workflow_of(engine).name) != "command",
                       engine.loaded.repository_value(engine.repository, "wait_for_blockers"))
 
 
@@ -560,11 +622,11 @@ def step(engine, number):
     with locked(journal.path.with_suffix(".lock")) as free:
         if not free:
             return Outcome(Wait("busy"), None, "another step of this task is running")
-        workflow = engine.workflow or Workflow.from_settings(engine.loaded, "task", STEPS, engine.repository)
+        workflow = workflow_of(engine)
         entries = journal.read()
         branch = engine.git.branch(engine.tracker.task(number))
         facts = read(engine, number, branch)
-        ctx = Ctx(engine, number, journal, entries, facts)
+        ctx = Ctx(engine, number, journal, entries, facts, workflow)
         if (found := recover(ctx)) is not None:
             return found
         if (refused := sync_pr_body(ctx)) is not None:
@@ -588,21 +650,37 @@ def step(engine, number):
 
 def pass_owner_yes(ctx, step):
     """The step's `auto_yes` setting: the review and the checks are done on this head, so the owner's yes is
-    recorded by the setting, for this head only (`per_head` asks for it again on a new one)."""
-    return record(ctx, step, Done("yes", head=ctx.facts.head, source="setting"))
+    recorded by the setting, for this head only (`per.head` asks for it again on a new one)."""
+    return record(ctx, step, Done("yes", head=ctx.facts.head, source="setting", commit=ctx.facts.commit))
 
 
 def ended(ctx, decision):
-    """The task has ended: what the engine made for it is cleaned up, once (nothing to clean when it never worked on it)."""
-    cleaned = any(e.get("step") == "cleanup" and e.get("result") == "ok" for e in ctx.entries)
+    """The reference's round has ended: the engine's own work on it is cleaned up, once per round (nothing to clean when it never worked on it).
+    A workflow with `again_when` records what the round worked on (`again`), for the next round to compare."""
     if not ctx.entries:
         return Outcome(decision)
-    if not any("ended" in e for e in ctx.entries):          # the report reads it: once per task
-        ctx.journal.append({"ended": decision.reason, "source": "engine"})
-    if cleaned:
+    last = last_ended(ctx.entries)
+    if ctx.workflow.again_when:
+        worked = begun(ctx.entries[last + 1:])
+    else:
+        worked = last < 0                                   # the report reads it: once per task
+    if worked:
+        ctx.journal.append({"ended": decision.reason, "again": again_value(ctx), "source": "engine"})
+    entries = ctx.journal.read()
+    if any(e.get("step") == "cleanup" and e.get("result") == "ok" for e in entries[last_ended(entries) + 1:]):
         return Outcome(decision)
     done = run_step(ctx, "cleanup")
     return Outcome(decision, done.result, done.note)
+
+
+def again_value(ctx):
+    """What the round worked on: the `again_when` fact as recorded on the entry of its last step listed under it, else its value now."""
+    fact = ctx.workflow.again_when
+    if not fact:
+        return None
+    listed = ctx.workflow.per.get(fact, ())
+    entry = next((e for e in reversed(ctx.round) if e.get("step") == (listed[0] if listed else None)), None)
+    return entry_value(entry, fact) if entry else PER[fact](ctx.facts, ctx.round)
 
 
 def render(outcome):
