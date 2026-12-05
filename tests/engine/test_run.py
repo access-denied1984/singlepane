@@ -490,3 +490,98 @@ def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_workers_r
     asked = engine_step(engine)
     assert asked.decision == Ask("worker: round limit", {"one more round": "worker", "stop": "end"})
     assert len(agent.started) == 3                  # and no retry loop of the git step
+
+
+# ---- checks by the repository's command
+
+def command_engine(tmp_path, command, checks_from="command", script=None):
+    from singlepane.engine.adapters.command_check import CommandCheck
+    (tmp_path / "engine.toml").write_text(
+        f'[repositories.{REPOSITORY}]\nchecks_from = "{checks_from}"\ncheck = {json.dumps(command)}\n')
+    world, agent, engine = build(tmp_path, script or SCRIPT)
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.command = CommandCheck(state=tmp_path / "commands")
+    world.checks_result = "none"
+    return world, agent, engine
+
+
+def to_checks(engine):
+    seen = [label(engine_step(engine)) for _ in range(11)]
+    assert seen[-1] == ("reviewer", "go")
+
+
+def finish(engine, limit=200):
+    """Steps until the command run has ended (it is a separate process)."""
+    import time
+    for _ in range(limit):
+        outcome = engine_step(engine)
+        if outcome.result in ("passed", "failed"):
+            return outcome
+        time.sleep(0.05)
+    raise AssertionError("the command did not end")
+
+
+def test_a_passing_command_makes_checks_passed_on_the_head(tmp_path):
+    world, agent, engine = command_engine(tmp_path, "echo all good")
+    to_checks(engine)
+    outcome = finish(engine)
+    entry = [e for e in journal(tmp_path).read() if e.get("step") == "checks"][-1]
+    assert (outcome.result, entry["result"], entry["head"]) == ("passed", "passed", world.remote[world.branch])
+    assert "all good" in entry["data"]["tail"] and entry["data"]["exit"] == 0
+    assert label(engine_step(engine)) == ("open PR", "ok")
+
+
+def test_a_failing_command_sends_the_worker_the_tail_of_its_output(tmp_path):
+    script = {"worker": [("done", {}), ("done", {})], "reviewer": [("go", {}), ("go", {})]}
+    world, agent, engine = command_engine(tmp_path, "seq 1 2000; echo 'FAILED test_x' >&2; exit 3", script=script)
+    for _ in range(7):
+        engine_step(engine)
+    outcome = finish(engine)
+    assert outcome.result == "failed"
+    entry = [e for e in journal(tmp_path).read() if e.get("step") == "checks"][-1]
+    assert entry["data"]["exit"] == 3 and "FAILED test_x" in entry["data"]["tail"] and entry["data"]["head"].startswith("1\n2")
+    assert label(engine_step(engine)) == ("worker", "started")
+    assert "FAILED test_x" in agent.started[-1]["prompt"]
+
+
+def test_a_new_head_runs_the_command_again(tmp_path):
+    script = {"worker": [("done", {})] * 2, "reviewer": [("go", {})] * 3}
+    world, agent, engine = command_engine(tmp_path, "echo run >> $PWD/runs.txt", script=script)
+    for _ in range(7):
+        engine_step(engine)
+    assert finish(engine).result == "passed"
+    world.remote[world.branch] = "c9"       # someone pushed: a new head, reviewed again, then checked again
+    assert finish(engine).result == "passed"
+    assert (tmp_path / "sp-7" / "runs.txt").read_text().count("run") == 2
+
+
+def test_a_command_still_running_is_not_started_twice_and_a_new_engine_reads_a_finished_one(tmp_path):
+    world, agent, engine = command_engine(tmp_path, "sleep 1; echo x >> $PWD/runs.txt")
+    to_checks(engine)
+    assert label(engine_step(engine)) == ("checks", "started")
+    assert engine_step(engine).decision == Wait("checks")       # running: waits
+    assert finish(engine).result == "passed"                     # a second engine object, same state
+    assert (tmp_path / "sp-7" / "runs.txt").read_text().count("x") == 1
+
+
+def test_checks_from_codehost_never_runs_the_command(tmp_path):
+    world, agent, engine = command_engine(tmp_path, "touch $PWD/ran", checks_from="codehost")
+    world.checks_result = "passed"
+    to_checks(engine)
+    assert label(engine_step(engine)) == ("checks", "passed") and not (tmp_path / "sp-7" / "ran").exists()
+
+
+def test_both_fails_on_the_code_hosts_failure_and_runs_the_command_otherwise(tmp_path):
+    world, agent, engine = command_engine(tmp_path, "touch $PWD/ran", checks_from="both")
+    world.checks_result = "failed"
+    to_checks(engine)
+    assert label(engine_step(engine)) == ("checks", "failed") and not (tmp_path / "sp-7" / "ran").exists()
+
+
+def test_a_command_the_settings_do_not_name_is_refused(tmp_path):
+    world, agent, engine = command_engine(tmp_path, "true")
+    (tmp_path / "engine.toml").write_text(f'[repositories.{REPOSITORY}]\nchecks_from = "command"\n')
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    to_checks(engine)
+    outcome = engine_step(engine)
+    assert outcome.result is None and "check" in outcome.note
