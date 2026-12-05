@@ -169,6 +169,13 @@ steps = ["take task", "branch", "merge base", "worker", "push", "reviewer", "che
 head = ["reviewer", "checks", "owner yes on merge"]
 commit = ["push"]
 
+# The workflow "a colleague's PR -> a review of it": its references are `review-<PR number>`.
+[workflows."pr review"]
+prefix = "review-"
+id_pattern = "[0-9]+"
+works_on = "pr"                              # the PR as the code host shows it
+starts_from = "PRs to review"                # the open PRs of others (see `review_authors`) or that request my review
+
 # The results of a step that let the workflow go on (a role's are `passes` of the role). Any other result that `on` does not route goes to the owner.
 [workflows.task.passes]
 "take task" = ["ok"]
@@ -219,6 +226,9 @@ merge_method = "merge"               # merge | squash | rebase
 close_reason = "completed"           # why a merged task is closed (step `close task`); GitHub: completed | not_planned
 stack_on_blockers = true          # a task whose blocker has an open PR branches from it, and is retargeted when the blocker merges
 wait_for_blockers = true          # a task whose blocker is open and has no PR yet waits for it (a blocker with an open PR is stacked on)
+review_authors = "everyone"        # whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is always taken
+review_skip_drafts = true          # a draft PR is not taken for review
+review_reviewed_by_owner_counts = true   # a head I reviewed by hand counts as reviewed
 pr_body_check_lines = 20           # the last lines of the checks output that the PR body carries
 pr_body = """
 {summary}

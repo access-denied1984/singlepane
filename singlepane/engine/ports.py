@@ -91,6 +91,7 @@ class Facts:
     blocked: tuple = ()         # what holds the task back: the open blockers with no open PR (numbers), or why they cannot be read (text)
     threads: tuple = ()         # Thread values of the PR's unresolved threads, all of them
     needs_work: tuple = ()      # sorted (thread id, comment id, updated) of the comments needing work
+    reviewed: bool = False      # a review of this head is there already: mine by hand, or the owner's no for it
     commit: str | None = None   # the local HEAD of the reference's worktree (None without one)
     title: str = ""              # what the reference is called (the task's title)
     url: str = ""                # where to see it
@@ -99,6 +100,10 @@ class Facts:
     @property
     def checks_pending(self) -> bool:
         return self.checks == "pending"
+
+    @property
+    def unreviewed(self) -> bool:
+        return not self.reviewed
 
 
 class NotifyError(Exception):
