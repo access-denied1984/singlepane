@@ -277,8 +277,15 @@ def mentions_of_me(engine, workflow, since):
     return Found([(Ref(engine.repository, workflow, item.id, prefix), item.updated) for item in found])
 
 
+def pr_branch(engine, facts):
+    """The branch of a PR of mine; a colleague's PR has none (it is read at exactly its head in a detached worktree)."""
+    pr = engine.host.pr(facts.pr)
+    return pr.branch if pr.author == engine.host.me() else None
+
+
+
 WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before),
-            "pr": WorksOn(pr_facts, pr_describe, lambda engine, facts: engine.host.pr(facts.pr).branch, pr_fingerprint),
+            "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint),
             "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
 SOURCES = {"tracker queue": Source("task", tracker_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
            "mentions": Source("mention", mentions_of_me)}
