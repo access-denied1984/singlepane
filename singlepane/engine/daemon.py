@@ -53,7 +53,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import api, inbox, run, settings
+from . import api, events, inbox, run, settings, watch
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
@@ -625,7 +625,12 @@ class Daemon:
         self.update_code()
 
     def serve(self, stop):
-        server = api.Server(self, self.loaded)
+        log = events.Log(self.state, self.value("api.events_keep"))
+        stopped = threading.Event()
+        watcher = threading.Thread(target=watch.run, daemon=True, name="events", args=(
+            watch.Watcher(self.state), log, stopped, self.value("api.watch_interval"), self.log))
+        watcher.start()
+        server = api.Server(self, self.loaded, log=log)
         try:
             server.start()
         except OSError as error:        # the API is not the daemon's work: a taken port must not stop the queue
@@ -640,6 +645,8 @@ class Daemon:
             self.kick.clear()
         if server is not None:
             server.stop()
+        stopped.set()
+        watcher.join()
         self.pool.shutdown(wait=True)
 
 

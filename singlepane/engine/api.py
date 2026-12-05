@@ -12,11 +12,14 @@ import mimetypes
 import os
 import secrets
 import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
+
+from . import events
 
 LOCAL, PUBLIC = "local", "public"
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -37,6 +40,13 @@ def token(loaded):
     with os.fdopen(descriptor, "w") as handle:
         handle.write(secrets.token_urlsafe(32) + "\n")
     return file.read_text().strip()
+
+
+class Stream:
+    """What a handler returns instead of a json-able when the response is an open stream of bytes (Server-Sent Events)."""
+
+    def __init__(self, chunks):
+        self.chunks = chunks
 
 
 def reply(status, body, headers=None):
@@ -101,12 +111,35 @@ def route(listener, method, path, query, headers, body):
     if handler is None:
         return reply(404, {"error": "not found"})
     status, found = handler(server, query, headers, body)
+    if isinstance(found, Stream):
+        return status, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}, found.chunks
     return reply(status, found)
 
 
+def events_stream(server, query, headers, body):
+    """`GET /api/events`: the event log as Server-Sent Events, from `Last-Event-ID` on (C2.1)."""
+    given = headers.get("last-event-id")
+    if given is None:
+        last = None
+    else:
+        try:
+            last = int(given)
+        except ValueError:
+            last = -1               # not an id of ours: the page starts over
+    chunks = events.stream(server.events, last, keepalive=server.loaded.value("api.keepalive"),
+                           interval=server.loaded.value("api.watch_interval"), clock=time.monotonic,
+                           closing=server.closing.is_set)
+    return 200, Stream(chunks)
+
+
+ROUTES[("GET", "/api/events")] = events_stream
+
+
 class Server:
-    def __init__(self, daemon, loaded, *, ports=None):
+    def __init__(self, daemon, loaded, *, ports=None, log=None):
         self.daemon, self.loaded = daemon, loaded
+        self.events = log or events.Log(getattr(daemon, "state", None), loaded.value("api.events_keep"))
+        self.closing = threading.Event()        # set by stop: open event streams end
         self.ports = ports if ports is not None else (loaded.value("api.port"), loaded.value("api.public_port"))
         self.token = None
         self.listeners = {}
@@ -134,10 +167,22 @@ class Server:
                 except Exception as error:      # a failing handler must not drop the connection
                     status, out, content = reply(500, {"error": f"internal error: {error}"})
                 self.send_response(status)
-                for name, value in {**out, "Content-Length": str(len(content))}.items():
+                streaming = not isinstance(content, bytes)
+                for name, value in (out if streaming else {**out, "Content-Length": str(len(content))}).items():
                     self.send_header(name, value)
                 self.end_headers()
-                self.wfile.write(content)
+                if not streaming:
+                    self.wfile.write(content)
+                    return
+                self.close_connection = True
+                try:
+                    for chunk in content:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except OSError:             # the page went away
+                    pass
+                finally:
+                    content.close()
 
             do_GET = do_POST = do_PUT = do_DELETE = do_OPTIONS = handle_request
 
@@ -167,6 +212,7 @@ class Server:
 
     def stop(self):
         global ACTIVE
+        self.closing.set()
         if ACTIVE is self:
             ACTIVE = None
         for found in self.listeners.values():
