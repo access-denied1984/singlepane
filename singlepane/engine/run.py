@@ -227,7 +227,8 @@ def pr_body(ctx):
     """The PR's body from the settings' template and the journal of the current head."""
     value = lambda key: ctx.loaded.repository_value(ctx.engine.repository, key)
     closing = ctx.tracker.closing_reference(ctx.task.number)       # what makes the tracker close the task on merge
-    return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.task, closing, value("pr_body_check_lines"))
+    return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.task, closing, value("pr_body_check_lines"),
+                                ctx.git.folder(ctx.task), str(Path.home()))
 
 
 def host_open_pr(ctx, step):

@@ -641,7 +641,7 @@ def test_the_open_pr_body_is_the_template_filled_from_the_journal(tmp_path):
 def test_a_field_with_nothing_to_say_reads_none_and_leaves_no_placeholder():
     from singlepane.engine import pr_body
     task = Task(7, "t", "open", "queue", "https://t/7", "")
-    body = pr_body.render(LOADED.value("repository_defaults.pr_body"), [], "h", task, "", 20)
+    body = pr_body.render(LOADED.value("repository_defaults.pr_body"), [], "h", task, "", 20, "/w", "/h")
     assert body == "none\n\n## Checks\nnone\n\n## Review\nnone\n\nTask: https://t/7\n"
     assert "{" not in body
 
@@ -674,3 +674,34 @@ def test_a_forbidden_word_in_the_body_refuses_the_write(tmp_path):
     drive(engine, 9)
     entries = journal(tmp_path).read()
     assert world.opened is None and any(e.get("aborted") == "open PR" for e in entries)
+
+
+def _body_of(entries):
+    from singlepane.engine import pr_body
+    task = Task(7, "t", "open", "queue", "https://t/7", "")
+    return pr_body.render("{summary}|{checks}|{review}", entries, "h", task, "", 20, "/home/u/projects/x-wt/sp-1", "/home/u")
+
+
+def test_a_checks_tail_has_the_worktree_path_made_relative():
+    tail = "/home/u/projects/x-wt/sp-1/tests/test_a.py::test_b FAILED"
+    body = _body_of([{"step": "checks", "result": "failed", "head": "h", "data": {"command": "pytest", "exit": 1, "tail": tail}}])
+    assert "./tests/test_a.py::test_b FAILED" in body and "/home/" not in body
+
+
+def test_a_path_under_home_outside_the_worktree_becomes_tilde():
+    tail = "/home/u/projects/other/f.py:3 error; /home/u/projects/x-wt/sp-10/f.py"
+    body = _body_of([{"step": "checks", "result": "failed", "head": "h", "data": {"tail": tail}}])
+    assert "~/projects/other/f.py:3" in body and "/home/u/projects/x-wt/sp-10" not in body.replace("~/projects/x-wt/sp-10", "")
+
+
+def test_a_summary_and_a_finding_with_the_worktree_path_get_a_dot():
+    entries = [{"step": "worker", "data": {"summary": "edited /home/u/projects/x-wt/sp-1/a.py"}},
+               {"step": "reviewer", "head": "h", "result": "go",
+                "data": {"findings": [{"severity": "nit", "summary": "see /home/u/projects/x-wt/sp-1/b.py"}]}}]
+    body = _body_of(entries)
+    assert "edited ./a.py" in body and "see ./b.py" in body and "/home/" not in body
+
+
+def test_text_without_paths_is_unchanged():
+    from singlepane.engine import pr_body
+    assert pr_body.local_paths_out("added power() in calc.py", "/w", "/home/u") == "added power() in calc.py"
