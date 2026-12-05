@@ -39,6 +39,7 @@ public_port = 8766                                  # the public listener, reach
 token_file = "~/.local/state/singlepane/api.token"  # created (mode 0600) the first time the API starts
 keepalive = 15                                      # seconds: an open event stream gets a `: keepalive` comment this often
 watch_interval = 1                                  # seconds: the journals of every process are looked at for new lines (event log)
+edit_retries = 5                                     # PUT /api/queue edits engine.toml; it is read again this many times when the file changed meanwhile, then 409
 events_keep = 100000                                # lines kept in the event log; an older Last-Event-ID gets `reset`
 
 [providers.claude]

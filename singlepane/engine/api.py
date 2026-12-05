@@ -19,7 +19,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import api_json, events, inbox
+from . import api_json, events, inbox, machine_file, settings
 from .journal import Journal
 
 LOCAL, PUBLIC = "local", "public"
@@ -137,7 +137,36 @@ def post_answer(server, query, headers, body):
     return 200, {"ok": True}
 
 
-ROUTES.update({("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+def put_queue(server, query, headers, body):
+    """`PUT /api/queue {order?, mode?, parallel?}`: the keys go into the machine's engine.toml (one line each, the rest of the
+    file stays); the daemon's settings are read again, then `queue` is appended to the event log (C2.1)."""
+    queue = settings.SPEC.keys["queue"].keys
+    try:
+        given = json.loads(body or b"{}")
+        if not isinstance(given, dict) or not given or set(given) - {"order", "mode", "parallel"}:
+            raise ValueError
+        if "mode" in given and given["mode"] not in queue["mode"].enum:
+            return 400, {"error": f"mode is one of {', '.join(queue['mode'].enum)}"}
+        if "parallel" in given and (type(given["parallel"]) is not int or given["parallel"] < queue["parallel"].minimum):
+            return 400, {"error": f"parallel is a whole number of at least {queue['parallel'].minimum}"}
+        if "order" in given:
+            if not (isinstance(given["order"], list) and all(isinstance(item, str) and item for item in given["order"])):
+                raise ValueError
+            for item in given["order"]:
+                api_json.parse_ref(item)
+    except ValueError:
+        return 400, {"error": "expected {order?: [ref], mode?: str, parallel?: int} with at least one key"}
+    try:
+        machine_file.set_values(settings.engine_file(server.daemon.machine_file), given, server.loaded.value("api.edit_retries"))
+    except machine_file.Busy:
+        return 409, {"error": "settings file busy"}
+    server.daemon.reload(force=True)
+    status, found = get_queue(server, query, headers, b"")
+    server.events.append("queue", {"queue": found})       # after the write is committed (fsync + replace)
+    return status, found
+
+
+ROUTES.update({("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue})
 
 
@@ -211,13 +240,18 @@ ROUTES[("GET", "/api/events")] = events_stream
 
 class Server:
     def __init__(self, daemon, loaded, *, ports=None, log=None):
-        self.daemon, self.loaded = daemon, loaded
+        self.daemon, self.start_loaded = daemon, loaded
         self.events = log or events.Log(getattr(daemon, "state", None), loaded.value("api.events_keep"))
         self.closing = threading.Event()        # set by stop: open event streams end
         self.ports = ports if ports is not None else (loaded.value("api.port"), loaded.value("api.public_port"))
         self.token = None
         self.listeners = {}
         self.threads = []
+
+    @property
+    def loaded(self):
+        """The daemon's current settings (they change when a file does); the ones given at construction without a daemon."""
+        return getattr(self.daemon, "loaded", self.start_loaded)
 
     @property
     def local_port(self):

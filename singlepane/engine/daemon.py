@@ -298,9 +298,10 @@ class Daemon:
             files += [repo / settings.REPOSITORY_FOLDER / f"{name}.toml" for name in self.loaded.names("repositories")]
         return {str(file): file.stat().st_mtime_ns if file.exists() else None for file in files}
 
-    def reload(self):
+    def reload(self, force=False):
+        """Read the settings again when a file changed (`force`: whatever the files' times say, as after the API's own edit)."""
         found = self.signature()
-        if found == self.seen:
+        if found == self.seen and not force:
             return
         self.seen = found
         try:
