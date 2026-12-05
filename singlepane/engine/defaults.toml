@@ -39,6 +39,20 @@ token_file = "~/.local/state/singlepane/api.token"  # created (mode 0600) the fi
 keepalive = 15                                      # seconds: an open event stream gets a `: keepalive` comment this often
 watch_interval = 1                                  # seconds: the journals of every process are looked at for new lines (event log)
 events_keep = 100000                                # lines kept in the event log; an older Last-Event-ID gets `reset`
+session_ttl = 3600                                  # seconds: a public-listener session lives this long; the page then posts its initData again
+
+# The Telegram Mini App's identity check on the public listener. `token_file` (the bot's token) and `owners` (Telegram user ids) are machine layer only.
+[telegram]
+max_age = 86400                                     # seconds: initData older than this is refused (the page says "reopen the Mini App")
+owners = []                                         # nobody is let in until the machine's engine.toml lists user ids
+
+[web]
+origin = "https://access-denied1984.github.io"      # the page's origin: the public listener answers CORS for it and for no other
+
+# The Tailscale Funnel that carries the public listener to the internet (`singlepane engine funnel on|off|status`). Machine layer only.
+[funnel]
+enabled = false                                     # the daemon turns the Funnel on at start; false: it turns it off
+port = 8443                                         # the https port of the Funnel
 
 [providers.claude]
 kind = "subscription"            # subscription | api_key | local
