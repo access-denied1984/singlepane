@@ -222,9 +222,13 @@ def record(engine, number, option, text=None):
     journal.append(entry)
 
 
-def chat_command(engine, number):
-    """`(argv, env, folder)` that opens the agent session of task `number`: its last role's, as the chosen adapter's `chat` says;
-    `env` is what the adapter adds to the environment, `folder` where the role ran (None when unknown)."""
+class NoSession(AnswerError):
+    """No role of the task has recorded an agent session (yet)."""
+
+
+def chat_target(engine, number):
+    """`(model, session, folder)` of task `number`: its last role's session, the model that role ran with and where it ran
+    (`folder` None when unknown)."""
     entries = Journal(engine.repository, number, engine.state).read()
     roles = engine.loaded.names("roles")
     for index in range(len(entries) - 1, -1, -1):
@@ -232,13 +236,19 @@ def chat_command(engine, number):
         if entry.get("step") in roles and entry.get("session"):
             break
     else:
-        raise AnswerError(f"no agent session is recorded for {engine.repository}#{number}")
+        raise NoSession(f"no agent session is recorded for {engine.repository}#{number}")
     begun = next((e for e in reversed(entries[:index]) if e.get("started") == entry["step"] and e.get("model")), {})
     model = begun.get("model", "")
     if not model:
         raise AnswerError(f"the model of {entry['step']} is not recorded: no provider to open its session with")
-    return (agents.chat_argv(engine.loaded, model, entry["session"]), agents.agent_env(engine.loaded, model),
-            begun.get("folder"))
+    return model, entry["session"], begun.get("folder")
+
+
+def chat_command(engine, number):
+    """`(argv, env, folder)` that opens the agent session of task `number`: its last role's, as the chosen adapter's `chat` says;
+    `env` is what the adapter adds to the environment, `folder` where the role ran (None when unknown)."""
+    model, session, folder = chat_target(engine, number)
+    return agents.chat_argv(engine.loaded, model, session), agents.agent_env(engine.loaded, model), folder
 
 
 def chat_argv(engine, number):

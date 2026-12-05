@@ -401,11 +401,25 @@ class Settings:
         if self.value("api.port") == self.value("api.public_port"):
             self.fail("api.public_port", f"must differ from api.port ({self.value('api.port')})")
 
+    def check_chat_send(self):
+        for adapter in AGENTS:
+            path = f"agents.{adapter}.chat_send"
+            template = self.value(path)
+            if template is None:
+                continue
+            try:
+                names = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
+            except ValueError as error:
+                self.fail(path, f"is not a valid template ({error}): {template!r}")
+            if not {"session", "text"} <= names:
+                self.fail(path, f"must hold the placeholders ['session', 'text']; it has {sorted(names)}")
+
     def check(self):
         """What refers to something else: a workflow's steps and `on`, a role's models; the templates, the schedule."""
         self.check_templates()
         self.check_schedule()
         self.check_ports()
+        self.check_chat_send()
         providers = self.names("providers")
         for role in self.names("roles"):
             path = f"roles.{role}.models"
