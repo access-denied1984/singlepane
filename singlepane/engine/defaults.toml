@@ -59,6 +59,7 @@ token_lifetime = 300             # the code host login (`gh auth token`, a proce
 safety_interval = 3600           # the rare pass that wakes every task, whatever changed
 watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at
 failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries
+lock_wait = 600                  # seconds a merge into a target waits for the integration lock another merge holds; then the step is `locked` and tried at the next poll
 restart_on_update = true         # the base of `code_repository` (a machine setting; unset = off) moved: no new steps, the daemon updates its checkout and exits 75, systemd starts it again
 
 # The HTTP API (singlepane/engine/api.py), served by the daemon on 127.0.0.1 only. Machine layer only.
@@ -241,6 +242,7 @@ head = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
 "checks: failed" = "worker"
 "push: moved" = "worker"                    # the remote branch moved on: the worker sees what is there
 "push: changed" = "worker"                  # the worktree moved on after the owner's yes for the push
+"merge: behind" = "merge base"              # the target has what the PR's head has not: merged in again, then checked again
 "base conflict" = "worker"                  # the worker resolves the merge left in the worktree; then merge base goes on
 "base conflict: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 "reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
@@ -316,6 +318,9 @@ base_order = [["name version", "commit date"]]   # how a glob `base` (e.g. "rele
 base_date_pattern = ""               # the regex for the key `name date` (named groups day, month, year); e.g. "release-(?P<day>\\d{1,2})-(?P<month>\\d{1,2})"
 status_prefix = "status/"            # the label prefix that encodes a task status on GitHub
 merge_method = "merge"               # merge | squash | rebase
+require_up_to_date = true            # a merge needs the target's head in the head it merges; a head without it is `behind` and the target is merged in again first
+merge_message = "Merge #{number}: {title}"   # the message of a local merge commit (and of a merge the engine pushes): {number} and {title} of the task
+merge_via = "host"                   # host: the code host merges (the target checked after it) | push: the engine builds the merge commit and pushes it over the exact target head
 close_reason = "completed"           # why a merged task is closed (step `close task`); GitHub: completed | not_planned
 stack_on_blockers = true          # a task whose blocker has an open PR branches from it, and is retargeted when the blocker merges
 wait_for_blockers = true          # a task whose blocker is open and has no PR yet waits for it (a blocker with an open PR is stacked on)

@@ -22,6 +22,14 @@ class RemoteMoved(Exception):
     """A push was asked over a remote head that is not the expected one; nothing was pushed."""
 
 
+class PushRefused(Exception):
+    """The remote refuses the push whatever the head (a protected branch); nothing was pushed."""
+
+
+class LockTimeout(Exception):
+    """The integration lock stayed held for the whole wait; nothing was done."""
+
+
 @dataclass(frozen=True)
 class Task:
     number: int
@@ -46,6 +54,8 @@ class Pr:
     head_repo: str = ""         # owner/name of the repository the head branch lives in ("" when it is gone)
     updated: str = ""           # the code host's last-change mark of the PR
     requested: tuple = ()       # logins of the requested reviewers (teams are not counted)
+    merge_commit: str = ""      # the commit a merged PR left on its base ("" while it is not merged or the host does not say)
+    commits: int = 0            # how many commits the PR has (0: not read)
 
 
 @dataclass(frozen=True)
@@ -97,6 +107,7 @@ class Facts:
     url: str = ""                # where to see it
     mention: "Mention | None" = None    # the comment a mention reference is about (None once it is deleted)
     target: str = ""            # the repository's target for this task: the branch its step `branch` journalled ("": not resolved yet, or not read)
+    checkout_busy: bool = False     # the checkout a local merge updates is not on the target or has changes (read only for a workflow with a step that waits on it)
 
     @property
     def checks_pending(self) -> bool:
@@ -105,6 +116,14 @@ class Facts:
     @property
     def unreviewed(self) -> bool:
         return not self.reviewed
+
+
+@dataclass(frozen=True)
+class MergePlan:
+    """What `Git.prepare_merge` found under the integration lock."""
+    old: str                    # the target head read under the lock
+    new: str | None             # the built merge commit (None unless `outcome` is "ready")
+    outcome: str                # ready | already | behind | conflict | busy
 
 
 class NotifyError(Exception):
@@ -155,6 +174,7 @@ class CodeHost(Protocol):
     def post_review(self, pr: int, head: str, draft: dict, marker: str) -> str: ...   # the review id; my review holding `marker` is returned without posting; ValueError for an invalid draft before any call
     def reply(self, pr: int, thread_id: str, body: str, marker: str) -> str: ...   # the new comment's id; my comment holding `marker` already in the thread is returned without posting
     def resolve(self, pr: int, thread_id: str) -> bool: ...           # False when the thread is resolved already (nothing is called)
+    def first_parents(self, sha: str, count: int) -> list[str]: ...  # `sha`, then its first parents, `count` commits back at most (the host's history: no fetch needed)
 
 
 class Git(Protocol):
@@ -170,6 +190,18 @@ class Git(Protocol):
     def cleanup(self, task: Task) -> None: ...                        # removes the worktree and the local branch
     def conflict(self, branch: str) -> bool: ...
     def outgoing(self, folder: str, expected_remote_head: str | None) -> list[str]: ...   # the texts a push would publish (branch, commit messages)
+    def main_checkout(self) -> str: ...                               # the repository's own checkout: where a local merge into the target is shown
+    def integration_lock(self, wait: float): ...                      # a context manager: the lock of every write to a target (LockTimeout after `wait` seconds)
+    def checkout_busy(self, target: str, checkout: str) -> bool: ...  # `checkout` is not on `target` or has changes
+    def prepare_merge(self, target: str, head: str, message: str, up_to_date: bool, checkout: str) -> MergePlan: ...   # under the lock; writes no ref
+    def apply_merge(self, target: str, old: str, new: str, checkout: str) -> str: ...      # applied | moved | checkout not updated
+    def recover_merge(self, target: str, old: str, new: str, checkout: str) -> str: ...    # applied | not applied | checkout not updated
+    def checkout_state(self, target: str, checkout: str) -> bool | None: ...   # None: `checkout` is not on `target`; else whether its files are the target's head
+    def contains(self, ancestor: str, head: str, fetch: bool) -> bool: ...       # `head` has the commit `ancestor` in its history (`git fetch` first only when `fetch`)
+    def fetch(self, *refs: str) -> None: ...                          # `git fetch <remote> <refs>`
+    def build_merge(self, base: str, head: str, message: str) -> str | None: ...   # a merge commit of exactly `base` and `head`, written to no ref; None on conflict
+    def push_merge(self, target: str, expected: str, new: str) -> bool: ...   # `new` over the remote `target` that holds exactly `expected`; RemoteMoved, PushRefused
+    def merge_outgoing(self, target: str, new: str) -> list[str]: ...         # the texts `push_merge` would publish (branch, messages of the commits the remote lacks)
 
 
 def stacking(tracker, host, git, number, default, stack=True, wait=True):

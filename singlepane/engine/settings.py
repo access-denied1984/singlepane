@@ -17,7 +17,7 @@ from pathlib import Path
 from ..accounts.governor import CREDITS
 from .agents import AGENTS
 from .skills import SKILL_SETS
-from .vocabulary import MERGE_METHODS, routable
+from .vocabulary import MERGE_METHODS, MERGE_VIA, routable
 
 HERE = Path(__file__).resolve().parent
 DEFAULTS = HERE / "defaults.toml"
@@ -196,6 +196,7 @@ SPEC = Table({
         "safety_interval": Leaf("int", minimum=1),      # seconds between two passes over every task, the rare safety net
         "watch_interval": Leaf("int", minimum=1),       # seconds between two looks at what the machine itself shows (agents, answers, settings files)
         "failures": Leaf("int", minimum=1),             # the same step failing this many times in a row goes to the inbox
+        "lock_wait": Leaf("int", minimum=0, description="Seconds a merge into a target waits for the integration lock another merge holds; after that the step is `locked` and tried again at the next poll."),
         "restart_on_update": Leaf("bool"),              # restart (exit 75) between steps when the base of `code_repository` moved
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
@@ -207,6 +208,9 @@ SPEC = Table({
         "base_order": BASE_ORDER,
         "base_date_pattern": Leaf("str", empty=True, description="A regular expression with the named groups `day`, `month` and optionally `year`: the key `name date` of `base_order` reads a branch name by it."),
         "status_prefix": _text(),       # the label prefix that encodes a status on GitHub
+        "require_up_to_date": Leaf("bool", description="true: a merge needs the target's head in the head it merges; a head that lacks it is `behind` and the target is merged in again first."),
+        "merge_message": Leaf("str", description="The message of a local merge commit and of a merge the engine pushes: {number} and {title} of the task."),
+        "merge_via": Leaf("str", enum=MERGE_VIA, description="How a code host merge is made: `host` (the host's merge button, the target checked after it) or `push` (the engine builds the merge commit and pushes it over the exact target head)."),
         "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
         "checks_from": _text(enum=CHECKS_FROM),     # where the step `checks` reads its result: codehost | command | both
@@ -234,6 +238,9 @@ SPEC = Table({
         "delivery": Leaf("str", machine=True),
         "merge_without_owner": Leaf("bool", machine=True),
         "token_file": Leaf("str", machine=True),
+        "require_up_to_date": Leaf("bool", description="true: a merge needs the target's head in the head it merges; a head that lacks it is `behind` and the target is merged in again first."),
+        "merge_message": Leaf("str", description="The message of a local merge commit and of a merge the engine pushes: {number} and {title} of the task."),
+        "merge_via": Leaf("str", enum=MERGE_VIA, description="How a code host merge is made: `host` (the host's merge button, the target checked after it) or `push` (the engine builds the merge commit and pushes it over the exact target head)."),
         "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),
         "stack_on_blockers": Leaf("bool"),

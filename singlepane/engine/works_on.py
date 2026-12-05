@@ -14,7 +14,7 @@ from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
 from .decide import waits_of
 from .settings import EVERYONE
-from .vocabulary import THREADS_FACT
+from .vocabulary import CHECKOUT_BUSY, THREADS_FACT
 
 
 @dataclass(frozen=True)
@@ -62,7 +62,7 @@ def known_target(loaded, repository, workflow, entries):
 
 def task_facts(engine, ref, entries):
     """The facts of task `ref`: the tracker's task, the PR of its branch, git; stacked on the PR of its blocker when the setting says so."""
-    from .run import checks_from        # run imports this module
+    from .run import STEPS, checks_from, workflow_of        # run imports this module
     loaded, repository = engine.loaded, engine.repository
     number = int(ref.id)
     task = engine.tracker.task(number)
@@ -74,6 +74,9 @@ def task_facts(engine, ref, entries):
                        base_from=loaded.workflow_value(repository, ref.workflow, "base_from", "remote"),
                        fetch=loaded.workflow_value(repository, ref.workflow, "fetch", True))
     found = replace(found, title=found.task.title, url=found.task.url)
+    delivered_to = found.wanted or found.target
+    if delivered_to and any(STEPS[step].wait_while == CHECKOUT_BUSY for step in workflow_of(engine, ref).steps if step in STEPS):
+        found = replace(found, checkout_busy=engine.git.checkout_busy(delivered_to, engine.git.main_checkout()))
     if found.pr is not None and THREADS_FACT in waits_of(loaded, repository, ref.workflow).values():
         found = replace(found, needs_work=needs_work(engine, found.pr))     # the merge waits for what it names; a task not waiting reads no threads
     return found
@@ -85,7 +88,7 @@ def task_describe(engine, facts):
 
 def task_fingerprint(facts):
     return (facts.task.state, facts.task.status, facts.head, facts.pr, facts.checks, facts.base_ahead, facts.conflict,
-            facts.base, facts.wanted, facts.blocked)
+            facts.base, facts.wanted, facts.blocked) + ((True,) if facts.checkout_busy else ())
 
 
 def task_before(ctx):

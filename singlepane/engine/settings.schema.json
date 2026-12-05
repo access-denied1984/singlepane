@@ -764,6 +764,11 @@
           "type": "integer",
           "minimum": 1
         },
+        "lock_wait": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds a merge into a target waits for the integration lock another merge holds; after that the step is `locked` and tried again at the next poll."
+        },
         "restart_on_update": {
           "type": "boolean"
         },
@@ -818,6 +823,24 @@
         "status_prefix": {
           "type": "string",
           "minLength": 1
+        },
+        "require_up_to_date": {
+          "type": "boolean",
+          "description": "true: a merge needs the target's head in the head it merges; a head that lacks it is `behind` and the target is merged in again first."
+        },
+        "merge_message": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The message of a local merge commit and of a merge the engine pushes: {number} and {title} of the task."
+        },
+        "merge_via": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "host",
+            "push"
+          ],
+          "description": "How a code host merge is made: `host` (the host's merge button, the target checked after it) or `push` (the engine builds the merge commit and pushes it over the exact target head)."
         },
         "merge_method": {
           "type": "string",
@@ -960,6 +983,24 @@
           "token_file": {
             "type": "string",
             "minLength": 1
+          },
+          "require_up_to_date": {
+            "type": "boolean",
+            "description": "true: a merge needs the target's head in the head it merges; a head that lacks it is `behind` and the target is merged in again first."
+          },
+          "merge_message": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The message of a local merge commit and of a merge the engine pushes: {number} and {title} of the task."
+          },
+          "merge_via": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "host",
+              "push"
+            ],
+            "description": "How a code host merge is made: `host` (the host's merge button, the target checked after it) or `push` (the engine builds the merge commit and pushes it over the exact target head)."
           },
           "merge_method": {
             "type": "string",

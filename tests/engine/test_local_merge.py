@@ -1,0 +1,488 @@
+"""`merge locally` (singlepane/engine/run.py, C5): the checked head becomes a merge commit on the target, a compare-and-swap of the ref,
+on temporary git repositories (a clone with a bare `origin`); nothing leaves the temp directory. The code host raises on whatever the
+workflow must not ask it."""
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from singlepane.engine import decide, inbox, run, settings, works_on
+from singlepane.engine.adapters import git as git_module
+from singlepane.engine.decide import Ask, End, Step, Wait, Workflow
+from singlepane.engine.journal import Journal
+from singlepane.engine.ports import Facts, LockTimeout, Pr
+from singlepane.engine.vocabulary import ENGINE_OWN
+from tests.engine import test_run as base
+from tests.engine.test_git_adapter import commit, run as sh, world  # noqa: F401  (fixture)
+
+BRANCH = "feat/sp-7/calc-add-power"
+TEXT = '[skills]\nadapter = "none"\n[repositories.demo]\nbase = "master"\n{repository}\n[repositories.demo.workflows.task]\nbase_from = "local"\nfetch = false\n{daemon}'
+
+
+class Crash(BaseException):
+    """The engine process dies here."""
+
+
+class Host:
+    """A code host that knows nothing: the branch heads are the local ones, any other call fails the test."""
+
+    def __init__(self, git):
+        self.git = git
+
+    def pr_for_branch(self, branch): return None
+    def branch_head(self, branch): return self.git.branch_head(branch, "local")
+    def checks(self, head): return "none"
+
+    def __getattr__(self, name):
+        raise AssertionError(f"the code host was called: {name}")
+
+
+def workflow():
+    specs = {**ENGINE_OWN, **{name: run.STEPS[name] for name in ("merge base", "merge locally")}}
+    return Workflow("task", ("merge base", "merge locally"), {"merge locally: behind": "merge base"}, {},
+                    passes={"merge base": frozenset({"ok"}), "merge locally": frozenset({"ok"})}, specs=specs)
+
+
+def build(tmp_path, monkeypatch, world, repository="", daemon=""):
+    repo, origin, git = world
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    (tmp_path / "engine.toml").write_text(TEXT.format(repository=repository, daemon=daemon))
+    loaded = settings.load("demo", tmp_path / "machine.toml")
+    folder = Path(git.prepare(base.Task(7, "calc: add power", "open", "ready"), "master", "local", False))
+    commit(folder, "feature.txt", "feature\n")
+    engine = run.Engine(loaded, base.REPOSITORY, base.Tracker(base.World(tmp_path)), Host(git), git, base.Agent(base.World(tmp_path), {}),
+                        state=tmp_path / "state", choose=base.PICK, workflow=workflow())
+    return repo, git, folder, engine
+
+
+def step(engine):
+    return base.label(base.engine_step(engine))
+
+
+def entries(tmp_path):
+    return base.journal(tmp_path).read()
+
+
+def merges(repo):
+    return [c for c in sh(repo, "rev-list", "--first-parent", "--merges", "master").splitlines()]
+
+
+def deliver(engine):
+    assert step(engine) == ("merge base", "ok")
+    return base.engine_step(engine)
+
+
+def test_the_checked_head_becomes_a_merge_commit_with_the_message_and_the_main_checkout_follows(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    head = sh(folder, "rev-parse", "HEAD")
+    before = sh(repo, "rev-parse", "master")
+    outcome = deliver(engine)
+    assert base.label(outcome) == ("merge locally", "ok")
+    new = sh(repo, "rev-parse", "master")
+    assert sh(repo, "rev-parse", "master^@").split() == [before, head]
+    assert sh(repo, "log", "-1", "--format=%s", "master") == "Merge #7: calc: add power"
+    assert (repo / "feature.txt").read_text() == "feature\n" and sh(repo, "status", "--porcelain") == ""
+    done = [e for e in entries(tmp_path) if e.get("step") == "merge locally"][-1]
+    assert done["data"] == {"target": "master", "merged": new, "head": head}
+
+
+def test_the_message_is_the_setting(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world, 'merge_message = "land {number}: {title}"')
+    deliver(engine)
+    assert sh(repo, "log", "-1", "--format=%s", "master") == "land 7: calc: add power"
+
+
+def test_a_main_checkout_with_local_changes_waits_with_one_notice_and_merges_when_clean(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    assert step(engine) == ("merge base", "ok")
+    (repo / "a.txt").write_text("my own work\n")
+    before = sh(repo, "rev-parse", "master")
+    outcome = base.engine_step(engine)
+    assert outcome.decision == Wait("merge locally: checkout_busy")
+    fresh = run.Engine(engine.loaded, base.REPOSITORY, engine.tracker, engine.host, engine.git, engine.agent, state=engine.state,
+                       choose=base.PICK, workflow=workflow())
+    assert base.engine_step(fresh).decision == Wait("merge locally: checkout_busy")      # a restart, the same wait
+    assert base.engine_step(engine).decision == Wait("merge locally: checkout_busy")
+    notices = [e for e in entries(tmp_path) if "notice" in e]
+    assert [e["notice"] for e in notices] == ["merge locally: checkout_busy"]
+    assert sh(repo, "rev-parse", "master") == before and (repo / "a.txt").read_text() == "my own work\n"
+    shown = inbox.listing(tmp_path / "state", lambda repository: engine)
+    assert [(i.reference, i.step, i.options) for i in shown] == [("demo#7", "merge locally: checkout_busy", [])]
+    busy = works_on.WORKS_ON["task"].fingerprint(run.read(engine, base.TASK, entries(tmp_path)))
+    sh(repo, "checkout", "--", "a.txt")
+    clean = works_on.WORKS_ON["task"].fingerprint(run.read(engine, base.TASK, entries(tmp_path)))
+    assert busy != clean                                    # the daemon's poll wakes the reference
+    assert base.label(base.engine_step(engine)) == ("merge locally", "ok")
+    assert inbox.listing(tmp_path / "state", lambda repository: engine) == []      # the notice cleared itself
+
+
+def test_a_main_checkout_on_another_branch_is_busy_too(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    step(engine)
+    sh(repo, "checkout", "-q", "-b", "elsewhere")
+    assert base.engine_step(engine).decision == Wait("merge locally: checkout_busy")
+    assert merges(repo) == []
+
+
+def test_a_target_that_moved_since_the_checks_is_behind_and_goes_back_to_merge_base(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    step(engine)
+    commit(repo, "other.txt")                               # another task was merged
+    assert base.label(base.engine_step(engine)) == ("merge base", "ok")       # the base moved on: merged in again before the merge
+    assert base.label(base.engine_step(engine)) == ("merge locally", "ok")
+    assert len(merges(repo)) == 1 and (repo / "other.txt").exists() and (repo / "feature.txt").exists()
+
+
+def test_the_target_moving_between_the_plan_and_the_swap_is_behind_and_nothing_is_merged(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    step(engine)
+    real = git_module.run_git
+
+    def moving(cwd, *args):
+        if args[0] == "update-ref" and not any(e.get("result") == "behind" for e in entries(tmp_path)):
+            tree = real(repo, "rev-parse", "master^{tree}")
+            other = real(repo, "commit-tree", tree, "-p", "master", "-m", "another writer")
+            real(repo, "update-ref", "refs/heads/master", other, real(repo, "rev-parse", "master"))
+        return real(cwd, *args)
+    monkeypatch.setattr(git_module, "run_git", moving)
+    assert base.label(base.engine_step(engine)) == ("merge locally", "behind")
+    assert merges(repo) == []
+    monkeypatch.setattr(git_module, "run_git", real)
+
+
+class Stale:
+    """The git adapter as the facts saw it before the target moved: no base ahead."""
+
+    def __init__(self, git): self.git = git
+    def base_ahead(self, *args): return 0
+    def __getattr__(self, name): return getattr(self.git, name)
+
+
+def test_a_conflict_writes_nothing_and_merge_base_then_conflicts_in_the_tasks_worktree(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world, "require_up_to_date = false")
+    commit(folder, "a.txt", "mine\n")
+    step(engine)                                            # merge base: nothing to merge yet
+    commit(repo, "a.txt", "theirs\n")                       # the target moved after the facts were read
+    before = sh(repo, "rev-parse", "master")
+    real, engine.git = engine.git, Stale(engine.git)
+    outcome = base.engine_step(engine)
+    assert outcome.decision == Step("merge locally") and outcome.result is None       # aborted: no entry of the step
+    assert sh(repo, "rev-parse", "master") == before and merges(repo) == []
+    assert any(e.get("aborted") == "merge locally" for e in entries(tmp_path))
+    engine.git = real
+    assert base.engine_step(engine).decision == Step("merge base") and git.conflict(BRANCH)      # conflicts there, as today
+
+
+def test_a_merge_done_without_a_journal_entry_is_ok_and_makes_no_second_merge(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    step(engine)
+    sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "--no-ff", "-m", "by hand", BRANCH)
+    assert step(engine) == ("merge base", "ok")             # the merge commit is base the task has not seen
+    assert step(engine) == ("merge locally", "ok")
+    assert len(merges(repo)) == 1
+
+
+def crash_at(monkeypatch, command):
+    real = git_module.run_git
+
+    def dying(cwd, *args):
+        if args[0] == command:
+            raise Crash()
+        return real(cwd, *args)
+    monkeypatch.setattr(git_module, "run_git", dying)
+    return real
+
+
+def test_killed_before_the_ref_moved_the_next_step_merges_once(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    step(engine)
+    real = crash_at(monkeypatch, "update-ref")
+    with pytest.raises(Crash):
+        base.engine_step(engine)
+    monkeypatch.setattr(git_module, "run_git", real)
+    assert merges(repo) == []
+    assert base.label(base.engine_step(engine)) == ("merge locally", "ok")
+    assert len(merges(repo)) == 1 and (repo / "feature.txt").exists()
+
+
+def test_killed_between_the_ref_update_and_read_tree_the_next_step_reconciles_the_files(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    step(engine)
+    real = crash_at(monkeypatch, "read-tree")
+    with pytest.raises(Crash):
+        base.engine_step(engine)
+    monkeypatch.setattr(git_module, "run_git", real)
+    assert len(merges(repo)) == 1 and not (repo / "feature.txt").exists()      # the ref is ahead of the files
+    fresh = run.Engine(engine.loaded, base.REPOSITORY, engine.tracker, engine.host, engine.git, engine.agent, state=engine.state,
+                       choose=base.PICK, workflow=workflow())
+    assert base.label(base.engine_step(fresh)) == ("merge locally", "ok")
+    assert (repo / "feature.txt").read_text() == "feature\n" and sh(repo, "status", "--porcelain") == ""
+    assert len(merges(repo)) == 1
+
+
+def test_a_user_edit_between_the_busy_check_and_read_tree_is_a_question_and_the_files_stay(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    commit(folder, "a.txt", "changed by the task\n")
+    step(engine)
+    real = git_module.run_git
+
+    def editing(cwd, *args):
+        if args[0] == "read-tree":
+            (repo / "a.txt").write_text("the owner was here\n")
+        return real(cwd, *args)
+    monkeypatch.setattr(git_module, "run_git", editing)
+    outcome = base.engine_step(engine)
+    assert base.label(outcome) == ("merge locally", "checkout not updated")
+    assert (repo / "a.txt").read_text() == "the owner was here\n"
+    assert base.engine_step(engine).decision == Ask("merge locally", {})        # a question: nothing runs until the owner answers
+
+
+def test_a_read_tree_that_fails_leaves_the_files_and_asks(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    step(engine)
+    real = git_module.run_git
+
+    def failing(cwd, *args):
+        if args[0] == "read-tree":
+            raise subprocess.CalledProcessError(1, ["git", "read-tree"], "", "no")
+        return real(cwd, *args)
+    monkeypatch.setattr(git_module, "run_git", failing)
+    assert base.label(base.engine_step(engine)) == ("merge locally", "checkout not updated")
+    assert not (repo / "feature.txt").exists()
+
+
+def test_a_lock_held_longer_than_lock_wait_is_locked_and_retried_at_the_next_poll(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world, daemon="[daemon]\nlock_wait = 0\n")
+    step(engine)
+    with git.integration_lock(5):
+        outcome = base.engine_step(engine)
+        with pytest.raises(LockTimeout):
+            with git.integration_lock(0):
+                pass
+    assert outcome.decision == Wait("merge locally") and merges(repo) == []
+    assert not any(e.get("step") == "merge locally" for e in entries(tmp_path))
+    assert base.label(base.engine_step(engine)) == ("merge locally", "ok")
+
+
+def test_a_second_merge_waits_on_the_lock_until_the_first_is_done(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world, daemon="[daemon]\nlock_wait = 20\n")
+    step(engine)
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with git.integration_lock(5):
+            held.set()
+            release.wait(5)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    held.wait(5)
+    threading.Timer(0.3, release.set).start()
+    started = time.monotonic()
+    assert base.label(base.engine_step(engine)) == ("merge locally", "ok")
+    thread.join()
+    assert time.monotonic() - started >= 0.25 and len(merges(repo)) == 1
+
+
+# ---- decide
+
+def facts(**more):
+    return Facts(**{"task": base.Task(7, "t", "open", "ready"), "head": "h1", "base": "master", "pr": None, "checks": "none", "closed": False, **more})
+
+
+def test_merge_base_is_not_redone_once_a_delivering_step_is_done():
+    flow = workflow()
+    journal = [{"step": "merge base", "result": "ok", "head": "h1", "source": "engine"}]
+    assert decide.decide(flow, facts(base_ahead=1), journal) == Step("merge base")
+    journal.append({"step": "merge locally", "result": "ok", "head": "h1", "source": "engine"})
+    assert decide.decide(flow, facts(base_ahead=1), journal) == End("done")
+
+
+def test_a_step_waiting_on_a_fact_names_the_fact():
+    flow = workflow()
+    journal = [{"step": "merge base", "result": "ok", "head": "h1", "source": "engine"}]
+    assert decide.decide(flow, facts(checkout_busy=True), journal) == Wait("merge locally: checkout_busy")
+
+
+def test_an_unchecked_delivery_is_a_question_even_when_the_merge_closed_the_task():
+    flow = Workflow("t", ("merge",), passes={"merge": frozenset({"ok"})}, specs={**ENGINE_OWN, "merge": run.STEPS["merge"]})
+    journal = [{"step": "merge", "result": "unchecked", "head": "h1", "source": "engine"}]
+    assert decide.decide(flow, facts(closed=True), journal) == Ask("merge", {})
+    assert decide.decide(flow, facts(closed=True), []) == End("task closed")
+
+
+# ---- `merge_via = "push"`: the merge commit of the exact target head and the approved head, pushed over that head (C4)
+
+def remote_run(origin, *args):
+    return subprocess.run(["git", "--git-dir", str(origin), *args], capture_output=True, text=True)
+
+
+class PushHost:
+    """The code host over the bare origin: PR 12 of the task branch into master, merged once master holds its head; the host's merge button must stay unused."""
+
+    def __init__(self, origin):
+        self.origin, self.advanced, self.states = origin, None, 0
+
+    def head(self, branch):
+        found = remote_run(self.origin, "rev-parse", "-q", "--verify", f"refs/heads/{branch}")
+        return found.stdout.strip() or None
+
+    def pull(self):
+        head = self.advanced or self.head(BRANCH)
+        merged = self.advanced is None and remote_run(self.origin, "merge-base", "--is-ancestor", head, "refs/heads/master").returncode == 0
+        return Pr(12, "merged" if merged else "open", head, "master", BRANCH, "https://pr/12")
+
+    def pr_for_branch(self, branch): return self.pull()
+    def pr(self, number): return self.pull()
+    def branch_head(self, branch): return self.head(branch)
+    def checks(self, head): return "none"
+    def threads(self, pr): return []
+    def edit_pr(self, pr, body): return True
+    def me(self): return "me"
+
+    def merge(self, pr, head):
+        raise AssertionError("the host's merge button was used")
+
+
+class Hooked:
+    """The git adapter with something done around `push_merge`."""
+
+    def __init__(self, git, before=None, after=None, fetched=None):
+        self.git, self.before, self.after, self.fetched = git, before, after, fetched
+
+    def fetch(self, *refs):
+        self.git.fetch(*refs)
+        if self.fetched:
+            self.fetched()
+
+    def push_merge(self, target, expected, new):
+        if self.before:
+            self.before()
+        found = self.git.push_merge(target, expected, new)
+        if self.after:
+            self.after()
+        return found
+
+    def __getattr__(self, name): return getattr(self.git, name)
+
+
+def build_push(tmp_path, monkeypatch, world, repository="merge_via = \"push\"\n"):
+    repo, origin, git = world
+    commit(repo, "b.txt")
+    sh(repo, "push", "origin", "master")
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.demo]\nbase = "master"\n{repository}')
+    loaded = settings.load("demo", tmp_path / "machine.toml")
+    folder = Path(git.prepare(base.Task(7, "calc: add power", "open", "ready"), "master", "remote", False))
+    commit(folder, "feature.txt", "feature\n")
+    sh(folder, "push", "origin", BRANCH)
+    host = PushHost(origin)
+    flow = Workflow("task", ("merge base", "merge"), {"merge: behind": "merge base"}, {}, passes={"merge base": frozenset({"ok"}), "merge": frozenset({"ok"})},
+                    specs={**ENGINE_OWN, **{name: run.STEPS[name] for name in ("merge base", "merge")}})
+    engine = run.Engine(loaded, base.REPOSITORY, base.Tracker(base.World(tmp_path)), host, git, base.Agent(base.World(tmp_path), {}),
+                        state=tmp_path / "state", choose=base.PICK, workflow=flow)
+    assert step(engine) == ("merge base", "ok")
+    return repo, origin, git, host, engine
+
+
+def test_a_push_merge_puts_a_merge_commit_of_the_exact_target_and_the_approved_head_on_the_remote(tmp_path, monkeypatch, world):
+    repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world)
+    before, head = host.head("master"), host.head(BRANCH)
+    assert step(engine) == ("merge", "ok")
+    assert remote_run(origin, "rev-parse", "master^@").stdout.split() == [before, head]
+    assert remote_run(origin, "log", "-1", "--format=%s", "master").stdout.strip() == "Merge #7: calc: add power"
+    done = [e for e in entries(tmp_path) if e.get("step") == "merge"][-1]
+    assert done["data"]["merged"] == host.head("master") and done["data"]["target"] == "master"
+
+
+def test_a_target_that_moved_after_the_read_rejects_the_push_and_nothing_is_merged(tmp_path, monkeypatch, world):
+    repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world)
+    engine.git = Hooked(git, before=lambda: (commit(repo, "other.txt"), sh(repo, "push", "origin", "master")))
+    assert step(engine) == ("merge", "behind")
+    assert remote_run(origin, "rev-list", "--merges", "master").stdout.split() == [] and host.head("master") == sh(repo, "rev-parse", "master")
+
+
+def test_a_target_rewound_to_an_ancestor_of_the_merge_commit_rejects_the_push_too(tmp_path, monkeypatch, world):
+    repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world)
+    parent = remote_run(origin, "rev-parse", "master^").stdout.strip()
+    engine.git = Hooked(git, before=lambda: remote_run(origin, "update-ref", "refs/heads/master", parent))
+    assert step(engine) == ("merge", "behind")
+    assert host.head("master") == parent
+
+
+def test_a_protected_target_is_refused_and_the_question_names_the_setting(tmp_path, monkeypatch, world):
+    repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world)
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho 'remote: error: GH006: Protected branch update failed' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    before = host.head("master")
+    assert step(engine) == ("merge", "refused")
+    done = [e for e in entries(tmp_path) if e.get("step") == "merge"][-1]
+    assert "merge_via" in done["data"]["reason"] and host.head("master") == before
+
+
+def test_a_pr_head_that_advanced_during_the_push_is_unchecked(tmp_path, monkeypatch, world):
+    repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world)
+    engine.git = Hooked(git, after=lambda: setattr(host, "advanced", "f" * 40))
+    assert step(engine) == ("merge", "unchecked")
+    done = [e for e in entries(tmp_path) if e.get("step") == "merge"][-1]
+    assert done["data"]["head"] == "f" * 40 and done["data"]["approved"] != "f" * 40
+
+
+def test_a_pr_that_changed_before_the_push_is_changed_and_nothing_is_pushed(tmp_path, monkeypatch, world):
+    repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world)
+    before = host.head("master")
+    engine.git = Hooked(git, fetched=lambda: setattr(host, "advanced", "e" * 40))      # the PR moves after the facts were read
+    assert step(engine) == ("merge", "changed") and host.head("master") == before
+
+
+def test_a_crash_right_after_the_push_with_the_pr_head_advanced_is_unchecked_and_pushes_nothing_again(tmp_path, monkeypatch, world):
+    repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world)
+
+    def die():
+        host.advanced = "f" * 40
+        raise Crash()
+    engine.git = Hooked(git, after=die)
+    with pytest.raises(Crash):
+        base.engine_step(engine)
+    landed = host.head("master")
+    engine.git = git
+    assert step(engine) == ("merge", "unchecked")
+    assert host.head("master") == landed and len(remote_run(origin, "rev-list", "--first-parent", "--merges", "master").stdout.split()) == 1
+
+
+def test_a_crash_before_the_push_runs_the_merge_again(tmp_path, monkeypatch, world):
+    repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world)
+
+    def die():
+        raise Crash()
+    engine.git = Hooked(git, before=die)
+    with pytest.raises(Crash):
+        base.engine_step(engine)
+    engine.git = git
+    assert step(engine) == ("merge", "ok")
+
+
+def test_a_merge_the_guard_refuses_is_not_pushed(tmp_path, monkeypatch, world):
+    from singlepane.engine import guard
+    repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world, 'merge_via = "push"\nmerge_message = "Merge quuxbert #{number}"\n')
+    guard.protect(engine, lambda: ["quuxbert"])
+    before = host.head("master")
+    outcome = base.engine_step(engine)
+    assert outcome.result is None and host.head("master") == before
+    asked = [e for e in entries(tmp_path) if "asked" in e][-1]
+    assert asked["asked"] == "merge: forbidden word" and asked["source"] == guard.SOURCE
+
+
+def test_a_reviewer_of_a_local_workflow_is_told_the_local_base_and_its_diff_command_runs_without_a_remote(tmp_path, monkeypatch, world):
+    repo, git, folder, engine = build(tmp_path, monkeypatch, world)
+    sh(repo, "remote", "remove", "origin")
+    facts = run.read(engine, base.TASK, [])
+    ctx = run.Ctx(engine, base.TASK, base.journal(tmp_path), [], facts)
+    prompt = run.role_prompt(ctx, "reviewer", str(folder))
+    assert "the base is master." in prompt and "origin/master" not in prompt
+    command = next(line for line in prompt.splitlines() if "git diff" in line)
+    diff = command[command.index("git diff"):].split(")")[0].split()
+    assert diff == ["git", "diff", "master...HEAD"]
+    assert "feature.txt" in sh(folder, *diff[1:], "--name-only")

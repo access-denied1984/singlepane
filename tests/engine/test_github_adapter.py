@@ -899,3 +899,35 @@ def test_epic_of_a_failed_read_is_a_tracker_error():
     tracker, _ = sandbox_tracker(lambda variables: {"data": {"repository": {"issue": None}}})
     with pytest.raises(TrackerError):
         tracker.epic_of(23)
+
+
+# ---- first_parents and the merge commit of a merged PR: PRs 25 (merge), 26 (squash), 27 (rebase of two commits), recorded in the sandbox
+
+def merge_cases():
+    return fixture("merge_commits")["cases"]
+
+
+def commit_routes(case):
+    return {("GET", f"{API}/repos/{SANDBOX}/commits/{sha}"): (200, row) for sha, row in case["commit_rows"].items()}
+
+
+@pytest.mark.parametrize("kind,count", [("merge", 1), ("squash", 1), ("rebase", 2)])
+def test_first_parents_walks_the_first_parents_back_from_a_merge_commit_to_the_old_target(kind, count):
+    case = merge_cases()[kind]
+    host, replay = sandbox(None, commit_routes(case))
+    found = host.first_parents(case["merge_commit_sha"], count)
+    assert len(found) == count and found[-1] == case["old"]
+    assert len(replay.seen) == count        # one read per step, never more
+
+
+def test_first_parents_stops_when_a_commit_has_no_parent():
+    root = {"sha": "r1", "parents": []}
+    host, _ = sandbox(None, {("GET", f"{API}/repos/{SANDBOX}/commits/r1"): (200, root)})
+    assert host.first_parents("r1", 3) == []
+
+
+def test_a_merged_pr_carries_its_merge_commit_and_its_commit_count():
+    case = merge_cases()["rebase"]
+    host, _ = sandbox(None, {("GET", f"{API}/repos/{SANDBOX}/pulls/27"): (200, {**fixture("pull"), **case["pr_row"]})})
+    pr = host.pr(27)
+    assert pr.state == "merged" and pr.merge_commit == case["merge_commit_sha"] and pr.commits == 2

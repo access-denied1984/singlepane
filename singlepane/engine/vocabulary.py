@@ -15,8 +15,10 @@ class StepSpec:
     skip_if: str = ""                 # a Facts attribute: the step counts done while it is truthy
     wait_while: str = ""              # a Facts attribute: the step waits while it is truthy
     redo_while: str = ""              # a Facts attribute: a done step runs again while it is truthy
-    until: str = ""                   # redo_while stops once this step is done
-    final: bool = False               # once done, a closed task or PR no longer ends the round
+    until_delivered: bool = False     # redo_while stops once a delivering step of the workflow is done
+    delivers: bool = False            # the step that puts the work into its target (`merge`, `merge locally`)
+    final: bool = False               # once done, a closed task or PR no longer ends the round; set only on delivering steps
+    approves: str = "head"            # an ask step: what its yes approves, `head` (the head asked about) or `target` (the local target head)
     auto_yes: str = ""                # an ask passed by this repository setting when true
     approved_by: str = ""             # write steps: the ask step that approves this write when the workflow lists it
     consumes: str = ""                # the result field this step uses from the round's last role entry that has it
@@ -36,6 +38,7 @@ EVENTS = {"base conflict": "conflict", "round limit": None}      # event -> the 
 CONFLICT, LIMIT = tuple(EVENTS)
 MERGE_BASE = "merge base"      # the engine step whose aborted run is a base conflict
 
+CHECKOUT_BUSY = "checkout_busy"      # the Facts attribute a local merge waits on while the checkout it updates is not on the target or has changes
 THREADS_FACT = "needs_work"      # the Facts attribute `merge_waits_for_threads` switches: a `waits` entry naming it holds a step back for comment threads
 
 OWNER_ACTIONS = ("retry", "stop")
@@ -53,3 +56,4 @@ def routable():
     return tuple(name for name, spec in ENGINE_OWN.items() if spec.effect == SPLIT)
 
 MERGE_METHODS = ("merge", "squash", "rebase")      # how the code host may merge a PR (the setting `merge_method`)
+MERGE_VIA = ("host", "push")      # how a code host merge is made (the setting `merge_via`)

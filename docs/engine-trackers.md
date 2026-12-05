@@ -119,6 +119,10 @@ removed only when the last reference that keeps it ends its round.
 | `pr_comments_on` | `engine` | `engine`: PRs of branches the engine works on; `mine`: every open PR by me |
 | `reply_template` | `{text}\n\n(commit {commit})` | the reply in a thread |
 | `merge_waits_for_threads` | true | the task's merge waits for threads that need work |
+| `require_up_to_date` | true | a merge needs the target's head in the head it merges; a head without it is `behind` (`"merge: behind" = "merge base"`) and checked again |
+| `merge_message` | `Merge #{number}: {title}` | the message of a local merge commit, and of a merge the engine pushes |
+| `merge_via` | `host` | `host`: the code host merges and the target is checked after it (`merge: unchecked` when it moved meanwhile); `push`: the engine pushes the merge commit over the exact target head (`merge: refused` on a protected target) |
+| `daemon.lock_wait` | 600 | seconds a merge into a target waits for the integration lock another merge holds; then the step is `locked` and tried at the next poll |
 | `review_authors` | `everyone` | whose PRs `pr review` takes, or a list of logins; a PR requesting my review is always taken |
 | `review_skip_drafts` | true | draft PRs are not reviewed |
 | `review_reviewed_by_owner_counts` | true | a head I reviewed by hand counts as reviewed |

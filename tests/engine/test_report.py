@@ -25,7 +25,7 @@ def test_merge_records_pr(tmp_path):
     world, engine = merged_world(tmp_path)
     engine_step(engine)
     merge = [e for e in journal(tmp_path).read() if e.get("step") == "merge"][0]
-    assert merge["result"] == "ok" and merge["data"] == {"pr": 12, "pr_url": "https://pr"}
+    assert merge["result"] == "ok" and merge["data"] == {"pr": 12, "pr_url": "https://pr", "target": "main", "merged": "mc"}
 
 
 def test_recovered_merge_records_pr(tmp_path):
@@ -37,7 +37,7 @@ def test_recovered_merge_records_pr(tmp_path):
     world.crash = None
     engine_step(engine)
     merge = [e for e in journal(tmp_path).read() if e.get("step") == "merge"][0]
-    assert merge["data"] == {"pr": 12, "pr_url": "https://pr"}
+    assert merge["data"] == {"pr": 12, "pr_url": "https://pr", "target": "main", "merged": "mc"}
 
 
 def test_end_is_journaled_once(tmp_path):

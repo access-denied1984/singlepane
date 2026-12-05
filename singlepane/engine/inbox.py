@@ -64,6 +64,28 @@ def open_ask(entries):
     return None
 
 
+def open_notice(entries):
+    """The last `notice` entry (a step waiting on a fact, e.g. a busy checkout) that no step or start has followed, else None. It asks nothing: it
+    holds no step, and the next step entry hides it."""
+    for entry in reversed(entries):
+        if "step" in entry or "started" in entry:
+            return None
+        if "notice" in entry:
+            return entry
+        if "asked" in entry:
+            return None
+    return None
+
+
+def notice_item(engine, ref, entries):
+    """The inbox row of a notice: what the reference waits for, no options; None when its task is closed."""
+    notice = open_notice(entries)
+    facts = run.read(engine, ref, entries) if notice else None
+    if facts is None or facts.closed:
+        return None
+    return Item(ref.text(), ref.id, facts.title, notice["notice"], [], None, "", notice.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
+
+
 def held(asked):
     """Whether `asked` (an entry, or None) is a question of the daemon or the guard: nothing is stepped until it is answered."""
     return asked is not None and asked.get("source") in HELD
@@ -158,7 +180,17 @@ def listing(state, engine_of):
     """Every entry of the journals under `state`; `engine_of(repository)` is the repository's engine (None: skip it)."""
     items = []
     for repository, name in Journal.all(state, notices=True):
-        asked = open_ask(Journal(repository, name, state).read())
+        entries = Journal(repository, name, state).read()
+        asked = open_ask(entries)
+        if not asked and name != NOTICES and open_notice(entries):
+            if (engine := engine_of(repository)) is not None:
+                try:
+                    ref = refs.of_name(engine.loaded, repository, name)
+                except ValueError:
+                    continue
+                if item := notice_item(engine, ref, entries):
+                    items.append(item)
+            continue
         if not asked:
             continue
         if name == NOTICES:     # the daemon's own notice (it belongs to no reference): nothing to look up, no answer to give

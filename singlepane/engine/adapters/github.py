@@ -246,7 +246,8 @@ def pr_of(row):
               head.get("ref") or "", row.get("html_url") or "", row.get("title") or "",
               (row.get("user") or {}).get("login") or "", bool(row.get("draft")),
               (head.get("repo") or {}).get("full_name") or "", row.get("updated_at") or "",
-              tuple(r["login"] for r in row.get("requested_reviewers") or ()))
+              tuple(r["login"] for r in row.get("requested_reviewers") or ()),
+              (row.get("merge_commit_sha") or "") if merged else "", row.get("commits") or 0)
 
 
 def comment_of(id, login, kind, body, updated):
@@ -468,6 +469,21 @@ class GitHubCodeHost:
                 return True
             raise
         return True
+
+    def first_parents(self, sha, count):
+        """The first parents of `sha`, one after the other, `count` of them at most (one read of the host's history each; `sha` itself is not in the list):
+        what the engine checks a merge commit against, with nothing fetched. Fewer when a commit has no parent."""
+        found = []
+        for _ in range(count):
+            row = self.http.get(f"/repos/{self.repo}/commits/{sha}")
+            parents = row.get("parents") if isinstance(row, dict) else None
+            if not isinstance(parents, list):
+                raise GitHubError(f"GitHub: the commit {sha} has no parents list; the read is not trusted")
+            if not parents:
+                break
+            sha = parents[0]["sha"]
+            found.append(sha)
+        return found
 
     def checks(self, head):
         """`passed` | `failed` | `pending` | `none` for the commit `head`: check runs and the combined commit status."""

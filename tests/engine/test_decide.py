@@ -33,7 +33,7 @@ CASES = {
     "push next after the worker": (facts(head=None), EARLY[:4], Step("push")),
     "review next": (facts(), EARLY, Step("reviewer")),
     "review go then checks": (facts(), REVIEWED, Step("checks")),
-    "checks running": (facts(checks="pending"), REVIEWED, Wait("checks")),
+    "checks running": (facts(checks="pending"), REVIEWED, Wait("checks: checks_pending")),
     "checks passed then open PR": (facts(), CHECKED, Step("open PR")),
     "pr exists skips open PR, waits for the owner": (facts(**PR), CHECKED, Wait("owner yes on merge")),
     "owner yes present": (facts(**PR), CHECKED + [e("owner yes on merge", "yes", "h1", "owner")], Step("merge")),
@@ -355,8 +355,8 @@ def renamed_workflow():
     specs["open request"] = run.StepSpec("codehost", skip_if="pr")
     specs["approve"] = run.StepSpec("ask", auto_yes="merge_without_owner")
     specs["ci"] = run.StepSpec("codehost", wait_while="checks_pending")
-    specs["sync"] = run.StepSpec("git", redo_while="base_ahead", until="ship")
-    specs["ship"] = run.StepSpec("codehost", final=True)
+    specs["sync"] = run.StepSpec("git", redo_while="base_ahead", until_delivered=True)
+    specs["ship"] = run.StepSpec("codehost", delivers=True, final=True)
     return replace(WORKFLOW, steps=tuple(renamed(s) for s in WORKFLOW.steps), per={k: tuple(renamed(s) for s in v) for k, v in WORKFLOW.per.items()},
                    on={renamed(k): rename_route(v) for k, v in WORKFLOW.on.items()},
                    rounds={renamed(k): v for k, v in WORKFLOW.rounds.items()},
