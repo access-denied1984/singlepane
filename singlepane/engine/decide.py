@@ -9,8 +9,12 @@ and restarts its rounds, stop ends the workflow.
 An entry is `{step, result, head, source}`: the result of a step for a head, recorded by a role, the engine or the owner
 (`source` does not matter: a `go` on the head counts whoever recorded it). An owner's answer to a question adds `answer`.
 Replay rules:
-- a step is done when its latest entry passes (a result of the step's `passes` in settings) and, for a `per_head` step, was made
-  on the current head; a new head therefore sends the workflow back to the first `per_head` step;
+- a step is done when its latest entry passes (a result of the step's `passes` in settings) and, for a step listed under a
+  `per` fact (`PER`: head, commit, threads), its entry recorded the fact's value now; a change therefore sends the workflow back
+  to the first step listed under that fact. A round whose last step is done ends, whatever the `per` facts say;
+- a round is the entries since the last `ended` (a workflow with `again_when`): it ends with `{ended, again}`, and a new one starts
+  when the fact `again_when` names is not the value `again` the round worked on and `starts_when` (a Facts attribute) is truthy;
+  `waits` (step -> Facts attribute) holds a step back while the attribute is truthy;
 - a result that `on` routes (`"reviewer: no_go" = "worker"`) sends the workflow back to that step: it and every later step
   are undone; a route forward marks the step done; `end` ends the workflow;
 - a result that passes nothing and routes nowhere (`escalate`, `ask_owner`, an owner's `no`) is a question for the owner,
@@ -26,11 +30,45 @@ Replay rules:
   role's `rounds`, or a base conflict meets a step that has run its `limits` (`merge base`), the owner is asked with the
   options of `"<step>: round limit"` (none in settings: no options).
 """
+import hashlib
 from dataclasses import dataclass, field
 
 from .ports import Facts
 from .settings import END
-from .vocabulary import CONFLICT, ENGINE_OWN, FAILED, HELD, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, StepSpec, own
+from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, FAILED, HELD, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, StepSpec, own
+
+NOTHING = "nothing to do"       # the end of a workflow whose `starts_when` does not hold at its first round
+
+
+def work_digest(triples):
+    """A short digest of the (thread id, comment id, updated) triples, order-free; "" when there are none."""
+    if not triples:
+        return ""
+    return hashlib.sha256("\n".join("\0".join(map(str, t)) for t in sorted(triples)).encode()).hexdigest()[:16]
+
+
+def new_work(needs_work, journal):
+    """The triples of `needs_work` the snapshot of the round's last entry that has one does not hold (all when none has)."""
+    snapshot = next((e["snapshot"] for e in reversed(journal) if "snapshot" in e), {})
+    return tuple(t for t in needs_work if (snapshot.get(t[0]) or {}).get(t[1]) != t[2])
+
+
+PER = {      # fact -> its value now, from the facts and the round's entries
+    "head": lambda facts, journal: facts.head,
+    "commit": lambda facts, journal: facts.commit,
+    "threads": lambda facts, journal: work_digest(new_work(facts.needs_work, journal)),
+}
+RECORDED = {"threads": lambda facts, journal: ""}      # what an entry records instead: its generation's work is its snapshot
+
+
+def entry_value(entry, fact):
+    """The value of `fact` an entry recorded (`head` has its own key)."""
+    return entry.get("head") if fact == "head" else (entry.get("per") or {}).get(fact)
+
+
+def recorded_value(fact, facts, journal):
+    return RECORDED.get(fact, PER[fact])(facts, journal)
+
 
 ROLE = StepSpec("role")         # a step the registry does not know is a role
 SPLIT_TASK, RETARGET_STEP = own(SPLIT), own(RETARGET)       # the engine's own steps, no steps of a workflow's list
@@ -41,7 +79,10 @@ class Workflow:
     name: str
     steps: tuple
     on: dict = field(default_factory=dict)
-    per_head: tuple = ()
+    per: dict = field(default_factory=dict)         # fact (a key of PER) -> the steps whose result counts only for the value it had then
+    again_when: str = ""                            # a key of PER: a round ended on another value of it starts again
+    starts_when: str = ""                           # a Facts attribute that must be truthy to start a round
+    waits: dict = field(default_factory=dict)       # step -> a Facts attribute: the step waits while it is truthy
     rounds: dict = field(default_factory=dict)      # step -> how many runs before the owner is asked (roles' rounds, workflow limits)
     passes: dict = field(default_factory=dict)      # step -> the results that pass
     specs: dict = field(default_factory=lambda: dict(ENGINE_OWN))   # step -> its StepSpec (what it can do); decide reads nothing else
@@ -62,9 +103,10 @@ class Workflow:
         steps = tuple(found.value(f"{base}.steps", []))
         passes = {step: frozenset(found.value(f"roles.{step}.passes" if step in roles else f"{base}.passes.{step}", []))
                   for step in steps}
-        per_head = tuple(step for step in found.value(f"{base}.per_head", []) if step in steps)
+        value = lambda key, default: found.workflow_value(repository, name, key, default)
+        per = {fact: tuple(step for step in listed if step in steps) for fact, listed in value("per", {}).items()}
         kept = {**ENGINE_OWN, **{step: specs[step] for step in steps if step in specs}}
-        return cls(name, steps, on, per_head, rounds, passes, kept)
+        return cls(name, steps, on, per, value("again_when", ""), value("starts_when", ""), value("waits", {}), rounds, passes, kept)
 
 
 @dataclass(frozen=True)
@@ -185,51 +227,101 @@ def blocked_reason(blocked):
     return "; ".join(([f"blocked by {numbers}"] if numbers else []) + [b for b in blocked if isinstance(b, str)])
 
 
+def last_ended(journal):
+    """The index of the last `ended` entry, -1 when there is none."""
+    return max((i for i, e in enumerate(journal) if "ended" in e), default=-1)
+
+
+def begun(entries):
+    """Whether a round has begun in `entries`: one of its own steps ran or asked (the engine's own `cleanup` after an `ended` is no round)."""
+    cleanup = own(CLEANUP)
+    return any((e.get("step") or e.get("started") or e.get("asked") or e.get("aborted")) not in (None, cleanup)
+               for e in entries if "ended" not in e)
+
+
+def current_round(workflow, facts, journal):
+    """`(the entries of the round now, the End when no round is to start)`: after an `ended` a workflow with `again_when` starts
+    a new round only when that fact is not the value the last round worked on; `starts_when` gates the start of a round only."""
+    last = last_ended(journal)
+    ended = journal[last] if last >= 0 and workflow.again_when else None
+    entries = journal[last + 1:] if ended else journal
+    if begun(entries):
+        return entries, None
+    if ended and ended.get("again") == PER[workflow.again_when](facts, entries):
+        return entries, End(ended["ended"])
+    if workflow.starts_when and not getattr(facts, workflow.starts_when):
+        return entries, End(ended["ended"] if ended else NOTHING)
+    return entries, None
+
+
+def _fresh(workflow, step, entry, facts, journal):
+    """Whether the entry of `step` recorded the value every `per` fact it is listed under has now."""
+    return all(entry_value(entry, fact) == PER[fact](facts, journal)
+               for fact, listed in workflow.per.items() if step in listed)
+
+
+def _waiting(workflow, decision):
+    return isinstance(decision, Wait) and decision.step in {f"{step}: {fact}" for step, fact in workflow.waits.items()}
+
+
 def decide(workflow, facts, journal):
-    state = _replay(workflow, journal)
+    entries, stopped = current_round(workflow, facts, journal)
+    state = _replay(workflow, entries)
     finals = [step for step in workflow.steps if workflow.spec(step).final]
     merged = any(step in state.done and state.done[step][1] for step in finals)
     if facts.closed and not merged:        # closed by hand; closed by its own PR's merge, the end steps still run
         return End("task closed")
+    if stopped:
+        return stopped
     if state.end:
         return End(state.end)
     if state.question:
         return state.question
     if asked := _held(journal):
         return asked
-    if open_step := next((s for s in workflow.steps if _unanswered(workflow, facts, state, s)), None):
+    if open_step := next((s for s in workflow.steps if _unanswered(workflow, facts, state, entries, s)), None):
         return Ask(open_step, {})
     if state.effect:
         return Step(state.effect)
-    if facts.blocked and not any("step" in e or "started" in e for e in journal):
+    if facts.blocked and not any("step" in e or "started" in e for e in entries):
         return Wait(blocked_reason(facts.blocked))
     if facts.pr is not None and facts.wanted and facts.base != facts.wanted and not any(step in state.done for step in finals):
         return Step(RETARGET_STEP)
-    if facts.conflict:
+    last = workflow.steps[-1] if workflow.steps else None
+    if last in state.done and state.done[last][1]:
+        return End("done")                  # the round's last step is done: `per` facts apply only to a round not finished
+    following = _next(workflow, state, facts, entries)
+    if facts.conflict and not _waiting(workflow, following):
         outcome = _conflict(workflow, state)
         if outcome:
             return outcome
+    return following
+
+
+def _next(workflow, state, facts, entries):
     for step in workflow.steps:
         spec, found = workflow.spec(step), state.done.get(step)
         if found and spec.redo_while and getattr(facts, spec.redo_while) > 0 and spec.until not in state.done:
             return Step(step)               # the base moved on: merged in again, until the task's PR is merged
-        if found and (step not in workflow.per_head or found[0].get("head") == facts.head):
+        if found and _fresh(workflow, step, found[0], facts, entries):
             if not found[1]:
                 return Ask(step, {})            # a failed run: the base conflict above may have started it again
             continue
         if spec.skip_if and getattr(facts, spec.skip_if):
             continue
+        if step in workflow.waits and getattr(facts, workflow.waits[step]):
+            return Wait(f"{step}: {workflow.waits[step]}")
         if spec.kind == "ask" or (spec.wait_while and getattr(facts, spec.wait_while)):
             return Wait(step)
         return Step(step)
     return End("done")
 
 
-def _unanswered(workflow, facts, state, step):
+def _unanswered(workflow, facts, state, entries, step):
     """A step whose latest result passes nothing and routes nowhere and is not a failed run: a question for the owner while
     that result stands."""
     found = state.done.get(step)
-    return bool(found) and not found[1] and found[0].get("result") != FAILED and (step not in workflow.per_head or found[0].get("head") == facts.head)
+    return bool(found) and not found[1] and found[0].get("result") != FAILED and _fresh(workflow, step, found[0], facts, entries)
 
 
 def _held(journal):

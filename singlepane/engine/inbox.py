@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from . import agents, api_json, refs, run
-from .decide import Workflow
+from .decide import PER, Workflow, current_round
 from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY
 from .journal import NOTICES, Journal
 
@@ -189,6 +189,18 @@ def step_lock(journal, wait):
         yield
 
 
+def stale_fact(engine, ref, asked, entries):
+    """The first fact (`head`, `commit`, or a `per` fact of the workflow) whose value now is not the one the question recorded,
+    else None. A question that recorded no `commit` is of an older engine: nothing is compared."""
+    if "commit" not in asked:
+        return None
+    facts, workflow = run.read(engine, task_number(ref)), workflow_of(engine)
+    now = {"head": facts.head, "commit": facts.commit}
+    now.update({fact: PER[fact](facts, current_round(workflow, facts, entries)[0]) for fact in (asked.get("per") or {})})
+    return next((fact for fact, value in now.items()
+                 if (asked.get(fact) if fact in ("head", "commit") else asked["per"][fact]) != value), None)
+
+
 def answer_qid(engine, qid, option, text=None):
     """The one path of an answer (API, bot, CLI): under the task's step lock, the answer is recorded only when `qid` is still
     the open question, then the daemon is woken. `AnswerError("already answered")` when it is not."""
@@ -204,6 +216,9 @@ def answer_qid(engine, qid, option, text=None):
     with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
         if qid_of(ref.text(), journal.read()) != qid:
             raise AnswerError("already answered")
+        entries = journal.read()
+        if (changed := stale_fact(engine, ref, open_ask(entries), entries)) is not None:
+            raise AnswerError(f"stale: {changed} changed")
         record(engine, ref, option, text)
     daemon.wake(engine.state, ref.text())
 
@@ -236,6 +251,8 @@ def record(engine, ref, option, text=None):
             entry["result"] = result
     else:                                                   # the step's own result is the answer
         entry = {"step": asked["asked"], "result": option, "head": asked.get("head"), "source": "owner"}
+    if asked.get("commit") is not None:                      # the answer counts for that local commit only
+        entry["commit"] = asked["commit"]
     if data:
         entry["data"] = data
     journal.append(entry)

@@ -104,7 +104,7 @@ class Over:
 
 def test_while_agent_runs_is_queued_then_flushed(tmp_path, hermes):
     world, agent, engine = start(tmp_path)
-    drive(engine, 5)
+    drive(engine, 6)
     agent.running = 50
     engine_step(engine)                                     # the reviewer starts
     found = chat.send(engine, TASK, "hello")
@@ -119,7 +119,7 @@ def test_while_agent_runs_is_queued_then_flushed(tmp_path, hermes):
 
 def test_next_role_waits_for_pending_chat(tmp_path, hermes):
     world, agent, engine = start(tmp_path)
-    drive(engine, 5)
+    drive(engine, 6)
     agent.running = 50
     engine_step(engine)                                     # the reviewer starts (it will say no_go)
     assert chat.send(engine, TASK, "wait for me")["state"] == "queued"
@@ -136,7 +136,7 @@ def test_next_role_waits_for_pending_chat(tmp_path, hermes):
 
 def test_chat_admitted_during_dispatch_race(tmp_path, hermes):
     world, agent, engine = start(tmp_path)
-    drive(engine, 5)                                        # the reviewer is next
+    drive(engine, 6)                                        # the reviewer is next
     agent.running = 50
     inside, release, task = threading.Event(), threading.Event(), engine.tracker.task
 
