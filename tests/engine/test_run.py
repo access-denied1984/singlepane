@@ -6,6 +6,7 @@ import fcntl
 import json
 import subprocess
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -177,7 +178,14 @@ class Agent:
 
 
 PICK = lambda role, loaded, now: providers.Pick("claude:sonnet")
-LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
+def no_skills_machine():
+    """A machine file whose engine.toml turns the skill set off: these tests do not depend on what this machine has installed."""
+    folder = Path(tempfile.mkdtemp(prefix="engine-test-"))
+    (folder / "engine.toml").write_text('[skills]\nadapter = "none"\n')
+    return folder / "machine.toml"
+
+
+LOADED = settings.load(None, machine_file=no_skills_machine())
 
 
 def build(tmp_path, script=None, running=0, choose=PICK, workflow=None):
@@ -414,7 +422,7 @@ def test_the_pr_body_carries_the_trackers_closing_reference(tmp_path):
 
 
 def test_the_closing_reason_is_a_setting(tmp_path, monkeypatch):
-    (tmp_path / "engine.toml").write_text('[repository_defaults]\nclose_reason = "not_planned"\n')
+    (tmp_path / "engine.toml").write_text('[skills]\nadapter = "none"\n[repository_defaults]\nclose_reason = "not_planned"\n')
     loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     world, agent, engine = build(tmp_path, SCRIPT)
     engine.loaded = loaded
@@ -498,7 +506,7 @@ def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_workers_r
 
 
 def merging_without_the_owner(tmp_path, script=SCRIPT):
-    (tmp_path / "engine.toml").write_text(f'[repositories.{REPOSITORY}]\npath = "/x"\nmerge_without_owner = true\n')
+    (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\npath = "/x"\nmerge_without_owner = true\n')
     world, agent, engine = build(tmp_path, script)
     engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     return world, agent, engine
@@ -533,7 +541,7 @@ def test_merge_without_owner_does_not_skip_review_and_checks_on_a_new_head(tmp_p
 def command_engine(tmp_path, command, checks_from="command", script=None):
     from singlepane.engine.adapters.command_check import CommandCheck
     (tmp_path / "engine.toml").write_text(
-        f'[repositories.{REPOSITORY}]\nchecks_from = "{checks_from}"\ncheck = {json.dumps(command)}\n')
+        f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nchecks_from = "{checks_from}"\ncheck = {json.dumps(command)}\n')
     world, agent, engine = build(tmp_path, script or SCRIPT)
     engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     engine.command = CommandCheck(state=tmp_path / "commands")
@@ -616,7 +624,7 @@ def test_both_fails_on_the_code_hosts_failure_and_runs_the_command_otherwise(tmp
 
 def test_a_command_the_settings_do_not_name_is_refused(tmp_path):
     world, agent, engine = command_engine(tmp_path, "true")
-    (tmp_path / "engine.toml").write_text(f'[repositories.{REPOSITORY}]\nchecks_from = "command"\n')
+    (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nchecks_from = "command"\n')
     engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     to_checks(engine)
     outcome = engine_step(engine)

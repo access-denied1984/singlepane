@@ -5,6 +5,81 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "superpowers",
+            "none"
+          ],
+          "description": "The skill set the roles use: one of the registry's (singlepane/engine/skills.py); none = no practices."
+        },
+        "superpowers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hermes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "dirs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "install": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "claude": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "dirs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "install": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "codex": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "dirs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "install": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "agent": {
       "type": "object",
       "additionalProperties": false,
@@ -377,6 +452,13 @@
           "rounds": {
             "type": "integer",
             "minimum": 1
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         }
       }

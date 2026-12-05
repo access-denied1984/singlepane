@@ -2,7 +2,9 @@
 
 Outside is fakes: one world holds several tasks, their branches and PRs; the journals are real ones in a temporary folder.
 """
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +15,14 @@ from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Facts, Pr, Task
 
 REPOSITORY = "demo"
-LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
+def no_skills_machine():
+    """A machine file whose engine.toml turns the skill set off: these tests do not depend on what this machine has installed."""
+    folder = Path(tempfile.mkdtemp(prefix="engine-test-"))
+    (folder / "engine.toml").write_text('[skills]\nadapter = "none"\n')
+    return folder / "machine.toml"
+
+
+LOADED = settings.load(None, machine_file=no_skills_machine())
 
 
 @dataclass
@@ -210,7 +219,7 @@ def test_blockers_that_cannot_be_read_hold_the_task_with_the_reason(tmp_path):
 
 
 def test_a_task_is_not_held_when_wait_for_blockers_is_off(tmp_path):
-    (tmp_path / "engine.toml").write_text("[repository_defaults]\nwait_for_blockers = false\n")
+    (tmp_path / "engine.toml").write_text("[skills]\nadapter = \"none\"\n[repository_defaults]\nwait_for_blockers = false\n")
     world, engine = build(tmp_path, loaded=settings.load(None, machine_file=tmp_path / "machine.toml"))
     assert run.step(engine, 2).decision == Step("take task")
 
@@ -220,7 +229,7 @@ def test_the_shipped_setting_waits():
 
 
 def test_a_task_is_not_stacked_when_the_setting_is_off(tmp_path):
-    (tmp_path / "engine.toml").write_text("[repository_defaults]\nstack_on_blockers = false\n")
+    (tmp_path / "engine.toml").write_text("[skills]\nadapter = \"none\"\n[repository_defaults]\nstack_on_blockers = false\n")
     world, engine = build(tmp_path, loaded=settings.load(None, machine_file=tmp_path / "machine.toml"))
     go(engine, 1, None)
     assert run.step(engine, 2).decision == Step("take task")        # no stacking, so no waiting for the blocker's PR either
@@ -324,7 +333,7 @@ def test_an_epic_in_the_queue_is_its_open_tasks_and_not_itself(tmp_path):
 def test_the_daemon_knows_the_tasks_of_an_epic_and_the_owners_order_names_the_epic(tmp_path):
     world, engine = build(tmp_path)
     (tmp_path / "machine.toml").write_text("")
-    (tmp_path / "engine.toml").write_text(f'[repositories.{REPOSITORY}]\nengine = "new"\ntracker = "github:a/b"\n'
+    (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nengine = "new"\ntracker = "github:a/b"\n'
                                           f'[queue]\norder = ["{REPOSITORY}#9"]\n')
     found = daemon.Daemon(tmp_path / "machine.toml", state=tmp_path / "state", connect=lambda loaded, name: engine,
                           log=lambda text: None)

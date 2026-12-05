@@ -2,7 +2,7 @@
 import json
 import time
 
-from . import agents, settings
+from . import agents, settings, skills
 from .agent import FINISHED
 
 PROMPT = """{brief}
@@ -17,10 +17,21 @@ def brief_text(role, loaded):
     return path.read_text() if path.is_file() else f"You are the {role} role."
 
 
+def report_skills(role, model, loaded):
+    """The practices the role gets and whether the agent that runs `model` has them installed: `(report line, prompt lines)`."""
+    port, names = skills.connect(loaded), loaded.value(f"roles.{role}.skills", [])
+    agent = agents.adapter_name(loaded, model.partition(":")[0])
+    missing = port.ready(agent, names)
+    shown = ", ".join(f"{name} {'MISSING' if name in missing else 'installed'}" for name in names) or "none"
+    return f"skills {role} ({loaded.value('skills.adapter', 'superpowers')}, {agent}): {shown}", port.prompt(names)
+
+
 def run(role, model, folder, loaded, effort=None, state=None, timeout=900, out=print):
     adapter = agents.connect(loaded, state=state)
+    line, practices = report_skills(role, model, loaded)
+    out(line)
     verdicts = ", ".join(loaded.value(f"roles.{role}.verdicts", ["done"]))
-    handle = adapter.start(role, model, folder, PROMPT.format(brief=brief_text(role, loaded), verdicts=verdicts),
+    handle = adapter.start(role, model, folder, PROMPT.format(brief=brief_text(role, loaded) + "\n" + practices, verdicts=verdicts),
                            effort or loaded.value(f"roles.{role}.effort", "medium"))
     out(f"agent {handle} started")
     deadline = time.monotonic() + timeout

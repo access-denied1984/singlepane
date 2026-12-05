@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import guard, probe, providers, settings
+from . import agents, guard, probe, providers, settings, skills
 from . import pr_body as pr_body_text
 from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
 from .decide import OWNER_YES, RETARGET, SPLIT_TASK, Ask, End, Step, Wait, Workflow, decide
@@ -291,15 +291,15 @@ def host_recover(ctx, step, started):
 
 # ---- the owner
 
-def question(ctx, step, options):
+def question(ctx, step, options, source="engine", **more):
     """Record a question for the owner once: not again while nothing has happened since the same one."""
-    entry = {"asked": step, "options": options, "head": ctx.facts.head}
+    entry = {"asked": step, "options": options, "head": ctx.facts.head, **more}
     asked = [i for i, e in enumerate(ctx.entries) if "asked" in e]
     if asked:
         last = ctx.entries[asked[-1]]
         if {key: last.get(key) for key in entry} == entry and not any("step" in e for e in ctx.entries[asked[-1] + 1:]):
             return
-    ctx.journal.append({**entry, "source": "engine"})
+    ctx.journal.append({**entry, "source": source})
 
 
 def ask_run(ctx, step):
@@ -319,7 +319,7 @@ Task #{number}: {title}
 {body}
 
 Your folder is {folder}, on the branch {branch}; the base is {remote}/{base}. {work}
-{history}
+{history}{skills}
 When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
 {{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file.{split}"""
 MERGE = ("The worktree holds an unfinished merge of the base with conflicts: resolve it. Edit the conflicting files so the "
@@ -342,6 +342,10 @@ def history(entries, role):
     return "Recorded since you last ran:\n" + "\n".join(lines) + "\n" if lines else ""
 
 
+def role_skills(loaded, role):
+    return loaded.value(f"roles.{role}.skills", [])
+
+
 def role_prompt(ctx, role, folder):
     loaded, task = ctx.loaded, ctx.task
     remote = loaded.repository_value(ctx.engine.repository, "remote")
@@ -351,6 +355,7 @@ def role_prompt(ctx, role, folder):
     return PROMPT.format(brief=probe.brief_text(role, loaded), number=task.number, title=task.title, url=task.url,
                          body=task.body, folder=folder, branch=ctx.branch, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
+                         skills=skills.connect(loaded).prompt(role_skills(loaded, role)),
                          split=SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "", **words)
 
 
@@ -360,7 +365,20 @@ def role_ready(ctx, step):
         until = f"; reopens {providers.when(pick.until)}" if pick.until else ""
         return Pending("no model is open: " + "; ".join(pick.reasons) + until)
     ctx.model = pick.model
-    return None
+    return skills_missing(ctx, step)
+
+
+def skills_missing(ctx, step):
+    """The role's skills that the agent adapter of its model has not installed: nothing starts, the owner is told which and how."""
+    port, names = skills.connect(ctx.loaded), role_skills(ctx.loaded, step)
+    adapter = agents.adapter_name(ctx.loaded, ctx.model.partition(":")[0])
+    missing = port.ready(adapter, names)
+    if not missing:
+        return None
+    how = port.install(adapter)
+    reason = f"{step} needs skills the {adapter} agent has not installed: {', '.join(missing)}." + (f" Install: {how}" if how else "")
+    question(ctx, f"{step}: missing skills", {}, source="skills", reason=reason)
+    return Pending(reason)
 
 
 def keep_result_out_of_git(folder):

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ..accounts.governor import CREDITS
 from .agents import AGENTS
+from .skills import SKILL_SETS
 
 HERE = Path(__file__).resolve().parent
 DEFAULTS = HERE / "defaults.toml"
@@ -83,7 +84,17 @@ ADAPTER = Table({
     "profiles": Each(_text()),                  # Hermes: provider -> the profile that runs it
 })
 
+# `[skills.superpowers.<agent>]`: where an agent keeps the skills of the set, and how the set is installed for it.
+SKILL_PLACES = Table({
+    "dirs": Leaf("list", machine=True),         # folders (globs, `~` allowed) holding `<skill>/SKILL.md`
+    "install": Leaf("str", machine=True),       # the command the owner runs to install the set for this agent
+})
+
 SPEC = Table({
+    "skills": Table({
+        "adapter": Leaf("str", enum=tuple(SKILL_SETS), description="The skill set the roles use: one of the registry's (singlepane/engine/skills.py); none = no practices."),
+        "superpowers": Table({name: SKILL_PLACES for name in AGENTS}),
+    }),
     "agent": Table({"adapter": Leaf("str", enum=tuple(AGENTS), description="The agent adapter that runs the roles: one of the registry's (singlepane/engine/agents.py).")}),
     "agents": Table({name: ADAPTER for name in AGENTS}),
     "api": Table({
@@ -124,6 +135,7 @@ SPEC = Table({
         "verdicts": Leaf("list"),
         "passes": Leaf("list"),
         "rounds": Leaf("int", minimum=1),
+        "skills": Leaf("list", empty=True),             # the practices the role is told to load (names in the skill set)
     })),
     "providers": Each(Table({
         "kind": _text(enum=("subscription", "api_key", "local")),
