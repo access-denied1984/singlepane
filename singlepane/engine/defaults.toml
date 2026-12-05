@@ -1,12 +1,38 @@
-# The engine's defaults: how it starts a role as an agent (singlepane/engine/adapters/hermes_agent.py). One argument per word; the
-# words {profile} {model} {effort} {provider} {folder} {prompt} are replaced in each argument, so a prompt needs no quoting.
-# `{profile}` is the Hermes profile of the provider's settings, `{model}` the model after `provider:`.
+# The agent adapter that runs the roles: one of hermes | claude | codex (singlepane/engine/agents.py). Each has a table below
+# holding its command lines as data. One argument per word; the words {model} {effort} {folder} {prompt} {role} {provider}
+# are replaced in each argument, so a prompt needs no quoting. `{permission_mode}` is the role's `write_args` (a role that
+# writes code) or `read_args` as one word, the argument `{sandbox_args}` those arguments split into words. `command` runs in
+# `{folder}`. `--` ends the options: a role's text starts with `---` and would be read as one. `chat` opens a session ({session}) for the owner (`singlepane engine chat <task>`), `chat_send` sends {text}
+# to it. `env` is added to the command's environment ({config_dir}: the provider's). `models` maps the settings' model name
+# to the CLI's where they differ. `write_args` / `read_args` are recorded from each CLI's --help (claude 2.1.306, codex-cli
+# 0.169.0); a role that must write `.singlepane/result.json` cannot be given a sandbox that forbids it, so `read_args` is the
+# narrowest that still lets it.
 [agent]
+adapter = "claude"                       # the adapter for every provider that has no `[providers.<p>] agent` of its own
+
+[agents.hermes]
 command = "hermes -p {profile} chat -Q --in {folder} --format stream-json -m {model} --reasoning {effort} -q {prompt}"
-# `singlepane engine chat <task>`: the owner talks to a task's agent session ({profile} of its provider, {session} of its last role).
 chat = "hermes -p {profile} --resume {session}"
-# One message of the owner to the session of a task's last role (singlepane/engine/chat.py): the agent's reply is what the command prints.
 chat_send = "hermes -p {profile} chat -Q --resume {session} -q {text}"
+profiles = { claude = "claude", codex = "codex" }     # provider -> the Hermes profile that runs it (default: the provider's name)
+
+[agents.claude]
+command = "claude -p --output-format stream-json --verbose --model {model} --effort {effort} --permission-mode {permission_mode} -- {prompt}"
+chat = "claude --resume {session}"
+chat_send = "claude -p --resume {session} {text}"
+write_args = "bypassPermissions"         # --permission-mode: acceptEdits | auto | bypassPermissions | manual | dontAsk | plan
+read_args = "acceptEdits"
+env = { CLAUDE_CONFIG_DIR = "{config_dir}" }
+
+[agents.codex]
+command = "codex exec --json -C {folder} -m {model} -c model_reasoning_effort={effort} {sandbox_args} -- {prompt}"
+chat = "codex resume {session}"
+chat_send = "codex exec resume {session} {text}"
+write_args = "-s danger-full-access"     # --sandbox: read-only | workspace-write | danger-full-access
+read_args = "-s workspace-write"
+
+[agents.codex.models]
+terra = "gpt-6.1-terra"                  # the codex CLI refuses `terra` (HTTP 400: not supported with a ChatGPT account)
 
 # The settings below are the shipped layer of the engine's settings (singlepane/engine/settings.py reads them; the schema
 # is settings.schema.json). A settings repository (`engine/<repository>.toml`) and the machine's `engine.toml` override single
@@ -64,7 +90,6 @@ port = 8443                                         # the https port of the Funn
 
 [providers.claude]
 kind = "subscription"            # subscription | api_key | local
-profile = "claude"              # the Hermes profile that runs it
 client = "claude"               # whose limit windows are read
 config_dir = "~/.claude"        # the account's CLAUDE_CONFIG_DIR
 
@@ -75,8 +100,8 @@ weekly_buffer = 10
 
 [providers.codex]
 kind = "subscription"
-profile = "codex"
 client = "codex"
+agent = "codex"                 # the adapter that runs this provider's models (default: [agent] adapter); a Hermes owner sets "hermes"
 credits = "deny"                # allow: go on drawing paid credits past the plan's windows
 
 [providers.codex.limits]

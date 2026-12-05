@@ -48,9 +48,18 @@ def review_of(entries, head):
     return "\n".join([str(entry.get("result")), *notes])
 
 
-def render(template, entries, head, task, closing, lines):
-    """The PR body for `task` at `head`: no placeholder is left in it."""
-    values = {"summary": summary_of(entries), "checks": checks_of(entries, head, lines), "review": review_of(entries, head),
+def local_paths_out(text, folder, home):
+    """`text` without local paths: the worktree `folder` becomes `.`, the `home` folder `~`, the longest first."""
+    for path, mark in sorted(((str(folder or "").rstrip("/"), "."), (str(home or "").rstrip("/"), "~")), key=lambda p: -len(p[0])):
+        if path:
+            text = re.sub(re.escape(path) + r"(?![\w.-])", lambda _: mark, text)
+    return text
+
+
+def render(template, entries, head, task, closing, lines, folder, home):
+    """The PR body for `task` at `head`: no placeholder is left in it, no local path in the journal's text."""
+    clean = lambda text: local_paths_out(text, folder, home)
+    values = {"summary": clean(summary_of(entries)), "checks": clean(checks_of(entries, head, lines)), "review": clean(review_of(entries, head)),
               "task_url": task.url, "closing": closing or "", "title": task.title}
     return PLACEHOLDER.sub(lambda found: values[found.group(1)], template).rstrip() + "\n"
 

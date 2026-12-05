@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .hermes_agent import process_start
+from ..processes import process_start, write_json
 
 FINISHED, RUNNING, UNKNOWN = "finished", "running", "unknown"
 STATE = Path.home() / ".local" / "state" / "singlepane" / "checks"
@@ -56,9 +56,3 @@ class CommandCheck:
         text = (home / "out.txt").read_text(errors="replace") if (home / "out.txt").exists() else ""
         return {"exit": int(code) if code and code.lstrip("-").isdigit() else None,
                 "head": text[:HEAD] if len(text) > TAIL else "", "tail": text[-TAIL:]}
-
-
-def write_json(path, value):
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as out:
-        json.dump(value, out)
-    os.replace(out.name, path)

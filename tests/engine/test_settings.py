@@ -230,7 +230,7 @@ def probe(home, tmp_path, monkeypatch, *args):
     monkeypatch.setenv("PATH", f"{FIXTURES}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_RESULT", '{"verdict": "go", "data": {}}')
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "log"))
-    monkeypatch.setattr("singlepane.engine.adapters.hermes_agent.STATE", tmp_path / "state")
+    monkeypatch.setattr("singlepane.engine.processes.STATE", tmp_path / "state")
     folder = tmp_path / "f"
     folder.mkdir(exist_ok=True)
     code = cli.run(["--config", str(home.machine), "engine", "role-probe", "--model", "claude:sonnet",
@@ -240,7 +240,7 @@ def probe(home, tmp_path, monkeypatch, *args):
 
 
 def test_probe_takes_effort_and_profile_from_the_settings(home, tmp_path, monkeypatch):
-    home.machine_layer('[roles.reviewer]\neffort = "high"\n[providers.claude]\nprofile = "alt"\n')
+    home.machine_layer('[roles.reviewer]\neffort = "high"\n[agent]\nadapter = "hermes"\n[agents.hermes.profiles]\nclaude = "alt"\n')
     code, argv = probe(home, tmp_path, monkeypatch, "--role", "reviewer")
     assert code == 0
     assert argv[argv.index("--reasoning") + 1] == "high" and argv[argv.index("-p") + 1] == "alt"
@@ -268,7 +268,7 @@ def test_shipped_models_resolve_to_shipped_providers_with_their_own_name_as_prof
     for role in ("worker", "reviewer"):
         assert loaded.value(f"roles.{role}.models") == ["claude:sonnet", "codex:terra"]
     for provider in ("claude", "codex"):
-        assert loaded.value(f"providers.{provider}.profile") == provider
+        assert loaded.table("agents.hermes.profiles")[provider] == provider
 
 
 def test_per_head_must_name_steps_of_the_workflow(home):
