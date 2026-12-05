@@ -510,6 +510,13 @@ def read(engine, number, branch=None):
                       engine.loaded.repository_value(engine.repository, "wait_for_blockers"))
 
 
+def wait_for_chat(engine, number):
+    """A role is about to start: the owner's messages admitted before it are sent first (with the session the last role recorded)."""
+    from . import chat          # chat imports inbox, which imports this module
+    if chat.pending(engine, number):
+        chat.flush(engine, number)
+
+
 def step(engine, number):
     """One step of task `number`; returns an `Outcome`."""
     journal = Journal(engine.repository, number, engine.state)
@@ -527,6 +534,8 @@ def step(engine, number):
             return refused
         decision = decide(workflow, facts, entries)
         if isinstance(decision, Step):
+            if kind_of(ctx, decision.name) == "role":
+                wait_for_chat(engine, number)
             return run_step(ctx, decision.name)
         if decision == Wait(OWNER_YES) and engine.loaded.repository_value(engine.repository, "merge_without_owner"):
             return pass_owner_yes(ctx)
