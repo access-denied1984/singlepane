@@ -175,7 +175,7 @@ class GitHubTracker:
         for where, collection in MENTION_KINDS.items():
             query = {"since": since} if since else None
             for row in self.http.pages(f"/repos/{self.repo}/{collection}/comments", query):
-                if (mention := mention_of(where, row)) and mention.author != me and names(row["body"], me) and not is_bot(row):
+                if (mention := mention_of(where, row)) and mention.author.lower() != me.lower() and names(row["body"], me) and not is_bot(row):
                     found.append(mention)
         return found
 

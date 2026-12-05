@@ -686,6 +686,12 @@ def test_mentions_match_me_not_meow_and_leave_out_mine_and_bots():
     assert found[0].url.endswith("#issuecomment-5001") and found[2].url.endswith("#discussion_r6001")
 
 
+def test_my_own_comment_is_not_a_mention_whatever_the_case_of_my_login():
+    mine = [{**fixture("issue_comments_since")[0], "id": 8, "user": {"login": ME.upper(), "type": "User"}}]
+    tracker, _ = mention_tracker(mine, [])
+    assert tracker.mentions(ME, "S") == []
+
+
 def test_mention_ids_of_the_two_lists_never_collide():
     same = [{**fixture("issue_comments_since")[0], "id": 9}]
     pulls = [{**fixture("pull_comments_since")[0], "id": 9}]
