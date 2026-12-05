@@ -210,6 +210,8 @@ SPEC = Table({
         "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),      # the last lines of the checks output the PR body carries
         "pr_comments_on": _text(enum=PR_COMMENTS_ON),       # whose PRs the source `our PRs` finds: engine = those of branches a task of the engine works on | mine = every open PR by the user
+        "merge_waits_for_threads": Leaf("bool", description="true: a task's merge waits while its PR has comment threads that need work (the `waits` of the task workflow)."),
+        "reply_template": Leaf("str", description="The text of a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as."),
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
@@ -233,6 +235,8 @@ SPEC = Table({
         "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),
         "pr_comments_on": _text(enum=PR_COMMENTS_ON),
+        "merge_waits_for_threads": Leaf("bool", description="true: a task's merge waits while its PR has comment threads that need work (the `waits` of the task workflow)."),
+        "reply_template": Leaf("str", description="The text of a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as."),
         "status_prefix": _text(),
         "branch": _text(),
         "folder": _text(),

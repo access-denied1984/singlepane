@@ -851,6 +851,15 @@
             "engine",
             "mine"
           ]
+        },
+        "merge_waits_for_threads": {
+          "type": "boolean",
+          "description": "true: a task's merge waits while its PR has comment threads that need work (the `waits` of the task workflow)."
+        },
+        "reply_template": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The text of a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as."
         }
       }
     },
@@ -966,6 +975,15 @@
               "engine",
               "mine"
             ]
+          },
+          "merge_waits_for_threads": {
+            "type": "boolean",
+            "description": "true: a task's merge waits while its PR has comment threads that need work (the `waits` of the task workflow)."
+          },
+          "reply_template": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The text of a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as."
           },
           "status_prefix": {
             "type": "string",

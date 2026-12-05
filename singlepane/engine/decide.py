@@ -9,6 +9,7 @@ and restarts its rounds, stop ends the workflow.
 An entry is `{step, result, head, source}`: the result of a step for a head, recorded by a role, the engine or the owner
 (`source` does not matter: a `go` on the head counts whoever recorded it). An owner's answer to a question adds `answer`.
 Replay rules:
+- a step listed first under a `per` fact that runs again undoes the steps listed after it under that fact (a new generation of a role's answer is reviewed, checked, approved and published again);
 - a step is done when its latest entry passes (a result of the step's `passes` in settings) and, for a step listed under a
   `per` fact (`PER`: head, commit, threads), its entry recorded the fact's value now; a change therefore sends the workflow back
   to the first step listed under that fact. A round whose last step is done ends, whatever the `per` facts say;
@@ -36,7 +37,7 @@ from dataclasses import dataclass, field
 from .ports import Facts
 from .settings import END
 from .agent import FAILED
-from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, StepSpec, own
+from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, own
 
 NOTHING = "nothing to do"       # the end of a workflow whose `starts_when` does not hold at its first round
 
@@ -71,6 +72,15 @@ def recorded_value(fact, facts, journal):
     return RECORDED.get(fact, PER[fact])(facts, journal)
 
 
+def waits_of(found, repository, name):
+    """The `waits` of a workflow: the settings' table, without the entries that wait for comment threads when the repository's
+    `merge_waits_for_threads` is off."""
+    waits = found.workflow_value(repository, name, "waits", {})
+    if repository is None or found.repository_value(repository, "merge_waits_for_threads"):
+        return waits
+    return {step: fact for step, fact in waits.items() if fact != THREADS_FACT}
+
+
 ROLE = StepSpec("role")         # a step the registry does not know is a role
 SPLIT_TASK, RETARGET_STEP = own(SPLIT), own(RETARGET)       # the engine's own steps, no steps of a workflow's list
 
@@ -93,21 +103,18 @@ class Workflow:
 
     @classmethod
     def from_settings(cls, found, name, specs, repository=None):
-        base = f"workflows.{name}"
-        prefix = f"{base}.on."
-        on = {path[len(prefix):]: found.value(path) for path in found.values if path.startswith(prefix)}
+        value = lambda key, default: found.workflow_value(repository, name, key, default)
+        on = dict(value("on", {}))
         roles = found.names("roles")
         rounds = {role: found.value(f"roles.{role}.rounds") for role in roles
                   if found.value(f"roles.{role}.rounds") is not None}
-        limits = f"{base}.limits."
-        rounds.update({path[len(limits):]: found.value(path) for path in found.values if path.startswith(limits)})
-        steps = tuple(found.value(f"{base}.steps", []))
-        passes = {step: frozenset(found.value(f"roles.{step}.passes" if step in roles else f"{base}.passes.{step}", []))
-                  for step in steps}
-        value = lambda key, default: found.workflow_value(repository, name, key, default)
-        per = {fact: tuple(step for step in listed if step in steps) for fact, listed in value("per", {}).items()}
+        rounds.update(value("limits", {}))
+        steps = tuple(value("steps", []))
+        listed = value("passes", {})
+        passes = {step: frozenset(found.value(f"roles.{step}.passes", []) if step in roles else listed.get(step, [])) for step in steps}
+        per = {fact: tuple(step for step in steps_listed if step in steps) for fact, steps_listed in value("per", {}).items()}
         kept = {**ENGINE_OWN, **{step: specs[step] for step in steps if step in specs}}
-        return cls(name, steps, on, per, value("again_when", ""), value("starts_when", ""), value("waits", {}), rounds, passes, kept)
+        return cls(name, steps, on, per, value("again_when", ""), value("starts_when", ""), waits_of(found, repository, name), rounds, passes, kept)
 
 
 @dataclass(frozen=True)
@@ -206,6 +213,10 @@ def _replay(workflow, journal):
             route = route["ask"][entry["answer"]]
         if route is None:
             done[step] = (entry, result in workflow.passes.get(step, ()))
+            for listed in workflow.per.values():            # the first step listed under a `per` fact ran again: what follows it there is done again
+                if listed and step == listed[0]:
+                    for later in listed[1:]:
+                        done.pop(later, None)
             continue
         go(route, entry, step)
         if state.end:

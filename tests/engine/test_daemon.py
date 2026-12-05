@@ -112,8 +112,9 @@ class FakeHost:
     def default_branch(self): return "main"
     def me(self): return "me"
     def checks(self, head): return "none"
+    def open_prs(self): return []
     def me(self): return "me"
-    def open_prs(self): return []      # no colleague's PR: the shipped `pr review` finds nothing
+    def threads(self, pr): return []
 
 
 class FakeGit:
