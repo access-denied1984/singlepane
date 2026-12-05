@@ -514,6 +514,8 @@ class Daemon:
         allowed = self.may_start() and self.moved_to is None
         for reference in [r for r in self.woken if r in self.flying]:
             del self.woken[reference]       # its agent runs: the step would only wait
+        if slots <= 0:
+            return 0                        # no slot: nothing can start, and the woken tasks' journals need not be read again each pass
         entries = {}
         for reference in self.woken:
             known = self.known[reference]

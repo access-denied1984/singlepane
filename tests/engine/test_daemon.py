@@ -802,3 +802,18 @@ def test_a_change_after_a_quiet_stretch_is_noticed_at_the_next_quiet_poll_and_th
         machine.time += 60
         found.tick()
     assert machine.calls == before + [1]            # seen by the poll at 300 s; one step answers it
+
+
+def test_woken_tasks_waiting_for_a_slot_do_not_read_their_journals_each_pass(machine, monkeypatch):
+    for number in (1, 2, 3):
+        machine.tracker.add(number)
+    found = machine.daemon()
+    found.tick()                                    # task 1 runs, tasks 2 and 3 wait for the slot
+    found.tick()                                    # the watch has looked at task 1's new journal once
+    reads = []
+    original = Journal.read
+    monkeypatch.setattr(Journal, "read", lambda self: (reads.append(self.path), original(self))[1])
+    for _ in range(10):
+        machine.time += 2
+        found.tick()
+    assert reads == [] and machine.calls == [1]
