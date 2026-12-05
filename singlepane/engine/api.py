@@ -13,6 +13,7 @@ import mimetypes
 import os
 import secrets
 import threading
+import logging
 import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,7 +21,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import api_json, chat, events, inbox, machine_file, notify, settings, telegram_auth
+from . import api_json, chat, events, inbox, machine_file, notify, report, settings, telegram_auth
 from .journal import Journal
 
 LOCAL, PUBLIC = "local", "public"
@@ -187,6 +188,32 @@ def get_chat(server, query, headers, body):
         return 404, {"error": "no such message"}
 
 
+def get_report(server, query, headers, body):
+    """`GET /api/report?week=YYYY-Www`: the week's merges, ends, rounds and owner answers from the journals (default: this week)."""
+    tz = datetime.now().astimezone().tzinfo
+    name = query.get("week") or report.week_of(datetime.now(tz))
+    engines = server.daemon.engines()
+    state = server.daemon.state
+    by_ref = {f"{repository}#{number}": Journal(repository, number, state).read()
+              for repository, number in Journal.tasks(state)}
+
+    def pr_of(reference):
+        """The URL of the task's PR from the code host; None (logged) when the task, branch or PR cannot be read."""
+        try:
+            repository, number = api_json.parse_ref(reference)
+            engine = engines[repository]
+            pull = engine.host.pr_for_branch(engine.git.branch(engine.tracker.task(number)))
+            return pull.url if pull is not None and pull.url else None
+        except Exception as error:
+            logging.getLogger(__name__).warning("report: no PR for %s: %s", reference, error)
+            return None
+
+    try:
+        return 200, report.week(by_ref, name, tz, pr_of, roles=list(server.loaded.names("roles")))
+    except ValueError as error:
+        return 400, {"error": str(error)}
+
+
 def put_queue(server, query, headers, body):
     """`PUT /api/queue {order?, mode?, parallel?}`: the keys go into the machine's engine.toml (one line each, the rest of the
     file stays); the daemon's settings are read again, then `queue` is appended to the event log (C2.1)."""
@@ -216,7 +243,7 @@ def put_queue(server, query, headers, body):
     return status, found
 
 
-ROUTES.update({("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+ROUTES.update({("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue})
 
 
