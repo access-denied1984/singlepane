@@ -154,6 +154,8 @@ rounds = 3
 # owner yes on merge, merge, task status: done, close task. `on` maps "<step>: <result>" (or an event such as "base conflict")
 # to the step the workflow goes to, or to {ask = {option = step}} to ask the owner; `end` stops the workflow.
 [workflows.task]
+prefix = ""                                  # its references are bare numbers: `owner/name#12`; another workflow's start with its own prefix, e.g. `pr-`
+id_pattern = "[1-9][0-9]*"                   # what follows the prefix: the task's number
 starts_from = "tracker: queue"
 steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task"]
 # `per_head` are the steps whose result counts only for the head it was made on: a new head sends the workflow back to the first of them.

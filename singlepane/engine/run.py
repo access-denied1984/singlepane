@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, guard, probe, providers, settings, skills
+from . import agents, guard, probe, providers, refs, settings, skills
 from . import pr_body as pr_body_text
 from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
 from .decide import OWNER_YES, RETARGET, SPLIT_TASK, Ask, End, Step, Wait, Workflow, decide
@@ -538,8 +538,9 @@ def read(engine, number, branch=None):
 def wait_for_chat(engine, number):
     """A role is about to start: the owner's messages admitted before it are sent first (with the session the last role recorded)."""
     from . import chat          # chat imports inbox, which imports this module
-    if chat.pending(engine, number):
-        chat.flush(engine, number)
+    ref = refs.of_name(engine.loaded, engine.repository, str(number))
+    if chat.pending(engine, ref):
+        chat.flush(engine, ref)
 
 
 def step(engine, number):

@@ -74,3 +74,11 @@ def test_a_corrupt_middle_line_is_an_error(tmp_path):
     except ValueError:
         return
     raise AssertionError("a corrupt middle line was read")
+
+
+def test_all_lists_names_of_any_workflow_and_the_notices_apart(tmp_path):
+    for name in ("12", "x-3", "0", "9"):
+        Journal("o/r", name, root=tmp_path).append({"step": "s", "result": "ok"})
+    assert Journal.all(tmp_path) == [("o/r", "9"), ("o/r", "12"), ("o/r", "x-3")]
+    assert Journal.all(tmp_path, notices=True)[0] == ("o/r", "0")
+    assert Journal("o/r", 12, root=tmp_path).path == Journal("o/r", "12", root=tmp_path).path
