@@ -53,6 +53,12 @@ own command, `[repositories.<name>] check` (machine layer), in the task's worktr
 (`checks_from = "command"`; `"both"`: the host first, then the command). The result, the head and the tail of the output are
 journalled; `checks: failed` goes to the worker with that tail.
 
+The PR body is the setting `pr_body` (`[repository_defaults]`, a repository may override) filled from the journal of the current
+head: `{summary}` (the last worker's `data.summary`), `{checks}` (command, exit and the last `pr_body_check_lines` lines of the
+tail), `{review}` (the reviewer's verdict and its findings that are not `must`), `{task_url}`, `{closing}`, `{title}`; a field
+with nothing behind it reads `none`. The code host port's `edit_pr(pr, body)` writes it again when the text changed (a new head,
+checks or review); the journal entry `{pr_body: <digest>}` remembers the last text written. The write passes the forbidden-words guard.
+
 A task whose blocker has an open PR is stacked on it (setting `stack_on_blockers`, shipped true): the engine reads the blocker's
 branch from the code host, so the plugin holds nothing for it. A task whose open blocker has no PR yet waits (`wait blocked by #N`; setting
 `wait_for_blockers`, shipped true); `blockers` raises when a blocker is not readable or is in another repository, and the task then
