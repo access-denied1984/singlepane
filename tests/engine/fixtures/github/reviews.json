@@ -1,0 +1,50 @@
+[
+ {
+  "id": 1001,
+  "node_id": "PRR_1001",
+  "user": {
+   "login": "access-denied1984",
+   "id": 28652561,
+   "type": "User"
+  },
+  "body": "first look\n\n<!-- singlepane o/r#review-21 pr reviewer 1 0 -->",
+  "state": "COMMENTED",
+  "commit_id": "1dd13025be37784f43863e4a518b9298f800481b",
+  "html_url": "https://github.com/access-denied1984/harness-sandbox/pull/21#pullrequestreview-1001",
+  "submitted_at": "2026-12-05T15:00:00Z",
+  "pull_request_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/21",
+  "author_association": "OWNER"
+ },
+ {
+  "id": 1002,
+  "node_id": "PRR_1002",
+  "user": {
+   "login": "colleague",
+   "id": 48698977,
+   "type": "User"
+  },
+  "body": "looks fine",
+  "state": "APPROVED",
+  "commit_id": "1dd13025be37784f43863e4a518b9298f800481b",
+  "html_url": "https://github.com/access-denied1984/harness-sandbox/pull/21#pullrequestreview-1002",
+  "submitted_at": "2026-12-05T15:00:00Z",
+  "pull_request_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/21",
+  "author_association": "OWNER"
+ },
+ {
+  "id": 1003,
+  "node_id": "PRR_1003",
+  "user": {
+   "login": "access-denied1984",
+   "id": 28652561,
+   "type": "User"
+  },
+  "body": "older\n\n<!-- singlepane o/r#review-21 pr reviewer 0 0 -->",
+  "state": "CHANGES_REQUESTED",
+  "commit_id": "0000000000000000000000000000000000000000",
+  "html_url": "https://github.com/access-denied1984/harness-sandbox/pull/21#pullrequestreview-1003",
+  "submitted_at": "2026-12-05T15:00:00Z",
+  "pull_request_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/21",
+  "author_association": "OWNER"
+ }
+]

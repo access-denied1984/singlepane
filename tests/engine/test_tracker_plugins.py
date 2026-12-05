@@ -181,3 +181,14 @@ def test_the_engine_is_built_on_a_plugin_tracker(home, plugin, monkeypatch):
     monkeypatch.setattr(git, "connect", lambda loaded, repository, host=None: object())
     engine = engine_run.connect(settings.load("outside", home), "outside")
     assert type(engine.tracker).__name__ == "FakeTracker"
+
+
+def test_the_read_only_tracker_passes_the_mention_reads():
+    class Inner:
+        def mentions(self, me, since):
+            return [("m", me, since)]
+
+        def mention(self, id):
+            return id
+    tracker = trackers.ReadOnly(Inner())
+    assert tracker.mentions("me", "s") == [("m", "me", "s")] and tracker.mention("issue-5") == "issue-5"

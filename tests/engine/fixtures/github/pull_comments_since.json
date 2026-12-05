@@ -1,0 +1,40 @@
+[
+ {
+  "id": 6001,
+  "node_id": "PRRC_6001",
+  "url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/comments/6001",
+  "html_url": "https://github.com/access-denied1984/harness-sandbox/pull/21#discussion_r6001",
+  "pull_request_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/21",
+  "pull_request_review_id": 1001,
+  "user": {
+   "login": "colleague",
+   "id": 48698977,
+   "type": "User"
+  },
+  "body": "@access-denied1984 line comment",
+  "path": "README.md",
+  "line": 1,
+  "created_at": "2026-12-05T15:20:00Z",
+  "updated_at": "2026-12-05T15:20:00Z",
+  "author_association": "OWNER"
+ },
+ {
+  "id": 6002,
+  "node_id": "PRRC_6002",
+  "url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/comments/6002",
+  "html_url": "https://github.com/access-denied1984/harness-sandbox/pull/21#discussion_r6002",
+  "pull_request_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/21",
+  "pull_request_review_id": 1001,
+  "user": {
+   "login": "colleague",
+   "id": 48698977,
+   "type": "User"
+  },
+  "body": "no mention here",
+  "path": "README.md",
+  "line": 1,
+  "created_at": "2026-12-05T15:20:00Z",
+  "updated_at": "2026-12-05T15:20:00Z",
+  "author_association": "OWNER"
+ }
+]

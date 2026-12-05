@@ -64,6 +64,11 @@ class Host(Wrapped):
         self.guard.check("the PR body", body)
         return self.inner.edit_pr(pr, body)
 
+    def post_review(self, pr, head, draft, marker):
+        comments = draft.get("comments") or () if isinstance(draft, dict) else ()
+        self.guard.check("the review", *([draft.get("body")] if isinstance(draft, dict) else []), *(c.get("body") for c in comments if isinstance(c, dict)))
+        return self.inner.post_review(pr, head, draft, marker)
+
 
 class Git(Wrapped):
     def push(self, folder, expected_remote_head):

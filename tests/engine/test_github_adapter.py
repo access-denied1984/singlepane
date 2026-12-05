@@ -600,3 +600,138 @@ def test_me_without_a_login_is_an_error():
     host, _ = sandbox(None, {("GET", f"{API}/user"): (200, {})})
     with pytest.raises(github.GitHubError):
         host.me()
+
+
+# ---- reviews and mentions
+
+ME = "access-denied1984"
+HEAD21 = "1dd13025be37784f43863e4a518b9298f800481b"
+MARKER = "<!-- singlepane o/r#review-21 pr reviewer 1 0 -->"
+DRAFT = {"event": "COMMENT", "body": "looks odd", "comments": [{"path": "README.md", "line": 3, "body": "why"}]}
+
+
+def serving(routes):
+    """A transport over `routes`: url -> (status, rows, next url or None); every request is kept in `seen`."""
+    seen = []
+
+    def fetch(method, url, headers, body):
+        seen.append((method, url, json.loads(body) if body else None))
+        status, payload, more = routes.get(url, (404, {"message": "not routed"}, None))
+        return status, ({"link": f'<{more}>; rel="next"'} if more else {}), json.dumps(payload).encode()
+    return Transport(lambda: "t", fetch), seen
+
+
+def review_host(routes):
+    routes = {f"{API}/user": (200, fixture("user"), None), **routes}
+    http, seen = serving(routes)
+    return github.GitHubCodeHost(SANDBOX, http, "merge"), seen
+
+
+REVIEWS_URL = f"{API}/repos/{SANDBOX}/pulls/21/reviews"
+
+
+def test_reviews_by_reads_two_pages_and_keeps_only_mine():
+    rows = fixture("reviews")
+    host, _ = review_host({f"{REVIEWS_URL}?per_page=100": (200, rows[:2], f"{API}/page2"), f"{API}/page2": (200, rows[2:], None)})
+    found = host.reviews_by(21, ME)
+    assert [r["id"] for r in found] == [1001, 1003]
+    assert found[0] == {"id": 1001, "commit": HEAD21, "body": rows[0]["body"], "state": "COMMENTED"}
+
+
+@pytest.mark.parametrize("draft", [{**DRAFT, "comments": [{"path": "a", "line": 0, "body": "x"}]},
+                                   {**DRAFT, "event": "MERGE"}, {**DRAFT, "comments": [{"path": "a", "line": True, "body": "x"}]},
+                                   {**DRAFT, "body": 5}, {"body": "x"}])
+def test_post_review_with_an_invalid_draft_is_a_value_error_and_calls_nothing(draft):
+    host, seen = review_host({})
+    with pytest.raises(ValueError):
+        host.post_review(21, HEAD21, draft, MARKER)
+    assert seen == []
+
+
+def test_post_review_returns_my_review_that_holds_the_marker_without_posting():
+    host, seen = review_host({f"{REVIEWS_URL}?per_page=100": (200, fixture("reviews"), None)})
+    assert host.post_review(21, HEAD21, DRAFT, MARKER) == "1001"
+    assert [m for m, _, _ in seen if m != "GET"] == []
+
+
+def test_post_review_with_the_same_body_but_another_marker_posts():
+    other = "<!-- singlepane o/r#review-21 pr reviewer 2 0 -->"
+    host, seen = review_host({f"{REVIEWS_URL}?per_page=100": (200, fixture("reviews"), None),
+                              REVIEWS_URL: (200, fixture("review_post"), None)})
+    assert host.post_review(21, HEAD21, {**DRAFT, "body": "first look"}, other) == "1004"
+    posts = [(u, b) for m, u, b in seen if m == "POST"]
+    assert posts == [(REVIEWS_URL, {"commit_id": HEAD21, "event": "COMMENT", "body": f"first look\n\n{other}",
+                                    "comments": [{"path": "README.md", "line": 3, "side": "RIGHT", "body": "why"}]})]
+
+
+def test_a_marker_in_someone_elses_review_is_not_mine():
+    rows = [{**r, "user": {"login": "colleague", "type": "User"}} for r in fixture("reviews")]
+    host, seen = review_host({f"{REVIEWS_URL}?per_page=100": (200, rows, None), REVIEWS_URL: (200, fixture("review_post"), None)})
+    assert host.post_review(21, HEAD21, DRAFT, MARKER) == "1004"
+
+
+def mention_tracker(issue_rows, pull_rows, extra=None):
+    routes = {f"{API}/repos/{SANDBOX}/issues/comments?since=S&per_page=100": (200, issue_rows, None),
+              f"{API}/repos/{SANDBOX}/pulls/comments?since=S&per_page=100": (200, pull_rows, None), **(extra or {})}
+    http, seen = serving(routes)
+    return github.GitHubTracker(SANDBOX, http, {}, "status/"), seen
+
+
+def test_mentions_match_me_not_meow_and_leave_out_mine_and_bots():
+    tracker, _ = mention_tracker(fixture("issue_comments_since"), fixture("pull_comments_since"))
+    found = tracker.mentions(ME, "S")
+    assert [(m.id, m.where, m.number, m.author) for m in found] == [
+        ("issue-5001", "issue", 21, "colleague"), ("issue-5006", "issue", 7, "colleague"), ("review-6001", "review", 21, "colleague")]
+    assert found[0].body.startswith("@access-denied1984") and found[0].updated == "2026-12-05T15:10:00Z"
+    assert found[0].url.endswith("#issuecomment-5001") and found[2].url.endswith("#discussion_r6001")
+
+
+def test_mention_ids_of_the_two_lists_never_collide():
+    same = [{**fixture("issue_comments_since")[0], "id": 9}]
+    pulls = [{**fixture("pull_comments_since")[0], "id": 9}]
+    tracker, _ = mention_tracker(same, pulls)
+    assert sorted(m.id for m in tracker.mentions(ME, "S")) == ["issue-9", "review-9"]
+
+
+def test_mentions_without_a_since_ask_for_no_date():
+    http, seen = serving({f"{API}/repos/{SANDBOX}/issues/comments?per_page=100": (200, [], None),
+                          f"{API}/repos/{SANDBOX}/pulls/comments?per_page=100": (200, [], None)})
+    assert github.GitHubTracker(SANDBOX, http, {}, "status/").mentions(ME, "") == []
+
+
+def test_mentions_follow_the_link_header():
+    rows = fixture("issue_comments_since")
+    base = f"{API}/repos/{SANDBOX}/issues/comments?since=S&per_page=100"
+    tracker, _ = mention_tracker(rows[:1], [], {base: (200, rows[:1], f"{API}/p2"), f"{API}/p2": (200, rows[5:], None)})
+    assert [m.id for m in tracker.mentions(ME, "S")] == ["issue-5001", "issue-5006"]
+
+
+def test_mention_reads_one_comment_of_either_kind():
+    tracker, seen = mention_tracker([], [], {f"{API}/repos/{SANDBOX}/issues/comments/5001": (200, fixture("issue_comments_since")[0], None),
+                                             f"{API}/repos/{SANDBOX}/pulls/comments/6001": (200, fixture("pull_comments_since")[0], None)})
+    assert tracker.mention("issue-5001").id == "issue-5001"
+    assert tracker.mention("review-6001").where == "review"
+
+
+def test_a_deleted_mention_is_none_and_a_failed_read_is_an_error():
+    url = f"{API}/repos/{SANDBOX}/issues/comments/5"
+    tracker, _ = mention_tracker([], [], {url: (404, fixture("comment_404"), None)})
+    assert tracker.mention("issue-5") is None
+    tracker, _ = mention_tracker([], [], {url: (500, {"message": "boom"}, None)})
+    with pytest.raises(github.GitHubError):
+        tracker.mention("issue-5")
+
+
+def test_a_mention_id_that_is_neither_kind_is_a_value_error():
+    tracker, seen = mention_tracker([], [])
+    with pytest.raises(ValueError):
+        tracker.mention("pr-5")
+    assert seen == []
+
+
+def test_the_fork_pr_names_its_own_repository_and_lists_the_requested_reviewers():
+    rows = fixture("pulls")
+    prs = {p.number: p for p in map(github.pr_of, rows)}
+    assert prs[77].head_repo == "forker/harness-sandbox" != SANDBOX
+    assert prs[21].head_repo == SANDBOX
+    assert prs[77].requested == ("rev-one", "rev-two")

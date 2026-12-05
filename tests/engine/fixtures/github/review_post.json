@@ -1,0 +1,16 @@
+{
+ "id": 1004,
+ "node_id": "PRR_1004",
+ "user": {
+  "login": "access-denied1984",
+  "id": 28652561,
+  "type": "User"
+ },
+ "body": "x\n\n<!-- singlepane o/r#review-21 pr reviewer 2 0 -->",
+ "state": "COMMENTED",
+ "commit_id": "1dd13025be37784f43863e4a518b9298f800481b",
+ "html_url": "https://github.com/access-denied1984/harness-sandbox/pull/21#pullrequestreview-1004",
+ "submitted_at": "2026-12-05T15:00:00Z",
+ "pull_request_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/21",
+ "author_association": "OWNER"
+}

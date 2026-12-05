@@ -25,3 +25,4 @@ added here first.
 | **part** | a stage of building singlepane that ends with a working result | |
 | **repository handover** | a repository stops being served by the old singlepane code and starts being served by the new one | one repository at a time |
 | **comment thread** | the comments of a PR that belong together: a review thread on a line of the diff, or `conversation`, the PR's general comments; oldest comment first | `PRRT_kwDO…` with two comments |
+| **mention** | a comment on an issue, a PR or a PR diff that names `@<me>` as a whole name (not `@me-too`), written by someone else than me and not by a bot; its id is `issue-<comment id>` or `review-<comment id>` | `issue-7439819334` |
