@@ -63,7 +63,7 @@ def test_facts_of_a_closed_task_with_a_merged_pr():
     tracker, host, _ = make()
     facts = ports.read_facts(tracker, host, 158, BRANCH)
     assert facts.task.number == 158 and facts.task.state == "closed"
-    assert facts.task_closed is True
+    assert facts.closed is True
     assert facts.pr == 170 and facts.head == HEAD and facts.base == "master"
     assert facts.checks == "none"           # the recorded head has no check runs and no statuses
 
@@ -71,7 +71,7 @@ def test_facts_of_a_closed_task_with_a_merged_pr():
 def test_facts_of_an_open_task_without_a_branch():
     tracker, host, _ = make()
     facts = ports.read_facts(tracker, host, 162, None)
-    assert facts.task.state == "open" and facts.task_closed is False
+    assert facts.task.state == "open" and facts.closed is False
     assert facts.pr is None and facts.head is None and facts.checks == "none"
     assert facts.base == "master"           # the repository's default branch
 
@@ -317,7 +317,7 @@ def test_engine_facts_prints_the_facts_of_a_task(home, monkeypatch, capsys):
     assert code == 0, out.err
     lines = dict(line.split(": ", 1) for line in out.out.splitlines())
     assert lines["pr"] == "170" and lines["head"] == HEAD and lines["checks"] == "none"
-    assert lines["task_closed"] == "True" and lines["base"] == "master"
+    assert lines["closed"] == "True" and lines["base"] == "master"
     assert not replay.writes
 
 
