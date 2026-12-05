@@ -48,8 +48,8 @@ from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN
 from .decide import PER, RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, begun, current_round, decide, entry_value, last_ended, recorded_value, waiting
 from .journal import Journal, state_root
-from .ports import RemoteMoved, StaleHead, read_facts
-from .vocabulary import ENGINE_OWN, StepSpec
+from .ports import LockTimeout, PushRefused, RemoteMoved, StaleHead, read_facts
+from .vocabulary import CHECKOUT_BUSY, ENGINE_OWN, StepSpec
 from .works_on import WORKS_ON
 
 
@@ -279,7 +279,100 @@ def git_cleanup(ctx, step):
     return Done("ok")
 
 
-GIT = {"review checkout": git_review_checkout, "branch": git_branch, "pr branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup}
+def merge_text(ctx):
+    """The message of a merge commit the engine makes: the setting `merge_message` of the task."""
+    return ctx.loaded.repository_value(ctx.engine.repository, "merge_message").format(number=ctx.task.number, title=ctx.task.title)
+
+
+def notice(ctx, text):
+    """`{notice, head}` for the inbox, once: not again while the journal's last notice is this text for this head and no step entry came after it."""
+    entries = ctx.journal.read()
+    last = next((i for i in range(len(entries) - 1, -1, -1) if "notice" in entries[i]), None)
+    if last is not None and entries[last]["notice"] == text and entries[last].get("head") == ctx.facts.head \
+            and not any("step" in e for e in entries[last + 1:]):
+        return
+    ctx.journal.append({"notice": text, "head": ctx.facts.head, "source": "engine"})
+
+
+def waits_on_fact(workflow, decision):
+    """Whether `decision` is a wait for the fact a step's `wait_while` names (`<step>: <fact>`)."""
+    step, _, fact = decision.step.partition(": ")
+    return isinstance(decision, Wait) and bool(fact) and workflow.spec(step).wait_while == fact
+
+
+def merged_locally(ctx, target, merged, head):
+    return Done("ok", {"target": target, "merged": merged, "head": head}, head=head)
+
+
+def git_merge_locally(ctx, step):
+    """C5: under the integration lock, the checked head becomes a merge commit on the target (a compare-and-swap of the ref) and the main
+    checkout's files follow. The journal gets `{started, old, new, checkout}` between the plan and the swap, so a kill is settled by `git_recover`."""
+    target, head = ctx.facts.wanted or ctx.facts.target, ctx.facts.head
+    if not target or not head:
+        return Aborted("there is no target or no checked head to merge")
+    wait = ctx.loaded.value("daemon.lock_wait")
+    try:
+        with ctx.git.integration_lock(wait):
+            return merge_under_lock(ctx, step, target, head)
+    except LockTimeout:
+        return Pending(f"the integration lock is held (waited {wait}s)")
+
+
+def merge_under_lock(ctx, step, target, head):
+    git, checkout = ctx.git, ctx.git.main_checkout()
+    plan = git.prepare_merge(target, head, merge_text(ctx), ctx.loaded.repository_value(ctx.engine.repository, "require_up_to_date"), checkout)
+    if plan.outcome == "already":
+        return already_merged(ctx, step, target, head, plan.old, checkout)
+    if plan.outcome == "busy":
+        notice(ctx, f"{step}: {CHECKOUT_BUSY}")
+        return Pending(f"{checkout} is not on {target} or has changes")
+    if plan.outcome == "behind":
+        return Done("behind", {"target": target, "old": plan.old}, head=head)
+    if plan.outcome == "conflict":
+        return Aborted(f"{head[:12]} conflicts with {target}: nothing was merged")
+    ctx.journal.append({"started": step, "target": target, "old": plan.old, "new": plan.new, "checkout": checkout, "head": head,
+                        "branch": ctx.branch, "source": "engine"})
+    return settled_merge(ctx, target, head, plan.old, plan.new, git.apply_merge(target, plan.old, plan.new, checkout))
+
+
+def settled_merge(ctx, target, head, old, new, found):
+    if found == "moved":
+        return Done("behind", {"target": target, "old": old}, head=head)
+    if found == "applied":
+        return merged_locally(ctx, target, new, head)
+    return Done("checkout not updated", {"target": target, "old": old, "merged": new, "head": head,
+                                         "reason": f"the target is {new} but the files of the checkout are not: reconcile them by hand, then retry"}, head=head)
+
+
+def already_merged(ctx, step, target, head, now, checkout):
+    """The head is in the target already (merged by an earlier run whose entry was lost, or by hand): `ok` when the checkout shows the target (or is
+    not on it); else the last merge of this journal that began is settled; with none the owner is asked, nothing is overwritten."""
+    if ctx.git.checkout_state(target, checkout) is not False:
+        return merged_locally(ctx, target, now, head)
+    begun = next((e for e in reversed(ctx.entries) if e.get("started") == step and "new" in e and e.get("target") == target), None)
+    if begun is None:
+        return settled_merge(ctx, target, head, now, now, "checkout not updated")
+    return settled_merge(ctx, target, head, begun["old"], begun["new"], ctx.git.recover_merge(target, begun["old"], begun["new"], checkout))
+
+
+def git_recover(ctx, step, started):
+    """A `merge locally` found started: the last `{old, new}` it recorded is looked at under the lock (`recover_merge`); `not applied` runs the step again."""
+    begun = [e for e in started if "new" in e]
+    if step != "merge locally" or not begun:
+        return None
+    info = begun[-1]
+    try:
+        with ctx.git.integration_lock(ctx.loaded.value("daemon.lock_wait")):
+            found = ctx.git.recover_merge(info["target"], info["old"], info["new"], info["checkout"])
+    except LockTimeout:
+        return Pending("the integration lock is held")
+    if found == "not applied":
+        return None
+    return settled_merge(ctx, info["target"], info["head"], info["old"], info["new"], found)
+
+
+GIT = {"review checkout": git_review_checkout, "branch": git_branch, "pr branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup,
+       "merge locally": git_merge_locally}
 
 
 def git_run(ctx, step):
@@ -379,15 +472,84 @@ def sync_pr_body(ctx):
     return None
 
 
+MERGE_SHAPE = {"merge": lambda pull: 1, "squash": lambda pull: 1, "rebase": lambda pull: pull.commits}      # the merge method -> how many first parents back from the merge commit the old target head is
+
+
+def repository_value(ctx, key):
+    return ctx.loaded.repository_value(ctx.engine.repository, key)
+
+
 def host_merge(ctx, step):
+    """The PR is merged into its base only over an up-to-date head (`require_up_to_date`: the target's head must be in the PR's head, else `behind`),
+    by the code host's merge (`merge_via = host`; the target is checked after it) or by a merge commit the engine pushes over the exact target head (`push`)."""
     if ctx.facts.pr is None:
         return Aborted("there is no PR to merge")
     pull = ctx.host.pr_for_branch(ctx.branch)           # read before the merge: its URL goes into the journal
+    target, head = ctx.facts.base, ctx.facts.head
+    fetch = ctx.source()[1]
+    if repository_value(ctx, "merge_via") == "push":
+        return host_push_merge(ctx, step, pull, target, head, fetch)
+    old = ctx.host.branch_head(target)
+    if repository_value(ctx, "require_up_to_date") and old and not ctx.git.contains(old, head, fetch):
+        return Done("behind", {"target": target, "old": old}, head=head)
+    ctx.journal.append({"started": step, "via": "host", "old": old, "target": target, "head": head, "branch": ctx.branch, "source": "engine"})
     try:
         ctx.host.merge(ctx.facts.pr, ctx.facts.head)
     except StaleHead as error:                          # the head moved: the owner's yes no longer counts
         return Aborted(str(error))
-    return Done("ok", merged_pr(ctx.facts.pr, pull), head=ctx.facts.head)
+    return host_merged(ctx, ctx.facts.pr, pull, old, target, head)
+
+
+def host_merged(ctx, number, pull, old, target, head):
+    """`ok` when the merge commit is exactly `old` plus the PR (walking the shape of the merge method back from it lands on `old`), else `unchecked`:
+    the target moved or was rewound meanwhile, or the host does not say what it made. The history is read from the host, not fetched."""
+    merged = ctx.host.pr(number)
+    data = {**merged_pr(number, pull), "target": target, "merged": merged.merge_commit or None}
+    if old is None:
+        return Done("ok", data, head=head)
+    count = MERGE_SHAPE[repository_value(ctx, "merge_method")](merged)
+    found = ctx.host.first_parents(merged.merge_commit, count) if merged.merge_commit and count > 0 else []
+    if len(found) == count and count > 0 and found[-1] == old:
+        return Done("ok", data, head=head)
+    return Done("unchecked", {**data, "old": old, "found": found, "reason": f"the target was {old} when the merge began; the merge commit does not sit on it"}, head=head)
+
+
+def host_push_merge(ctx, step, pull, target, head, fetch):
+    """`merge_via = push`: the merge commit of exactly the target head just read and the approved head, pushed over that head (a lease on it: a target that
+    moved anywhere, even to an ancestor of the merge commit, rejects the push). The PR is read right before and after the push."""
+    if fetch:
+        ctx.git.fetch(target, head)
+    base = ctx.git.branch_head(target, "remote")
+    if base is None:
+        return Aborted(f"the remote has no branch {target}")
+    if repository_value(ctx, "require_up_to_date") and not ctx.git.contains(base, head, False):
+        return Done("behind", {"target": target, "old": base}, head=head)
+    new = ctx.git.build_merge(base, head, merge_text(ctx))
+    if new is None:
+        return Aborted(f"{head[:12]} conflicts with {target}: nothing was merged")
+    now = ctx.host.pr(ctx.facts.pr)
+    if now.state != "open":
+        return Done("closed", head=now.head)
+    if now.head != head or now.base != target:
+        return Done("changed", {"approved": head, "head": now.head, "base": now.base}, head=head)
+    ctx.journal.append({"started": step, "via": "push", "base": base, "new": new, "approved": head, "target": target, "branch": ctx.branch, "source": "engine"})
+    try:
+        ctx.git.push_merge(target, base, new)
+    except RemoteMoved as error:
+        return Done("behind", {"target": target, "old": base, "reason": str(error)}, head=head)
+    except PushRefused as error:
+        return Done("refused", {"target": target, "reason": f"{error}: set repositories.{ctx.engine.repository}.merge_via = \"host\", or let this engine push to {target}"}, head=head)
+    return pushed_merge(ctx, ctx.facts.pr, pull, target, new, head)
+
+
+def pushed_merge(ctx, number, pull, target, new, approved):
+    """The PR read back after the push: merged with the approved head -> `ok`; open still, or another head (it advanced during the push) -> `unchecked`."""
+    now = ctx.host.pr(number)
+    data = {**merged_pr(number, pull), "target": target, "merged": new}
+    if now.state == "merged" and now.head == approved:
+        return Done("ok", data, head=approved)
+    return Done("unchecked", {**data, "approved": approved, "head": now.head, "state": now.state,
+                              "reason": f"{new} was pushed to {target}, but the PR is {now.state} at {now.head} and the approved head is {approved}"}, head=approved)
 
 
 def host_retarget(ctx, step):
@@ -514,9 +676,29 @@ def host_recover(ctx, step, started):
         mine = next((r for r in ctx.host.reviews_by(ctx.facts.pr, ctx.host.me()) if marker in r["body"]), None)
         return Done("ok", {"review": str(mine["id"])}, head=mine["commit"], note="found the review") if mine else None
     if step == "merge":
-        pr = ctx.host.pr_for_branch(ctx.branch)
-        if pr is not None and pr.state == "merged":
-            return Done("ok", merged_pr(pr.number, pr), head=pr.head, note=f"PR #{pr.number} is merged")
+        return merge_recover(ctx, step, started)
+    return None
+
+
+def merge_recover(ctx, step, started):
+    """A `merge` found started: one that pushed (`via push`) is settled by the remote target (`new`: it landed, read the PR back; `base`: not pushed,
+    run again; else unchecked); one by the host's button by the PR: merged -> checked against the target read before it."""
+    info = next((e for e in reversed(started) if e.get("via")), None)
+    pr = ctx.host.pr_for_branch(ctx.branch)
+    if info and info["via"] == "push":
+        if ctx.source()[1]:
+            ctx.git.fetch(info["target"])
+        now = ctx.git.branch_head(info["target"], "remote")
+        if now == info["base"]:
+            return None
+        if now != info["new"]:
+            return Done("unchecked", {"target": info["target"], "old": info["base"], "now": now, "reason": f"the target is neither {info['base']} nor {info['new']}"},
+                        head=info["approved"])
+        return pushed_merge(ctx, pr.number if pr else ctx.facts.pr, pr, info["target"], info["new"], info["approved"])
+    if pr is not None and pr.state == "merged":
+        if info:
+            return host_merged(ctx, pr.number, pr, info["old"], info["target"], info["head"])
+        return Done("ok", merged_pr(pr.number, pr), head=pr.head, note=f"PR #{pr.number} is merged")
     return None
 
 
@@ -559,7 +741,7 @@ metadata, the task and the answer below are what count.
 
 {about}
 
-Your folder is {folder}, on the branch {branch}; the base is {remote}/{base}. {work}
+Your folder is {folder}, on the branch {branch}; the base is {base_ref}. {work}
 {history}{skills}
 When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
 {{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file.{split}"""
@@ -568,7 +750,7 @@ MERGE = ("The worktree holds an unfinished merge of the base with conflicts: res
          "abort the merge. ")
 DETACHED = "(none: a detached checkout of the PR's head)"
 WORKS = "Commit your work in the folder; do not push it and do not touch the tracker."
-READS = "Change nothing: the change is the commits of the branch against the base (git diff {remote}/{base}...HEAD)."
+READS = "Change nothing: the change is the commits of the branch against the base (git diff {base_ref}...HEAD)."
 
 
 SPLIT_NOTE = (' With the verdict "split" the data is {{"tasks": [{{"title": "...", "body": "..."}}, ...]}}: the parts, each a '
@@ -595,7 +777,7 @@ def role_skills(loaded, role):
 def role_prompt(ctx, role, folder, answers=False):
     loaded = ctx.loaded
     remote = loaded.repository_value(ctx.engine.repository, "remote")
-    words = {"remote": remote, "base": ctx.facts.base}
+    words = {"remote": remote, "base": ctx.facts.base, "base_ref": targets.ref_of(remote, ctx.facts.base, ctx.source()[0])}
     writes = loaded.value(f"roles.{role}.writes_code")
     work = ((MERGE if ctx.facts.conflict else "") + WORKS if writes else READS).format(**words)
     return PROMPT.format(brief=probe.brief_text(role, loaded), about=ctx.works.describe(ctx.engine, ctx.facts),
@@ -695,7 +877,7 @@ def role_recover(ctx, step, started):
 
 KINDS = {
     "role": Kind(role_run, role_recover, role_ready),
-    "git": Kind(git_run),
+    "git": Kind(git_run, git_recover),
     "codehost": Kind(host_run, host_recover),
     "tracker": Kind(tracker_run),
     "ask": Kind(ask_run),
@@ -706,7 +888,7 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     REVIEW_CHECKOUT: StepSpec("git"),
     "owner yes on review": StepSpec("ask", consumes="draft"),
     "post review": StepSpec("codehost", approved_by="owner yes on review", consumes="draft"),
-    "merge base": StepSpec("git", redo_while="base_ahead", until="merge"),
+    "merge base": StepSpec("git", redo_while="base_ahead", until_delivered=True),
     "push": StepSpec("git", approved_by="owner yes on push"),
     "owner yes on push": StepSpec("ask"),
     "inbox entry": StepSpec("ask"),         # a question with no answer to act on: the owner reads it and answers `seen`
@@ -717,7 +899,8 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "owner yes on resolve": StepSpec("ask"),
     "checks": StepSpec("codehost", wait_while="checks_pending"),
     "open PR": StepSpec("codehost", skip_if="pr"),
-    "merge": StepSpec("codehost", final=True),
+    "merge": StepSpec("codehost", delivers=True, final=True),
+    "merge locally": StepSpec("git", delivers=True, final=True, wait_while=CHECKOUT_BUSY),
     "owner yes on merge": StepSpec("ask", auto_yes="merge_without_owner"),
     "task status: done": StepSpec("tracker"),
     CLOSE: StepSpec("tracker"),
@@ -922,6 +1105,10 @@ def step(engine, ref):
         if isinstance(decision, Wait) and (auto := workflow.spec(decision.step).auto_yes) \
                 and engine.loaded.repository_value(engine.repository, auto):
             return pass_owner_yes(ctx, decision.step)
+        if isinstance(decision, Wait) and waits_on_fact(workflow, decision):
+            notice(ctx, decision.step)
+            release_branch(ctx)
+            return Outcome(decision)
         if isinstance(decision, (Ask, Wait)):
             options = decision.options if isinstance(decision, Ask) else {}
             if isinstance(decision, Ask) or workflow.spec(decision.step).kind == "ask":

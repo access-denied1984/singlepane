@@ -4,12 +4,15 @@ never forces, and cleanup after the task ends.
 Names follow the repository's: branch `feat/sp-<number>/<slug of the title>`, folder `<root>/sp-<number>`. Every
 action first looks whether it is already done, so a repeated call after a crash changes nothing.
 """
+import fcntl
 import subprocess
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from ...adapters.github.git_tools import git as run_git, slug
 from .. import targets
-from ..ports import RemoteMoved
+from ..ports import LockTimeout, MergePlan, PushRefused, RemoteMoved
 
 IDENTITY = ("-c", "user.name=singlepane", "-c", "user.email=singlepane@localhost")   # only when git has none
 
@@ -185,6 +188,136 @@ class GitAdapter:
             run_git(folder, "push", self.remote, f"HEAD:refs/heads/{branch}")
         except subprocess.CalledProcessError as error:
             raise RemoteMoved(f"{branch}: the push was refused: {(error.stderr or '').strip()[-200:]}") from error
+        return True
+
+    # ---- delivery into a target branch: every write to a target runs under the integration lock
+
+    def main_checkout(self):
+        return str(self.repo)
+
+    @contextmanager
+    def integration_lock(self, wait):
+        """The lock of every write to a target (a file lock in the repository's git directory, no state): `LockTimeout` when it stays held for `wait` seconds."""
+        path = Path(run_git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "singlepane-integration.lock"
+        deadline = time.monotonic() + wait
+        with path.open("w") as handle:
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise LockTimeout(f"the integration lock of {self.repo} is held") from None
+                    time.sleep(0.05)
+            yield
+
+    def _ancestor(self, ancestor, descendant):
+        return subprocess.run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", ancestor, descendant], capture_output=True).returncode == 0
+
+    def _identity(self):
+        has = subprocess.run(["git", "-C", str(self.repo), "config", "user.email"], capture_output=True).returncode == 0
+        return () if has else IDENTITY
+
+    def checkout_busy(self, target, checkout):
+        """`checkout` is not on `target`, or has changes (modified, staged or untracked files): a merge into `target` waits."""
+        return self.checkout_state(target, checkout) is not True
+
+    def _on(self, target, checkout):
+        done = subprocess.run(["git", "-C", str(checkout), "symbolic-ref", "-q", "--short", "HEAD"], capture_output=True, text=True)
+        return done.returncode == 0 and done.stdout.strip() == target
+
+    def _equals(self, checkout, commit):
+        """The tracked files of `checkout`, in the index and on disk, are exactly those of `commit`."""
+        return all(subprocess.run(["git", "-C", str(checkout), *args, "--quiet", commit], capture_output=True).returncode == 0
+                   for args in (("diff",), ("diff", "--cached")))
+
+    def checkout_state(self, target, checkout):
+        """None when `checkout` is not on `target`; else whether it is the target's head with no change at all (untracked files count)."""
+        if not self._on(target, checkout):
+            return None
+        head = self.branch_head(target, "local")
+        return run_git(checkout, "rev-parse", "HEAD") == head and run_git(checkout, "status", "--porcelain", "--untracked-files=all") == ""
+
+    def prepare_merge(self, target, head, message, up_to_date, checkout):
+        """Under the lock: read the target and decide. `already` (head is in the target), `busy` (the checkout is not on the target or has changes),
+        `behind` (`up_to_date` and the target has what head has not), `conflict` (nothing written), else `ready` with the merge commit built
+        (an object, no ref moves). Writes no ref."""
+        old = self.branch_head(target, "local")
+        if old is None:
+            raise ValueError(f"the target {target} has no local branch")
+        if self._ancestor(head, old):
+            return MergePlan(old, None, "already")
+        if self.checkout_busy(target, checkout):
+            return MergePlan(old, None, "busy")
+        if up_to_date and not self._ancestor(old, head):
+            return MergePlan(old, None, "behind")
+        new = self._merge_commit(old, head, message)
+        return MergePlan(old, new, "ready" if new else "conflict")
+
+    def _merge_commit(self, base, head, message):
+        """A commit with exactly the parents `base` and `head` and the merged tree; None on a conflict. Writes objects only."""
+        found = subprocess.run(["git", "-C", str(self.repo), "merge-tree", "--write-tree", base, head], capture_output=True, text=True)
+        if found.returncode == 1:
+            return None
+        if found.returncode != 0:
+            raise subprocess.CalledProcessError(found.returncode, found.args, found.stdout, found.stderr)
+        tree = found.stdout.splitlines()[0]
+        return run_git(self.repo, *self._identity(), "commit-tree", tree, "-p", base, "-p", head, "-m", message)
+
+    def build_merge(self, base, head, message):
+        return self._merge_commit(base, head, message)
+
+    def apply_merge(self, target, old, new, checkout):
+        """Move the target from `old` to `new` (a compare-and-swap) and the checkout's files with it. `moved`: the target was not `old` any
+        more, nothing changed. `checkout not updated`: the ref moved but the files did not (they changed meanwhile, or git refused)."""
+        try:
+            run_git(self.repo, "update-ref", f"refs/heads/{target}", new, old)
+        except subprocess.CalledProcessError:
+            return "moved"
+        return self._follow(old, new, checkout)
+
+    def _follow(self, old, new, checkout):
+        if not self._equals(checkout, old):
+            return "checkout not updated"
+        try:
+            run_git(checkout, "read-tree", "-m", "-u", old, new)
+        except subprocess.CalledProcessError:
+            return "checkout not updated"
+        return "applied"
+
+    def recover_merge(self, target, old, new, checkout):
+        """What a merge killed after its `started` entry left: `applied` (target and files are `new`; the files are brought there when they
+        still are `old`), `not applied` (the target is `old`: start again), else `checkout not updated`."""
+        now = self.branch_head(target, "local")
+        if now == old:
+            return "not applied"
+        if now != new:
+            return "checkout not updated"
+        if self._equals(checkout, new):
+            return "applied"
+        return self._follow(old, new, checkout)
+
+    def contains(self, ancestor, head, fetch):
+        if fetch:
+            run_git(self.repo, "fetch", self.remote)
+        return self._ancestor(ancestor, head)
+
+    def fetch(self, *refs):
+        run_git(self.repo, "fetch", self.remote, *refs)
+
+    def merge_outgoing(self, target, new):
+        log = run_git(self.repo, "log", "--format=%B%x00", new, "--not", f"--remotes={self.remote}")
+        return [target, *(message.strip() for message in log.split("\0") if message.strip())]
+
+    def push_merge(self, target, expected, new):
+        """`new` as the remote `target`, over exactly `expected` (a lease on it: a target that moved anywhere, even to an ancestor of `new`, rejects the push)."""
+        try:
+            run_git(self.repo, "push", f"--force-with-lease=refs/heads/{target}:{expected}", self.remote, f"{new}:refs/heads/{target}")
+        except subprocess.CalledProcessError as error:
+            text = (error.stderr or "").strip()
+            if "protected branch" in text or "GH006" in text or "hook declined" in text:
+                raise PushRefused(f"{target}: the remote refuses direct pushes: {text[-200:]}") from error
+            raise RemoteMoved(f"{target}: the push was refused: {text[-200:]}") from error
         return True
 
     def cleanup(self, task):

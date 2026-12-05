@@ -79,6 +79,10 @@ class Git(Wrapped):
         self.guard.check("a commit message to push", *self.inner.outgoing(folder, expected_remote_head))
         return self.inner.push(folder, expected_remote_head)
 
+    def push_merge(self, target, expected, new):
+        self.guard.check("a merge commit to push", *self.inner.merge_outgoing(target, new))
+        return self.inner.push_merge(target, expected, new)
+
 
 def protect(engine, terms=None):
     """Put the check in front of the outside writes of `engine` (its ports are replaced); the engine."""

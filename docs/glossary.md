@@ -15,6 +15,7 @@ added here first.
 | **model** | a model at a provider, written `provider:model` | `codex:terra`, `local-qwen:qwen` |
 | **verdict** | the result of a role | reviewer: `go` (good), `no_go` (not good) |
 | **target** | the branch a task's work is delivered into, set by the repository's `base`: a branch name, or a glob (`release-*`) resolved once by `base_order` and `base_date_pattern`; the step `branch` records it in the journal, so a newer release branch never moves a task under way | `release-05-12` |
+| **local merge** | the step `merge locally`: the checked head becomes a merge commit (`merge_message`) on the target, made by the engine in the local repository with no PR; the target ref moves only if it is still the head the commit was built on (a compare-and-swap, under the integration lock), and the main checkout's files follow; a checkout that is not on the target or has changes makes the step wait, with one inbox notice that clears itself | `Merge #12: calc: add power` |
 | **head** | the latest commit of a PR; a review or a check counts only for the head it was made on | |
 | **inbox** | everything waiting for the owner: questions, yes/no requests, "gave up" reports; each inbox entry has action buttons | |
 | **port / adapter** | a port is what singlepane can do with one kind of system (tracker, git, agent); an adapter does it for one system (GitHub, Forgejo, Hermes) | |

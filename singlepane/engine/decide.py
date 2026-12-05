@@ -21,7 +21,7 @@ Replay rules:
 - a result that passes nothing and routes nowhere (`escalate`, `ask_owner`, an owner's `no`) is a question for the owner,
   and so is an `asked` entry of the daemon or the guard (a forbidden word, "gave up"): while a question is open nothing
   else runs, whatever the facts do (base ahead, conflict, new head), until the owner answers or acts (a failed run is no question yet: a base conflict may start it again);
-- the base moving on (`facts.base_ahead`) undoes `merge base` until the `merge` step is done: it is merged in again by
+- the base moving on (`facts.base_ahead`) undoes `merge base` until a delivering step (`delivers`) is done: it is merged in again by
   the engine itself (an agent only on a conflict), the new head then sends a `per_head` step back;
 - a task whose blocker has no open PR to stack on, or cannot be read (`facts.blocked`), waits (`blocked by #N`) before its first step; one whose PR is not on the
   base it should be on (`facts.wanted`: the blocker's branch while that PR is open, else the repository's) is retargeted by
@@ -311,7 +311,7 @@ def decide(workflow, facts, journal):
     entries, stopped = current_round(workflow, facts, journal)
     state = _replay(workflow, entries)
     finals = [step for step in workflow.steps if workflow.spec(step).final]
-    merged = any(step in state.done and state.done[step][1] for step in finals)
+    merged = any(step in state.done and (state.done[step][1] or _unanswered(workflow, facts, state, entries, step)) for step in finals)      # a delivery nobody could vouch for (`unchecked`) is a question, not a closed task
     if facts.closed and not merged:        # closed by hand; closed by its own PR's merge, the end steps still run
         return End("task closed")
     if stopped:
@@ -344,8 +344,8 @@ def decide(workflow, facts, journal):
 def _next(workflow, state, facts, entries):
     for step in workflow.steps:
         spec, found = workflow.spec(step), state.done.get(step)
-        if found and spec.redo_while and getattr(facts, spec.redo_while) > 0 and spec.until not in state.done:
-            return Step(step)               # the base moved on: merged in again, until the task's PR is merged
+        if found and spec.redo_while and getattr(facts, spec.redo_while) > 0 and not (spec.until_delivered and _delivered(workflow, state)):
+            return Step(step)               # the base moved on: merged in again, until the work is delivered
         if found and _fresh(workflow, step, found[0], facts, entries):
             if not found[1]:
                 return Ask(step, {})            # a failed run: the base conflict above may have started it again
@@ -354,10 +354,17 @@ def _next(workflow, state, facts, entries):
             continue
         if step in workflow.waits and getattr(facts, workflow.waits[step]):
             return Wait(f"{step}: {workflow.waits[step]}")
-        if spec.kind == "ask" or (spec.wait_while and getattr(facts, spec.wait_while)):
+        if spec.kind == "ask":
             return Wait(step)
+        if spec.wait_while and getattr(facts, spec.wait_while):
+            return Wait(f"{step}: {spec.wait_while}")
         return Step(step)
     return End("done")
+
+
+def _delivered(workflow, state):
+    """Whether a delivering step of the workflow is done."""
+    return any(workflow.spec(step).delivers and state.done[step][1] for step in workflow.steps if step in state.done)
 
 
 def _unanswered(workflow, facts, state, entries, step):

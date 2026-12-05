@@ -44,11 +44,14 @@ class World:
         self.branch, self.opened = "feat/sp-7/calc-add-power", None
         self.edits = []
         self.threads = []
+        self.target_head, self.contained, self.parents, self.commits_in_pr = "m0", True, None, 1
+        self.contains_calls, self.parent_calls = [], []
 
     def pr(self, branch):
         if self.pr_number is None:
             return None
-        return Pr(self.pr_number, "merged" if self.merged else "open", self.remote[branch], "main", branch, "https://pr")
+        return Pr(self.pr_number, "merged" if self.merged else "open", self.remote[branch], "main", branch, "https://pr",
+                  merge_commit="mc" if self.merged else "", commits=self.commits_in_pr)
 
 
 class Tracker:
@@ -81,7 +84,12 @@ class Host:
     def __init__(self, world): self.w = world
 
     def pr_for_branch(self, branch): return self.w.pr(branch)
-    def branch_head(self, branch): return self.w.remote.get(branch)
+    def pr(self, number): return self.w.pr(self.w.branch)
+    def branch_head(self, branch): return self.w.target_head if branch == "main" else self.w.remote.get(branch)
+
+    def first_parents(self, sha, count):
+        self.w.parent_calls.append((sha, count))
+        return list(self.w.parents if self.w.parents is not None else ["m0"] * count)[:count]
     def default_branch(self): return "main"
     def me(self): return "me"
     def checks(self, head): return self.w.checks_result
@@ -129,6 +137,10 @@ class Git:
         return self.folder(task)
 
     def base_ahead(self, branch, base=None, *_): return 0
+
+    def contains(self, ancestor, head, fetch):
+        self.w.contains_calls.append((ancestor, head, fetch))
+        return self.w.contained
     def commit(self, branch): return self.w.local
     def conflict(self, branch): return self.w.conflict
     def outgoing(self, folder, expected_remote_head): return [self.w.branch, "calc: add power"]
@@ -411,8 +423,9 @@ def test_every_action_step_of_the_settings_is_in_the_registry():
     assert {"take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done",
             "close task"} <= listed
     assert {spec.kind for spec in run.STEPS.values()} <= set(run.KINDS)
-    assert run.STEPS["merge base"].redo_while == "base_ahead" and run.STEPS["merge base"].until == "merge"
-    assert run.STEPS["merge"].final and run.STEPS["open PR"].skip_if == "pr"
+    assert run.STEPS["merge base"].redo_while == "base_ahead" and run.STEPS["merge base"].until_delivered
+    assert run.STEPS["merge"].final and run.STEPS["merge"].delivers and run.STEPS["open PR"].skip_if == "pr"
+    assert run.STEPS["merge locally"].delivers and run.STEPS["merge locally"].final and run.STEPS["merge locally"].wait_while == "checkout_busy"
     assert run.STEPS["checks"].wait_while == "checks_pending"
     assert run.STEPS["owner yes on merge"].auto_yes == "merge_without_owner"
     assert {run.STEPS[n].effect for n in ("retarget", "split task", "cleanup")} == {"retarget", "split", "cleanup"}
@@ -907,3 +920,64 @@ def test_a_round_ends_with_what_it_worked_on_and_starts_again_when_that_changed(
     assert engine_step(engine).decision == End("done") and world.cleanups == 1       # nothing changed: no second round
     world.remote[world.branch] = "c9"                                               # a new head: a new round
     assert engine_step(engine).decision == Step("take task")
+
+
+# ---- the code host merge: an up-to-date head, and a target that is checked after the host's merge (C4)
+
+def at_merge(tmp_path, toml="", script=SCRIPT):
+    (tmp_path / "engine.toml").write_text('[skills]\nadapter = "none"\n' + toml)
+    world, agent, engine = build(tmp_path, script)
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    drive(engine, 15)
+    journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": world.remote[world.branch], "source": "owner"})
+    return world, agent, engine
+
+
+def test_a_merge_with_a_target_the_head_lacks_is_behind_and_the_host_is_not_asked_to_merge(tmp_path):
+    world, agent, engine = at_merge(tmp_path, script={"worker": [("done", {})] * 3, "reviewer": [("go", {})] * 3})
+    world.contained = False
+    assert label(engine_step(engine)) == ("merge", "behind")
+    assert world.merges == 0 and world.contains_calls == [("m0", world.remote[world.branch], True)]
+    assert label(engine_step(engine)) == ("merge base", "ok")       # the shipped route: the target is merged in, then everything is checked again
+    assert label(engine_step(engine)) == ("worker", "started") and world.merges == 0
+
+
+def test_require_up_to_date_false_merges_a_head_that_lacks_the_target(tmp_path):
+    world, agent, engine = at_merge(tmp_path, f"[repositories.{REPOSITORY}]\nrequire_up_to_date = false\n")
+    world.contained = False
+    assert label(engine_step(engine)) == ("merge", "ok") and world.merges == 1
+
+
+@pytest.mark.parametrize("method,commits,parents", [("merge", 1, ["m0"]), ("squash", 1, ["m0"]), ("rebase", 2, ["c1", "m0"])])
+def test_a_host_merge_with_an_unmoved_target_is_ok_for_each_merge_method(tmp_path, method, commits, parents):
+    world, agent, engine = at_merge(tmp_path, f'[repositories.{REPOSITORY}]\nmerge_method = "{method}"\n')
+    world.commits_in_pr, world.parents = commits, parents
+    assert label(engine_step(engine)) == ("merge", "ok")
+    assert world.parent_calls == [("mc", commits)]
+
+
+def test_a_host_merge_is_verified_through_the_hosts_history_when_nothing_is_fetched(tmp_path):
+    world, agent, engine = at_merge(tmp_path, f"[repositories.{REPOSITORY}.workflows.task]\nfetch = false\n")
+    assert label(engine_step(engine)) == ("merge", "ok")
+    assert world.parent_calls == [("mc", 1)] and world.contains_calls[0][2] is False
+
+
+@pytest.mark.parametrize("parents", [["other"], ["gone"]])       # the target moved during the merge / was rewound
+def test_a_target_that_moved_during_a_host_merge_is_unchecked_and_the_statuses_wait(tmp_path, parents):
+    world, agent, engine = at_merge(tmp_path)
+    world.parents = parents
+    assert label(engine_step(engine)) == ("merge", "unchecked")
+    entry = [e for e in journal(tmp_path).read() if e.get("step") == "merge"][-1]
+    assert entry["data"]["old"] == "m0" and entry["data"]["merged"] == "mc"
+    asked = engine_step(engine)
+    assert isinstance(asked.decision, Ask) and asked.decision.step == "merge"
+    assert world.statuses == ["taken"] and not world.closed
+
+
+def test_a_crash_after_the_host_merge_is_checked_against_the_target_read_before_it(tmp_path):
+    world, agent, engine = at_merge(tmp_path)
+    world.crash, world.parents = "merge", ["other"]
+    with pytest.raises(Crash):
+        engine_step(engine)
+    world.crash = None
+    assert label(engine_step(engine)) == ("merge", "unchecked") and world.merges == 1

@@ -80,6 +80,7 @@ class Host:
     def __init__(self, w): self.w = w
 
     def pr_for_branch(self, branch): return self.w.prs.get(branch)
+    def pr(self, number): return next(found for found in self.w.prs.values() if found.number == number)
     def branch_head(self, branch): return self.w.remote.get(branch)
     def default_branch(self): return "main"
     def me(self): return "me"
