@@ -113,12 +113,30 @@ weekly_buffer = 10
 [models]
 banned = []                      # provider:model never used
 
+[skills]
+adapter = "superpowers"          # the skill set the roles use: superpowers | none (singlepane/engine/skills.py)
+
+# Where each agent adapter keeps the superpowers skills (`<skill>/SKILL.md` under a folder; globs and `~` allowed), recorded
+# from this machine (claude 2.1.306, hermes, codex-cli 0.169.0), and the command that installs the set for it.
+[skills.superpowers.claude]
+dirs = ["~/.claude/plugins/cache/*/superpowers/*/skills", "~/.claude/skills"]
+install = "claude plugin install superpowers@claude-plugins-official"
+
+[skills.superpowers.hermes]
+dirs = ["~/.hermes/plugins/superpowers/skills", "~/.hermes/skills", "~/.hermes/skills/*"]
+install = "hermes plugins install obra/superpowers"
+
+[skills.superpowers.codex]
+dirs = ["~/.codex/skills", "~/.codex/plugins/cache/*/superpowers/*/skills", "~/.codex/.tmp/plugins/plugins/superpowers/skills"]
+install = "codex plugin add superpowers"
+
 [roles.worker]
 instruction = "roles/worker.md"  # a file of the settings repository, else the shipped one of that name
 models = ["claude:sonnet", "codex:terra"]   # the first one within its limits
 effort = "medium"
 writes_code = true
 verdicts = ["done", "split", "ask_owner"]
+skills = ["test-driven-development", "systematic-debugging", "verification-before-completion"]
 passes = ["done"]                # the verdicts that let the workflow go on; any other unrouted verdict goes to the owner
 rounds = 3
 
@@ -128,6 +146,7 @@ models = ["claude:sonnet", "codex:terra"]
 effort = "medium"
 writes_code = false
 verdicts = ["go", "no_go", "escalate"]
+skills = ["receiving-code-review", "verification-before-completion"]
 passes = ["go"]
 rounds = 3
 
