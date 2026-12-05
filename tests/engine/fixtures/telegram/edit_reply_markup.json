@@ -1,0 +1,21 @@
+{
+ "ok": true,
+ "result": {
+  "message_id": 193,
+  "from": {
+   "id": 9261521828,
+   "is_bot": true,
+   "first_name": "hermes1984",
+   "username": "HermesMessaging1984Bot"
+  },
+  "chat": {
+   "id": 42,
+   "first_name": "Owner",
+   "username": "owner",
+   "type": "private"
+  },
+  "date": 1796480604,
+  "edit_date": 1796480610,
+  "text": "singlepane test (task 197): ignore"
+ }
+}
