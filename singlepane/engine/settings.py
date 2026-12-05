@@ -47,6 +47,7 @@ class Leaf:
     machine: bool = False        # allowed only in the machine layer
     enum: tuple = ()
     minimum: int | None = None
+    maximum: int | None = None
     description: str = ""        # shown in the JSON Schema
     empty: bool = False          # a list may be empty
 
@@ -70,6 +71,11 @@ CHECKS_FROM = ("codehost", "command", "both")
 
 SPEC = Table({
     "agent": Table({"command": Leaf("str", machine=True), "chat": Leaf("str", machine=True)}),
+    "api": Table({
+        "port": Leaf("int", machine=True, minimum=1, maximum=65535),          # the local listener (127.0.0.1)
+        "public_port": Leaf("int", machine=True, minimum=1, maximum=65535),   # the public listener (127.0.0.1, behind a tunnel); not `api.port`
+        "token_file": Leaf("str", machine=True),                              # the local bearer token, created on first use
+    }),
     "workflows": Each(Table({
         "starts_from": _text(),
         "steps": Leaf("list"),
@@ -173,6 +179,8 @@ def _leaf_problem(leaf, value):
             return "must be a whole number"
         if leaf.minimum is not None and value < leaf.minimum:
             return f"must be at least {leaf.minimum}"
+        if leaf.maximum is not None and value > leaf.maximum:
+            return f"must be at most {leaf.maximum}"
     elif leaf.kind == "bool":
         if not isinstance(value, bool):
             return "must be true or false"
@@ -224,7 +232,8 @@ def schema():
         if item.kind == "str":
             return {"type": "string", "minLength": 1, **({"enum": list(item.enum)} if item.enum else {})}
         if item.kind == "int":
-            return {"type": "integer", **({"minimum": item.minimum} if item.minimum is not None else {})}
+            return {"type": "integer", **({"minimum": item.minimum} if item.minimum is not None else {}),
+                                     **({"maximum": item.maximum} if item.maximum is not None else {})}
         if item.kind == "bool":
             return {"type": "boolean"}
         if item.kind == "list":
@@ -327,10 +336,15 @@ class Settings:
             if not WINDOW.fullmatch(window) or any(int(h) > 23 or int(m) > 59 for h, m in re.findall(r"(\d\d):(\d\d)", window)):
                 self.fail("queue.schedule", f"has {window!r}, which is not a window of hours and minutes like \"22:00-07:00\"")
 
+    def check_ports(self):
+        if self.value("api.port") == self.value("api.public_port"):
+            self.fail("api.public_port", f"must differ from api.port ({self.value('api.port')})")
+
     def check(self):
         """What refers to something else: a workflow's steps and `on`, a role's models; the templates, the schedule."""
         self.check_templates()
         self.check_schedule()
+        self.check_ports()
         providers = self.names("providers")
         for role in self.names("roles"):
             path = f"roles.{role}.models"

@@ -29,6 +29,12 @@ watch_interval = 2               # the agents' exits, the owner's answers and th
 failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries
 restart_on_update = true         # the base of `code_repository` (a machine setting; unset = off) moved: no new steps, the daemon updates its checkout and exits 75, systemd starts it again
 
+# The HTTP API (singlepane/engine/api.py), served by the daemon on 127.0.0.1 only. Machine layer only.
+[api]
+port = 8765                                         # the local listener: the owner's machine, bearer token
+public_port = 8766                                  # the public listener, reached through a tunnel; must differ from port
+token_file = "~/.local/state/singlepane/api.token"  # created (mode 0600) the first time the API starts
+
 [providers.claude]
 kind = "subscription"            # subscription | api_key | local
 profile = "claude"              # the Hermes profile that runs it

@@ -1,0 +1,177 @@
+"""The engine's HTTP API: two listeners on 127.0.0.1 (the local one for the owner's machine, the public one behind a
+tunnel for the Telegram Mini App), served by the daemon.
+
+`route` is the whole request logic and takes no socket, so it is tested directly; `Server` only carries requests to it.
+A handler of `ROUTES[(method, path)]` is `handler(server, query, headers, body) -> (status, json-able)`; later tasks fill
+the table. Local requests need `Authorization: Bearer <token>` (or `?auth=<token>`) except `/health` and the static page;
+the public listener refuses every bearer token (its session auth comes with the Mini App task).
+"""
+import hmac
+import json
+import mimetypes
+import os
+import secrets
+import threading
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import metadata
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+LOCAL, PUBLIC = "local", "public"
+WEB = Path(__file__).resolve().parent.parent / "web"
+ROUTES = {}             # (method, path) -> handler(server, query, headers, body) -> (status, json-able)
+HOST = "127.0.0.1"
+ACTIVE = None           # the running Server, set by Server.start and cleared by Server.stop
+METHODS = ("GET", "POST", "PUT", "DELETE", "OPTIONS")
+
+
+def token(loaded):
+    """The local bearer token; the file is created (mode 0600) the first time."""
+    file = Path(loaded.value("api.token_file")).expanduser()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return file.read_text().strip()
+    with os.fdopen(descriptor, "w") as handle:
+        handle.write(secrets.token_urlsafe(32) + "\n")
+    return file.read_text().strip()
+
+
+def reply(status, body, headers=None):
+    return status, {"Content-Type": "application/json", **(headers or {})}, json.dumps(body).encode()
+
+
+def version():
+    try:
+        return metadata.version("singlepane")
+    except metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def health(server):
+    loaded = server.loaded
+    telegram = "ok" if loaded.value("telegram.via") in ("bot", "hermes") else "not set up (telegram.via)"
+    return reply(200, {"ok": True, "version": version(), "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                       "telegram": telegram})
+
+
+def static(path):
+    name = "index.html" if path == "/" else path.lstrip("/")
+    file = (WEB / name).resolve()
+    if not file.is_relative_to(WEB.resolve()) or not file.is_file():
+        return reply(404, {"error": "not found"})
+    kind = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+    return 200, {"Content-Type": f"{kind}; charset=utf-8" if kind.startswith("text/") else kind}, file.read_bytes()
+
+
+def bearer(headers, query):
+    """The token the request carries: the Bearer header, else `auth=`; None when it has none."""
+    value = headers.get("authorization", "")
+    if value.startswith("Bearer "):
+        return value[len("Bearer "):].strip()
+    return query.get("auth")
+
+
+def route(listener, method, path, query, headers, body):
+    """One request -> (status, headers, body). `headers` have lower-case names. Served by the running `Server`."""
+    server = ACTIVE
+    if server is None:
+        return reply(503, {"error": "api server not running"})
+    if listener == LOCAL:
+        port = server.local_port
+        if headers.get("host") not in (f"{HOST}:{port}", f"localhost:{port}"):
+            return reply(421, {"error": "misdirected request"})
+        origin = headers.get("origin")
+        if origin is not None and origin not in (f"http://{HOST}:{port}", f"http://localhost:{port}"):
+            return reply(403, {"error": "forbidden"})
+    if method == "GET" and path == "/health":
+        return health(server)
+    if listener == PUBLIC:
+        return reply(403, {"error": "forbidden"})
+    if method == "GET" and not path.startswith("/api/"):
+        return static(path)
+    given = bearer(headers, query)
+    if given is None:
+        return reply(401, {"error": "unauthorized"})
+    if not hmac.compare_digest(given.encode(), server.token.encode()):
+        return reply(401, {"error": "unauthorized"})
+    handler = ROUTES.get((method, path))
+    if handler is None:
+        return reply(404, {"error": "not found"})
+    status, found = handler(server, query, headers, body)
+    return reply(status, found)
+
+
+class Server:
+    def __init__(self, daemon, loaded, *, ports=None):
+        self.daemon, self.loaded = daemon, loaded
+        self.ports = ports if ports is not None else (loaded.value("api.port"), loaded.value("api.public_port"))
+        self.token = None
+        self.listeners = {}
+        self.threads = []
+
+    @property
+    def local_port(self):
+        return self.listeners[LOCAL].server_address[1]
+
+    @property
+    def public_port(self):
+        return self.listeners[PUBLIC].server_address[1]
+
+    def handler(self, listener):
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def handle_request(self):
+                parts = urlsplit(self.path)
+                size = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(size) if size else b""
+                headers = {name.lower(): value for name, value in self.headers.items()}
+                try:
+                    status, out, content = route(listener, self.command, parts.path, dict(parse_qsl(parts.query)), headers, body)
+                except Exception as error:      # a failing handler must not drop the connection
+                    status, out, content = reply(500, {"error": f"internal error: {error}"})
+                self.send_response(status)
+                for name, value in {**out, "Content-Length": str(len(content))}.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(content)
+
+            do_GET = do_POST = do_PUT = do_DELETE = do_OPTIONS = handle_request
+
+            def log_message(self, *args):
+                pass
+
+        return Handler
+
+    def start(self):
+        global ACTIVE
+        self.token = token(self.loaded)
+        try:
+            for listener, port in zip((LOCAL, PUBLIC), self.ports):
+                found = ThreadingHTTPServer((HOST, port), self.handler(listener))
+                found.daemon_threads = True
+                self.listeners[listener] = found
+        except OSError:
+            for found in self.listeners.values():
+                found.server_close()
+            self.listeners = {}
+            raise
+        for found in self.listeners.values():
+            thread = threading.Thread(target=found.serve_forever, daemon=True, name="api")
+            thread.start()
+            self.threads.append(thread)
+        ACTIVE = self
+
+    def stop(self):
+        global ACTIVE
+        if ACTIVE is self:
+            ACTIVE = None
+        for found in self.listeners.values():
+            found.shutdown()
+            found.server_close()
+        for thread in self.threads:
+            thread.join()
+        self.listeners, self.threads = {}, []
