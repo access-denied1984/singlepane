@@ -162,3 +162,20 @@ def test_find_text_names_the_terms_found_ignoring_case():
     from singlepane.core import deny_terms
     assert deny_terms.find_text("A Quuxbert here", ["quuxbert", "zork"]) == ["quuxbert"]
     assert deny_terms.find_text("clean", ["quuxbert"]) == []
+
+
+def test_a_review_with_a_forbidden_word_is_not_posted(tmp_path):
+    from singlepane.engine import guard as g
+
+    class Inner:
+        posted = []
+
+        def post_review(self, pr, head, draft, marker):
+            self.posted.append(draft)
+            return "1"
+    host = g.Host(Inner(), g.Guard(lambda: ["quuxbert"]))
+    for draft in ({"event": "COMMENT", "body": "a Quuxbert"}, {"event": "COMMENT", "body": "ok", "comments": [{"body": "quuxbert"}]}):
+        with pytest.raises(g.Forbidden):
+            host.post_review(1, "h", draft, "m")
+    assert Inner.posted == []
+    assert host.post_review(1, "h", {"event": "COMMENT", "body": "fine"}, "m") == "1"
