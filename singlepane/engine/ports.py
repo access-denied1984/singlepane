@@ -94,6 +94,7 @@ class Facts:
     commit: str | None = None   # the local HEAD of the reference's worktree (None without one)
     title: str = ""              # what the reference is called (the task's title)
     url: str = ""                # where to see it
+    mention: "Mention | None" = None    # the comment a mention reference is about (None once it is deleted)
 
     @property
     def checks_pending(self) -> bool:

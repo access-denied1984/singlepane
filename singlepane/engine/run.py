@@ -244,7 +244,7 @@ def git_push(ctx, step):
 def git_cleanup(ctx, step):
     if ctx.task is not None:
         ctx.git.cleanup(ctx.task)
-    else:
+    elif ctx.branch:
         ctx.git.remove(ctx.branch, ctx.folder_name())
     return Done("ok")
 
@@ -526,6 +526,7 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "merge base": StepSpec("git", redo_while="base_ahead", until="merge"),
     "push": StepSpec("git", approved_by="owner yes on push"),
     "owner yes on push": StepSpec("ask"),
+    "inbox entry": StepSpec("ask"),         # a question with no answer to act on: the owner reads it and answers `seen`
     "checks": StepSpec("codehost", wait_while="checks_pending"),
     "open PR": StepSpec("codehost", skip_if="pr"),
     "merge": StepSpec("codehost", final=True),

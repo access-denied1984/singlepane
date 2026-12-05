@@ -45,6 +45,9 @@ class Item:
     head: str | None
     workflow: str = ""          # the reference's workflow ("" for a notice of the daemon)
     number: int | None = None   # the id as a number for a workflow with no prefix (a task), else None
+    author: str = ""            # a mention: who wrote it
+    text: str = ""              # a mention: what it says
+    url: str = ""               # a mention: where to read it
 
 
 def workflow_of(engine, ref):
@@ -134,7 +137,8 @@ def item_of(engine, ref, entries):
     pr = engine.host.pr_for_branch(branch) if branch else None
     return Item(ref.text(), ref.id, facts.title, asked["asked"],
                 options_of(engine, ref, asked), pr.url if pr else None, last_output(engine, entries),
-                asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
+                asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref),
+                *((facts.mention.author, facts.mention.body, facts.mention.url) if facts.mention else ()))
 
 
 def find(engine, ref):
@@ -169,6 +173,7 @@ def render(items):
     for item in items:
         lines += [f"{item.reference}  {item.title}", f"  asked: {item.step}", f"  options: {', '.join(item.options) or 'none'}",
                   f"  pr: {item.pr or 'none'}", f"  last output: {item.output or 'none'}",
+                  *([f"  from: {item.author}", f"  text: {item.text}", f"  url: {item.url}"] if item.text else []),
                   f"  answer: singlepane engine answer {item.reference} <option> [text]"]
     return lines
 

@@ -116,5 +116,35 @@ def tracker_queue(engine, workflow, since):
                  {text(epic): [text(n) for n in members] for epic, members in epics.items()})
 
 
-WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before)}
-SOURCES = {"tracker queue": Source("task", tracker_queue)}
+# ---- a mention
+
+def mention_facts(engine, ref, entries):
+    """The facts of mention `ref`: the comment now; `closed` when it was deleted. A failed read raises, and nothing is decided on it."""
+    loaded, repository = engine.loaded, engine.repository
+    found = engine.tracker.mention(ref.id)
+    base = loaded.value(f"repositories.{repository}.base")
+    if found is None:
+        return Facts(task=None, head=None, base=base, pr=None, checks="none", closed=True, title=ref.id)
+    return Facts(task=None, head=None, base=base, pr=None, checks="none", closed=False, mention=found,
+                 title=f"{found.author} mentioned you ({found.where})", url=found.url)
+
+
+def mention_describe(engine, facts):
+    found = facts.mention
+    return f"Mentioned in {found.where} #{found.number} by {found.author}\n{found.url}\n{found.body}"
+
+
+def mention_fingerprint(facts):
+    return (facts.closed, facts.mention.updated if facts.mention else None)
+
+
+def mentions_of_me(engine, workflow, since):
+    """The mentions of me changed since the starting point, as references of `workflow`; the version is the comment's update time."""
+    prefix = engine.loaded.workflow_value(engine.repository, workflow, "prefix") or ""
+    found = engine.tracker.mentions(engine.host.me(), since)
+    return Found([(Ref(engine.repository, workflow, item.id, prefix), item.updated) for item in found])
+
+
+WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before),
+            "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
+SOURCES = {"tracker queue": Source("task", tracker_queue), "mentions": Source("mention", mentions_of_me)}

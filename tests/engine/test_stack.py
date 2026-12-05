@@ -63,6 +63,7 @@ class Tracker:
         return [b for b in self.w.blockers[number] if self.w.states[b] == "open"]
 
     def epic_tasks(self, number): return self.w.members.get(number, [])
+    def mentions(self, me, since): return []
     def set_status(self, number, event): return True
     def closing_reference(self, number): return f"Closes #{number}"
 
@@ -81,6 +82,7 @@ class Host:
     def pr_for_branch(self, branch): return self.w.prs.get(branch)
     def branch_head(self, branch): return self.w.remote.get(branch)
     def default_branch(self): return "main"
+    def me(self): return "me"
     def checks(self, head): return "passed"
 
     def open_pr(self, branch, base, title, body):
