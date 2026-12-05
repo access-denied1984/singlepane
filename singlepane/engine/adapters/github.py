@@ -226,6 +226,9 @@ node(id:$thread){... on PullRequestReviewThread{comments(first:$comments,after:$
 nodes{databaseId author{login __typename} body updatedAt}}}}}"""
 
 
+RESOLVE = """mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}"""
+
+
 def pr_of(row):
     merged = bool(row.get("merged") or row.get("merged_at"))
     head = row["head"]
@@ -336,6 +339,51 @@ class GitHubCodeHost:
             if not info["hasNextPage"]:
                 return found
             after = self._advanced(info, after)
+
+    def _thread(self, pr, thread_id):
+        found = [thread for thread in self.threads(pr) if thread.id == thread_id]
+        if not found:
+            raise ValueError(f"PR #{pr} has no thread {thread_id!r}")
+        return found[0]
+
+    def _marked(self, thread, marker, me):
+        """The id of my comment in `thread` that holds `marker`, else None."""
+        for comment in thread.comments:
+            if comment.author == me and marker in comment.body:
+                return comment.id
+        return None
+
+    def reply(self, pr, thread_id, body, marker):
+        """The id of my reply holding `marker` in the thread: the one already there, else a new post of `body` with the marker
+        as its last line. A post that may have gone through is looked for by its marker before it is given up."""
+        thread = self._thread(pr, thread_id)
+        me = self.me()
+        found = self._marked(thread, marker, me)
+        if found:
+            return found
+        text = body if marker in body else f"{body}\n\n{marker}"
+        if thread.id == "conversation":
+            path, payload = f"/repos/{self.repo}/issues/{pr}/comments", {"body": text}
+        else:
+            path, payload = f"/repos/{self.repo}/pulls/{pr}/comments/{thread.comments[0].id}/replies", {"body": text}
+        try:
+            row, _ = self.http.send("POST", path, payload)
+        except GitHubError as error:
+            if error.write == "none":
+                raise
+            found = self._marked(self._thread(pr, thread_id), marker, me)
+            if found:
+                return found
+            raise
+        return str(row["id"])
+
+    def resolve(self, pr, thread_id):
+        if thread_id == "conversation":
+            raise ValueError("the conversation of a PR is not a thread that can be resolved")
+        if self._thread(pr, thread_id).resolved:
+            return False
+        self.http.graphql(RESOLVE, {"threadId": thread_id}, write=True)
+        return True
 
     @staticmethod
     def _advanced(info, before):

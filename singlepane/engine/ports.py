@@ -140,6 +140,8 @@ class CodeHost(Protocol):
     def threads(self, pr: int) -> list[Thread]: ...                   # IncompleteRead on any page failure
     def reviews_by(self, pr: int, me: str) -> list[dict]: ...         # [{id, commit, body, state}] of my reviews, all pages
     def post_review(self, pr: int, head: str, draft: dict, marker: str) -> str: ...   # the review id; my review holding `marker` is returned without posting; ValueError for an invalid draft before any call
+    def reply(self, pr: int, thread_id: str, body: str, marker: str) -> str: ...   # the new comment's id; my comment holding `marker` already in the thread is returned without posting
+    def resolve(self, pr: int, thread_id: str) -> bool: ...           # False when the thread is resolved already (nothing is called)
 
 
 class Git(Protocol):
