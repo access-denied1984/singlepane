@@ -1,0 +1,29 @@
+{
+  "recorded_by": "access-denied1984/harness-sandbox: epic #22 with sub-issue #23, plain #24; `gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){parent{number}}}}' -F owner=access-denied1984 -F name=harness-sandbox -F number=<n>`",
+  "sub_task": {
+    "number": 23,
+    "answer": {
+      "data": {
+        "repository": {
+          "issue": {
+            "parent": {
+              "number": 22
+            }
+          }
+        }
+      }
+    }
+  },
+  "plain": {
+    "number": 24,
+    "answer": {
+      "data": {
+        "repository": {
+          "issue": {
+            "parent": null
+          }
+        }
+      }
+    }
+  }
+}

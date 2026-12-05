@@ -10,7 +10,7 @@ from .adapters import github
 
 GROUP = "singlepane.engine.trackers"
 BUILT_IN = "github"
-METHODS = ("task", "queue_candidates", "set_status", "blockers", "close", "closing_reference", "epic_tasks", "split")      # the `ports.Tracker` port
+METHODS = ("task", "queue_candidates", "set_status", "blockers", "close", "closing_reference", "epic_tasks", "epic_of", "split")      # the `ports.Tracker` port
 
 
 class TrackerPluginError(TrackerError):
@@ -83,6 +83,9 @@ class ReadOnly:
 
     def epic_tasks(self, number):
         return self.tracker.epic_tasks(number)
+
+    def epic_of(self, number):
+        return self.tracker.epic_of(number)
 
     def mentions(self, me, since):
         return self.tracker.mentions(me, since)
