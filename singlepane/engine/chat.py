@@ -89,9 +89,10 @@ def get(engine, number, id):
 
 
 def running(engine, number):
-    """Whether the agent of a started and unfinished role step of the task still runs."""
+    """Whether a role step of the task is started and unfinished: its agent runs, or ended and `run.recover` has not yet
+    recorded its session. Either way nothing is sent: the session is chosen after recovery."""
     from . import daemon        # the daemon imports this module
-    return daemon.agent_running(engine, Journal(engine.repository, number, engine.state).read())
+    return bool(daemon.handles_of(Journal(engine.repository, number, engine.state).read()))
 
 
 def send(engine, number, text):

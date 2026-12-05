@@ -240,3 +240,16 @@ def test_chat_send_must_hold_its_placeholders(tmp_path):
     (tmp_path / "engine.toml").write_text('[agent]\nchat_send = "hermes --resume {session} -q {text}"\n')
     with pytest.raises(settings.SettingsError, match="agent.chat_send.*profile"):
         settings.load(None, machine_file=machine)
+
+
+def test_finished_but_unrecovered_role_keeps_the_message_queued(tmp_path, hermes):
+    world, agent, engine = start(tmp_path)
+    agent.running = 50
+    drive(engine, 4)
+    found = chat.send(engine, NUMBER, "first words")
+    agent.running = 0                                       # the agent ended while nobody recovered it
+    agent.waiting[handle_of(agent, "worker")] = 0
+    assert chat.flush(engine, NUMBER) == []
+    assert chat.get(engine, NUMBER, found["id"])["state"] == "queued"
+    engine_step(engine)                                     # recovery records the session
+    assert chat.flush(engine, NUMBER)[0]["session"] == sessions(tmp_path)[0]

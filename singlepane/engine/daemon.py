@@ -576,7 +576,7 @@ class Daemon:
         if engine is None or reference in self.chatting:
             return
         try:
-            if not chat.pending(engine, number) or agent_running(engine, self.journal(engine, number).read()):
+            if not chat.pending(engine, number) or chat.running(engine, number):
                 return
         except (OSError, ValueError) as error:
             self.log(f"engine: {reference}: the chat outbox is not read: {error}")
