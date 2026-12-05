@@ -8,7 +8,9 @@ runs: the second one is refused, and `engine answer` finds out whether to signal
 named by an answer: the signal). The queue's order, mode and numbers are settings (`queue.*`, `daemon.*`).
 
 Changes that wake a task, each naming one task:
-- the poll (every `daemon.poll_interval`): a task of the tracker's queue not yet known, or a known task whose facts (its
+- the poll (every `daemon.poll_interval`): for each workflow of the repository (`workflows`) the references its source finds
+  (`starts_from`; with `starts_from_now` only what is newer than the starting point kept in journal 0). A reference not yet known,
+  or an ended one found again with a new version, is woken; a known one whose version changed is read at once; a task whose facts (its
   status, state, head, PR, checks) differ from the last read; a task whose facts did not differ at its last read is read
   again only every `daemon.quiet_poll_interval` (a step of it, or a change, makes the next poll read it);
 - an agent finished: its process is gone (looked at every `daemon.watch_interval`); a journal is read again only when its file changed, so a watch pass with nothing new reads no file and calls nothing outside;
@@ -17,8 +19,8 @@ Changes that wake a task, each naming one task:
 - the safety pass (every `daemon.safety_interval`): every task, whatever changed.
 
 A woken task is stepped one step at a time: a step that did something wakes the task again, a wait or a question parks it,
-a started agent holds its slot until the process exits. A slot is one of `queue.parallel`: a task holds one while a step
-runs or its agent runs. Tasks already begun go before queued ones; each group goes in `queue.order`, then as listed by the
+a started agent holds its slot until the process exits. A slot is one of `queue.parallel`: a reference holds one while a step
+runs or its agent runs, unless its workflow has `takes_slot = false`. Begun references go first, then by `queue.workflow_order`. Tasks already begun go before queued ones; each group goes in `queue.order`, then as listed by the
 tracker. `queue.mode`: `always`; `pause` (nothing new starts: a running task finishes the step it is in, i.e. its agent's
 result is recorded, and the next step waits); `schedule` (`always` inside the windows of `queue.schedule`, else `pause`).
 
@@ -57,7 +59,8 @@ from . import api, api_json, chat, events, funnel, inbox, notify, refs, run, set
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
-from .works_on import queued_tasks
+from .decide import last_ended
+from .works_on import SOURCES, Found
 from .ports import NotifyError
 
 UNIT = "singlepane-engine.service"
@@ -206,6 +209,33 @@ class Checkout:
         self.git("merge", "--ff-only", "FETCH_HEAD")
 
 
+def starting_point(engine, workflow, create):
+    """When the daemon first polled `workflow` of the repository (the `at` of its `started_from` entry in journal 0, written once);
+    None when there is none and `create` is off."""
+    notices = Journal(engine.repository, 0, engine.state)
+    for entry in notices.read():
+        if entry.get("started_from") == workflow:
+            return entry["at"]
+    return notices.append({"started_from": workflow, "source": "daemon"})["at"] if create else None
+
+
+def find(engine, create):
+    """The references the workflows of the repository find through their sources, `[(Ref, version)]`, with the groups (epics) they name.
+    A workflow that starts from now and has no starting point yet is skipped when `create` is off, written when on."""
+    loaded, found = engine.loaded, Found()
+    for workflow in loaded.repository_value(engine.repository, "workflows"):
+        value = lambda key: loaded.workflow_value(engine.repository, workflow, key)
+        since = None
+        if value("starts_from_now"):
+            since = starting_point(engine, workflow, create)
+            if since is None:
+                continue
+        got = SOURCES[value("starts_from")].find(engine, workflow, since)
+        found += got
+        found.groups.update(getattr(got, "groups", {}))
+    return found
+
+
 # ---- the daemon
 
 @dataclass
@@ -215,6 +245,8 @@ class Known:
     ended: bool = False
     read_at: float = 0.0            # when the poll last read its facts
     quiet: bool = False             # they did not differ at that read: the next read waits `daemon.quiet_poll_interval`
+    version: str = ""               # the mark of change the source gave it at the last poll (a PR's update time): a new one is read at once, even when quiet
+    held: tuple = ()                # what held it back (`facts.blocked`) at the poll's last read
     retry: bool = False             # try again at the next poll (a failure, or a wait that nothing outside will end)
 
     @property
@@ -309,10 +341,6 @@ class Daemon:
         engine = self.engine(repository)
         return engine.loaded if engine is not None else self.loaded
 
-    def ref_of(self, repository, number):
-        """The reference of the tracker's task `number`: the one of the workflow whose references are bare numbers."""
-        return refs.of_name(self.loaded_of(repository), repository, str(number))
-
     def add(self, ref, why):
         reference = ref.text()
         if reference not in self.known:
@@ -405,11 +433,19 @@ class Daemon:
                 self.log(f"engine: {repository}: the poll failed: {error}")
 
     def poll_repository(self, repository, engine):
-        queued, epics = queued_tasks(engine.tracker)
-        self.epics.update({self.ref_of(repository, epic).text(): [self.ref_of(repository, n).text() for n in members]
-                           for epic, members in epics.items()})
-        queued_refs = [self.ref_of(repository, number) for number in queued]
-        begun = []
+        found = find(engine, create=True)
+        self.epics.update(found.groups)
+        news = {}
+        for ref, version in found:
+            known = self.known.get(ref.text())
+            if known is None:
+                known = self.add(ref, "queued")
+            elif known.ended and known.version != version:
+                known.ended = False         # found again changed: a new round may begin
+                self.wake(ref.text(), "found again changed")
+            news[ref.text()] = known.version != version
+            known.version = version
+        found_refs = {ref for ref, _ in found}
         for name, journal_name in Journal.all(self.state):
             if name != repository:
                 continue
@@ -417,18 +453,12 @@ class Daemon:
                 ref = refs.of_name(self.loaded_of(repository), repository, journal_name)
             except ValueError:      # a journal of no workflow of the settings: not the daemon's
                 continue
-            if ref not in queued_refs:
-                begun.append(ref)
-        for ref in queued_refs:
-            if ref.text() not in self.known:
-                self.add(ref, "queued")
-        for ref in begun:
-            if ref.text() not in self.known:
+            if ref not in found_refs and ref.text() not in self.known:
                 self.add_begun(engine, ref)
         for reference, known in list(self.known.items()):
             if known.repository != repository or known.ended or reference in self.busy or reference in self.flying:
                 continue
-            resting = known.quiet and self.clock() - known.read_at < self.value("daemon.quiet_poll_interval")
+            resting = known.quiet and not news.get(reference) and self.clock() - known.read_at < self.value("daemon.quiet_poll_interval")
             if not resting and self.changed(engine, known):
                 self.wake(reference, "changed on the host")
             elif known.retry and not gave_up(self.journal(engine, known.ref).read()):
@@ -438,7 +468,7 @@ class Daemon:
     def add_begun(self, engine, ref):
         """A task with a journal the daemon has not met (it started): closed and cleaned up ones are left alone."""
         entries = self.journal(engine, ref).read()
-        cleaned = any(e.get("step") == "cleanup" and e.get("result") == "ok" for e in entries)
+        cleaned = any(e.get("step") == "cleanup" and e.get("result") in ("ok", run.KEPT) for e in entries[last_ended(entries) + 1:])
         found = self.add(ref, "journal")
         if cleaned and run.read(engine, ref, entries).closed:
             found.ended = True
@@ -451,6 +481,7 @@ class Daemon:
         fingerprint = run.works_on_of(engine, known.ref).fingerprint(facts)
         before, known.fingerprint = known.fingerprint, fingerprint
         known.read_at = self.clock()
+        known.held = facts.blocked
         known.quiet = before == fingerprint or before is None
         return before is not None and before != fingerprint
 
@@ -497,27 +528,40 @@ class Daemon:
         mode = self.value("queue.mode")
         return mode == "always" or (mode == "schedule" and in_window(self.now(), self.value("queue.schedule")))
 
+    def takes_slot(self, reference):
+        """Whether a step of the reference holds one of `queue.parallel`'s slots (its workflow's `takes_slot`)."""
+        ref = self.known[reference].ref
+        return self.loaded_of(ref.repository).workflow_value(ref.repository, ref.workflow, "takes_slot", True)
+
+    def sort_key(self, reference, begun, place):
+        """Begun references first; then those the owner named in `queue.order`; then by `queue.workflow_order`, each as discovered."""
+        order = self.value("queue.workflow_order")
+        workflow = self.known[reference].ref.workflow
+        named = reference in self.owner_order()
+        return (not begun, not named, 0 if named else order.index(workflow) if workflow in order else len(order), place[reference])
+
     def dispatch(self):
         """Start the steps the queue lets start now; how many were started."""
-        slots = self.value("queue.parallel") - len(set(self.busy) | self.flying)
+        slots = self.value("queue.parallel") - sum(1 for r in set(self.busy) | self.flying if self.takes_slot(r))
         allowed = self.may_start() and self.moved_to is None
         for reference in [r for r in self.woken if r in self.flying]:
             del self.woken[reference]       # its agent runs: the step would only wait
-        if slots <= 0:
-            return 0                        # no slot: nothing can start, and the woken tasks' journals need not be read again each pass
         entries = {}
         for reference in self.woken:
+            if slots <= 0 and self.takes_slot(reference):
+                continue                    # no slot: it cannot start, and its journal need not be read again each pass
             known = self.known[reference]
             engine = self.engine(known.repository)
             if engine is not None:
                 entries[reference] = self.journal(engine, known.ref).read()
         place = rank(self.owner_order(), sorted(self.known, key=self.sequence.get))
         started = 0
-        for reference in sorted(entries, key=lambda r: (not entries[r], place[r])):
+        for reference in sorted(entries, key=lambda r: self.sort_key(r, bool(entries[r]), place)):
             known = self.known[reference]
+            needs_slot = self.takes_slot(reference)
             if known.ended or gave_up(entries[reference]):
                 del self.woken[reference]
-            elif reference not in self.busy and slots > 0 and (allowed or run.unfinished(entries[reference])):
+            elif reference not in self.busy and (slots > 0 or not needs_slot) and (allowed or run.unfinished(entries[reference])):
                 if not entries[reference] and self.blocked(known):
                     del self.woken[reference]       # held back by its blockers: no slot; the poll wakes it when they change
                     continue
@@ -525,17 +569,19 @@ class Daemon:
                 future = self.pool.submit(self.step, self.cache[known.repository], known.ref)
                 future.add_done_callback(lambda _: self.kick.set())
                 self.busy[reference] = future
-                slots -= 1
+                slots -= needs_slot
                 started += 1
         return started
 
     def blocked(self, known):
         """Whether a task that has not begun is held back by its blockers (`facts.blocked`); logged as the wait it is."""
-        engine = self.engine(known.repository)
-        try:
-            held = run.read(engine, known.ref).blocked
-        except Exception:
-            return False        # not read: the step reads it again and fails or waits on its own
+        if known.read_at:
+            held = known.held       # what the poll's read of this reference found: not read again for each woken pass
+        else:
+            try:
+                held = run.read(self.engine(known.repository), known.ref).blocked
+            except Exception:
+                return False        # not read: the step reads it again and fails or waits on its own
         if held:
             self.log(f"{known.ref.text()}: wait {blocked_reason(held)}")
         return bool(held)
@@ -544,10 +590,13 @@ class Daemon:
         for reference, future in list(self.busy.items()):
             if future.done():
                 del self.busy[reference]
-                self.known[reference].quiet = False     # the step may have moved the facts: the next poll reads them
                 try:
-                    self.settle(reference, future.result())
+                    outcome = future.result()
+                    if outcome.result is not None:
+                        self.known[reference].quiet = False     # the step did something that may have moved the facts: the next poll reads them
+                    self.settle(reference, outcome)
                 except Exception as error:      # the step raised: not an outcome
+                    self.known[reference].quiet = False
                     self.failed(reference, error)
                 self.flush_chat(self.known[reference].ref)
         for reference, future in list(self.chatting.items()):
@@ -816,7 +865,7 @@ def task_rows(loaded, engines, state):
     """A row for each task of the trackers' queues and the journals that is not closed, in the owner's order."""
     found = {}
     for repository, engine in engines.items():
-        wanted = [refs.of_name(loaded, repository, str(number)) for number in queued_tasks(engine.tracker)[0]]
+        wanted = [ref for ref, _ in find(engine, create=False)]
         for name in (n for r, n in Journal.all(state) if r == repository):
             try:
                 ref = refs.of_name(loaded, repository, name)
@@ -844,7 +893,7 @@ def task_rows(loaded, engines, state):
 def render_tasks(rows):
     lines = []
     for row in rows:
-        lines += [f"{row.reference}  {row.title}", f"  step: {row.step}", f"  since: {row.since or '-'}",
+        lines += [f"{row.reference}  {row.title}", f"  workflow: {row.workflow}", f"  step: {row.step}", f"  since: {row.since or '-'}",
                   f"  last output: {row.last_output or 'none'}", f"  pr: {row.pr}"]
     return lines or ["no tasks"]
 
