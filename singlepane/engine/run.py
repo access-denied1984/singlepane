@@ -238,6 +238,11 @@ def host_open_pr(ctx, step):
     return Done("ok", head=pr.head)
 
 
+def merged_pr(number, pull):
+    """`data` of a merge entry: the PR's number and URL (the report reads them)."""
+    return {"pr": number, "pr_url": pull.url if pull is not None else None}
+
+
 def sync_pr_body(ctx):
     """A PR that is open gets its body written again when the text changed (a new head, checks, a review): once per text."""
     if ctx.facts.pr is None or ctx.facts.head is None or ctx.facts.task_closed \
@@ -258,11 +263,12 @@ def sync_pr_body(ctx):
 def host_merge(ctx, step):
     if ctx.facts.pr is None:
         return Aborted("there is no PR to merge")
+    pull = ctx.host.pr_for_branch(ctx.branch)           # read before the merge: its URL goes into the journal
     try:
         ctx.host.merge(ctx.facts.pr, ctx.facts.head)
     except StaleHead as error:                          # the head moved: the owner's yes no longer counts
         return Aborted(str(error))
-    return Done("ok", head=ctx.facts.head)
+    return Done("ok", merged_pr(ctx.facts.pr, pull), head=ctx.facts.head)
 
 
 def host_retarget(ctx, step):
@@ -285,7 +291,7 @@ def host_recover(ctx, step, started):
     if step == "merge":
         pr = ctx.host.pr_for_branch(ctx.branch)
         if pr is not None and pr.state == "merged":
-            return Done("ok", head=pr.head, note=f"PR #{pr.number} is merged")
+            return Done("ok", merged_pr(pr.number, pr), head=pr.head, note=f"PR #{pr.number} is merged")
     return None
 
 
@@ -576,7 +582,11 @@ def pass_owner_yes(ctx):
 def ended(ctx, decision):
     """The task has ended: what the engine made for it is cleaned up, once (nothing to clean when it never worked on it)."""
     cleaned = any(e.get("step") == "cleanup" and e.get("result") == "ok" for e in ctx.entries)
-    if not ctx.entries or cleaned:
+    if not ctx.entries:
+        return Outcome(decision)
+    if not any("ended" in e for e in ctx.entries):          # the report reads it: once per task
+        ctx.journal.append({"ended": decision.reason, "source": "engine"})
+    if cleaned:
         return Outcome(decision)
     done = run_step(ctx, "cleanup")
     return Outcome(decision, done.result, done.note)

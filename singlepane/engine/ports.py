@@ -52,6 +52,23 @@ class Facts:
     blocked: tuple = ()         # what holds the task back: the open blockers with no open PR (numbers), or why they cannot be read (text)
 
 
+class NotifyError(Exception):
+    """A notification was not sent; the message says why. Nothing is marked sent."""
+
+
+@dataclass(frozen=True)
+class Tap:
+    qid: str
+    option: str
+    user: int
+
+
+class Notify(Protocol):
+    def send(self, item: dict, open_url: str) -> list[dict]: ...      # item: ItemJson; [{chat, message}] per owner; NotifyError when it fails
+    def taps(self, timeout: int) -> list[Tap]: ...                    # the owner's button taps; [] for an adapter without taps
+    def close(self, qid: str, sent: list[dict], text: str) -> None: ...   # remove the buttons of the messages `sent`, show `text`
+
+
 class Tracker(Protocol):
     def task(self, number: int) -> Task: ...
     def queue_candidates(self) -> list[Task]: ...

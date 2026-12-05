@@ -287,6 +287,29 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "via": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "none",
+            "bot",
+            "hermes"
+          ]
+        },
+        "notify": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "quiet_hours": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "max_age": {
           "type": "integer",
           "minimum": 1
@@ -308,6 +331,14 @@
       "additionalProperties": false,
       "properties": {
         "origin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "page": {
+          "type": "string",
+          "minLength": 1
+        },
+        "api_url": {
           "type": "string",
           "minLength": 1
         }

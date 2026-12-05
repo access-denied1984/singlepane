@@ -53,10 +53,11 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import api, chat, events, funnel, inbox, run, settings, watch
+from . import api, api_json, chat, events, funnel, inbox, notify, run, settings, watch
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
+from .ports import NotifyError
 
 UNIT = "singlepane-engine.service"
 GAVE_UP = "gave up"
@@ -268,7 +269,8 @@ class Known:
 
 class Daemon:
     def __init__(self, machine_file, *, state=None, connect=run.connect, step=run.step, pool=None, clock=time.time,
-                 now=datetime.now, log=print, load=settings.load, checkout=None, funnel_run=funnel.execute):
+                 now=datetime.now, log=print, load=settings.load, checkout=None, funnel_run=funnel.execute,
+                 notifier=None):
         self.machine_file, self.state, self.connect, self.step = Path(machine_file), state, connect, step
         self.pool = pool or ThreadPoolExecutor(max_workers=32)
         self.clock, self.now, self.log, self.load = clock, now, log, load
@@ -289,6 +291,11 @@ class Daemon:
         self.moved_to = None                        # the base head the code must be brought to: no new step starts
         self.failed_for = None                      # the base head the update was refused for (the entry is written once)
         self.exit_code = None
+        self.keep_notifier = notifier is not None   # a notifier handed in stays
+        self.notifier = notifier        # the Notify adapter of `telegram.via` (built on first use, again after a settings change)
+        self.sent = notify.Sent(state)
+        self.inbox_changed = True       # a journal changed (or the daemon just started): the open questions are looked at again
+        self.polled = False
 
     # settings
 
@@ -314,6 +321,9 @@ class Daemon:
             self.log(f"engine: the settings changed but are not valid, the old ones stay: {error}")
             return
         self.loaded, self.cache = loaded, {}
+        if self.notifier is not None and not self.keep_notifier:
+            self.notifier = None
+        self.inbox_changed = True
         self.log("settings changed: every task is woken")
         self.wake_all("settings changed")
 
@@ -647,6 +657,7 @@ class Daemon:
         if now >= self.next_poll:
             self.next_poll = now + self.value("daemon.poll_interval")
             self.poll()
+            self.inbox_changed = True
         if now >= self.next_safety:
             self.next_safety = now + self.value("daemon.safety_interval")
             self.wake_all("safety pass")
@@ -657,6 +668,30 @@ class Daemon:
             if not self.dispatch():
                 break
         self.update_code()
+        self.notify_owner()
+
+    def watched(self, batch):
+        """The event log watcher saw new journal lines (any process wrote them): look at the questions now, not at the next poll."""
+        self.inbox_changed = True
+        self.kick.set()
+
+    def still_open(self, qid):
+        reference, _, _ = qid.rpartition("@")
+        repository, number = split(reference)
+        return inbox.qid_of(reference, Journal(repository, number, self.state).read()) == qid
+
+    def notify_owner(self):
+        """After a tick that saw a journal change or a poll: tell the owner of the questions due (`notify.due`), once each."""
+        if not self.inbox_changed or not notify.ready(self.loaded):
+            return
+        self.inbox_changed = False
+        try:
+            if self.notifier is None:
+                self.notifier = notify.connect(self.loaded, self.log)
+            notify.run(self.loaded, self.notifier, self.sent, api_json.items(self.state, self.engines().get), self.now(),
+                       self.log, self.still_open)
+        except (NotifyError, OSError) as error:
+            self.log(f"engine: notifications: {error}")
 
     def reconcile_funnel(self):
         """Make the Tailscale Funnel what `funnel.enabled` says; a failing `tailscale` is logged, never stops the queue."""
@@ -672,7 +707,7 @@ class Daemon:
         log = events.Log(self.state, self.value("api.events_keep"))
         stopped = threading.Event()
         watcher = threading.Thread(target=watch.run, daemon=True, name="events", args=(
-            watch.Watcher(self.state), log, stopped, self.value("api.watch_interval"), self.log))
+            watch.Watcher(self.state), log, stopped, self.value("api.watch_interval"), self.log, self.watched))
         watcher.start()
         server = api.Server(self, self.loaded, log=log)
         try:

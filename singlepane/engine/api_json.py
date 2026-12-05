@@ -40,3 +40,18 @@ def detail(engine, number, entries, step=None, pr=None):
 def queue(loaded, rows):
     return {"mode": loaded.value("queue.mode"), "parallel": loaded.value("queue.parallel"),
             "order": [row.reference for row in rows], "tasks": [task(row) for row in rows]}
+
+
+def items(state, engine_of):
+    """The `ItemJson`s of every open question of a task under `state` (`engine_of(repository)`: its engine, None to skip)."""
+    from . import inbox         # the inbox imports run, which is no business of the shapes above
+    from .journal import Journal
+    out = []
+    for found in inbox.listing(state, engine_of):
+        if found.number == 0:       # the daemon's own notice: no task to answer
+            continue
+        repository = found.reference.rpartition("#")[0]
+        qid = inbox.qid_of(found.reference, Journal(repository, found.number, state).read())
+        if qid:
+            out.append(item(found, qid))
+    return out
