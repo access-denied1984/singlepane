@@ -609,6 +609,14 @@
         },
         "wait_for_blockers": {
           "type": "boolean"
+        },
+        "pr_body": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pr_body_check_lines": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
@@ -684,6 +692,14 @@
               "command",
               "both"
             ]
+          },
+          "pr_body": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pr_body_check_lines": {
+            "type": "integer",
+            "minimum": 1
           },
           "status_prefix": {
             "type": "string",

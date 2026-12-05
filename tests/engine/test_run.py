@@ -39,6 +39,7 @@ class World:
         self.cleanups = 0
         self.close_reasons = []
         self.branch, self.opened = "feat/sp-7/calc-add-power", None
+        self.edits = []
 
     def pr(self, branch):
         if self.pr_number is None:
@@ -87,6 +88,10 @@ class Host:
         if self.w.crash == "open_pr":
             raise Crash()
         return self.w.pr(branch)
+
+    def edit_pr(self, pr, body):
+        self.w.edits.append((pr, body))
+        return True
 
     def merge(self, pr, head):
         if self.w.crash == "stale":
@@ -616,3 +621,56 @@ def test_a_command_the_settings_do_not_name_is_refused(tmp_path):
     to_checks(engine)
     outcome = engine_step(engine)
     assert outcome.result is None and "check" in outcome.note
+
+
+# ---- the PR body carries the summary, the checks and the review
+
+BODY_SCRIPT = {"worker": [("done", {"summary": "added power()"})],
+               "reviewer": [("go", {"findings": [{"severity": "nit", "category": "style", "file": "calc.py", "line": 3,
+                                                  "quote": "q", "summary": "rename x", "rule_ref": None,
+                                                  "counterexample": None, "failure_scenario": None}]})]}
+
+
+def test_the_open_pr_body_is_the_template_filled_from_the_journal(tmp_path):
+    world, agent, engine = build(tmp_path, BODY_SCRIPT)
+    drive(engine, 9)
+    assert world.opened[1] == ("added power()\n\n## Checks\npassed\n\n## Review\ngo\n- nit: rename x (calc.py:3)\n\n"
+                               "Task: https://t/7\nCloses #7\n")
+
+
+def test_a_field_with_nothing_to_say_reads_none_and_leaves_no_placeholder():
+    from singlepane.engine import pr_body
+    task = Task(7, "t", "open", "queue", "https://t/7", "")
+    body = pr_body.render(LOADED.value("repository_defaults.pr_body"), [], "h", task, "", 20)
+    assert body == "none\n\n## Checks\nnone\n\n## Review\nnone\n\nTask: https://t/7\n"
+    assert "{" not in body
+
+
+def test_the_checks_field_carries_the_command_and_only_the_last_lines_of_its_tail():
+    from singlepane.engine import pr_body
+    entries = [{"step": "checks", "result": "failed", "head": "h",
+                "data": {"command": "pytest", "exit": 1, "tail": "\n".join(f"line {i}" for i in range(10))}}]
+    text = pr_body.checks_of(entries, "h", 3)
+    assert text == "`pytest`: failed (exit 1)\n```\nline 7\nline 8\nline 9\n```"
+
+
+def test_a_new_head_writes_the_body_once_and_the_same_text_is_not_written_again(tmp_path):
+    world, agent, engine = build(tmp_path, {**BODY_SCRIPT, "reviewer": BODY_SCRIPT["reviewer"] * 2})
+    drive(engine, 9)
+    engine_step(engine)
+    assert world.edits == []                                        # the body the PR was opened with is not written again
+    world.remote[world.branch] = "c9"                               # a new head: its checks and review are not in yet
+    engine_step(engine)
+    assert len(world.edits) == 1 and world.edits[0][0] == 12
+    assert "## Checks\nnone" in world.edits[0][1] and "## Review\nnone" in world.edits[0][1]
+    engine_step(engine)
+    assert len(world.edits) == 1
+
+
+def test_a_forbidden_word_in_the_body_refuses_the_write(tmp_path):
+    from singlepane.engine import guard
+    world, agent, engine = build(tmp_path, {"worker": [("done", {"summary": "see secretword"})], "reviewer": [("go", {})]})
+    guard.protect(engine, lambda: ["secretword"])
+    drive(engine, 9)
+    entries = journal(tmp_path).read()
+    assert world.opened is None and any(e.get("aborted") == "open PR" for e in entries)
