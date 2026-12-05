@@ -20,6 +20,13 @@ class Host:
     def open_prs(self): return [p for p in self.prs.values() if p.state == "open"]
     def pr(self, number): return self.prs[number]
     def reviews_by(self, number, me): return self.reviews
+    def threads(self, number): return []
+
+
+class Git:
+    def commit(self, branch): return "c0"
+    def base_ahead(self, branch, base=None): return 0
+    def conflict(self, branch): return False
 
 
 def engine_of(tmp_path, host, text=""):
@@ -27,7 +34,7 @@ def engine_of(tmp_path, host, text=""):
     folder.mkdir(parents=True)
     (folder / "engine.toml").write_text(text)
     loaded = settings.load(None, machine_file=folder / "machine.toml")
-    return run.Engine(loaded, REPOSITORY, None, host, None, None, state=tmp_path / "state")
+    return run.Engine(loaded, REPOSITORY, None, host, Git(), None, state=tmp_path / "state")
 
 
 def found(engine):

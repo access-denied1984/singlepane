@@ -69,6 +69,7 @@ def _text(machine=False, enum=()):
 
 EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
+PR_COMMENTS_ON = ("engine", "mine")
 
 # `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
 ADAPTER = Table({
@@ -208,6 +209,7 @@ SPEC = Table({
         "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
         "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),      # the last lines of the checks output the PR body carries
+        "pr_comments_on": _text(enum=PR_COMMENTS_ON),       # whose PRs the source `our PRs` finds: engine = those of branches a task of the engine works on | mine = every open PR by the user
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
@@ -230,6 +232,7 @@ SPEC = Table({
         "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
         "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),
+        "pr_comments_on": _text(enum=PR_COMMENTS_ON),
         "status_prefix": _text(),
         "branch": _text(),
         "folder": _text(),
