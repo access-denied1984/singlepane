@@ -184,9 +184,11 @@ def test_the_inbox_lists_the_asks_of_every_task_in_the_journal(tmp_path):
     assert [i.reference for i in items] == [f"{REPOSITORY}#{NUMBER}"]
 
 
-def test_chat_resumes_the_session_of_the_last_role_under_its_profile(tmp_path):
+def test_chat_resumes_the_session_of_the_last_role_with_the_chosen_adapter(tmp_path):
     world, agent, engine = at_round_limit(tmp_path)
     workers = [m["handle"] for m in agent.started if m["role"] == "reviewer"]
+    assert inbox.chat_argv(engine, NUMBER) == ["claude", "--resume", "s-" + workers[-1]]
+    engine.loaded.values["agent.adapter"] = ("hermes", "machine")          # Hermes: under the profile of the provider
     assert inbox.chat_argv(engine, NUMBER) == ["hermes", "-p", "claude", "--resume", "s-" + workers[-1]]
 
 

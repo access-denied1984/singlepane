@@ -1,0 +1,5 @@
+{"type": "system", "subtype": "init", "session_id": "4a0839da-7fc3-4761-99f1-5403e0a68758", "model": "claude-sonnet-5-5", "cwd": "/work/folder"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01TUWT25yvFtU4fts99Za4k5", "name": "Bash", "input": {"command": "mkdir -p .singlepane && printf '%s' '{\"verdict\": \"go\", \"data\": {\"note\": \"recorded\"}}' > .singlepane/result.json && cat .singlepane/result.json"}, "caller": {"type": "direct"}}]}, "session_id": "4a0839da-7fc3-4761-99f1-5403e0a68758"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "toolu_01TUWT25yvFtU4fts99Za4k5", "type": "tool_result", "content": "{\"verdict\": \"go\", \"data\": {\"note\": \"recorded\"}}", "is_error": false}]}, "session_id": "4a0839da-7fc3-4761-99f1-5403e0a68758"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}, "session_id": "4a0839da-7fc3-4761-99f1-5403e0a68758"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "Done.", "stop_reason": "end_turn", "session_id": "4a0839da-7fc3-4761-99f1-5403e0a68758"}
