@@ -26,3 +26,4 @@ added here first.
 | **repository handover** | a repository stops being served by the old singlepane code and starts being served by the new one | one repository at a time |
 | **comment thread** | the comments of a PR that belong together: a review thread on a line of the diff, or `conversation`, the PR's general comments; oldest comment first | `PRRT_kwDO…` with two comments |
 | **mention** | a comment on an issue, a PR or a PR diff that names `@<me>` as a whole name (not `@me-too`), written by someone else than me and not by a bot; its id is `issue-<comment id>` or `review-<comment id>` | `issue-7439819334` |
+| **round** | one run of a workflow over a reference, from its first step until it ends (`{ended, again}` in the journal); a workflow with `again_when` starts another when the fact it names is not the value the last round worked on and `starts_when` holds | a `pr comments` round fixes the comments that were new when it began |

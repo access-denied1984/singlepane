@@ -89,6 +89,9 @@ class Facts:
     conflict: bool = False      # the branch's worktree holds an unfinished base merge with conflicts
     wanted: str = ""            # the base the task should be on now: its blocker's branch while that has an open PR, else the repository's ("": not read)
     blocked: tuple = ()         # what holds the task back: the open blockers with no open PR (numbers), or why they cannot be read (text)
+    threads: tuple = ()         # Thread values of the PR's unresolved threads, all of them
+    needs_work: tuple = ()      # sorted (thread id, comment id, updated) of the comments needing work
+    commit: str | None = None   # the local HEAD of the reference's worktree (None without one)
 
     @property
     def checks_pending(self) -> bool:
@@ -148,6 +151,7 @@ class Git(Protocol):
     def branch(self, task: Task) -> str: ...                          # the name of the task's branch
     def folder(self, task: Task) -> str: ...                          # the folder of the task's worktree
     def prepare(self, task: Task, base: str | None = None) -> str: ...   # the folder of the task's worktree on its branch (started from `base`, default the repository's); created only when missing
+    def commit(self, branch: str) -> str | None: ...                  # the local HEAD of the branch's worktree; None without a worktree
     def base_ahead(self, branch: str, base: str | None = None) -> int: ...   # how many commits the base has that `branch` has not
     def merge_base(self, folder: str, base: str | None = None) -> str: ...   # merged | conflict (the conflict is left in the folder for an agent)
     def push(self, folder: str, expected_remote_head: str | None) -> bool: ...   # never forces; RemoteMoved when the remote head differs
@@ -190,4 +194,5 @@ def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, 
                  pr=pr.number if pr else None, checks=host.checks(head) if head and host_checks else "none",
                  closed=task.state == "closed",
                  base_ahead=git.base_ahead(branch, own) if git and branch else 0,
-                 conflict=git.conflict(branch) if git and branch else False, wanted=wanted, blocked=blocked)
+                 conflict=git.conflict(branch) if git and branch else False, wanted=wanted, blocked=blocked,
+                 commit=git.commit(branch) if git and branch else None)

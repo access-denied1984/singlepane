@@ -110,6 +110,7 @@ class Git:
     def cleanup(self, task): pass
     def outgoing(self, folder, expected_remote_head): return []
     def base_ahead(self, branch, base=None): return self.w.ahead.get((branch, base), 0)
+    def commit(self, branch): return f"local-{branch}"
 
     def prepare(self, task, base=None):
         self.w.prepared.append((task.number, base))
@@ -258,7 +259,7 @@ def e(step, result, head=None, source="role", **extra):
     return {"step": step, "result": result, "head": head, "source": source, **extra}
 
 
-EARLY = [e("take task", "ok"), e("branch", "ok"), e("merge base", "ok"), e("worker", "done", "h1")]
+EARLY = [e("take task", "ok"), e("branch", "ok"), e("merge base", "ok"), e("worker", "done", "h1"), e("push", "ok", "h1")]
 CHECKED = EARLY + [e("reviewer", "go", "h1"), e("checks", "passed", "h1"), e("open PR", "ok", "h1")]
 SPLIT = e("worker", "split", "h1", data={"tasks": ["a", "b"]})
 

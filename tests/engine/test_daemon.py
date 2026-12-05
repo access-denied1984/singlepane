@@ -115,6 +115,7 @@ class FakeGit:
 
     def branch(self, task): return f"feat/sp-{task.number}/x"
     def base_ahead(self, branch, base=None): return self.ahead
+    def commit(self, branch): return None
     def conflict(self, branch): return False
 
 
