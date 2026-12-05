@@ -132,6 +132,8 @@ class Ctx:
         return template.format(id=self.ref.id) if template else self.ref.name()
 
     def fresh_head(self):
+        if self.branch is None:         # a reference with no branch of its own (a PR to review): the head the facts read
+            return self.facts.head
         pr = self.host.pr_for_branch(self.branch)
         return pr.head if pr else self.host.branch_head(self.branch)
 
@@ -147,6 +149,7 @@ TRACKER = {"take task": "taken", "task status: done": "done"}      # step -> the
 KEPT = "kept"       # the result of `cleanup` when another reference still uses the worktree
 TAKEN, RELEASED = "taken", "released"       # `{branch, run}`: a reference running on a branch, and giving it back
 PR_BODY = "pr_body"         # a journal entry `{pr_body: <digest of the text>, head}`: the body the PR has had since its last write
+REVIEW_CHECKOUT = "review checkout"
 CLOSE = "close task"        # closes the merged task in the tracker, with the reason of the setting `close_reason`
 
 
@@ -183,6 +186,8 @@ def workspace(ctx):
     """The folder of the reference's worktree, made when missing: a task's by its folder setting, any other reference's by its workflow's."""
     if ctx.task is not None:
         return ctx.git.prepare(ctx.task, ctx.facts.base)
+    if ctx.branch is None:      # a PR of somebody else: a detached worktree at exactly the head the facts read
+        return ctx.git.checkout_commit(f"pull/{ctx.facts.pr}/head", ctx.facts.head, ctx.folder_name())
     return ctx.git.worktree(ctx.branch, ctx.folder_name(), f"{ctx.loaded.repository_value(ctx.engine.repository, 'remote')}/{ctx.facts.base}")
 
 
@@ -241,6 +246,15 @@ def git_push(ctx, step):
     return Done("ok", {"commit": commit}, head=commit)
 
 
+def git_review_checkout(ctx, step):
+    """The detached worktree of the PR at the head the facts read; the round's head for the review and its post."""
+    try:
+        workspace(ctx)
+    except ValueError as error:         # the head moved on before it was fetched: the next step reads the new one
+        return Aborted(str(error))
+    return Done("ok", head=ctx.facts.head)
+
+
 def git_cleanup(ctx, step):
     if ctx.task is not None:
         ctx.git.cleanup(ctx.task)
@@ -249,7 +263,7 @@ def git_cleanup(ctx, step):
     return Done("ok")
 
 
-GIT = {"branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup}
+GIT = {"review checkout": git_review_checkout, "branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup}
 
 
 def git_run(ctx, step):
@@ -365,7 +379,41 @@ def host_retarget(ctx, step):
     return Done("ok", head=ctx.facts.head)
 
 
-HOST = {"checks": host_checks, "open PR": host_open_pr, "merge": host_merge, RETARGET_STEP: host_retarget}
+def consumed(ctx, field):
+    """`field` of `data` of the round's last role entry that has it, else None."""
+    return next(((e.get("data") or {})[field] for e in reversed(ctx.round) if e.get("step") in ctx.loaded.names("roles")
+                 and (e.get("data") or {}).get(field)), None)
+
+
+def target_head(ctx, step):
+    """The head a write of the round is made for: the one the listed ask approved, else the one the round's checkout read."""
+    answer = approval(ctx, step)
+    if answer is not None:
+        return answer.get("head")
+    checked = next((e for e in reversed(ctx.round) if e.get("step") == REVIEW_CHECKOUT and e.get("result") == "ok"), None)
+    return checked.get("head") if checked else None
+
+
+def marker_of(ctx, step, number=0):
+    """The line every review and reply ends with: how an uncertain earlier write is found again (the round counts the `ended` entries)."""
+    return f"<!-- singlepane {ctx.ref.text()} {step} {sum('ended' in e for e in ctx.entries)} {number} -->"
+
+
+def host_post_review(ctx, step):
+    """The drafted review, posted for the head of the round only: the PR is read right before, a closed one or another head posts nothing."""
+    pull = ctx.host.pr(ctx.facts.pr)
+    if pull.state != "open":
+        return Done("closed", head=ctx.facts.head)
+    if pull.head != target_head(ctx, step):
+        return Done("stale", {"head": pull.head}, head=ctx.facts.head)
+    try:
+        review = ctx.host.post_review(ctx.facts.pr, pull.head, consumed(ctx, STEPS[step].consumes), marker_of(ctx, step))
+    except ValueError as error:         # the draft is not a valid review: nothing was called
+        return Aborted(str(error))
+    return Done("ok", {"review": review}, head=pull.head)
+
+
+HOST = {"post review": host_post_review, "checks": host_checks, "open PR": host_open_pr, "merge": host_merge, RETARGET_STEP: host_retarget}
 
 
 def host_run(ctx, step):
@@ -377,6 +425,10 @@ def host_recover(ctx, step, started):
         return command_recover(ctx, step, started)
     if step == "open PR" and ctx.facts.pr is not None:
         return Done("ok", head=ctx.facts.head, note=f"found PR #{ctx.facts.pr}")
+    if step == "post review":
+        marker = marker_of(ctx, step)
+        mine = next((r for r in ctx.host.reviews_by(ctx.facts.pr, ctx.host.me()) if marker in r["body"]), None)
+        return Done("ok", {"review": str(mine["id"])}, head=mine["commit"], note="found the review") if mine else None
     if step == "merge":
         pr = ctx.host.pr_for_branch(ctx.branch)
         if pr is not None and pr.state == "merged":
@@ -397,6 +449,16 @@ def question(ctx, step, options, source="engine", **more):
         if {key: last.get(key) for key in entry} == entry and not any("step" in e for e in ctx.entries[asked[-1] + 1:]):
             return
     ctx.journal.append({**entry, "source": source})
+
+
+def shown(ctx, step):
+    """What the owner is shown with the question of `step`: the draft it approves (its event, body and number of comments)."""
+    field = ctx.workflow.spec(step).consumes
+    draft = consumed(ctx, field) if field else None
+    if not isinstance(draft, dict):
+        return {}
+    count = len(draft.get("comments") or ())
+    return {"shows": f"{draft.get('event')}: {draft.get('body')} ({count} comment{'' if count == 1 else 's'})"}
 
 
 def ask_run(ctx, step):
@@ -420,6 +482,7 @@ When you have finished, write the file {result} in the folder (create .singlepan
 MERGE = ("The worktree holds an unfinished merge of the base with conflicts: resolve it. Edit the conflicting files so the "
          "task's change and the base's both stay, `git add` them and commit the merge (`git commit --no-edit`); do not "
          "abort the merge. ")
+DETACHED = "(none: a detached checkout of the PR's head)"
 WORKS = "Commit your work in the folder; do not push it and do not touch the tracker."
 READS = "Change nothing: the change is the commits of the branch against the base (git diff {remote}/{base}...HEAD)."
 
@@ -448,7 +511,7 @@ def role_prompt(ctx, role, folder):
     writes = loaded.value(f"roles.{role}.writes_code")
     work = ((MERGE if ctx.facts.conflict else "") + WORKS if writes else READS).format(**words)
     return PROMPT.format(brief=probe.brief_text(role, loaded), about=ctx.works.describe(ctx.engine, ctx.facts),
-                         folder=folder, branch=ctx.branch, work=work, history=history(ctx.entries, role),
+                         folder=folder, branch=ctx.branch or DETACHED, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
                          skills=skills.connect(loaded).prompt(role_skills(loaded, role)),
                          split=SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "", **words)
@@ -487,7 +550,7 @@ def keep_result_out_of_git(folder):
 def role_run(ctx, step):
     folder = workspace(ctx)
     keep_result_out_of_git(folder)
-    remote = ctx.host.branch_head(ctx.branch)
+    remote = ctx.host.branch_head(ctx.branch) if ctx.branch else None
     handle = uuid.uuid4().hex
     ctx.journal.append({"started": step, "handle": handle, "model": ctx.model, "folder": folder, "remote": remote,
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine"})        # known before the agent exists
@@ -523,6 +586,9 @@ KINDS = {
 STEPS = {      # the only place step names live in code; a role is no entry (its kind is `role`)
     "take task": StepSpec("tracker"),
     "branch": StepSpec("git"),
+    REVIEW_CHECKOUT: StepSpec("git"),
+    "owner yes on review": StepSpec("ask", consumes="draft"),
+    "post review": StepSpec("codehost", approved_by="owner yes on review", consumes="draft"),
     "merge base": StepSpec("git", redo_while="base_ahead", until="merge"),
     "push": StepSpec("git", approved_by="owner yes on push"),
     "owner yes on push": StepSpec("ask"),
@@ -736,7 +802,7 @@ def step(engine, ref):
         if isinstance(decision, (Ask, Wait)):
             options = decision.options if isinstance(decision, Ask) else {}
             if isinstance(decision, Ask) or workflow.spec(decision.step).kind == "ask":
-                question(ctx, decision.step, options)
+                question(ctx, decision.step, options, **shown(ctx, decision.step))
             if isinstance(decision, Ask) or workflow.spec(decision.step).kind == "ask" or waiting(workflow, decision):
                 release_branch(ctx)
             note = "options: " + ", ".join(options) if options else ""

@@ -1,4 +1,7 @@
 """`pr review` (C11, C13): the source `PRs to review` and the facts of a PR somebody else wrote."""
+import subprocess
+from pathlib import Path
+
 from singlepane.engine import ports, refs, run, settings
 from singlepane.engine.decide import End, Step, Workflow, decide
 from singlepane.engine.works_on import SOURCES, WORKS_ON
@@ -105,3 +108,262 @@ def test_a_reviewed_head_starts_no_round_with_starts_when_unreviewed(tmp_path):
     assert isinstance(decide(workflow_of(engine), facts_of(engine), []), End)
     off = engine_of(tmp_path / "off", host, steps + 'starts_when = ""\n')
     assert decide(workflow_of(off), facts_of(off), []) == Step("worker")
+
+
+# ---- the workflow: review checkout -> pr reviewer -> owner yes on review -> post review
+
+import pytest
+
+from singlepane.engine import inbox, providers
+from singlepane.engine.agent import FINISHED, UNKNOWN
+from singlepane.engine.decide import Ask, End, Wait
+from singlepane.engine.inbox import AnswerError
+from singlepane.engine.journal import Journal
+
+NEW = "b" * 40
+DRAFT = {"event": "REQUEST_CHANGES", "body": "the loop never ends", "comments": [{"path": "a.py", "line": 3, "body": "off by one"},
+                                                                                     {"path": "b.py", "line": 9, "body": "unused"}]}
+
+
+class Crash(BaseException):
+    """The engine process dies here."""
+
+
+class World:
+    def __init__(self, tmp_path, head=HEAD):
+        self.tmp, self.pull, self.posted, self.reviews = tmp_path, pr(8, head=head), [], []
+        self.checkouts, self.removed, self.crash_after_post = [], [], False
+        self.reads, self.armed, self.moves_to = 0, None, None
+
+    def arm(self, head, reads=1):
+        """The head moves on at the read of the PR after the next `reads` ones (the step's own facts are one)."""
+        self.armed, self.moves_to = self.reads + reads, head
+
+    def move(self, head, state=None):
+        from dataclasses import replace
+        self.pull = replace(self.pull, head=head, state=state or self.pull.state)
+
+
+class ReviewHost:
+    def __init__(self, world): self.w = world
+    def me(self): return "me"
+    def open_prs(self): return [self.w.pull]
+    def reviews_by(self, number, me): return list(self.w.reviews)
+
+    def pr(self, number):
+        self.w.reads += 1
+        if self.w.armed is not None and self.w.reads > self.w.armed:
+            self.w.move(self.w.moves_to)
+            self.w.armed = None
+        return self.w.pull
+
+    def branch_head(self, branch): raise AssertionError("a review has no branch")
+
+    def post_review(self, number, head, draft, marker):
+        found = next((r for r in self.w.reviews if marker in r["body"]), None)
+        if found:
+            return found["id"]
+        self.w.posted.append((number, head, draft, marker))
+        self.w.reviews.append({"id": str(len(self.w.posted)), "commit": head, "body": f"{draft['body']}\n\n{marker}", "state": "COMMENTED"})
+        if self.w.crash_after_post:
+            raise Crash()
+        return str(len(self.w.posted))
+
+
+class ReviewGit:
+    def __init__(self, world): self.w = world
+    def commit(self, branch): return None
+
+    def checkout_commit(self, fetch_ref, commit, folder):
+        self.w.checkouts.append((fetch_ref, commit, folder))
+        path = self.w.tmp / "wt" / folder
+        path.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        return str(path)
+
+    def remove(self, branch, folder): self.w.removed.append((branch, folder))
+
+
+class ReviewAgent:
+    """`pr reviewer` answers from a script of (verdict, data); each run is finished at once."""
+
+    def __init__(self, script):
+        self.script, self.done, self.started = list(script), {}, []
+
+    def start(self, role, model, folder, prompt, effort="medium", handle=None):
+        verdict, data = self.script.pop(0)
+        self.started.append({"role": role, "folder": folder, "prompt": prompt})
+        self.done[handle] = {"verdict": verdict, "data": data, "session": "s"}
+        return handle
+
+    def poll(self, handle): return FINISHED if handle in self.done else UNKNOWN
+    def result(self, handle): return self.done[handle]
+
+
+def machine(tmp_path, text):
+    folder = tmp_path / "machine"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "engine.toml").write_text('[skills]\nadapter = "none"\n' + text)
+    return settings.load(None, machine_file=folder / "machine.toml")
+
+
+def build(tmp_path, script=((("draft", {"draft": DRAFT})),), text="", head=HEAD):
+    world = World(tmp_path, head)
+    agent = ReviewAgent(script)
+    engine = run.Engine(machine(tmp_path, text), REPOSITORY, None, ReviewHost(world), ReviewGit(world), agent, state=tmp_path / "state",
+                        choose=lambda role, loaded, now: providers.Pick("claude:sonnet"))
+    return world, agent, engine
+
+
+def ref_of(engine, number=8):
+    return refs.parse(engine.loaded, f"{REPOSITORY}#review-{number}")
+
+
+def go(engine, ref=None, limit=30):
+    """Steps until the reference waits, asks or ends; that decision."""
+    ref = ref or ref_of(engine)
+    for _ in range(limit):
+        decision = run.step(engine, ref).decision
+        if not isinstance(decision, Step):
+            return decision
+    raise AssertionError("the workflow does not settle")
+
+
+def entries(engine):
+    return Journal(REPOSITORY, ref_of(engine).name(), engine.state).read()
+
+
+def steps_of(engine):
+    return [(e["step"], e["result"]) for e in entries(engine) if "step" in e]
+
+
+def answer(engine, option, text=None):
+    inbox.answer(engine, ref_of(engine), option, text)
+
+
+def test_a_colleagues_pr_is_checked_out_detached_drafted_and_asked(tmp_path):
+    world, agent, engine = build(tmp_path)
+    decision = go(engine)
+    assert decision == Ask("owner yes on review", {}) or decision == Wait("owner yes on review")
+    assert set(world.checkouts) == {("pull/8/head", HEAD, "review-8")}
+    assert [s for s, _ in steps_of(engine)] == ["review checkout", "pr reviewer"]
+    assert agent.started[0]["folder"].endswith("review-8") and world.posted == []
+
+
+def test_the_inbox_shows_the_drafts_event_body_and_comment_count(tmp_path):
+    world, agent, engine = build(tmp_path)
+    go(engine)
+    item = inbox.find(engine, ref_of(engine))
+    assert item.step == "owner yes on review" and "yes" in item.options and "no" in item.options
+    assert "REQUEST_CHANGES" in item.output and "the loop never ends" in item.output and "2 comments" in item.output
+
+
+def test_yes_posts_the_review_at_that_head_and_records_its_id(tmp_path):
+    world, agent, engine = build(tmp_path)
+    go(engine)
+    answer(engine, "yes")
+    assert go(engine).reason == "done"
+    assert [(n, h, d) for n, h, d, _ in world.posted] == [(8, HEAD, DRAFT)]
+    post = [e for e in entries(engine) if e.get("step") == "post review"][0]
+    assert post["result"] == "ok" and post["data"]["review"] == "1" and post["head"] == HEAD
+    assert world.removed == [(None, "review-8")]
+
+
+def test_a_new_head_before_yes_is_refused_as_stale_and_a_new_draft_is_made(tmp_path):
+    world, agent, engine = build(tmp_path, script=[("draft", {"draft": DRAFT}), ("draft", {"draft": {**DRAFT, "body": "again"}})])
+    go(engine)
+    world.move(NEW)
+    with pytest.raises(AnswerError, match="stale: head changed"):
+        answer(engine, "yes")
+    assert inbox.find(engine, ref_of(engine)) is not None
+    decision = go(engine)
+    assert world.checkouts[-1] == ("pull/8/head", NEW, "review-8") and decision.step == "owner yes on review"
+    assert "again" in inbox.find(engine, ref_of(engine)).output
+    answer(engine, "yes")
+    go(engine)
+    assert [(h, d["body"]) for _, h, d, _ in world.posted] == [(NEW, "again")]
+
+
+def test_no_ends_the_round_the_same_head_is_not_reviewed_again_a_new_head_starts_a_round(tmp_path):
+    world, agent, engine = build(tmp_path, script=[("draft", {"draft": DRAFT}), ("draft", {"draft": DRAFT})])
+    go(engine)
+    answer(engine, "no")
+    assert isinstance(go(engine), End) and len(agent.started) == 1 and world.posted == []
+    world.move(NEW)
+    assert go(engine).step == "owner yes on review" and len(agent.started) == 2
+
+
+def test_skip_posts_nothing_and_ends(tmp_path):
+    world, agent, engine = build(tmp_path, script=[("skip", {})])
+    assert isinstance(go(engine), End) and world.posted == []
+    assert isinstance(go(engine), End) and len(agent.started) == 1
+
+
+def test_a_crash_after_an_uncertain_post_posts_no_second_review(tmp_path):
+    world, agent, engine = build(tmp_path)
+    go(engine)
+    world.crash_after_post = True
+    with pytest.raises(Crash):
+        answer(engine, "yes")
+    world.crash_after_post = False
+    assert go(engine).reason == "done"
+    assert len(world.posted) == 1
+    assert [e for e in entries(engine) if e.get("step") == "post review"][-1]["data"]["review"] == "1"
+
+
+def test_a_new_head_after_post_review_and_before_ended_starts_the_next_round(tmp_path):
+    world, agent, engine = build(tmp_path, script=[("draft", {"draft": DRAFT}), ("draft", {"draft": DRAFT})])
+    go(engine)
+    answer(engine, "yes")                                  # the post is made; the round has not ended yet
+    assert len(world.posted) == 1 and "ended" not in {k for e in entries(engine) for k in e}
+    world.move(NEW)
+    assert isinstance(go(engine), End)                     # the round ends on the head it worked on...
+    assert go(engine).step == "owner yes on review"        # ...and the next step starts the round for the new one
+    assert [e["again"] for e in entries(engine) if "ended" in e] == [HEAD] and len(agent.started) == 2
+
+
+NO_ASK = '[workflows."pr review"]\nsteps = ["review checkout", "pr reviewer", "post review"]\n'
+
+
+def test_without_the_ask_the_review_is_posted_without_asking(tmp_path):
+    world, agent, engine = build(tmp_path, text=NO_ASK)
+    assert go(engine).reason == "done"
+    assert [h for _, h, _, _ in world.posted] == [HEAD]
+
+
+def test_without_the_ask_a_head_change_just_before_the_post_is_stale_and_posts_nothing(tmp_path):
+    world, agent, engine = build(tmp_path, text=NO_ASK, script=[("draft", {"draft": DRAFT}), ("skip", {})])
+    for _ in range(3):
+        run.step(engine, ref_of(engine))
+    world.arm(NEW)
+    run.step(engine, ref_of(engine))                       # the post: the PR is read again and has moved
+    assert world.posted == [] and steps_of(engine)[-1] == ("post review", "stale")
+    assert go(engine).__class__.__name__ == "End" and world.checkouts[-1][1] == NEW
+
+
+def test_the_head_moving_between_yes_and_the_post_is_stale_and_goes_to_the_reviewer(tmp_path):
+    world, agent, engine = build(tmp_path, script=[("draft", {"draft": DRAFT}), ("draft", {"draft": DRAFT})])
+    go(engine)
+    world.arm(NEW, 2)                                      # the answer's own check and the step's facts read the PR first
+    answer(engine, "yes")
+    assert world.posted == [] and steps_of(engine)[-1] == ("post review", "stale")
+    assert go(engine).step == "owner yes on review" and len(agent.started) == 2 and world.checkouts[-1][1] == NEW
+
+
+def test_a_closed_pr_is_not_reviewed_and_nothing_is_posted(tmp_path):
+    world, agent, engine = build(tmp_path, text=NO_ASK, script=[("draft", {"draft": DRAFT})])
+    for _ in range(3):
+        run.step(engine, ref_of(engine))
+    world.arm(HEAD)
+    world.move(HEAD, state="closed")
+    assert go(engine).__class__.__name__ == "End" and world.posted == []
+
+
+def test_the_shipped_workflow_and_role_are_in_the_settings():
+    loaded = settings.load(None, machine_file=Path("/nonexistent/machine.toml"))
+    assert loaded.value("workflows.pr review.steps") == ["review checkout", "pr reviewer", "owner yes on review", "post review"]
+    assert loaded.table("workflows.pr review.per") == {"head": ["review checkout", "pr reviewer", "owner yes on review", "post review"]}
+    assert (loaded.value("workflows.pr review.again_when"), loaded.value("workflows.pr review.starts_when")) == ("head", "unreviewed")
+    assert loaded.value("roles.pr reviewer.verdicts") == ["draft", "skip"] and loaded.value("roles.pr reviewer.writes_code") is False
+    assert "pr review" in loaded.repository_value("o/r", "workflows")
+    assert run.STEPS["post review"].approved_by == "owner yes on review"

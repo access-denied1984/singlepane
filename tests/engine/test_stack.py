@@ -82,6 +82,8 @@ class Host:
     def branch_head(self, branch): return self.w.remote.get(branch)
     def default_branch(self): return "main"
     def checks(self, head): return "passed"
+    def me(self): return "me"
+    def open_prs(self): return []      # no colleague's PR: the shipped `pr review` finds nothing
 
     def open_pr(self, branch, base, title, body):
         self.w.prs[branch] = Pr(len(self.w.prs) + 10, "open", self.w.remote[branch], base, branch, "https://pr")

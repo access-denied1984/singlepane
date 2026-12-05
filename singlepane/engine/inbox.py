@@ -133,7 +133,7 @@ def item_of(engine, ref, entries):
     branch = run.works_on_of(engine, ref).branch(engine, facts)
     pr = engine.host.pr_for_branch(branch) if branch else None
     return Item(ref.text(), ref.id, facts.title, asked["asked"],
-                options_of(engine, ref, asked), pr.url if pr else None, last_output(engine, entries),
+                options_of(engine, ref, asked), pr.url if pr else None, asked.get("shows") or last_output(engine, entries),
                 asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
 
 
