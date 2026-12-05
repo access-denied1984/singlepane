@@ -105,7 +105,7 @@ only when that value changed and `starts_when` (`needs_work`, `unreviewed`) is t
 comment in it is new or edited since the engine last handled it; bots and your own comments, including the engine's replies,
 never count. `per.<fact>` lists the steps whose result counts only for the value the fact had then: `head` (PR head),
 `commit` (local HEAD), `threads`. `waits = {merge = "needs_work"}` keeps the task's merge back while threads need work
-(`merge_waits_for_threads`). `on` maps `"<step>: <result>"` (or `base conflict`, `round limit`) to a step, `end`, or an ask.
+(`merge_waits_for_threads`). `on` maps `"<step>: <result>"` (or `base conflict`, `round limit`; `base conflict: round limit` asks after `conflict_rounds` base conflicts in a row, which use up no role's rounds) to a step, `end`, or an ask.
 Two references on one branch take turns: a reference waits (`branch busy`) while another runs on it, and the worktree is
 removed only when the last reference that keeps it ends its round.
 

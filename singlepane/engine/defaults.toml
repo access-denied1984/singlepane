@@ -179,6 +179,7 @@ rounds = 3
 prefix = ""                                  # its references are bare numbers: `owner/name#12`; another workflow's start with its own prefix, e.g. `pr-`
 id_pattern = "[1-9][0-9]*"                   # what follows the prefix: the task's number
 works_on = "task"                            # the registry entry its references are read through (how facts are read, what a role is told)
+conflict_rounds = 5                          # base conflicts resolved in a row before the owner is asked; they use up none of the role's rounds
 starts_from = "tracker queue"                # where its references come from: a source that yields what it works on
 starts_from_now = false                      # true: only what is newer than the daemon's first poll of this workflow (a starting point kept in journal 0)
 takes_slot = true                            # false: its steps run whatever `queue.parallel` says and take none of its slots
@@ -237,6 +238,7 @@ head = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
 "push: moved" = "worker"                    # the remote branch moved on: the worker sees what is there
 "push: changed" = "worker"                  # the worktree moved on after the owner's yes for the push
 "base conflict" = "worker"                  # the worker resolves the merge left in the worktree; then merge base goes on
+"base conflict: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 "reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
 "owner yes on merge: no" = "worker"          # the owner's text reaches the worker with what the journal holds since it last ran
 "owner yes on merge: stop" = "end"
@@ -253,6 +255,7 @@ starts_from = "our PRs"                      # the open PRs found through `pr_co
 folder = "pr-{id}"                           # the worktree of a PR whose branch has none yet
 steps = ["pr branch", "merge base", "fixer", "reviewer", "checks", "owner yes on push", "push", "owner yes on reply", "reply in threads"]
 checks_from = "command"                      # the checks run on the local commit before the approval
+conflict_rounds = 5
 again_when = "threads"                       # a round that ended on other comments than the ones now starts again
 starts_when = "needs_work"                   # a round starts only while a comment needs work
 
@@ -273,6 +276,7 @@ threads = ["fixer", "reviewer", "checks", "owner yes on push", "push", "owner ye
 "reviewer: no_go" = "fixer"
 "checks: failed" = "fixer"
 "base conflict" = "fixer"
+"base conflict: round limit" = { ask = { "one more round" = "fixer", "stop" = "end" } }
 "push: moved" = "fixer"
 "push: changed" = "fixer"
 "owner yes on push: no" = "fixer"

@@ -34,6 +34,7 @@ ENGINE_OWN = {
 
 EVENTS = {"base conflict": "conflict", "round limit": None}      # event -> the Facts attribute that raises it
 CONFLICT, LIMIT = tuple(EVENTS)
+MERGE_BASE = "merge base"      # the engine step whose aborted run is a base conflict
 
 THREADS_FACT = "needs_work"      # the Facts attribute `merge_waits_for_threads` switches: a `waits` entry naming it holds a step back for comment threads
 

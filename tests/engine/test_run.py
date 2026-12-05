@@ -512,16 +512,16 @@ def test_an_ordinary_worker_is_not_told_about_a_merge(tmp_path):
     assert "unfinished merge" not in agent.started[0]["prompt"]
 
 
-def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_workers_round_limit(tmp_path):
-    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "no"})] * 3})
+def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_conflict_round_limit(tmp_path):
+    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "no"})] * 5})
     world.merge_conflict = True
     drive(engine, 3)
-    for _ in range(3):
+    for _ in range(5):
         assert label(engine_step(engine)) == ("worker", "started")
         assert label(engine_step(engine)) == ("worker", "failed")
     asked = engine_step(engine)
-    assert asked.decision == Ask("worker: round limit", {"one more round": "worker", "stop": "end"})
-    assert len(agent.started) == 3                  # and no retry loop of the git step
+    assert asked.decision == Ask("base conflict: round limit", {"one more round": "worker", "stop": "end"})
+    assert len(agent.started) == 5                  # and no retry loop of the git step
 
 
 def merging_without_the_owner(tmp_path, script=SCRIPT):
