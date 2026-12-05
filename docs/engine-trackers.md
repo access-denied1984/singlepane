@@ -73,3 +73,68 @@ failing with a traceback.
 
 prints the task list, the task and its blockers. The probe wraps the tracker so that `set_status` is refused before it
 reaches the plugin.
+
+## The shipped workflows
+
+A workflow is a table `[workflows.<name>]` in the settings (shipped values: `singlepane/engine/defaults.toml`; every key:
+`settings.schema.json`). The engine knows no workflow or step by name: the steps, their order and what happens after each result
+are settings. A repository changes one key with `[repositories.<r>.workflows.<name>]`; a list or table value (`steps`,
+`per.head`, `on."<key>"`) replaces the whole value, an empty list is a value. The workflows a repository runs are
+`workflows` in `[repository_defaults]` or `[repositories.<r>]`.
+
+| Workflow | References | Works on | Starts from | Steps |
+|---|---|---|---|---|
+| `task` | `owner/name#12` | a task | the tracker's queue | take task, branch, merge base, worker, push, reviewer, checks, open PR, owner yes on merge, merge, task status: done, close task |
+| `pr comments` | `owner/name#pr-5` | my PR | `our PRs` | pr branch, merge base, fixer, reviewer, checks, owner yes on push, push, owner yes on reply, reply in threads |
+| `pr review` | `owner/name#review-5` | a colleague's PR | `PRs to review` | review checkout, pr reviewer, owner yes on review, post review |
+| `mention` | `owner/name#mention-issue-9` | a comment naming me | `mentions` | inbox entry |
+
+### Asking before a write
+
+Every write the new workflows make on your behalf stands behind its own ask step: `owner yes on push` before `push`,
+`owner yes on reply` before `reply in threads`, `owner yes on review` before `post review`. The yes counts for the head and the
+commit it was asked about: if the branch moved, the answer is refused as stale and the workflow asks again for the new one.
+Remove an ask step from `steps` and the write goes without asking; that is the whole setting. A reply, a review or a push is
+never made for another commit than the one approved, and a PR closed or merged meanwhile ends the round with nothing posted.
+The `task` workflow keeps its shipped steps: it pushes only the branch and PR it created itself and asks before `merge`.
+
+### Rounds
+
+`again_when` names what a finished round worked on (`threads` for `pr comments`, `head` for `pr review`); another round starts
+only when that value changed and `starts_when` (`needs_work`, `unreviewed`) is true. A thread needs work when someone else's
+comment in it is new or edited since the engine last handled it; bots and your own comments, including the engine's replies,
+never count. `per.<fact>` lists the steps whose result counts only for the value the fact had then: `head` (PR head),
+`commit` (local HEAD), `threads`. `waits = {merge = "needs_work"}` keeps the task's merge back while threads need work
+(`merge_waits_for_threads`). `on` maps `"<step>: <result>"` (or `base conflict`, `round limit`) to a step, `end`, or an ask.
+Two references on one branch take turns: a reference waits (`branch busy`) while another runs on it, and the worktree is
+removed only when the last reference that keeps it ends its round.
+
+### Settings to change
+
+| Setting | Shipped | Meaning |
+|---|---|---|
+| `workflows` | all four | the workflows run for a repository |
+| `pr_comments_on` | `engine` | `engine`: PRs of branches the engine works on; `mine`: every open PR by me |
+| `reply_template` | `{text}\n\n(commit {commit})` | the reply in a thread |
+| `merge_waits_for_threads` | true | the task's merge waits for threads that need work |
+| `review_authors` | `everyone` | whose PRs `pr review` takes, or a list of logins; a PR requesting my review is always taken |
+| `review_skip_drafts` | true | draft PRs are not reviewed |
+| `review_reviewed_by_owner_counts` | true | a head I reviewed by hand counts as reviewed |
+| `daemon.quiet_poll_interval` | 300 | threads of a PR are read again this often when its `updated_at` did not change |
+| `queue.workflow_order` | `pr comments`, `task`, `pr review` | the order woken references are stepped (machine-wide) |
+
+Per workflow: `starts_from_now` (only what is newer than the first poll; `mention`) and `takes_slot` (false: takes no
+`queue.parallel` slot; `mention`).
+
+### Roles
+
+`fixer` (`roles/fixer.md`) answers each thread in `data.replies` and changes code; `pr reviewer` (`roles/pr-reviewer.md`)
+returns a `draft` (`event`, `body`, `comments`) or `skip`. Change a role like any other: `[roles.<name>]` (model, effort,
+rounds, skills, prompt file).
+
+### Replace a workflow
+
+Copy its table into your settings under a new name or the same name, change `steps`, `passes`, `on` and `per` together
+(each step listed in `per` or `on` must be in `steps`), and add the name to `workflows`. Each workflow needs a unique
+`prefix` and `id_pattern`. The settings loader refuses an invalid workflow with a message naming the key.
+A file that still has `per_head` is refused with a message naming `per.head`.
