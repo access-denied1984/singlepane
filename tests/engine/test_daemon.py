@@ -16,10 +16,10 @@ import pytest
 from singlepane import cli
 from singlepane.engine import daemon, inbox, run, settings, works_on
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
-from singlepane.engine.decide import Wait, Step
+from singlepane.engine.decide import End, Wait, Step
 from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
-from singlepane.engine.ports import Task
+from singlepane.engine.ports import Facts, Task
 from singlepane.engine.run import Outcome
 
 REPOSITORY = "demo"
@@ -132,6 +132,7 @@ class Machine:
         self.calls, self.time = [], 1000.0
         self.clock_now = datetime(2026, 12, 4, 12, 0)
         self.behaviour = self.script
+        self.refs, self.by_ref = [], None       # the references stepped; a behaviour of the whole reference, when a test has one
 
     def set(self, text):
         self.engine_file.write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nengine = "new"\ntracker = "github:acme/demo"\n' + text)
@@ -144,7 +145,8 @@ class Machine:
     def step(self, engine, ref):
         number = int(ref.id)
         self.calls.append(number)
-        return self.behaviour(engine, number)
+        self.refs.append(ref.text())
+        return self.by_ref(engine, ref) if self.by_ref else self.behaviour(engine, number)
 
     def script(self, engine, number):
         """A task: a worker agent starts, runs, is recorded `done`; then the owner is waited for."""
@@ -821,3 +823,181 @@ def test_woken_tasks_waiting_for_a_slot_do_not_read_their_journals_each_pass(mac
         machine.time += 2
         found.tick()
     assert reads == [] and machine.calls == [1]
+
+
+# ---- the workflows of a repository: starting points, order, slots, new rounds
+
+PR_WORKFLOW = """
+[repository_defaults]
+workflows = ["task", "pr"]
+[workflows.pr]
+prefix = "pr-"
+id_pattern = "[0-9]+"
+works_on = "fake pr"
+starts_from = "fake prs"
+steps = ["worker"]
+"""
+
+
+class PrSource:
+    """A source of references of the workflow `pr`: what it finds is set by the test; it counts its calls and what it was asked since."""
+
+    def __init__(self):
+        self.found, self.since, self.facts = [], [], []
+
+    def find(self, engine, workflow, since):
+        self.since.append(since)
+        return [(Ref(engine.repository, workflow, str(number), "pr-"), version) for number, version in self.found]
+
+    def read(self, engine, ref, entries):
+        self.facts.append(ref.text())
+        return Facts(None, None, "main", None, "none", False, title=f"PR {ref.id}")
+
+
+@pytest.fixture
+def prs(machine, monkeypatch):
+    source = PrSource()
+    monkeypatch.setitem(works_on.WORKS_ON, "fake pr", works_on.WorksOn(
+        source.read, lambda engine, facts: facts.title, lambda engine, facts: None, lambda facts: (facts.title,)))
+    monkeypatch.setitem(works_on.SOURCES, "fake prs", works_on.Source("fake pr", source.find))
+    return source
+
+
+def poll_again(machine, found):
+    machine.time += 61
+    found.tick()
+
+
+def test_a_workflow_the_repository_does_not_list_never_calls_its_source(machine, prs):
+    machine.set("[queue]\nparallel = 1\n" + PR_WORKFLOW.replace('["task", "pr"]', '["task"]'))
+    prs.found = [(3, "v1")]
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    poll_again(machine, found)
+    assert prs.since == [] and machine.refs == [f"{REPOSITORY}#1"]
+
+
+def test_the_first_poll_of_a_workflow_that_starts_from_now_writes_one_starting_point_and_hands_it_to_the_source(machine, prs):
+    machine.set(PR_WORKFLOW + "starts_from_now = true\n")
+    found = machine.daemon()
+    found.tick()
+    poll_again(machine, found)
+    points = [e for e in Journal(REPOSITORY, 0, machine.state).read() if "started_from" in e]
+    assert [e["started_from"] for e in points] == ["pr"]
+    assert prs.since == [points[0]["at"]] * 2
+
+
+def test_a_restarted_daemon_reads_the_starting_point_and_does_not_reset_it(machine, prs):
+    machine.set(PR_WORKFLOW + "starts_from_now = true\n")
+    first = machine.daemon()
+    first.tick()
+    point = prs.since[0]
+    prs.since.clear()
+    machine.time += 61
+    again = machine.daemon()
+    again.tick()
+    assert prs.since == [point]
+    assert len([e for e in Journal(REPOSITORY, 0, machine.state).read() if "started_from" in e]) == 1
+
+
+def test_a_workflow_that_does_not_start_from_now_gets_no_since_and_no_starting_point(machine, prs):
+    machine.set(PR_WORKFLOW)
+    found = machine.daemon()
+    found.tick()
+    assert prs.since == [None] and Journal(REPOSITORY, 0, machine.state).read() == []
+
+
+def holding(machine):
+    """A step that starts an agent and keeps its slot."""
+    def behaviour(engine, ref):
+        handle = f"agent-{ref.name()}"
+        Journal(engine.repository, ref.name(), engine.state).append({"started": "worker", "handle": handle, "source": "engine"})
+        machine.agent.state[handle] = RUNNING
+        return Outcome(Step("worker"), "started")
+    return behaviour
+
+
+def test_workflow_order_steps_a_woken_pr_before_a_task_with_one_slot(machine, prs):
+    machine.set('[queue]\nparallel = 1\nworkflow_order = ["pr", "task"]\n' + PR_WORKFLOW)
+    machine.tracker.add(12)
+    prs.found = [(3, "v1")]
+    machine.by_ref = holding(machine)
+    machine.daemon().tick()
+    assert machine.refs == [f"{REPOSITORY}#pr-3"]
+
+
+def test_a_workflow_that_takes_no_slot_is_stepped_with_every_slot_busy(machine, prs):
+    machine.set('[queue]\nparallel = 1\n' + PR_WORKFLOW + "takes_slot = false\n")
+    machine.tracker.add(12)
+    prs.found = [(3, "v1")]
+    machine.by_ref = lambda engine, ref: holding(machine)(engine, ref) if ref.workflow == "task" else Outcome(Wait("x"))
+    found = machine.daemon()
+    found.tick()
+    assert sorted(machine.refs) == [f"{REPOSITORY}#12", f"{REPOSITORY}#pr-3"]     # task 12 holds the only slot; pr-3 ran beside it
+    prs.found = [(3, "v1"), (4, "v1")]
+    poll_again(machine, found)                      # task 12 still holds the only slot
+    assert f"{REPOSITORY}#pr-4" in machine.refs
+
+
+def ending(machine):
+    machine.by_ref = lambda engine, ref: Outcome(End("done"))
+
+
+def test_an_ended_reference_found_again_with_a_new_version_is_woken_and_with_the_same_one_is_not(machine, prs):
+    machine.set(PR_WORKFLOW)
+    ending(machine)
+    prs.found = [(3, "v1")]
+    found = machine.daemon()
+    found.tick()
+    assert machine.refs == [f"{REPOSITORY}#pr-3"]
+    poll_again(machine, found)
+    assert machine.refs == [f"{REPOSITORY}#pr-3"]       # ended, the same version
+    prs.found = [(3, "v2")]
+    poll_again(machine, found)
+    assert machine.refs == [f"{REPOSITORY}#pr-3"] * 2   # a new round
+
+
+def test_an_ended_reference_with_a_new_version_is_woken_after_a_daemon_restart(machine, prs):
+    machine.set(PR_WORKFLOW)
+    ending(machine)
+    journal = Journal(REPOSITORY, "pr-3", machine.state)
+    journal.append({"step": "worker", "result": "done", "source": "role"})
+    journal.append({"ended": "done", "again": "", "source": "engine"})
+    journal.append({"step": "cleanup", "result": "ok", "source": "engine"})
+    prs.found = [(3, "v2")]
+    machine.daemon().tick()
+    assert machine.refs == [f"{REPOSITORY}#pr-3"]
+
+
+def test_a_cleaned_last_round_ends_a_closed_reference_but_a_cleanup_before_a_later_ended_does_not(machine, prs, monkeypatch):
+    machine.set(PR_WORKFLOW)
+    journal = Journal(REPOSITORY, "pr-3", machine.state)
+    for entry in ({"step": "cleanup", "result": "ok"}, {"step": "worker", "result": "done"}, {"ended": "done", "again": ""}):
+        journal.append({**entry, "source": "engine"})
+    found = machine.daemon()
+    engine = found.engine(REPOSITORY)
+    ref = Ref(REPOSITORY, "pr", "3", "pr-")
+    monkeypatch.setattr(run, "read", lambda *a, **k: Facts(None, None, "main", None, "none", True))
+    found.add_begun(engine, ref)
+    assert not found.known[ref.text()].ended            # its cleanup is of an earlier round
+
+
+def test_twenty_references_with_unchanged_versions_are_read_once_each_over_two_polls(machine, prs):
+    machine.set(PR_WORKFLOW)
+    machine.by_ref = lambda engine, ref: Outcome(Wait("x"))
+    prs.found = [(n, "v1") for n in range(1, 21)]
+    found = machine.daemon()
+    found.tick()
+    poll_again(machine, found)
+    assert len(prs.facts) == 20
+
+
+def test_tasks_show_the_workflow_of_each_reference(machine, prs):
+    machine.set(PR_WORKFLOW)
+    prs.found = [(3, "v1")]
+    machine.tracker.add(1)
+    found = machine.daemon()
+    rows = daemon.task_rows(found.loaded, found.engines(), machine.state)
+    assert {row.reference: row.workflow for row in rows} == {f"{REPOSITORY}#1": "task", f"{REPOSITORY}#pr-3": "pr"}
+    assert "workflow: pr" in "\n".join(daemon.render_tasks(rows))
