@@ -709,7 +709,7 @@ class Daemon:
 
     def answer_tap(self, qid, option, user):
         """What an adapter's tap does (C3): the answer through `inbox.answer_qid`; `ok`, or `already answered`."""
-        repository, _ = split(qid.rpartition("@")[0])
+        repository = qid.rpartition("@")[0].rpartition("#")[0]
         engine = self.engine(repository)
         if engine is None:
             raise inbox.AnswerError(f"{repository} is not served")
