@@ -43,6 +43,7 @@ class World:
         self.close_reasons = []
         self.branch, self.opened = "feat/sp-7/calc-add-power", None
         self.edits = []
+        self.threads = []
 
     def pr(self, branch):
         if self.pr_number is None:
@@ -82,6 +83,9 @@ class Host:
     def branch_head(self, branch): return self.w.remote.get(branch)
     def default_branch(self): return "main"
     def checks(self, head): return self.w.checks_result
+    def me(self): return "me"
+    def open_prs(self): return []
+    def threads(self, pr): return self.w.threads
 
     def open_pr(self, branch, base, title, body):
         if self.w.pr_number is None:
@@ -650,7 +654,7 @@ def test_a_workflow_reads_its_own_checks_from(tmp_path):
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}.workflows.task]\nchecks_from = "command"\n')
     engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     assert run.checks_from(engine.loaded, REPOSITORY, "task") == "command"
-    assert run.checks_from(engine.loaded, REPOSITORY, "pr comments") == "codehost"
+    assert run.checks_from(engine.loaded, REPOSITORY, "pr review") == "codehost"
 
 
 # ---- the PR body carries the summary, the checks and the review

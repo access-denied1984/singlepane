@@ -12,7 +12,9 @@ from typing import Callable
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
+from .decide import waits_of
 from .settings import EVERYONE
+from .vocabulary import THREADS_FACT
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,10 @@ def task_facts(engine, ref, entries):
                        engine.git, loaded.repository_value(repository, "stack_on_blockers"),
                        checks_from(loaded, repository, ref.workflow) != "command",
                        loaded.repository_value(repository, "wait_for_blockers"))
-    return replace(found, title=found.task.title, url=found.task.url)
+    found = replace(found, title=found.task.title, url=found.task.url)
+    if found.pr is not None and THREADS_FACT in waits_of(loaded, repository, ref.workflow).values():
+        found = replace(found, needs_work=needs_work(engine, found.pr))     # the merge waits for what it names; a task not waiting reads no threads
+    return found
 
 
 def task_describe(engine, facts):

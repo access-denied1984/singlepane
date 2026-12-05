@@ -108,6 +108,9 @@ class FakeHost:
     def branch_head(self, branch): return self.heads.get(branch)
     def default_branch(self): return "main"
     def checks(self, head): return "none"
+    def open_prs(self): return []
+    def me(self): return "me"
+    def threads(self, pr): return []
 
 
 class FakeGit:

@@ -249,7 +249,7 @@ def git_cleanup(ctx, step):
     return Done("ok")
 
 
-GIT = {"branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup}
+GIT = {"branch": git_branch, "pr branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup}
 
 
 def git_run(ctx, step):
@@ -365,7 +365,85 @@ def host_retarget(ctx, step):
     return Done("ok", head=ctx.facts.head)
 
 
-HOST = {"checks": host_checks, "open PR": host_open_pr, "merge": host_merge, RETARGET_STEP: host_retarget}
+def generation(ctx, field):
+    """`(index, result entry, snapshot)` of the round's last role result whose `data` carries `field` (`replies`): the index of the entry in
+    the journal names the generation; the snapshot is the one its role's started entry recorded. None when no role result carries it."""
+    roles, start = ctx.loaded.names("roles"), last_ended(ctx.entries) + 1
+    for index in range(len(ctx.entries) - 1, start - 1, -1):
+        entry = ctx.entries[index]
+        if entry.get("step") in roles and field in (entry.get("data") or {}):
+            started = next((e for e in reversed(ctx.entries[:index]) if e.get("started") == entry["step"]), {})
+            return index, entry, started.get("snapshot") or {}
+    return None
+
+
+def target_head(ctx, step):
+    """The head a write of `step` is bound to: the one its listed ask approved, else the head the round's last `push: ok` published."""
+    answer = approval(ctx, step)
+    if answer is not None:
+        return answer.get("head")
+    pushed = next((e for e in reversed(ctx.round) if e.get("step") == "push" and e.get("result") == "ok"), None)
+    return pushed.get("head") if pushed else None
+
+
+def refused_write(ctx, step):
+    """The PR is read right before a write: closed or merged -> `closed`, a head other than the round's target -> `stale`; else None (write)."""
+    pull = ctx.host.pr(ctx.facts.pr)
+    if pull.state != "open":
+        return Done("closed", head=pull.head)
+    target = target_head(ctx, step)
+    if target is not None and pull.head != target:
+        return Done("stale", {"target": target, "head": pull.head}, head=pull.head)
+    return None
+
+
+def pushed_commit(ctx):
+    """The commit the round published (the last `push: ok`), else the worktree's HEAD."""
+    pushed = next((e for e in reversed(ctx.round) if e.get("step") == "push" and e.get("result") == "ok"), None)
+    return ((pushed.get("data") or {}).get("commit") if pushed else None) or ctx.facts.commit or ""
+
+
+def marker_of(ctx, step, index, thread_id):
+    return f"<!-- singlepane {ctx.ref.text()} {step} {index} {thread_id} -->"
+
+
+def host_reply(ctx, step):
+    """One reply per thread of the generation (the last role result with `replies`), each recorded right after it is posted: a retry of the
+    same generation skips the threads already `replied`, and the marker in the text finds one posted but not recorded."""
+    found = generation(ctx, STEPS[step].consumes)
+    if found is None:
+        return Aborted("no role result of this round carries replies")
+    index, result, snapshot = found
+    template = ctx.loaded.repository_value(ctx.engine.repository, "reply_template")
+    commit = pushed_commit(ctx)[:7]
+    for thread_id, text in result["data"]["replies"].items():
+        if any(e.get("gen") == index and e.get("replied") == thread_id for e in ctx.entries):
+            continue
+        if (refused := refused_write(ctx, step)) is not None:
+            return refused
+        marker = marker_of(ctx, step, index, thread_id)
+        body = template.format(text=text, commit=commit) + "\n\n" + marker
+        comment = ctx.host.reply(ctx.facts.pr, thread_id, body, marker)
+        ctx.journal.append({"replied": thread_id, "gen": index, "comment": comment, "head": ctx.facts.head, "source": "engine"})
+    return Done("ok", {"gen": index, "handled": snapshot}, head=ctx.host.pr(ctx.facts.pr).head)
+
+
+def host_resolve(ctx, step):
+    """Resolve the threads of the generation that were replied to; a thread already resolved is left (the port says so)."""
+    found = generation(ctx, STEPS[step].consumes)
+    if found is None:
+        return Aborted("no role result of this round carries replies")
+    index, result, snapshot = found
+    for thread_id in result["data"]["replies"]:
+        if (refused := refused_write(ctx, step)) is not None:
+            return refused
+        ctx.host.resolve(ctx.facts.pr, thread_id)
+        ctx.journal.append({"resolved": thread_id, "gen": index, "head": ctx.facts.head, "source": "engine"})
+    return Done("ok", {"gen": index}, head=ctx.host.pr(ctx.facts.pr).head)
+
+
+HOST = {"checks": host_checks, "open PR": host_open_pr, "merge": host_merge, RETARGET_STEP: host_retarget,
+        "reply in threads": host_reply, "resolve threads": host_resolve}
 
 
 def host_run(ctx, step):
@@ -428,6 +506,10 @@ SPLIT_NOTE = (' With the verdict "split" the data is {{"tasks": [{{"title": "...
               "task of its own; the owner is asked, and on yes they are created as sub-tasks of this one.")
 
 
+REPLIES_NOTE = (' The data also holds "summary" (what you changed and why, for the owner) and "replies": {"<thread id>": "<your reply>"}, one text '
+                "for each thread listed above; a reply to another thread is dropped.")
+
+
 def history(entries, role):
     """What the other steps recorded since this role last ran: its findings and reasons."""
     mine = [i for i, e in enumerate(entries) if e.get("step") == role]
@@ -441,7 +523,7 @@ def role_skills(loaded, role):
     return loaded.value(f"roles.{role}.skills", [])
 
 
-def role_prompt(ctx, role, folder):
+def role_prompt(ctx, role, folder, answers=False):
     loaded = ctx.loaded
     remote = loaded.repository_value(ctx.engine.repository, "remote")
     words = {"remote": remote, "base": ctx.facts.base}
@@ -451,7 +533,8 @@ def role_prompt(ctx, role, folder):
                          folder=folder, branch=ctx.branch, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
                          skills=skills.connect(loaded).prompt(role_skills(loaded, role)),
-                         split=SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "", **words)
+                         split=(SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "") + (REPLIES_NOTE if answers else ""),
+                         **words)
 
 
 def role_ready(ctx, step):
@@ -484,16 +567,42 @@ def keep_result_out_of_git(folder):
         exclude.write_text(text + ("" if text.endswith("\n") or not text else "\n") + ".singlepane/\n")
 
 
+def replying(ctx):
+    """Whether the workflow lists a step that posts what a role answers per thread (`consumes` replies)."""
+    return any(spec.consumes == "replies" for spec in ctx.workflow.specs.values())
+
+
+def snapshot_of(ctx, role):
+    """`{thread id: {comment id: updated}}` of the comments needing work that the prompt of `role` shows: taken by a role that writes code
+    in a workflow that replies (a reviewer reads the change and answers no thread, so it takes none)."""
+    if not ctx.facts.needs_work or not replying(ctx) or not ctx.loaded.value(f"roles.{role}.writes_code"):
+        return {}
+    found = {}
+    for thread_id, comment_id, updated in ctx.facts.needs_work:
+        found.setdefault(thread_id, {})[comment_id] = updated
+    return found
+
+
 def role_run(ctx, step):
     folder = workspace(ctx)
     keep_result_out_of_git(folder)
     remote = ctx.host.branch_head(ctx.branch)
     handle = uuid.uuid4().hex
+    snapshot = snapshot_of(ctx, step)
     ctx.journal.append({"started": step, "handle": handle, "model": ctx.model, "folder": folder, "remote": remote,
-                        "head": ctx.facts.head, "branch": ctx.branch, "source": "engine"})        # known before the agent exists
-    ctx.agent.start(step, ctx.model, folder, role_prompt(ctx, step, folder),
+                        "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
+                        **({"snapshot": snapshot} if snapshot else {})})        # known before the agent exists
+    ctx.agent.start(step, ctx.model, folder, role_prompt(ctx, step, folder, bool(snapshot)),
                     ctx.loaded.value(f"roles.{step}.effort", "medium"), handle=handle)
     return Pending(f"agent {handle} on {ctx.model}", started=True)
+
+
+def answered(data, snapshot):
+    """`data` with the `replies` of threads outside the role's snapshot (and the ones that are no text) dropped, listed in `dropped`."""
+    replies = data["replies"]
+    kept = {thread_id: text for thread_id, text in replies.items() if thread_id in snapshot and isinstance(text, str)}
+    dropped = [thread_id for thread_id in replies if thread_id not in kept]
+    return {**data, "replies": kept, **({"dropped": dropped} if dropped else {})}
 
 
 def role_recover(ctx, step, started):
@@ -510,6 +619,8 @@ def role_recover(ctx, step, started):
     verdict, data, head = found["verdict"], found["data"], info.get("head")
     if ctx.loaded.value(f"roles.{step}.writes_code"):       # nothing is pushed: the step `push` publishes what the role committed
         data = {**(data if isinstance(data, dict) else {}), **changed(ctx, info["folder"], info.get("remote"))}
+    if isinstance(info.get("snapshot"), dict) and isinstance(data, dict) and isinstance(data.get("replies"), dict):
+        data = answered(data, info["snapshot"])
     return Done(verdict, data, head, "role", found.get("session"))
 
 
@@ -526,6 +637,11 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "merge base": StepSpec("git", redo_while="base_ahead", until="merge"),
     "push": StepSpec("git", approved_by="owner yes on push"),
     "owner yes on push": StepSpec("ask"),
+    "pr branch": StepSpec("git"),
+    "reply in threads": StepSpec("codehost", approved_by="owner yes on reply", consumes="replies"),
+    "resolve threads": StepSpec("codehost", approved_by="owner yes on resolve", consumes="replies"),
+    "owner yes on reply": StepSpec("ask"),
+    "owner yes on resolve": StepSpec("ask"),
     "checks": StepSpec("codehost", wait_while="checks_pending"),
     "open PR": StepSpec("codehost", skip_if="pr"),
     "merge": StepSpec("codehost", final=True),

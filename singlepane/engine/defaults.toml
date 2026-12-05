@@ -152,6 +152,16 @@ skills = ["receiving-code-review", "verification-before-completion"]
 passes = ["go"]
 rounds = 3
 
+[roles.fixer]
+instruction = "roles/fixer.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = true
+verdicts = ["done", "ask_owner"]
+skills = ["test-driven-development", "systematic-debugging", "verification-before-completion"]
+passes = ["done"]
+rounds = 3
+
 # The workflow "task -> merged PR". A step is a role or one of: take task, branch, merge base, push, checks, open PR,
 # owner yes on merge, merge, task status: done, close task. `on` maps "<step>: <result>" (or an event such as "base conflict")
 # to the step the workflow goes to, or to {ask = {option = step}} to ask the owner; `end` stops the workflow.
@@ -168,6 +178,10 @@ steps = ["take task", "branch", "merge base", "worker", "push", "reviewer", "che
 [workflows.task.per]
 head = ["reviewer", "checks", "owner yes on merge"]
 commit = ["push"]
+
+# `waits` holds a step back while a fact is truthy; the merge waits for comment threads that need work while `merge_waits_for_threads`.
+[workflows.task.waits]
+merge = "needs_work"
 
 # The workflow "a colleague's PR -> a review of it": its references are `review-<PR number>`.
 [workflows."pr review"]
@@ -201,17 +215,48 @@ starts_from = "PRs to review"                # the open PRs of others (see `revi
 "worker: split" = { ask = { yes = "split task", no = "worker" } }   # the worker's `split` lists tasks in its data; yes creates them as sub-tasks and ends this task
 "worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 
-# The workflow "PR with comments -> every thread answered". Its steps, `per` and `on` come with the roles that do the work; this much
-# says which references it has: the open PRs of branches a task of the engine works on (`pr_comments_on`), read as PRs.
+# The workflow "PR with comments -> every thread answered": its references are `pr-<PR number>`. Every write on the user's behalf
+# (`push`, `reply in threads`) stands behind its own ask step; remove the ask step from `steps` and the write goes without asking.
 [workflows."pr comments"]
-prefix = "pr-"                               # its references: `owner/name#pr-5`
+prefix = "pr-"
 id_pattern = "[0-9]+"                        # the PR's number
 works_on = "pr"                              # facts of a PR: head, threads, the comments that need work
 starts_from = "our PRs"                      # the open PRs found through `pr_comments_on`
+folder = "pr-{id}"                           # the worktree of a PR whose branch has none yet
+steps = ["pr branch", "merge base", "fixer", "reviewer", "checks", "owner yes on push", "push", "owner yes on reply", "reply in threads"]
+checks_from = "command"                      # the checks run on the local commit before the approval
+again_when = "threads"                       # a round that ended on other comments than the ones now starts again
+starts_when = "needs_work"                   # a round starts only while a comment needs work
+
+[workflows."pr comments".per]
+commit = ["reviewer", "checks", "owner yes on push"]
+threads = ["fixer", "reviewer", "checks", "owner yes on push", "push", "owner yes on reply", "reply in threads"]
+
+[workflows."pr comments".passes]
+"pr branch" = ["ok"]
+"merge base" = ["ok"]
+"checks" = ["passed", "none"]
+"owner yes on push" = ["yes"]
+"push" = ["ok"]
+"owner yes on reply" = ["yes"]
+"reply in threads" = ["ok"]
+
+[workflows."pr comments".on]
+"reviewer: no_go" = "fixer"
+"checks: failed" = "fixer"
+"base conflict" = "fixer"
+"push: moved" = "fixer"
+"push: changed" = "fixer"
+"owner yes on push: no" = "fixer"
+"owner yes on reply: no" = "fixer"
+"reply in threads: stale" = "fixer"
+"reply in threads: closed" = "end"
+"reviewer: round limit" = { ask = { "one more round" = "fixer", "accept" = "checks", "stop" = "end" } }
+"fixer: round limit" = { ask = { "one more round" = "fixer", "stop" = "end" } }
 
 # The shipped value of each setting a repository may override as `[repositories.<name>]` (read by Settings.repository_value).
 [repository_defaults]
-workflows = ["task"]                 # the workflows the daemon runs for a repository
+workflows = ["task", "pr comments"]   # the workflows the daemon runs for a repository
 branch = "feat/sp-{number}/{slug}"   # the task's branch: {number} and {slug} (of the title)
 folder = "sp-{number}"               # the task's worktree folder under the worktrees directory
 remote = "origin"                    # the git remote the base is read from and branches are pushed to
@@ -236,5 +281,7 @@ pr_body = """
 Task: {task_url}
 {closing}
 """                                  # the PR body: {summary} of the worker, {checks}, {review}, {task_url}, {closing}, {title}
+merge_waits_for_threads = true     # a task's merge waits while its PR has comment threads that need work
+reply_template = "{text}\n\n(commit {commit})"   # a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as
 pr_comments_on = "engine"          # engine: the open PRs of branches that a task of the engine works on | mine: every open PR by the user
 checks_from = "codehost"           # codehost: the code host's checks | command: the repository's `check` command run in the task's worktree | both
