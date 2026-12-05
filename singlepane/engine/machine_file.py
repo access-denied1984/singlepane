@@ -1,5 +1,5 @@
-"""Edits of the machine's `engine.toml` by the program (`PUT /api/queue`, `engine setup`): one key at a time, the rest of
-the file left byte for byte (comments, order, other tables).
+"""Edits of the machine's `engine.toml` by the program (`PUT /api/queue`, `engine setup`): the keys of one table (`[queue]`
+unless a `table` is named), the rest of the file left byte for byte (comments, order, other tables).
 
 `set_values` runs under `fcntl.flock` on `<file>.lock`, so cooperating writers (the API, `engine setup`) never edit at
 once. Inside the lock it reads the text and its sha256, rewrites only the given `[queue]` keys, writes a temporary file
@@ -64,8 +64,8 @@ def value_end(text, start):
     return index
 
 
-def edit(text, values):
-    """`text` with the `[queue]` keys of `values` set; nothing else changes."""
+def edit(text, values, table_name=TABLE):
+    """`text` with the keys of `values` set in `[table_name]`; nothing else changes."""
     lines = text.splitlines(keepends=True)
     table, last, found = None, None, set()      # the current table; the line after the last line of [queue]'s content
     out = []
@@ -74,13 +74,13 @@ def edit(text, values):
         line = lines[number]
         header = HEADER.match(line.rstrip("\r\n"))
         if header:
-            if table == TABLE and last is None:
+            if table == table_name and last is None:
                 last = len(out)
             table = header.group(2) if header.group(1) == "[" else None
             out.append(line)
             number += 1
             continue
-        key = KEY.match(line) if table == TABLE else None
+        key = KEY.match(line) if table == table_name else None
         if key and key.group(2).strip("\"'") in values:
             name = key.group(2).strip("\"'")
             rest = "".join(lines[number:])
@@ -96,12 +96,12 @@ def edit(text, values):
             number += 1 + consumed
             last = len(out)
             continue
-        if table == TABLE and line.strip() and not line.lstrip().startswith("#"):
+        if table == table_name and line.strip() and not line.lstrip().startswith("#"):
             last = len(out) + 1
         out.append(line)
         number += 1
     missing = [name for name in values if name not in found]
-    if table == TABLE and last is None:
+    if table == table_name and last is None:
         last = len(out)
     if missing and last is not None:
         if last and not out[last - 1].endswith("\n"):
@@ -112,7 +112,7 @@ def edit(text, values):
             out[-1] += "\n"
         if out and out[-1].strip():
             out.append("\n")
-        out += [f"[{TABLE}]\n"] + [f"{name} = {toml_value(values[name])}\n" for name in missing]
+        out += [f"[{table_name}]\n"] + [f"{name} = {toml_value(values[name])}\n" for name in missing]
     return "".join(out)
 
 
@@ -125,8 +125,8 @@ def read(path):
     return data.decode(), hashlib.sha256(data).hexdigest()
 
 
-def set_values(path, values, retries):
-    """Set the `[queue]` keys of `values` in the file `path` (`settings.engine_file(machine_file)`); see the module text."""
+def set_values(path, values, retries, table=TABLE):
+    """Set the keys of `values` in `[table]` of the file `path` (`settings.engine_file(machine_file)`); see the module text."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o644)
@@ -136,7 +136,7 @@ def set_values(path, values, retries):
             text, digest = read(path)
             temporary = path.with_name(path.name + f".{os.getpid()}.tmp")
             with open(temporary, "w") as handle:
-                handle.write(edit(text, values))
+                handle.write(edit(text, values, table))
                 handle.flush()
                 os.fsync(handle.fileno())
             if path.exists():

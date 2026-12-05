@@ -1851,7 +1851,8 @@ def run_install(args):
     # link plugins and hooks through `current`: they follow the version that runs, not a tree that is pruned later
     followed = root / "current" / "src" if versions.current(root) else None
     plugins = args.plugins_dir or str((followed or clone_dir) / "plugins")
-    return link_plugins(plugins) or link_gateway_hooks(str((followed or clone_dir) / "gateway_hooks"))
+    return (link_plugins(plugins) or link_gateway_hooks(str((followed or clone_dir) / "gateway_hooks"))
+            or run_engine_setup(argparse.Namespace(config=getattr(args, "config", str(config.default_path())), host="hermes")))
 
 
 def run_update(args, machine):
@@ -2176,6 +2177,29 @@ def run_engine_install(args):
     return 0
 
 
+def run_engine_setup(args):
+    """`engine setup --host hermes`: `telegram.via = "hermes"` into the machine's engine.toml, only when the file does not set
+    `telegram.via` yet; an explicit value is never overwritten."""
+    import tomllib
+    from .engine import machine_file, settings
+    try:
+        loaded = settings.load(None, args.config)
+        file = settings.engine_file(args.config)
+        try:
+            present = "via" in tomllib.loads(file.read_text()).get("telegram", {})
+        except FileNotFoundError:
+            present = False
+        if present:
+            print(f"engine: telegram.via is set in {file}: left as it is")
+            return 0
+        machine_file.set_values(file, {"via": args.host}, loaded.value("api.edit_retries"), table="telegram")
+    except (settings.SettingsError, machine_file.Busy, OSError, ValueError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    print(f"engine: telegram.via = {args.host!r} written to {file}")
+    return 0
+
+
 def run_engine_tasks(args):
     """`engine queue` and `engine tasks`: the tasks of the queue and of the journals, read from the trackers and journals."""
     from .engine import daemon, journal, settings
@@ -2210,6 +2234,8 @@ def run_engine_command(args):
             return run_engine_open(args)
         if args.action == "funnel":
             return run_engine_funnel(args)
+        if args.action == "setup":
+            return run_engine_setup(args)
         if args.action in ("queue", "tasks"):
             return run_engine_tasks(args)
         if args.action == "answer":
@@ -2412,6 +2438,8 @@ def run(argv=None):
     eng_actions.add_parser("daemon", help="keep the queue, notice changes and move workflows on (foreground; the unit runs this)")
     eng_funnel = eng_actions.add_parser("funnel", help="the Tailscale Funnel in front of the public listener: on, off or status")
     eng_funnel.add_argument("funnel_action", choices=["on", "off", "status"])
+    eng_setup = eng_actions.add_parser("setup", help="set up the engine for the agent host that runs it: telegram.via in the machine's engine.toml, only when it is not set there")
+    eng_setup.add_argument("--host", required=True, choices=["hermes"])
     eng_actions.add_parser("open", help="open the page in the default browser, signed in to the local daemon")
     eng_install = eng_actions.add_parser("install", help="write the user systemd unit singlepane-engine.service (nothing is started)")
     eng_install.add_argument("--unit-dir", default=None, help="where to write it (default: ~/.config/systemd/user)")

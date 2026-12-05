@@ -7,7 +7,9 @@ capacity, settings per project, the read-only History tab of a task or a colleag
 - `dashboard/` — the backend in the Hermes gateway. It calls `singlepane …`. Routes: see `dashboard/plugin_api.py`.
 - `desktop/plugin.js` — the window: two chips, the page, the sidebar entry, the chat card.
 
-`singlepane install` links this folder into `~/.hermes/plugins/` and every profile, like the other plugins.
+`singlepane install` links this folder into `~/.hermes/plugins/` and every profile, like the other plugins, and runs `singlepane engine setup --host hermes` (it writes `telegram.via = "hermes"` into the machine's `engine.toml` only when that key is not set there).
+
+With `telegram.via = "hermes"` the gateway loads `register(ctx)`, which adds a Telegram handler for the `sp:` buttons of the engine's questions; it forwards each tap to the local API (`POST /api/answer-tap`).
 
 ## Tests
 
