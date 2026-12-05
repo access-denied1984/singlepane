@@ -77,7 +77,7 @@ def test_a_provider_without_config_dir_sets_no_claude_config_dir(env, monkeypatc
     tmp_path, folder = env
     monkeypatch.setenv("FAKE_ENV_LOG", str(tmp_path / "envlog"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "")
-    run_agent(tmp_path, folder, "", "worker", "codex:terra")
+    run_agent(tmp_path, folder, '[providers.codex]\nagent = "claude"\n', "worker", "codex:terra")
     assert (tmp_path / "envlog").read_text().strip() == ""
 
 
@@ -199,4 +199,37 @@ def test_chat_commands_come_from_the_adapters_tables(tmp_path):
 def test_chat_env_is_the_adapters_env(tmp_path):
     loaded = load(tmp_path, '[agent]\nadapter = "claude"\n')
     assert agents.agent_env(loaded, "claude:sonnet") == {"CLAUDE_CONFIG_DIR": str(Path("~/.claude").expanduser())}
+    assert agents.agent_env(loaded, "codex:terra") == {}
+
+
+# one adapter per provider
+
+def test_the_shipped_fallback_model_runs_on_its_own_providers_adapter(env):
+    tmp_path, folder = env
+    result, argv = run_agent(tmp_path, folder, "", "worker", "codex:terra")
+    assert result["session"] == CODEX_SESSION and argv[:2] == ["exec", "--json"]
+
+
+def test_a_provider_agent_setting_chooses_its_adapter(env):
+    tmp_path, folder = env
+    result, argv = run_agent(tmp_path, folder, '[providers.codex]\nagent = "hermes"\n', "worker", "codex:terra")
+    assert result["session"] == HERMES_SESSION and argv[:2] == ["-p", "codex"]
+
+
+def test_a_handle_is_read_by_the_adapter_that_started_it(env):
+    tmp_path, folder = env
+    agent = agents.connect(load(tmp_path, ""))
+    handles = [agent.start("worker", model, str(folder), "go") for model in ("claude:sonnet", "codex:terra")]
+    for handle in handles:
+        for _ in range(200):
+            if agent.poll(handle) == "finished":
+                break
+            time.sleep(0.05)
+    assert [agent.result(handle)["session"] for handle in handles] == [CLAUDE_SESSION, CODEX_SESSION]
+    assert agent.poll("nope") == "unknown"
+
+
+def test_chat_of_a_model_uses_its_providers_adapter(tmp_path):
+    loaded = load(tmp_path, "")
+    assert agents.chat_argv(loaded, "codex:terra", "S1") == ["codex", "resume", "S1"]
     assert agents.agent_env(loaded, "codex:terra") == {}

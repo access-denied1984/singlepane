@@ -127,6 +127,7 @@ SPEC = Table({
     })),
     "providers": Each(Table({
         "kind": _text(enum=("subscription", "api_key", "local")),
+        "agent": _text(enum=tuple(AGENTS)),             # the adapter that runs this provider's models; unset: `[agent] adapter`
         "token_file": Leaf("str", machine=True),
         "client": _text(enum=("claude", "codex")),      # subscription: which provider's limit windows are read
         "config_dir": Leaf("str", machine=True),        # claude subscription: the account's CLAUDE_CONFIG_DIR
