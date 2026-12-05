@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api, api_json, daemon, inbox, settings
+from singlepane.engine import api, api_json, daemon, inbox, run, settings
 from singlepane.engine.refs import Ref
 from singlepane.engine.inbox import Item
 from singlepane.engine.journal import Journal
@@ -31,14 +31,16 @@ def test_ref_with_slash_round_trips():
         api_json.parse_ref(LOADED, "nonsense")
 
 
-def engine_of(tmp_path, state="closed"):
+def engine_of(tmp_path, monkeypatch, state="closed"):
     task = SimpleNamespace(state=state, title="done thing")
+    facts = SimpleNamespace(task=task, title=task.title, closed=state == "closed")
+    monkeypatch.setattr(run, "read", lambda engine, ref, entries=None: facts)       # what the registry entry reads is not under test here
     return SimpleNamespace(repository="a/b", state=tmp_path, loaded=LOADED, tracker=SimpleNamespace(task=lambda n: task),
                            host=SimpleNamespace(pr_for_branch=lambda b: None), git=SimpleNamespace(branch=lambda t: "br"))
 
 
-def test_detail_of_a_closed_task(tmp_path):
-    engine = engine_of(tmp_path)
+def test_detail_of_a_closed_task(tmp_path, monkeypatch):
+    engine = engine_of(tmp_path, monkeypatch)
     journal = Journal("a/b", "3", tmp_path)
     for entry in ({"step": "worker", "result": "done"}, {"step": "reviewer", "result": "go"}, {"step": "merge", "result": "merged"}):
         journal.append(entry)
@@ -78,8 +80,8 @@ def test_routes_are_registered_and_json_serializable(tmp_path, monkeypatch):
     assert api.ROUTES[("GET", "/api/inbox")](server, {}, {}, b"") == (200, [])
 
 
-def test_a_task_reference_answers_with_its_workflow_id_and_number(tmp_path):
-    engine = engine_of(tmp_path)
+def test_a_task_reference_answers_with_its_workflow_id_and_number(tmp_path, monkeypatch):
+    engine = engine_of(tmp_path, monkeypatch)
     Journal("a/b", "12", tmp_path).append({"step": "worker", "result": "done"})
     server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"a/b": engine}, state=tmp_path), loaded=LOADED)
     status, body = api.ROUTES[("GET", "/api/task")](server, {"ref": "a%2Fb%2312"}, {}, b"")

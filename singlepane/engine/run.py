@@ -7,7 +7,10 @@ between any two lines of it. So:
 - a step found started but not finished is checked against the facts, not repeated: a role by its handle (running: wait;
   finished: read its result), an action by what it changed (a PR open, a PR merged); an action with nothing to look at
   is repeated, because every port action first looks whether it is done;
-- one lock per task: a second `step` of the same task meanwhile does nothing and says so.
+- one lock per reference: a second `step` of the same reference meanwhile does nothing and says so;
+- what a reference works on is the registry entry its workflow names (`works_on.WORKS_ON`): its facts, its branch, the "what you work on" block of a role's prompt.
+  Two references may work on one branch: a step takes the branch under a file lock (`{branch, run: taken}`), waits (`branch busy: <ref>`) while another
+  runs on it, and gives it back (`released`) when its round waits on an ask or a fact and when it ends; `cleanup` leaves a worktree another round still keeps (`kept`).
 
 A step kind is a registry entry: `KINDS` (kind -> `Kind`) and `STEPS` (step -> `StepSpec`: its kind and what it can do; a role is the kind `role`). The
 kinds: `role` (an agent), `git`, `codehost` and `tracker` actions, and `ask` (a question for the owner; the entry
@@ -43,10 +46,11 @@ from ..adapters.github.git_tools import git as run_git
 from . import agents, guard, probe, providers, refs, settings, skills
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN
-from .decide import PER, RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, begun, current_round, decide, entry_value, last_ended, recorded_value
-from .journal import Journal
+from .decide import PER, RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, begun, current_round, decide, entry_value, last_ended, recorded_value, waiting
+from .journal import Journal, state_root
 from .ports import RemoteMoved, StaleHead, read_facts
 from .vocabulary import ENGINE_OWN, StepSpec
+from .works_on import WORKS_ON
 
 
 @dataclass
@@ -100,18 +104,32 @@ class Kind:
     ready: object = None        # (ctx, step) -> Pending | None; a Pending stops before anything is recorded or done
 
 
-def workflow_of(engine):
-    return engine.workflow or Workflow.from_settings(engine.loaded, "task", STEPS, engine.repository)
+def workflow_of(engine, ref):
+    return engine.workflow or Workflow.from_settings(engine.loaded, ref.workflow, STEPS, engine.repository)
+
+
+def works_on_of(engine, ref):
+    """The `WORKS_ON` entry the workflow of `ref` works on (its setting `works_on`)."""
+    name = engine.loaded.workflow_value(ref.repository, ref.workflow, "works_on")
+    if name not in WORKS_ON:
+        raise ValueError(f"engine: the workflow {ref.workflow!r} of {ref.text()} has no works_on of the registry (it is {name!r})")
+    return WORKS_ON[name]
 
 
 class Ctx:
-    def __init__(self, engine, number, journal, entries, facts, workflow=None):
-        self.engine, self.number, self.journal, self.entries, self.facts = engine, number, journal, entries, facts
-        self.workflow = workflow or workflow_of(engine)
+    def __init__(self, engine, ref, journal, entries, facts, workflow=None):
+        self.engine, self.ref, self.journal, self.entries, self.facts = engine, ref, journal, entries, facts
+        self.workflow = workflow or workflow_of(engine, ref)
         self.round = current_round(self.workflow, facts, entries)[0]
         self.loaded, self.tracker, self.host, self.git, self.agent = (
             engine.loaded, engine.tracker, engine.host, engine.git, engine.agent)
-        self.task, self.branch, self.model = facts.task, engine.git.branch(facts.task), None
+        self.works = works_on_of(engine, ref)
+        self.task, self.branch, self.model = facts.task, self.works.branch(engine, facts), None
+
+    def folder_name(self):
+        """Where the worktree of a reference that is no task goes: its workflow's `folder` with the id, else the reference's name."""
+        template = self.loaded.workflow_value(self.ref.repository, self.ref.workflow, "folder")
+        return template.format(id=self.ref.id) if template else self.ref.name()
 
     def fresh_head(self):
         pr = self.host.pr_for_branch(self.branch)
@@ -126,6 +144,8 @@ class Ctx:
 # ---- tracker actions
 
 TRACKER = {"take task": "taken", "task status: done": "done"}      # step -> the event of the settings' statuses
+KEPT = "kept"       # the result of `cleanup` when another reference still uses the worktree
+TAKEN, RELEASED = "taken", "released"       # `{branch, run}`: a reference running on a branch, and giving it back
 PR_BODY = "pr_body"         # a journal entry `{pr_body: <digest of the text>, head}`: the body the PR has had since its last write
 CLOSE = "close task"        # closes the merged task in the tracker, with the reason of the setting `close_reason`
 
@@ -147,25 +167,32 @@ def tracker_run(ctx, step):
         tasks = split_tasks(ctx.entries)
         if not tasks:
             return Aborted("the split lists no tasks: data.tasks of the role's verdict is empty")
-        return Done("ok", {"tasks": ctx.tracker.split(ctx.number, tasks)})
+        return Done("ok", {"tasks": ctx.tracker.split(ctx.task.number, tasks)})
     if step == CLOSE:
-        if ctx.tracker.task(ctx.number).state == "closed":      # the code host closed it with the merge
+        if ctx.tracker.task(ctx.task.number).state == "closed":      # the code host closed it with the merge
             return Done("ok")
-        ctx.tracker.close(ctx.number, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
+        ctx.tracker.close(ctx.task.number, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
     else:
-        ctx.tracker.set_status(ctx.number, TRACKER[step])
+        ctx.tracker.set_status(ctx.task.number, TRACKER[step])
     return Done("ok")
 
 
 # ---- git actions
 
+def workspace(ctx):
+    """The folder of the reference's worktree, made when missing: a task's by its folder setting, any other reference's by its workflow's."""
+    if ctx.task is not None:
+        return ctx.git.prepare(ctx.task, ctx.facts.base)
+    return ctx.git.worktree(ctx.branch, ctx.folder_name(), f"{ctx.loaded.repository_value(ctx.engine.repository, 'remote')}/{ctx.facts.base}")
+
+
 def git_branch(ctx, step):
-    ctx.git.prepare(ctx.task, ctx.facts.base)
+    workspace(ctx)
     return Done("ok")
 
 
 def git_merge_base(ctx, step):
-    folder = ctx.git.prepare(ctx.task, ctx.facts.base)
+    folder = workspace(ctx)
     remote = ctx.host.branch_head(ctx.branch)
     if ctx.git.merge_base(folder, ctx.facts.base) == "conflict":        # left in the folder for the role that the settings route it to
         return Aborted("the base conflicts: the merge is left unfinished in the worktree")
@@ -199,7 +226,7 @@ def last_index(entries, step, result):
 
 
 def git_push(ctx, step):
-    folder = ctx.git.prepare(ctx.task, ctx.facts.base)
+    folder = workspace(ctx)
     commit = ctx.git.commit(ctx.branch)
     answer = approval(ctx, step)
     if answer is not None and answer.get("commit") is not None and answer["commit"] != commit:
@@ -215,7 +242,10 @@ def git_push(ctx, step):
 
 
 def git_cleanup(ctx, step):
-    ctx.git.cleanup(ctx.task)
+    if ctx.task is not None:
+        ctx.git.cleanup(ctx.task)
+    else:
+        ctx.git.remove(ctx.branch, ctx.folder_name())
     return Done("ok")
 
 
@@ -257,9 +287,9 @@ def host_checks(ctx, step):
         return Done("none", head=head)                  # nothing ran: there is no command to run
     if not command:
         return Aborted(f"checks_from is {source!r} but [repositories.{ctx.engine.repository}] has no `check` command")
-    folder = ctx.git.prepare(ctx.task, ctx.facts.base)
+    folder = workspace(ctx)
     handle = uuid.uuid4().hex
-    ctx.journal.append({"started": step, "handle": handle, "folder": folder, "head": head, "source": "engine"})   # known before the process exists
+    ctx.journal.append({"started": step, "handle": handle, "folder": folder, "head": head, "branch": ctx.branch, "source": "engine"})   # known before the process exists
     command_check(ctx).start(handle, folder, command)
     return Pending(f"command {handle}", started=True)
 
@@ -381,9 +411,7 @@ PROMPT = """{brief}
 You are run by the singlepane engine, not by a board: where the instructions above speak of boards, cards or
 metadata, the task and the answer below are what count.
 
-Task #{number}: {title}
-{url}
-{body}
+{about}
 
 Your folder is {folder}, on the branch {branch}; the base is {remote}/{base}. {work}
 {history}{skills}
@@ -414,13 +442,13 @@ def role_skills(loaded, role):
 
 
 def role_prompt(ctx, role, folder):
-    loaded, task = ctx.loaded, ctx.task
+    loaded = ctx.loaded
     remote = loaded.repository_value(ctx.engine.repository, "remote")
     words = {"remote": remote, "base": ctx.facts.base}
     writes = loaded.value(f"roles.{role}.writes_code")
     work = ((MERGE if ctx.facts.conflict else "") + WORKS if writes else READS).format(**words)
-    return PROMPT.format(brief=probe.brief_text(role, loaded), number=task.number, title=task.title, url=task.url,
-                         body=task.body, folder=folder, branch=ctx.branch, work=work, history=history(ctx.entries, role),
+    return PROMPT.format(brief=probe.brief_text(role, loaded), about=ctx.works.describe(ctx.engine, ctx.facts),
+                         folder=folder, branch=ctx.branch, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
                          skills=skills.connect(loaded).prompt(role_skills(loaded, role)),
                          split=SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "", **words)
@@ -457,12 +485,12 @@ def keep_result_out_of_git(folder):
 
 
 def role_run(ctx, step):
-    folder = ctx.git.prepare(ctx.task, ctx.facts.base)
+    folder = workspace(ctx)
     keep_result_out_of_git(folder)
     remote = ctx.host.branch_head(ctx.branch)
     handle = uuid.uuid4().hex
     ctx.journal.append({"started": step, "handle": handle, "model": ctx.model, "folder": folder, "remote": remote,
-                        "head": ctx.facts.head, "source": "engine"})        # known before the agent exists
+                        "head": ctx.facts.head, "branch": ctx.branch, "source": "engine"})        # known before the agent exists
     ctx.agent.start(step, ctx.model, folder, role_prompt(ctx, step, folder),
                     ctx.loaded.value(f"roles.{step}.effort", "medium"), handle=handle)
     return Pending(f"agent {handle} on {ctx.model}", started=True)
@@ -577,7 +605,7 @@ def run_step(ctx, step):
     kind = KINDS[kind_of(ctx, step)]
     if kind.ready and (stop := kind.ready(ctx, step)):
         return Outcome(Wait(step), None, stop.note)
-    ctx.journal.append({"started": step, "head": ctx.facts.head, "source": "engine"})
+    ctx.journal.append({"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine"})
     try:
         found = kind.run(ctx, step)
     except guard.Forbidden as error:
@@ -599,42 +627,108 @@ def recover(ctx):
     return None
 
 
-def read(engine, number, branch=None):
-    """The facts of task `number` now: stacked on its blocker's PR when the setting `stack_on_blockers` says so."""
-    branch = branch or engine.git.branch(engine.tracker.task(number))
-    return read_facts(engine.tracker, engine.host, number, branch, engine.loaded.value(f"repositories.{engine.repository}.base"),
-                      engine.git, engine.loaded.repository_value(engine.repository, "stack_on_blockers"),
-                      checks_from(engine.loaded, engine.repository, workflow_of(engine).name) != "command",
-                      engine.loaded.repository_value(engine.repository, "wait_for_blockers"))
+def read(engine, ref, entries=None):
+    """The facts of reference `ref` now, read as the registry entry its workflow works on says (`entries`: its journal, when it has been read)."""
+    return works_on_of(engine, ref).facts(engine, ref, entries or [])
 
 
-def wait_for_chat(engine, number):
+def wait_for_chat(engine, ref):
     """A role is about to start: the owner's messages admitted before it are sent first (with the session the last role recorded)."""
     from . import chat          # chat imports inbox, which imports this module
-    ref = refs.of_name(engine.loaded, engine.repository, str(number))
     if chat.pending(engine, ref):
         chat.flush(engine, ref)
 
 
-def step(engine, number):
-    """One step of task `number`; returns an `Outcome`."""
-    journal = Journal(engine.repository, number, engine.state)
+# ---- who uses a branch (C9)
+
+def run_entry(entries, branch):
+    """The latest `{branch, run}` entry of `entries` for `branch`, else None."""
+    return next((e for e in reversed(entries) if e.get("branch") == branch and "run" in e), None)
+
+
+def holds(entries, branch):
+    """Whether the journal `entries` runs on `branch` now: its latest run entry is `taken`, or a step started on it is not finished."""
+    latest = run_entry(entries, branch)
+    return bool(latest and latest["run"] == TAKEN) or any(
+        e.get("branch") == branch for started in unfinished(entries).values() for e in started)
+
+
+def journals_of(engine):
+    """`[(Ref, entries)]` of every reference of the engine's repository that has a journal."""
+    found = []
+    for repository, name in Journal.all(engine.state):
+        if repository != engine.repository:
+            continue
+        try:
+            found.append((refs.of_name(engine.loaded, repository, name), Journal(repository, name, engine.state).read()))
+        except ValueError:      # a journal of no workflow of the settings
+            continue
+    return found
+
+
+def branch_users(engine, branch):
+    """The references of the repository running on `branch` now: from the first step of a round until it ends, except while the
+    reference waits on an ask or a fact of its workflow's `waits` (it journals `{branch, run: released}` then)."""
+    return [ref for ref, entries in journals_of(engine) if holds(entries, branch)]
+
+
+def worktree_keepers(engine, branch):
+    """The references whose round on `branch` has begun and not ended: they keep its worktree, waiting included."""
+    return [ref for ref, entries in journals_of(engine)
+            if begun(live := entries[last_ended(entries) + 1:]) and any(e.get("branch") == branch for e in live)]
+
+
+@contextmanager
+def branch_lock(engine, branch):
+    """A mutex over taking `branch` (a file lock, no state): `<state>/locks/<repository>/<branch>.lock`, "/" as "%2F"."""
+    root = engine.state if engine.state is not None else state_root()
+    path = Path(root) / "locks" / engine.repository / (branch.replace("/", "%2F") + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def take_branch(ctx):
+    """Take the branch for the step about to start: an `Outcome` waiting on whoever else runs on it, else None with `{branch, run: taken}` journalled."""
+    if not ctx.branch:
+        return None
+    with branch_lock(ctx.engine, ctx.branch):
+        others = [ref for ref in branch_users(ctx.engine, ctx.branch) if ref != ctx.ref]
+        if others:
+            return Outcome(Wait(f"branch busy: {others[0].text()}"), None, f"{ctx.branch} is used by {', '.join(r.text() for r in others)}")
+        if not holds(ctx.journal.read(), ctx.branch):
+            ctx.journal.append({"branch": ctx.branch, "run": TAKEN, "source": "engine"})
+    return None
+
+
+def release_branch(ctx):
+    """Give the branch back (the round waits on the owner or on a fact, or has ended): `{branch, run: released}`, once."""
+    latest = run_entry(ctx.journal.read(), ctx.branch) if ctx.branch else None
+    if latest and latest["run"] == TAKEN:
+        ctx.journal.append({"branch": ctx.branch, "run": RELEASED, "source": "engine"})
+
+
+def step(engine, ref):
+    """One step of reference `ref`; returns an `Outcome`."""
+    journal = Journal(engine.repository, ref.name(), engine.state)
     with locked(journal.path.with_suffix(".lock")) as free:
         if not free:
-            return Outcome(Wait("busy"), None, "another step of this task is running")
-        workflow = workflow_of(engine)
+            return Outcome(Wait("busy"), None, "another step of this reference is running")
+        workflow = workflow_of(engine, ref)
         entries = journal.read()
-        branch = engine.git.branch(engine.tracker.task(number))
-        facts = read(engine, number, branch)
-        ctx = Ctx(engine, number, journal, entries, facts, workflow)
+        facts = read(engine, ref, entries)
+        ctx = Ctx(engine, ref, journal, entries, facts, workflow)
         if (found := recover(ctx)) is not None:
             return found
-        if (refused := sync_pr_body(ctx)) is not None:
+        if ctx.works.before and (refused := ctx.works.before(ctx)) is not None:
             return refused
         decision = decide(workflow, facts, entries)
         if isinstance(decision, Step):
+            if (busy := take_branch(ctx)) is not None:
+                return busy
             if kind_of(ctx, decision.name) == "role":
-                wait_for_chat(engine, number)
+                wait_for_chat(engine, ref)
             return run_step(ctx, decision.name)
         if isinstance(decision, Wait) and (auto := workflow.spec(decision.step).auto_yes) \
                 and engine.loaded.repository_value(engine.repository, auto):
@@ -643,6 +737,8 @@ def step(engine, number):
             options = decision.options if isinstance(decision, Ask) else {}
             if isinstance(decision, Ask) or workflow.spec(decision.step).kind == "ask":
                 question(ctx, decision.step, options)
+            if isinstance(decision, Ask) or workflow.spec(decision.step).kind == "ask" or waiting(workflow, decision):
+                release_branch(ctx)
             note = "options: " + ", ".join(options) if options else ""
             return Outcome(decision, None, note)
         return ended(ctx, decision)
@@ -666,9 +762,14 @@ def ended(ctx, decision):
         worked = last < 0                                   # the report reads it: once per task
     if worked:
         ctx.journal.append({"ended": decision.reason, "again": again_value(ctx), "source": "engine"})
+    release_branch(ctx)
     entries = ctx.journal.read()
-    if any(e.get("step") == "cleanup" and e.get("result") == "ok" for e in entries[last_ended(entries) + 1:]):
+    if any(e.get("step") == "cleanup" and e.get("result") in ("ok", KEPT) for e in entries[last_ended(entries) + 1:]):
         return Outcome(decision)
+    keepers = [ref for ref in worktree_keepers(ctx.engine, ctx.branch) if ref != ctx.ref] if ctx.branch else []
+    if keepers:                 # another reference's round still works in this worktree: its cleanup, the last, removes it
+        kept = record(ctx, "cleanup", Done(KEPT, {"kept_for": [r.text() for r in keepers]}))
+        return Outcome(decision, kept.result, kept.note)
     done = run_step(ctx, "cleanup")
     return Outcome(decision, done.result, done.note)
 

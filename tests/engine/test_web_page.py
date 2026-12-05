@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from singlepane import cli
-from singlepane.engine import api, api_json, chat, daemon, settings
+from singlepane.engine import api, api_json, chat, daemon, run, settings
 from singlepane.engine.inbox import Item
 from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
@@ -44,7 +44,8 @@ def test_index_has_the_six_sections_and_no_remote_script():
 LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
 
 
-def shapes(tmp_path):
+def shapes(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "read", lambda engine, ref, entries=None: SimpleNamespace(title="t", closed=False))
     row = daemon.Row("a/b#5", "t", "worker", "waiting", "2026-12-01 10:00", "out", "https://x/pr/1")
     task = SimpleNamespace(state="open", title="t")
     engine = SimpleNamespace(repository="a/b", state=tmp_path, loaded=LOADED, tracker=SimpleNamespace(task=lambda n: task))
@@ -59,9 +60,9 @@ def shapes(tmp_path):
             "ChatJson": chat.chat_json(engine, Ref("a/b", "task", "5", ""), message)}
 
 
-def test_fields_are_a_subset_of_the_api_shapes(tmp_path):
+def test_fields_are_a_subset_of_the_api_shapes(tmp_path, monkeypatch):
     fields = json.loads((WEB / "fields.json").read_text())
-    produced = shapes(tmp_path)
+    produced = shapes(tmp_path, monkeypatch)
     for name, names in fields.items():
         if name in produced:        # ReportJson has no serializer yet: C2 alone fixes it
             assert set(names) <= set(produced[name]), name
