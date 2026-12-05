@@ -45,6 +45,8 @@ The returned object has these methods (`ports.Task` is the value they exchange):
 
 - `epic_tasks(number) -> list[int]`: the numbers of the tasks an epic groups (GitHub: its sub-issues), open or closed; `[]` for a task
   that is not an epic. The engine queues an epic as its open tasks in the order `blockers` gives.
+- `epic_of(number) -> int | None`: the number of the epic the task is a sub-task of (GitHub: GraphQL `issue.parent`), `None` for a
+  task in no epic; `TrackerError` when the read fails (never `None` for "unknown").
 - `split(number, tasks) -> list[int]`: create `tasks` (`{title, body}`) as sub-tasks of `number` and return their numbers; a sub-task
   with the same title is not made again. Look before writing.
 

@@ -48,6 +48,9 @@ class FakeTracker:
     def epic_tasks(self, number):
         return []
 
+    def epic_of(self, number):
+        return None
+
     def split(self, number, tasks):
         CALLS.append(("split", number))
         return []
@@ -127,7 +130,7 @@ def test_a_plugin_that_does_not_load_is_a_plugin_error(home, tmp_path, monkeypat
 
 def test_a_plugin_that_returns_no_tracker_is_refused(home, tmp_path, monkeypatch):
     install(tmp_path, monkeypatch, module="def connect(settings, repository):\n    return object()\n")
-    with pytest.raises(trackers.TrackerPluginError, match=r"fakeplug.*task, queue_candidates, set_status, blockers, close, closing_reference, epic_tasks, split"):
+    with pytest.raises(trackers.TrackerPluginError, match=r"fakeplug.*task, queue_candidates, set_status, blockers, close, closing_reference, epic_tasks, epic_of, split"):
         trackers.connect_tracker(settings.load("outside", home), "outside")
 
 
