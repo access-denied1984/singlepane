@@ -727,3 +727,93 @@ def test_the_checkout_fast_forwards_a_real_repository(tmp_path):
     with pytest.raises(daemon.CannotUpdate):                # diverged
         checkout.update("origin", "main")
     assert daemon.Checkout(tmp_path).head() is None         # not a checkout
+
+
+# ---- an idle daemon costs (almost) nothing: no outside call and no journal read between two polls
+
+class Counting:
+    """Counts the calls of the named methods of an object (the fakes' reads: tracker, code host, git)."""
+
+    def __init__(self, calls, prefix, target, names):
+        for name in names:
+            original = getattr(target, name)
+            setattr(target, name, self._count(calls, f"{prefix}.{name}", original))
+
+    @staticmethod
+    def _count(calls, key, original):
+        def counted(*args, **kwargs):
+            calls[key] = calls.get(key, 0) + 1
+            return original(*args, **kwargs)
+        return counted
+
+
+def test_an_idle_daemon_makes_no_outside_call_and_reads_no_unchanged_journal_between_polls(machine, monkeypatch):
+    machine.tracker.add(1)                          # a worker agent runs
+    machine.tracker.add(2)                          # recorded and waiting for the owner
+    machine.set("[queue]\nparallel = 2\n")
+    found = machine.daemon()
+    found.tick()
+    machine.finish(2)
+    found.tick()
+    found.tick()
+    assert [e["step"] for e in machine.journal(2).read() if "step" in e] == ["worker"]
+    reads, calls = [], {}
+    original = Journal.read
+    monkeypatch.setattr(Journal, "read", lambda self: (reads.append(self.path), original(self))[1])
+    Counting(calls, "tracker", machine.tracker, ["task", "queue_candidates", "blockers", "epic_tasks"])
+    Counting(calls, "host", machine.host, ["pr_for_branch", "branch_head", "checks", "default_branch"])
+    Counting(calls, "git", machine.git, ["branch", "base_ahead", "conflict"])
+    machine.time += 1                               # the next poll is some seconds away: only watch passes follow
+    found.next_poll = machine.time + 100
+    for _ in range(20):
+        machine.time += 2
+        found.tick()
+    assert calls == {}
+    assert reads == []
+    assert machine.calls == [1, 2, 2, 2]            # nothing was stepped either
+
+
+def test_a_task_whose_facts_did_not_change_is_read_again_only_every_quiet_poll_interval(machine):
+    machine.set("[queue]\nparallel = 1\n[daemon]\npoll_interval = 60\nquiet_poll_interval = 300\nsafety_interval = 100000000\n")
+    machine.tracker.add(1)
+    machine.tracker.add(2)
+    found = machine.daemon()
+    found.tick()
+    machine.finish(1)
+    found.tick()                                    # task 1 is recorded and waits for the owner; task 2 starts
+    calls = {}
+    Counting(calls, "host", machine.host, ["pr_for_branch"])
+    for _ in range(10):                             # ten minutes of polls, nothing changes
+        machine.time += 60
+        found.tick()
+    assert calls["host.pr_for_branch"] <= 2 * 3 + 2     # two tasks, one read each at most 300 s (+ the step's own reads)
+
+
+def test_a_change_after_a_quiet_stretch_is_noticed_at_the_next_quiet_poll_and_then_polled_fast(machine):
+    machine.set("[queue]\nparallel = 1\n[daemon]\npoll_interval = 60\nquiet_poll_interval = 300\nsafety_interval = 100000000\n")
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    machine.finish(1)
+    found.tick()
+    before = list(machine.calls)
+    machine.git.ahead = 1                           # the base moved
+    for _ in range(5):
+        machine.time += 60
+        found.tick()
+    assert machine.calls == before + [1]            # seen by the poll at 300 s; one step answers it
+
+
+def test_woken_tasks_waiting_for_a_slot_do_not_read_their_journals_each_pass(machine, monkeypatch):
+    for number in (1, 2, 3):
+        machine.tracker.add(number)
+    found = machine.daemon()
+    found.tick()                                    # task 1 runs, tasks 2 and 3 wait for the slot
+    found.tick()                                    # the watch has looked at task 1's new journal once
+    reads = []
+    original = Journal.read
+    monkeypatch.setattr(Journal, "read", lambda self: (reads.append(self.path), original(self))[1])
+    for _ in range(10):
+        machine.time += 2
+        found.tick()
+    assert reads == [] and machine.calls == [1]
