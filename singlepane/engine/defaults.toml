@@ -229,6 +229,14 @@ head = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
 "worker: split" = { ask = { yes = "split task", no = "worker" } }   # the worker's `split` lists tasks in its data; yes creates them as sub-tasks and ends this task
 "worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 
+# The workflow "PR with comments -> every thread answered". Its steps, `per` and `on` come with the roles that do the work; this much
+# says which references it has: the open PRs of branches a task of the engine works on (`pr_comments_on`), read as PRs.
+[workflows."pr comments"]
+prefix = "pr-"                               # its references: `owner/name#pr-5`
+id_pattern = "[0-9]+"                        # the PR's number
+works_on = "pr"                              # facts of a PR: head, threads, the comments that need work
+starts_from = "our PRs"                      # the open PRs found through `pr_comments_on`
+
 # The shipped value of each setting a repository may override as `[repositories.<name>]` (read by Settings.repository_value).
 [repository_defaults]
 workflows = ["task", "pr review"]   # the workflows the daemon runs for a repository
@@ -256,4 +264,5 @@ pr_body = """
 Task: {task_url}
 {closing}
 """                                  # the PR body: {summary} of the worker, {checks}, {review}, {task_url}, {closing}, {title}
+pr_comments_on = "engine"          # engine: the open PRs of branches that a task of the engine works on | mine: every open PR by the user
 checks_from = "codehost"           # codehost: the code host's checks | command: the repository's `check` command run in the task's worktree | both
