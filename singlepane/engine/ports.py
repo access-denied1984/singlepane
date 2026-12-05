@@ -128,6 +128,8 @@ class CodeHost(Protocol):
     def pr(self, number: int) -> Pr: ...
     def open_prs(self) -> list[Pr]: ...
     def threads(self, pr: int) -> list[Thread]: ...                   # IncompleteRead on any page failure
+    def reply(self, pr: int, thread_id: str, body: str, marker: str) -> str: ...   # the new comment's id; my comment holding `marker` already in the thread is returned without posting
+    def resolve(self, pr: int, thread_id: str) -> bool: ...           # False when the thread is resolved already (nothing is called)
 
 
 class Git(Protocol):

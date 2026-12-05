@@ -17,4 +17,4 @@ class NoneNotify:
         return None
 
 
-notify.NOTIFIERS["none"] = lambda loaded, log=print: NoneNotify(log)
+notify.NOTIFIERS["none"] = lambda loaded, log=print, **_: NoneNotify(log)

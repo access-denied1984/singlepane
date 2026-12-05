@@ -1,7 +1,7 @@
 """The forbidden-words check of everything the engine writes outside, for a repository with `public = true`.
 
 `protect(engine)` wraps the engine's tracker, code host and git so that each outside write passes the check first: a task's
-status, a PR's branch, title and body, and the commit messages and branch of a push. The check is `core/deny_terms.find_text`
+status, a PR's branch, title and body, a reply in a comment thread, and the commit messages and branch of a push. The check is `core/deny_terms.find_text`
 over the terms of the machine's deny list (`core/deny_terms.path`, read again at each write). A hit refuses the write
 (`Forbidden`, nothing was written) and run.py then asks the owner (`<step>: forbidden word`, source `guard`). The word itself
 is never repeated in a message or the journal: only what held it. A deny list that cannot be read refuses every write: without
@@ -63,6 +63,10 @@ class Host(Wrapped):
     def edit_pr(self, pr, body):
         self.guard.check("the PR body", body)
         return self.inner.edit_pr(pr, body)
+
+    def reply(self, pr, thread_id, body, marker):
+        self.guard.check("a reply in a comment thread", body, marker)
+        return self.inner.reply(pr, thread_id, body, marker)
 
 
 class Git(Wrapped):

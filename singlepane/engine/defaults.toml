@@ -77,6 +77,7 @@ via = "bot"                                         # none | bot | hermes: with 
 notify = ["all"]                                    # what the owner is told: "all", a step name (e.g. "owner yes on merge"), "gave up"
 quiet_hours = []                                    # windows "HH:MM-HH:MM", local time: a question that comes inside one is sent when it ends
 max_age = 86400                                     # seconds: initData older than this is refused (the page says "reopen the Mini App")
+poll_timeout = 25                                   # seconds: one long poll of the own bot's getUpdates waits for a button tap
 owners = []                                         # nobody is let in until the machine's engine.toml lists user ids
 
 [web]

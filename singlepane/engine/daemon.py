@@ -316,7 +316,7 @@ class Daemon:
             return
         self.loaded, self.cache = loaded, {}
         if self.notifier is not None and not self.keep_notifier:
-            self.notifier = None
+            self.drop_notifier()
         self.inbox_changed = True
         self.log("settings changed: every task is woken")
         self.wake_all("settings changed")
@@ -700,6 +700,27 @@ class Daemon:
         repository, _, name = reference.rpartition("#")
         return inbox.qid_of(reference, Journal(repository, name, self.state).read()) == qid
 
+    def drop_notifier(self):
+        """Forget the notifier (a new one is built on the next pass); a poll thread of the old one is told to stop."""
+        stop = getattr(self.notifier, "stop", None)
+        if stop:
+            stop()
+        self.notifier = None
+
+    def answer_tap(self, qid, option, user):
+        """What an adapter's tap does (C3): the answer through `inbox.answer_qid`; `ok`, or `already answered`."""
+        repository = qid.rpartition("@")[0].rpartition("#")[0]
+        engine = self.engine(repository)
+        if engine is None:
+            raise inbox.AnswerError(f"{repository} is not served")
+        try:
+            inbox.answer_qid(engine, qid, option)
+        except inbox.AnswerError as error:
+            if str(error) == "already answered":
+                return str(error)
+            raise
+        return "ok"
+
     def notify_owner(self):
         """After a tick that saw a journal change or a poll: tell the owner of the questions due (`notify.due`), once each."""
         if not self.inbox_changed or not notify.ready(self.loaded):
@@ -707,7 +728,8 @@ class Daemon:
         self.inbox_changed = False
         try:
             if self.notifier is None:
-                self.notifier = notify.connect(self.loaded, self.log)
+                self.notifier = notify.connect(self.loaded, self.log, answer=self.answer_tap, sent=self.sent)
+                self.notifier.taps(self.value("telegram.poll_timeout"))
             notify.run(self.loaded, self.notifier, self.sent, api_json.items(self.state, self.engines().get), self.now(),
                        self.log, self.still_open)
         except (NotifyError, OSError) as error:
