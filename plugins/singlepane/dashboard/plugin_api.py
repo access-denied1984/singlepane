@@ -16,6 +16,7 @@ GET  /history/{task|review}/{project}/{number}   one page of the read-only histo
                       (?after=<cursor>&limit=<n>&question=<id>); sends nothing, runs no model, writes nothing
 GET  /discussion/{task|review}/{project}/{number}   the draft of a discussion with an orchestrator about it (the profile
                       and a short starter, or why there is none); sends nothing, runs no model, writes nothing
+GET  /page             {"url": "http://127.0.0.1:<api.port>/#auth=<token>"}: the engine's own page, embedded by the desktop tab
 GET  /limits           limit windows of every subscription pool (cached, see singlepane_core)
 POST /limits/refresh   read the providers now
 
@@ -26,7 +27,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))   # the checkout the plugin is linked from: the engine package
 import singlepane_core as core  # noqa: E402
+from singlepane.engine import api as engine_api, settings  # noqa: E402
 
 from fastapi import APIRouter, Body  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
@@ -179,3 +182,14 @@ async def limits_status():
 @router.post("/limits/refresh")
 async def limits_refresh():
     return dict(limits.snapshot(force=True), harness=HARNESS)
+
+
+@router.get("/page")
+async def page():
+    """Where the engine serves its page on this machine; the token goes in the fragment, which is never sent anywhere."""
+    try:
+        loaded = await run_in_threadpool(settings.load)
+        token = await run_in_threadpool(engine_api.token, loaded)
+    except (settings.SettingsError, OSError) as error:
+        return {"url": None, "error": str(error)}
+    return {"url": f"http://127.0.0.1:{loaded.value('api.port')}/#auth={token}"}
