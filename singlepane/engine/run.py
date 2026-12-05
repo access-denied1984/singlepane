@@ -9,7 +9,7 @@ between any two lines of it. So:
   is repeated, because every port action first looks whether it is done;
 - one lock per task: a second `step` of the same task meanwhile does nothing and says so.
 
-A step kind is a registry entry: `KINDS` (kind -> `Kind`) and `KIND_OF` (step -> kind; a role is the kind `role`). The
+A step kind is a registry entry: `KINDS` (kind -> `Kind`) and `STEPS` (step -> `StepSpec`: its kind and what it can do; a role is the kind `role`). The
 kinds: `role` (an agent), `git`, `codehost` and `tracker` actions, and `ask` (a question for the owner; the entry
 `{asked, options, head}` is what an inbox reads). What flows where (counts, orders, what a result leads to) is the
 workflow of the settings; this module only does the step `decide` names.
@@ -39,9 +39,10 @@ from ..adapters.github.git_tools import git as run_git
 from . import agents, guard, probe, providers, refs, settings, skills
 from . import pr_body as pr_body_text
 from .agent import FAILED, FINISHED, RESULT_FILE, UNKNOWN
-from .decide import OWNER_YES, RETARGET, SPLIT_TASK, Ask, End, Step, Wait, Workflow, decide
+from .decide import RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, decide
 from .journal import Journal
 from .ports import RemoteMoved, StaleHead, read_facts
+from .vocabulary import ENGINE_OWN, StepSpec
 
 
 @dataclass
@@ -245,7 +246,7 @@ def merged_pr(number, pull):
 
 def sync_pr_body(ctx):
     """A PR that is open gets its body written again when the text changed (a new head, checks, a review): once per text."""
-    if ctx.facts.pr is None or ctx.facts.head is None or ctx.facts.task_closed \
+    if ctx.facts.pr is None or ctx.facts.head is None or ctx.facts.closed \
             or any(e.get("step") == "merge" and e.get("result") == "ok" for e in ctx.entries):
         return None
     body = pr_body(ctx)
@@ -276,7 +277,7 @@ def host_retarget(ctx, step):
     return Done("ok", head=ctx.facts.head)
 
 
-HOST = {"checks": host_checks, "open PR": host_open_pr, "merge": host_merge, RETARGET: host_retarget}
+HOST = {"checks": host_checks, "open PR": host_open_pr, "merge": host_merge, RETARGET_STEP: host_retarget}
 
 
 def host_run(ctx, step):
@@ -435,12 +436,22 @@ KINDS = {
     "tracker": Kind(tracker_run),
     "ask": Kind(ask_run),
 }
-KIND_OF = {**{step: "tracker" for step in (*TRACKER, CLOSE, SPLIT_TASK)}, **{step: "git" for step in GIT}, **{step: "codehost" for step in HOST},
-           "owner yes on merge": "ask"}      # `cleanup` is a git action run when the task ends
+STEPS = {      # the only place step names live in code; a role is no entry (its kind is `role`)
+    "take task": StepSpec("tracker"),
+    "branch": StepSpec("git"),
+    "merge base": StepSpec("git", redo_while="base_ahead", until="merge"),
+    "checks": StepSpec("codehost", wait_while="checks_pending"),
+    "open PR": StepSpec("codehost", skip_if="pr"),
+    "merge": StepSpec("codehost", final=True),
+    "owner yes on merge": StepSpec("ask", auto_yes="merge_without_owner"),
+    "task status: done": StepSpec("tracker"),
+    CLOSE: StepSpec("tracker"),
+    **ENGINE_OWN,
+}
 
 
 def kind_of(ctx, step):
-    kind = KIND_OF.get(step) or ("role" if step in ctx.loaded.names("roles") else None)
+    kind = STEPS[step].kind if step in STEPS else ("role" if step in ctx.loaded.names("roles") else None)
     if kind is None:
         raise ValueError(f"engine: no step kind for {step!r}")
     return kind
@@ -515,7 +526,7 @@ def run_step(ctx, step):
 def recover(ctx):
     """Look at every step found started and not finished; the outcome of the first that the facts settle."""
     for step, started in unfinished(ctx.entries).items():
-        kind = KINDS[kind_of(ctx, step)] if step in ctx.loaded.names("roles") or step in KIND_OF else None
+        kind = KINDS[kind_of(ctx, step)] if step in ctx.loaded.names("roles") or step in STEPS else None
         try:
             found = kind.recover(ctx, step, started) if kind and kind.recover else None
         except guard.Forbidden as error:
@@ -549,7 +560,7 @@ def step(engine, number):
     with locked(journal.path.with_suffix(".lock")) as free:
         if not free:
             return Outcome(Wait("busy"), None, "another step of this task is running")
-        workflow = engine.workflow or Workflow.from_settings(engine.loaded, "task")
+        workflow = engine.workflow or Workflow.from_settings(engine.loaded, "task", STEPS, engine.repository)
         entries = journal.read()
         branch = engine.git.branch(engine.tracker.task(number))
         facts = read(engine, number, branch)
@@ -563,21 +574,22 @@ def step(engine, number):
             if kind_of(ctx, decision.name) == "role":
                 wait_for_chat(engine, number)
             return run_step(ctx, decision.name)
-        if decision == Wait(OWNER_YES) and engine.loaded.repository_value(engine.repository, "merge_without_owner"):
-            return pass_owner_yes(ctx)
+        if isinstance(decision, Wait) and (auto := workflow.spec(decision.step).auto_yes) \
+                and engine.loaded.repository_value(engine.repository, auto):
+            return pass_owner_yes(ctx, decision.step)
         if isinstance(decision, (Ask, Wait)):
             options = decision.options if isinstance(decision, Ask) else {}
-            if isinstance(decision, Ask) or KIND_OF.get(decision.step) == "ask":
+            if isinstance(decision, Ask) or workflow.spec(decision.step).kind == "ask":
                 question(ctx, decision.step, options)
             note = "options: " + ", ".join(options) if options else ""
             return Outcome(decision, None, note)
         return ended(ctx, decision)
 
 
-def pass_owner_yes(ctx):
-    """The machine setting `merge_without_owner`: the review and the checks are done on this head, so the owner's yes is
+def pass_owner_yes(ctx, step):
+    """The step's `auto_yes` setting: the review and the checks are done on this head, so the owner's yes is
     recorded by the setting, for this head only (`per_head` asks for it again on a new one)."""
-    return record(ctx, OWNER_YES, Done("yes", head=ctx.facts.head, source="setting"))
+    return record(ctx, step, Done("yes", head=ctx.facts.head, source="setting"))
 
 
 def ended(ctx, decision):

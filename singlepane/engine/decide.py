@@ -28,14 +28,10 @@ from dataclasses import dataclass, field
 
 from .ports import Facts
 from .settings import END
+from .vocabulary import CONFLICT, ENGINE_OWN, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, StepSpec, own
 
-OWNER_YES = "owner yes on merge"
-LIMIT = "round limit"
-CONFLICT = "base conflict"
-MERGE_BASE = "merge base"
-RETARGET, SPLIT_TASK = "retarget", "split task"     # the engine's own steps, no steps of a workflow's list
-RETRY, STOP = "retry", "stop"
-ACTIONS = (RETRY, STOP)         # an entry with `action` is the owner's: retry clears the step and what followed it, stop ends
+ROLE = StepSpec("role")         # a step the registry does not know is a role
+SPLIT_TASK, RETARGET_STEP = own(SPLIT), own(RETARGET)       # the engine's own steps, no steps of a workflow's list
 
 
 @dataclass(frozen=True)
@@ -46,9 +42,13 @@ class Workflow:
     per_head: tuple = ()
     rounds: dict = field(default_factory=dict)      # step -> how many runs before the owner is asked (roles' rounds, workflow limits)
     passes: dict = field(default_factory=dict)      # step -> the results that pass
+    specs: dict = field(default_factory=lambda: dict(ENGINE_OWN))   # step -> its StepSpec (what it can do); decide reads nothing else
+
+    def spec(self, step):
+        return self.specs.get(step, ROLE)
 
     @classmethod
-    def from_settings(cls, found, name):
+    def from_settings(cls, found, name, specs, repository=None):
         base = f"workflows.{name}"
         prefix = f"{base}.on."
         on = {path[len(prefix):]: found.value(path) for path in found.values if path.startswith(prefix)}
@@ -61,7 +61,8 @@ class Workflow:
         passes = {step: frozenset(found.value(f"roles.{step}.passes" if step in roles else f"{base}.passes.{step}", []))
                   for step in steps}
         per_head = tuple(step for step in found.value(f"{base}.per_head", []) if step in steps)
-        return cls(name, steps, on, per_head, rounds, passes)
+        kept = {**ENGINE_OWN, **{step: specs[step] for step in steps if step in specs}}
+        return cls(name, steps, on, per_head, rounds, passes, kept)
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,7 @@ def _replay(workflow, journal):
 
     for entry in journal:
         step, result = entry.get("step"), entry.get("result")
-        if entry.get("action") in ACTIONS:      # the owner's retry or stop of any asked step
+        if entry.get("action") in OWNER_ACTIONS:      # the owner's retry or stop of any asked step
             if entry["action"] == STOP:
                 state.end = "stopped by the owner"
                 break
@@ -184,8 +185,9 @@ def blocked_reason(blocked):
 
 def decide(workflow, facts, journal):
     state = _replay(workflow, journal)
-    merged = "merge" in state.done and state.done["merge"][1]
-    if facts.task_closed and not merged:        # closed by hand; closed by its own PR's merge, the end steps still run
+    finals = [step for step in workflow.steps if workflow.spec(step).final]
+    merged = any(step in state.done and state.done[step][1] for step in finals)
+    if facts.closed and not merged:        # closed by hand; closed by its own PR's merge, the end steps still run
         return End("task closed")
     if state.end:
         return End(state.end)
@@ -195,23 +197,23 @@ def decide(workflow, facts, journal):
         return Step(state.effect)
     if facts.blocked and not any("step" in e or "started" in e for e in journal):
         return Wait(blocked_reason(facts.blocked))
-    if facts.pr is not None and facts.wanted and facts.base != facts.wanted and "merge" not in state.done:
-        return Step(RETARGET)
+    if facts.pr is not None and facts.wanted and facts.base != facts.wanted and not any(step in state.done for step in finals):
+        return Step(RETARGET_STEP)
     if facts.conflict:
         outcome = _conflict(workflow, state)
         if outcome:
             return outcome
     for step in workflow.steps:
-        found = state.done.get(step)
-        if found and step == MERGE_BASE and facts.base_ahead > 0 and "merge" not in state.done:
+        spec, found = workflow.spec(step), state.done.get(step)
+        if found and spec.redo_while and getattr(facts, spec.redo_while) > 0 and spec.until not in state.done:
             return Step(step)               # the base moved on: merged in again, until the task's PR is merged
         if found and (step not in workflow.per_head or found[0].get("head") == facts.head):
             if not found[1]:
                 return Ask(step, {})
             continue
-        if step == "open PR" and facts.pr is not None:
+        if spec.skip_if and getattr(facts, spec.skip_if):
             continue
-        if step == OWNER_YES or (step == "checks" and facts.checks == "pending"):
+        if spec.kind == "ask" or (spec.wait_while and getattr(facts, spec.wait_while)):
             return Wait(step)
         return Step(step)
     return End("done")
@@ -221,7 +223,7 @@ def _conflict(workflow, state):
     """What a base conflict leads to, by the `base conflict` route of settings; none in settings: the owner is asked."""
     route = state.conflict_answer or workflow.on.get(CONFLICT)
     if route == END:
-        return End("base conflict")
+        return End(CONFLICT)
     if not isinstance(route, str):
         return _asked(CONFLICT, route)
     limit = workflow.rounds.get(route)

@@ -1995,7 +1995,7 @@ def run_engine_facts(args):
     task = facts.task
     print(f"task: #{task.number} {task.title} ({task.state}, status {task.status or 'none'})")
     print(f"blockers: {', '.join(f'#{n}' for n in blockers) or 'none'}")
-    for key in ("head", "base", "pr", "checks", "task_closed"):
+    for key in ("head", "base", "pr", "checks", "closed"):
         value = getattr(facts, key)
         print(f"{key}: {'none' if value is None else value}")
     return 0

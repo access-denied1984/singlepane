@@ -17,6 +17,7 @@ from pathlib import Path
 from ..accounts.governor import CREDITS
 from .agents import AGENTS
 from .skills import SKILL_SETS
+from .vocabulary import MERGE_METHODS, routable
 
 HERE = Path(__file__).resolve().parent
 DEFAULTS = HERE / "defaults.toml"
@@ -29,10 +30,6 @@ SHIPPED, REPOSITORY, MACHINE = "shipped", "repository", "machine"
 END = "end"
 HANDED = "new"            # the value of `repositories.<name>.engine` that hands a repository over
 WINDOW = re.compile(r"\d\d:\d\d-\d\d:\d\d")
-# Steps that are not roles: the actions the engine itself does (workflow `task`).
-ACTIONS = ("take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task")
-# What the engine does by itself when the workflow routes to it (`on`), though it is no step of the workflow's list.
-EFFECTS = ("split task",)
 
 
 class SettingsError(Exception):
@@ -189,7 +186,7 @@ SPEC = Table({
         "folder": _text(),              # the task's worktree folder name, with {number}
         "remote": _text(),              # the git remote the base is read from and branches are pushed to
         "status_prefix": _text(),       # the label prefix that encodes a status on GitHub
-        "merge_method": _text(enum=("merge", "squash", "rebase")),
+        "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
         "checks_from": _text(enum=CHECKS_FROM),     # where the step `checks` reads its result: codehost | command | both
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
@@ -208,7 +205,7 @@ SPEC = Table({
         "delivery": Leaf("str", machine=True),
         "merge_without_owner": Leaf("bool", machine=True),
         "token_file": Leaf("str", machine=True),
-        "merge_method": _text(enum=("merge", "squash", "rebase")),
+        "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),
         "stack_on_blockers": Leaf("bool"),
         "wait_for_blockers": Leaf("bool"),
@@ -490,9 +487,11 @@ class Settings:
             base = f"workflows.{workflow}"
             steps = self.value(f"{base}.steps", [])
             steps_path = f"{base}.steps"
+            from .run import STEPS      # run imports this module
+            actions = [name for name, spec in STEPS.items() if not spec.engine_own]
             for step in steps:
-                if step not in ACTIONS and step not in roles:
-                    self.fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(ACTIONS)}")
+                if step not in actions and step not in roles:
+                    self.fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(actions)}")
             for step in steps:
                 if f"roles.{step}.passes" not in self.values and f"{base}.passes.{step}" not in self.values:
                     self.fail(steps_path, f"names the step {step!r}, which has no passes: set roles.{step}.passes or {base}.passes.{step}")
@@ -513,7 +512,7 @@ class Settings:
                 value = self.values[path][0]
                 targets = value["ask"].values() if isinstance(value, dict) else [value]
                 for target in targets:
-                    if target != END and target not in steps and target not in EFFECTS:
+                    if target != END and target not in steps and target not in routable():
                         self.fail(path, f"leads to {target!r}, which is not in the steps of {workflow} (or {END!r})")
 
     def lines(self):

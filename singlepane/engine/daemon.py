@@ -846,7 +846,7 @@ def step_of(engine, number, entries):
     task = engine.tracker.task(number)
     branch = engine.git.branch(task)
     facts = run.read(engine, number, branch)
-    decision = decide(engine.workflow or Workflow.from_settings(engine.loaded, "task"), facts, entries)
+    decision = decide(engine.workflow or Workflow.from_settings(engine.loaded, "task", run.STEPS, engine.repository), facts, entries)
     if isinstance(decision, Step):
         return decision.name
     if isinstance(decision, End):

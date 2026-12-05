@@ -389,7 +389,7 @@ def test_a_step_kind_is_a_registry_entry(tmp_path, monkeypatch):
     calls = []
     kind = run.Kind(run=lambda ctx, step: (calls.append(step), run.Done("ok"))[1])
     monkeypatch.setitem(run.KINDS, "ping", kind)
-    monkeypatch.setitem(run.KIND_OF, "ping", "ping")
+    monkeypatch.setitem(run.STEPS, "ping", run.StepSpec("ping"))
     flow = decide.Workflow("w", ("take task", "ping"), passes={"take task": frozenset({"ok"}), "ping": frozenset({"ok"})})
     world, agent, engine = build(tmp_path, workflow=flow)
     assert [label(engine_step(engine)) for _ in range(2)] == [("take task", "ok"), ("ping", "ok")]
@@ -397,8 +397,15 @@ def test_a_step_kind_is_a_registry_entry(tmp_path, monkeypatch):
 
 
 def test_every_action_step_of_the_settings_is_in_the_registry():
-    assert set(run.KIND_OF) >= set(settings.ACTIONS)
-    assert {run.KIND_OF[step] for step in settings.ACTIONS} <= set(run.KINDS)
+    listed = {n for n, spec in run.STEPS.items() if not spec.engine_own}
+    assert {"take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done",
+            "close task"} <= listed
+    assert {spec.kind for spec in run.STEPS.values()} <= set(run.KINDS)
+    assert run.STEPS["merge base"].redo_while == "base_ahead" and run.STEPS["merge base"].until == "merge"
+    assert run.STEPS["merge"].final and run.STEPS["open PR"].skip_if == "pr"
+    assert run.STEPS["checks"].wait_while == "checks_pending"
+    assert run.STEPS["owner yes on merge"].auto_yes == "merge_without_owner"
+    assert {run.STEPS[n].effect for n in ("retarget", "split task", "cleanup")} == {"retarget", "split", "cleanup"}
 
 
 def test_the_cli_refuses_a_reference_without_a_task(capsys):
@@ -434,7 +441,7 @@ def test_the_closing_reason_is_a_setting(tmp_path, monkeypatch):
     assert world.close_reasons == ["not_planned"]
 
 
-def test_a_task_closed_by_someone_midway_has_its_worktree_cleaned_up_too(tmp_path):
+def test_a_closed_by_someone_midway_has_its_worktree_cleaned_up_too(tmp_path):
     world, agent, engine = build(tmp_path, SCRIPT)
     drive(engine, 3)
     world.closed = True
