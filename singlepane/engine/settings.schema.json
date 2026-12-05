@@ -378,6 +378,9 @@
         },
         "stack_on_blockers": {
           "type": "boolean"
+        },
+        "wait_for_blockers": {
+          "type": "boolean"
         }
       }
     },
@@ -440,6 +443,9 @@
             "minLength": 1
           },
           "stack_on_blockers": {
+            "type": "boolean"
+          },
+          "wait_for_blockers": {
             "type": "boolean"
           },
           "checks_from": {

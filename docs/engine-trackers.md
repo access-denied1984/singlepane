@@ -54,7 +54,9 @@ own command, `[repositories.<name>] check` (machine layer), in the task's worktr
 journalled; `checks: failed` goes to the worker with that tail.
 
 A task whose blocker has an open PR is stacked on it (setting `stack_on_blockers`, shipped true): the engine reads the blocker's
-branch from the code host, so the plugin holds nothing for it.
+branch from the code host, so the plugin holds nothing for it. A task whose open blocker has no PR yet waits (`wait blocked by #N`; setting
+`wait_for_blockers`, shipped true); `blockers` raises when a blocker is not readable or is in another repository, and the task then
+waits with that reason.
 
 A failure is raised as a subclass of `singlepane.ports.tracker.TrackerError`, so the commands report it instead of
 failing with a traceback.

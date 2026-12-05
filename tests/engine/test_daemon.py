@@ -48,6 +48,7 @@ class FakeAgent:
 class FakeTracker:
     def __init__(self):
         self.tasks = {}                 # number -> Task
+        self.blocks = {}                # number -> the numbers that block it
 
     def add(self, number, status="queue", state="open"):
         self.tasks[number] = Task(number, f"task {number}", state, status, f"https://t/{number}", "")
@@ -59,7 +60,7 @@ class FakeTracker:
         return [t for t in self.tasks.values() if t.state == "open" and t.status == "queue"]
 
     def blockers(self, number):
-        return []
+        return [b for b in self.blocks.get(number, []) if self.tasks[b].state == "open"]
 
     def epic_tasks(self, number):
         return []
@@ -535,3 +536,45 @@ def test_a_queued_task_moves_to_the_merge_question_with_no_command(tmp_path, mon
     found.tick()
     assert fakes.journal(tmp_path).read()[-1].get("asked") == "owner yes on merge" and not world.merged
     assert [m["role"] for m in agent.started] == ["worker", "reviewer", "worker", "reviewer"]
+
+
+# ---- the queue: blockers
+
+def test_plain_queued_tasks_are_ordered_by_their_blockers(machine):
+    for number in (1, 2, 3):
+        machine.tracker.add(number)
+    machine.tracker.blocks[1] = [3]
+    assert daemon.queued_tasks(machine.tracker)[0] == [2, 3, 1]
+
+
+def test_a_task_held_by_a_blocker_without_a_pr_takes_no_slot(machine):
+    machine.tracker.add(1)
+    machine.tracker.add(2)
+    machine.tracker.add(9, status="other")          # open, not queued, no PR
+    machine.tracker.blocks[1] = [9]
+    found = machine.daemon()
+    found.tick()
+    assert machine.calls == [2]                     # task 1 is skipped, task 2 has the one slot
+    assert machine.journal(1).read() == []
+
+
+def test_a_held_task_starts_once_its_blocker_closes(machine):
+    machine.tracker.add(1)
+    machine.tracker.add(9, status="other")
+    machine.tracker.blocks[1] = [9]
+    found = machine.daemon()
+    found.tick()
+    assert machine.calls == []
+    machine.tracker.add(9, status="other", state="closed")
+    machine.time += 1000
+    found.tick()
+    assert machine.calls == [1]
+
+
+def test_wait_for_blockers_off_starts_a_held_task(machine):
+    machine.set("[repository_defaults]\nwait_for_blockers = false\n[queue]\nparallel = 1\n")
+    machine.tracker.add(1)
+    machine.tracker.add(9, status="other")
+    machine.tracker.blocks[1] = [9]
+    machine.daemon().tick()
+    assert machine.calls == [1]

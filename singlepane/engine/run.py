@@ -480,7 +480,8 @@ def read(engine, number, branch=None):
     branch = branch or engine.git.branch(engine.tracker.task(number))
     return read_facts(engine.tracker, engine.host, number, branch, engine.loaded.value(f"repositories.{engine.repository}.base"),
                       engine.git, engine.loaded.repository_value(engine.repository, "stack_on_blockers"),
-                      checks_from(engine.loaded, engine.repository) != "command")
+                      checks_from(engine.loaded, engine.repository) != "command",
+                      engine.loaded.repository_value(engine.repository, "wait_for_blockers"))
 
 
 def step(engine, number):

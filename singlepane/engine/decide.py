@@ -16,7 +16,7 @@ Replay rules:
 - a result that passes nothing and routes nowhere (`escalate`, an owner's `no`) is a question for the owner;
 - the base moving on (`facts.base_ahead`) undoes `merge base` until the `merge` step is done: it is merged in again by
   the engine itself (an agent only on a conflict), the new head then sends a `per_head` step back;
-- a task whose blocker has no open PR to stack on (`facts.blocked`) waits before its first step; one whose PR is not on the
+- a task whose blocker has no open PR to stack on, or cannot be read (`facts.blocked`), waits (`blocked by #N`) before its first step; one whose PR is not on the
   base it should be on (`facts.wanted`: the blocker's branch while that PR is open, else the repository's) is retargeted by
   the engine (`retarget`) until it is merged, and the base then moving on is merged in as above;
 - a result that routes to `split task` (an owner's yes to a split) is done by the engine, and the task ends with it;
@@ -176,6 +176,12 @@ def _replay(workflow, journal):
     return state
 
 
+def blocked_reason(blocked):
+    """The wait of a task held back: `blocked by #1, #2` for blockers, the text itself for a read that failed."""
+    numbers = ", ".join(f"#{b}" for b in blocked if isinstance(b, int))
+    return "; ".join(([f"blocked by {numbers}"] if numbers else []) + [b for b in blocked if isinstance(b, str)])
+
+
 def decide(workflow, facts, journal):
     state = _replay(workflow, journal)
     merged = "merge" in state.done and state.done["merge"][1]
@@ -188,7 +194,7 @@ def decide(workflow, facts, journal):
     if state.effect:
         return Step(state.effect)
     if facts.blocked and not any("step" in e or "started" in e for e in journal):
-        return Wait("blocked")
+        return Wait(blocked_reason(facts.blocked))
     if facts.pr is not None and facts.wanted and facts.base != facts.wanted and "merge" not in state.done:
         return Step(RETARGET)
     if facts.conflict:
