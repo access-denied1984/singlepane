@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from . import agents, api_json, refs, run
-from .decide import PER, current_round
+from .decide import PER, current_round, last_ended
 from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY
 from .journal import NOTICES, Journal
 
@@ -103,12 +103,23 @@ def options_of(engine, ref, asked):
 
 
 def last_output(engine, entries):
+    """What the owner is shown with a question: the output of the last role that answered (a role that carries `replies` before one that
+    does not: the reviewer after it must not hide what is about to be posted), then the latest result of each code host step of the round
+    (whether the checks ran, what was posted)."""
     roles = engine.loaded.names("roles")
-    for entry in reversed(entries):
-        if entry.get("step") in roles:
-            data = f" {json.dumps(entry['data'], ensure_ascii=False)}" if entry.get("data") else ""
-            return f"{entry['step']}: {entry['result']}{data}"
-    return ""
+    outputs = [e for e in entries[last_ended(entries) + 1:] if e.get("step") in roles]
+    chosen = next((e for e in reversed(outputs) if "replies" in (e.get("data") or {})), outputs[-1] if outputs else None)
+    lines = []
+    if chosen:
+        data = f" {json.dumps(chosen['data'], ensure_ascii=False)}" if chosen.get("data") else ""
+        lines.append(f"{chosen['step']}: {chosen['result']}{data}")
+    latest = {}
+    for entry in entries[last_ended(entries) + 1:]:
+        if entry.get("step") in run.STEPS and run.STEPS[entry["step"]].kind == "codehost":
+            latest[entry["step"]] = entry
+    if chosen and "replies" in (chosen.get("data") or {}):
+        lines += [f"{step}: {entry['result']}" for step, entry in latest.items()]
+    return "\n".join(lines)
 
 
 def task_number(ref):
@@ -252,6 +263,8 @@ def record(engine, ref, option, text=None):
         entry = {"step": asked["asked"], "result": option, "head": asked.get("head"), "source": "owner"}
     if asked.get("commit") is not None:                      # the answer counts for that local commit only
         entry["commit"] = asked["commit"]
+    if asked.get("per"):                                     # and for the values of the workflow's `per` facts it was asked at
+        entry["per"] = asked["per"]
     if data:
         entry["data"] = data
     journal.append(entry)
