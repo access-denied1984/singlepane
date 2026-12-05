@@ -83,14 +83,14 @@ def public(tmp_path, terms=TERMS, script=None, title="calc: add power"):
 
 
 def at_open_pr(tmp_path, world, agent, engine):
-    runs.drive(engine, 12)
+    runs.drive(engine, 14)
 
 
 def test_a_pr_body_with_a_forbidden_word_is_refused_and_the_owner_asked(tmp_path):
     world, agent, engine = public(tmp_path)
     engine.tracker.inner.task = lambda number: Task(number, "calc: add Quuxbert power", "open", world.status,
                                                                  "https://t/7", "the body")
-    runs.drive(engine, 12)
+    runs.drive(engine, 14)
     outcome = runs.engine_step(engine)
     assert outcome.decision == Step("open PR") and outcome.result is None and "forbidden" in outcome.note
     assert world.created == 0 and world.opened is None                  # nothing was written to the code host
@@ -102,21 +102,21 @@ def test_a_pr_body_with_a_forbidden_word_is_refused_and_the_owner_asked(tmp_path
 def test_a_pr_body_alone_with_a_forbidden_word_is_refused(tmp_path):
     world, agent, engine = public(tmp_path)         # the body is the title and the task's URL: only the URL holds the word
     engine.tracker.inner.task = lambda number: Task(number, "calc: add power", "open", world.status, "https://t/quuxbert", "")
-    runs.drive(engine, 12)
+    runs.drive(engine, 14)
     outcome = runs.engine_step(engine)
     assert outcome.result is None and "PR body" in outcome.note and world.opened is None
 
 
 def test_a_pr_body_without_one_is_written(tmp_path):
     world, agent, engine = public(tmp_path)
-    runs.drive(engine, 13)
+    runs.drive(engine, 15)
     assert world.created == 1
 
 
 def test_a_repository_not_public_is_not_checked(tmp_path):
     world, agent, engine = runs.build(tmp_path, runs.SCRIPT)
     engine.tracker.task = lambda number: Task(number, "calc: Quuxbert", "open", world.status, "https://t/7", "")
-    runs.drive(engine, 13)
+    runs.drive(engine, 15)
     assert world.created == 1
 
 
@@ -130,10 +130,11 @@ def test_a_commit_message_with_a_forbidden_word_is_not_pushed(tmp_path):
     runs.drive(engine, 3)
     engine.git.inner.outgoing = lambda folder, expected: ["calc: add power", "fix the Quuxbert case"]
     runs.engine_step(engine)                                           # the worker starts
-    outcome = runs.engine_step(engine)                                 # its result: the push is refused
-    assert outcome.result is None and "commit message" in outcome.note
-    assert world.remote[world.branch] == "c0"        # the worker's commit was not pushed
-    assert inbox.open_ask(Journal(runs.REPOSITORY, runs.NUMBER, tmp_path / "state").read())["asked"] == "worker: forbidden word"
+    assert runs.engine_step(engine).result == "done"                   # its result: nothing is pushed by it
+    outcome = runs.engine_step(engine)                                 # the step `push`: refused
+    assert outcome.decision == Step("push") and outcome.result is None and "commit message" in outcome.note
+    assert world.remote.get(world.branch) is None    # the worker's commit was not pushed
+    assert inbox.open_ask(Journal(runs.REPOSITORY, runs.NUMBER, tmp_path / "state").read())["asked"] == "push: forbidden word"
 
 
 def test_a_status_with_a_forbidden_word_is_not_set(tmp_path):

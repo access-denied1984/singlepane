@@ -272,9 +272,50 @@ def test_shipped_models_resolve_to_shipped_providers_with_their_own_name_as_prof
 
 
 def test_per_head_must_name_steps_of_the_workflow(home):
-    home.repository_layer('[workflows.task]\nper_head = ["nonsense"]\n')
-    with pytest.raises(settings.SettingsError, match="per_head names 'nonsense'"):
+    home.repository_layer('[workflows.task.per]\nhead = ["nonsense"]\n')
+    with pytest.raises(settings.SettingsError, match="per.head names 'nonsense'"):
         home.load()
+
+
+def test_the_old_per_head_is_refused_with_the_key_that_replaces_it(home):
+    home.repository_layer('[workflows.task]\nper_head = ["reviewer"]\n')
+    with pytest.raises(settings.SettingsError, match=r"per_head moved to workflows\.task\.per\.head"):
+        home.load()
+
+
+def test_per_names_a_fact_of_per_and_a_role_first_under_threads(home):
+    home.repository_layer('[workflows.task.per]\nbogus = ["worker"]\n')
+    with pytest.raises(settings.SettingsError, match="per.bogus is not a fact"):
+        home.load()
+    home.repository_layer('[workflows.task.per]\nthreads = ["push", "reviewer"]\n')
+    with pytest.raises(settings.SettingsError, match="not a role"):
+        home.load()
+
+
+def test_again_when_starts_when_and_waits_name_what_exists(home):
+    home.repository_layer('[workflows.task]\nagain_when = "nothing"\n')
+    with pytest.raises(settings.SettingsError, match="again_when names 'nothing'"):
+        home.load()
+    home.repository_layer('[workflows.task]\nstarts_when = "nothing"\n')
+    with pytest.raises(settings.SettingsError, match="starts_when names 'nothing'"):
+        home.load()
+    home.repository_layer('[workflows.task.waits]\nmerge = "nothing"\n')
+    with pytest.raises(settings.SettingsError, match="not an attribute of the facts"):
+        home.load()
+    home.repository_layer('[workflows.task]\nagain_when = "head"\nstarts_when = "needs_work"\nchecks_from = "command"\n'
+                          '[workflows.task.waits]\nmerge = "needs_work"\n')
+    found = home.load()
+    assert found.workflow_value(None, "task", "again_when") == "head"
+    assert found.workflow_value(None, "task", "waits") == {"merge": "needs_work"}
+    assert found.workflow_value(None, "task", "checks_from") == "command"
+
+
+def test_the_shipped_task_workflow_has_per_head_and_per_commit_and_the_push_step(home):
+    found = home.load()
+    assert found.value("workflows.task.per.head") == ["reviewer", "checks", "owner yes on merge"]
+    assert found.value("workflows.task.per.commit") == ["push"]
+    assert "push" in found.value("workflows.task.steps")
+    assert found.value("workflows.task.on.push: moved") == "worker"
 
 
 def test_passes_and_limits_are_settings(home):

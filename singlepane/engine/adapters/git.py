@@ -65,6 +65,12 @@ class GitAdapter:
             run_git(self.repo, "worktree", "add", "--no-track", "-b", branch, str(folder), start)
         return str(folder)
 
+    def commit(self, branch):
+        folder = self._worktrees().get(branch)
+        if not folder or not Path(folder).is_dir():
+            return None
+        return run_git(folder, "rev-parse", "HEAD").strip()
+
     def base_ahead(self, branch, base=None):
         if not self._exists(f"refs/heads/{branch}"):      # no branch yet: nothing to be behind
             return 0

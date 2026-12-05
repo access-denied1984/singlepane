@@ -15,7 +15,7 @@ TZ = timezone(timedelta(hours=1))
 
 def merged_world(tmp_path):
     world, agent, engine = build(tmp_path, SCRIPT)
-    drive(engine, 13)
+    drive(engine, 15)
     head = world.remote[world.branch]
     journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": head, "source": "owner"})
     return world, engine
