@@ -68,6 +68,7 @@ def _text(machine=False, enum=()):
 
 
 CHECKS_FROM = ("codehost", "command", "both")
+PR_COMMENTS_ON = ("engine", "mine")
 
 # `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
 ADAPTER = Table({
@@ -204,6 +205,7 @@ SPEC = Table({
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
         "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
         "pr_body_check_lines": Leaf("int", minimum=1),      # the last lines of the checks output the PR body carries
+        "pr_comments_on": _text(enum=PR_COMMENTS_ON),       # whose PRs the source `our PRs` finds: engine = those of branches a task of the engine works on | mine = every open PR by the user
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
@@ -223,6 +225,7 @@ SPEC = Table({
         "checks_from": _text(enum=CHECKS_FROM),
         "pr_body": _text(),
         "pr_body_check_lines": Leaf("int", minimum=1),
+        "pr_comments_on": _text(enum=PR_COMMENTS_ON),
         "status_prefix": _text(),
         "branch": _text(),
         "folder": _text(),

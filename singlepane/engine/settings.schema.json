@@ -819,6 +819,14 @@
         "pr_body_check_lines": {
           "type": "integer",
           "minimum": 1
+        },
+        "pr_comments_on": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "engine",
+            "mine"
+          ]
         }
       }
     },
@@ -902,6 +910,14 @@
           "pr_body_check_lines": {
             "type": "integer",
             "minimum": 1
+          },
+          "pr_comments_on": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "engine",
+              "mine"
+            ]
           },
           "status_prefix": {
             "type": "string",
