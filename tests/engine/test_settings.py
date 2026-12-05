@@ -364,3 +364,38 @@ def test_stack_on_blockers_is_shipped_on_and_a_repository_may_turn_it_off(home):
     assert home.load().repository_value("singlepane", "stack_on_blockers") is True
     home.repository_layer("[repositories.singlepane]\nstack_on_blockers = false\n")
     assert home.load().repository_value("singlepane", "stack_on_blockers") is False
+
+
+def test_the_shipped_defaults_load_with_task_local_sharing_the_empty_prefix_and_disabled(home):
+    loaded = home.load()
+    assert loaded.repository_value("o/r", "workflows") == ["task", "pr comments", "pr review", "mention"]
+    assert loaded.workflow_value("o/r", "task local", "prefix") == "" == loaded.workflow_value("o/r", "task", "prefix")
+    assert loaded.workflow_value("o/r", "task local", "base_from") == "local"
+    assert loaded.workflow_value("o/r", "task local", "fetch") is False
+    assert "merge locally" in loaded.workflow_value("o/r", "task local", "steps")
+    assert "push target" not in loaded.workflow_value("o/r", "task local", "steps")
+
+
+def test_task_local_can_replace_task(home):
+    home.machine_layer('[repository_defaults]\nworkflows = ["task local", "pr comments", "pr review", "mention"]\n')
+    loaded = home.load()
+    assert loaded.repository_value("singlepane", "workflows")[0] == "task local"
+
+
+def test_enabling_task_and_task_local_together_is_refused_naming_both(home):
+    home.machine_layer('[repository_defaults]\nworkflows = ["task", "task local"]\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "task local" in str(error.value) and "task" in str(error.value)
+
+
+def test_a_task_workflow_and_an_epic_workflow_need_the_same_base_from(home, monkeypatch):
+    from singlepane.engine import works_on       # the registries have no epic yet: stand-ins
+    monkeypatch.setitem(works_on.WORKS_ON, "epic", works_on.WORKS_ON["task"])
+    monkeypatch.setitem(works_on.SOURCES, "epics", works_on.Source("epic", works_on.tracker_queue))
+    home.machine_layer('[repository_defaults]\nworkflows = ["task", "other"]\n'
+                          '[workflows.other]\nprefix = "epic-"\nid_pattern = "[1-9][0-9]*"\nworks_on = "epic"\nstarts_from = "epics"\nbase_from = "local"\n'
+                          'steps = ["take task"]\n[workflows.other.passes]\n"take task" = ["ok"]\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "base_from" in str(error.value)

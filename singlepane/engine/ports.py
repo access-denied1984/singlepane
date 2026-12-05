@@ -201,6 +201,7 @@ class Git(Protocol):
     def fetch(self, *refs: str) -> None: ...                          # `git fetch <remote> <refs>`
     def build_merge(self, base: str, head: str, message: str) -> str | None: ...   # a merge commit of exactly `base` and `head`, written to no ref; None on conflict
     def push_merge(self, target: str, expected: str, new: str) -> bool: ...   # `new` over the remote `target` that holds exactly `expected`; RemoteMoved, PushRefused
+    def push_branch(self, name: str, source: str, expected: str | None) -> bool: ...   # the commit `source` as the remote branch `name`, over exactly `expected`; False when it is there; RemoteMoved, PushRefused
     def merge_outgoing(self, target: str, new: str) -> list[str]: ...         # the texts `push_merge` would publish (branch, messages of the commits the remote lacks)
 
 
@@ -231,6 +232,8 @@ def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, 
     journal holds it ("" when not resolved yet); None reads the repository's `base`, else the code host's default branch as before.
     `base_from` and `fetch` go to every git call that reads the base."""
     task = tracker.task(number)
+    if base_from == "local":
+        return local_facts(tracker, task, branch, base, git, target)
     pr = host.pr_for_branch(branch) if branch else None
     head = pr.head if pr else (host.branch_head(branch) if branch else None)
     default = target if target is not None else (base or host.default_branch())
@@ -243,3 +246,14 @@ def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, 
                  base_ahead=git.base_ahead(branch, own, base_from, fetch) if git and branch and own else 0,
                  conflict=git.conflict(branch) if git and branch else False, wanted=wanted, blocked=blocked,
                  commit=git.commit(branch) if git and branch else None, target=default or "")
+
+
+def local_facts(tracker, task, branch, base, git, target):
+    """The facts of a task of a workflow with `base_from = "local"`: no code host is asked. The head is the local branch's (None before it exists),
+    there is no PR and the checks come from the command; the target is the journalled one, else the repository's `base` ("" when none is known)."""
+    default = target if target is not None else (base or "")
+    head = git.branch_head(branch, "local") if branch else None
+    return Facts(task=task, head=head, base=default, pr=None, checks="none", closed=task.state == "closed",
+                 base_ahead=git.base_ahead(branch, default, "local", False) if branch and default else 0,
+                 conflict=git.conflict(branch) if branch else False, wanted=default, blocked=(),
+                 commit=git.commit(branch) if branch else None, target=default)

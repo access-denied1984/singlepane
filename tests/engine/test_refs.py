@@ -95,3 +95,39 @@ def test_workflow_value_reads_the_repositorys_override_and_falls_back():
     assert loaded.workflow_value("o/r", "x", "steps") == ["c", "d"]
     assert loaded.workflow_value("other", "x", "steps") == ["a"]
     assert loaded.workflow_value("o/r", "x", "missing") is None
+
+
+def enabled(*names):
+    return ("repository_defaults.workflows", list(names))
+
+
+def local_pair(*extra):
+    return loaded_with(("workflows.local.prefix", ""), ("workflows.local.id_pattern", "[1-9][0-9]*"), ("workflows.local.steps", ["b"]), *extra)
+
+
+def test_prefixes_clash_only_among_the_enabled_workflows():
+    loaded = local_pair(enabled("task", "x"))
+    assert refs.prefixes(loaded, "o/r") == {"task": "", "x": "x-"}
+    with pytest.raises(SettingsError) as error:
+        refs.prefixes(local_pair(enabled("task", "local")), "o/r")
+    assert "task" in str(error.value) and "local" in str(error.value)
+
+
+def test_a_journal_name_is_read_through_the_enabled_workflow_with_its_prefix():
+    assert refs.of_name(local_pair(enabled("local", "x")), "o/r", "12").workflow == "local"
+    assert refs.of_name(local_pair(enabled("task", "x")), "o/r", "12").workflow == "task"
+
+
+def test_a_journal_of_a_workflow_not_enabled_is_still_recognized():
+    loaded = local_pair(enabled("task"))
+    assert refs.of_name(loaded, "o/r", "x-8") == Ref("o/r", "x", "8")
+    assert refs.parse(loaded, "o/r#x-8").workflow == "x"
+
+
+def test_a_journal_is_not_stepped_when_its_workflow_is_not_enabled_or_works_on_something_else():
+    loaded = local_pair(enabled("local"), ("workflows.local.works_on", "task"), ("workflows.task.works_on", "task"),
+                        ("workflows.x.works_on", "pr"))
+    local_ref = refs.of_name(loaded, "o/r", "12")
+    assert refs.idle(loaded, "o/r", local_ref, [{"workflow": "task"}]) is None              # `task` -> `local`: the same works_on, continued
+    assert refs.idle(loaded, "o/r", local_ref, [{"workflow": "x"}]) is not None            # begun by a workflow that works on another thing
+    assert refs.idle(loaded, "o/r", refs.of_name(loaded, "o/r", "x-3"), []) == "workflow x is not enabled"

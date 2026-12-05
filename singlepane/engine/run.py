@@ -136,9 +136,15 @@ class Ctx:
         template = self.loaded.workflow_value(self.ref.repository, self.ref.workflow, "folder")
         return template.format(id=self.ref.id) if template else self.ref.name()
 
+    def local(self):
+        """Whether this reference's workflow reads its base from the local branches: it asks no code host."""
+        return self.source()[0] == "local"
+
     def fresh_head(self):
         if self.branch is None:         # a reference with no branch of its own (a PR to review): the head the facts read
             return self.facts.head
+        if self.local():
+            return self.git.branch_head(self.branch, "local")
         pr = self.host.pr_for_branch(self.branch)
         return pr.head if pr else self.host.branch_head(self.branch)
 
@@ -212,9 +218,21 @@ def git_branch(ctx, step):
     return Done("ok", {"target": target})
 
 
+def remote_head(ctx):
+    """The head of the branch on the code host; None for a workflow that asks none."""
+    return None if ctx.local() else ctx.host.branch_head(ctx.branch)
+
+
+def pr_of(engine, ref, branch, loaded=None):
+    """The open PR of `branch` for a workflow that has a code host, else None (a local workflow shows no PR and asks no host)."""
+    if not branch or (loaded or engine.loaded).workflow_value(ref.repository, ref.workflow, "base_from", "remote") != "remote":
+        return None
+    return engine.host.pr_for_branch(branch)
+
+
 def git_merge_base(ctx, step):
     folder = workspace(ctx)
-    remote = ctx.host.branch_head(ctx.branch)
+    remote = remote_head(ctx)
     if ctx.git.merge_base(folder, ctx.facts.base, *ctx.source()) == "conflict":        # left in the folder for the role that the settings route it to
         return Aborted("the base conflicts: the merge is left unfinished in the worktree")
     return Done("ok", changed(ctx, folder, remote))
@@ -371,8 +389,32 @@ def git_recover(ctx, step, started):
     return settled_merge(ctx, info["target"], info["head"], info["old"], info["new"], found)
 
 
+def git_push_target(ctx, step):
+    """The local target published to the remote: the commit the owner's yes approved (the local target head when its ask is not listed), as that exact
+    commit, over the remote head just read. The target head must still be the approved one (another local merge since: `changed`), the remote head must be
+    in it (else `diverged`: a question); a remote that moved meanwhile is `moved`."""
+    target = ctx.facts.wanted or ctx.facts.target
+    local = ctx.git.branch_head(target, "local")
+    answer = approval(ctx, step)
+    approved = answer["commit"] if answer is not None and answer.get("commit") else local
+    if not local or approved != local:
+        return Done("changed", {"approved": approved, "local": local}, head=ctx.facts.head)
+    ctx.git.fetch(target)
+    remote = ctx.git.branch_head(target, "remote")
+    if remote is not None and remote != approved and not ctx.git.contains(remote, approved, False):
+        return Done("diverged", {"target": target, "remote": remote, "local": approved,
+                                 "reason": f"the remote {target} has commits the local one lacks: bring them in, then retry"}, head=ctx.facts.head)
+    try:
+        ctx.git.push_branch(target, approved, remote)
+    except RemoteMoved as error:
+        return Done("moved", {"reason": str(error)}, head=ctx.facts.head)
+    except PushRefused as error:
+        return Done("refused", {"target": target, "reason": str(error)}, head=ctx.facts.head)
+    return Done("ok", {"remote_before": remote, "pushed": approved}, head=ctx.facts.head)
+
+
 GIT = {"review checkout": git_review_checkout, "branch": git_branch, "pr branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup,
-       "merge locally": git_merge_locally}
+       "merge locally": git_merge_locally, "push target": git_push_target}
 
 
 def git_run(ctx, step):
@@ -411,10 +453,23 @@ def host_checks(ctx, step):
     if not command:
         return Aborted(f"checks_from is {source!r} but [repositories.{ctx.engine.repository}] has no `check` command")
     folder = workspace(ctx)
+    commit = ctx.facts.commit
+    if (why := unbound(ctx, folder, commit)) is not None:
+        return Done("changed", {"reason": why, "commit": commit}, head=head)
     handle = uuid.uuid4().hex
-    ctx.journal.append({"started": step, "handle": handle, "folder": folder, "head": head, "branch": ctx.branch, "source": "engine"})   # known before the process exists
+    ctx.journal.append({"started": step, "handle": handle, "folder": folder, "head": head, "commit": commit, "branch": ctx.branch, "source": "engine"})   # known before the process exists
     command_check(ctx).start(handle, folder, command)
     return Pending(f"command {handle}", started=True)
+
+
+def unbound(ctx, folder, commit):
+    """Why a command's result would not be bound to the files it ran on, else None: the worktree's HEAD is not `commit` or the worktree has
+    modified, staged or untracked files (ignored ones, `.venv`, do not count)."""
+    now = ctx.git.commit(ctx.branch)
+    if now != commit:
+        return f"HEAD is {now}, not {commit}"
+    changes = run_git(folder, "status", "--porcelain").strip()
+    return f"the worktree has uncommitted changes: {changes[:300]}" if changes else None
 
 
 def command_recover(ctx, step, started):
@@ -432,6 +487,8 @@ def command_recover(ctx, step, started):
     data = {"command": ctx.loaded.value(f"repositories.{ctx.engine.repository}.check"), **found}
     if found["exit"] is None:
         data["reason"] = "the command was killed or lost"
+    if info.get("commit") is not None and (why := unbound(ctx, info["folder"], info["commit"])) is not None:
+        return Done("changed", {**data, "reason": why}, info.get("head"))      # the files changed under it: never `passed`
     return Done("passed" if found["exit"] == 0 else "failed", data, info.get("head"))
 
 
@@ -704,9 +761,17 @@ def merge_recover(ctx, step, started):
 
 # ---- the owner
 
+def approved_commit(engine, facts, step):
+    """The commit a question of `step` records and its answer counts for: the local commit of the task, or for a step that approves the target
+    (`approves = "target"`) the local head of the target."""
+    if step in STEPS and STEPS[step].approves == "target":
+        return engine.git.branch_head(facts.wanted or facts.target, "local")
+    return facts.commit
+
+
 def question(ctx, step, options, source="engine", **more):
     """Record a question for the owner once: not again while nothing has happened since the same one."""
-    entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": ctx.facts.commit, **more}
+    entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": approved_commit(ctx.engine, ctx.facts, step), **more}
     if per := {fact: PER[fact](ctx.facts, ctx.round) for fact in ctx.workflow.per if fact != "head"}:
         entry["per"] = per
     asked = [i for i, e in enumerate(ctx.entries) if "asked" in e]
@@ -837,7 +902,7 @@ def snapshot_of(ctx, role):
 def role_run(ctx, step):
     folder = workspace(ctx)
     keep_result_out_of_git(folder)
-    remote = ctx.host.branch_head(ctx.branch) if ctx.branch else None
+    remote = remote_head(ctx) if ctx.branch else None
     handle = uuid.uuid4().hex
     snapshot = snapshot_of(ctx, step)
     ctx.journal.append({"started": step, "handle": handle, "model": ctx.model, "folder": folder, "remote": remote,
@@ -901,6 +966,8 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "open PR": StepSpec("codehost", skip_if="pr"),
     "merge": StepSpec("codehost", delivers=True, final=True),
     "merge locally": StepSpec("git", delivers=True, final=True, wait_while=CHECKOUT_BUSY),
+    "push target": StepSpec("git", approved_by="owner yes on push target"),
+    "owner yes on push target": StepSpec("ask", approves="target"),
     "owner yes on merge": StepSpec("ask", auto_yes="merge_without_owner"),
     "task status: done": StepSpec("tracker"),
     CLOSE: StepSpec("tracker"),
@@ -1083,12 +1150,14 @@ def release_branch(ctx):
 
 def step(engine, ref):
     """One step of reference `ref`; returns an `Outcome`."""
-    journal = Journal(engine.repository, ref.name(), engine.state)
+    journal = Journal(engine.repository, ref.name(), engine.state, first={"workflow": ref.workflow, "source": "engine"})
     with locked(journal.path.with_suffix(".lock")) as free:
         if not free:
             return Outcome(Wait("busy"), None, "another step of this reference is running")
         workflow = workflow_of(engine, ref)
         entries = journal.read()
+        if engine.workflow is None and entries and (why := refs.idle(engine.loaded, engine.repository, ref, entries)):
+            return Outcome(Wait(why), None, "nothing is started or stepped on it")
         facts = read(engine, ref, entries)
         ctx = Ctx(engine, ref, journal, entries, facts, workflow)
         if (found := recover(ctx)) is not None:

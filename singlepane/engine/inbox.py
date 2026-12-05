@@ -16,8 +16,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from . import agents, api_json, refs, run
-from .decide import PER, current_round, last_ended
-from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY
+from .decide import PER, begun, current_round, last_ended
+from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY, STOP
 from .journal import NOTICES, Journal
 
 
@@ -160,11 +160,14 @@ def item_of(engine, ref, entries):
     asked = open_ask(entries)
     if asked is None:
         return None
+    if refs.idle(engine.loaded, engine.repository, ref, entries):       # not stepped: nothing is read from the code host for it
+        return Item(ref.text(), ref.id, ref.name(), asked["asked"], options_of(engine, ref, asked), None,
+                    asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
     facts = run.read(engine, ref, entries)
     if facts.closed:
         return None
     branch = run.works_on_of(engine, ref).branch(engine, facts)
-    pr = engine.host.pr_for_branch(branch) if branch else None
+    pr = run.pr_of(engine, ref, branch)
     return Item(ref.text(), ref.id, facts.title, asked["asked"],
                 options_of(engine, ref, asked), pr.url if pr else None, asked.get("shows") or last_output(engine, entries),
                 asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref),
@@ -182,6 +185,14 @@ def listing(state, engine_of):
     for repository, name in Journal.all(state, notices=True):
         entries = Journal(repository, name, state).read()
         asked = open_ask(entries)
+        if name != NOTICES and (engine := engine_of(repository)) is not None:
+            try:
+                idle = refs.idle(engine.loaded, repository, (found := refs.of_name(engine.loaded, repository, name)), entries)
+            except ValueError:
+                idle = None
+            if idle and begun(live := entries[last_ended(entries) + 1:]) and not any(e.get("action") == STOP for e in live):
+                items.append(Item(found.text(), found.id, found.name(), idle, [], None, "", None, found.workflow,
+                                  api_json.number_of(engine.loaded, found)))     # shown once; the open question below stays answerable
         if not asked and name != NOTICES and open_notice(entries):
             if (engine := engine_of(repository)) is not None:
                 try:
@@ -242,7 +253,7 @@ def stale_fact(engine, ref, asked, entries):
     if "commit" not in asked:
         return None
     facts, workflow = run.read(engine, ref, entries), workflow_of(engine, ref)
-    now = {"head": facts.head, "commit": facts.commit}
+    now = {"head": facts.head, "commit": run.approved_commit(engine, facts, asked["asked"])}
     now.update({fact: PER[fact](facts, current_round(workflow, facts, entries)[0]) for fact in (asked.get("per") or {})})
     return next((fact for fact, value in now.items()
                  if (asked.get(fact) if fact in ("head", "commit") else asked["per"][fact]) != value), None)

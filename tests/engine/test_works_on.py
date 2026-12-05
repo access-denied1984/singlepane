@@ -20,6 +20,9 @@ PROBE = """
 [skills]
 adapter = "none"
 
+[repository_defaults]
+workflows = ["task", "x"]
+
 [workflows.x]
 prefix = "x-"
 id_pattern = "[0-9]+"

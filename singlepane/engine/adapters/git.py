@@ -311,13 +311,30 @@ class GitAdapter:
 
     def push_merge(self, target, expected, new):
         """`new` as the remote `target`, over exactly `expected` (a lease on it: a target that moved anywhere, even to an ancestor of `new`, rejects the push)."""
+        return self._lease_push(target, expected, new)
+
+    def push_branch(self, name, source, expected):
+        """`source` (an exact commit, never a branch name) as the remote branch `name`, over exactly `expected` (None: the remote has no such branch):
+        a compare-and-swap that is never a force in effect, because `source` must descend from `expected`. False when the remote head is `source` already;
+        RemoteMoved when the remote head is not `expected` or `source` does not descend from it."""
+        found = run_git(self.repo, "ls-remote", self.remote, f"refs/heads/{name}").split()
+        current = found[0] if found else None
+        if current == source:
+            return False
+        if current != expected:
+            raise RemoteMoved(f"{name}: the remote head is {current}, expected {expected}")
+        if expected and not self._ancestor(expected, source):
+            raise RemoteMoved(f"{name}: {source} does not descend from the remote head {expected}")
+        return self._lease_push(name, expected, source)
+
+    def _lease_push(self, name, expected, source):
         try:
-            run_git(self.repo, "push", f"--force-with-lease=refs/heads/{target}:{expected}", self.remote, f"{new}:refs/heads/{target}")
+            run_git(self.repo, "push", f"--force-with-lease=refs/heads/{name}:{expected or ''}", self.remote, f"{source}:refs/heads/{name}")
         except subprocess.CalledProcessError as error:
             text = (error.stderr or "").strip()
             if "protected branch" in text or "GH006" in text or "hook declined" in text:
-                raise PushRefused(f"{target}: the remote refuses direct pushes: {text[-200:]}") from error
-            raise RemoteMoved(f"{target}: the push was refused: {text[-200:]}") from error
+                raise PushRefused(f"{name}: the remote refuses direct pushes: {text[-200:]}") from error
+            raise RemoteMoved(f"{name}: the push was refused: {text[-200:]}") from error
         return True
 
     def cleanup(self, task):
