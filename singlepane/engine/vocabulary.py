@@ -35,6 +35,8 @@ ENGINE_OWN = {
 EVENTS = {"base conflict": "conflict", "round limit": None}      # event -> the Facts attribute that raises it
 CONFLICT, LIMIT = tuple(EVENTS)
 
+THREADS_FACT = "needs_work"      # the Facts attribute `merge_waits_for_threads` switches: a `waits` entry naming it holds a step back for comment threads
+
 OWNER_ACTIONS = ("retry", "stop")
 RETRY, STOP = OWNER_ACTIONS
 HELD = ("daemon", "guard")      # the sources of a question that stops a task's steps until the owner answers
