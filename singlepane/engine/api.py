@@ -21,7 +21,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import api_json, chat, events, inbox, machine_file, report, settings, telegram_auth
+from . import api_json, chat, events, inbox, machine_file, notify, report, settings, telegram_auth
 from .journal import Journal
 
 LOCAL, PUBLIC = "local", "public"
@@ -87,7 +87,7 @@ def version():
 
 def health(server):
     loaded = server.loaded
-    telegram = "ok" if loaded.value("telegram.via") in ("bot", "hermes") else "not set up (telegram.via)"
+    telegram = notify.status(loaded)
     return reply(200, {"ok": True, "version": version(), "at": datetime.now().astimezone().isoformat(timespec="seconds"),
                        "telegram": telegram})
 
@@ -119,18 +119,7 @@ def get_task(server, query, headers, body):
 
 
 def get_inbox(server, query, headers, body):
-    state = server.daemon.state
-    engines = server.daemon.engines()
-    out = []
-    for found in inbox.listing(state, engines.get):
-        number = found.number
-        if number == 0:     # the daemon's own notice: no task to answer
-            continue
-        repository = found.reference.rpartition("#")[0]
-        qid = inbox.qid_of(found.reference, Journal(repository, number, state).read())
-        if qid:
-            out.append(api_json.item(found, qid))
-    return 200, out
+    return 200, api_json.items(server.daemon.state, server.daemon.engines().get)
 
 
 def get_queue(server, query, headers, body):

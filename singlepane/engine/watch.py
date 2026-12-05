@@ -93,10 +93,12 @@ class Watcher:
         return batch
 
 
-def run(watcher, log, stop, interval, report=print):
-    """Publish every `interval` seconds until `stop` (a threading.Event) is set."""
+def run(watcher, log, stop, interval, report=print, seen=None):
+    """Publish every `interval` seconds until `stop` (a threading.Event) is set; `seen(batch)` is told of each non-empty batch."""
     while not stop.wait(interval):
         try:
-            watcher.publish(log)
+            batch = watcher.publish(log)
+            if batch and seen is not None:
+                seen(batch)
         except Exception as error:      # a failing look must not end the watching
             report(f"engine: event log: {error!r}")

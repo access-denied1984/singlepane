@@ -97,12 +97,17 @@ SPEC = Table({
         "session_ttl": Leaf("int", minimum=60),                              # seconds a public-listener session lives (in memory; a daemon restart ends them)
     }),
     "telegram": Table({
+        "via": _text(enum=("none", "bot", "hermes")),                        # who sends the owner's notifications: nobody, the own bot, the Hermes bot
+        "notify": Leaf("list", empty=True),                                  # what is sent: `all`, a step name, `gave up`
+        "quiet_hours": Leaf("list", empty=True),                             # windows "HH:MM-HH:MM" (local time) in which nothing is sent; held until they end
         "max_age": Leaf("int", minimum=1),                                   # seconds: Mini App initData older than this is refused
         "token_file": Leaf("str", machine=True),                             # the bot token (the Mini App's initData is checked against it)
         "owners": Leaf("list", machine=True, empty=True, items="int"),       # Telegram user ids allowed in; empty = nobody
     }),
     "web": Table({
         "origin": _text(),                                                   # the https origin of the Mini App page: the only one the public listener answers with CORS
+        "page": _text(),                                                     # the https URL of the Mini App page that a notification opens
+        "api_url": _text(machine=True),                                      # the https URL of the Funnel the page reaches the API by; unset: no notifications
     }),
     "funnel": Table({
         "enabled": Leaf("bool", machine=True),                               # the daemon turns the Tailscale Funnel on at start (else off)
@@ -398,9 +403,16 @@ class Settings:
                 self.fail(path, f"must contain {{number}}: {template!r}")
 
     def check_schedule(self):
-        for window in self.value("queue.schedule", []):
-            if not WINDOW.fullmatch(window) or any(int(h) > 23 or int(m) > 59 for h, m in re.findall(r"(\d\d):(\d\d)", window)):
-                self.fail("queue.schedule", f"has {window!r}, which is not a window of hours and minutes like \"22:00-07:00\"")
+        for key in ("queue.schedule", "telegram.quiet_hours"):
+            for window in self.value(key, []):
+                if not WINDOW.fullmatch(window) or any(int(h) > 23 or int(m) > 59 for h, m in re.findall(r"(\d\d):(\d\d)", window)):
+                    self.fail(key, f"has {window!r}, which is not a window of hours and minutes like \"22:00-07:00\"")
+
+    def check_web(self):
+        for key in ("web.page", "web.api_url"):
+            value = self.value(key)
+            if value is not None and not value.startswith("https://"):
+                self.fail(key, f"must be an https URL: {value!r}")
 
     def check_ports(self):
         if self.value("api.port") == self.value("api.public_port"):
@@ -423,6 +435,7 @@ class Settings:
         """What refers to something else: a workflow's steps and `on`, a role's models; the templates, the schedule."""
         self.check_templates()
         self.check_schedule()
+        self.check_web()
         self.check_ports()
         self.check_chat_send()
         providers = self.names("providers")
