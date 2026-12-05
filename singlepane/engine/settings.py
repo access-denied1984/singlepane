@@ -75,6 +75,9 @@ SPEC = Table({
         "port": Leaf("int", machine=True, minimum=1, maximum=65535),          # the local listener (127.0.0.1)
         "public_port": Leaf("int", machine=True, minimum=1, maximum=65535),   # the public listener (127.0.0.1, behind a tunnel); not `api.port`
         "token_file": Leaf("str", machine=True),                              # the local bearer token, created on first use
+        "keepalive": Leaf("int", minimum=1),                                 # seconds between two `: keepalive` comments on an event stream
+        "watch_interval": Leaf("int", minimum=1),                            # seconds between two looks at the journals for the event log
+        "events_keep": Leaf("int", minimum=100),                             # lines kept in the event log (`events.jsonl`)
     }),
     "workflows": Each(Table({
         "starts_from": _text(),

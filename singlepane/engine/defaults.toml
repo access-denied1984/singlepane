@@ -34,6 +34,9 @@ restart_on_update = true         # the base of `code_repository` (a machine sett
 port = 8765                                         # the local listener: the owner's machine, bearer token
 public_port = 8766                                  # the public listener, reached through a tunnel; must differ from port
 token_file = "~/.local/state/singlepane/api.token"  # created (mode 0600) the first time the API starts
+keepalive = 15                                      # seconds: an open event stream gets a `: keepalive` comment this often
+watch_interval = 1                                  # seconds: the journals of every process are looked at for new lines (event log)
+events_keep = 100000                                # lines kept in the event log; an older Last-Event-ID gets `reset`
 
 [providers.claude]
 kind = "subscription"            # subscription | api_key | local
