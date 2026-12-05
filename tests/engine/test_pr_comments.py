@@ -40,6 +40,7 @@ class Host:
         return [pr for pr in self.prs.values() if pr.state == "open"]
 
     def pr(self, number): return self.prs[number]
+    def reviews_by(self, number, me): return []
 
     def threads(self, pr):
         self.calls["threads"] += 1

@@ -12,6 +12,7 @@ from typing import Callable
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
+from .settings import EVERYONE
 
 
 @dataclass(frozen=True)
@@ -165,21 +166,28 @@ def needs_work(engine, pr):
 
 
 def pr_facts(engine, ref, entries):
-    """The facts of the PR `ref` names: its head and base, whether it is closed or merged, its unresolved threads and what needs work in them."""
+    """The facts of the PR `ref` names: its head and base, whether it is closed or merged, its unresolved threads and what needs work in them,
+    and whether this head is `reviewed` already: a review of mine at the head (the setting `review_reviewed_by_owner_counts`),
+    or the owner's `no` for it in the journal."""
     number = int(ref.id)
     pr = engine.host.pr(number)
     threads = tuple(t for t in engine.host.threads(number) if not t.resolved)      # IncompleteRead: no decision is made on half a read
     git, branch = engine.git, pr.branch
+    by_hand = engine.loaded.repository_value(engine.repository, "review_reviewed_by_owner_counts") and any(
+        review["commit"] == pr.head for review in engine.host.reviews_by(number, engine.host.me()))
+    refused = any(e.get("source") == "owner" and e.get("result") == "no" and e.get("head") == pr.head for e in entries)
     return Facts(task=None, head=pr.head, base=pr.base, pr=number, checks="none", closed=pr.state != "open",
                  base_ahead=git.base_ahead(branch, pr.base) if pr.state == "open" else 0,
                  conflict=git.conflict(branch) if pr.state == "open" else False,
-                 threads=threads, needs_work=comments_needing_work(engine, number, threads), title=pr.title, url=pr.url,
-                 commit=git.commit(branch))
+                 threads=threads, needs_work=comments_needing_work(engine, number, threads), reviewed=bool(by_hand or refused),
+                 title=pr.title, url=pr.url, commit=git.commit(branch))
 
 
 def pr_describe(engine, facts):
+    pull = engine.host.pr(facts.pr)
+    fork = f"\nFrom the fork {pull.head_repo}" if pull.head_repo != engine.repository else ""
     wanted = {thread_id for thread_id, _, _ in facts.needs_work}
-    lines = [f"PR #{facts.pr}: {facts.title}", facts.url]
+    lines = [f"PR #{facts.pr}: {facts.title}", facts.url, f"by {pull.author}{fork}"]
     for thread in facts.threads:
         if thread.id not in wanted:
             continue
@@ -191,7 +199,7 @@ def pr_describe(engine, facts):
 
 def pr_fingerprint(facts):
     return (facts.head, facts.base, facts.pr, facts.closed, facts.base_ahead, facts.conflict, facts.commit, facts.needs_work,
-            tuple(t.id for t in facts.threads))
+            tuple(t.id for t in facts.threads), facts.reviewed)
 
 
 # ---- the open PRs
@@ -225,9 +233,21 @@ def our_prs(engine, workflow, since):
     elif prs:
         branches = task_branches(engine)
         prs = [pr for pr in prs if pr.branch in branches]
-    return [(Ref(repository, workflow, str(pr.number), prefix), pr.updated) for pr in prs]
+    return Found([(Ref(repository, workflow, str(pr.number), prefix), pr.updated) for pr in prs])
+
+
+def prs_to_review(engine, workflow, since):
+    """The open PRs of others the settings take for review, as references of `workflow`; the version is the head."""
+    loaded, repository = engine.loaded, engine.repository
+    prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
+    authors = loaded.repository_value(repository, "review_authors")
+    skip_drafts = loaded.repository_value(repository, "review_skip_drafts")
+    me = engine.host.me()
+    wanted = lambda pull: pull.author != me and not (skip_drafts and pull.draft) and (
+        authors == EVERYONE or pull.author in authors or me in pull.requested)
+    return Found([(Ref(repository, workflow, str(pull.number), prefix), pull.head) for pull in engine.host.open_prs() if wanted(pull)])
 
 
 WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before),
             "pr": WorksOn(pr_facts, pr_describe, lambda engine, facts: engine.host.pr(facts.pr).branch, pr_fingerprint)}
-SOURCES = {"tracker queue": Source("task", tracker_queue), "our PRs": Source("pr", our_prs)}
+SOURCES = {"tracker queue": Source("task", tracker_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review)}
