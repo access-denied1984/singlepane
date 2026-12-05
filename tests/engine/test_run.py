@@ -221,10 +221,10 @@ def test_a_task_goes_from_take_to_done_through_a_no_go_review(tmp_path):
     assert label(engine_step(engine)) == ("merge", "ok") and world.merged
     assert label(engine_step(engine)) == ("task status: done", "ok") and world.status == "done"
     assert label(engine_step(engine)) == ("close task", "ok") and world.closed and world.close_reasons == ["completed"]
-    assert engine_step(engine).decision == End("task closed")
+    assert engine_step(engine).decision == End("done")
     assert [m["role"] for m in agent.started] == ["worker", "reviewer", "worker", "reviewer"]
     assert world.statuses == ["taken", "done"]
-    assert engine_step(engine).decision == End("task closed") and world.cleanups == 1       # once, and no failure again
+    assert engine_step(engine).decision == End("done") and world.cleanups == 1       # once, and no failure again
     assert [e["result"] for e in journal(tmp_path).read() if e.get("step") == "cleanup"] == ["ok"]
     assert any(e.get("started") == "cleanup" for e in journal(tmp_path).read())
 
@@ -399,7 +399,7 @@ def test_a_finished_task_has_its_worktree_cleaned_up_once(tmp_path):
     drive(engine, 3)
     assert world.cleanups == 0
     ended = engine_step(engine)
-    assert ended.decision == End("task closed") and world.cleanups == 1
+    assert ended.decision == End("done") and world.cleanups == 1
 
 
 def test_the_pr_body_carries_the_trackers_closing_reference(tmp_path):
