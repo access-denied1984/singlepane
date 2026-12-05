@@ -3,7 +3,7 @@
 The outbox is `<state>/chat/<repository>/<n>.jsonl`, append-only, one line per change of a message:
 `{id, text, state: "queued", at}` -> `{id, state: "sending"}` -> `{id, state: "replied", reply, session}` or
 `{id, state: "failed", error}`. A message is what its lines say together (the last state wins); `sending` is shown as `sent`.
-Nothing else is kept: the reply is whatever `agent.chat_send` prints.
+Nothing else is kept: the reply is whatever the adapter's `chat_send` prints.
 
 Who may talk when:
 - `send` runs under the task's step lock (the one `run.step` holds), so a step cannot start a role between its check and the
@@ -16,13 +16,13 @@ Who may talk when:
   while no role runs is `failed` with `no agent session`.
 """
 import fcntl
-import shlex
+import os
 import subprocess
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import events, inbox
+from . import agents, events, inbox
 from .journal import Journal, state_root
 
 QUEUED, SENDING, REPLIED, FAILED = "queued", "sending", "replied", "failed"
@@ -125,11 +125,13 @@ def flushing(box):
         yield
 
 
-def run_command(engine, profile, session, text):
-    """`(reply, error)` of one message sent through `agent.chat_send`."""
-    argv = [word.format(profile=profile, session=session, text=text) for word in shlex.split(engine.loaded.value("agent.chat_send"))]
+def run_command(engine, model, session, folder, text):
+    """`(reply, error)` of one message sent through the chosen adapter's `chat_send`."""
+    argv = agents.chat_argv(engine.loaded, model, session, text)
+    env = {**os.environ, **agents.agent_env(engine.loaded, model)}
+    cwd = folder if folder and Path(folder).is_dir() else None
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, cwd=cwd)
     except OSError as error:
         return None, f"{argv[0]}: {error}"
     if done.returncode:
@@ -148,7 +150,7 @@ def reply_of(output):
 def flush(engine, number):
     """Send the queued (and the unfinished `sending`) messages of task `number`, oldest first, while no role of it runs.
 
-    Marks each `sending`, runs `agent.chat_send` with the session of the last role at this moment and records `replied` or
+    Marks each `sending`, runs the adapter's `chat_send` with the session of the last role at this moment and records `replied` or
     `failed`; the messages this call settled, as `ChatJson`."""
     box = outbox(engine, number)
     settled = []
@@ -160,13 +162,13 @@ def flush(engine, number):
             message = todo[0]
             record(engine, number, box, {"id": message["id"], "state": SENDING})
             try:
-                profile, session = inbox.chat_target(engine, number)
+                model, session, folder = inbox.chat_target(engine, number)
             except inbox.NoSession:
                 record(engine, number, box, {"id": message["id"], "state": FAILED, "error": NO_SESSION})
             except inbox.AnswerError as error:
                 record(engine, number, box, {"id": message["id"], "state": FAILED, "error": str(error)})
             else:
-                answer, error = run_command(engine, profile, session, message["text"])
+                answer, error = run_command(engine, model, session, folder, message["text"])
                 record(engine, number, box, {"id": message["id"], "state": FAILED, "error": error} if error is not None else
                        {"id": message["id"], "state": REPLIED, "reply": answer, "session": session})
             settled.append(get(engine, number, message["id"]))
