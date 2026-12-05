@@ -177,9 +177,10 @@ def _replay(workflow, journal):
 
 
 def decide(workflow, facts, journal):
-    if facts.task_closed:
-        return End("task closed")
     state = _replay(workflow, journal)
+    merged = "merge" in state.done and state.done["merge"][1]
+    if facts.task_closed and not merged:        # closed by hand; closed by its own PR's merge, the end steps still run
+        return End("task closed")
     if state.end:
         return End(state.end)
     if state.question:

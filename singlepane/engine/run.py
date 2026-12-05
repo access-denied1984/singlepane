@@ -130,6 +130,8 @@ def tracker_run(ctx, step):
             return Aborted("the split lists no tasks: data.tasks of the role's verdict is empty")
         return Done("ok", {"tasks": ctx.tracker.split(ctx.number, tasks)})
     if step == CLOSE:
+        if ctx.tracker.task(ctx.number).state == "closed":      # the code host closed it with the merge
+            return Done("ok")
         ctx.tracker.close(ctx.number, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
     else:
         ctx.tracker.set_status(ctx.number, TRACKER[step])
