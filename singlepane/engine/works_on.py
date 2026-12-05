@@ -28,6 +28,14 @@ class Source:
     find: Callable              # (engine, workflow, since) -> [(Ref, version)]; version: a cheap mark of a change ("" when there is none)
 
 
+class Found(list):
+    """What a source finds, `[(Ref, version)]`; `groups` maps the text of a reference that stands for several (an epic) to the texts of its members, in order."""
+
+    def __init__(self, items=(), groups=None):
+        super().__init__(items)
+        self.groups = groups or {}
+
+
 # ---- the task
 
 def task_facts(engine, ref, entries):
@@ -100,9 +108,12 @@ def queued_tasks(tracker):
 
 
 def tracker_queue(engine, workflow, since):
-    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue; the tracker has no cheap mark of a change."""
+    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue, and its epics as groups; the tracker has no cheap mark of a change."""
     prefix = engine.loaded.workflow_value(engine.repository, workflow, "prefix") or ""
-    return [(Ref(engine.repository, workflow, str(number), prefix), "") for number in queued_tasks(engine.tracker)[0]]
+    text = lambda number: Ref(engine.repository, workflow, str(number), prefix).text()
+    numbers, epics = queued_tasks(engine.tracker)
+    return Found([(Ref(engine.repository, workflow, str(number), prefix), "") for number in numbers],
+                 {text(epic): [text(n) for n in members] for epic, members in epics.items()})
 
 
 WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before)}

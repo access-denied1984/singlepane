@@ -92,6 +92,8 @@ WORKFLOW = Table({
     "again_when": Leaf("str", empty=True, description="A fact of `per`: a round that ended on another value of it starts again; empty: no second round."),
     "starts_when": Leaf("str", empty=True, description="A Facts attribute that must be truthy for a round to start; empty: always."),
     "checks_from": Leaf("str", enum=CHECKS_FROM, description="Where the step `checks` reads its result for this workflow; overrides the repository's."),
+    "starts_from_now": Leaf("bool", description="true: the source is asked only for what is newer than the moment the daemon first polled this workflow of the repository."),
+    "takes_slot": Leaf("bool", description="false: a step of its references runs whatever `queue.parallel` says and takes none of its slots."),
     "waits": Each(_text()),                 # step -> a Facts attribute: the step waits while it is truthy
     "passes": Each(Leaf("list")),
     "limits": Each(Leaf("int", minimum=1)),
@@ -177,6 +179,7 @@ SPEC = Table({
         "mode": _text(enum=("always", "schedule", "pause")),
         "schedule": Leaf("list", machine=True, empty=True),     # mode `schedule`: the windows "HH:MM-HH:MM" (local time) work may start in
         "order": Leaf("list", machine=True, empty=True),        # the owner's order: "<repository>#<task>", tasks and epics; the rest follow
+        "workflow_order": Leaf("list", machine=True, empty=True),   # the workflows in the order their woken references are stepped, whatever the repository
     }),
     "daemon": Table({
         "poll_interval": Leaf("int", minimum=1),        # seconds between two reads of the trackers and code hosts
@@ -189,6 +192,7 @@ SPEC = Table({
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
+        "workflows": Leaf("list", description="The workflows the daemon runs for a repository: keys of `[workflows]`, each finds its references through its `starts_from`."),
         "branch": _text(),              # the task's branch name, with {number} and {slug}
         "folder": _text(),              # the task's worktree folder name, with {number}
         "remote": _text(),              # the git remote the base is read from and branches are pushed to
