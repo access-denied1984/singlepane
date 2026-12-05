@@ -2108,7 +2108,7 @@ def run_engine_daemon(args):
     from .engine import daemon, settings
     from .ports.tracker import TrackerError
     try:
-        daemon.run_daemon(args.config)
+        return daemon.run_daemon(args.config)
     except daemon.AlreadyRunning as error:
         print(error, file=sys.stderr)
         return 1

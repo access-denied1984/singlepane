@@ -112,8 +112,12 @@ def find(engine, number):
 def listing(state, engine_of):
     """Every entry of the journals under `state`; `engine_of(repository)` is the repository's engine (None: skip it)."""
     items = []
-    for repository, number in Journal.tasks(state):
-        if not open_ask(Journal(repository, number, state).read()):
+    for repository, number in Journal.tasks(state, notices=True):
+        asked = open_ask(Journal(repository, number, state).read())
+        if not asked:
+            continue
+        if number == 0:         # the daemon's own notice (it belongs to no task): nothing to look up, no answer to give
+            items.append(Item(f"{repository}#0", 0, "daemon", asked["asked"], [], None, asked.get("reason", ""), None))
             continue
         engine = engine_of(repository)
         if engine is not None and (item := find(engine, number)):
