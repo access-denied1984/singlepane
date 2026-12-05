@@ -26,8 +26,8 @@ def enabled(engine):
 def journal_name(engine, epic):
     """The journal of an epic: the prefix of the first workflow of the settings that works on epics, else `epic-`."""
     loaded = engine.loaded
-    from .refs import workflow_names
-    for name in workflow_names(loaded, engine.repository):
+    from .refs import enabled, workflow_names
+    for name in enabled(loaded, engine.repository) + workflow_names(loaded, engine.repository):      # the enabled workflows first
         if loaded.workflow_value(engine.repository, name, "works_on") == EPIC:
             return name, f"{loaded.workflow_value(engine.repository, name, 'prefix') or FALLBACK_PREFIX}{epic}"
     return None, f"{FALLBACK_PREFIX}{epic}"
@@ -165,3 +165,72 @@ def recheck(ctx):
 def checkout_of(engine, branch):
     """The worktree an epic branch's merges update, where it exists (None: not made yet)."""
     return engine.git.worktree_of(branch)
+
+
+# ---- the epic itself
+
+def members_in(engine, branch, head, local):
+    """The numbers of the tasks whose own journal holds a delivery into `branch` (`data.target`) of a commit (`data.merged`) that `head` has: the tasks of the
+    epic that are in it, removed ones and closed ones included. The journals of the repository are read; nothing else records it."""
+    from .refs import of_name
+    found = []
+    for repository, name in Journal.all(engine.state):
+        if repository != engine.repository:
+            continue
+        try:
+            ref = of_name(engine.loaded, repository, name)
+        except ValueError:
+            continue
+        if engine.loaded.workflow_value(repository, ref.workflow, "works_on") != "task":
+            continue
+        for entry in Journal(repository, name, engine.state).read():
+            data = entry.get("data") or {}
+            if delivering(entry) and data.get("target") == branch and data.get("merged") and engine.git.contains(data["merged"], head, False):
+                found.append(int(ref.id))
+                break
+    return tuple(sorted(found))
+
+
+def open_members(engine, epic):
+    """The open tasks of `epic` in the tracker, sorted; a failed read raises, and nothing is decided on it."""
+    return tuple(sorted(n for n in engine.tracker.epic_tasks(epic) if engine.tracker.task(n).state == "open"))
+
+
+def waiting_for(pending, found):
+    """The text of a row that waits for the open tasks `pending` of an epic (`found`: the tasks in its branch)."""
+    if pending:
+        return "waiting for " + ", ".join(f"#{n}" for n in pending)
+    return "no task of the epic is in its branch yet" if not found else ""
+
+
+def recheck_own(ctx):
+    """Under the epic's lock, right before the epic's own delivery: `(result, reason)` when it must not be made (`changed`: the epic branch is not at the head the
+    checks and the yes were for, a task was delivered since; `wait`: a task of the epic is not in it), else None. The tracker is read last; it cannot be locked."""
+    engine, branch = ctx.engine, ctx.branch
+    if ctx.local():
+        now = ctx.git.branch_head(branch, "local")
+    else:
+        pull = ctx.host.pr_for_branch(branch)
+        now = pull.head if pull else ctx.host.branch_head(branch)
+    if now != ctx.facts.head:
+        return "changed", f"the epic branch is at {now}, the checks and the yes were for {ctx.facts.head}"
+    pending = tuple(n for n in open_members(engine, ctx.task.number) if n not in members_in(engine, branch, now, ctx.local()))
+    found = members_in(engine, branch, now, ctx.local())
+    if pending or not found:
+        return "wait", f"members_not_ready: {waiting_for(pending, found)}"
+    return None
+
+
+def kept_where(ctx):
+    """Where an epic that did not end delivered keeps its work: its branch and worktree."""
+    return {"branch": ctx.branch, "folder": ctx.git.worktree_of(ctx.branch)}
+
+
+def finished(ctx):
+    """The epic is delivered: its delivering step is `ok` and the head it merged is in the target."""
+    entry = next((e for e in reversed(ctx.entries) if delivering(e)), None)
+    chosen = pair(ctx.engine, ctx.task.number)
+    if entry is None or not chosen or not entry.get("head"):
+        return False
+    base_from = "local" if ctx.local() else "remote"
+    return ctx.git.contains(entry["head"], targets.ref_of(ctx.loaded.repository_value(ctx.engine.repository, "remote"), chosen[0], base_from), False)

@@ -99,6 +99,26 @@ class GitAdapter:
             return False
         return self.push_branch(name, run_git(self.repo, "rev-parse", start).strip(), None)
 
+    def sync_branch(self, folder, branch, fetch):
+        """The worktree `folder` (on `branch`) brought to the remote branch's head by a fast-forward, the files with the branch. `fetch` reads the remote first, else the
+        tracking ref is used as it is. `missing`: no such remote branch; `diverged`: the worktree has changes, or neither head holds the other (nothing is touched);
+        `current`: the worktree has the remote head already (or more); else `synced`."""
+        ref = f"refs/remotes/{self.remote}/{branch}"
+        if fetch:
+            self.fetch(f"+refs/heads/{branch}:{ref}")
+        if not self._exists(ref):
+            return "missing"
+        if run_git(folder, "status", "--porcelain").strip():
+            return "diverged"
+        remote = run_git(folder, "rev-parse", ref).strip()
+        head = run_git(folder, "rev-parse", "HEAD").strip()
+        if self._ancestor(remote, head):
+            return "current"
+        if not self._ancestor(head, remote):
+            return "diverged"
+        run_git(folder, "merge", "--ff-only", ref)
+        return "synced"
+
     def worktree(self, branch, folder, start, fetch=True):
         """The folder of the worktree of `branch`: the one it has already (wherever it is), else `folder` made on it, from the remote
         branch when there is one, else from `start`, else from the remote base."""

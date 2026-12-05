@@ -244,6 +244,100 @@ head = ["reviewer", "checks", "owner yes on merge"]
 "worker: split" = { ask = { yes = "split task", no = "worker" } }
 "worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
 
+# The workflow "epic -> merged PR into the target": an epic whose tasks were delivered into its branch (the setting `epic_branch`) is checked and merged
+# whole. It is not enabled (list `epic` in the repository's `workflows`, next to `task`). It waits, with its row naming them, while an open task of the
+# epic is not in its branch; the owner's yes and the checks are for the exact head of the epic branch, and a task delivered meanwhile gives a new head.
+[workflows.epic]
+prefix = "epic-"
+id_pattern = "[1-9][0-9]*"
+works_on = "epic"
+starts_from = "epics"
+base_from = "remote"
+fetch = true
+steps = ["epic branch", "merge base", "push", "checks", "open PR", "owner yes on merge", "merge", "tasks status: done", "close tasks", "task status: done", "close task"]
+limits = { "merge base" = 3, "tasks status: done" = 3, "close tasks" = 3 }
+
+[workflows.epic.per]
+head = ["checks", "owner yes on merge"]
+commit = ["push"]
+
+[workflows.epic.waits]
+"checks" = "members_not_ready"
+"open PR" = "members_not_ready"
+"merge" = "members_not_ready"
+
+[workflows.epic.passes]
+"epic branch" = ["ok"]
+"merge base" = ["ok"]
+"push" = ["ok"]
+"checks" = ["passed"]
+"open PR" = ["ok"]
+"owner yes on merge" = ["yes"]
+"merge" = ["ok"]
+"tasks status: done" = ["ok"]
+"close tasks" = ["ok"]
+"task status: done" = ["ok"]
+"close task" = ["ok"]
+
+[workflows.epic.on]
+"merge: behind" = "merge base"
+"merge: changed" = "merge base"              # a task of the epic was delivered after the checks: the new head is checked and approved again
+"push: moved" = "merge base"
+"push: changed" = "merge base"
+"checks: changed" = "merge base"
+"base conflict" = { ask = { "retry" = "merge base", "stop" = "end" } }
+"owner yes on merge: no" = "end"
+"owner yes on merge: stop" = "end"
+"tasks status: done: partial" = "tasks status: done"
+"close tasks: partial" = "close tasks"
+"merge base: round limit" = { ask = { "one more round" = "merge base", "stop" = "end" } }
+"tasks status: done: round limit" = { ask = { "one more round" = "tasks status: done", "stop" = "end" } }
+"close tasks: round limit" = { ask = { "one more round" = "close tasks", "stop" = "end" } }
+
+# The workflow "epic -> merged into the target, locally": the same epic with no PR and no code host; its checks are the repository's `check` command.
+# Not enabled either; list `epic local` next to `task local`.
+[workflows."epic local"]
+prefix = "epic-"
+id_pattern = "[1-9][0-9]*"
+works_on = "epic"
+starts_from = "epics"
+base_from = "local"
+fetch = false
+checks_from = "command"
+steps = ["epic branch", "merge base", "checks", "owner yes on merge", "merge locally", "tasks status: done", "close tasks", "task status: done", "close task"]
+limits = { "merge base" = 3, "tasks status: done" = 3, "close tasks" = 3 }
+
+[workflows."epic local".per]
+head = ["checks", "owner yes on merge"]
+
+[workflows."epic local".waits]
+"checks" = "members_not_ready"
+"merge locally" = "members_not_ready"
+
+[workflows."epic local".passes]
+"epic branch" = ["ok"]
+"merge base" = ["ok"]
+"checks" = ["passed"]
+"owner yes on merge" = ["yes"]
+"merge locally" = ["ok"]
+"tasks status: done" = ["ok"]
+"close tasks" = ["ok"]
+"task status: done" = ["ok"]
+"close task" = ["ok"]
+
+[workflows."epic local".on]
+"merge locally: behind" = "merge base"
+"merge locally: changed" = "merge base"
+"checks: changed" = "merge base"
+"base conflict" = { ask = { "retry" = "merge base", "stop" = "end" } }
+"owner yes on merge: no" = "end"
+"owner yes on merge: stop" = "end"
+"tasks status: done: partial" = "tasks status: done"
+"close tasks: partial" = "close tasks"
+"merge base: round limit" = { ask = { "one more round" = "merge base", "stop" = "end" } }
+"tasks status: done: round limit" = { ask = { "one more round" = "tasks status: done", "stop" = "end" } }
+"close tasks: round limit" = { ask = { "one more round" = "close tasks", "stop" = "end" } }
+
 # The workflow "a colleague's PR -> a review of it": its references are `review-<PR number>`.
 [workflows."pr review"]
 prefix = "review-"

@@ -112,6 +112,18 @@ class Facts:
     in_epic_branch: bool = False    # the task is delivered into its epic's branch (the epic has chosen it): its statuses and closing wait for the epic
     epic_branch_ready: bool = False     # the epic's branch exists where the workflow reads its base from
     earlier_members_pending: bool = False   # an earlier member of the task's epic (blockers first, ties by number) is open and not in the epic branch
+    members_open: tuple = ()        # an epic: the numbers of its open tasks
+    members_in: tuple = ()          # an epic: the numbers of the tasks delivered into its branch (read from their journals), open or not
+    wait_note: str = ""             # why a wait on a fact of `waits` is held, for the row that shows it (an epic: the tasks it waits for)
+
+    @property
+    def members_pending(self) -> tuple:
+        return tuple(n for n in self.members_open if n not in self.members_in)
+
+    @property
+    def members_not_ready(self) -> bool:
+        """An epic is not ready while one of its open tasks is not in its branch, and while no task is."""
+        return bool(self.members_pending) or not self.members_in
 
     @property
     def checks_pending(self) -> bool:
@@ -189,6 +201,7 @@ class Git(Protocol):
     def branch_head(self, branch: str, where: str) -> str | None: ...   # the commit of a local or remote-tracking branch, no worktree involved
     def worktree_of(self, branch: str) -> str | None: ...             # the folder of the branch's worktree; None without one
     def worktree(self, branch: str, folder: str, start: str, fetch: bool = True) -> str: ...   # the folder of the branch's worktree, made at `folder` from `start` when missing
+    def sync_branch(self, folder: str, branch: str, fetch: bool) -> str: ...      # the clean worktree `folder` fast-forwarded to the remote `branch`: synced | current | diverged | missing
     def ensure_branch(self, name: str, start: str, publish: bool) -> bool: ...   # the epic branch at `start` when missing (`publish`: on the remote, which is then the source of truth); True when made. The caller holds the integration lock
     def commit(self, branch: str) -> str | None: ...                  # the local HEAD of the branch's worktree; None without a worktree
     def base_ahead(self, branch: str, base: str | None = None, base_from: str = "remote", fetch: bool = True) -> int: ...   # how many commits the base has that `branch` has not
