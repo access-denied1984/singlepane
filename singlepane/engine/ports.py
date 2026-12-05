@@ -14,6 +14,10 @@ class StaleHead(Exception):
     """A merge was asked for a head that is no longer the PR's head; nothing was merged."""
 
 
+class IncompleteRead(Exception):
+    """A paged read could not be finished: what was read is not the whole, so no decision is made on it."""
+
+
 class RemoteMoved(Exception):
     """A push was asked over a remote head that is not the expected one; nothing was pushed."""
 
@@ -36,6 +40,30 @@ class Pr:
     base: str                   # the base branch
     branch: str
     url: str = ""
+    title: str = ""
+    author: str = ""
+    draft: bool = False
+    head_repo: str = ""         # owner/name of the repository the head branch lives in ("" when it is gone)
+    updated: str = ""           # the code host's last-change mark of the PR
+    requested: tuple = ()       # logins of the requested reviewers (teams are not counted)
+
+
+@dataclass(frozen=True)
+class Comment:
+    id: str
+    author: str
+    body: str
+    updated: str
+    bot: bool
+
+
+@dataclass(frozen=True)
+class Thread:
+    id: str                     # "conversation" is the PR's general comments
+    path: str | None
+    line: int | None
+    resolved: bool
+    comments: tuple             # Comment values, oldest first
 
 
 @dataclass(frozen=True)
@@ -93,6 +121,10 @@ class CodeHost(Protocol):
     def checks(self, head: str) -> str: ...
     def branch_head(self, branch: str) -> str | None: ...
     def default_branch(self) -> str: ...
+    def me(self) -> str: ...                                          # the login the engine acts as
+    def pr(self, number: int) -> Pr: ...
+    def open_prs(self) -> list[Pr]: ...
+    def threads(self, pr: int) -> list[Thread]: ...                   # IncompleteRead on any page failure
 
 
 class Git(Protocol):

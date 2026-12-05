@@ -445,3 +445,158 @@ def test_edit_pr_patches_the_body_and_writes_nothing_when_the_text_is_there():
     assert host.edit_pr(5, "new") is True
     assert replay.writes == [("PATCH", url("/pulls/5"), {"body": "new"})]
     assert host.edit_pr(5, "old") is False and len(replay.writes) == 1
+
+
+# ---- comment threads: recorded in access-denied1984/harness-sandbox, PR #21 (see the fixtures' README in the PR)
+
+FIXTURES = Path(__file__).parent / "fixtures" / "github"
+SANDBOX = "access-denied1984/harness-sandbox"
+GRAPHQL = (API + "/graphql")
+
+
+def fixture(name):
+    return json.loads((FIXTURES / f"{name}.json").read_text())
+
+
+def sandbox(graphql, extra=None):
+    """A host on the sandbox repository; `graphql(variables)` answers each GraphQL call, the REST ones are recorded."""
+    answers = {("GET", f"{API}/repos/{SANDBOX}/issues/21/comments?per_page=100"): (200, fixture("issue_comments")),
+               ("POST", GRAPHQL): (200, lambda body: graphql(body["variables"]))}
+    answers.update(extra or {})
+    replay = Replay(answers)
+    return github.GitHubCodeHost(SANDBOX, Transport(lambda: "t0ken", replay), "merge"), replay
+
+
+def recorded_graphql(variables):
+    if "thread" in variables:
+        return 200, fixture("thread_comments_p2")
+    return 200, fixture("review_threads_p2" if variables["after"] else "review_threads_p1")
+
+
+def test_threads_over_two_pages_of_threads_and_two_of_comments_come_back_oldest_first(monkeypatch):
+    monkeypatch.setattr(github, "THREADS_PAGE", 1)
+    monkeypatch.setattr(github, "COMMENTS_PAGE", 1)
+    host, replay = sandbox(recorded_graphql)
+    threads = host.threads(21)
+    assert [t.id for t in threads] == ["PRRT_kwDOV0xIv87AHO09", "PRRT_kwDOV0xIv87AHO16", "conversation"]
+    first, second, general = threads
+    assert [c.body for c in first.comments] == ["first thread", "reply in first thread"]
+    assert [int(c.id) for c in first.comments] == sorted(int(c.id) for c in first.comments)
+    assert (first.path, first.line, first.resolved) == ("probe_229.py", 2, False)
+    assert second.resolved is True and [c.body for c in second.comments] == ["second thread (to resolve)"]
+    assert general.path is None and general.line is None and [c.body for c in general.comments] == ["conversation comment"]
+    assert len([1 for m, u in replay.seen if u == GRAPHQL]) == 3      # two thread pages and one comment page
+
+
+def reply_page(*comments, more=False):
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [{"id": "T1", "isResolved": False, "path": "a.py", "line": 3,
+                   "comments": {"pageInfo": {"hasNextPage": more, "endCursor": "c1" if more else None}, "nodes": list(comments)}}]}}}}}
+
+
+def node(id, login, kind="User", updated="2026-01-01T00:00:00Z", body="b"):
+    return {"databaseId": id, "author": {"login": login, "__typename": kind}, "body": body, "updatedAt": updated}
+
+
+def test_a_bot_is_flagged_by_its_type_or_by_its_login():
+    rows = [{"id": 5, "user": {"login": "ci[bot]", "type": "Bot"}, "body": "x", "updated_at": "u"},
+            {"id": 3, "user": {"login": "dependabot[bot]", "type": "User"}, "body": "y", "updated_at": "u"},
+            {"id": 4, "user": {"login": "kirill", "type": "User"}, "body": "z", "updated_at": "u"}]
+    host, _ = sandbox(lambda v: (200, reply_page(node(9, "bot-app", "Bot"), node(10, "kirill"))),
+                      {("GET", f"{API}/repos/{SANDBOX}/issues/21/comments?per_page=100"): (200, rows)})
+    first, general = host.threads(21)
+    assert [c.bot for c in first.comments] == [True, False]
+    assert [(c.id, c.bot) for c in general.comments] == [("3", True), ("4", False), ("5", True)]
+
+
+def test_comments_with_a_deleted_author_are_kept_under_ghost():
+    host, _ = sandbox(lambda v: (200, reply_page({**node(9, "x"), "author": None})),
+                      {("GET", f"{API}/repos/{SANDBOX}/issues/21/comments?per_page=100"): (200, [])})
+    (thread,) = host.threads(21)
+    assert thread.comments[0].author == "ghost" and thread.comments[0].bot is False
+
+
+def test_a_pr_without_conversation_has_no_conversation_thread():
+    host, _ = sandbox(lambda v: (200, reply_page(node(9, "x"))),
+                      {("GET", f"{API}/repos/{SANDBOX}/issues/21/comments?per_page=100"): (200, [])})
+    assert [t.id for t in host.threads(21)] == ["T1"]
+
+
+def test_a_failed_second_page_of_threads_is_incomplete_not_a_short_list(monkeypatch):
+    monkeypatch.setattr(github, "THREADS_PAGE", 1)
+
+    def answer(variables):
+        return (200, fixture("review_threads_p1")) if not variables["after"] else (502, {"message": "Bad Gateway"})
+    host, _ = sandbox(answer)
+    with pytest.raises(ports.IncompleteRead):
+        host.threads(21)
+
+
+def test_a_failed_comment_page_is_incomplete(monkeypatch):
+    monkeypatch.setattr(github, "COMMENTS_PAGE", 1)
+    host, _ = sandbox(lambda v: (502, {"message": "x"}) if "thread" in v else (200, fixture("review_threads_p1")))
+    with pytest.raises(ports.IncompleteRead):
+        host.threads(21)
+
+
+def test_a_failed_conversation_read_is_incomplete():
+    host, _ = sandbox(lambda v: (200, reply_page(node(9, "x"))),
+                      {("GET", f"{API}/repos/{SANDBOX}/issues/21/comments?per_page=100"): (500, {"message": "x"})})
+    with pytest.raises(ports.IncompleteRead):
+        host.threads(21)
+
+
+def test_graphql_errors_and_a_missing_pr_are_incomplete():
+    host, _ = sandbox(lambda v: (200, {"errors": [{"message": "boom"}], "data": None}))
+    with pytest.raises(ports.IncompleteRead):
+        host.threads(21)
+    gone = {"data": {"repository": {"pullRequest": None}}}
+    host, _ = sandbox(lambda v: (200, gone))
+    with pytest.raises(ports.IncompleteRead):
+        host.threads(21)
+
+
+def test_a_next_page_without_a_new_cursor_is_incomplete_not_a_loop():
+    page = reply_page(node(9, "x"), more=True)
+    page["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"] = {"hasNextPage": True, "endCursor": None}
+    host, _ = sandbox(lambda v: (200, page))
+    with pytest.raises(ports.IncompleteRead):
+        host.threads(21)
+
+
+def test_open_prs_follow_the_link_header_and_carry_the_new_fields():
+    first = json.loads(json.dumps(fixture("pull")))
+    second = {**first, "number": 99, "title": "other", "requested_reviewers": [{"login": "rev"}, {"login": "two"}],
+              "head": {**first["head"], "repo": None}, "draft": True}
+    link = f'<{API}/repositories/1/pulls?state=open&per_page=100&page=2>; rel="next"'
+    pages = {f"{API}/repos/{SANDBOX}/pulls?state=open&per_page=100": [first],
+             f"{API}/repositories/1/pulls?state=open&per_page=100&page=2": [second]}
+
+    def fetch(method, url, headers, body):
+        rows = pages[url]
+        return 200, ({"link": link} if len(pages) and rows is pages[next(iter(pages))] else {}), json.dumps(rows).encode()
+    host = github.GitHubCodeHost(SANDBOX, Transport(lambda: "t", fetch), "merge")
+    prs = host.open_prs()
+    assert [p.number for p in prs] == [21, 99]
+    assert prs[0].title == first["title"] and prs[0].author == "access-denied1984"
+    assert prs[0].head_repo == SANDBOX and prs[0].updated == first["updated_at"] and prs[0].draft is False
+    assert prs[1].requested == ("rev", "two") and prs[1].head_repo == "" and prs[1].draft is True
+
+
+def test_pr_reads_the_recorded_pull():
+    host, replay = sandbox(None, {("GET", f"{API}/repos/{SANDBOX}/pulls/21"): (200, fixture("pull"))})
+    pr = host.pr(21)
+    assert (pr.number, pr.state, pr.branch, pr.base) == (21, "open", "sp-229/threads-probe", "main")
+    assert pr.head == fixture("pull")["head"]["sha"] and pr.requested == ()
+
+
+def test_me_reads_the_login():
+    host, _ = sandbox(None, {("GET", f"{API}/user"): (200, fixture("user"))})
+    assert host.me() == "access-denied1984"
+
+
+def test_me_without_a_login_is_an_error():
+    host, _ = sandbox(None, {("GET", f"{API}/user"): (200, {})})
+    with pytest.raises(github.GitHubError):
+        host.me()

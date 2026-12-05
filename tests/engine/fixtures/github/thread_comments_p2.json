@@ -1,0 +1,23 @@
+{
+ "data": {
+  "node": {
+   "comments": {
+    "nodes": [
+     {
+      "author": {
+       "__typename": "User",
+       "login": "access-denied1984"
+      },
+      "body": "reply in first thread",
+      "databaseId": 4811483414,
+      "updatedAt": "2026-12-05T14:44:07Z"
+     }
+    ],
+    "pageInfo": {
+     "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wNVQxNDo0NDowN1rPAAAAAR7JaRY=",
+     "hasNextPage": false
+    }
+   }
+  }
+ }
+}
