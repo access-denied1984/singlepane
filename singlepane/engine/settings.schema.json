@@ -347,6 +347,15 @@
           "type": "string",
           "minLength": 1
         },
+        "checks_from": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "codehost",
+            "command",
+            "both"
+          ]
+        },
         "stack_on_blockers": {
           "type": "boolean"
         }
@@ -412,6 +421,15 @@
           },
           "stack_on_blockers": {
             "type": "boolean"
+          },
+          "checks_from": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "codehost",
+              "command",
+              "both"
+            ]
           },
           "status_prefix": {
             "type": "string",
