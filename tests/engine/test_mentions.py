@@ -40,7 +40,7 @@ class Tracker(base.Tracker):
 
 
 class Git(base.Git):
-    def worktree(self, branch, folder, start):
+    def worktree(self, branch, folder, start, **_):
         Path(self.w.tmp / "probe").mkdir(exist_ok=True)
         subprocess.run(["git", "init", "-q", str(self.w.tmp / "probe")], check=True)
         return str(self.w.tmp / "probe")

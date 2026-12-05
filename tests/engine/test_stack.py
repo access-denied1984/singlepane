@@ -114,17 +114,17 @@ class Git:
     def conflict(self, branch): return False
     def cleanup(self, task): pass
     def outgoing(self, folder, expected_remote_head): return []
-    def base_ahead(self, branch, base=None): return self.w.ahead.get((branch, base), 0)
+    def base_ahead(self, branch, base=None, *_): return self.w.ahead.get((branch, base), 0)
     def commit(self, branch): return f"local-{branch}"
 
-    def prepare(self, task, base=None):
+    def prepare(self, task, base=None, *_):
         self.w.prepared.append((task.number, base))
         (self.tmp / f"sp-{task.number}").mkdir(exist_ok=True)
         import subprocess
         subprocess.run(["git", "init", "-q", self.folder(task)], check=True)
         return self.folder(task)
 
-    def merge_base(self, folder, base=None):
+    def merge_base(self, folder, base=None, *_):
         self.w.merged_bases.append((folder.rsplit("/", 1)[1], base))
         self.w.ahead = {key: 0 for key in self.w.ahead}
         return "merged"

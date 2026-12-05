@@ -96,6 +96,7 @@ class Facts:
     title: str = ""              # what the reference is called (the task's title)
     url: str = ""                # where to see it
     mention: "Mention | None" = None    # the comment a mention reference is about (None once it is deleted)
+    target: str = ""            # the repository's target for this task: the branch its step `branch` journalled ("": not resolved yet, or not read)
 
     @property
     def checks_pending(self) -> bool:
@@ -158,10 +159,12 @@ class CodeHost(Protocol):
 class Git(Protocol):
     def branch(self, task: Task) -> str: ...                          # the name of the task's branch
     def folder(self, task: Task) -> str: ...                          # the folder of the task's worktree
-    def prepare(self, task: Task, base: str | None = None) -> str: ...   # the folder of the task's worktree on its branch (started from `base`, default the repository's); created only when missing
+    def prepare(self, task: Task, base: str | None = None, base_from: str = "remote", fetch: bool = True) -> str: ...   # the folder of the task's worktree on its branch (started from `base`; `base_from` remote | local; `git fetch` only when `fetch`); created only when missing
+    def branches(self, pattern: str, where: str, fetch: bool) -> list[tuple[str, int]]: ...   # (name, commit unix time) of the branches matching `pattern` on the remote or the local ones
+    def branch_head(self, branch: str, where: str) -> str | None: ...   # the commit of a local or remote-tracking branch, no worktree involved
     def commit(self, branch: str) -> str | None: ...                  # the local HEAD of the branch's worktree; None without a worktree
-    def base_ahead(self, branch: str, base: str | None = None) -> int: ...   # how many commits the base has that `branch` has not
-    def merge_base(self, folder: str, base: str | None = None) -> str: ...   # merged | conflict (the conflict is left in the folder for an agent)
+    def base_ahead(self, branch: str, base: str | None = None, base_from: str = "remote", fetch: bool = True) -> int: ...   # how many commits the base has that `branch` has not
+    def merge_base(self, folder: str, base: str | None = None, base_from: str = "remote", fetch: bool = True) -> str: ...   # merged | conflict (the conflict is left in the folder for an agent)
     def push(self, folder: str, expected_remote_head: str | None) -> bool: ...   # never forces; RemoteMoved when the remote head differs
     def cleanup(self, task: Task) -> None: ...                        # removes the worktree and the local branch
     def conflict(self, branch: str) -> bool: ...
@@ -187,20 +190,23 @@ def stacking(tracker, host, git, number, default, stack=True, wait=True):
     return (offered[min(offered)] if offered and stack else default), waiting
 
 
-def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, host_checks=True, wait=None):
+def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, host_checks=True, wait=None,
+               target=None, base_from="remote", fetch=True):
     """The facts of task `number` and of the PR of `branch` (None: the task has no branch yet), read now. `stack`: a task
     whose blocker has an open PR is based on that PR's branch (the setting `stack_on_blockers`); `wait` (default: as `stack`)
-    holds a task back while a blocker has no open PR (the setting `wait_for_blockers`)."""
+    holds a task back while a blocker has no open PR (the setting `wait_for_blockers`). `target`: the task's target branch as its
+    journal holds it ("" when not resolved yet); None reads the repository's `base`, else the code host's default branch as before.
+    `base_from` and `fetch` go to every git call that reads the base."""
     task = tracker.task(number)
     pr = host.pr_for_branch(branch) if branch else None
     head = pr.head if pr else (host.branch_head(branch) if branch else None)
-    default = base or host.default_branch()
+    default = target if target is not None else (base or host.default_branch())
     wanted, blocked = stacking(tracker, host, git, number, default, stack, stack if wait is None else wait) \
         if (stack or wait) and git is not None else (default, ())
     own = pr.base if pr else wanted
     return Facts(task=task, head=head, base=own,
                  pr=pr.number if pr else None, checks=host.checks(head) if head and host_checks else "none",
                  closed=task.state == "closed",
-                 base_ahead=git.base_ahead(branch, own) if git and branch else 0,
+                 base_ahead=git.base_ahead(branch, own, base_from, fetch) if git and branch and own else 0,
                  conflict=git.conflict(branch) if git and branch else False, wanted=wanted, blocked=blocked,
-                 commit=git.commit(branch) if git and branch else None)
+                 commit=git.commit(branch) if git and branch else None, target=default or "")

@@ -35,7 +35,7 @@ steps = ["worker", "owner yes on merge"]
 class SharedGit(base.Git):
     """The task's Git plus what a workflow with no task needs: a worktree by branch, and its removal."""
 
-    def worktree(self, branch, folder, start):
+    def worktree(self, branch, folder, start, **_):
         Path(self.w.tmp / "probe").mkdir(exist_ok=True)
         subprocess.run(["git", "init", "-q", str(self.w.tmp / "probe")], check=True)
         return str(self.w.tmp / "probe")

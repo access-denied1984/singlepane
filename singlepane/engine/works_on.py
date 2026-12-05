@@ -42,6 +42,24 @@ class Found(list):
 
 # ---- the task
 
+def journalled_target(entries):
+    """The target the step `branch` journalled for this task (`data.target` of its latest `ok`), else None."""
+    return next(((e.get("data") or {}).get("target") for e in reversed(entries)
+                 if e.get("step") == "branch" and e.get("result") == "ok" and (e.get("data") or {}).get("target")), None)
+
+
+def known_target(loaded, repository, workflow, entries):
+    """The target before the step `branch` has resolved a glob: the journalled one, else the repository's `base` when it is a name,
+    "" for a glob (resolved by the step) or an unset `base` of a local workflow, None for an unset `base` of a remote one (the code host's default)."""
+    journalled = journalled_target(entries)
+    if journalled:
+        return journalled
+    base = loaded.value(f"repositories.{repository}.base")
+    if base:
+        return "" if any(c in base for c in "*?[") else base
+    return None if loaded.workflow_value(repository, workflow, "base_from", "remote") == "remote" else ""
+
+
 def task_facts(engine, ref, entries):
     """The facts of task `ref`: the tracker's task, the PR of its branch, git; stacked on the PR of its blocker when the setting says so."""
     from .run import checks_from        # run imports this module
@@ -51,7 +69,10 @@ def task_facts(engine, ref, entries):
     found = read_facts(engine.tracker, engine.host, number, engine.git.branch(task), loaded.value(f"repositories.{repository}.base"),
                        engine.git, loaded.repository_value(repository, "stack_on_blockers"),
                        checks_from(loaded, repository, ref.workflow) != "command",
-                       loaded.repository_value(repository, "wait_for_blockers"))
+                       loaded.repository_value(repository, "wait_for_blockers"),
+                       target=known_target(loaded, repository, ref.workflow, entries),
+                       base_from=loaded.workflow_value(repository, ref.workflow, "base_from", "remote"),
+                       fetch=loaded.workflow_value(repository, ref.workflow, "fetch", True))
     found = replace(found, title=found.task.title, url=found.task.url)
     if found.pr is not None and THREADS_FACT in waits_of(loaded, repository, ref.workflow).values():
         found = replace(found, needs_work=needs_work(engine, found.pr))     # the merge waits for what it names; a task not waiting reads no threads
@@ -182,10 +203,16 @@ def pr_facts(engine, ref, entries):
         review["commit"] == pr.head for review in engine.host.reviews_by(number, engine.host.me()))
     refused = any(e.get("source") == "owner" and e.get("result") == "no" and e.get("head") == pr.head for e in entries)
     return Facts(task=None, head=pr.head, base=pr.base, pr=number, checks="none", closed=pr.state != "open",
-                 base_ahead=git.base_ahead(branch, pr.base) if pr.state == "open" else 0,
+                 base_ahead=git.base_ahead(branch, pr.base, *source(engine, ref)) if pr.state == "open" else 0,
                  conflict=git.conflict(branch) if pr.state == "open" else False,
                  threads=threads, needs_work=comments_needing_work(engine, number, threads), reviewed=bool(by_hand or refused),
                  title=pr.title, url=pr.url, commit=git.commit(branch))
+
+
+def source(engine, ref):
+    """`(base_from, fetch)` of the workflow of `ref`: where it reads the base from and whether it fetches."""
+    loaded, repository = engine.loaded, engine.repository
+    return (loaded.workflow_value(repository, ref.workflow, "base_from", "remote"), loaded.workflow_value(repository, ref.workflow, "fetch", True))
 
 
 def pr_describe(engine, facts):

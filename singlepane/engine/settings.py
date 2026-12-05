@@ -49,7 +49,7 @@ class Leaf:
     maximum: int | None = None
     description: str = ""        # shown in the JSON Schema
     empty: bool = False          # a list may be empty
-    items: str = "str"           # list: the type of its items, str | int
+    items: str = "str"           # list: the type of its items, str | int | list (a list of lists of strings)
 
 
 @dataclass(frozen=True)
@@ -70,6 +70,9 @@ def _text(machine=False, enum=()):
 EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
 PR_COMMENTS_ON = ("engine", "mine")
+BASE_FROM = ("remote", "local")
+
+BASE_ORDER = Leaf("list", items="list", description="Alternatives, each a list of sort keys (`name date`, `name version`, `commit date`): the first alternative that applies to every branch the glob `base` matches sorts them, the highest wins.")
 
 # `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
 ADAPTER = Table({
@@ -94,6 +97,8 @@ WORKFLOW = Table({
     "again_when": Leaf("str", empty=True, description="A fact of `per`: a round that ended on another value of it starts again; empty: no second round."),
     "starts_when": Leaf("str", empty=True, description="A Facts attribute that must be truthy for a round to start; empty: always."),
     "checks_from": Leaf("str", enum=CHECKS_FROM, description="Where the step `checks` reads its result for this workflow; overrides the repository's."),
+    "base_from": Leaf("str", enum=BASE_FROM, description="Where the workflow reads the target branch from: `remote` (<remote>/<target>) or `local` (the local branch)."),
+    "fetch": Leaf("bool", description="false: the workflow runs no `git fetch`; the remote-tracking refs are used as they are."),
     "starts_from_now": Leaf("bool", description="true: the source is asked only for what is newer than the moment the daemon first polled this workflow of the repository."),
     "takes_slot": Leaf("bool", description="false: a step of its references runs whatever `queue.parallel` says and takes none of its slots."),
     "waits": Each(_text()),                 # step -> a Facts attribute: the step waits while it is truthy
@@ -199,6 +204,8 @@ SPEC = Table({
         "branch": _text(),              # the task's branch name, with {number} and {slug}
         "folder": _text(),              # the task's worktree folder name, with {number}
         "remote": _text(),              # the git remote the base is read from and branches are pushed to
+        "base_order": BASE_ORDER,
+        "base_date_pattern": Leaf("str", empty=True, description="A regular expression with the named groups `day`, `month` and optionally `year`: the key `name date` of `base_order` reads a branch name by it."),
         "status_prefix": _text(),       # the label prefix that encodes a status on GitHub
         "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
@@ -221,7 +228,9 @@ SPEC = Table({
         "public": Leaf("bool", description="true: everything the engine writes outside passes the forbidden-words check."),
         "tracker": _text(),
         "check": _text(machine=True),     # the command the step `checks` runs in the task's worktree (checks_from command | both)
-        "base": _text(),
+        "base": Leaf("str", description="The branch the work is delivered into: a name, or a glob (`release-*`) resolved by `base_order` and `base_date_pattern`; unset: the code host's default branch (remote workflows only)."),
+        "base_order": BASE_ORDER,
+        "base_date_pattern": Leaf("str", empty=True, description="A regular expression with the named groups `day`, `month` and optionally `year`: the key `name date` of `base_order` reads a branch name by it."),
         "delivery": Leaf("str", machine=True),
         "merge_without_owner": Leaf("bool", machine=True),
         "token_file": Leaf("str", machine=True),
@@ -283,7 +292,11 @@ def _leaf_problem(leaf, value):
         if not isinstance(value, bool):
             return "must be true or false"
     elif leaf.kind == "list":
-        if leaf.items == "int":
+        if leaf.items == "list":
+            if not isinstance(value, list) or not value or not all(
+                    isinstance(row, list) and row and all(isinstance(key, str) and key for key in row) for row in value):
+                return "must be a non-empty list of non-empty lists of strings"
+        elif leaf.items == "int":
             if not isinstance(value, list) or not (value or leaf.empty) or not all(
                     isinstance(item, int) and not isinstance(item, bool) for item in value):
                 return "must be a list of whole numbers"
@@ -344,7 +357,8 @@ def schema():
         if item.kind == "bool":
             return {"type": "boolean"}
         if item.kind == "list":
-            return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": {"type": "integer"} if item.items == "int" else {"type": "string", "minLength": 1}}
+            inner = {"int": {"type": "integer"}, "list": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}}
+            return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": inner.get(item.items, {"type": "string", "minLength": 1})}
         if item.kind == "authors":
             return {"oneOf": [{"const": EVERYONE}, {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}]}
         return {"oneOf": [{"type": "string", "minLength": 1},
@@ -524,6 +538,7 @@ class Settings:
     def check(self):
         """What refers to something else: a workflow's steps and `on`, a role's models; the templates, the schedule."""
         self.check_templates()
+        self.check_base_order()
         self.check_works_on()
         self.check_schedule()
         self.check_web()
@@ -576,6 +591,21 @@ class Settings:
                 for target in targets:
                     if target != END and target not in steps and target not in routable():
                         self.fail(path, f"leads to {target!r}, which is not in the steps of {workflow} (or {END!r})")
+
+    def check_base_order(self):
+        """Every key of a `base_order` is one of `targets.SORT_KEYS`; every `base_date_pattern` is a regular expression."""
+        from .targets import SORT_KEYS
+        for path in [p for p in self.values if p.rpartition(".")[2] in ("base_order", "base_date_pattern")]:
+            value = self.values[path][0]
+            if path.endswith("base_date_pattern"):
+                try:
+                    re.compile(value)
+                except re.error as error:
+                    self.fail(path, f"is not a regular expression: {error}")
+                continue
+            for key in (key for row in value for key in row):
+                if key not in SORT_KEYS:
+                    self.fail(path, f"names {key!r}: no such sort key (one of {', '.join(SORT_KEYS)})")
 
     def check_per(self, workflow, base, steps, roles):
         """`per`, `again_when`, `starts_when`, `waits` of a workflow name known facts and steps of its list."""

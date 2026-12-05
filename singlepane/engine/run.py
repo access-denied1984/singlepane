@@ -43,7 +43,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, guard, probe, providers, refs, settings, skills
+from . import agents, guard, probe, providers, refs, settings, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN
 from .decide import PER, RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, begun, current_round, decide, entry_value, last_ended, recorded_value, waiting
@@ -126,6 +126,11 @@ class Ctx:
         self.works = works_on_of(engine, ref)
         self.task, self.branch, self.model = facts.task, self.works.branch(engine, facts), None
 
+    def source(self):
+        """`(base_from, fetch)` of this reference's workflow: passed to every git call that reads the base."""
+        return (self.loaded.workflow_value(self.ref.repository, self.ref.workflow, "base_from", "remote"),
+                self.loaded.workflow_value(self.ref.repository, self.ref.workflow, "fetch", True))
+
     def folder_name(self):
         """Where the worktree of a reference that is no task goes: its workflow's `folder` with the id, else the reference's name."""
         template = self.loaded.workflow_value(self.ref.repository, self.ref.workflow, "folder")
@@ -182,24 +187,35 @@ def tracker_run(ctx, step):
 
 # ---- git actions
 
-def workspace(ctx):
+def workspace(ctx, base=None):
     """The folder of the reference's worktree, made when missing: a task's by its folder setting, any other reference's by its workflow's."""
     if ctx.task is not None:
-        return ctx.git.prepare(ctx.task, ctx.facts.base)
+        return ctx.git.prepare(ctx.task, base or ctx.facts.base, *ctx.source())
     if ctx.branch is None and ctx.facts.pr is not None:      # a PR of somebody else: a detached worktree at exactly the head the facts read
         return ctx.git.checkout_commit(f"pull/{ctx.facts.pr}/head", ctx.facts.head, ctx.folder_name())
-    return ctx.git.worktree(ctx.branch, ctx.folder_name(), f"{ctx.loaded.repository_value(ctx.engine.repository, 'remote')}/{ctx.facts.base}")
+    base_from, fetch = ctx.source()
+    start = targets.ref_of(ctx.loaded.repository_value(ctx.engine.repository, "remote"), base or ctx.facts.base, base_from)
+    return ctx.git.worktree(ctx.branch, ctx.folder_name(), start, fetch=fetch)
 
 
 def git_branch(ctx, step):
-    workspace(ctx)
-    return Done("ok")
+    """The worktree of the branch; for a task, first its target: the journalled one, else the repository's `base` resolved now, and
+    recorded in the result as `data.target` so that a newer release branch never moves a task under way."""
+    if step != "branch" or ctx.task is None:
+        workspace(ctx)
+        return Done("ok")
+    try:
+        target = ctx.facts.target or targets.of_settings(ctx.loaded, ctx.engine.repository, ctx.ref.workflow, ctx.git, ctx.host)
+    except targets.NoTarget as error:
+        return Done("no target", note=f"{error}: set repositories.{ctx.engine.repository}.base to a branch, or to a glob that matches one")
+    workspace(ctx, ctx.facts.wanted or target)
+    return Done("ok", {"target": target})
 
 
 def git_merge_base(ctx, step):
     folder = workspace(ctx)
     remote = ctx.host.branch_head(ctx.branch)
-    if ctx.git.merge_base(folder, ctx.facts.base) == "conflict":        # left in the folder for the role that the settings route it to
+    if ctx.git.merge_base(folder, ctx.facts.base, *ctx.source()) == "conflict":        # left in the folder for the role that the settings route it to
         return Aborted("the base conflicts: the merge is left unfinished in the worktree")
     return Done("ok", changed(ctx, folder, remote))
 
