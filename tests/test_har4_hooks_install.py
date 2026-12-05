@@ -315,6 +315,7 @@ class InstallCommand(unittest.TestCase):
         with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
                 mock.patch("singlepane.cli.install_version", return_value=("a" * 40, True, self.tmp)) as installed, \
                 mock.patch("singlepane.cli.link_plugins", return_value=0), \
+                mock.patch("singlepane.cli.run_engine_setup", return_value=0), \
                 mock.patch("singlepane.cli.link_gateway_hooks", return_value=0):
             run_install(args)
         source = Path(installed.call_args.args[0])

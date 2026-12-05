@@ -92,6 +92,7 @@ class InstallWithoutMachine(unittest.TestCase):
         with self.installed(), \
                 mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
                 mock.patch("singlepane.cli.link_plugins", return_value=0) as link, \
+                mock.patch("singlepane.cli.run_engine_setup", return_value=0), \
                 mock.patch("singlepane.cli.link_gateway_hooks", return_value=0):
             code, _, _ = run_cli("--config", "/nowhere/machine.toml", "install", "--from-worktree")
         self.assertEqual(code, 0)
