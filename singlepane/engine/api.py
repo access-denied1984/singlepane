@@ -231,6 +231,46 @@ ROUTES.update({("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat,
                ("GET", "/api/queue"): get_queue})
 
 
+def queue_task(server, query, headers, body):
+    """`POST /api/queue/tasks {ref}`: the task (or epic) goes to the tracker's `queue` status; the daemon finds it on its next poll."""
+    try:
+        given = json.loads(body or b"{}")
+        repository, number = api_json.parse_ref(given["ref"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 400, {"error": "expected {ref: <repository>#<number>}"}
+    return set_queue_status(server, query, headers, repository, number, "queue")
+
+
+def unqueue_task(server, query, headers, body):
+    """`DELETE /api/queue/tasks?ref=`: the task goes back to the tracker's `backlog` status."""
+    try:
+        repository, number = api_json.parse_ref(query.get("ref", ""))
+    except ValueError as error:
+        return 400, {"error": str(error)}
+    return set_queue_status(server, query, headers, repository, number, "backlog")
+
+
+def set_queue_status(server, query, headers, repository, number, event):
+    engine = server.daemon.engines().get(repository)
+    if engine is None:
+        return 404, {"error": f"unknown repository {repository!r}"}
+    try:
+        engine.tracker.set_status(number, event)
+    except Exception as error:
+        if getattr(error, "reason", None) == "invalid":      # no status for the event: the message names the setting
+            return 409, {"error": str(error)}
+        raise
+    kick = getattr(server.daemon, "kick", None)
+    if kick is not None:
+        kick.set()
+    status, found = get_queue(server, query, headers, b"")
+    server.events.append("queue", {"queue": found})
+    return status, found
+
+
+ROUTES.update({("POST", "/api/queue/tasks"): queue_task, ("DELETE", "/api/queue/tasks"): unqueue_task})
+
+
 def static(path):
     name = "index.html" if path == "/" else path.lstrip("/")
     file = (WEB / name).resolve()
