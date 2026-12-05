@@ -279,7 +279,8 @@ class Daemon:
         self.failed_for = None                      # the base head the update was refused for (the entry is written once)
         self.exit_code = None
         self.keep_notifier = notifier is not None   # a notifier handed in stays
-        self.notifier = notifier        # the Notify adapter of `telegram.via` (built on first use, again after a settings change)
+        self.notifier = notifier        # the Notify adapter of `telegram.via` (built at start, again after a change of `telegram.*`)
+        self.tapped = False             # the notifier's taps are started
         self.sent = notify.Sent(state)
         self.inbox_changed = True       # a journal changed (or the daemon just started): the open questions are looked at again
         self.polled = False
@@ -307,8 +308,10 @@ class Daemon:
         except (settings.SettingsError, OSError) as error:
             self.log(f"engine: the settings changed but are not valid, the old ones stay: {error}")
             return
+        telegram = lambda found: {key: value for key, value in found.values.items() if key.startswith("telegram.")}
+        changed = telegram(loaded) != telegram(self.loaded)
         self.loaded, self.cache = loaded, {}
-        if self.notifier is not None and not self.keep_notifier:
+        if changed and self.notifier is not None and not self.keep_notifier:
             self.drop_notifier()
         self.inbox_changed = True
         self.log("settings changed: every task is woken")
@@ -683,6 +686,7 @@ class Daemon:
     def tick(self):
         """Notice every change once and start the steps the queue lets start."""
         self.reload()
+        self.connect_notifier()
         now = self.clock()
         if now >= self.next_poll:
             self.next_poll = now + self.value("daemon.poll_interval")
@@ -715,7 +719,20 @@ class Daemon:
         stop = getattr(self.notifier, "stop", None)
         if stop:
             stop()
-        self.notifier = None
+        self.notifier, self.tapped = None, False
+
+    def connect_notifier(self):
+        """Connect the notifier of `telegram.via` and start its taps (the menu button with them), once; a failure is logged and
+        tried again at the next tick."""
+        if self.tapped or not notify.ready(self.loaded):
+            return
+        try:
+            found = self.notifier or notify.connect(self.loaded, self.log, answer=self.answer_tap, sent=self.sent)
+            found.taps(self.value("telegram.poll_timeout"))
+        except (NotifyError, OSError) as error:
+            self.log(f"engine: notifications: {error}")
+            return
+        self.notifier, self.tapped = found, True
 
     def answer_tap(self, qid, option, user):
         """What an adapter's tap does (C3): the answer through `inbox.answer_qid`; `ok`, or `already answered`."""
@@ -735,11 +752,11 @@ class Daemon:
         """After a tick that saw a journal change or a poll: tell the owner of the questions due (`notify.due`), once each."""
         if not self.inbox_changed or not notify.ready(self.loaded):
             return
+        self.connect_notifier()
+        if not self.tapped:
+            return              # not connected: inbox_changed stays, the next tick tries again
         self.inbox_changed = False
         try:
-            if self.notifier is None:
-                self.notifier = notify.connect(self.loaded, self.log, answer=self.answer_tap, sent=self.sent)
-                self.notifier.taps(self.value("telegram.poll_timeout"))
             notify.run(self.loaded, self.notifier, self.sent, api_json.items(self.state, self.engines().get), self.now(),
                        self.log, self.still_open)
         except (NotifyError, OSError) as error:
@@ -769,6 +786,7 @@ class Daemon:
             server = None
         self.reconcile_funnel()
         self.flush_chats()
+        self.connect_notifier()
         while not stop.is_set() and self.exit_code is None:
             try:
                 self.tick()
