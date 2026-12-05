@@ -36,6 +36,18 @@
         "token_file": {
           "type": "string",
           "minLength": 1
+        },
+        "keepalive": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "watch_interval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "events_keep": {
+          "type": "integer",
+          "minimum": 100
         }
       }
     },
