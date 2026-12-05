@@ -46,7 +46,7 @@ def test_a_worker_with_the_shipped_skills_is_told_to_load_the_three(tmp_path):
 
 def test_the_reviewer_gets_its_own_skills(tmp_path):
     world, agent, engine = worker_prompt(tmp_path, settings_with(tmp_path))
-    drive(engine, 2)
+    drive(engine, 3)                                    # the worker's result, its push, the reviewer starts
     prompt = agent.started[1]["prompt"]
     assert agent.started[1]["role"] == "reviewer"
     assert "`receiving-code-review`" in prompt and "`verification-before-completion`" in prompt

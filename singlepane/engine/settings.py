@@ -86,7 +86,11 @@ WORKFLOW = Table({
     "id_pattern": _text(),                  # the regular expression the rest of the reference must match
     "starts_from": _text(),
     "steps": Leaf("list"),
-    "per_head": Leaf("list"),
+    "per": Each(Leaf("list")),              # fact (head | commit | threads) -> the steps whose result counts only for the value it had then
+    "again_when": Leaf("str", empty=True, description="A fact of `per`: a round that ended on another value of it starts again; empty: no second round."),
+    "starts_when": Leaf("str", empty=True, description="A Facts attribute that must be truthy for a round to start; empty: always."),
+    "checks_from": Leaf("str", enum=CHECKS_FROM, description="Where the step `checks` reads its result for this workflow; overrides the repository's."),
+    "waits": Each(_text()),                 # step -> a Facts attribute: the step waits while it is truthy
     "passes": Each(Leaf("list")),
     "limits": Each(Leaf("int", minimum=1)),
     "on": Each(Leaf("on")),
@@ -227,6 +231,8 @@ def moved(path):
     parts = path.split(".")
     if parts[0] == "agent" and len(parts) == 2 and parts[1] in ("command", "chat"):
         return f"agents.hermes.{parts[1]}"
+    if parts[-1] == "per_head" and "workflows" in parts:
+        return ".".join(parts[:-1] + ["per.head"])
     if parts[0] == "providers" and len(parts) == 3 and parts[2] == "profile":
         return f"agents.hermes.profiles.{parts[1]}"
     return None
@@ -498,9 +504,7 @@ class Settings:
                 for path in [p for p in self.values if p.startswith(f"{base}.{table}.")]:
                     if path[len(f"{base}.{table}."):] not in steps and self.layer(path) != SHIPPED:   # the shipped ones may outlive a replaced `steps`
                         self.fail(path, f"names a step that is not in the steps of {workflow}")
-            for step in self.value(f"{base}.per_head", []):
-                if step not in steps and self.layer(f"{base}.per_head") != SHIPPED:   # the shipped list may outlive a replaced `steps`
-                    self.fail(f"{base}.per_head", f"names {step!r}, which is not in the steps of {workflow}")
+            self.check_per(workflow, base, steps, roles)
             for path in [p for p in self.values if p.startswith(f"{base}.on.")]:
                 key = path[len(f"{base}.on."):]
                 step, colon, _ = key.partition(":")
@@ -513,6 +517,34 @@ class Settings:
                 for target in targets:
                     if target != END and target not in steps and target not in routable():
                         self.fail(path, f"leads to {target!r}, which is not in the steps of {workflow} (or {END!r})")
+
+    def check_per(self, workflow, base, steps, roles):
+        """`per`, `again_when`, `starts_when`, `waits` of a workflow name known facts and steps of its list."""
+        from .decide import PER      # decide imports this module
+        from .ports import Facts
+        facts = {*Facts.__dataclass_fields__, *(n for n, v in vars(Facts).items() if isinstance(v, property))}
+        for fact, listed in self.table(f"{base}.per").items():
+            path = f"{base}.per.{fact}"
+            if fact not in PER:
+                self.fail(path, f"is not a fact of PER ({', '.join(PER)})")
+            for step in listed:
+                if step not in steps and self.layer(path) != SHIPPED:      # the shipped list may outlive a replaced `steps`
+                    self.fail(path, f"names {step!r}, which is not in the steps of {workflow}")
+            first = next((step for step in steps if step in listed), None)
+            if fact == "threads" and first is not None and first not in roles:
+                self.fail(path, f"starts with {first!r}, which is not a role: the first step under per.threads takes the snapshot")
+        again = self.value(f"{base}.again_when", "")
+        if again and again not in PER:
+            self.fail(f"{base}.again_when", f"names {again!r}, which is not a fact of PER ({', '.join(PER)})")
+        starts = self.value(f"{base}.starts_when", "")
+        if starts and starts not in facts:
+            self.fail(f"{base}.starts_when", f"names {starts!r}, which is not an attribute of the facts")
+        for step, fact in self.table(f"{base}.waits").items():
+            path = f"{base}.waits.{step}"
+            if step not in steps and self.layer(path) != SHIPPED:
+                self.fail(path, f"names {step!r}, which is not in the steps of {workflow}")
+            if fact not in facts:
+                self.fail(path, f"names {fact!r}, which is not an attribute of the facts")
 
     def lines(self):
         return [f"{path} = {json.dumps(value)}  ({layer})" for path, (value, layer) in self.values.items()]
