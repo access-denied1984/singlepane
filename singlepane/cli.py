@@ -2141,6 +2141,24 @@ def run_engine_funnel(args):
     return 0
 
 
+def run_engine_open(args):
+    """`engine open`: the standalone window, the default browser at the local listener with the token in the fragment."""
+    from .engine import api, settings
+    try:
+        loaded = settings.load(None, args.config)
+        url = f"http://{api.HOST}:{loaded.value('api.port')}/#auth={api.token(loaded)}"
+    except (settings.SettingsError, OSError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    try:
+        subprocess.run([opener, url], check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"engine: could not run {opener}: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def run_engine_install(args):
     """`engine install`: write the user systemd unit `singlepane-engine.service`; nothing is enabled or started."""
     from .engine import daemon
@@ -2179,6 +2197,8 @@ def run_engine_command(args):
             return run_engine_daemon(args)
         if args.action == "install":
             return run_engine_install(args)
+        if args.action == "open":
+            return run_engine_open(args)
         if args.action == "funnel":
             return run_engine_funnel(args)
         if args.action in ("queue", "tasks"):
@@ -2383,6 +2403,7 @@ def run(argv=None):
     eng_actions.add_parser("daemon", help="keep the queue, notice changes and move workflows on (foreground; the unit runs this)")
     eng_funnel = eng_actions.add_parser("funnel", help="the Tailscale Funnel in front of the public listener: on, off or status")
     eng_funnel.add_argument("funnel_action", choices=["on", "off", "status"])
+    eng_actions.add_parser("open", help="open the page in the default browser, signed in to the local daemon")
     eng_install = eng_actions.add_parser("install", help="write the user systemd unit singlepane-engine.service (nothing is started)")
     eng_install.add_argument("--unit-dir", default=None, help="where to write it (default: ~/.config/systemd/user)")
     eng_actions.add_parser("queue", help="the queue: mode, parallel and the tasks in the owner's order")
