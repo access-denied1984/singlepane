@@ -167,6 +167,38 @@ def test_a_base_that_moved_is_merged_in_again_until_the_task_is_merged(name):
     assert decide(WORKFLOW, found, journal) == expected
 
 
+ASKED = {
+    "a result that passes nothing and routes nowhere": EARLY + [e("worker", "ask_owner", "h1")],
+    "a round limit": EARLY + [e("reviewer", "no_go", "h1")] * 3,
+    "a forbidden word": EARLY + [{"aborted": "open PR", "reason": "word", "source": "engine"},
+                                 {"asked": "open PR: forbidden word", "options": {}, "head": "h1", "source": "guard"}],
+    "a gave up": EARLY + [{"asked": "merge: gave up", "options": {}, "head": "h1", "source": "daemon"}],
+}
+ASKS = {
+    "a result that passes nothing and routes nowhere": Ask("worker", {}),
+    "a round limit": Ask("reviewer: round limit", ROUND_LIMIT),
+    "a forbidden word": Ask("open PR: forbidden word", {}),
+    "a gave up": Ask("merge: gave up", {}),
+}
+
+
+@pytest.mark.parametrize("name", ASKED)
+@pytest.mark.parametrize("moved", [dict(base_ahead=3), dict(conflict=True), dict(base_ahead=3, conflict=True), dict(head="h9")])
+def test_an_open_question_stops_the_task_whatever_the_base_does(name, moved):
+    assert decide(WORKFLOW, facts(**moved), ASKED[name]) == ASKS[name]
+
+
+def test_after_the_owners_retry_the_base_still_ahead_is_merged():
+    journal = EARLY + [e("worker", "ask_owner", "h1"), e("worker", "retry", "h1", "owner", action="retry")]
+    assert decide(WORKFLOW, facts(base_ahead=3), journal) == Step("merge base")
+    assert decide(WORKFLOW, facts(base_ahead=3), journal[:-1]) == Ask("worker", {})
+
+
+def test_after_the_owners_retry_of_a_forbidden_word_the_base_still_ahead_is_merged():
+    journal = ASKED["a forbidden word"] + [e("open PR", "retry", "h1", "owner", action="retry")]
+    assert decide(WORKFLOW, facts(base_ahead=3), journal) == Step("merge base")
+
+
 def test_a_step_with_no_passing_result_in_settings_never_passes():
     bare = replace(WORKFLOW, passes={})
     assert decide(bare, facts(head=None), [e("take task", "ok")]) == Ask("take task", {})

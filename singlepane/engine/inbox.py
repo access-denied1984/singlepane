@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from . import agents, api_json, refs, run
 from .decide import Workflow
-from .vocabulary import LIMIT, OWNER_ACTIONS, RETRY
+from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY
 from .journal import NOTICES, Journal
 
 
@@ -61,7 +61,6 @@ def open_ask(entries):
     return None
 
 
-HELD = ("daemon", "guard")      # the sources of a question that stops a task's steps until the owner answers
 
 
 def held(asked):
