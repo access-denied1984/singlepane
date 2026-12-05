@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from . import agents, api_json, refs, run
-from .decide import PER, Workflow, current_round
+from .decide import PER, current_round
 from .vocabulary import LIMIT, OWNER_ACTIONS, RETRY
 from .journal import NOTICES, Journal
 
@@ -47,8 +47,8 @@ class Item:
     number: int | None = None   # the id as a number for a workflow with no prefix (a task), else None
 
 
-def workflow_of(engine):
-    return engine.workflow or Workflow.from_settings(engine.loaded, "task", run.STEPS, engine.repository)
+def workflow_of(engine, ref):
+    return run.workflow_of(engine, ref)
 
 
 def open_ask(entries):
@@ -100,8 +100,8 @@ def actions_of(engine, workflow, asked):
     return [a for a in wanted if a != RETRY or step_of(asked) in workflow.steps]
 
 
-def options_of(engine, asked):
-    workflow = workflow_of(engine)
+def options_of(engine, ref, asked):
+    workflow = workflow_of(engine, ref)
     return list(dict.fromkeys(own_options(workflow, asked) + actions_of(engine, workflow, asked)))
 
 
@@ -127,12 +127,13 @@ def item_of(engine, ref, entries):
     asked = open_ask(entries)
     if asked is None:
         return None
-    task = engine.tracker.task(task_number(ref))
-    if task.state == "closed":
+    facts = run.read(engine, ref, entries)
+    if facts.closed:
         return None
-    pr = engine.host.pr_for_branch(engine.git.branch(task))
-    return Item(ref.text(), ref.id, task.title, asked["asked"],
-                options_of(engine, asked), pr.url if pr else None, last_output(engine, entries),
+    branch = run.works_on_of(engine, ref).branch(engine, facts)
+    pr = engine.host.pr_for_branch(branch) if branch else None
+    return Item(ref.text(), ref.id, facts.title, asked["asked"],
+                options_of(engine, ref, asked), pr.url if pr else None, last_output(engine, entries),
                 asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
 
 
@@ -195,7 +196,7 @@ def stale_fact(engine, ref, asked, entries):
     else None. A question that recorded no `commit` is of an older engine: nothing is compared."""
     if "commit" not in asked:
         return None
-    facts, workflow = run.read(engine, task_number(ref)), workflow_of(engine)
+    facts, workflow = run.read(engine, ref, entries), workflow_of(engine, ref)
     now = {"head": facts.head, "commit": facts.commit}
     now.update({fact: PER[fact](facts, current_round(workflow, facts, entries)[0]) for fact in (asked.get("per") or {})})
     return next((fact for fact, value in now.items()
@@ -230,7 +231,7 @@ def answer(engine, ref, option, text=None):
     if qid is None:
         raise AnswerError(f"nothing is asked of the owner on {ref.text()}")
     answer_qid(engine, qid, option, text)
-    return run.step(engine, task_number(ref))
+    return run.step(engine, ref)
 
 
 def record(engine, ref, option, text=None):
@@ -239,11 +240,11 @@ def record(engine, ref, option, text=None):
     asked = open_ask(journal.read())
     if asked is None:
         raise AnswerError(f"nothing is asked of the owner on {ref.text()}")
-    options = options_of(engine, asked)
+    options = options_of(engine, ref, asked)
     if option not in options:
         raise BadOption(f"{option!r} is not an option of {asked['asked']!r} (options: {', '.join(options) or 'none'})", options)
     data = {"text": text} if text else None
-    if option not in own_options(workflow_of(engine), asked):       # an action of the settings
+    if option not in own_options(workflow_of(engine, ref), asked):       # an action of the settings
         entry = {"step": step_of(asked), "result": option, "action": option, "head": asked.get("head"), "source": "owner"}
     elif asked["options"]:                                    # an ask of the settings: `<step>: <result>`, or a bare event
         step, _, result = asked["asked"].partition(": ")

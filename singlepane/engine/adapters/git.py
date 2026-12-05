@@ -50,20 +50,50 @@ class GitAdapter:
         return subprocess.run(["git", "-C", str(self.repo), "rev-parse", "--verify", "-q", ref],
                               capture_output=True).returncode == 0
 
-    def prepare(self, task, base=None):
-        base = base or self.base
-        branch, folder = self.branch(task), self.folder(task)
-        if self._worktrees().get(branch) == str(folder) and folder.is_dir():
-            return str(folder)
+    def _folder_of(self, folder):
+        """`folder` as a path: a relative one is under the worktrees directory."""
+        path = Path(folder)
+        return path if path.is_absolute() else self.root / path
+
+    def worktree(self, branch, folder, start):
+        """The folder of the worktree of `branch`: the one it has already (wherever it is), else `folder` made on it, from the remote
+        branch when there is one, else from `start`, else from the remote base."""
+        existing = self._worktrees().get(branch)
+        if existing and Path(existing).is_dir():
+            return existing
+        target = self._folder_of(folder)
         run_git(self.repo, "fetch", self.remote)
-        folder.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         if self._exists(f"refs/heads/{branch}"):
-            run_git(self.repo, "worktree", "add", str(folder), branch)
+            run_git(self.repo, "worktree", "add", str(target), branch)
         else:
-            start = f"{self.remote}/{branch}" if self._exists(f"refs/remotes/{self.remote}/{branch}") \
-                else f"{self.remote}/{base}"
-            run_git(self.repo, "worktree", "add", "--no-track", "-b", branch, str(folder), start)
-        return str(folder)
+            first = f"{self.remote}/{branch}"
+            begin = first if self._exists(f"refs/remotes/{first}") else (start or f"{self.remote}/{self.base}")
+            run_git(self.repo, "worktree", "add", "--no-track", "-b", branch, str(target), begin)
+        return str(target)
+
+    def checkout_commit(self, fetch_ref, commit, folder):
+        """A detached worktree at exactly `commit`, which `git fetch <remote> <fetch_ref>` brought (a PR's `pull/<N>/head`, a fork's too);
+        ValueError when the ref does not hold that commit."""
+        target = self._folder_of(folder)
+        if target.is_dir() and run_git(target, "rev-parse", "HEAD").strip() == commit:
+            return str(target)
+        run_git(self.repo, "fetch", self.remote, fetch_ref)
+        fetched = run_git(self.repo, "rev-parse", "FETCH_HEAD").strip()
+        held = subprocess.run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", commit, fetched], capture_output=True)
+        if held.returncode != 0:
+            raise ValueError(f"{fetch_ref} does not hold the commit {commit}")
+        if target.is_dir():
+            run_git(target, "checkout", "--detach", commit)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            run_git(self.repo, "worktree", "add", "--detach", str(target), commit)
+        if run_git(target, "rev-parse", "HEAD").strip() != commit:
+            raise ValueError(f"the worktree {target} is not at {commit}")
+        return str(target)
+
+    def prepare(self, task, base=None):
+        return self.worktree(self.branch(task), str(self.folder(task)), f"{self.remote}/{base or self.base}")
 
     def commit(self, branch):
         folder = self._worktrees().get(branch)
@@ -124,9 +154,13 @@ class GitAdapter:
         return True
 
     def cleanup(self, task):
-        branch, folder = self.branch(task), self.folder(task)
-        if branch in self._worktrees() or folder.exists():
-            run_git(self.repo, "worktree", "remove", "--force", str(folder))
+        self.remove(self.branch(task), str(self.folder(task)))
+
+    def remove(self, branch, folder):
+        """Remove the worktree of `branch` (else at `folder`) and the local `branch`; a detached worktree has `branch` None."""
+        found = (self._worktrees().get(branch) if branch else None) or str(self._folder_of(folder))
+        if Path(found).exists() or (branch and branch in self._worktrees()):
+            run_git(self.repo, "worktree", "remove", "--force", found)
         run_git(self.repo, "worktree", "prune")
-        if self._exists(f"refs/heads/{branch}"):
+        if branch and self._exists(f"refs/heads/{branch}"):
             run_git(self.repo, "branch", "-D", branch)

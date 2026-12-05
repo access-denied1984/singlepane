@@ -84,7 +84,9 @@ ADAPTER = Table({
 WORKFLOW = Table({
     "prefix": Leaf("str", empty=True, description="How the references of this workflow start after `#`: empty, or lowercase words ending in `-` (C1)."),
     "id_pattern": _text(),                  # the regular expression the rest of the reference must match
-    "starts_from": _text(),
+    "works_on": Leaf("str", description="What the workflow works on: a key of the registry `WORKS_ON` (how its facts are read, what a role is told, which branch it uses)."),
+    "starts_from": Leaf("str", description="Where its references come from: a key of the registry `SOURCES` whose `yields` is the `works_on` of the workflow."),
+    "folder": Leaf("str", description="The worktree folder of a reference that has none by its branch: a template ending with `{id}`, its literal start unlike any other workflow's."),
     "steps": Leaf("list"),
     "per": Each(Leaf("list")),              # fact (head | commit | threads) -> the steps whose result counts only for the value it had then
     "again_when": Leaf("str", empty=True, description="A fact of `per`: a round that ended on another value of it starts again; empty: no second round."),
@@ -436,6 +438,36 @@ class Settings:
             if "number" not in names:
                 self.fail(path, f"must contain {{number}}: {template!r}")
 
+    def check_works_on(self):
+        """A workflow's `works_on` is an entry of `WORKS_ON`, its `starts_from` a `SOURCES` entry that yields it, its `folder` ends with `{id}`
+        and starts unlike every other workflow's folder and the repository's."""
+        from . import refs
+        from .works_on import SOURCES, WORKS_ON      # works_on reads settings through refs
+        for repository in ["", *self.names("repositories")]:
+            starts = {}
+            for workflow in refs.workflow_names(self, repository):
+                value = lambda key: self.workflow_value(repository, workflow, key)
+                path = lambda key: (f"repositories.{repository}.workflows.{workflow}.{key}"
+                                    if f"repositories.{repository}.workflows.{workflow}.{key}" in self.values else f"workflows.{workflow}.{key}")
+                works_on, source = value("works_on"), value("starts_from")
+                if works_on is not None and works_on not in WORKS_ON:
+                    self.fail(path("works_on"), f"is {works_on!r}, which is not one of: {', '.join(WORKS_ON)}")
+                if source is not None and source not in SOURCES:
+                    self.fail(path("starts_from"), f"is {source!r}, which is not one of: {', '.join(SOURCES)}")
+                if works_on is not None and source is not None and SOURCES[source].yields != works_on:
+                    self.fail(path("starts_from"), f"names the source {source!r}, which yields {SOURCES[source].yields!r}, not {works_on!r} (works_on of {workflow})")
+                if (folder := value("folder")) is not None:
+                    start, found, _ = folder.partition("{id}")
+                    if not found or folder != start + "{id}" or "{" in start:
+                        self.fail(path("folder"), f"must be a text ending with {{id}} and no other placeholder: {folder!r}")
+                    starts[workflow] = start
+            own = (self.repository_value(repository, "folder") or "").partition("{number}")[0] if repository else ""
+            for workflow, start in starts.items():
+                clash = [other for other, taken in {**starts, "the repository's folder": own}.items()
+                         if other != workflow and taken and (start.startswith(taken) or taken.startswith(start))]
+                if clash:
+                    self.fail(f"workflows.{workflow}.folder", f"starts like the folder of {clash[0]}: {start!r}")
+
     def check_schedule(self):
         for key in ("queue.schedule", "telegram.quiet_hours"):
             for window in self.value(key, []):
@@ -468,6 +500,7 @@ class Settings:
     def check(self):
         """What refers to something else: a workflow's steps and `on`, a role's models; the templates, the schedule."""
         self.check_templates()
+        self.check_works_on()
         self.check_schedule()
         self.check_web()
         self.check_ports()
