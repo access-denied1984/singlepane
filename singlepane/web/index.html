@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>singlepane</title>
+<link rel="stylesheet" href="style.css">
+<!-- The Pages build (task 10) adds the only copy of the Telegram web-app script here; this copy loads no remote script. -->
+</head>
+<body>
+<div id="offline" class="banner" hidden></div>
+<div id="notice" class="notice" hidden></div>
+<header>
+  <h1>singlepane</h1>
+  <nav id="nav">
+    <button data-screen="tasks">Tasks</button>
+    <button data-screen="inbox">Inbox <span id="inbox-count"></span></button>
+    <button data-screen="queue">Queue</button>
+    <button data-screen="report">Report</button>
+  </nav>
+</header>
+<main>
+  <section id="tasks" hidden><h2>Tasks</h2><div class="body"></div></section>
+  <section id="inbox" hidden><h2>Inbox</h2><div class="body"></div></section>
+  <section id="queue" hidden><h2>Queue</h2><div class="body"></div></section>
+  <section id="history" hidden><h2>History <span class="ref"></span></h2><div class="body"></div></section>
+  <section id="report" hidden><h2>Report</h2><div class="body"></div></section>
+  <section id="chat" hidden><h2>Chat <span class="ref"></span></h2><div class="body"></div></section>
+</main>
+<script src="api.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
