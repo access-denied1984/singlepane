@@ -120,6 +120,7 @@ SPEC = Table({
         "notify": Leaf("list", empty=True),                                  # what is sent: `all`, a step name, `gave up`
         "quiet_hours": Leaf("list", empty=True),                             # windows "HH:MM-HH:MM" (local time) in which nothing is sent; held until they end
         "max_age": Leaf("int", minimum=1),                                   # seconds: Mini App initData older than this is refused
+        "poll_timeout": Leaf("int", minimum=1, maximum=50),                  # seconds one long poll of the own bot's `getUpdates` waits for a tap
         "token_file": Leaf("str", machine=True),                             # the bot token (the Mini App's initData is checked against it)
         "owners": Leaf("list", machine=True, empty=True, items="int"),       # Telegram user ids allowed in; empty = nobody
     }),
