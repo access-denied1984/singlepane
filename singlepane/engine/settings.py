@@ -506,12 +506,30 @@ class Settings:
                     if not found or folder != start + "{id}" or "{" in start:
                         self.fail(path("folder"), f"must be a text ending with {{id}} and no other placeholder: {folder!r}")
                     starts[workflow] = start
+            self.check_enabled(repository)
             own = (self.repository_value(repository, "folder") or "").partition("{number}")[0] if repository else ""
             for workflow, start in starts.items():
                 clash = [other for other, taken in {**starts, "the repository's folder": own}.items()
                          if other != workflow and taken and (start.startswith(taken) or taken.startswith(start))]
                 if clash:
                     self.fail(f"workflows.{workflow}.folder", f"starts like the folder of {clash[0]}: {start!r}")
+
+    def check_enabled(self, repository):
+        """Among a repository's enabled workflows at most one finds its references in each source, and its task and epic workflows read
+        their base from the same place (`base_from`)."""
+        from . import refs
+        sources, bases = {}, {}
+        for workflow in refs.enabled(self, repository):
+            source = self.workflow_value(repository, workflow, "starts_from")
+            if source is not None and source in sources:
+                self.fail(f"workflows.{workflow}.starts_from", f"is {source!r} like {sources[source]}: enable one of {sources[source]} and {workflow}, they find the same references")
+            sources.setdefault(source, workflow)
+            works_on = self.workflow_value(repository, workflow, "works_on")
+            if works_on in ("task", "epic"):
+                bases.setdefault(self.workflow_value(repository, workflow, "base_from", "remote"), []).append(workflow)
+        if len(bases) > 1:
+            self.fail(f"workflows.{next(iter(bases.values()))[0]}.base_from",
+                      "differs from the base_from of the other enabled task and epic workflows: " + "; ".join(f"{base}: {', '.join(names)}" for base, names in bases.items()))
 
     def check_schedule(self):
         for key in ("queue.schedule", "telegram.quiet_hours"):

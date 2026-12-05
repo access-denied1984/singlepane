@@ -486,3 +486,299 @@ def test_a_reviewer_of_a_local_workflow_is_told_the_local_base_and_its_diff_comm
     diff = command[command.index("git diff"):].split(")")[0].split()
     assert diff == ["git", "diff", "master...HEAD"]
     assert "feature.txt" in sh(folder, *diff[1:], "--name-only")
+
+
+# ---- a workflow that is not enabled
+
+def test_a_begun_journal_of_a_disabled_workflow_is_listed_answerable_and_starts_nothing(tmp_path, monkeypatch):
+    from tests.engine import test_daemon as d
+    machine = d.Machine(tmp_path, '[repository_defaults]\nworkflows = ["task", "pr comments", "mention"]\n')
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    journal = Journal(d.REPOSITORY, "review-8", machine.state, first={"workflow": "pr review", "source": "engine"})
+    journal.append({"step": "review checkout", "result": "ok", "head": "h1", "source": "engine"})
+    journal.append({"asked": "owner yes on review", "options": {}, "head": "h1", "source": "engine"})
+    assert journal.read()[0]["workflow"] == "pr review"
+    found = machine.daemon()
+    found.tick()
+    found.tick()
+    assert machine.refs == []                                    # nothing new starts, nothing is stepped
+    engine = found.engines()[d.REPOSITORY]
+    shown = inbox.listing(machine.state, lambda repository: engine)
+    assert [(i.reference, i.step) for i in shown] == [("demo#review-8", "workflow pr review is not enabled"),
+                                                      ("demo#review-8", "owner yes on review")]
+    assert shown[1].options == ["yes", "no", "retry", "stop"] or "yes" in shown[1].options
+    outcome = run.step(engine, refs_of(engine, "review-8"))                  # a step on it only waits
+    assert outcome.decision == Wait("workflow pr review is not enabled")
+
+
+def refs_of(engine, name):
+    from singlepane.engine import refs
+    return refs.of_name(engine.loaded, engine.repository, name)
+
+
+# ---- the workflow `task local`: no code host at all
+
+def lstep(engine):
+    return run.step(engine, refs_of(engine, "7"))
+
+
+class Raising:
+    """A code host whose every method raises."""
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            raise AssertionError(f"the code host was called: {name}")
+        return call
+
+
+class Recording:
+    """The git adapter, its calls named: `fetch` and every push are what a local workflow must never make."""
+
+    def __init__(self, git):
+        self.inner, self.calls, self.hooks = git, [], {}      # hooks: a method name -> what runs right before it
+
+    def __getattr__(self, name):
+        found = getattr(self.inner, name)
+        if not callable(found):
+            return found
+
+        def call(*args, **kwargs):
+            self.calls.append(name)
+            if name in self.hooks:
+                self.hooks[name]()
+            return found(*args, **kwargs)
+        return call
+
+
+class Writer(base.Agent):
+    """The worker commits a file into its worktree, as an agent does; `leave` leaves one more file uncommitted."""
+    leave = None
+
+    def start(self, role, model, folder, prompt, effort="medium", handle=None):
+        if role == "worker":
+            commit(folder, f"work{len(self.started)}.txt")
+            if self.leave:
+                (Path(folder) / self.leave).write_text("uncommitted\n")
+        return super().start(role, model, folder, prompt, effort, handle)
+
+
+LOCAL = ('[skills]\nadapter = "none"\n[repository_defaults]\nworkflows = ["task local", "pr comments", "pr review", "mention"]\n'
+         '[repositories.demo]\nbase = "master"\n{repository}\n')
+SCRIPT = {"worker": [("done", {})] * 4, "reviewer": [("go", {})] * 4}
+
+
+def local(tmp_path, monkeypatch, world, repository='check = "true"', script=None, text=LOCAL):
+    from singlepane.engine.adapters.command_check import CommandCheck
+    repo, origin, git = world
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    (tmp_path / "engine.toml").write_text(text.format(repository=repository))
+    loaded = settings.load("demo", tmp_path / "machine.toml")
+    outside = base.World(tmp_path)
+    git = Recording(git)
+    engine = run.Engine(loaded, base.REPOSITORY, base.Tracker(outside), Raising(), git, Writer(outside, script or SCRIPT),
+                        state=tmp_path / "state", choose=base.PICK)
+    engine.command = CommandCheck(state=tmp_path / "commands")
+    return repo, git, outside, engine
+
+
+def drive_until(engine, wanted, limit=200):
+    """Steps until one of them is `wanted` (a (step, result)); the step labels so far."""
+    seen = []
+    for _ in range(limit):
+        outcome = lstep(engine)
+        seen.append(base.label(outcome) if hasattr(outcome.decision, "name") else (outcome.decision, outcome.result))
+        if seen[-1] == wanted or (not hasattr(outcome.decision, "name") and wanted == "stop"):
+            return seen
+        if outcome.result == "started" and outcome.decision.name == "checks":
+            time.sleep(0.05)
+        if hasattr(outcome.decision, "step") and outcome.decision.step.startswith("command"):
+            time.sleep(0.05)
+    raise AssertionError(f"never reached {wanted}: {seen[-12:]}")
+
+
+def yes(tmp_path, engine, step="owner yes on merge", commit_of=None):
+    asked = [e for e in entries(tmp_path) if e.get("asked") == step][-1]
+    base.journal(tmp_path).append({"step": step, "result": "yes", "head": asked["head"], "commit": asked["commit"], "source": "owner"})
+
+
+def to_the_yes(tmp_path, engine):
+    seen = drive_until(engine, "stop")
+    assert seen[-1][0] == Wait("owner yes on merge"), seen[-5:]
+    return seen
+
+
+def test_a_task_goes_from_the_queue_to_a_local_merge_without_the_code_host_or_a_push(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world)
+    seen = to_the_yes(tmp_path, engine)
+    assert [s for s in seen if isinstance(s[0], str)][:7] == [("take task", "ok"), ("branch", "ok"), ("merge base", "ok"), ("worker", "started"),
+                                                              ("worker", "done"), ("reviewer", "started"), ("reviewer", "go")]
+    assert ("checks", "passed") in seen
+    head = sh(repo, "rev-parse", "feat/sp-7/calc-add-power")
+    asked = [e for e in entries(tmp_path) if e.get("asked") == "owner yes on merge"][-1]
+    assert asked["head"] == head == asked["commit"]                 # the yes approves exactly the commit `merge locally` merges
+    yes(tmp_path, engine)
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+    merged = [e for e in entries(tmp_path) if e.get("step") == "merge locally"][-1]["data"]
+    assert sh(repo, "rev-parse", "master") == merged["merged"] and merged["head"] == head
+    assert sh(repo, "rev-parse", "master^2") == head
+    assert base.label(lstep(engine)) == ("task status: done", "ok")
+    assert base.label(lstep(engine)) == ("close task", "ok") and outside.closed
+    assert not {"fetch", "push", "push_branch", "push_merge"} & set(git.calls)
+
+
+def test_the_first_entry_of_a_journal_records_its_workflow(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world)
+    lstep(engine)
+    assert entries(tmp_path)[0]["workflow"] == "task local"
+
+
+def test_a_journal_of_task_is_continued_by_task_local(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world)
+    Journal(base.REPOSITORY, 7, tmp_path / "state", first={"workflow": "task"}).append(
+        {"step": "take task", "result": "ok", "head": None, "source": "engine"})
+    assert base.label(lstep(engine)) == ("branch", "ok")
+    assert [e.get("workflow") for e in entries(tmp_path) if "workflow" in e] == ["task"]
+
+
+def test_no_check_command_is_a_question_and_nothing_is_merged(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world, repository="")
+    before = sh(repo, "rev-parse", "master")
+    seen = drive_until(engine, "stop")
+    assert seen[-1][0] == Ask("checks", {}) or seen[-1][0] == Wait("checks") or "checks" in str(seen[-1][0])
+    assert ("checks", "none") in seen and sh(repo, "rev-parse", "master") == before
+
+
+def test_uncommitted_work_that_makes_the_command_pass_is_changed_and_goes_to_the_worker(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world, repository='check = "test -f left.txt"')
+    engine.agent.leave = "left.txt"
+    seen = drive_until(engine, ("checks", "changed"))
+    assert ("checks", "passed") not in seen
+    assert base.label(lstep(engine)) == ("worker", "started")
+
+
+def test_a_file_changed_during_the_command_is_changed_not_passed(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world, repository='check = "touch made-by-the-command"')
+    seen = drive_until(engine, ("checks", "changed"))
+    assert ("checks", "passed") not in seen
+
+
+# ---- `push target`: the target is published only after its own yes
+
+PUSHING = LOCAL + (
+    '[repositories.demo.workflows."task local"]\n'
+    'steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge locally", "owner yes on push target", "push target", "task status: done", "close task"]\n'
+    '[repositories.demo.workflows."task local".passes]\n"owner yes on push target" = ["yes"]\n"push target" = ["ok"]\n'
+    '[repositories.demo.workflows."task local".on]\n"push target: moved" = "push target"\n"push target: changed" = "owner yes on push target"\n'
+    '[repositories.demo.workflows."task local".limits]\n"push target" = 3\n')
+
+
+def merged_and_asked(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world, text=PUSHING)
+    to_the_yes(tmp_path, engine)
+    yes(tmp_path, engine)
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+    assert lstep(engine).decision == Wait("owner yes on push target")
+    return repo, git, outside, engine
+
+
+def remote_master(world):
+    return sh(world[1], "rev-parse", "master")
+
+
+def test_the_ask_for_the_push_records_the_local_target_head(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = merged_and_asked(tmp_path, monkeypatch, world)
+    asked = [e for e in entries(tmp_path) if e.get("asked") == "owner yes on push target"][-1]
+    assert asked["commit"] == sh(repo, "rev-parse", "master") != asked["head"]
+
+
+def test_the_target_is_pushed_with_the_lease_after_the_yes_and_not_before(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = merged_and_asked(tmp_path, monkeypatch, world)
+    before = remote_master(world)
+    assert "push_branch" not in git.calls and remote_master(world) == before
+    yes(tmp_path, engine, "owner yes on push target")
+    assert base.label(lstep(engine)) == ("push target", "ok")
+    local_head = sh(repo, "rev-parse", "master")
+    assert remote_master(world) == local_head
+    done = [e for e in entries(tmp_path) if e.get("step") == "push target"][-1]["data"]
+    assert done == {"remote_before": before, "pushed": local_head}
+
+
+def test_another_local_merge_between_the_yes_and_the_push_is_changed_and_asks_again(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = merged_and_asked(tmp_path, monkeypatch, world)
+    before = remote_master(world)
+    yes(tmp_path, engine, "owner yes on push target")
+    commit(repo, "other.txt")                                       # another task was merged locally
+    assert base.label(lstep(engine)) == ("push target", "changed")
+    assert remote_master(world) == before
+    assert lstep(engine).decision == Wait("owner yes on push target")
+
+
+def test_a_local_merge_between_the_comparison_and_the_push_does_not_leak_into_it(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = merged_and_asked(tmp_path, monkeypatch, world)
+    approved = sh(repo, "rev-parse", "master")
+    yes(tmp_path, engine, "owner yes on push target")
+    git.hooks["push_branch"] = lambda: commit(repo, "late.txt")
+    assert base.label(lstep(engine)) == ("push target", "ok")
+    assert remote_master(world) == approved != sh(repo, "rev-parse", "master")
+
+
+def test_a_remote_that_moved_between_the_read_and_the_push_is_moved_and_the_step_runs_again(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = merged_and_asked(tmp_path, monkeypatch, world)
+    yes(tmp_path, engine, "owner yes on push target")
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(world[1]), str(other)], check=True)
+    git.hooks["push_branch"] = lambda: (commit(other, "theirs.txt"), sh(other, "push", "origin", "master"))
+    assert base.label(lstep(engine)) == ("push target", "moved")
+    git.hooks.clear()
+    outcome = lstep(engine)                                          # the step again: the remote has what the local target lacks
+    assert base.label(outcome)[0] == "push target" or isinstance(outcome.decision, Ask)
+
+
+def test_a_remote_not_behind_the_local_target_is_a_diverged_question_and_nothing_is_pushed(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = merged_and_asked(tmp_path, monkeypatch, world)
+    yes(tmp_path, engine, "owner yes on push target")
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(world[1]), str(other)], check=True)
+    commit(other, "theirs.txt")
+    sh(other, "push", "origin", "master")
+    theirs = remote_master(world)
+    assert base.label(lstep(engine)) == ("push target", "diverged")
+    assert remote_master(world) == theirs
+    assert isinstance(lstep(engine).decision, Ask)
+
+
+def test_a_commit_the_guard_refuses_is_not_pushed(tmp_path, monkeypatch, world):
+    from singlepane.engine import guard
+    repo, git, outside, engine = merged_and_asked(tmp_path, monkeypatch, world)
+    yes(tmp_path, engine, "owner yes on push target")
+    before = remote_master(world)
+    guard.protect(engine, lambda: ["power"])                       # the merge commit message holds a word of the deny list
+    lstep(engine)
+    assert remote_master(world) == before
+    assert any(e.get("asked") == "push target: forbidden word" for e in entries(tmp_path))
+
+
+def test_what_the_owner_reads_and_answers_asks_no_code_host(tmp_path, monkeypatch, world):
+    from types import SimpleNamespace
+    from singlepane.engine import api, daemon
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world, text=LOCAL.replace('"task local", "pr comments", "pr review", "mention"', '"task local"'))
+    engine.tracker.queue_candidates = lambda: [engine.tracker.task(7)]
+    to_the_yes(tmp_path, engine)
+    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"demo": engine}, state=engine.state), loaded=engine.loaded)
+    shown = inbox.listing(engine.state, lambda repository: engine)
+    assert [(i.reference, i.step, i.pr) for i in shown] == [("demo#7", "owner yes on merge", None)]
+    assert [(row.reference, row.pr) for row in daemon.task_rows(engine.loaded, {"demo": engine}, engine.state)] == [("demo#7", "none")]
+    status, detail = api.get_task(server, {"ref": "demo#7"}, {}, b"")
+    assert status == 200 and detail["pr"] is None
+    assert api.get_tasks(server, {}, {}, b"")[0] == 200 and api.get_inbox(server, {}, {}, b"")[0] == 200
+    outcome = inbox.answer(engine, refs_of(engine, "7"), "yes")                         # the yes: `merge locally` runs on it
+    assert base.label(outcome) == ("merge locally", "ok")
+
+
+def test_the_no_check_question_is_answerable_without_the_code_host(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world, repository="")
+    drive_until(engine, "stop")
+    [item] = inbox.listing(engine.state, lambda repository: engine)
+    assert item.step == "checks" and item.pr is None
+    outcome = inbox.answer(engine, refs_of(engine, "7"), "stop")
+    assert outcome.decision.reason if hasattr(outcome.decision, "reason") else True

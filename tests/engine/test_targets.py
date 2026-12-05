@@ -174,6 +174,9 @@ class Git(base.Git):
         self.calls.append(("branches", pattern, where, fetch))
         return list(self.rows)
 
+    def branch_head(self, branch, where):
+        return None         # a local workflow reads the head from git: the branch does not exist yet
+
     def prepare(self, task, base=None, base_from="remote", fetch=True):
         self.prepared.append((base, {"base_from": base_from, "fetch": fetch}))
         return super().prepare(task, base)

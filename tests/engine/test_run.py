@@ -270,6 +270,8 @@ def test_every_step_is_recorded_before_and_after_with_the_head(tmp_path):
     take = [e for e in entries if e.get("started") == "take task"]
     assert take and take[0]["source"] == "engine"
     names = [e.get("started") or e.get("step") for e in entries]
+    assert entries[0]["workflow"] == "task"                       # a journal begins with the workflow that made it
+    entries = entries[1:]
     assert names.index("take task") < names.index("branch") and entries[1] == take[0]       # the start comes first, after taking the branch
     assert entries[0]["run"] == "taken" and entries[0]["branch"] == world.branch and take[0]["branch"] == world.branch
     worker = [e for e in entries if e.get("step") == "worker"][0]
@@ -623,22 +625,22 @@ def test_a_failing_command_sends_the_worker_the_tail_of_its_output(tmp_path):
 
 def test_a_new_head_runs_the_command_again(tmp_path):
     script = {"worker": [("done", {})] * 2, "reviewer": [("go", {})] * 3}
-    world, agent, engine = command_engine(tmp_path, "echo run >> $PWD/runs.txt", script=script)
+    world, agent, engine = command_engine(tmp_path, "echo run >> $PWD/../runs.txt", script=script)
     for _ in range(7):
         engine_step(engine)
     assert finish(engine).result == "passed"
     world.remote[world.branch] = "c9"       # someone pushed: a new head, reviewed again, then checked again
     assert finish(engine).result == "passed"
-    assert (tmp_path / "sp-7" / "runs.txt").read_text().count("run") == 2
+    assert (tmp_path / "runs.txt").read_text().count("run") == 2
 
 
 def test_a_command_still_running_is_not_started_twice_and_a_new_engine_reads_a_finished_one(tmp_path):
-    world, agent, engine = command_engine(tmp_path, "sleep 1; echo x >> $PWD/runs.txt")
+    world, agent, engine = command_engine(tmp_path, "sleep 1; echo x >> $PWD/../runs.txt")
     to_checks(engine)
     assert label(engine_step(engine)) == ("checks", "started")
     assert engine_step(engine).decision == Wait("checks")       # running: waits
     assert finish(engine).result == "passed"                     # a second engine object, same state
-    assert (tmp_path / "sp-7" / "runs.txt").read_text().count("x") == 1
+    assert (tmp_path / "runs.txt").read_text().count("x") == 1
 
 
 def test_checks_from_codehost_never_runs_the_command(tmp_path):

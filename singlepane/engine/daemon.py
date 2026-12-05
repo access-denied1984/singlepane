@@ -453,8 +453,9 @@ class Daemon:
                 ref = refs.of_name(self.loaded_of(repository), repository, journal_name)
             except ValueError:      # a journal of no workflow of the settings: not the daemon's
                 continue
-            if ref not in found_refs and ref.text() not in self.known:
-                self.add_begun(engine, ref)
+            if ref not in found_refs and ref.text() not in self.known \
+                    and refs.idle(self.loaded_of(repository), repository, ref, Journal(repository, journal_name, self.state).read()) is None:
+                self.add_begun(engine, ref)         # a journal of a workflow that is not enabled starts nothing: the inbox shows it
         for reference, known in list(self.known.items()):
             if known.repository != repository or known.ended or reference in self.busy or reference in self.flying:
                 continue
@@ -879,7 +880,7 @@ def task_rows(loaded, engines, state):
             if facts.closed:
                 continue
             branch = run.works_on_of(engine, ref).branch(engine, facts)
-            pr = engine.host.pr_for_branch(branch) if branch else None
+            pr = run.pr_of(engine, ref, branch)
             asked = inbox.open_ask(entries)
             state_name = ("running" if agent_running(engine, entries) else "asks the owner" if inbox.held(asked)
                           else "waiting" if entries else "queued")

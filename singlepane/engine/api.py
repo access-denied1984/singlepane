@@ -130,7 +130,7 @@ def get_task(server, query, headers, body):
     if not facts.closed:
         step = daemon.step_of(engine, ref, entries, facts)
         branch = run.works_on_of(engine, ref).branch(engine, facts)
-        pull = engine.host.pr_for_branch(branch) if branch else None
+        pull = run.pr_of(engine, ref, branch)
         pr = pull.url if pull else None
     return 200, api_json.detail(engine, ref, entries, step, pr, facts)
 
@@ -238,7 +238,7 @@ def get_report(server, query, headers, body):
         try:
             ref = api_json.parse_ref(server.loaded, reference)
             engine = engines[ref.repository]
-            pull = engine.host.pr_for_branch(engine.git.branch(engine.tracker.task(inbox.task_number(ref))))
+            pull = run.pr_of(engine, ref, engine.git.branch(engine.tracker.task(inbox.task_number(ref))), server.loaded)
             return pull.url if pull is not None and pull.url else None
         except Exception as error:
             logging.getLogger(__name__).warning("report: no PR for %s: %s", reference, error)

@@ -22,7 +22,8 @@ NOTICES = "0"       # the journal of a repository's own notices and starting poi
 
 
 class Journal:
-    def __init__(self, repository, name, root=None):
+    def __init__(self, repository, name, root=None, first=None):
+        self.first = first      # the entry a journal that does not exist yet begins with (`{workflow}`); None: none
         self.path = Path(root) if root is not None else state_root()
         self.path = self.path / "journal" / repository / f"{name}.jsonl"
 
@@ -37,13 +38,16 @@ class Journal:
 
     def append(self, entry):
         """Add one entry (a dict) at the end; returns it with its time."""
-        entry = {**entry, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        entry = {**entry, "at": at}
         line = (json.dumps(entry, ensure_ascii=False) + "\n").encode()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             self._cut_torn_tail(fd)
+            if self.first and not os.fstat(fd).st_size:
+                line = (json.dumps({**self.first, "at": at}, ensure_ascii=False) + "\n").encode() + line
             os.write(fd, line)
             os.fsync(fd)
         finally:
