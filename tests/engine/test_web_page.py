@@ -71,6 +71,9 @@ def test_offline_text_in_api_js():
     assert '"last answer "' in text and '"no answer yet"' in text
     assert "EventSource(base + \"/api/events?auth=\" + encodeURIComponent(state.auth))" in text
     assert "replaceState" in text
+    for kind in ("journal", "queue", "chat", "reset"):    # events.frame names each event by its kind: onmessage never sees them
+        assert f'"{kind}"' in text, kind
+    assert "onmessage" not in text
 
 
 def test_package_data_includes_web():

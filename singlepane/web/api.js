@@ -83,7 +83,9 @@
     const source = new EventSource(base + "/api/events?auth=" + encodeURIComponent(state.auth));
     state.source = source;
     source.onopen = () => { state.retry = 0; hooks.reconnect(); };     // lists are read again after every (re)connect
-    source.onmessage = (message) => { try { hooks.event("message", JSON.parse(message.data)); } catch (error) { /* a line of ours only */ } };
+    for (const kind of ["journal", "queue", "chat"]) {                // the server names every event by its kind
+      source.addEventListener(kind, (message) => { try { hooks.event(kind, JSON.parse(message.data)); } catch (error) { /* a line of ours only */ } });
+    }
     source.addEventListener("reset", () => hooks.reconnect());
     source.onerror = () => {
       source.close();
