@@ -186,7 +186,7 @@ def workspace(ctx):
     """The folder of the reference's worktree, made when missing: a task's by its folder setting, any other reference's by its workflow's."""
     if ctx.task is not None:
         return ctx.git.prepare(ctx.task, ctx.facts.base)
-    if ctx.branch is None:      # a PR of somebody else: a detached worktree at exactly the head the facts read
+    if ctx.branch is None and ctx.facts.pr is not None:      # a PR of somebody else: a detached worktree at exactly the head the facts read
         return ctx.git.checkout_commit(f"pull/{ctx.facts.pr}/head", ctx.facts.head, ctx.folder_name())
     return ctx.git.worktree(ctx.branch, ctx.folder_name(), f"{ctx.loaded.repository_value(ctx.engine.repository, 'remote')}/{ctx.facts.base}")
 
@@ -258,7 +258,7 @@ def git_review_checkout(ctx, step):
 def git_cleanup(ctx, step):
     if ctx.task is not None:
         ctx.git.cleanup(ctx.task)
-    else:
+    elif ctx.branch or ctx.facts.pr is not None:
         ctx.git.remove(ctx.branch, ctx.folder_name())
     return Done("ok")
 
@@ -693,6 +693,7 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "merge base": StepSpec("git", redo_while="base_ahead", until="merge"),
     "push": StepSpec("git", approved_by="owner yes on push"),
     "owner yes on push": StepSpec("ask"),
+    "inbox entry": StepSpec("ask"),         # a question with no answer to act on: the owner reads it and answers `seen`
     "pr branch": StepSpec("git"),
     "reply in threads": StepSpec("codehost", approved_by="owner yes on reply", consumes="replies"),
     "resolve threads": StepSpec("codehost", approved_by="owner yes on resolve", consumes="replies"),

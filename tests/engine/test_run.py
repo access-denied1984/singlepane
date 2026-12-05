@@ -60,6 +60,7 @@ class Tracker:
     def closing_reference(self, number): return f"Closes #{number}"
     def blockers(self, number): return []
     def epic_tasks(self, number): return []
+    def mentions(self, me, since): return []
 
     def close(self, number, reason):
         if self.w.closed:
@@ -82,6 +83,7 @@ class Host:
     def pr_for_branch(self, branch): return self.w.pr(branch)
     def branch_head(self, branch): return self.w.remote.get(branch)
     def default_branch(self): return "main"
+    def me(self): return "me"
     def checks(self, head): return self.w.checks_result
     def me(self): return "me"
     def open_prs(self): return []
