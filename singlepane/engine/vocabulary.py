@@ -37,6 +37,7 @@ CONFLICT, LIMIT = tuple(EVENTS)
 
 OWNER_ACTIONS = ("retry", "stop")
 RETRY, STOP = OWNER_ACTIONS
+HELD = ("daemon", "guard")      # the sources of a question that stops a task's steps until the owner answers
 
 
 def own(effect):
