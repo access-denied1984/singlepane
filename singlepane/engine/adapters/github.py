@@ -10,10 +10,12 @@ from pathlib import Path
 
 from ...adapters.github.issues_client import gh_token, repo_slug
 from ...adapters.github.issues_transport import GitHubError, Transport
-from ..ports import Pr, StaleHead, Task
+from ..ports import Comment, IncompleteRead, Pr, StaleHead, Task, Thread
 
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
 PASSED = {"success", "neutral", "skipped"}
+THREADS_PAGE = 50           # review threads per GraphQL page
+COMMENTS_PAGE = 50          # comments of one thread per GraphQL page
 PAGE_OF_BLOCKERS = 30       # GitHub's default page; a full page may hide more, so it is not trusted
 
 
@@ -165,10 +167,38 @@ class GitHubTracker:
         return True
 
 
+THREADS = """query($owner:String!,$name:String!,$pr:Int!,$first:Int!,$after:String,$comments:Int!){
+repository(owner:$owner,name:$name){pullRequest(number:$pr){
+reviewThreads(first:$first,after:$after){pageInfo{hasNextPage endCursor}
+nodes{id isResolved path line comments(first:$comments){pageInfo{hasNextPage endCursor}
+nodes{databaseId author{login __typename} body updatedAt}}}}}}}"""
+MORE_COMMENTS = """query($thread:ID!,$after:String,$comments:Int!){
+node(id:$thread){... on PullRequestReviewThread{comments(first:$comments,after:$after){pageInfo{hasNextPage endCursor}
+nodes{databaseId author{login __typename} body updatedAt}}}}}"""
+
+
 def pr_of(row):
     merged = bool(row.get("merged") or row.get("merged_at"))
-    return Pr(row["number"], "merged" if merged else row["state"], row["head"]["sha"], row["base"]["ref"],
-              row["head"].get("ref") or "", row.get("html_url") or "")
+    head = row["head"]
+    return Pr(row["number"], "merged" if merged else row["state"], head["sha"], row["base"]["ref"],
+              head.get("ref") or "", row.get("html_url") or "", row.get("title") or "",
+              (row.get("user") or {}).get("login") or "", bool(row.get("draft")),
+              (head.get("repo") or {}).get("full_name") or "", row.get("updated_at") or "",
+              tuple(r["login"] for r in row.get("requested_reviewers") or ()))
+
+
+def comment_of(id, login, kind, body, updated):
+    login = login or "ghost"        # an account that was deleted
+    return Comment(str(id), login, body or "", updated or "", kind == "Bot" or login.endswith("[bot]"))
+
+
+def graphql_comment(node):
+    author = node.get("author") or {}
+    return comment_of(node["databaseId"], author.get("login"), author.get("__typename"), node.get("body"), node.get("updatedAt"))
+
+
+def by_age(comments):
+    return tuple(sorted(comments, key=lambda comment: int(comment.id)))
 
 
 class GitHubCodeHost:
@@ -188,6 +218,69 @@ class GitHubCodeHost:
 
     def _pr(self, number):
         return pr_of(self.http.get(f"/repos/{self.repo}/pulls/{number}"))
+
+    def me(self):
+        login = (self.http.get("/user") or {}).get("login")
+        if not login:
+            raise GitHubError("GitHub: /user has no login", reason="invalid")
+        return login
+
+    def pr(self, number):
+        return self._pr(number)
+
+    def open_prs(self):
+        return [pr_of(row) for row in self.http.pages(f"/repos/{self.repo}/pulls", {"state": "open"})]
+
+    def threads(self, pr):
+        """Every review thread of the PR with all its comments, plus the PR's general comments as the thread
+        `conversation`; comments oldest first. Any page that cannot be read makes the whole read `IncompleteRead`."""
+        try:
+            found = self._review_threads(pr)
+            rows = self.http.pages(f"/repos/{self.repo}/issues/{pr}/comments")
+            general = [comment_of(row["id"], (row.get("user") or {}).get("login"), (row.get("user") or {}).get("type"),
+                                  row.get("body"), row.get("updated_at")) for row in rows]
+        except (GitHubError, KeyError, TypeError, ValueError) as error:
+            raise IncompleteRead(f"threads of PR #{pr} are incomplete: {error}") from error
+        if general:
+            found.append(Thread("conversation", None, None, False, by_age(general)))
+        return found
+
+    def _review_threads(self, pr):
+        owner, name = self.repo.split("/", 1)
+        found, after, seen = [], None, set()
+        while True:
+            data = self.http.graphql(THREADS, {"owner": owner, "name": name, "pr": pr, "first": THREADS_PAGE,
+                                               "after": after, "comments": COMMENTS_PAGE})
+            page = ((data.get("repository") or {}).get("pullRequest") or {}).get("reviewThreads")
+            if page is None:
+                raise IncompleteRead(f"PR #{pr} has no review threads to read")
+            for node in page["nodes"]:
+                comments = [graphql_comment(c) for c in node["comments"]["nodes"]]
+                more = node["comments"]["pageInfo"]
+                while more["hasNextPage"]:
+                    more_data = self.http.graphql(MORE_COMMENTS, {"thread": node["id"], "after": more["endCursor"],
+                                                                  "comments": COMMENTS_PAGE})
+                    chunk = (more_data.get("node") or {}).get("comments")
+                    if chunk is None:
+                        raise IncompleteRead(f"thread {node['id']} cannot be read further")
+                    comments += [graphql_comment(c) for c in chunk["nodes"]]
+                    self._advanced(chunk["pageInfo"], more["endCursor"])
+                    more = chunk["pageInfo"]
+                if node["id"] not in seen:
+                    seen.add(node["id"])
+                    found.append(Thread(node["id"], node.get("path"), node.get("line"), bool(node["isResolved"]), by_age(comments)))
+            info = page["pageInfo"]
+            if not info["hasNextPage"]:
+                return found
+            after = self._advanced(info, after)
+
+    @staticmethod
+    def _advanced(info, before):
+        """The cursor of the next page; a page that says there is more but gives no new cursor is an incomplete read."""
+        cursor = info.get("endCursor")
+        if info["hasNextPage"] and (not cursor or cursor == before):
+            raise IncompleteRead("a page says there is more but gives no new cursor")
+        return cursor
 
     def retarget(self, pr, base):
         if self._pr(pr).base == base:

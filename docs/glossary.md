@@ -24,3 +24,4 @@ added here first.
 | **spec / plan** | a spec says what is built and how it works; a plan is the tasks that build it and their order | |
 | **part** | a stage of building singlepane that ends with a working result | |
 | **repository handover** | a repository stops being served by the old singlepane code and starts being served by the new one | one repository at a time |
+| **comment thread** | the comments of a PR that belong together: a review thread on a line of the diff, or `conversation`, the PR's general comments; oldest comment first | `PRRT_kwDO…` with two comments |

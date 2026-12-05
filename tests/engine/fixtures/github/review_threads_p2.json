@@ -1,0 +1,39 @@
+{
+ "data": {
+  "repository": {
+   "pullRequest": {
+    "reviewThreads": {
+     "nodes": [
+      {
+       "comments": {
+        "nodes": [
+         {
+          "author": {
+           "__typename": "User",
+           "login": "access-denied1984"
+          },
+          "body": "second thread (to resolve)",
+          "databaseId": 4811483316,
+          "updatedAt": "2026-12-05T14:44:06Z"
+         }
+        ],
+        "pageInfo": {
+         "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wNVQxNDo0NDowNlrPAAAAAR7JaLQ=",
+         "hasNextPage": false
+        }
+       },
+       "id": "PRRT_kwDOV0xIv87AHO16",
+       "isResolved": true,
+       "line": 3,
+       "path": "probe_229.py"
+      }
+     ],
+     "pageInfo": {
+      "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wNVQxNDo0NDowNlrOwBzteg==",
+      "hasNextPage": false
+     }
+    }
+   }
+  }
+ }
+}
