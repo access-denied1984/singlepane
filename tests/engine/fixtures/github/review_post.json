@@ -1,0 +1,42 @@
+{
+ "_links": {
+  "html": {
+   "href": "https://github.com/access-denied1984/harness-sandbox/pull/21#pullrequestreview-6203981300"
+  },
+  "pull_request": {
+   "href": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/21"
+  }
+ },
+ "author_association": "OWNER",
+ "body": "first look\n\n<!-- singlepane access-denied1984/harness-sandbox#review-21 pr reviewer 2 0 -->",
+ "commit_id": "1dd13025be37784f43863e4a518b9298f800481b",
+ "copilot_code_review_effort": null,
+ "html_url": "https://github.com/access-denied1984/harness-sandbox/pull/21#pullrequestreview-6203981300",
+ "id": 6203981300,
+ "is_copilot_code_review": false,
+ "node_id": "PRR_kwDOV0xIv88AAAABcck99A",
+ "pull_request_url": "https://api.github.com/repos/access-denied1984/harness-sandbox/pulls/21",
+ "state": "COMMENTED",
+ "submitted_at": "2026-12-05T15:36:21Z",
+ "user": {
+  "avatar_url": "https://avatars.githubusercontent.com/u/95548413?u=9407385fd70801846d6e228411fe93ef59468dd1&v=4",
+  "events_url": "https://api.github.com/users/access-denied1984/events{/privacy}",
+  "followers_url": "https://api.github.com/users/access-denied1984/followers",
+  "following_url": "https://api.github.com/users/access-denied1984/following{/other_user}",
+  "gists_url": "https://api.github.com/users/access-denied1984/gists{/gist_id}",
+  "gravatar_id": "",
+  "html_url": "https://github.com/access-denied1984",
+  "id": 95548413,
+  "login": "access-denied1984",
+  "node_id": "U_kgDOBbHz_Q",
+  "organizations_url": "https://api.github.com/users/access-denied1984/orgs",
+  "received_events_url": "https://api.github.com/users/access-denied1984/received_events",
+  "repos_url": "https://api.github.com/users/access-denied1984/repos",
+  "site_admin": false,
+  "starred_url": "https://api.github.com/users/access-denied1984/starred{/owner}{/repo}",
+  "subscriptions_url": "https://api.github.com/users/access-denied1984/subscriptions",
+  "type": "User",
+  "url": "https://api.github.com/users/access-denied1984",
+  "user_view_type": "public"
+ }
+}

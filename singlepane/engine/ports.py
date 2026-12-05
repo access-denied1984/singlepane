@@ -67,6 +67,17 @@ class Thread:
 
 
 @dataclass(frozen=True)
+class Mention:
+    id: str                     # "<where>-<comment id>"
+    where: str                  # issue | review
+    number: int                 # the issue or PR the comment is on
+    author: str
+    body: str
+    url: str
+    updated: str
+
+
+@dataclass(frozen=True)
 class Facts:
     task: Task | None           # None for a reference that is no task (a PR, a mention)
     head: str | None            # the head commit of the task's PR, else of its branch; None without a branch
@@ -115,6 +126,8 @@ class Tracker(Protocol):
     def closing_reference(self, number: int) -> str: ...             # the words for a PR body that make the tracker close the task on merge ("" when it has none)
     def epic_tasks(self, number: int) -> list[int]: ...              # the numbers of the tasks an epic groups, open or closed; [] for a task that is not an epic
     def split(self, number: int, tasks: list[dict]) -> list[int]: ...   # create `tasks` ({title, body}) as sub-tasks of `number`; one already there (same title) is not made again; their numbers
+    def mentions(self, me: str, since: str) -> list[Mention]: ...     # the comments changed since `since` that name `@me`, not mine, not bots'
+    def mention(self, id: str) -> Mention | None: ...                 # None when deleted; TrackerError on a failed read
 
 
 class CodeHost(Protocol):
@@ -130,6 +143,8 @@ class CodeHost(Protocol):
     def pr(self, number: int) -> Pr: ...
     def open_prs(self) -> list[Pr]: ...
     def threads(self, pr: int) -> list[Thread]: ...                   # IncompleteRead on any page failure
+    def reviews_by(self, pr: int, me: str) -> list[dict]: ...         # [{id, commit, body, state}] of my reviews, all pages
+    def post_review(self, pr: int, head: str, draft: dict, marker: str) -> str: ...   # the review id; my review holding `marker` is returned without posting; ValueError for an invalid draft before any call
     def reply(self, pr: int, thread_id: str, body: str, marker: str) -> str: ...   # the new comment's id; my comment holding `marker` already in the thread is returned without posting
     def resolve(self, pr: int, thread_id: str) -> bool: ...           # False when the thread is resolved already (nothing is called)
 

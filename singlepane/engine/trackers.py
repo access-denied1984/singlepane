@@ -84,6 +84,12 @@ class ReadOnly:
     def epic_tasks(self, number):
         return self.tracker.epic_tasks(number)
 
+    def mentions(self, me, since):
+        return self.tracker.mentions(me, since)
+
+    def mention(self, id):
+        return self.tracker.mention(id)
+
     def split(self, number, tasks):
         raise TrackerPluginError("engine: the tracker probe is read-only; a task is not split")
 
