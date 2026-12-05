@@ -25,6 +25,10 @@ class WorksOn:
     branch: Callable            # (engine, facts) -> the branch the reference works on, or None
     fingerprint: Callable       # (facts) -> what the daemon compares to see that something changed
     before: Callable | None = None      # (ctx) -> Outcome | None: upkeep run before every decision (the task's PR body)
+    folder: Callable | None = None      # (engine, facts) -> the worktree folder of the reference's branch; None: the git adapter's own (the task's)
+    sync: Callable | None = None        # (ctx, folder) -> Done | None: run by `merge base` first, brings the worktree to what the branch is where it is kept
+    recheck: Callable | None = None     # (ctx) -> (result, reason) | None: under the delivery lock, right before the reference's own delivery
+    exact_head: bool = False            # command checks run only on a worktree that is exactly at the head the facts read
 
 
 @dataclass(frozen=True)
@@ -201,6 +205,80 @@ def needs_work(engine, pr):
     return comments_needing_work(engine, pr, threads)
 
 
+# ---- the epic
+
+def epic_facts(engine, ref, entries):
+    """The facts of epic `ref`: the epic as a task, its branch (the pair its journal recorded) read where the workflow reads its base from, and its tasks:
+    the open ones from the tracker (a failed read raises: nothing is decided on it) and the ones in its branch from their journals."""
+    from .run import STEPS, checks_from, workflow_of        # run imports this module
+    loaded, repository = engine.loaded, engine.repository
+    number = int(ref.id)
+    base_from = loaded.workflow_value(repository, ref.workflow, "base_from", "remote")
+    fetch, local = loaded.workflow_value(repository, ref.workflow, "fetch", True), base_from == "local"
+    chosen = epics.pair(engine, number)
+    branch = chosen[1] if chosen else None
+    task = engine.tracker.task(number)
+    opened = epics.open_members(engine, number)
+    if fetch and not local and chosen:
+        engine.git.fetch()          # the tasks delivered by others since are read from their commits
+    found = read_facts(engine.tracker, engine.host, number, branch, None, engine.git, False, checks_from(loaded, repository, ref.workflow) != "command", False,
+                       target=chosen[0] if chosen else "", base_from=base_from, fetch=fetch)
+    inside = epics.members_in(engine, branch, found.head, local) if branch and found.head else ()
+    pending = tuple(n for n in opened if n not in inside)
+    found = replace(found, title=task.title, url=task.url, members_open=opened, members_in=inside,
+                    epic_branch_ready=bool(branch) and engine.git.branch_head(branch, "local" if local else "remote") is not None,
+                    wait_note=epics.waiting_for(pending, inside))
+    delivered_to = found.wanted or found.target
+    if delivered_to and any(STEPS[step].wait_while == CHECKOUT_BUSY for step in workflow_of(engine, ref).steps if step in STEPS):
+        found = replace(found, checkout_busy=engine.git.checkout_busy(delivered_to, engine.git.main_checkout()))
+    return found
+
+
+def epic_describe(engine, facts):
+    return f"Epic #{facts.task.number}: {facts.task.title}\n{facts.task.url}\n{facts.task.body}"
+
+
+def epic_fingerprint(facts):
+    return (facts.task.state, facts.head, facts.pr, facts.checks, facts.base_ahead, facts.conflict, facts.base, facts.members_open, facts.members_in,
+            facts.checkout_busy)
+
+
+def epic_branch_of(engine, facts):
+    chosen = epics.pair(engine, facts.task.number)
+    return chosen[1] if chosen else None
+
+
+def epic_folder(engine, facts):
+    return engine.loaded.repository_value(engine.repository, "epic_folder").format(number=facts.task.number)
+
+
+def epic_sync(ctx, folder):
+    """The worktree of the epic is brought to the exact head of the epic branch where members are delivered: for a remote workflow the remote branch (fetched
+    when the workflow fetches; its tracking ref as it is otherwise), by a fast-forward of the clean worktree; a local workflow delivers into the worktree itself."""
+    from .run import Done
+    if ctx.local():
+        return None
+    found = ctx.git.sync_branch(folder, ctx.branch, ctx.source()[1])
+    if found == "missing":
+        return Done("no remote branch", {"branch": ctx.branch}, head=ctx.facts.head,
+                    note=f"the remote has no {ctx.branch} (or it was not fetched): set fetch = true for the workflow")
+    if found == "diverged":
+        return Done("diverged", {"branch": ctx.branch, "folder": str(folder)}, head=ctx.facts.head,
+                    note=f"the worktree {folder} has changes, or {ctx.branch} was rewritten on the remote: nothing was touched")
+    return None
+
+
+def epics_in_queue(engine, workflow, since):
+    """Every epic of the tracker's queue while `epic_branch` is on and the epic is not delivered, ready or not: an unready one has a reference and a row."""
+    loaded, repository = engine.loaded, engine.repository
+    prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
+    local = loaded.workflow_value(repository, workflow, "base_from", "remote") == "local"
+    if not epics.enabled(engine):
+        return Found()
+    return Found([(Ref(repository, workflow, str(task.number), prefix), "") for task in engine.tracker.queue_candidates()
+                  if engine.tracker.epic_tasks(task.number) and not epics.epic_delivered(engine, task.number, epics.pair(engine, task.number), local)])
+
+
 def pr_facts(engine, ref, entries):
     """The facts of the PR `ref` names: its head and base, whether it is closed or merged, its unresolved threads and what needs work in them,
     and whether this head is `reviewed` already: a review of mine at the head (the setting `review_reviewed_by_owner_counts`),
@@ -327,7 +405,8 @@ def pr_branch(engine, facts):
 
 
 WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before),
+            "epic": WorksOn(epic_facts, epic_describe, epic_branch_of, epic_fingerprint, folder=epic_folder, sync=epic_sync, recheck=epics.recheck_own, exact_head=True),
             "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint),
             "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
-SOURCES = {"tracker queue": Source("task", tracker_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
+SOURCES = {"tracker queue": Source("task", tracker_queue), "epics": Source("epic", epics_in_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
            "mentions": Source("mention", mentions_of_me)}

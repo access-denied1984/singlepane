@@ -176,7 +176,43 @@ def split_tasks(entries):
     return []
 
 
+MEMBERS = {"tasks status: done": "done", "close tasks": "closed"}      # the steps that write every task of an epic that is in its branch -> what each ends as
+
+
+def epic_members(ctx):
+    """The tasks delivered into the epic's branch as of the head its delivering step delivered (a task added later is no one's of these)."""
+    entry = next((e for e in reversed(ctx.entries) if epics.delivering(e)), None)
+    return epics.members_in(ctx.engine, ctx.branch, entry["head"], ctx.local()) if entry and entry.get("head") else ()
+
+
+def members_run(ctx, step):
+    """`done` on each task in the epic's branch, or closing each, and each read back; the ones that failed make the result `partial` (written again at the
+    next step: a task already as wanted is skipped)."""
+    failed = []
+    for number in epic_members(ctx):
+        try:
+            found = ctx.tracker.task(number)
+            if found.state == "closed":
+                continue
+            if MEMBERS[step] == "done":
+                if found.status != "done":
+                    ctx.tracker.set_status(number, "done")
+                    if ctx.tracker.task(number).status != "done":
+                        raise RuntimeError("the status was not read back as done")
+            else:
+                ctx.tracker.close(number, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
+                if ctx.tracker.task(number).state != "closed":
+                    raise RuntimeError("the task was not read back as closed")
+        except guard.Forbidden:
+            raise
+        except Exception as error:      # a tracker write or read failed: the others still go, this one is tried again
+            failed.append({"task": number, "reason": str(error)})
+    return Done("partial", {"failed": failed}, note=f"{len(failed)} of the epic's tasks were not written") if failed else Done("ok")
+
+
 def tracker_run(ctx, step):
+    if step in MEMBERS:
+        return members_run(ctx, step)
     if step == SPLIT_TASK:
         tasks = split_tasks(ctx.entries)
         if not tasks:
@@ -196,7 +232,11 @@ def tracker_run(ctx, step):
 def workspace(ctx, base=None):
     """The folder of the reference's worktree, made when missing: a task's by its folder setting, any other reference's by its workflow's."""
     if ctx.task is not None:
-        return ctx.git.prepare(ctx.task, base or ctx.facts.base, *ctx.source())
+        folder = ctx.works.folder(ctx.engine, ctx.facts) if ctx.works.folder else None
+        if folder is None:
+            return ctx.git.prepare(ctx.task, base or ctx.facts.base, *ctx.source())
+        base_from, fetch = ctx.source()
+        return ctx.git.worktree(ctx.branch, folder, targets.ref_of(repository_value(ctx, "remote"), base or ctx.facts.base, base_from), fetch=fetch)
     if ctx.branch is None and ctx.facts.pr is not None:      # a PR of somebody else: a detached worktree at exactly the head the facts read
         return ctx.git.checkout_commit(f"pull/{ctx.facts.pr}/head", ctx.facts.head, ctx.folder_name())
     base_from, fetch = ctx.source()
@@ -266,6 +306,8 @@ def pr_of(engine, ref, branch, loaded=None):
 
 def git_merge_base(ctx, step):
     folder = workspace(ctx)
+    if ctx.works.sync and (stopped := ctx.works.sync(ctx, folder)) is not None:
+        return stopped
     remote = remote_head(ctx)
     if ctx.git.merge_base(folder, ctx.facts.base, *ctx.source()) == "conflict":        # left in the folder for the role that the settings route it to
         return Aborted("the base conflicts: the merge is left unfinished in the worktree")
@@ -324,7 +366,13 @@ def git_review_checkout(ctx, step):
 
 
 def git_cleanup(ctx, step):
-    if ctx.task is not None:
+    if ctx.task is not None and ctx.works.folder and ctx.works.folder(ctx.engine, ctx.facts):
+        if not epics.finished(ctx):      # an epic that did not end delivered keeps its branch and worktree: with `local` they hold the only copy of its tasks' work
+            where = epics.kept_where(ctx)
+            notice(ctx, f"cleanup: the branch {where['branch']} and its worktree {where['folder']} are kept: the epic was not delivered")
+            return Done(KEPT, where)
+        ctx.git.remove(ctx.branch, ctx.works.folder(ctx.engine, ctx.facts))
+    elif ctx.task is not None:
         ctx.git.cleanup(ctx.task)
     elif ctx.branch or ctx.facts.pr is not None:
         ctx.git.remove(ctx.branch, ctx.folder_name())
@@ -377,6 +425,16 @@ def git_merge_locally(ctx, step):
 def epic_delivery(ctx):
     """A member delivered into its epic's branch is delivered under the epic's lock, after the order is looked at again: yields the `Done`/`Pending` that
     stops the delivery (the epic was delivered or the branch changed meanwhile: `changed`; an earlier member is not in yet: wait), else None."""
+    if ctx.works.recheck:           # the reference is itself delivered whole (an epic): its last read of its tasks and its branch head, under the epic's lock
+        with epics.lock(ctx.engine, ctx.task.number):
+            found = ctx.works.recheck(ctx)
+            if found is None:
+                yield None
+            elif found[0] == "changed":
+                yield Done("changed", {"reason": found[1], "head": ctx.facts.head}, head=ctx.facts.head)
+            else:
+                yield Pending(found[1])
+        return
     if not ctx.facts.in_epic_branch:
         yield None
         return
@@ -516,6 +574,8 @@ def host_checks(ctx, step):
         return Aborted(f"checks_from is {source!r} but [repositories.{ctx.engine.repository}] has no `check` command")
     folder = workspace(ctx)
     commit = ctx.facts.commit
+    if ctx.works.exact_head and commit != head:
+        return Done("changed", {"reason": f"the worktree is at {commit}, the head to check is {head}", "commit": commit}, head=head)
     if (why := unbound(ctx, folder, commit)) is not None:
         return Done("changed", {"reason": why, "commit": commit}, head=head)
     handle = uuid.uuid4().hex
@@ -1039,6 +1099,8 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "task status: done": StepSpec("tracker", skip_if="in_epic_branch"),
     CLOSE: StepSpec("tracker", skip_if="in_epic_branch"),
     "epic branch": StepSpec("git", skip_if="epic_branch_ready"),
+    "tasks status: done": StepSpec("tracker"),
+    "close tasks": StepSpec("tracker"),
     **ENGINE_OWN,
 }
 
@@ -1252,7 +1314,7 @@ def step(engine, ref):
                 question(ctx, decision.step, options, **shown(ctx, decision.step))
             if isinstance(decision, Ask) or workflow.spec(decision.step).kind == "ask" or waiting(workflow, decision):
                 release_branch(ctx)
-            note = "options: " + ", ".join(options) if options else ""
+            note = "options: " + ", ".join(options) if options else (facts.wait_note if waiting(workflow, decision) else "")
             return Outcome(decision, None, note)
         return ended(ctx, decision)
 
