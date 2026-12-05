@@ -78,6 +78,7 @@ SPEC = Table({
         "token_file": Leaf("str", machine=True),                              # the local bearer token, created on first use
         "keepalive": Leaf("int", minimum=1),                                 # seconds between two `: keepalive` comments on an event stream
         "watch_interval": Leaf("int", minimum=1),                            # seconds between two looks at the journals for the event log
+        "edit_retries": Leaf("int", minimum=1),                              # times `PUT /api/queue` re-reads engine.toml when it changed under it before it answers 409
         "events_keep": Leaf("int", minimum=100),                             # lines kept in the event log (`events.jsonl`)
         "session_ttl": Leaf("int", minimum=60),                              # seconds a public-listener session lives (in memory; a daemon restart ends them)
     }),
@@ -298,6 +299,11 @@ def _read(path):
         raise SettingsError(f"{path}: not valid TOML: {error}") from error
 
 
+def engine_file(machine_file):
+    """The machine's `engine.toml`, the file `load` reads the machine layer from and `PUT /api/queue` edits."""
+    return Path(machine_file).parent / ENGINE_FILE
+
+
 def settings_repo(machine_file):
     """The settings repository: `SINGLEPANE_CONFIG`, else `config_repo` of the machine file; None when neither names one."""
     value = os.environ.get(ENV_CONFIG)
@@ -439,7 +445,7 @@ def load(repository=None, machine_file=None):
     layers = [(SHIPPED, DEFAULTS)]
     if repository and repo is not None:
         layers.append((REPOSITORY, repo / REPOSITORY_FOLDER / f"{repository}.toml"))
-    layers.append((MACHINE, machine_file.parent / ENGINE_FILE))
+    layers.append((MACHINE, engine_file(machine_file)))
     values, files = {}, {}
     for layer, file in layers:
         files[layer] = file
