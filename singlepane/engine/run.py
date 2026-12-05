@@ -20,6 +20,8 @@ The engine names an agent's handle and journals it before the agent starts, so a
 A base conflict is left in the worktree by `merge base` (recorded as an aborted step, not a result); the settings route
 `base conflict` to a role (shipped: the worker), whose prompt then says it resolves the unfinished merge; `merge base`
 goes on after it. A write refused for a forbidden word (guard.py) aborts the step and asks the owner (`<step>: forbidden word`).
+Step `checks` follows the setting `checks_from`: the code host's checks, the repository's `check` command run in the task's
+worktree as a process of its own (adapters/command_check.py; its result is journalled with `data: {exit, head, tail}`), or both.
 A task whose blocker has an open PR is stacked on it (`ports.stacking`): its branch starts from the blocker's branch and its PR
 is opened against it; when the blocker's PR is no longer open the engine retargets the task's PR onto the repository's base
 (step `retarget`) and merges the base in. A role's verdict `split` with `data.tasks` is asked of the owner (`worker: split`); on
@@ -53,6 +55,7 @@ class Engine:
     choose: object = providers.choose
     now: object = providers.now
     workflow: object = None     # None: the repository's workflow `task` of the settings
+    command: object = None      # runs the repository's check command (adapters/command_check.py); None: on the user's state directory
 
 
 @dataclass(frozen=True)
@@ -165,10 +168,55 @@ def git_run(ctx, step):
 
 # ---- code host actions
 
+def checks_from(loaded, repository):
+    return loaded.repository_value(repository, "checks_from")
+
+
+def command_check(ctx):
+    if ctx.engine.command is None:
+        from .adapters.command_check import CommandCheck
+        ctx.engine.command = CommandCheck()
+    return ctx.engine.command
+
+
 def host_checks(ctx, step):
-    head = ctx.facts.head
-    result = ctx.host.checks(head) if head else "none"
-    return Pending("checks are pending") if result == "pending" else Done(result, head=head)
+    """`checks_from`: the code host's result (`codehost`); the repository's `check` command run in the task's worktree
+    (`command`); both: the host first, a failed or pending host result ends the step, else the command decides."""
+    head, source = ctx.facts.head, checks_from(ctx.loaded, ctx.engine.repository)
+    if not head:
+        return Done("none", head=head)
+    if source != "command":
+        result = ctx.host.checks(head)
+        if result == "pending":
+            return Pending("checks are pending")
+        if source == "codehost" or result == "failed":
+            return Done(result, head=head)
+    command = ctx.loaded.value(f"repositories.{ctx.engine.repository}.check")
+    if not command:
+        return Aborted(f"checks_from is {source!r} but [repositories.{ctx.engine.repository}] has no `check` command")
+    folder = ctx.git.prepare(ctx.task, ctx.facts.base)
+    handle = uuid.uuid4().hex
+    ctx.journal.append({"started": step, "handle": handle, "folder": folder, "head": head, "source": "engine"})   # known before the process exists
+    command_check(ctx).start(handle, folder, command)
+    return Pending(f"command {handle}", started=True)
+
+
+def command_recover(ctx, step, started):
+    """The run a started entry names: still going (wait) or ended (its result, for the head it was started on)."""
+    begun = [e for e in started if e.get("handle")]
+    if not begun:
+        return None
+    info, runner = begun[-1], command_check(ctx)
+    state = runner.poll(info["handle"])
+    if state == "unknown":
+        return None             # the engine died before the process was started: nothing runs under this handle
+    if state != "finished":
+        return Pending(f"command {info['handle']} is running")
+    found = runner.result(info["handle"])
+    data = {"command": ctx.loaded.value(f"repositories.{ctx.engine.repository}.check"), **found}
+    if found["exit"] is None:
+        data["reason"] = "the command was killed or lost"
+    return Done("passed" if found["exit"] == 0 else "failed", data, info.get("head"))
 
 
 def host_open_pr(ctx, step):
@@ -201,6 +249,8 @@ def host_run(ctx, step):
 
 
 def host_recover(ctx, step, started):
+    if step == "checks":
+        return command_recover(ctx, step, started)
     if step == "open PR" and ctx.facts.pr is not None:
         return Done("ok", head=ctx.facts.head, note=f"found PR #{ctx.facts.pr}")
     if step == "merge":
@@ -427,7 +477,8 @@ def read(engine, number, branch=None):
     """The facts of task `number` now: stacked on its blocker's PR when the setting `stack_on_blockers` says so."""
     branch = branch or engine.git.branch(engine.tracker.task(number))
     return read_facts(engine.tracker, engine.host, number, branch, engine.loaded.value(f"repositories.{engine.repository}.base"),
-                      engine.git, engine.loaded.repository_value(engine.repository, "stack_on_blockers"))
+                      engine.git, engine.loaded.repository_value(engine.repository, "stack_on_blockers"),
+                      checks_from(engine.loaded, engine.repository) != "command")
 
 
 def step(engine, number):

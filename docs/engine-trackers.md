@@ -48,6 +48,11 @@ The returned object has these methods (`ports.Task` is the value they exchange):
 - `split(number, tasks) -> list[int]`: create `tasks` (`{title, body}`) as sub-tasks of `number` and return their numbers; a sub-task
   with the same title is not made again. Look before writing.
 
+Checks need no plugin: step `checks` reads the code host's checks (`checks_from = "codehost"`, shipped), or runs the repository's
+own command, `[repositories.<name>] check` (machine layer), in the task's worktree as a process of its own
+(`checks_from = "command"`; `"both"`: the host first, then the command). The result, the head and the tail of the output are
+journalled; `checks: failed` goes to the worker with that tail.
+
 A task whose blocker has an open PR is stacked on it (setting `stack_on_blockers`, shipped true): the engine reads the blocker's
 branch from the code host, so the plugin holds nothing for it.
 

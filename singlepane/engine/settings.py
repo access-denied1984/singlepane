@@ -66,6 +66,8 @@ def _text(machine=False, enum=()):
     return Leaf("str", machine, enum)
 
 
+CHECKS_FROM = ("codehost", "command", "both")
+
 SPEC = Table({
     "agent": Table({"command": Leaf("str", machine=True), "chat": Leaf("str", machine=True)}),
     "workflows": Each(Table({
@@ -125,6 +127,7 @@ SPEC = Table({
         "status_prefix": _text(),       # the label prefix that encodes a status on GitHub
         "merge_method": _text(enum=("merge", "squash", "rebase")),
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
+        "checks_from": _text(enum=CHECKS_FROM),     # where the step `checks` reads its result: codehost | command | both
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
     }),
     "repositories": Each(Table({
@@ -133,7 +136,7 @@ SPEC = Table({
                        description="`new`: the engine serves this repository and the old code starts no work for it."),
         "public": Leaf("bool", description="true: everything the engine writes outside passes the forbidden-words check."),
         "tracker": _text(),
-        "check": _text(),
+        "check": _text(machine=True),     # the command the step `checks` runs in the task's worktree (checks_from command | both)
         "base": _text(),
         "delivery": Leaf("str", machine=True),
         "merge_without_owner": Leaf("bool", machine=True),
@@ -141,6 +144,7 @@ SPEC = Table({
         "merge_method": _text(enum=("merge", "squash", "rebase")),
         "close_reason": _text(),
         "stack_on_blockers": Leaf("bool"),
+        "checks_from": _text(enum=CHECKS_FROM),
         "status_prefix": _text(),
         "branch": _text(),
         "folder": _text(),
