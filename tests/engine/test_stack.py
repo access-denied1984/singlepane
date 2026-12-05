@@ -29,6 +29,8 @@ class World:
     retargets: list = field(default_factory=list)
     created: list = field(default_factory=list)
     ahead: dict = field(default_factory=dict)
+    queued: list | None = None      # the plain queue; None: the epic 9 alone
+    unreadable: str = ""            # the blockers cannot be read: why
 
 
 class Tracker:
@@ -37,8 +39,16 @@ class Tracker:
     def task(self, number):
         return Task(number, f"task {number}", self.w.states[number], "queue", f"https://t/{number}", "body")
 
-    def queue_candidates(self): return [self.task(9)] if self.w.states[9] == "open" else []
-    def blockers(self, number): return [b for b in self.w.blockers[number] if self.w.states[b] == "open"]
+    def queue_candidates(self):
+        if self.w.queued is not None:
+            return [self.task(n) for n in self.w.queued if self.w.states[n] == "open"]
+        return [self.task(9)] if self.w.states[9] == "open" else []
+
+    def blockers(self, number):
+        if self.w.unreadable:
+            raise RuntimeError(self.w.unreadable)
+        return [b for b in self.w.blockers[number] if self.w.states[b] == "open"]
+
     def epic_tasks(self, number): return self.w.members.get(number, [])
     def set_status(self, number, event): return True
     def closing_reference(self, number): return f"Closes #{number}"
@@ -168,7 +178,45 @@ def test_the_second_task_of_an_epic_branches_from_the_first_ones_pr_and_is_retar
 def test_a_task_waits_while_its_blocker_has_no_open_pr(tmp_path):
     world, engine = build(tmp_path)
     outcome = run.step(engine, 2)
-    assert outcome.decision == Wait("blocked") and Journal(REPOSITORY, 2, tmp_path / "state").read() == []
+    assert outcome.decision == Wait("blocked by #1") and Journal(REPOSITORY, 2, tmp_path / "state").read() == []
+
+
+def test_plain_queued_tasks_follow_their_blockers_a_waits_then_b_stacks_on_a_pr_or_starts_from_the_base(tmp_path):
+    world, engine = build(tmp_path)
+    world.members, world.queued = {}, [2, 1]
+    assert daemon.queued_tasks(engine.tracker)[0] == [1, 2]          # the blocker first, whatever the queue's order
+    assert run.step(engine, 2).decision == Wait("blocked by #1") and world.prepared == []
+    assert run.render(run.step(engine, 2)) == "wait blocked by #1"
+    go(engine, 1, None)                                              # A's PR opens
+    assert run.step(engine, 2).decision == Step("take task")
+    go(engine, 2, "branch")
+    assert {base for number, base in world.prepared if number == 2} == {"feat/sp-1/x"}
+
+
+def test_a_blocker_that_closes_before_the_task_starts_lets_it_start_from_the_base(tmp_path):
+    world, engine = build(tmp_path)
+    assert run.step(engine, 2).decision == Wait("blocked by #1")
+    world.states[1] = "closed"
+    go(engine, 2, "branch")
+    assert {base for number, base in world.prepared if number == 2} == {"main"}
+
+
+def test_blockers_that_cannot_be_read_hold_the_task_with_the_reason(tmp_path):
+    world, engine = build(tmp_path)
+    world.unreadable = "a blocker of #2 is in another repository"
+    decision = run.step(engine, 2).decision
+    assert decision == Wait("blockers unreadable: a blocker of #2 is in another repository")
+    assert world.prepared == []
+
+
+def test_a_task_is_not_held_when_wait_for_blockers_is_off(tmp_path):
+    (tmp_path / "engine.toml").write_text("[repository_defaults]\nwait_for_blockers = false\n")
+    world, engine = build(tmp_path, loaded=settings.load(None, machine_file=tmp_path / "machine.toml"))
+    assert run.step(engine, 2).decision == Step("take task")
+
+
+def test_the_shipped_setting_waits():
+    assert LOADED.repository_value(REPOSITORY, "wait_for_blockers") is True
 
 
 def test_a_task_is_not_stacked_when_the_setting_is_off(tmp_path):
@@ -203,7 +251,7 @@ SPLIT = e("worker", "split", "h1", data={"tasks": ["a", "b"]})
 
 
 @pytest.mark.parametrize("found, journal, expected", [
-    (facts(blocked=(1,), wanted="main"), [], Wait("blocked")),
+    (facts(blocked=(1,), wanted="main"), [], Wait("blocked by #1")),
     (facts(blocked=(1,), wanted="main"), EARLY[:1], Step("branch")),                        # begun: not stopped any more
     (facts(pr=7, base="feat/x", wanted="main"), CHECKED, Step("retarget")),
     (facts(pr=7, base="feat/x", wanted="feat/x"), CHECKED, Wait("owner yes on merge")),

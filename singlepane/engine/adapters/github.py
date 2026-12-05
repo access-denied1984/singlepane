@@ -96,6 +96,9 @@ class GitHubTracker:
         rows = self.http.get(f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by")
         if not isinstance(rows, list) or len(rows) >= PAGE_OF_BLOCKERS:
             raise GitHubError(f"GitHub: the blockers of #{number} are incomplete; the read is not trusted")
+        for row in rows:
+            if row.get("state") == "open" and row.get("repository_url") and not row["repository_url"].endswith(f"/repos/{self.repo}"):
+                raise GitHubError(f"GitHub: a blocker of #{number} (#{row.get('number')}) is in another repository")
         return [row["number"] for row in rows if row.get("state") == "open"]
 
     def close(self, number, reason):

@@ -137,6 +137,7 @@ SPEC = Table({
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
         "checks_from": _text(enum=CHECKS_FROM),     # where the step `checks` reads its result: codehost | command | both
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
+        "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
@@ -152,6 +153,7 @@ SPEC = Table({
         "merge_method": _text(enum=("merge", "squash", "rebase")),
         "close_reason": _text(),
         "stack_on_blockers": Leaf("bool"),
+        "wait_for_blockers": Leaf("bool"),
         "checks_from": _text(enum=CHECKS_FROM),
         "status_prefix": _text(),
         "branch": _text(),

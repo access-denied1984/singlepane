@@ -54,7 +54,7 @@ from urllib.parse import quote, unquote
 
 from . import api, inbox, run, settings
 from .agent import FAILED, RUNNING
-from .decide import Ask, End, Step, Wait, Workflow, decide
+from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
 
 UNIT = "singlepane-engine.service"
@@ -158,9 +158,16 @@ def rank(order, discovered):
     return {reference: place.get(reference, len(order) + index) for index, reference in enumerate(discovered)}
 
 
+def _blockers(tracker, number):
+    try:
+        return tracker.blockers(number)
+    except Exception:       # unreadable: the order ignores it (the task itself waits, see ports.stacking)
+        return []
+
+
 def dependency_order(tracker, members):
     """`members` (task numbers) with each after the members that block it, ties by number; a cycle's tasks are left out."""
-    blocking = {number: {b for b in tracker.blockers(number) if b in members} for number in members}
+    blocking = {number: {b for b in _blockers(tracker, number) if b in members} for number in members}
     ordered = []
     while True:
         ready = sorted(n for n, waits in blocking.items() if n not in ordered and waits <= set(ordered))
@@ -172,15 +179,22 @@ def dependency_order(tracker, members):
 def queued_tasks(tracker):
     """`(numbers, epics)`: the tasks of the tracker's queue, an epic replaced by its open tasks in dependency order, and
     `{epic: [its tasks]}`."""
-    numbers, epics = [], {}
+    numbers, epics, plain, slots = [], {}, [], []
     for task in tracker.queue_candidates():
         members = tracker.epic_tasks(task.number)
         if not members:
-            numbers.append(task.number)
+            plain.append(task.number)
+            slots.append(len(numbers))
+            numbers.append(None)        # a plain task keeps its place; the plain ones fill the places by dependency
             continue
         open_members = [n for n in members if tracker.task(n).state == "open"]
         epics[task.number] = dependency_order(tracker, open_members)
         numbers += [n for n in epics[task.number] if n not in numbers]
+    ordered = dependency_order(tracker, plain)
+    ordered += [n for n in plain if n not in ordered]       # a cycle is no reason to leave a task out
+    for slot, number in zip(slots, ordered):
+        numbers[slot] = number
+    numbers = [n for i, n in enumerate(numbers) if n not in numbers[:i]]
     return numbers, epics
 
 
@@ -492,6 +506,9 @@ class Daemon:
             if known.ended or gave_up(entries[reference]):
                 del self.woken[reference]
             elif reference not in self.busy and slots > 0 and (allowed or run.unfinished(entries[reference])):
+                if not entries[reference] and self.blocked(known):
+                    del self.woken[reference]       # held back by its blockers: no slot; the poll wakes it when they change
+                    continue
                 self.log(f"{reference}: step ({self.woken.pop(reference)})")
                 future = self.pool.submit(self.step, self.cache[known.repository], known.number)
                 future.add_done_callback(lambda _: self.kick.set())
@@ -499,6 +516,17 @@ class Daemon:
                 slots -= 1
                 started += 1
         return started
+
+    def blocked(self, known):
+        """Whether a task that has not begun is held back by its blockers (`facts.blocked`); logged as the wait it is."""
+        engine = self.engine(known.repository)
+        try:
+            held = run.read(engine, known.number).blocked
+        except Exception:
+            return False        # not read: the step reads it again and fails or waits on its own
+        if held:
+            self.log(f"{reference_of(known.repository, known.number)}: wait {blocked_reason(held)}")
+        return bool(held)
 
     def harvest(self):
         for reference, future in list(self.busy.items()):

@@ -49,7 +49,7 @@ class Facts:
     base_ahead: int = 0         # commits the base has that the branch has not (0 without git or branch)
     conflict: bool = False      # the branch's worktree holds an unfinished base merge with conflicts
     wanted: str = ""            # the base the task should be on now: its blocker's branch while that has an open PR, else the repository's ("": not read)
-    blocked: tuple = ()         # the open blockers that offer no branch to stack on (no open PR): the task does not start before them
+    blocked: tuple = ()         # what holds the task back: the open blockers with no open PR (numbers), or why they cannot be read (text)
 
 
 class Tracker(Protocol):
@@ -85,27 +85,35 @@ class Git(Protocol):
     def outgoing(self, folder: str, expected_remote_head: str | None) -> list[str]: ...   # the texts a push would publish (branch, commit messages)
 
 
-def stacking(tracker, host, git, number, default):
-    """`(the base task `number` should be on, its open blockers that offer none)`: the branch of the first blocker whose
-    PR is open (the task is stacked on it), else `default`; a blocker with no open PR is one to wait for."""
-    blockers = sorted(tracker.blockers(number))
-    offered = {}
-    for blocker in blockers:
-        pr = host.pr_for_branch(git.branch(tracker.task(blocker)))
-        if pr is not None and pr.state == "open":
-            offered[blocker] = pr.branch
-    waiting = tuple(b for b in blockers if b not in offered)
-    return (offered[min(offered)] if offered else default), waiting
+def stacking(tracker, host, git, number, default, stack=True, wait=True):
+    """`(the base task `number` should be on, what it waits for)`: the branch of the first open blocker whose PR is open
+    (the task is stacked on it; `stack`), else `default`; the wait (`wait`) is the open blockers with no open PR, as numbers,
+    and a reason (text) when the blockers or their PRs cannot be read: the task does not start on a guess."""
+    if not stack and not wait:
+        return default, ()
+    try:
+        blockers = sorted(tracker.blockers(number))
+        offered = {}
+        for blocker in blockers:
+            pr = host.pr_for_branch(git.branch(tracker.task(blocker)))
+            if pr is not None and pr.state == "open":
+                offered[blocker] = pr.branch
+    except Exception as error:      # an unreadable blocker (another repository, a failed read) is not "no blocker"
+        return default, ((f"blockers unreadable: {error}",) if wait else ())
+    waiting = tuple(b for b in blockers if b not in offered) if wait else ()
+    return (offered[min(offered)] if offered and stack else default), waiting
 
 
-def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, host_checks=True):
+def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, host_checks=True, wait=None):
     """The facts of task `number` and of the PR of `branch` (None: the task has no branch yet), read now. `stack`: a task
-    whose blocker has an open PR is based on that PR's branch (the setting `stack_on_blockers`)."""
+    whose blocker has an open PR is based on that PR's branch (the setting `stack_on_blockers`); `wait` (default: as `stack`)
+    holds a task back while a blocker has no open PR (the setting `wait_for_blockers`)."""
     task = tracker.task(number)
     pr = host.pr_for_branch(branch) if branch else None
     head = pr.head if pr else (host.branch_head(branch) if branch else None)
     default = base or host.default_branch()
-    wanted, blocked = stacking(tracker, host, git, number, default) if stack and git is not None else (default, ())
+    wanted, blocked = stacking(tracker, host, git, number, default, stack, stack if wait is None else wait) \
+        if (stack or wait) and git is not None else (default, ())
     own = pr.base if pr else wanted
     return Facts(task=task, head=head, base=own,
                  pr=pr.number if pr else None, checks=host.checks(head) if head and host_checks else "none",

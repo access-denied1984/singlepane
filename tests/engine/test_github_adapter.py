@@ -88,6 +88,13 @@ def test_blockers_are_the_open_tasks_that_block():
     assert tracker.blockers(158) == []
 
 
+def test_a_blocker_in_another_repository_is_an_error_not_a_blocker():
+    other = {"number": 5, "state": "open", "repository_url": "https://api.github.com/repos/someone/else"}
+    tracker, _, _ = make({("GET", url("/issues/162/dependencies/blocked_by")): (200, [other])})
+    with pytest.raises(github.GitHubError, match="another repository"):
+        tracker.blockers(162)
+
+
 def test_a_missing_task_is_an_error_not_a_fact():
     tracker, host, _ = make()
     with pytest.raises(github.GitHubError):
