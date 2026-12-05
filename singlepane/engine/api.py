@@ -138,7 +138,29 @@ def get_queue(server, query, headers, body):
     return 200, api_json.queue(server.loaded, rows)
 
 
-ROUTES.update({("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+def post_answer(server, query, headers, body):
+    """`POST /api/answer {qid, option, text?}`: the owner's answer through `inbox.answer_qid` (C5)."""
+    try:
+        given = json.loads(body or b"{}")
+        qid, option, text = given["qid"], given["option"], given.get("text")
+        if not (isinstance(qid, str) and isinstance(option, str) and (text is None or isinstance(text, str))):
+            raise TypeError
+        repository, _ = api_json.parse_ref(qid.rpartition("@")[0])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 400, {"error": "expected {qid, option, text?}"}
+    engine = server.daemon.engines().get(repository)
+    if engine is None:
+        return 404, {"error": f"unknown repository {repository!r}"}
+    try:
+        inbox.answer_qid(engine, qid, option, text)
+    except inbox.BadOption as error:
+        return 409, {"error": str(error), "options": error.options}
+    except inbox.AnswerError as error:
+        return 409, {"error": str(error)}
+    return 200, {"ok": True}
+
+
+ROUTES.update({("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue})
 
 

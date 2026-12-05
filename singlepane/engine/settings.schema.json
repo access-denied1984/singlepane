@@ -336,6 +336,10 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "answer_wait": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

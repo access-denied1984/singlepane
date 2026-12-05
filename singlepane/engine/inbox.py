@@ -9,8 +9,11 @@ with none (`owner yes on merge`, a result nothing routes) takes the results the 
 and the `on` routes `<step>: <result>`. An answer is one journal entry the replay of decide.py already understands, then one
 `step` runs at once; a task's workflow goes on from there. `chat` opens the session of the task's last role.
 """
+import fcntl
 import json
 import shlex
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from . import run
@@ -20,6 +23,14 @@ from .journal import Journal
 
 class AnswerError(Exception):
     """The owner's answer or chat cannot be done; the message says why."""
+
+
+class BadOption(AnswerError):
+    """The answer is not one of the question's options; `options` are the ones it has."""
+
+    def __init__(self, message, options):
+        super().__init__(message)
+        self.options = options
 
 
 @dataclass(frozen=True)
@@ -144,9 +155,47 @@ def render(items):
     return lines
 
 
+@contextmanager
+def step_lock(journal, wait):
+    """The task's step lock (the file `run.step` holds), taken blocking for at most `wait` seconds; `AnswerError("busy")` after that."""
+    path = journal.path.with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + wait
+    with path.open("w") as handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise AnswerError("busy") from None
+                time.sleep(0.02)
+        yield
+
+
+def answer_qid(engine, qid, option, text=None):
+    """The one path of an answer (API, bot, CLI): under the task's step lock, the answer is recorded only when `qid` is still
+    the open question, then the daemon is woken. `AnswerError("already answered")` when it is not."""
+    from . import daemon        # the daemon imports this module
+    reference, _, _ = qid.rpartition("@")
+    repository, _, number = reference.rpartition("#")
+    if repository != engine.repository or not number.isdigit():
+        raise AnswerError(f"{qid!r} is not a question of {engine.repository}")
+    journal = Journal(engine.repository, int(number), engine.state)
+    with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
+        if qid_of(reference, journal.read()) != qid:
+            raise AnswerError("already answered")
+        record(engine, int(number), option, text)
+    daemon.wake(engine.state, reference)
+
+
 def answer(engine, number, option, text=None):
-    """Write the owner's answer to the open question of task `number` into its journal and run one step; its `Outcome`."""
-    record(engine, number, option, text)
+    """Answer the open question of task `number` (through `answer_qid`) and run one step; its `Outcome`."""
+    reference = f"{engine.repository}#{number}"
+    qid = qid_of(reference, Journal(engine.repository, number, engine.state).read())
+    if qid is None:
+        raise AnswerError(f"nothing is asked of the owner on {reference}")
+    answer_qid(engine, qid, option, text)
     return run.step(engine, number)
 
 
@@ -158,7 +207,7 @@ def record(engine, number, option, text=None):
         raise AnswerError(f"nothing is asked of the owner on {engine.repository}#{number}")
     options = options_of(engine, asked)
     if option not in options:
-        raise AnswerError(f"{option!r} is not an option of {asked['asked']!r} (options: {', '.join(options) or 'none'})")
+        raise BadOption(f"{option!r} is not an option of {asked['asked']!r} (options: {', '.join(options) or 'none'})", options)
     data = {"text": text} if text else None
     if option not in own_options(workflow_of(engine), asked):       # an action of the settings
         entry = {"step": step_of(asked), "result": option, "action": option, "head": asked.get("head"), "source": "owner"}

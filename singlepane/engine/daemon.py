@@ -597,13 +597,17 @@ class Daemon:
         known = self.known[reference]
         engine = self.engine(known.repository)
         journal = self.journal(engine, known.number)
-        entries = journal.read()
-        if failures(entries, step) >= self.value("daemon.failures") and not gave_up(entries):
-            head = next((e["head"] for e in reversed(entries) if e.get("head")), None)
-            journal.append({"asked": f"{step}: {GAVE_UP}", "options": {}, "head": head, "reason": reason, "source": "daemon"})
-            self.log(f"{reference}: {step} failed {failures(entries, step)} times in a row: in the inbox")
-        else:
-            known.retry = True
+        try:
+            with inbox.step_lock(journal, self.value("inbox.answer_wait")):     # the same lock an answer takes
+                entries = journal.read()
+                if failures(entries, step) >= self.value("daemon.failures") and not gave_up(entries):
+                    head = next((e["head"] for e in reversed(entries) if e.get("head")), None)
+                    journal.append({"asked": f"{step}: {GAVE_UP}", "options": {}, "head": head, "reason": reason, "source": "daemon"})
+                    self.log(f"{reference}: {step} failed {failures(entries, step)} times in a row: in the inbox")
+                    return
+        except inbox.AnswerError:       # busy: a step or an answer holds the task; tried again at the next poll
+            pass
+        known.retry = True
 
     # one pass
 

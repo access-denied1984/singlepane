@@ -2071,8 +2071,11 @@ def run_engine_answer(args):
             return 2
         from .engine import daemon
         if daemon.running(engine.state):        # the daemon moves the task on, under its queue
-            inbox.record(engine, number, args.option, args.text)
-            daemon.wake(engine.state, args.reference)
+            from .engine.journal import Journal
+            qid = inbox.qid_of(args.reference, Journal(engine.repository, number, engine.state).read())
+            if qid is None:
+                raise inbox.AnswerError(f"nothing is asked of the owner on {args.reference}")
+            inbox.answer_qid(engine, qid, args.option, args.text)
             print(f"answered {args.reference}: the daemon moves it on")
         else:
             print(engine_run.render(inbox.answer(engine, number, args.option, args.text)))

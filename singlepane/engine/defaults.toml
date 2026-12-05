@@ -14,6 +14,7 @@ chat = "hermes -p {profile} --resume {session}"
 # task's workflow (the engine's own work on it is cleaned up). An option of the entry with the same name wins.
 [inbox]
 actions = ["retry", "stop"]
+answer_wait = 30                 # seconds an answer waits for a running step of the task before it is refused as busy
 
 [queue]
 parallel = 2                     # tasks running at once
