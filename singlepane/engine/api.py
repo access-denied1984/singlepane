@@ -166,6 +166,29 @@ def post_answer(server, query, headers, body):
     return 200, {"ok": True}
 
 
+def post_answer_tap(server, query, headers, body):
+    """`POST /api/answer-tap {short, k, user}` (local listener only): a tap on a button of the Hermes bot, forwarded by the
+    plugin in the Hermes gateway. Answers `{text}` for the callback: what the own bot says to the same tap."""
+    try:
+        given = json.loads(body or b"{}")
+        short, k, user = given["short"], given["k"], given["user"]
+        if not (isinstance(short, str) and isinstance(k, int) and isinstance(user, int)) or isinstance(k, bool) or isinstance(user, bool):
+            raise TypeError
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 400, {"error": "expected {short, k, user}"}
+    if user not in server.loaded.value("telegram.owners"):
+        return 200, {"text": "not allowed"}
+    daemon = server.daemon
+    qid = daemon.sent.qid(short)
+    item = next((one for one in api_json.items(daemon.state, daemon.engines().get) if one["qid"] == qid), None)
+    if item is None or not 0 <= k < len(item["options"]):
+        return 200, {"text": "already answered"}
+    try:
+        return 200, {"text": daemon.answer_tap(qid, item["options"][k], user)}
+    except Exception as error:       # a refused answer (bad option, busy, stale): said to the owner, never replayed
+        return 200, {"text": str(error)[:150] or "failed"}
+
+
 def post_chat(server, query, headers, body):
     """`POST /api/chat {ref, text}`: the owner's message to the task's agent. 200 with the reply, 202 while it is queued behind a
     running role step; 409 when there is no agent session and no role about to record one."""
@@ -256,7 +279,7 @@ def put_queue(server, query, headers, body):
     return status, found
 
 
-ROUTES.update({("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+ROUTES.update({("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue})
 
 
@@ -366,7 +389,7 @@ def public(server, method, path, query, headers, body):
         return health(server)
     if method == "POST" and path == "/api/session":
         return open_session(server, headers)
-    if not path.startswith("/api/"):
+    if not path.startswith("/api/") or path == "/api/answer-tap":      # the tap forwarder is local only
         return reply(404, {"error": "not found"})
     authorization = headers.get("authorization", "")
     if authorization.startswith("Bearer "):

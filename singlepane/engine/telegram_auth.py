@@ -46,8 +46,25 @@ def check(init_data, bot_token, owners, max_age, now):
     return user
 
 
+def hermes_token(name):
+    """The value of `name` in `~/.hermes/.env` (the Hermes bot's token), or None; quotes and a leading `export` are dropped.
+    Never printed or logged."""
+    try:
+        text = (Path.home() / ".hermes" / ".env").read_text()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        key, equals, value = line.strip().removeprefix("export ").partition("=")
+        if equals and key.strip() == name:
+            return value.strip().strip("\"'") or None
+    return None
+
+
 def token_of(loaded):
-    """The bot token in `telegram.token_file`, or None when there is none. Never printed or logged."""
+    """The token the Mini App's initData is checked against: the Hermes bot's with `telegram.via = hermes`, else the one in
+    `telegram.token_file`; None when there is none. Never printed or logged."""
+    if loaded.value("telegram.via") == "hermes":
+        return hermes_token(loaded.value("telegram.target"))
     file = loaded.value("telegram.token_file")
     if not file:
         return None

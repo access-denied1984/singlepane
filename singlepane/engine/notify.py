@@ -41,7 +41,7 @@ def ready(loaded):
 
 def connect(loaded, log=print, **wiring):
     """The adapter of `telegram.via`; `wiring` (what the daemon hands an adapter that takes taps: `answer`) goes to it."""
-    from .adapters import notify_none, telegram_bot     # noqa: F401  each adapter registers itself in NOTIFIERS
+    from .adapters import notify_hermes, notify_none, telegram_bot     # noqa: F401  each adapter registers itself in NOTIFIERS
     via = loaded.value("telegram.via")
     if via not in NOTIFIERS:
         raise NotifyError(f"telegram.via = {via!r} has no adapter")
