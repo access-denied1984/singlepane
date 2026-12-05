@@ -11,12 +11,11 @@ and the `on` routes `<step>: <result>`. An answer is one journal entry the repla
 """
 import fcntl
 import json
-import shlex
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from . import run
+from . import agents, run
 from .decide import ACTIONS, LIMIT, RETRY, Workflow
 from .journal import Journal
 
@@ -223,8 +222,9 @@ def record(engine, number, option, text=None):
     journal.append(entry)
 
 
-def chat_argv(engine, number):
-    """The command that opens the agent session of task `number`: its last role's session under that role's profile."""
+def chat_command(engine, number):
+    """`(argv, env, folder)` that opens the agent session of task `number`: its last role's, as the chosen adapter's `chat` says;
+    `env` is what the adapter adds to the environment, `folder` where the role ran (None when unknown)."""
     entries = Journal(engine.repository, number, engine.state).read()
     roles = engine.loaded.names("roles")
     for index in range(len(entries) - 1, -1, -1):
@@ -233,10 +233,14 @@ def chat_argv(engine, number):
             break
     else:
         raise AnswerError(f"no agent session is recorded for {engine.repository}#{number}")
-    model = next((e["model"] for e in reversed(entries[:index]) if e.get("started") == entry["step"] and e.get("model")), "")
-    provider = model.partition(":")[0]
-    profile = engine.loaded.value(f"providers.{provider}.profile") or provider
-    if not profile:
-        raise AnswerError(f"the model of {entry['step']} is not recorded: no profile to open its session with")
-    command = engine.loaded.value("agent.chat")
-    return [word.format(profile=profile, session=entry["session"]) for word in shlex.split(command)]
+    begun = next((e for e in reversed(entries[:index]) if e.get("started") == entry["step"] and e.get("model")), {})
+    model = begun.get("model", "")
+    if not model:
+        raise AnswerError(f"the model of {entry['step']} is not recorded: no provider to open its session with")
+    return (agents.chat_argv(engine.loaded, model, entry["session"]), agents.agent_env(engine.loaded, model),
+            begun.get("folder"))
+
+
+def chat_argv(engine, number):
+    """The command that opens the agent session of task `number`."""
+    return chat_command(engine, number)[0]

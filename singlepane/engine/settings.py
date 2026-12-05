@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..accounts.governor import CREDITS
+from .agents import AGENTS
 
 HERE = Path(__file__).resolve().parent
 DEFAULTS = HERE / "defaults.toml"
@@ -70,8 +71,21 @@ def _text(machine=False, enum=()):
 
 CHECKS_FROM = ("codehost", "command", "both")
 
+# `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
+ADAPTER = Table({
+    "command": Leaf("str", machine=True),       # the command that runs one role; the words {model} {effort} {folder} {prompt} {role} {provider} ...
+    "chat": Leaf("str", machine=True),          # opens a session for the owner: {session}
+    "chat_send": Leaf("str", machine=True),     # sends text to a session without opening it: {session} {text}
+    "write_args": Leaf("str", machine=True),    # {permission_mode} / {sandbox_args} of a role that writes code
+    "read_args": Leaf("str", machine=True),     # the same for a role that does not
+    "env": Each(Leaf("str", machine=True)),     # environment variables the command gets; {config_dir} is the provider's
+    "models": Each(_text()),                    # the settings' model name -> the CLI's name, where they differ
+    "profiles": Each(_text()),                  # Hermes: provider -> the profile that runs it
+})
+
 SPEC = Table({
-    "agent": Table({"command": Leaf("str", machine=True), "chat": Leaf("str", machine=True)}),
+    "agent": Table({"adapter": Leaf("str", enum=tuple(AGENTS), description="The agent adapter that runs the roles: one of the registry's (singlepane/engine/agents.py).")}),
+    "agents": Table({name: ADAPTER for name in AGENTS}),
     "api": Table({
         "port": Leaf("int", machine=True, minimum=1, maximum=65535),          # the local listener (127.0.0.1)
         "public_port": Leaf("int", machine=True, minimum=1, maximum=65535),   # the public listener (127.0.0.1, behind a tunnel); not `api.port`
@@ -113,7 +127,6 @@ SPEC = Table({
     })),
     "providers": Each(Table({
         "kind": _text(enum=("subscription", "api_key", "local")),
-        "profile": _text(),
         "token_file": Leaf("str", machine=True),
         "client": _text(enum=("claude", "codex")),      # subscription: which provider's limit windows are read
         "config_dir": Leaf("str", machine=True),        # claude subscription: the account's CLAUDE_CONFIG_DIR
@@ -185,6 +198,16 @@ SPEC = Table({
 })
 
 
+def moved(path):
+    """The key a setting of an older layout moved to, or None."""
+    parts = path.split(".")
+    if parts[0] == "agent" and len(parts) == 2 and parts[1] in ("command", "chat"):
+        return f"agents.hermes.{parts[1]}"
+    if parts[0] == "providers" and len(parts) == 3 and parts[2] == "profile":
+        return f"agents.hermes.profiles.{parts[1]}"
+    return None
+
+
 def join(path, key):
     return f"{path}.{key}" if path else key
 
@@ -234,6 +257,8 @@ def flatten(table, spec, layer, file, path="", out=None):
             sub = spec.value
         elif key in spec.keys:
             sub = spec.keys[key]
+        elif moved(here):
+            raise SettingsError(f"{file}: {here} moved to {moved(here)}")
         else:
             raise SettingsError(f"{file}: unknown key {here}")
         if isinstance(sub, Leaf):
@@ -324,6 +349,11 @@ class Settings:
     def repository_value(self, repository, key):
         """`repositories.<name>.<key>`, else the shipped `repository_defaults.<key>`."""
         return self.value(f"repositories.{repository}.{key}", self.value(f"repository_defaults.{key}"))
+
+    def table(self, path):
+        """The leaves directly under `path` (a table whose keys the owner chooses, e.g. `agents.codex.models`): `{key: value}`."""
+        prefix = f"{path}."
+        return {key[len(prefix):]: value for key, (value, _) in self.values.items() if key.startswith(prefix)}
 
     def layer(self, path):
         return self.values[path][1]

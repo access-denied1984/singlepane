@@ -9,13 +9,162 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "command": {
+        "adapter": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "enum": [
+            "hermes",
+            "claude",
+            "codex"
+          ],
+          "description": "The agent adapter that runs the roles: one of the registry's (singlepane/engine/agents.py)."
+        }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hermes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "chat": {
+              "type": "string",
+              "minLength": 1
+            },
+            "chat_send": {
+              "type": "string",
+              "minLength": 1
+            },
+            "write_args": {
+              "type": "string",
+              "minLength": 1
+            },
+            "read_args": {
+              "type": "string",
+              "minLength": 1
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "models": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "profiles": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
         },
-        "chat": {
-          "type": "string",
-          "minLength": 1
+        "claude": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "chat": {
+              "type": "string",
+              "minLength": 1
+            },
+            "chat_send": {
+              "type": "string",
+              "minLength": 1
+            },
+            "write_args": {
+              "type": "string",
+              "minLength": 1
+            },
+            "read_args": {
+              "type": "string",
+              "minLength": 1
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "models": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "profiles": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "codex": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "chat": {
+              "type": "string",
+              "minLength": 1
+            },
+            "chat_send": {
+              "type": "string",
+              "minLength": 1
+            },
+            "write_args": {
+              "type": "string",
+              "minLength": 1
+            },
+            "read_args": {
+              "type": "string",
+              "minLength": 1
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "models": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "profiles": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
         }
       }
     },
@@ -246,10 +395,6 @@
               "api_key",
               "local"
             ]
-          },
-          "profile": {
-            "type": "string",
-            "minLength": 1
           },
           "token_file": {
             "type": "string",

@@ -2089,21 +2089,21 @@ def run_engine_answer(args):
 
 
 def run_engine_chat(args):
-    """`engine chat <repository>#<task>`: the agent session of the task's last role, in Hermes."""
+    """`engine chat <repository>#<task>`: the agent session of the task's last role, in the chosen adapter's CLI."""
     from .engine import inbox, settings
     from .ports.tracker import TrackerError
     try:
         engine, number = engine_of(args)
         if engine is None:
             return 2
-        argv = inbox.chat_argv(engine, number)
+        argv, env, folder = inbox.chat_command(engine, number)
     except inbox.AnswerError as error:
         print(f"engine: {error}", file=sys.stderr)
         return 2
     except (settings.SettingsError, TrackerError, OSError, ValueError) as error:
         print(f"engine: {error}", file=sys.stderr)
         return 1
-    return subprocess.run(argv).returncode
+    return subprocess.run(argv, env={**os.environ, **env}, cwd=folder if folder and os.path.isdir(folder) else None).returncode
 
 
 def run_engine_daemon(args):

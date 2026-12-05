@@ -2,9 +2,8 @@
 import json
 import time
 
-from .adapters.hermes_agent import HermesAgent
+from . import agents, settings
 from .agent import FINISHED
-from . import settings
 
 PROMPT = """{brief}
 
@@ -18,8 +17,8 @@ def brief_text(role, loaded):
     return path.read_text() if path.is_file() else f"You are the {role} role."
 
 
-def run(role, model, folder, loaded, effort=None, command=None, state=None, timeout=900, out=print):
-    adapter = HermesAgent(profile_of=lambda name: loaded.value(f"providers.{name}.profile") or name, command=command, state=state)
+def run(role, model, folder, loaded, effort=None, state=None, timeout=900, out=print):
+    adapter = agents.connect(loaded, state=state)
     verdicts = ", ".join(loaded.value(f"roles.{role}.verdicts", ["done"]))
     handle = adapter.start(role, model, folder, PROMPT.format(brief=brief_text(role, loaded), verdicts=verdicts),
                            effort or loaded.value(f"roles.{role}.effort", "medium"))
