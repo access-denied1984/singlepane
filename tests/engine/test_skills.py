@@ -10,7 +10,7 @@ from singlepane.engine import settings, skills
 from singlepane.engine.decide import Wait
 from singlepane.engine.journal import Journal
 
-from .test_run import NUMBER, REPOSITORY, SCRIPT, build, drive, engine_step
+from tests.engine.test_run import NUMBER, REPOSITORY, SCRIPT, build, drive, engine_step
 
 FIXTURES = Path(__file__).parent / "fixtures"
 WORKER = ["test-driven-development", "systematic-debugging", "verification-before-completion"]
