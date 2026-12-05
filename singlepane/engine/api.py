@@ -4,7 +4,8 @@ tunnel for the Telegram Mini App), served by the daemon.
 `route` is the whole request logic and takes no socket, so it is tested directly; `Server` only carries requests to it.
 A handler of `ROUTES[(method, path)]` is `handler(server, query, headers, body) -> (status, json-able)`; later tasks fill
 the table. Local requests need `Authorization: Bearer <token>` (or `?auth=<token>`) except `/health` and the static page;
-the public listener refuses every bearer token (its session auth comes with the Mini App task).
+the public listener refuses every bearer token and takes a session instead: `POST /api/session` trades the Mini App's
+signed initData (telegram_auth.py) for one, and every other public request carries it. CORS is answered there for `web.origin` only.
 """
 import hmac
 import json
@@ -19,7 +20,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import api_json, events, inbox
+from . import api_json, events, inbox, telegram_auth
 from .journal import Journal
 
 LOCAL, PUBLIC = "local", "public"
@@ -41,6 +42,28 @@ def token(loaded):
     with os.fdopen(descriptor, "w") as handle:
         handle.write(secrets.token_urlsafe(32) + "\n")
     return file.read_text().strip()
+
+
+class Sessions:
+    """The public listener's sessions, in memory only: a daemon restart ends them and the page posts its initData again."""
+
+    def __init__(self, clock=time.time):
+        self.clock, self.found, self.lock = clock, {}, threading.Lock()
+
+    def open(self, user, ttl):
+        """A new session of `user`: (its id, when it expires in epoch seconds)."""
+        now = self.clock()
+        session, expires = secrets.token_urlsafe(32), now + ttl
+        with self.lock:
+            self.found = {key: value for key, value in self.found.items() if value[1] > now}
+            self.found[session] = (user, expires)
+        return session, expires
+
+    def user(self, session):
+        """The user of a live session, else None."""
+        with self.lock:
+            user, expires = self.found.get(session, (None, 0))
+        return user if expires > self.clock() else None
 
 
 class Stream:
@@ -170,10 +193,10 @@ def route(listener, method, path, query, headers, body):
         origin = headers.get("origin")
         if origin is not None and origin not in (f"http://{HOST}:{port}", f"http://localhost:{port}"):
             return reply(403, {"error": "forbidden"})
+    if listener == PUBLIC:
+        return cors(server, method, headers, *public(server, method, path, query, headers, body))
     if method == "GET" and path == "/health":
         return health(server)
-    if listener == PUBLIC:
-        return reply(403, {"error": "forbidden"})
     if method == "GET" and not path.startswith("/api/"):
         return static(path)
     given = bearer(headers, query)
@@ -181,6 +204,10 @@ def route(listener, method, path, query, headers, body):
         return reply(401, {"error": "unauthorized"})
     if not hmac.compare_digest(given.encode(), server.token.encode()):
         return reply(401, {"error": "unauthorized"})
+    return dispatch(server, method, path, query, headers, body)
+
+
+def dispatch(server, method, path, query, headers, body):
     handler = ROUTES.get((method, path))
     if handler is None:
         return reply(404, {"error": "not found"})
@@ -188,6 +215,61 @@ def route(listener, method, path, query, headers, body):
     if isinstance(found, Stream):
         return status, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no"}, found.chunks
     return reply(status, found)
+
+
+def public(server, method, path, query, headers, body):
+    """One request of the public listener: no bearer token, a session of an owner whose initData checked out."""
+    loaded = server.loaded
+    if method == "OPTIONS":
+        return (204, {}, b"") if headers.get("origin") == loaded.value("web.origin") else reply(403, {"error": "forbidden"})
+    if method == "GET" and path == "/health":
+        return health(server)
+    if method == "POST" and path == "/api/session":
+        return open_session(server, headers)
+    if not path.startswith("/api/"):
+        return reply(404, {"error": "not found"})
+    authorization = headers.get("authorization", "")
+    if authorization.startswith("Bearer "):
+        return reply(403, {"error": "forbidden"})
+    given = authorization[len("Session "):].strip() if authorization.startswith("Session ") else query.get("auth")
+    if not given:
+        return reply(401, {"error": "unauthorized"})
+    if hmac.compare_digest(given.encode(), server.token.encode()):
+        return reply(403, {"error": "forbidden"})       # the local token is no session
+    if server.sessions.user(given) is None:
+        return reply(401, {"error": "unauthorized"})
+    return dispatch(server, method, path, query, headers, body)
+
+
+def open_session(server, headers):
+    """`POST /api/session`: initData in, `{session, expires}` out. Missing: 401; refused (wrong, too old, not an owner): 403."""
+    init_data = headers.get("x-telegram-init-data")
+    if not init_data:
+        return reply(401, {"error": "unauthorized"})
+    loaded = server.loaded
+    bot = telegram_auth.token_of(loaded)
+    if bot is None:
+        return reply(403, {"error": "forbidden"})
+    try:
+        user = telegram_auth.check(init_data, bot, loaded.value("telegram.owners"), loaded.value("telegram.max_age"),
+                                   server.clock())
+    except telegram_auth.Refused:
+        return reply(403, {"error": "forbidden"})
+    session, expires = server.sessions.open(user, loaded.value("api.session_ttl"))
+    return reply(200, {"session": session, "expires": expires})
+
+
+def cors(server, method, headers, status, out, content):
+    """The CORS headers of a public response: only for the request whose Origin is `web.origin`."""
+    allowed = server.loaded.value("web.origin")
+    if headers.get("origin") != allowed:
+        return status, out, content
+    added = {"Access-Control-Allow-Origin": allowed, "Vary": "Origin"}
+    if method == "OPTIONS":
+        added.update({"Access-Control-Allow-Methods": "GET, POST, PUT, DELETE",
+                      "Access-Control-Allow-Headers": "Authorization, X-Telegram-Init-Data, Content-Type",
+                      "Access-Control-Max-Age": "600"})
+    return status, {**out, **added}, content
 
 
 def events_stream(server, query, headers, body):
@@ -215,6 +297,8 @@ class Server:
         self.events = log or events.Log(getattr(daemon, "state", None), loaded.value("api.events_keep"))
         self.closing = threading.Event()        # set by stop: open event streams end
         self.ports = ports if ports is not None else (loaded.value("api.port"), loaded.value("api.public_port"))
+        self.clock = time.time
+        self.sessions = Sessions(lambda: self.clock())
         self.token = None
         self.listeners = {}
         self.threads = []

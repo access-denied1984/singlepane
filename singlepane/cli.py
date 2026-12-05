@@ -2121,6 +2121,26 @@ def run_engine_daemon(args):
     return 0
 
 
+def run_engine_funnel(args):
+    """`engine funnel on|off|status`: the Tailscale Funnel in front of the public listener."""
+    from .engine import funnel, settings
+    try:
+        loaded = settings.load(None, args.config)
+        command = funnel.argv(args.funnel_action, loaded)
+        done = funnel.execute(command)
+    except (settings.SettingsError, OSError, subprocess.SubprocessError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    print((done.stdout or "").rstrip())
+    if done.returncode:
+        print((done.stderr or "").rstrip(), file=sys.stderr)
+        return done.returncode
+    if args.funnel_action != "status" and loaded.value("funnel.enabled") != (args.funnel_action == "on"):
+        print(f"note: the daemon sets the Funnel from funnel.enabled at its start; set funnel.enabled = "
+              f"{str(args.funnel_action == 'on').lower()} in {loaded.files[settings.MACHINE]} to keep this", file=sys.stderr)
+    return 0
+
+
 def run_engine_install(args):
     """`engine install`: write the user systemd unit `singlepane-engine.service`; nothing is enabled or started."""
     from .engine import daemon
@@ -2159,6 +2179,8 @@ def run_engine_command(args):
             return run_engine_daemon(args)
         if args.action == "install":
             return run_engine_install(args)
+        if args.action == "funnel":
+            return run_engine_funnel(args)
         if args.action in ("queue", "tasks"):
             return run_engine_tasks(args)
         if args.action == "answer":
@@ -2359,6 +2381,8 @@ def run(argv=None):
     eng_step = eng_actions.add_parser("step", help="read the facts and the journal, decide, do one step of the task and record it")
     eng_step.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_actions.add_parser("daemon", help="keep the queue, notice changes and move workflows on (foreground; the unit runs this)")
+    eng_funnel = eng_actions.add_parser("funnel", help="the Tailscale Funnel in front of the public listener: on, off or status")
+    eng_funnel.add_argument("funnel_action", choices=["on", "off", "status"])
     eng_install = eng_actions.add_parser("install", help="write the user systemd unit singlepane-engine.service (nothing is started)")
     eng_install.add_argument("--unit-dir", default=None, help="where to write it (default: ~/.config/systemd/user)")
     eng_actions.add_parser("queue", help="the queue: mode, parallel and the tasks in the owner's order")

@@ -50,6 +50,7 @@ class Leaf:
     maximum: int | None = None
     description: str = ""        # shown in the JSON Schema
     empty: bool = False          # a list may be empty
+    items: str = "str"           # list: the type of its items, str | int
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,19 @@ SPEC = Table({
         "keepalive": Leaf("int", minimum=1),                                 # seconds between two `: keepalive` comments on an event stream
         "watch_interval": Leaf("int", minimum=1),                            # seconds between two looks at the journals for the event log
         "events_keep": Leaf("int", minimum=100),                             # lines kept in the event log (`events.jsonl`)
+        "session_ttl": Leaf("int", minimum=60),                              # seconds a public-listener session lives (in memory; a daemon restart ends them)
+    }),
+    "telegram": Table({
+        "max_age": Leaf("int", minimum=1),                                   # seconds: Mini App initData older than this is refused
+        "token_file": Leaf("str", machine=True),                             # the bot token (the Mini App's initData is checked against it)
+        "owners": Leaf("list", machine=True, empty=True, items="int"),       # Telegram user ids allowed in; empty = nobody
+    }),
+    "web": Table({
+        "origin": _text(),                                                   # the https origin of the Mini App page: the only one the public listener answers with CORS
+    }),
+    "funnel": Table({
+        "enabled": Leaf("bool", machine=True),                               # the daemon turns the Tailscale Funnel on at start (else off)
+        "port": Leaf("int", machine=True, minimum=1, maximum=65535),         # the https port of the Funnel
     }),
     "workflows": Each(Table({
         "starts_from": _text(),
@@ -192,7 +206,11 @@ def _leaf_problem(leaf, value):
         if not isinstance(value, bool):
             return "must be true or false"
     elif leaf.kind == "list":
-        if not isinstance(value, list) or not (value or leaf.empty) or not all(isinstance(item, str) and item for item in value):
+        if leaf.items == "int":
+            if not isinstance(value, list) or not (value or leaf.empty) or not all(
+                    isinstance(item, int) and not isinstance(item, bool) for item in value):
+                return "must be a list of whole numbers"
+        elif not isinstance(value, list) or not (value or leaf.empty) or not all(isinstance(item, str) and item for item in value):
             return "must be a list of strings" if leaf.empty else "must be a non-empty list of strings"
     elif leaf.kind == "on":
         if isinstance(value, str) and value:
@@ -244,7 +262,7 @@ def schema():
         if item.kind == "bool":
             return {"type": "boolean"}
         if item.kind == "list":
-            return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": {"type": "string", "minLength": 1}}
+            return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": {"type": "integer"} if item.items == "int" else {"type": "string", "minLength": 1}}
         return {"oneOf": [{"type": "string", "minLength": 1},
                           {"type": "object", "required": ["ask"], "additionalProperties": False,
                            "properties": {"ask": {"type": "object", "minProperties": 1,

@@ -53,7 +53,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import api, events, inbox, run, settings, watch
+from . import api, events, funnel, inbox, run, settings, watch
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
@@ -268,10 +268,11 @@ class Known:
 
 class Daemon:
     def __init__(self, machine_file, *, state=None, connect=run.connect, step=run.step, pool=None, clock=time.time,
-                 now=datetime.now, log=print, load=settings.load, checkout=None):
+                 now=datetime.now, log=print, load=settings.load, checkout=None, funnel_run=funnel.execute):
         self.machine_file, self.state, self.connect, self.step = Path(machine_file), state, connect, step
         self.pool = pool or ThreadPoolExecutor(max_workers=32)
         self.clock, self.now, self.log, self.load = clock, now, log, load
+        self.funnel_run = funnel_run
         self.loaded = load(None, self.machine_file)
         self.known, self.woken, self.busy, self.flying = {}, {}, {}, set()
         self.cache, self.discovered = {}, count()
@@ -628,6 +629,16 @@ class Daemon:
                 break
         self.update_code()
 
+    def reconcile_funnel(self):
+        """Make the Tailscale Funnel what `funnel.enabled` says; a failing `tailscale` is logged, never stops the queue."""
+        try:
+            done = funnel.reconcile(self.loaded, self.funnel_run)
+        except (OSError, subprocess.SubprocessError) as error:
+            self.log(f"engine: the Funnel is not reconciled: {error}")
+            return
+        if done.returncode:
+            self.log(f"engine: the Funnel is not reconciled: {(done.stderr or done.stdout or '').strip()[:200]}")
+
     def serve(self, stop):
         log = events.Log(self.state, self.value("api.events_keep"))
         stopped = threading.Event()
@@ -640,6 +651,7 @@ class Daemon:
         except OSError as error:        # the API is not the daemon's work: a taken port must not stop the queue
             self.log(f"engine: the API is not started: {error}")
             server = None
+        self.reconcile_funnel()
         while not stop.is_set() and self.exit_code is None:
             try:
                 self.tick()
