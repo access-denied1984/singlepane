@@ -18,10 +18,12 @@ from singlepane.engine import daemon, inbox, run, settings
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decide import Wait, Step
 from singlepane.engine.journal import Journal
+from singlepane.engine.refs import Ref
 from singlepane.engine.ports import Task
 from singlepane.engine.run import Outcome
 
 REPOSITORY = "demo"
+REF1 = Ref(REPOSITORY, "task", "1", "")
 
 
 class Inline:
@@ -436,10 +438,10 @@ def test_the_entry_offers_retry_and_stop_and_a_retry_answer_lets_the_daemon_go_o
         found.tick()
         machine.time += 61
     engine = machine.connect(found.loaded, REPOSITORY)
-    item = inbox.find(engine, 1)
+    item = inbox.find(engine, REF1)
     assert item.step == "merge: gave up" and item.options == ["retry", "stop"]
     machine.behaviour = machine.script
-    inbox.record(engine, 1, "retry")
+    inbox.record(engine, REF1, "retry")
     daemon.wake(machine.state, f"{REPOSITORY}#1")
     found.tick()
     assert machine.calls[-1] == 1 and len(machine.calls) == 3
@@ -496,7 +498,7 @@ def test_the_answer_signals_the_daemon_instead_of_running_a_step_when_it_runs(ma
     machine.finish(1)
     found.tick()
     machine.journal(1).append({"asked": "owner yes on merge", "options": {}, "head": "h1", "source": "engine"})
-    monkeypatch.setattr(cli, "engine_of", lambda args: (machine.connect(found.loaded, REPOSITORY), 1))
+    monkeypatch.setattr(cli, "engine_of", lambda args: (machine.connect(found.loaded, REPOSITORY), REF1))
     monkeypatch.setattr(run, "step", lambda *a: pytest.fail("the answer ran a step itself"))
     with daemon.serving(machine.state):             # the daemon holds its lock
         assert daemon.running(machine.state)

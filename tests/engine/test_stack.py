@@ -10,9 +10,11 @@ from singlepane.engine import daemon, decide, run, settings
 from singlepane.engine.agent import FINISHED, UNKNOWN
 from singlepane.engine.decide import Ask, End, Step, Wait, Workflow
 from singlepane.engine.journal import Journal
+from singlepane.engine.refs import Ref
 from singlepane.engine.ports import Facts, Pr, Task
 
 REPOSITORY = "demo"
+REF1 = Ref(REPOSITORY, "task", "1", "")
 LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
 
 
@@ -276,9 +278,9 @@ def test_a_split_is_asked_and_on_yes_made_in_the_tracker_and_the_task_ends(tmp_p
     world, engine = build(tmp_path, {("worker", 1): ("split", {"tasks": parts})})
     seen = go(engine, 1, None)
     assert seen[-1] == "ask worker: split (options: yes, no)" and world.created == []
-    item = inbox.find(engine, 1)
+    item = inbox.find(engine, REF1)
     assert item.step == "worker: split" and item.options == ["yes", "no", "retry", "stop"] and "part one" in item.output
-    outcome = inbox.answer(engine, 1, "yes")
+    outcome = inbox.answer(engine, REF1, "yes")
     assert outcome.decision == Step("split task") and world.created == [(1, "part one"), (1, "part two")]
     entry = [x for x in Journal(REPOSITORY, 1, tmp_path / "state").read() if x.get("step") == "split task"][0]
     assert entry["result"] == "ok" and entry["data"] == {"tasks": [100, 101]}
@@ -289,7 +291,7 @@ def test_a_split_without_tasks_is_refused_and_creates_nothing(tmp_path):
     world, engine = build(tmp_path, {("worker", 1): ("split", {})})
     go(engine, 1, None)
     from singlepane.engine import inbox
-    outcome = inbox.answer(engine, 1, "yes")
+    outcome = inbox.answer(engine, REF1, "yes")
     assert outcome.result is None and "no tasks" in outcome.note and world.created == []
 
 

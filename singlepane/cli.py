@@ -1964,20 +1964,31 @@ def main(argv=None):
         kanban_run.STEP_HOOK = before
 
 
+def reference_of(args):
+    """`(loaded settings, Ref)` of `args.reference` (`<repository>#<reference>`); `(None, None)` after saying why it is none."""
+    from .engine import refs, settings
+    repository = args.reference.rpartition("#")[0]
+    try:
+        loaded = settings.load(repository, args.config)
+        return loaded, refs.parse(loaded, args.reference)
+    except (settings.SettingsError, ValueError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return None, None
+
+
 def run_engine_facts(args):
     """`engine facts <repository>#<task> [--branch B]`: the facts the engine reads before a decision (read-only)."""
     from .engine import ports, settings
     from .ports.tracker import TrackerError
     from .engine import trackers
-    repository, hash_, number = args.reference.rpartition("#")
-    if not (repository and hash_ and number.isdigit()):
-        print(f"engine: {args.reference!r} is not <repository>#<task>", file=sys.stderr)
+    loaded, ref = reference_of(args)
+    if ref is None:
         return 2
+    repository, number = ref.repository, int(ref.id)
     try:
-        loaded = settings.load(repository, args.config)
         tracker, host = trackers.connect(loaded, repository)
-        facts = ports.read_facts(tracker, host, int(number), args.branch, loaded.value(f"repositories.{repository}.base"))
-        blockers = tracker.blockers(int(number))
+        facts = ports.read_facts(tracker, host, number, args.branch, loaded.value(f"repositories.{repository}.base"))
+        blockers = tracker.blockers(number)
     except (settings.SettingsError, TrackerError, OSError) as error:
         print(f"engine: {error}", file=sys.stderr)
         return 1
@@ -1994,12 +2005,12 @@ def run_engine_tracker(args):
     """`engine tracker <repository>#<task>`: the task list, the task and its blockers from the repository's tracker (read-only)."""
     from .engine import settings, trackers
     from .ports.tracker import TrackerError
-    repository, hash_, number = args.reference.rpartition("#")
-    if not (repository and hash_ and number.isdigit()):
-        print(f"engine: {args.reference!r} is not <repository>#<task>", file=sys.stderr)
+    loaded, ref = reference_of(args)
+    if ref is None:
         return 2
+    repository, number = ref.repository, int(ref.id)
     try:
-        found = trackers.probe(settings.load(repository, args.config), repository, int(number))
+        found = trackers.probe(loaded, repository, number)
     except (settings.SettingsError, TrackerError, OSError) as error:
         print(f"engine: {error}", file=sys.stderr)
         return 1
@@ -2014,13 +2025,13 @@ def run_engine_step(args):
     """`engine step <repository>#<task>`: one step of the task's workflow, recorded in its journal."""
     from .engine import run as engine_run, settings
     from .ports.tracker import TrackerError
-    repository, hash_, number = args.reference.rpartition("#")
-    if not (repository and hash_ and number.isdigit()):
-        print(f"engine: {args.reference!r} is not <repository>#<task>", file=sys.stderr)
+    loaded, ref = reference_of(args)
+    if ref is None:
         return 2
+    repository, number = ref.repository, int(ref.id)
     try:
-        engine = engine_run.connect(settings.load(repository, args.config), repository)
-        print(engine_run.render(engine_run.step(engine, int(number))))
+        engine = engine_run.connect(loaded, repository)
+        print(engine_run.render(engine_run.step(engine, number)))
     except (settings.SettingsError, TrackerError, OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"engine: {error}", file=sys.stderr)
         return 1
@@ -2028,13 +2039,12 @@ def run_engine_step(args):
 
 
 def engine_of(args):
-    """The engine of the task `args.reference` (`<repository>#<task>`) and the task's number; None and 2 on a bad reference."""
-    from .engine import run as engine_run, settings
-    repository, hash_, number = args.reference.rpartition("#")
-    if not (repository and hash_ and number.isdigit()):
-        print(f"engine: {args.reference!r} is not <repository>#<task>", file=sys.stderr)
-        return None, 0
-    return engine_run.connect(settings.load(repository, args.config), repository), int(number)
+    """The engine of the reference `args.reference` (`<repository>#<reference>`) and its `Ref`; None and None on a bad one."""
+    from .engine import run as engine_run
+    loaded, ref = reference_of(args)
+    if ref is None:
+        return None, None
+    return engine_run.connect(loaded, ref.repository), ref
 
 
 def run_engine_inbox(args):
@@ -2062,23 +2072,22 @@ def run_engine_inbox(args):
 
 
 def run_engine_answer(args):
-    """`engine answer <repository>#<task> <option> [text]`: the owner's answer to the task's question, then one step."""
+    """`engine answer <reference> <option> [text]`: the owner's answer to the question of the reference, then one step."""
     from .engine import inbox, run as engine_run, settings
     from .ports.tracker import TrackerError
     try:
-        engine, number = engine_of(args)
+        engine, ref = engine_of(args)
         if engine is None:
             return 2
         from .engine import daemon
         if daemon.running(engine.state):        # the daemon moves the task on, under its queue
-            from .engine.journal import Journal
-            qid = inbox.qid_of(args.reference, Journal(engine.repository, number, engine.state).read())
+            qid = inbox.qid_of(ref.text(), inbox.journal_of(engine, ref).read())
             if qid is None:
                 raise inbox.AnswerError(f"nothing is asked of the owner on {args.reference}")
             inbox.answer_qid(engine, qid, args.option, args.text)
             print(f"answered {args.reference}: the daemon moves it on")
         else:
-            print(engine_run.render(inbox.answer(engine, number, args.option, args.text)))
+            print(engine_run.render(inbox.answer(engine, ref, args.option, args.text)))
     except inbox.AnswerError as error:
         print(f"engine: {error}", file=sys.stderr)
         return 2
@@ -2089,14 +2098,14 @@ def run_engine_answer(args):
 
 
 def run_engine_chat(args):
-    """`engine chat <repository>#<task>`: the agent session of the task's last role, in the chosen adapter's CLI."""
+    """`engine chat <reference>`: the agent session of the reference's last role, in the chosen adapter's CLI."""
     from .engine import inbox, settings
     from .ports.tracker import TrackerError
     try:
-        engine, number = engine_of(args)
+        engine, ref = engine_of(args)
         if engine is None:
             return 2
-        argv, env, folder = inbox.chat_command(engine, number)
+        argv, env, folder = inbox.chat_command(engine, ref)
     except inbox.AnswerError as error:
         print(f"engine: {error}", file=sys.stderr)
         return 2

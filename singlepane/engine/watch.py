@@ -30,7 +30,7 @@ class Watcher:
             self.log.save_positions(self.next)
 
     def journals(self):
-        return [(f"{repository}#{number}", (repository, number)) for repository, number in Journal.tasks(self.state)]
+        return [(f"{repository}#{name}", (repository, name)) for repository, name in Journal.all(self.state)]
 
     def scan(self, ref, task, floor):
         """`(index, entry, end offset)` of every complete line from the cursor on whose index is at least `floor`."""
