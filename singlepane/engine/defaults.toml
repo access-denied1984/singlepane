@@ -47,11 +47,15 @@ session_ttl = 3600                                  # seconds: a public-listener
 
 # The Telegram Mini App's identity check on the public listener. `token_file` (the bot's token) and `owners` (Telegram user ids) are machine layer only.
 [telegram]
+via = "bot"                                         # none | bot | hermes: with `bot`, no token_file or no owners (machine layer) means nothing is sent (`GET /health`: telegram: not set up (<key>))
+notify = ["all"]                                    # what the owner is told: "all", a step name (e.g. "owner yes on merge"), "gave up"
+quiet_hours = []                                    # windows "HH:MM-HH:MM", local time: a question that comes inside one is sent when it ends
 max_age = 86400                                     # seconds: initData older than this is refused (the page says "reopen the Mini App")
 owners = []                                         # nobody is let in until the machine's engine.toml lists user ids
 
 [web]
 origin = "https://access-denied1984.github.io"      # the page's origin: the public listener answers CORS for it and for no other
+page = "https://access-denied1984.github.io/singlepane/"   # the Mini App page a notification opens; `api_url` (machine layer, the Funnel URL) is unset: no notifications
 
 # The Tailscale Funnel that carries the public listener to the internet (`singlepane engine funnel on|off|status`). Machine layer only.
 [funnel]
