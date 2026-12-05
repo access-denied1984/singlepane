@@ -11,6 +11,7 @@ from typing import Callable
 
 from .ports import Facts, read_facts
 from .refs import Ref
+from .settings import EVERYONE
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,14 @@ class WorksOn:
 class Source:
     yields: str                 # the WORKS_ON key of what it finds
     find: Callable              # (engine, workflow, since) -> [(Ref, version)]; version: a cheap mark of a change ("" when there is none)
+
+
+class Found(list):
+    """What a source finds, `[(Ref, version)]`; `groups` maps the text of a reference that stands for several (an epic) to the texts of its members, in order."""
+
+    def __init__(self, items=(), groups=None):
+        super().__init__(items)
+        self.groups = groups or {}
 
 
 # ---- the task
@@ -100,10 +109,50 @@ def queued_tasks(tracker):
 
 
 def tracker_queue(engine, workflow, since):
-    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue; the tracker has no cheap mark of a change."""
+    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue, and its epics as groups; the tracker has no cheap mark of a change."""
     prefix = engine.loaded.workflow_value(engine.repository, workflow, "prefix") or ""
-    return [(Ref(engine.repository, workflow, str(number), prefix), "") for number in queued_tasks(engine.tracker)[0]]
+    text = lambda number: Ref(engine.repository, workflow, str(number), prefix).text()
+    numbers, epics = queued_tasks(engine.tracker)
+    return Found([(Ref(engine.repository, workflow, str(number), prefix), "") for number in numbers],
+                 {text(epic): [text(n) for n in members] for epic, members in epics.items()})
 
 
-WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before)}
-SOURCES = {"tracker queue": Source("task", tracker_queue)}
+# ---- a pull request
+
+def pr_facts(engine, ref, entries):
+    """The facts of the PR `ref`: its head and state, and whether this head is `reviewed` already: a review of mine at the head
+    (the setting `review_reviewed_by_owner_counts`), or the owner's `no` for it in the journal."""
+    number = int(ref.id)
+    pull = engine.host.pr(number)
+    by_hand = engine.loaded.repository_value(engine.repository, "review_reviewed_by_owner_counts") and any(
+        review["commit"] == pull.head for review in engine.host.reviews_by(number, engine.host.me()))
+    refused = any(e.get("source") == "owner" and e.get("result") == "no" and e.get("head") == pull.head for e in entries)
+    return Facts(task=None, head=pull.head, base=pull.base, pr=number, checks="none", closed=pull.state != "open",
+                 reviewed=bool(by_hand or refused), title=pull.title, url=pull.url)
+
+
+def pr_describe(engine, facts):
+    pull = engine.host.pr(facts.pr)
+    fork = f"\nFrom the fork {pull.head_repo}" if pull.head_repo != engine.repository else ""
+    return f"PR #{facts.pr}: {facts.title}\n{facts.url}\nby {pull.author}{fork}"
+
+
+def pr_fingerprint(facts):
+    return (facts.closed, facts.head, facts.base, facts.reviewed, facts.needs_work)
+
+
+def prs_to_review(engine, workflow, since):
+    """The open PRs of others the settings take for review, as references of `workflow`; the version is the head."""
+    loaded, repository = engine.loaded, engine.repository
+    prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
+    authors = loaded.repository_value(repository, "review_authors")
+    skip_drafts = loaded.repository_value(repository, "review_skip_drafts")
+    me = engine.host.me()
+    wanted = lambda pull: pull.author != me and not (skip_drafts and pull.draft) and (
+        authors == EVERYONE or pull.author in authors or me in pull.requested)
+    return Found([(Ref(repository, workflow, str(pull.number), prefix), pull.head) for pull in engine.host.open_prs() if wanted(pull)])
+
+
+WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before),
+            "pr": WorksOn(pr_facts, pr_describe, lambda engine, facts: None, pr_fingerprint)}
+SOURCES = {"tracker queue": Source("task", tracker_queue), "PRs to review": Source("pr", prs_to_review)}

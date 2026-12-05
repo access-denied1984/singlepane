@@ -67,6 +67,7 @@ def _text(machine=False, enum=()):
     return Leaf("str", machine, enum)
 
 
+EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
 
 # `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
@@ -92,6 +93,8 @@ WORKFLOW = Table({
     "again_when": Leaf("str", empty=True, description="A fact of `per`: a round that ended on another value of it starts again; empty: no second round."),
     "starts_when": Leaf("str", empty=True, description="A Facts attribute that must be truthy for a round to start; empty: always."),
     "checks_from": Leaf("str", enum=CHECKS_FROM, description="Where the step `checks` reads its result for this workflow; overrides the repository's."),
+    "starts_from_now": Leaf("bool", description="true: the source is asked only for what is newer than the moment the daemon first polled this workflow of the repository."),
+    "takes_slot": Leaf("bool", description="false: a step of its references runs whatever `queue.parallel` says and takes none of its slots."),
     "waits": Each(_text()),                 # step -> a Facts attribute: the step waits while it is truthy
     "passes": Each(Leaf("list")),
     "limits": Each(Leaf("int", minimum=1)),
@@ -177,6 +180,7 @@ SPEC = Table({
         "mode": _text(enum=("always", "schedule", "pause")),
         "schedule": Leaf("list", machine=True, empty=True),     # mode `schedule`: the windows "HH:MM-HH:MM" (local time) work may start in
         "order": Leaf("list", machine=True, empty=True),        # the owner's order: "<repository>#<task>", tasks and epics; the rest follow
+        "workflow_order": Leaf("list", machine=True, empty=True),   # the workflows in the order their woken references are stepped, whatever the repository
     }),
     "daemon": Table({
         "poll_interval": Leaf("int", minimum=1),        # seconds between two reads of the trackers and code hosts
@@ -189,6 +193,7 @@ SPEC = Table({
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
+        "workflows": Leaf("list", description="The workflows the daemon runs for a repository: keys of `[workflows]`, each finds its references through its `starts_from`."),
         "branch": _text(),              # the task's branch name, with {number} and {slug}
         "folder": _text(),              # the task's worktree folder name, with {number}
         "remote": _text(),              # the git remote the base is read from and branches are pushed to
@@ -199,6 +204,9 @@ SPEC = Table({
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
         "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
+        "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
+        "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
+        "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),      # the last lines of the checks output the PR body carries
     }),
     "repositories": Each(Table({
@@ -218,6 +226,9 @@ SPEC = Table({
         "wait_for_blockers": Leaf("bool"),
         "checks_from": _text(enum=CHECKS_FROM),
         "pr_body": _text(),
+        "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
+        "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
+        "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),
         "status_prefix": _text(),
         "branch": _text(),
@@ -270,6 +281,9 @@ def _leaf_problem(leaf, value):
                 return "must be a list of whole numbers"
         elif not isinstance(value, list) or not (value or leaf.empty) or not all(isinstance(item, str) and item for item in value):
             return "must be a list of strings" if leaf.empty else "must be a non-empty list of strings"
+    elif leaf.kind == "authors":
+        if value != EVERYONE and not (isinstance(value, list) and value and all(isinstance(item, str) and item for item in value)):
+            return f'must be "{EVERYONE}" or a non-empty list of logins'
     elif leaf.kind == "on":
         if isinstance(value, str) and value:
             return None
@@ -323,6 +337,8 @@ def schema():
             return {"type": "boolean"}
         if item.kind == "list":
             return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": {"type": "integer"} if item.items == "int" else {"type": "string", "minLength": 1}}
+        if item.kind == "authors":
+            return {"oneOf": [{"const": EVERYONE}, {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}]}
         return {"oneOf": [{"type": "string", "minLength": 1},
                           {"type": "object", "required": ["ask"], "additionalProperties": False,
                            "properties": {"ask": {"type": "object", "minProperties": 1,

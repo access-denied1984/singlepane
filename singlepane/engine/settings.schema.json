@@ -433,6 +433,14 @@
             ],
             "description": "Where the step `checks` reads its result for this workflow; overrides the repository's."
           },
+          "starts_from_now": {
+            "type": "boolean",
+            "description": "true: the source is asked only for what is newer than the moment the daemon first polled this workflow of the repository."
+          },
+          "takes_slot": {
+            "type": "boolean",
+            "description": "false: a step of its references runs whatever `queue.parallel` says and takes none of its slots."
+          },
           "waits": {
             "type": "object",
             "additionalProperties": {
@@ -700,6 +708,13 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "workflow_order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     },
@@ -744,6 +759,15 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "workflows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The workflows the daemon runs for a repository: keys of `[workflows]`, each finds its references through its `starts_from`."
+        },
         "branch": {
           "type": "string",
           "minLength": 1
@@ -791,6 +815,30 @@
         "pr_body": {
           "type": "string",
           "minLength": 1
+        },
+        "review_authors": {
+          "oneOf": [
+            {
+              "const": "everyone"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ],
+          "description": "Whose PRs `pr review` takes: \"everyone\" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it."
+        },
+        "review_skip_drafts": {
+          "type": "boolean",
+          "description": "true: a draft PR is not taken for review."
+        },
+        "review_reviewed_by_owner_counts": {
+          "type": "boolean",
+          "description": "true: a head I reviewed by hand counts as reviewed."
         },
         "pr_body_check_lines": {
           "type": "integer",
@@ -874,6 +922,30 @@
           "pr_body": {
             "type": "string",
             "minLength": 1
+          },
+          "review_authors": {
+            "oneOf": [
+              {
+                "const": "everyone"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            ],
+            "description": "Whose PRs `pr review` takes: \"everyone\" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it."
+          },
+          "review_skip_drafts": {
+            "type": "boolean",
+            "description": "true: a draft PR is not taken for review."
+          },
+          "review_reviewed_by_owner_counts": {
+            "type": "boolean",
+            "description": "true: a head I reviewed by hand counts as reviewed."
           },
           "pr_body_check_lines": {
             "type": "integer",
@@ -971,6 +1043,14 @@
                     "both"
                   ],
                   "description": "Where the step `checks` reads its result for this workflow; overrides the repository's."
+                },
+                "starts_from_now": {
+                  "type": "boolean",
+                  "description": "true: the source is asked only for what is newer than the moment the daemon first polled this workflow of the repository."
+                },
+                "takes_slot": {
+                  "type": "boolean",
+                  "description": "false: a step of its references runs whatever `queue.parallel` says and takes none of its slots."
                 },
                 "waits": {
                   "type": "object",
