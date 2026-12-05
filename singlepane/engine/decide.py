@@ -35,7 +35,8 @@ from dataclasses import dataclass, field
 
 from .ports import Facts
 from .settings import END
-from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, FAILED, HELD, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, StepSpec, own
+from .agent import FAILED
+from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, StepSpec, own
 
 NOTHING = "nothing to do"       # the end of a workflow whose `starts_when` does not hold at its first round
 
@@ -319,9 +320,9 @@ def _next(workflow, state, facts, entries):
 
 def _unanswered(workflow, facts, state, entries, step):
     """A step whose latest result passes nothing and routes nowhere and is not a failed run: a question for the owner while
-    that result stands."""
+    that result stands, whatever the facts became since (a new head does not take the question back)."""
     found = state.done.get(step)
-    return bool(found) and not found[1] and found[0].get("result") != FAILED and _fresh(workflow, step, found[0], facts, entries)
+    return bool(found) and not found[1] and found[0].get("result") != FAILED
 
 
 def _held(journal):

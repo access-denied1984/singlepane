@@ -37,7 +37,6 @@ CONFLICT, LIMIT = tuple(EVENTS)
 
 OWNER_ACTIONS = ("retry", "stop")
 RETRY, STOP = OWNER_ACTIONS
-FAILED = "failed"               # the result of a run that went wrong (not an answer a role chose): a base conflict may still start it again
 HELD = ("daemon", "guard")      # the sources of a question that stops a task's steps until the owner answers
 
 

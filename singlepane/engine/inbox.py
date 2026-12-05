@@ -61,8 +61,6 @@ def open_ask(entries):
     return None
 
 
-
-
 def held(asked):
     """Whether `asked` (an entry, or None) is a question of the daemon or the guard: nothing is stepped until it is answered."""
     return asked is not None and asked.get("source") in HELD

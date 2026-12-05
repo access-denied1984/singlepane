@@ -190,6 +190,12 @@ def test_an_open_question_stops_the_task_whatever_the_base_does(name, moved):
     assert decide(WORKFLOW, facts(**moved), ASKED[name]) == ASKS[name]
 
 
+@pytest.mark.parametrize("moved", [dict(head="h9"), dict(head="h9", base_ahead=3), dict(head="h9", conflict=True)])
+def test_a_question_from_a_per_head_step_stays_open_when_the_head_changes(moved):
+    journal = EARLY + [e("reviewer", "escalate", "h1")]
+    assert decide(WORKFLOW, facts(**moved), journal) == Ask("reviewer", {})
+
+
 def test_after_the_owners_retry_the_base_still_ahead_is_merged():
     journal = EARLY + [e("worker", "ask_owner", "h1"), e("worker", "retry", "h1", "owner", action="retry")]
     assert decide(WORKFLOW, facts(base_ahead=3), journal) == Step("merge base")
