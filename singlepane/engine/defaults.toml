@@ -162,6 +162,16 @@ skills = ["test-driven-development", "systematic-debugging", "verification-befor
 passes = ["done"]
 rounds = 3
 
+[roles."pr reviewer"]
+instruction = "roles/pr-reviewer.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = false
+verdicts = ["draft", "skip"]
+skills = ["receiving-code-review", "verification-before-completion"]
+passes = ["draft"]
+rounds = 3
+
 # The workflow "task -> merged PR". A step is a role or one of: take task, branch, merge base, push, checks, open PR,
 # owner yes on merge, merge, task status: done, close task. `on` maps "<step>: <result>" (or an event such as "base conflict")
 # to the step the workflow goes to, or to {ask = {option = step}} to ask the owner; `end` stops the workflow.
@@ -189,6 +199,24 @@ prefix = "review-"
 id_pattern = "[0-9]+"
 works_on = "pr"                              # the PR as the code host shows it
 starts_from = "PRs to review"                # the open PRs of others (see `review_authors`) or that request my review
+folder = "review-{id}"                       # the detached worktree of the PR's head, removed when the round ends
+steps = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
+again_when = "head"                          # a head that came after the round ended starts the next round
+starts_when = "unreviewed"                   # a head I reviewed already (by hand, or the owner's `no`) starts none
+
+[workflows."pr review".per]
+head = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
+
+[workflows."pr review".passes]
+"review checkout" = ["ok"]
+"owner yes on review" = ["yes"]
+"post review" = ["ok"]
+
+[workflows."pr review".on]
+"owner yes on review: no" = "end"
+"pr reviewer: skip" = "end"
+"post review: stale" = "pr reviewer"         # the head moved on: a new checkout and a new draft
+"post review: closed" = "end"
 
 # The results of a step that let the workflow go on (a role's are `passes` of the role). Any other result that `on` does not route goes to the owner.
 [workflows.task.passes]
@@ -256,7 +284,7 @@ threads = ["fixer", "reviewer", "checks", "owner yes on push", "push", "owner ye
 
 # The shipped value of each setting a repository may override as `[repositories.<name>]` (read by Settings.repository_value).
 [repository_defaults]
-workflows = ["task", "pr comments"]   # the workflows the daemon runs for a repository
+workflows = ["task", "pr comments", "pr review"]   # the workflows the daemon runs for a repository
 branch = "feat/sp-{number}/{slug}"   # the task's branch: {number} and {slug} (of the title)
 folder = "sp-{number}"               # the task's worktree folder under the worktrees directory
 remote = "origin"                    # the git remote the base is read from and branches are pushed to
