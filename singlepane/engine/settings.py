@@ -67,6 +67,7 @@ def _text(machine=False, enum=()):
     return Leaf("str", machine, enum)
 
 
+EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
 
 # `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
@@ -203,6 +204,9 @@ SPEC = Table({
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
         "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
+        "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
+        "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
+        "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),      # the last lines of the checks output the PR body carries
     }),
     "repositories": Each(Table({
@@ -222,6 +226,9 @@ SPEC = Table({
         "wait_for_blockers": Leaf("bool"),
         "checks_from": _text(enum=CHECKS_FROM),
         "pr_body": _text(),
+        "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
+        "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
+        "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),
         "status_prefix": _text(),
         "branch": _text(),
@@ -274,6 +281,9 @@ def _leaf_problem(leaf, value):
                 return "must be a list of whole numbers"
         elif not isinstance(value, list) or not (value or leaf.empty) or not all(isinstance(item, str) and item for item in value):
             return "must be a list of strings" if leaf.empty else "must be a non-empty list of strings"
+    elif leaf.kind == "authors":
+        if value != EVERYONE and not (isinstance(value, list) and value and all(isinstance(item, str) and item for item in value)):
+            return f'must be "{EVERYONE}" or a non-empty list of logins'
     elif leaf.kind == "on":
         if isinstance(value, str) and value:
             return None
@@ -327,6 +337,8 @@ def schema():
             return {"type": "boolean"}
         if item.kind == "list":
             return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": {"type": "integer"} if item.items == "int" else {"type": "string", "minLength": 1}}
+        if item.kind == "authors":
+            return {"oneOf": [{"const": EVERYONE}, {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}]}
         return {"oneOf": [{"type": "string", "minLength": 1},
                           {"type": "object", "required": ["ask"], "additionalProperties": False,
                            "properties": {"ask": {"type": "object", "minProperties": 1,
