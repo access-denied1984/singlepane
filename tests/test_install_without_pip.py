@@ -144,7 +144,8 @@ def test_the_plugins_and_hooks_are_linked_through_current(home):
     linked = []
     with mock.patch.object(pathinstall, "have_pip", return_value=False), \
             mock.patch.object(cli, "link_plugins", side_effect=lambda path: linked.append(("plugins", path)) or 0), \
-            mock.patch.object(cli, "link_gateway_hooks", side_effect=lambda path: linked.append(("hooks", path)) or 0):
+            mock.patch.object(cli, "link_gateway_hooks", side_effect=lambda path: linked.append(("hooks", path)) or 0), \
+            mock.patch.object(cli, "run_engine_setup", return_value=0):
         assert home.run(no_plugins=False)[0] == 0
     assert linked == [("plugins", str(home.root / "current" / "src" / "plugins")),
                       ("hooks", str(home.root / "current" / "src" / "gateway_hooks"))]
