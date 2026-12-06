@@ -399,3 +399,134 @@ def test_a_task_workflow_and_an_epic_workflow_need_the_same_base_from(home, monk
     with pytest.raises(settings.SettingsError) as error:
         home.load()
     assert "base_from" in str(error.value)
+
+
+# --- key paths, validation of an edit, the settings the UI edits (#279) ---
+
+DOTTED = "o/app.example"
+DOTTED_KEY = 'repositories."o/app.example".workflows.task.on."merge: behind"'
+DOTTED_MACHINE = (f'[repositories."{DOTTED}"]\npublic = true\n'
+                  f'[repositories."{DOTTED}".workflows.task.on]\n"merge: behind" = "end"\n')
+
+
+def shipped_steps_without(step):
+    return [name for name in settings.load(None, machine_file=Path("/nonexistent/machine.toml")).value("workflows.task.steps") if name != step]
+
+
+def write_repository_layer(home, name, text):
+    file = home.repo / "engine" / f"{name}.toml"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def test_a_repository_named_with_a_dot_loads_with_whole_segments(home):
+    home.machine_layer(DOTTED_MACHINE)
+    loaded = settings.load(None, machine_file=home.machine)
+    path = f"repositories.{DOTTED}.workflows.task.on.merge: behind"
+    assert loaded.segments[path] == ("repositories", DOTTED, "workflows", "task", "on", "merge: behind")
+    assert loaded.value(path) == "end" and loaded.value(f"repositories.{DOTTED}.public") is True
+    assert loaded.names("repositories") == [DOTTED]
+
+
+def test_validate_loads_the_settings_repository_layer_of_a_dotted_repository(home):
+    write_repository_layer(home, DOTTED, "[queue]\nbogus = 1\n")
+    with pytest.raises(settings.SettingsError) as raised:
+        settings.validate(home.machine, DOTTED_MACHINE)
+    assert raised.value.repository == DOTTED and "queue.bogus" in str(raised.value)
+
+
+def test_toml_key_and_parse_key_round_trip():
+    segments = ("repositories", DOTTED, "workflows", "task", "on", "merge: behind")
+    assert settings.toml_key(segments) == DOTTED_KEY
+    assert settings.parse_key(DOTTED_KEY) == segments
+    odd = ("a", 'q"uote\\', "é")
+    assert settings.parse_key(settings.toml_key(odd)) == odd
+
+
+@pytest.mark.parametrize("text", ["", "a..b", "a.", 'a."b', "a b", ".a", 'a."b".', "a.'b' c"])
+def test_parse_key_refuses_malformed_text(text):
+    with pytest.raises(ValueError):
+        settings.parse_key(text)
+
+
+def test_leaf_of_and_is_table_walk_the_spec():
+    segments = settings.parse_key(DOTTED_KEY)
+    assert settings.leaf_of(segments).kind == "on" and not settings.is_table(segments)
+    env = ("agents", "claude", "env", "X")
+    assert settings.leaf_of(env) is not None and not settings.is_table(env)
+    assert settings.leaf_of(("providers",)) is None and settings.is_table(("providers",))
+    assert settings.is_table(("agents", "claude", "env")) and settings.is_table(("repositories", DOTTED))
+    assert settings.leaf_of(("queue", "nope")) is None and not settings.is_table(("queue", "nope"))
+    assert settings.leaf_of(("queue", "parallel", "more")) is None
+
+
+def test_two_segment_tuples_with_one_dotted_string_are_ambiguous():
+    spec = settings.Table({"x": settings.Each(settings.Each(settings.Leaf("int")))})
+    with pytest.raises(settings.SettingsError, match="ambiguous key"):
+        settings.flatten({"x": {"a.b": {"c": 1}, "a": {"b.c": 2}}}, spec, settings.MACHINE, "f.toml")
+
+
+def test_a_flatten_error_carries_the_path_and_the_key():
+    with pytest.raises(settings.SettingsError) as raised:
+        settings.flatten({"queue": {"bogus": 1}}, settings.SPEC, settings.MACHINE, "f.toml")
+    assert raised.value.path == "queue.bogus" and raised.value.key == "queue.bogus"
+
+
+def test_validate_names_the_path_of_a_role_with_an_unknown_provider(home):
+    with pytest.raises(settings.SettingsError) as raised:
+        settings.validate(home.machine, '[roles.worker]\nmodels = ["nope:x"]\n')
+    error = raised.value
+    assert error.path == "roles.worker.models" and error.key == "roles.worker.models" and error.repository is None
+
+
+ROUTE = '[workflows.task.on]\n"checks: failed" = "worker"\n'
+
+
+def test_a_repository_that_drops_a_step_a_global_route_names_is_refused_with_its_name(home):
+    steps = json.dumps(shipped_steps_without("checks"))
+    text = f'{ROUTE}[repositories."o/r"]\npath = "/x"\n[repositories."o/r".workflows.task]\nsteps = {steps}\n'
+    with pytest.raises(settings.SettingsError) as raised:
+        settings.validate(home.machine, text)
+    assert raised.value.repository == "o/r" and raised.value.key == 'workflows.task.on."checks: failed"'
+    with pytest.raises(settings.SettingsError):      # the same error without a repository layer
+        settings.load(None, machine_file=home.machine, machine_text=text)
+
+
+def test_a_settings_repository_file_that_drops_a_step_is_refused_with_its_repository(home):
+    steps = json.dumps(shipped_steps_without("checks"))
+    write_repository_layer(home, "o/r", f"[workflows.task]\nsteps = {steps}\n")
+    with pytest.raises(settings.SettingsError) as raised:
+        settings.validate(home.machine, f'{ROUTE}[repositories."o/r"]\npath = "/x"\n')
+    assert raised.value.repository == "o/r"
+
+
+def test_a_valid_edit_validates(home):
+    write_repository_layer(home, "o/r", "[roles.worker]\neffort = \"high\"\n")
+    assert settings.validate(home.machine, '[queue]\nparallel = 3\n[repositories."o/r"]\npath = "/x"\n') is None
+
+
+def test_load_reads_the_machine_text_it_is_given(home):
+    home.machine_layer("[queue]\nparallel = 2\n")
+    loaded = settings.load(None, machine_file=home.machine, machine_text="[queue]\nparallel = 7\n")
+    assert loaded.value("queue.parallel") == 7 and loaded.files[settings.MACHINE] == home.engine
+
+
+def test_the_defaults_carry_the_models_and_the_web_settings(home):
+    loaded = settings.load(None, machine_file=home.machine)
+    assert loaded.value("providers.claude.models") == ["sonnet"] and loaded.value("providers.codex.models") == ["terra"]
+    assert loaded.value("web.settings_edit") == ["local", "public"]
+    readonly = loaded.value("web.public_readonly")
+    assert {"api", "roles.*.instruction", "repositories.*.workflows.*.on", "providers.*.credits"} <= set(readonly)
+
+
+@pytest.mark.parametrize("key", ["public_readonly", "settings_edit"])
+def test_web_write_controls_are_machine_only(home, key):
+    home.repository_layer(f"[web]\n{key} = []\n")
+    with pytest.raises(settings.SettingsError, match="allowed only in the machine"):
+        home.load()
+
+
+def test_settings_edit_names_the_listeners_it_allows(home):
+    with pytest.raises(settings.SettingsError, match="local, public"):
+        settings.validate(home.machine, '[web]\nsettings_edit = ["phone"]\n')
+    assert settings.validate(home.machine, "[web]\nsettings_edit = []\n") is None

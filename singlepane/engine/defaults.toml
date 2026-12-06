@@ -87,6 +87,8 @@ target = "TELEGRAM_BOT_TOKEN"                       # with `hermes`: the variabl
 [web]
 origin = "https://access-denied1984.github.io"      # the page's origin: the public listener answers CORS for it and for no other
 page = "https://access-denied1984.github.io/singlepane/"   # the Mini App page a notification opens; `api_url` (machine layer, the Funnel URL) is unset: no notifications
+settings_edit = ["local", "public"]                 # the listeners that accept settings writes (machine layer only)
+public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "workflows.*.steps", "workflows.*.on", "repositories.*.workflows.*.steps", "repositories.*.workflows.*.on", "repositories.*.check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
 
 # The Tailscale Funnel that carries the public listener to the internet (`singlepane engine funnel on|off|status`). Machine layer only.
 [funnel]
@@ -97,6 +99,7 @@ port = 8443                                         # the https port of the Funn
 kind = "subscription"            # subscription | api_key | local
 client = "claude"               # whose limit windows are read
 config_dir = "~/.claude"        # the account's CLAUDE_CONFIG_DIR
+models = ["sonnet"]             # the models the settings page offers for this provider
 
 [providers.claude.limits]       # a provider is closed at a window's max (percent used); the buffer is points ahead of an even pace
 five_hour_max = 85
@@ -108,6 +111,7 @@ kind = "subscription"
 client = "codex"
 agent = "codex"                 # the adapter that runs this provider's models (default: [agent] adapter); a Hermes owner sets "hermes"
 credits = "deny"                # allow: go on drawing paid credits past the plan's windows
+models = ["terra"]
 
 [providers.codex.limits]
 five_hour_max = 85

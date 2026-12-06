@@ -354,6 +354,25 @@
         "api_url": {
           "type": "string",
           "minLength": 1
+        },
+        "settings_edit": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "local",
+              "public"
+            ]
+          },
+          "description": "The listeners that accept settings writes."
+        },
+        "public_readonly": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."
         }
       }
     },
@@ -616,6 +635,14 @@
               "claude",
               "codex"
             ]
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The models the settings page offers for this provider; not checked against the roles."
           },
           "token_file": {
             "type": "string",
