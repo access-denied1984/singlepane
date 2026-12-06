@@ -245,3 +245,41 @@ def test_a_second_identical_poll_over_github_makes_only_304s_and_a_poll_of_thirt
     machine.time += 60
     found.poll()
     assert repo.outcomes and set(repo.outcomes) == {"304"}, repo.outcomes
+
+
+def test_a_changed_entry_takes_its_task_and_open_pr_from_the_lists_of_the_poll(machine, monkeypatch):
+    repo = Repo(3)
+    monkeypatch.setattr(github, "fetch_of", lambda: repo)
+    monkeypatch.setattr(github, "token_of", lambda path: "t0ken")
+    machine.set(QUIET + '[repositories.demo.statuses]\nqueue = "queue"\n')
+    machine.connect = lambda loaded, repository: __import__("singlepane.engine.run", fromlist=["x"]).Engine(
+        loaded, repository, *github.connect(loaded, repository), machine.git, machine.agent, state=machine.state)
+    found = machine.daemon(stats=Stats())
+    found.poll()
+    found.poll()
+    repo.issues[0] = {**repo.issues[0], "title": "renamed", "updated_at": "2026-12-06T10:00:00Z"}
+    repo.seen.clear()
+    machine.time += 60
+    found.poll()
+    assert found.known["demo#1"].facts.task.title == "renamed"      # the change was read
+    assert not [url for _, url, _ in repo.seen if url.endswith("/issues/1")]       # ... from the queue list, not by its own request
+
+
+def test_the_open_pr_of_a_branch_is_taken_from_the_list_read_in_the_poll():
+    seen = []
+    row = {"number": 7, "state": "open", "head": {"sha": "abc", "ref": "b1", "repo": {"full_name": "acme/demo"}}, "base": {"ref": "main"}}
+
+    class Http:
+        def pages(self, path, query=None):
+            seen.append((path, query))
+            return [row]
+
+    host = github.GitHubCodeHost("acme/demo", Http(), "squash")
+    host.open_prs()
+    with host.from_lists():
+        assert host.pr_for_branch("b1").head == "abc"
+        assert len(seen) == 1                       # no request of its own
+        host.pr_for_branch("other")                 # not in the list: it may be merged or closed, so it is asked
+    assert len(seen) == 2
+    host.pr_for_branch("b1")                        # outside the poll: always asked
+    assert len(seen) == 3

@@ -129,11 +129,12 @@ removed only when the last reference that keeps it ends its round.
 | `daemon.quiet_poll_interval` | 300 | threads of a PR are read again this often when its `updated_at` did not change |
 | `daemon.http_cache_entries` | 2000 | GitHub answers kept with their ETag (per URL, a list per page); every GET sends `If-None-Match` and a `304` (free of the rate limit) is answered from the cache; the least recently used is dropped |
 | `daemon.rate_reserve` | 500 | GitHub requests left under which the poll reads nothing until the reset time GitHub gave (one inbox notice names it); steps that write still run |
+| `queue.workflow_order` | `pr comments`, `task`, `pr review` | the order woken references are stepped (machine-wide) |
 
 Each source reads one list per repository (issues by the queue label, open PRs, mentions); a reference whose entry in it did not change
 (`updated_at`, state, status, head) is not read further until `daemon.quiet_poll_interval` has passed, unless it waits for checks or blockers.
 `GET /health` has `github: {requests_last_hour, not_modified_last_hour, remaining}`.
-| `queue.workflow_order` | `pr comments`, `task`, `pr review` | the order woken references are stepped (machine-wide) |
+A reference whose entry did change takes its task and open PR from those lists (no request of its own); checks, blockers and git are read as before.
 
 Per workflow: `starts_from_now` (only what is newer than the first poll; `mention`) and `takes_slot` (false: takes no
 `queue.parallel` slot; `mention`).

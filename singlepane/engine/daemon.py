@@ -48,7 +48,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import count
@@ -516,6 +516,12 @@ class Daemon:
             if ref not in found_refs and ref.text() not in self.known \
                     and refs.idle(self.loaded_of(repository), repository, ref, Journal(repository, journal_name, self.state).read()) is None:
                 self.add_begun(engine, ref)         # a journal of a workflow that is not enabled starts nothing: the inbox shows it
+        with ExitStack() as window:
+            for port in (engine.tracker, engine.host):      # a port that lists answers a single read from its lists of this poll (adapters/github.py)
+                window.enter_context(getattr(port, "from_lists", nullcontext)())
+            self.read_known(repository, engine, news, marked)
+
+    def read_known(self, repository, engine, news, marked):
         for reference, known in list(self.known.items()):
             if known.repository != repository or known.ended or reference in self.busy or reference in self.flying:
                 continue

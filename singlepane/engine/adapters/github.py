@@ -7,6 +7,7 @@ a failure is a `GitHubError` carrying its `reason` and whether it may have writt
 import re
 import time
 import urllib.parse
+from contextlib import contextmanager
 from pathlib import Path
 
 from ...adapters.github.issues_client import gh_token, repo_slug
@@ -120,20 +121,46 @@ def mention_of(where, row):
                    row.get("html_url") or "", row.get("updated_at") or "")
 
 
+class Listed:
+    """What the last list read of a port showed, `{key: value}`; `from_lists()` is the window in which the port answers a single read from it
+    (a poll's reads of the facts: the lists were read a moment before), and clears it at the end of the window."""
+
+    def __init__(self):
+        self.rows, self.serving = {}, False
+
+    @contextmanager
+    def window(self):
+        self.serving = True
+        try:
+            yield
+        finally:
+            self.serving = False
+            self.rows = {}
+
+    def get(self, key):
+        return self.rows.get(key) if self.serving else None
+
+
 class GitHubTracker:
     def __init__(self, repo, http, statuses, prefix):
         self.repo, self.http, self.statuses, self.prefix = repo, http, statuses, prefix
+        self.listed = Listed()
+
+    def from_lists(self):
+        return self.listed.window()
 
     def _issue(self, number):
         return self.http.get(f"/repos/{self.repo}/issues/{number}")
 
     def task(self, number):
-        return task_of(self._issue(number), number, self.prefix)
+        return self.listed.get(number) or task_of(self._issue(number), number, self.prefix)
 
     def queue_candidates(self):
         status = self._status("queue")
         rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open", "labels": self.prefix + status})
-        return [task_of(row, row["number"], self.prefix) for row in rows if "pull_request" not in row]
+        found = [task_of(row, row["number"], self.prefix) for row in rows if "pull_request" not in row]
+        self.listed.rows = {task.number: task for task in found}
+        return found
 
     def blockers(self, number):
         rows = self.http.get(f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by")
@@ -283,9 +310,16 @@ def checked(draft):
 class GitHubCodeHost:
     def __init__(self, repo, http, merge_method):
         self.repo, self.http, self.merge_method = repo, http, merge_method
+        self.listed = Listed()
+
+    def from_lists(self):
+        return self.listed.window()
 
     def pr_for_branch(self, branch):
-        """The PR of `branch`: the open one, else a merged one, else the latest closed one; None when there is none."""
+        """The PR of `branch`: the open one, else a merged one, else the latest closed one; None when there is none.
+        In a poll's window (`from_lists`) the open one the list of open PRs showed is taken from it; a branch it does not show is asked."""
+        if (listed := self.listed.get(branch)) is not None:
+            return listed
         owner = self.repo.split("/", 1)[0]
         rows = self.http.pages(f"/repos/{self.repo}/pulls", {"head": f"{owner}:{branch}", "state": "all"})
         found = sorted((pr_of(row) for row in rows), key=lambda pr: pr.number, reverse=True)
@@ -308,7 +342,9 @@ class GitHubCodeHost:
         return self._pr(number)
 
     def open_prs(self):
-        return [pr_of(row) for row in self.http.pages(f"/repos/{self.repo}/pulls", {"state": "open"})]
+        found = [pr_of(row) for row in self.http.pages(f"/repos/{self.repo}/pulls", {"state": "open"})]
+        self.listed.rows = {pr.branch: pr for pr in sorted(found, key=lambda pr: pr.number, reverse=True) if pr.state == "open" and pr.head_repo == self.repo}
+        return found
 
     def threads(self, pr):
         """Every review thread of the PR with all its comments, plus the PR's general comments as the thread
