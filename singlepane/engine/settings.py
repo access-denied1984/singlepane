@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..accounts.governor import CREDITS
+from . import machine_file
 from .agents import AGENTS
 from .skills import SKILL_SETS
 from .vocabulary import MERGE_METHODS, MERGE_VIA, fact_list, routable
@@ -33,7 +34,12 @@ WINDOW = re.compile(r"\d\d:\d\d-\d\d:\d\d")
 
 
 class SettingsError(Exception):
-    pass
+    """A setting the layers do not allow. `path` is the dotted name of the leaf, `key` its TOML key (C0), `repository` the
+    repository whose merged settings it failed in."""
+
+    def __init__(self, message, path=None, key=None, repository=None):
+        super().__init__(message)
+        self.path, self.key, self.repository = path, key, repository
 
 
 class NotHandedOver(SettingsError, ValueError):
@@ -71,6 +77,7 @@ EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
 PR_COMMENTS_ON = ("engine", "mine")
 BASE_FROM = ("remote", "local")
+LISTENERS = ("local", "public")
 
 BASE_ORDER = Leaf("list", items="list", description="Alternatives, each a list of sort keys (`name date`, `name version`, `commit date`): the first alternative that applies to every branch the glob `base` matches sorts them, the highest wins.")
 
@@ -145,6 +152,8 @@ SPEC = Table({
         "origin": _text(),                                                   # the https origin of the Mini App page: the only one the public listener answers with CORS
         "page": _text(),                                                     # the https URL of the Mini App page that a notification opens
         "api_url": _text(machine=True),                                      # the https URL of the Funnel the page reaches the API by; unset: no notifications
+        "settings_edit": Leaf("list", machine=True, empty=True, enum=LISTENERS, description="The listeners that accept settings writes."),
+        "public_readonly": Leaf("list", machine=True, empty=True, description="Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."),
     }),
     "funnel": Table({
         "enabled": Leaf("bool", machine=True),                               # the daemon turns the Tailscale Funnel on at start (else off)
@@ -164,6 +173,7 @@ SPEC = Table({
     "providers": Each(Table({
         "kind": _text(enum=("subscription", "api_key", "local")),
         "agent": _text(enum=tuple(AGENTS)),             # the adapter that runs this provider's models; unset: `[agent] adapter`
+        "models": Leaf("list", empty=True, description="The models the settings page offers for this provider; not checked against the roles."),
         "token_file": Leaf("str", machine=True),
         "client": _text(enum=("claude", "codex")),      # subscription: which provider's limit windows are read
         "config_dir": Leaf("str", machine=True),        # claude subscription: the account's CLAUDE_CONFIG_DIR
@@ -271,6 +281,44 @@ SPEC = Table({
 })
 
 
+def toml_key(segments):
+    """The TOML dotted-key text of `segments`: a segment is quoted unless it is bare (`repositories."o/app.example".public`)."""
+    return machine_file.key_text(segments)
+
+
+def parse_key(text):
+    """The segments of a TOML dotted key; ValueError when `text` is not exactly one."""
+    found = machine_file.parse_key(text, 0) if isinstance(text, str) else None
+    if found is None or text[found[1]:].strip() or not text.strip():
+        raise ValueError(f"not a TOML key: {text!r}")
+    return found[0]
+
+
+def leaf_of(segments):
+    """The `Leaf` of `SPEC` the segments name, or None (a table, or no such key)."""
+    node = _node_of(segments)
+    return node if isinstance(node, Leaf) else None
+
+
+def is_table(segments):
+    """Whether the segments name a table of `SPEC` (a fixed table, or an `Each` and one of its entries)."""
+    return isinstance(_node_of(segments), (Table, Each))
+
+
+def _node_of(segments):
+    node = SPEC
+    for segment in segments:
+        if isinstance(node, Table):
+            node = node.keys.get(segment)
+        elif isinstance(node, Each):
+            node = node.value
+        else:
+            return None
+        if node is None:
+            return None
+    return node
+
+
 def moved(path):
     """The key a setting of an older layout moved to, or None."""
     parts = path.split(".")
@@ -305,7 +353,10 @@ def _leaf_problem(leaf, value):
         if not isinstance(value, bool):
             return "must be true or false"
     elif leaf.kind == "list":
-        if leaf.items == "list":
+        if leaf.enum:
+            if not isinstance(value, list) or not all(item in leaf.enum for item in value):
+                return f"must be a list of: {', '.join(leaf.enum)}"
+        elif leaf.items == "list":
             if not isinstance(value, list) or not value or not all(
                     isinstance(row, list) and row and all(isinstance(key, str) and key for key in row) for row in value):
                 return "must be a non-empty list of non-empty lists of strings"
@@ -331,30 +382,34 @@ def _leaf_problem(leaf, value):
     return None
 
 
-def flatten(table, spec, layer, file, path="", out=None):
-    """The `{path: value}` leaves of one layer's table, checked against `spec`."""
+def flatten(table, spec, layer, file, path="", out=None, segments=None, at=()):
+    """The `{path: value}` leaves of one layer's table, checked against `spec`. `segments`, when given, collects `{path: segments}`
+    and refuses two different segment tuples with one dotted string (C0)."""
     out = {} if out is None else out
+    segments = {} if segments is None else segments
     if not isinstance(table, dict):
-        raise SettingsError(f"{file}: {path} must be a table")
+        raise SettingsError(f"{file}: {path} must be a table", path or None, toml_key(at) if at else None)
     for key, value in table.items():
-        here = join(path, key)
+        here, found = join(path, key), (*at, key)
         if isinstance(spec, Each):
             sub = spec.value
         elif key in spec.keys:
             sub = spec.keys[key]
         elif moved(here):
-            raise SettingsError(f"{file}: {here} moved to {moved(here)}")
+            raise SettingsError(f"{file}: {here} moved to {moved(here)}", here, toml_key(found))
         else:
-            raise SettingsError(f"{file}: unknown key {here}")
+            raise SettingsError(f"{file}: unknown key {here}", here, toml_key(found))
         if isinstance(sub, Leaf):
             if sub.machine and layer == REPOSITORY:
-                raise SettingsError(f"{file}: {here} is allowed only in the machine's {ENGINE_FILE}, not in the settings repository")
-            problem = _leaf_problem(sub, value)
-            if problem:
-                raise SettingsError(f"{file}: {here} {problem}")
+                raise SettingsError(f"{file}: {here} is allowed only in the machine's {ENGINE_FILE}, not in the settings repository", here, toml_key(found))
+            why = _leaf_problem(sub, value)
+            if why:
+                raise SettingsError(f"{file}: {here} {why}", here, toml_key(found))
+            if segments.setdefault(here, found) != found:
+                raise SettingsError(f"{file}: ambiguous key: {toml_key(segments[here])} and {toml_key(found)} are both {here}", here, toml_key(found))
             out[here] = value
         else:
-            flatten(value, sub, layer, file, here, out)
+            flatten(value, sub, layer, file, here, out, segments, found)
     return out
 
 
@@ -374,7 +429,8 @@ def schema():
             return {"type": "boolean"}
         if item.kind == "list":
             inner = {"int": {"type": "integer"}, "list": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}}
-            return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": inner.get(item.items, {"type": "string", "minLength": 1})}
+            members = {"type": "string", "enum": list(item.enum)} if item.enum else inner.get(item.items, {"type": "string", "minLength": 1})
+            return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": members}
         if item.kind == "text_or_list":
             return {"oneOf": [{"type": "string", "minLength": 1}, {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}]}
         if item.kind == "authors":
@@ -428,10 +484,11 @@ def settings_repo(machine_file):
 
 
 class Settings:
-    def __init__(self, values, files, repo):
+    def __init__(self, values, files, repo, segments=None):
         self.values = values        # {path: (value, layer)}
         self.files = files          # {layer: the file}
         self.repo = repo
+        self.segments = segments if segments is not None else {path: tuple(path.split(".")) for path in values}
 
     def value(self, path, default=None):
         return self.values[path][0] if path in self.values else default
@@ -464,17 +521,17 @@ class Settings:
         """The names under `[<table>]` (roles, providers, workflows, repositories), in first-seen order."""
         seen = []
         for path in self.values:
-            head, _, rest = path.partition(".")
-            name = rest.split(".")[0] if rest else None
-            if head == table and name not in seen:
+            parts = self.segments[path]
+            name = parts[1] if len(parts) > 1 else None
+            if parts[0] == table and name not in seen:
                 seen.append(name)
         return seen
 
     def where(self, path):
         return self.files[self.layer(path)]
 
-    def fail(self, path, message):
-        raise SettingsError(f"{self.where(path)}: {path} {message}")
+    def fail(self, path, message, repository=None):
+        raise SettingsError(f"{self.where(path)}: {path} {message}", path, toml_key(self.segments.get(path) or path.split(".")), repository)
 
     def check_templates(self):
         """The branch and folder templates: each needs `{number}` (else tasks collide) and only its own placeholders."""
@@ -598,35 +655,53 @@ class Settings:
             for result in self.value(path, []):
                 if result not in self.value(f"roles.{role}.verdicts", []):
                     self.fail(path, f"names {result!r}, which is not one of the role's verdicts")
+        from .run import STEPS      # run imports this module
         for workflow in self.names("workflows"):
-            base = f"workflows.{workflow}"
-            steps = self.value(f"{base}.steps", [])
-            steps_path = f"{base}.steps"
-            from .run import STEPS      # run imports this module
-            actions = [name for name, spec in STEPS.items() if not spec.engine_own]
-            for step in steps:
-                if step not in actions and step not in roles:
-                    self.fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(actions)}")
-            for step in steps:
-                if f"roles.{step}.passes" not in self.values and f"{base}.passes.{step}" not in self.values:
-                    self.fail(steps_path, f"names the step {step!r}, which has no passes: set roles.{step}.passes or {base}.passes.{step}")
-            for table in ("passes", "limits"):
-                for path in [p for p in self.values if p.startswith(f"{base}.{table}.")]:
-                    if path[len(f"{base}.{table}."):] not in steps and self.layer(path) != SHIPPED:   # the shipped ones may outlive a replaced `steps`
-                        self.fail(path, f"names a step that is not in the steps of {workflow}")
-            self.check_per(workflow, base, steps, roles)
-            for path in [p for p in self.values if p.startswith(f"{base}.on.")]:
-                key = path[len(f"{base}.on."):]
-                step, colon, _ = key.partition(":")
-                if self.layer(path) == SHIPPED:     # a shipped route may outlive a replaced `steps`: it does nothing without its step
-                    continue
-                if colon and step not in steps:
-                    self.fail(path, f"names {step!r}, which is not in the steps of {workflow}")
-                value = self.values[path][0]
-                targets = value["ask"].values() if isinstance(value, dict) else [value]
-                for target in targets:
-                    if target != END and target not in steps and target not in routable():
-                        self.fail(path, f"leads to {target!r}, which is not in the steps of {workflow} (or {END!r})")
+            self.check_workflow(workflow, "", roles, STEPS)
+        for repository in self.names("repositories"):
+            own = {name for path, parts in self.segments.items() if parts[:2] == ("repositories", repository) and parts[2:3] == ("workflows",)
+                   for name in parts[3:4]}
+            for workflow in [*self.names("workflows"), *sorted(own - set(self.names("workflows")))]:
+                self.check_workflow(workflow, repository, roles, STEPS)
+
+    def wpath(self, repository, workflow, tail):
+        """The path that holds the effective `<tail>` of a workflow: the repository's own, else the global one."""
+        own = f"repositories.{repository}.workflows.{workflow}.{tail}"
+        return own if repository and own in self.values else f"workflows.{workflow}.{tail}"
+
+    def check_workflow(self, workflow, repository, roles, STEPS):
+        """One workflow as `repository` (empty: no repository) sees it: its steps, `passes`, `limits`, `per`, `waits` and `on`,
+        each error naming the path that holds the offending value."""
+        def fail(path, message):
+            self.fail(path, message, repository=repository or None)
+
+        steps = self.workflow_value(repository, workflow, "steps", [])
+        steps_path = self.wpath(repository, workflow, "steps")
+        actions = [name for name, spec in STEPS.items() if not spec.engine_own]
+        for step in steps:
+            if step not in actions and step not in roles:
+                fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(actions)}")
+        passes = self.workflow_value(repository, workflow, "passes", {})
+        for step in steps:
+            if f"roles.{step}.passes" not in self.values and step not in passes:
+                fail(steps_path, f"names the step {step!r}, which has no passes: set roles.{step}.passes or workflows.{workflow}.passes.{step}")
+        for table in ("passes", "limits"):
+            for step in self.workflow_value(repository, workflow, table, {}):
+                path = self.wpath(repository, workflow, f"{table}.{step}")
+                if step not in steps and self.layer(path) != SHIPPED:   # the shipped ones may outlive a replaced `steps`
+                    fail(path, f"names a step that is not in the steps of {workflow}")
+        self.check_per(workflow, repository, steps, roles, fail)
+        for key, value in self.workflow_value(repository, workflow, "on", {}).items():
+            path = self.wpath(repository, workflow, f"on.{key}")
+            step, colon, _ = key.partition(":")
+            if self.layer(path) == SHIPPED:     # a shipped route may outlive a replaced `steps`: it does nothing without its step
+                continue
+            if colon and step not in steps:
+                fail(path, f"names {step!r}, which is not in the steps of {workflow}")
+            targets = value["ask"].values() if isinstance(value, dict) else [value]
+            for target in targets:
+                if target != END and target not in steps and target not in routable():
+                    fail(path, f"leads to {target!r}, which is not in the steps of {workflow} (or {END!r})")
 
     def check_base_order(self):
         """Every key of a `base_order` is one of `targets.SORT_KEYS`; every `base_date_pattern` is a regular expression."""
@@ -643,34 +718,34 @@ class Settings:
                 if key not in SORT_KEYS:
                     self.fail(path, f"names {key!r}: no such sort key (one of {', '.join(SORT_KEYS)})")
 
-    def check_per(self, workflow, base, steps, roles):
+    def check_per(self, workflow, repository, steps, roles, fail):
         """`per`, `again_when`, `starts_when`, `waits` of a workflow name known facts and steps of its list."""
         from .decide import PER      # decide imports this module
         from .ports import Facts
         facts = {*Facts.__dataclass_fields__, *(n for n, v in vars(Facts).items() if isinstance(v, property))}
-        for fact, listed in self.table(f"{base}.per").items():
-            path = f"{base}.per.{fact}"
+        for fact, listed in self.workflow_value(repository, workflow, "per", {}).items():
+            path = self.wpath(repository, workflow, f"per.{fact}")
             if fact not in PER:
-                self.fail(path, f"is not a fact of PER ({', '.join(PER)})")
+                fail(path, f"is not a fact of PER ({', '.join(PER)})")
             for step in listed:
                 if step not in steps and self.layer(path) != SHIPPED:      # the shipped list may outlive a replaced `steps`
-                    self.fail(path, f"names {step!r}, which is not in the steps of {workflow}")
+                    fail(path, f"names {step!r}, which is not in the steps of {workflow}")
             first = next((step for step in steps if step in listed), None)
             if fact == "threads" and first is not None and first not in roles:
-                self.fail(path, f"starts with {first!r}, which is not a role: the first step under per.threads takes the snapshot")
-        again = self.value(f"{base}.again_when", "")
+                fail(path, f"starts with {first!r}, which is not a role: the first step under per.threads takes the snapshot")
+        again = self.workflow_value(repository, workflow, "again_when", "")
         if again and again not in PER:
-            self.fail(f"{base}.again_when", f"names {again!r}, which is not a fact of PER ({', '.join(PER)})")
-        starts = self.value(f"{base}.starts_when", "")
+            fail(self.wpath(repository, workflow, "again_when"), f"names {again!r}, which is not a fact of PER ({', '.join(PER)})")
+        starts = self.workflow_value(repository, workflow, "starts_when", "")
         if starts and starts not in facts:
-            self.fail(f"{base}.starts_when", f"names {starts!r}, which is not an attribute of the facts")
-        for step, named in self.table(f"{base}.waits").items():
-            path = f"{base}.waits.{step}"
+            fail(self.wpath(repository, workflow, "starts_when"), f"names {starts!r}, which is not an attribute of the facts")
+        for step, named in self.workflow_value(repository, workflow, "waits", {}).items():
+            path = self.wpath(repository, workflow, f"waits.{step}")
             if step not in steps and self.layer(path) != SHIPPED:
-                self.fail(path, f"names {step!r}, which is not in the steps of {workflow}")
+                fail(path, f"names {step!r}, which is not in the steps of {workflow}")
             for fact in fact_list(named):
                 if fact not in facts:
-                    self.fail(path, f"names {fact!r}, which is not an attribute of the facts")
+                    fail(path, f"names {fact!r}, which is not an attribute of the facts")
 
     def lines(self):
         return [f"{path} = {json.dumps(value)}  ({layer})" for path, (value, layer) in self.values.items()]
@@ -687,8 +762,9 @@ def require_handed_over(loaded, repository):
                             f"(set repositories.{repository}.engine = \"{HANDED}\" in {loaded.files[MACHINE]})")
 
 
-def load(repository=None, machine_file=None):
-    """The merged settings for `repository` (None: no repository layer)."""
+def load(repository=None, machine_file=None, machine_text=None):
+    """The merged settings for `repository` (None: no repository layer). With `machine_text` the machine layer is that text, not
+    the file's."""
     if machine_file is None:
         machine_file = Path.home() / ".config" / "singlepane" / "machine.toml"
     machine_file = Path(machine_file)
@@ -697,13 +773,32 @@ def load(repository=None, machine_file=None):
     if repository and repo is not None:
         layers.append((REPOSITORY, repo / REPOSITORY_FOLDER / f"{repository}.toml"))
     layers.append((MACHINE, engine_file(machine_file)))
-    values, files = {}, {}
+    values, files, segments = {}, {}, {}
     for layer, file in layers:
         files[layer] = file
-        if not file.is_file():
+        if layer == MACHINE and machine_text is not None:
+            try:
+                table = tomllib.loads(machine_text)
+            except tomllib.TOMLDecodeError as error:
+                raise SettingsError(f"{file}: not valid TOML: {error}") from error
+        elif file.is_file():
+            table = _read(file)
+        else:
             continue
-        for path, value in flatten(_read(file), SPEC, layer, file).items():
+        for path, value in flatten(table, SPEC, layer, file, segments=segments).items():
             values[path] = (value, layer)
-    found = Settings(values, files, repo)
+    found = Settings(values, files, repo, segments)
     found.check()
     return found
+
+
+def validate(machine_file, machine_text):
+    """Raise the first `SettingsError` the machine layer `machine_text` has: as the merge without a repository, then as the merge
+    of every repository it lists. `repository` of the error is the repository it failed for."""
+    for name in load(None, machine_file, machine_text).names("repositories"):
+        try:
+            load(name, machine_file, machine_text)
+        except SettingsError as error:
+            if error.repository is None:
+                error.repository = name
+            raise
