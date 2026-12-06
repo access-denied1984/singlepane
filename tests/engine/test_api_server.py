@@ -123,7 +123,7 @@ def public(tmp_path, monkeypatch):
         f'[api]\ntoken_file = "{tmp_path / "state" / "api.token"}"\nsession_ttl = 60\nkeepalive = 1\nwatch_interval = 1\n'
         f'[telegram]\ntoken_file = "{tmp_path / "bot.token"}"\nowners = [42]\nmax_age = 1000\n[web]\norigin = "{ORIGIN}"\n')
     loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
-    found = api.Server(SimpleNamespace(), loaded, ports=(0, 0), log=events.Log(tmp_path / "events", 100))
+    found = api.Server(SimpleNamespace(machine_file=tmp_path / "machine.toml"), loaded, ports=(0, 0), log=events.Log(tmp_path / "events", 100))
     found.start()
     found.now = 1_800_000_000
     found.clock = lambda: found.now
@@ -256,3 +256,11 @@ def test_cross_origin_flow(public):
         assert not any(key in headers for key in CORS[:4])
     finally:
         del ROUTES[("GET", "/api/read")], ROUTES[("POST", "/api/write")]
+
+
+def test_settings_are_served_on_the_public_listener_with_a_session(public):
+    _, found = open_session(public)
+    status, body, _ = get(public, "/api/settings", found["session"])
+    answer = json.loads(body)
+    assert status == 200 and answer["listener"] == "public" and answer["editable"] is True
+    assert ask(public.public_port, "/api/settings")[0] == 401
