@@ -44,6 +44,9 @@ def enabled(loaded, repository):
     return [name for name in (defined if listed is None else listed) if name in defined]
 
 
+UNSAFE_IDS = ("/", "a/b", "A/B", "1/2", "a/1", "1/a", "_/_", "-/-", "a/", "/a", ".", "..", ".a", ".A", ".1", "._", ".-", "..a", "../a")      # what an id may not be: it names a journal file
+
+
 def _check(loaded, repository, workflow):
     """The prefix of `workflow` after its checks (None: it has none): empty or lowercase words ending in `-`, an id pattern that fits it."""
     prefix = loaded.workflow_value(repository, workflow, "prefix")
@@ -60,6 +63,8 @@ def _check(loaded, repository, workflow):
         compiled = re.compile(pattern)
     except re.error as error:
         loaded.fail(where, f"has an id_pattern that is no regular expression ({error}): {pattern!r}")
+    if any(compiled.fullmatch(sample) for sample in UNSAFE_IDS):
+        loaded.fail(where, f"has an id_pattern that can match a '/', start with '.' or be '..': journal names are built from the id, not {pattern!r}")
     if not prefix and not (compiled.fullmatch("1") and compiled.fullmatch("19") and not any(
             compiled.fullmatch(sample) for sample in ("0", "01", "a", "x-1"))):
         loaded.fail(where, f"is empty, which needs an id_pattern of digits not starting with 0, not {pattern!r}")

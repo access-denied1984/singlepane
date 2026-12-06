@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.engine.numbered import Numbered
 from singlepane.engine import ports
 from singlepane.engine.adapters.git import GitAdapter
 
@@ -127,7 +128,7 @@ def test_cleanup_removes_worktree_and_branch(world):
 def test_facts_carry_base_ahead_and_conflict(world):
     repo, origin, git = world
 
-    class Tracker:
+    class Tracker(Numbered):
         def task(self, number): return TASK
 
     class Host:

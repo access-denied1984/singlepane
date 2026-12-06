@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ...adapters.github.issues_client import gh_token, repo_slug
 from ...adapters.github.issues_transport import GitHubError, Stats, Transport
-from ..ports import Comment, IncompleteRead, Mention, Pr, StaleHead, Task, Thread
+from ..ports import Comment, Epic, IncompleteRead, Mention, Pr, QueueEntry, StaleHead, Task, Thread
 
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
 PASSED = {"success", "neutral", "skipped"}
@@ -121,6 +121,11 @@ def mention_of(where, row):
                    row.get("html_url") or "", row.get("updated_at") or "")
 
 
+def epic_of_task(task):
+    """The epic an issue with sub-issues is: its id is the number as text."""
+    return Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated)
+
+
 class Listed:
     """What the last list read of a port showed, `{key: value}`; `from_lists()` is the window in which the port answers a single read from it
     (a poll's reads of the facts: the lists were read a moment before), and clears it at the end of the window."""
@@ -155,12 +160,12 @@ class GitHubTracker:
     def task(self, number):
         return self.listed.get(number) or task_of(self._issue(number), number, self.prefix)
 
-    def queue_candidates(self):
+    def queue(self):
         status = self._status("queue")
         rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open", "labels": self.prefix + status})
         found = [task_of(row, row["number"], self.prefix) for row in rows if "pull_request" not in row]
         self.listed.rows = {task.number: task for task in found}
-        return found
+        return [QueueEntry("epic", epic=epic_of_task(task)) if self.epic_tasks(str(task.number)) else QueueEntry("task", task=task) for task in found]
 
     def blockers(self, number):
         rows = self.http.get(f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by")
@@ -183,8 +188,18 @@ class GitHubTracker:
     def _members(self, number):
         return self.http.pages(f"/repos/{self.repo}/issues/{number}/sub_issues")
 
-    def epic_tasks(self, number):
-        return [row["number"] for row in self._members(number)]
+    def epic(self, id):
+        number = int(id)
+        return epic_of_task(self.task(number))
+
+    def set_epic_status(self, id, event):
+        return self.set_status(int(id), event)
+
+    def close_epic(self, id, reason):
+        return self.close(int(id), reason)
+
+    def epic_tasks(self, id):
+        return [row["number"] for row in self._members(int(id))]
 
     def epic_of(self, number):
         owner, name = self.repo.split("/", 1)
@@ -193,7 +208,7 @@ class GitHubTracker:
         if not isinstance(issue, dict):
             raise GitHubError(f"GitHub: #{number} is not readable; its epic is unknown", reason="invalid")
         parent = issue.get("parent")
-        return parent["number"] if parent else None
+        return str(parent["number"]) if parent else None
 
     def split(self, number, tasks):
         """The tasks as sub-issues of `number`; a sub-issue with the title of one is taken as made already."""

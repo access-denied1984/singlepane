@@ -2016,7 +2016,8 @@ def run_engine_tracker(args):
         print(f"engine: {error}", file=sys.stderr)
         return 1
     task = found.task
-    print(f"queue: {', '.join(f'#{t.number} {t.title}' for t in found.queue) or 'none'}")
+    entries = [(f"#{e.task.number} {e.task.title}" if e.kind == "task" else f"epic {e.epic.id} {e.epic.title}") for e in found.queue]
+    print(f"queue: {', '.join(entries) or 'none'}")
     print(f"task: #{task.number} {task.title} ({task.state}, status {task.status or 'none'})")
     print(f"blockers: {', '.join(f'#{n}' for n in found.blockers) or 'none'}")
     return 0

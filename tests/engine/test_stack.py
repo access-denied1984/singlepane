@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.engine.numbered import Numbered
 from singlepane.engine import daemon, decide, run, settings, works_on
 from singlepane.engine.agent import FINISHED, UNKNOWN
 from singlepane.engine.decide import Ask, End, Step, Wait, Workflow
@@ -46,7 +47,7 @@ class World:
     unreadable: str = ""            # the blockers cannot be read: why
 
 
-class Tracker:
+class Tracker(Numbered):
     def __init__(self, w): self.w = w
 
     def task(self, number):
@@ -336,9 +337,9 @@ def test_a_cycle_is_left_out():
 
 def test_an_epic_in_the_queue_is_its_open_tasks_and_not_itself(tmp_path):
     world, engine = build(tmp_path)
-    assert works_on.queued_tasks(engine.tracker) == ([1, 2], {9: [1, 2]})
+    assert works_on.queued_tasks(engine.tracker) == ([1, 2], {'9': [1, 2]})
     world.states[1] = "closed"
-    assert works_on.queued_tasks(engine.tracker) == ([2], {9: [2]})
+    assert works_on.queued_tasks(engine.tracker) == ([2], {'9': [2]})
 
 
 def test_the_daemon_knows_the_tasks_of_an_epic_and_the_owners_order_names_the_epic(tmp_path):

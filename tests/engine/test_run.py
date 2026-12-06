@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.engine.numbered import Numbered
 from singlepane.engine import decide, providers, run, settings
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decide import Ask, End, Step, Wait
@@ -54,7 +55,7 @@ class World:
                   merge_commit="mc" if self.merged else "", commits=self.commits_in_pr)
 
 
-class Tracker:
+class Tracker(Numbered):
     def __init__(self, world): self.w = world
 
     def task(self, number):

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.engine.numbered import Numbered
 from singlepane.engine import refs, run, settings, works_on
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Comment, Facts, IncompleteRead, Pr, Task, Thread
@@ -49,7 +50,7 @@ class Host:
         return self.thread_list[pr]
 
 
-class Tracker:
+class Tracker(Numbered):
     def task(self, number): return Task(number, f"task {number}", "open", "ready", f"https://t/{number}", "")
 
 

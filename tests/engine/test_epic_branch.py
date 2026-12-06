@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.engine.numbered import Numbered
 from singlepane.engine import decide, epics, guard, run, settings, works_on
 from singlepane.engine.decide import Step, Wait, Workflow
 from singlepane.engine.journal import Journal
@@ -39,7 +40,7 @@ class Outside:
     threads: list = field(default_factory=list)     # the unresolved threads of every PR
 
 
-class Tracker:
+class Tracker(Numbered):
     def __init__(self, w): self.w = w
 
     def task(self, number):
