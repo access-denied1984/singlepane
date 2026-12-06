@@ -87,6 +87,67 @@ def redact(obj, hidden):
     return obj
 
 
+class Refused(Exception):
+    """A write `check_edit` refuses: `status` 400 or 403, `path` the TOML key it concerns (None: the whole request)."""
+
+    def __init__(self, status, path, message):
+        super().__init__(message)
+        self.status, self.path = status, path
+
+
+class Context:
+    """What `check_edit` needs: the listener the request came in by and the merge without a repository (its `web.*` settings
+    and the machine layer's keys)."""
+
+    def __init__(self, listener, loaded):
+        self.listener, self.loaded = listener, loaded
+
+
+def _machine_leaves(loaded, prefix):
+    """The segments of every leaf the machine layer sets at or under `prefix`."""
+    return [found for path, found in loaded.segments.items()
+            if found[:len(prefix)] == prefix and any(layer == settings.MACHINE for layer, _ in loaded.history.get(path, []))]
+
+
+def check_edit(context, set, reset):
+    """Raise `Refused` when the listener may not make this edit: `set` is `{key: value}`, `reset` a list of keys (TOML key text).
+    400: a key that is no TOML key or no setting, a set of a table, of a value that is none, or of a secret; 403: the listener
+    is not in `web.settings_edit`, or on the public listener an affected leaf matches a `web.public_readonly` pattern."""
+    loaded = context.loaded
+    if context.listener not in loaded.value("web.settings_edit"):
+        raise Refused(403, None, f"settings are not edited from the {context.listener} listener")
+    patterns = loaded.value("web.public_readonly")
+
+    def parsed(key):
+        try:
+            return settings.parse_key(key)
+        except ValueError:
+            raise Refused(400, key, f"{key!r} is not a TOML key") from None
+
+    def locked(key, found):
+        if context.listener == "public" and any(matches(pattern, found) for pattern in patterns):
+            raise Refused(403, key, f"{key} is read-only from the public listener")
+
+    for key, value in set.items():
+        found = parsed(key)
+        if settings.leaf_of(found) is None:
+            raise Refused(400, key, f"{key} is not a setting that holds a value" if settings.is_table(found) else f"unknown setting {key}")
+        if value is None:
+            raise Refused(400, key, f"{key} needs a value")
+        if secret(found, value):
+            raise Refused(400, key, "secrets are not set from the UI")
+        locked(key, found)
+    for key in reset:
+        found = parsed(key)
+        if settings.leaf_of(found) is not None:
+            locked(key, found)
+        elif settings.is_table(found):
+            for leaf in _machine_leaves(loaded, found):
+                locked(key, leaf)
+        else:
+            raise Refused(400, key, f"unknown setting {key}")
+
+
 def _iso(moment):
     return moment.isoformat() if moment is not None else None
 
