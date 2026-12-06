@@ -21,13 +21,21 @@ from tests.engine.test_daemon import REPOSITORY, machine  # noqa: F401  (fixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "github" / "hooks"
 SECRET = "s3cret"
-TASK1, TASK2 = f"{REPOSITORY}#1", f"{REPOSITORY}#2"
-OUR_PR, REVIEW, MENTION = f"{REPOSITORY}#pr-5", f"{REPOSITORY}#review-7", f"{REPOSITORY}#mention-issue-9"
+TASK1, TASK2 = f"{REPOSITORY}#28", f"{REPOSITORY}#31"
+OUR_PR, REVIEW, MENTION = f"{REPOSITORY}#pr-30", f"{REPOSITORY}#review-7", f"{REPOSITORY}#mention-issue-9"
+BRANCH = "feat/sp-28/sp-287-live-check-webhook-wakes"
+HEAD, OLD_HEAD = "f218b362db0420d99eb3c555f378c084e134d604", "0f86e7df82f750ae0ba1f0110ab9f84e2a3fc03b"      # the heads the recorded events name
 
 
 def delivery(event):
+    """A delivery recorded from the sandbox access-denied1984/harness-sandbox (headers as GitHub sent them, the secret and signature
+    left out); only the repository's name is the tests' (`acme/demo`). `ping` and `release` are not recordable (GitHub's own test,
+    and an event the hook is not asked for): written by hand after GitHub's documentation."""
     found = json.loads((FIXTURES / f"{event}.json").read_text())
-    return found["headers"], found["payload"]
+    payload = found["payload"]
+    if payload["repository"]["full_name"] == "access-denied1984/harness-sandbox":
+        payload["repository"]["full_name"] = "acme/demo"
+    return found["headers"], payload
 
 
 def sign(body, secret=SECRET):
@@ -39,14 +47,14 @@ def facts(head, pr=None, base="main", target="main"):
 
 
 def known_world(found):
-    """Five references the daemon knows: task 1 (PR 5, head aaa1, target main), task 2 (no PR, head bbb2, target release), our PR 5,
-    a PR to review (7, head ddd4) and a mention."""
+    """Five references the daemon knows: task 28 (PR 30, the head after the push, target main), task 31 (no PR, the older head, delivers
+    into the PR's branch), our PR 30, a PR to review (7, head ddd4) and a mention."""
     def know(text, ref, read, pr=None):
         found.add(ref, "queued")
         found.known[text].facts, found.known[text].pr = read, pr
-    know(TASK1, Ref(REPOSITORY, "task", "1"), facts("aaa1", 5), Pr(5, "open", "aaa1", "main", "feat/sp-1/x"))
-    know(TASK2, Ref(REPOSITORY, "task", "2"), facts("bbb2", None, base="release", target="release"))
-    know(OUR_PR, Ref(REPOSITORY, "pr comments", "5", "pr-"), facts("aaa1", 5))
+    know(TASK1, Ref(REPOSITORY, "task", "28"), facts(HEAD, 30), Pr(30, "open", HEAD, "main", BRANCH))
+    know(TASK2, Ref(REPOSITORY, "task", "31"), facts(OLD_HEAD, None, base=BRANCH, target=BRANCH))
+    know(OUR_PR, Ref(REPOSITORY, "pr comments", "30", "pr-"), facts(HEAD, 30))
     know(REVIEW, Ref(REPOSITORY, "pr review", "7", "review-"), facts("ddd4", 7))
     know(MENTION, Ref(REPOSITORY, "mention", "issue-9", "mention-"), facts(None))
     found.woken.clear()
@@ -102,15 +110,16 @@ def test_the_webhook_settings_have_their_shipped_values(tmp_path, monkeypatch):
 
 def test_each_event_names_what_it_concerns():
     names = lambda event: webhooks.concerns(event, delivery(event)[1])
-    assert names("issues").tasks == (1,)
-    assert names("sub_issues").tasks == (1, 2)
+    assert names("issues").tasks == (31,)
+    assert names("sub_issues").tasks == (22, 31)
     comment = names("issue_comment")
-    assert comment.tasks == (5,) and comment.prs == (5,) and comment.discover
+    assert comment.tasks == (30,) and comment.prs == (30,) and comment.discover
     for event in ("pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread"):
-        assert names(event).prs == (5,) and names(event).branches == ("feat/sp-1/x",), event
-    for event in ("check_run", "check_suite", "status"):
-        assert names(event).heads == ("bbb2",), event
-    assert names("push").targets == ("release",)
+        assert names(event).prs == (30,) and names(event).branches == (BRANCH,), event
+    for event in ("check_run", "check_suite"):
+        assert names(event).heads == (HEAD,), event
+    assert names("status").heads == (OLD_HEAD,)
+    assert names("push").targets == (BRANCH,)
     assert names("release").poll is True                # unknown: one poll of the repository
     assert names("ping").poll is False                  # GitHub's own test of the hook: nothing to read
 
@@ -118,15 +127,15 @@ def test_each_event_names_what_it_concerns():
 # ---- the wake: exactly the references it concerns
 
 @pytest.mark.parametrize("event, expected", [
-    ("issues", {TASK1}),
-    ("sub_issues", {TASK1, TASK2}),
+    ("issues", {TASK2}),
+    ("sub_issues", {TASK2}),
     ("issue_comment", {TASK1, OUR_PR}),
     ("pull_request", {TASK1, OUR_PR}),
     ("pull_request_review", {TASK1, OUR_PR}),
     ("pull_request_review_comment", {TASK1, OUR_PR}),
     ("pull_request_review_thread", {TASK1, OUR_PR}),
-    ("check_run", {TASK2}),
-    ("check_suite", {TASK2}),
+    ("check_run", {TASK1, OUR_PR}),
+    ("check_suite", {TASK1, OUR_PR}),
     ("status", {TASK2}),
     ("push", {TASK2}),
 ])
@@ -141,7 +150,7 @@ def test_an_unknown_event_is_one_poll_of_that_repository_and_wakes_no_reference(
 
 
 def test_an_ended_reference_is_not_woken(hooked):
-    hooked.known[TASK1].ended = True
+    hooked.known[TASK2].ended = True
     assert woken_by(hooked, "issues") == set()
 
 
@@ -157,13 +166,13 @@ def test_every_wake_goes_to_the_event_log(hooked):
     woken_by(hooked, "sub_issues")
     log = events.Log(hooked.state, 100).after(0)
     wakes = [e for e in log if e["kind"] == "webhook"]
-    assert sorted(e["ref"] for e in wakes) == [TASK1, TASK2]
+    assert sorted(e["ref"] for e in wakes) == [TASK2]
     assert {e["event"] for e in wakes} == {"sub_issues"}
     assert {e["delivery"] for e in wakes} == {delivery("sub_issues")[0]["X-GitHub-Delivery"]}
 
 
 def test_a_redelivery_wakes_nothing_twice(hooked):
-    assert woken_by(hooked, "issues") == {TASK1}
+    assert woken_by(hooked, "issues") == {TASK2}
     hooked.woken.clear()
     headers, payload = delivery("issues")
     assert not hooked.receive("issues", headers["X-GitHub-Delivery"], payload)
@@ -187,6 +196,13 @@ def test_a_new_task_found_by_the_hook_is_known_and_woken(hooked, machine):  # no
     hooked.receive("issues", headers["X-GitHub-Delivery"], payload)
     hooked.read_hooks()
     assert f"{REPOSITORY}#3" in hooked.woken
+
+
+def test_a_failed_read_of_the_sources_does_not_drop_the_wake_of_the_known_references(hooked):
+    def fail(repository, engine):
+        raise OSError("GET /issues: HTTP 502")
+    hooked.discover = fail
+    assert woken_by(hooked, "issue_comment") == {TASK1, OUR_PR}      # the references the comment concerns still wake
 
 
 # ---- the route
@@ -406,3 +422,12 @@ def test_the_first_tick_is_a_full_poll_and_so_is_the_first_after_the_machine_sle
     machine.time += 100
     found.tick()
     assert len(found.polls) == 2
+
+
+def test_a_hook_that_github_lists_with_the_events_in_its_own_order_is_current(host):
+    webhooks.on(host.http, "acme/demo", URL, SECRET)
+    host.rows[0]["events"] = sorted(webhooks.HOOK_EVENTS, reverse=True)      # the order GitHub answers in is not the order sent
+    host.calls.clear()
+    assert webhooks.on(host.http, "acme/demo", URL, SECRET) == "unchanged"
+    assert [c for c in host.calls if c[0] != "GET"] == []
+    assert webhooks.status(host.http, "acme/demo", URL)["current"] is True

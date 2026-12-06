@@ -603,13 +603,18 @@ class Daemon:
             if reading:
                 self.poll_repository(repository, engine)
             return
-        news = self.discover(repository, engine)[0] if found.discover and reading else {}
+        news = {}
+        if found.discover and reading:
+            try:
+                news = self.discover(repository, engine)[0]
+            except Exception as error:      # the sources failing must not drop the wake of the references the delivery names
+                self.log(f"engine: {repository}: the webhook {event} {delivery}: the sources were not read: {error}")
         for reference, known in list(self.known.items()):
             if known.repository != repository or known.ended:
                 continue
             works_on = loaded.workflow_value(repository, known.ref.workflow, "works_on")
             if news.get(reference) or webhooks.matches(found, works_on, known):
-                known.quiet, known.read_at = False, 0.0         # its facts are read again at the next poll
+                known.quiet, known.read_at = False, 0.0         # its entry is not taken as resting at the next poll; the woken step reads fresh facts itself
                 self.wake(reference, f"webhook {event}")
                 self.record_wake(repository, reference, event, delivery, "woken")
 

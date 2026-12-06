@@ -200,7 +200,7 @@ def body_of(url, key, events=HOOK_EVENTS):
 
 def current(row, url):
     config = row.get("config") or {}
-    return bool(row.get("active")) and list(row.get("events") or []) == list(HOOK_EVENTS) and config.get("content_type") == "json" \
+    return bool(row.get("active")) and set(row.get("events") or []) == set(HOOK_EVENTS) and config.get("content_type") == "json" \
         and config.get("insecure_ssl", "0") in ("0", 0) and config.get("url") == url
 
 
