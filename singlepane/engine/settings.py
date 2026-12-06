@@ -485,8 +485,10 @@ def settings_repo(machine_file):
 
 
 class Settings:
-    def __init__(self, values, files, repo, segments=None):
+    def __init__(self, values, files, repo, segments=None, history=None):
         self.values = values        # {path: (value, layer)}
+        self.history = history if history is not None else {path: [(layer, value)] for path, (value, layer) in values.items()}
+        # {path: [(layer, value), ...]}: what every layer set, the lowest first; `values` keeps the last
         self.files = files          # {layer: the file}
         self.repo = repo
         self.segments = segments if segments is not None else {path: tuple(path.split(".")) for path in values}
@@ -774,7 +776,7 @@ def load(repository=None, machine_file=None, machine_text=None):
     if repository and repo is not None:
         layers.append((REPOSITORY, repo / REPOSITORY_FOLDER / f"{repository}.toml"))
     layers.append((MACHINE, engine_file(machine_file)))
-    values, files, segments = {}, {}, {}
+    values, files, segments, history = {}, {}, {}, {}
     for layer, file in layers:
         files[layer] = file
         if layer == MACHINE and machine_text is not None:
@@ -788,7 +790,8 @@ def load(repository=None, machine_file=None, machine_text=None):
             continue
         for path, value in flatten(table, SPEC, layer, file, segments=segments).items():
             values[path] = (value, layer)
-    found = Settings(values, files, repo, segments)
+            history.setdefault(path, []).append((layer, value))
+    found = Settings(values, files, repo, segments, history)
     found.check()
     return found
 

@@ -11,6 +11,7 @@ import hmac
 import json
 import mimetypes
 import os
+import re
 import secrets
 import threading
 import logging
@@ -21,7 +22,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, telegram_auth
+from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, settings_view, telegram_auth
 from .journal import Journal
 
 LOCAL, PUBLIC = "local", "public"
@@ -293,7 +294,24 @@ def put_queue(server, query, headers, body):
     return status, found
 
 
-ROUTES.update({("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+def get_settings(server, query, headers, body):
+    """`GET /api/settings?repository=` (C4): the settings with their layers, the provider and role state; no secret in it. The
+    listener the request came in by is `headers[":listener"]`, set by `route`."""
+    hidden = settings_view.secrets([server.loaded])
+    try:
+        found = settings_view.view(server.daemon.machine_file, query.get("repository") or None,
+                                   headers.get(":listener", LOCAL))
+    except settings_view.UnknownRepository as error:
+        return 404, {"error": str(error)}
+    except settings.SettingsError as error:
+        return 400, settings_view.redact({"path": error.path, "error": str(error), "repository": error.repository}, hidden)
+    except Exception as error:      # nothing of it is echoed: its text may quote a value
+        logging.getLogger(__name__).error("settings: %s: %s", type(error).__name__, settings_view.redact(str(error), hidden))
+        return 500, {"error": "internal error"}
+    return 200, found
+
+
+ROUTES.update({("GET", "/api/settings"): get_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue})
 
 
@@ -363,6 +381,7 @@ def route(listener, method, path, query, headers, body):
     server = ACTIVE
     if server is None:
         return reply(503, {"error": "api server not running"})
+    headers = {**headers, ":listener": listener}        # whatever a client sent under this name is overwritten
     if listener == LOCAL:
         port = server.local_port
         if headers.get("host") not in (f"{HOST}:{port}", f"localhost:{port}"):
@@ -384,8 +403,15 @@ def route(listener, method, path, query, headers, body):
     return dispatch(server, method, path, query, headers, body)
 
 
+NAMED = re.compile(r"/api/roles/([^/]+)/instruction")      # the routes with a name in the path: ROUTES holds them under `{name}`
+
+
 def dispatch(server, method, path, query, headers, body):
     handler = ROUTES.get((method, path))
+    named = NAMED.fullmatch(path) if method in ("PUT", "GET", "DELETE") else None
+    if handler is None and named:
+        handler = ROUTES.get((method, "/api/roles/{name}/instruction"))
+        headers = {**headers, ":name": unquote(named.group(1))}
     if handler is None:
         return reply(404, {"error": "not found"})
     status, found = handler(server, query, headers, body)
