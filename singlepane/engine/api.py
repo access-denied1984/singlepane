@@ -89,7 +89,7 @@ def health(server):
     loaded = server.loaded
     telegram = notify.status(loaded)
     return reply(200, {"ok": True, "version": version(), "at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                       "telegram": telegram})
+                       "telegram": telegram, "list_refresh": loaded.value("api.list_refresh")})
 
 
 class UnknownRepository(LookupError):
@@ -112,7 +112,7 @@ def locate(server, text):
 def get_tasks(server, query, headers, body):
     from . import daemon        # the daemon imports this module
     daemon_ = server.daemon
-    rows = daemon.task_rows(server.loaded, daemon_.engines(), daemon_.state)
+    rows = daemon.task_rows(server.loaded, daemon_.engines(), daemon_.state, daemon_.facts())
     return 200, [api_json.task(row) for row in rows]
 
 
@@ -136,12 +136,12 @@ def get_task(server, query, headers, body):
 
 
 def get_inbox(server, query, headers, body):
-    return 200, api_json.items(server.daemon.state, server.daemon.engines().get)
+    return 200, api_json.items(server.daemon.state, server.daemon.engines().get, server.daemon.facts().get)
 
 
 def get_queue(server, query, headers, body):
     from . import daemon
-    rows = daemon.task_rows(server.loaded, server.daemon.engines(), server.daemon.state)
+    rows = daemon.task_rows(server.loaded, server.daemon.engines(), server.daemon.state, server.daemon.facts())
     return 200, api_json.queue(server.loaded, rows)
 
 
@@ -180,7 +180,7 @@ def post_answer_tap(server, query, headers, body):
         return 200, {"text": "not allowed"}
     daemon = server.daemon
     qid = daemon.sent.qid(short)
-    item = next((one for one in api_json.items(daemon.state, daemon.engines().get) if one["qid"] == qid), None)
+    item = next((one for one in api_json.items(daemon.state, daemon.engines().get, daemon.facts().get) if one["qid"] == qid), None)
     if item is None or not 0 <= k < len(item["options"]):
         return 200, {"text": "already answered"}
     try:
@@ -225,29 +225,41 @@ def get_chat(server, query, headers, body):
         return 404, {"error": "no such message"}
 
 
-def get_report(server, query, headers, body):
-    """`GET /api/report?week=YYYY-Www`: the week's merges, ends, rounds and owner answers from the journals (default: this week)."""
+def weekly(loaded, state, facts, week=None):
+    """`(status, ReportJson)` of ISO week `week` (default: this one) from the journals under `state`; the PR of a merge that did not
+    journal its URL is the one in `facts` (`{reference: store.Entry}`), never asked of the code host."""
     tz = datetime.now().astimezone().tzinfo
-    name = query.get("week") or report.week_of(datetime.now(tz))
-    engines = server.daemon.engines()
-    state = server.daemon.state
+    name = week or report.week_of(datetime.now(tz))
     by_ref = {f"{repository}#{name}": Journal(repository, name, state).read() for repository, name in Journal.all(state)}
 
     def pr_of(reference):
-        """The URL of the task's PR from the code host; None (logged) when the task, branch or PR cannot be read."""
-        try:
-            ref = api_json.parse_ref(server.loaded, reference)
-            engine = engines[ref.repository]
-            pull = run.pr_of(engine, ref, engine.git.branch(engine.tracker.task(inbox.task_number(ref))), server.loaded)
-            return pull.url if pull is not None and pull.url else None
-        except Exception as error:
-            logging.getLogger(__name__).warning("report: no PR for %s: %s", reference, error)
-            return None
+        """The URL of the task's PR as the daemon last read it; None when it has none or was not read."""
+        entry = facts.get(reference)
+        return entry.pr.url if entry is not None and entry.pr is not None and entry.pr.url else None
 
     try:
-        return 200, report.week(by_ref, name, tz, pr_of, roles=list(server.loaded.names("roles")))
+        return 200, report.week(by_ref, name, tz, pr_of, roles=list(loaded.names("roles")))
     except ValueError as error:
         return 400, {"error": str(error)}
+
+
+def get_report(server, query, headers, body):
+    """`GET /api/report?week=YYYY-Www`: the week's merges, ends, rounds and owner answers from the journals (default: this week)."""
+    return weekly(server.loaded, server.daemon.state, server.daemon.facts(), query.get("week"))
+
+
+def ask_local(loaded, path):
+    """The JSON the running daemon's local listener answers to `GET path` (the bearer token of this machine); OSError when it does not."""
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(f"http://{HOST}:{loaded.value('api.port')}{path}", headers={"Authorization": f"Bearer {token(loaded)}"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        raise OSError(f"the daemon answered {error.code} to {path}") from None
+    except ValueError as error:
+        raise OSError(f"the daemon's answer to {path} is not JSON: {error}") from None
 
 
 def put_queue(server, query, headers, body):

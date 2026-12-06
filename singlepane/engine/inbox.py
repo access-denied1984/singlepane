@@ -19,6 +19,7 @@ from . import agents, api_json, refs, run
 from .decide import PER, begun, current_round, last_ended
 from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY, STOP
 from .journal import NOTICES, Journal
+from .store import NOT_READ
 
 
 class AnswerError(Exception):
@@ -77,11 +78,30 @@ def open_notice(entries):
     return None
 
 
-def notice_item(engine, ref, entries):
+def facts_of(engine, ref, entries, read):
+    """`(facts, PR)` of `ref`: read from the host, or with `read(reference)` (its stored `store.Entry`, None when it has none) from what
+    the daemon read last: `(None, None)` when that is nothing yet. A closed task has no PR asked for."""
+    if read is None:
+        facts = run.read(engine, ref, entries)
+        return facts, None if facts.closed else run.pr_of(engine, ref, run.works_on_of(engine, ref).branch(engine, facts))
+    entry = read(ref.text())
+    return (entry.facts, entry.pr) if entry is not None else (None, None)
+
+
+def notice_item(engine, ref, entries, read=None):
     """The inbox row of a notice: what the reference waits for, no options; None when its task is closed."""
     notice = open_notice(entries)
-    facts = run.read(engine, ref, entries) if notice else None
-    if facts is None or facts.closed:
+    if notice is None:
+        return None
+    if read is None:
+        facts = run.read(engine, ref, entries)
+    else:
+        entry = read(ref.text())
+        facts = entry.facts if entry is not None else None
+        if facts is None:
+            return Item(ref.text(), ref.id, f"{ref.name()} ({NOT_READ})", notice["notice"], [], None, "", notice.get("head"), ref.workflow,
+                        api_json.number_of(engine.loaded, ref))
+    if facts.closed:
         return None
     return Item(ref.text(), ref.id, facts.title, notice["notice"], [], None, "", notice.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
 
@@ -156,31 +176,34 @@ def journal_of(engine, ref):
     return Journal(ref.repository, ref.name(), engine.state)
 
 
-def item_of(engine, ref, entries):
+def item_of(engine, ref, entries, read=None):
+    """The entry of an open question; with `read` (see `facts_of`) nothing is read from the tracker or the code host."""
     asked = open_ask(entries)
     if asked is None:
         return None
     if refs.idle(engine.loaded, engine.repository, ref, entries):       # not stepped: nothing is read from the code host for it
         return Item(ref.text(), ref.id, ref.name(), asked["asked"], options_of(engine, ref, asked), None,
                     asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
-    facts = run.read(engine, ref, entries)
+    facts, pr = facts_of(engine, ref, entries, read)
+    if facts is None:
+        return Item(ref.text(), ref.id, f"{ref.name()} ({NOT_READ})", asked["asked"], options_of(engine, ref, asked), None,
+                    asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
     if facts.closed:
         return None
-    branch = run.works_on_of(engine, ref).branch(engine, facts)
-    pr = run.pr_of(engine, ref, branch)
     return Item(ref.text(), ref.id, facts.title, asked["asked"],
                 options_of(engine, ref, asked), pr.url if pr else None, asked.get("shows") or last_output(engine, entries),
                 asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref),
                 *((facts.mention.author, facts.mention.body, facts.mention.url) if facts.mention else ()))
 
 
-def find(engine, ref):
+def find(engine, ref, read=None):
     """The inbox entry of reference `ref`, or None when nothing is asked of the owner."""
-    return item_of(engine, ref, journal_of(engine, ref).read())
+    return item_of(engine, ref, journal_of(engine, ref).read(), read)
 
 
-def listing(state, engine_of):
-    """Every entry of the journals under `state`; `engine_of(repository)` is the repository's engine (None: skip it)."""
+def listing(state, engine_of, read=None):
+    """Every entry of the journals under `state`; `engine_of(repository)` is the repository's engine (None: skip it). `read(reference)`
+    is the stored `Entry` of a reference: the facts and the PR are taken from it and the host is not asked."""
     items = []
     for repository, name in Journal.all(state, notices=True):
         entries = Journal(repository, name, state).read()
@@ -199,7 +222,7 @@ def listing(state, engine_of):
                     ref = refs.of_name(engine.loaded, repository, name)
                 except ValueError:
                     continue
-                if item := notice_item(engine, ref, entries):
+                if item := notice_item(engine, ref, entries, read):
                     items.append(item)
             continue
         if not asked:
@@ -214,7 +237,7 @@ def listing(state, engine_of):
             ref = refs.of_name(engine.loaded, repository, name)
         except ValueError:      # a journal no workflow of the settings names: nothing to ask
             continue
-        if item := find(engine, ref):
+        if item := find(engine, ref, read):
             items.append(item)
     return items
 
