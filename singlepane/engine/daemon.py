@@ -55,7 +55,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import api, api_json, chat, events, funnel, inbox, notify, refs, run, settings, watch
+from . import api, api_json, chat, events, funnel, inbox, notify, refs, run, settings, store, watch
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
@@ -248,6 +248,8 @@ class Known:
     version: str = ""               # the mark of change the source gave it at the last poll (a PR's update time): a new one is read at once, even when quiet
     held: tuple = ()                # what held it back (`facts.blocked`) at the poll's last read
     retry: bool = False             # try again at the next poll (a failure, or a wait that nothing outside will end)
+    facts: object = None            # the facts of that read (`ports.Facts`): what the lists and reports show; None before the first read
+    pr: object = None               # the open PR of the reference's branch at that read (`ports.Pr`), None when it has none
 
     @property
     def repository(self):
@@ -284,6 +286,8 @@ class Daemon:
         self.sent = notify.Sent(state)
         self.inbox_changed = True       # a journal changed (or the daemon just started): the open questions are looked at again
         self.polled = False
+        self.stored = store.load(state)         # reference -> `store.Entry`: what the last daemon read, shown until this one reads it again
+        self.written = dict(self.stored)        # what facts.json holds
 
     # settings
 
@@ -348,6 +352,9 @@ class Daemon:
         reference = ref.text()
         if reference not in self.known:
             self.known[reference] = Known(ref)
+            if (before := self.stored.get(reference)) is not None and before.facts is not None:    # a restart: the lists keep what was read before it
+                self.known[reference].facts, self.known[reference].pr, self.known[reference].read_at = before.facts, before.pr, before.read_at
+                self.known[reference].held = before.facts.blocked
             self.sequence[reference] = next(self.discovered)
             self.wake(reference, why)
         return self.known[reference]
@@ -434,6 +441,26 @@ class Daemon:
                 self.poll_repository(repository, engine)
             except Exception as error:      # a tracker may fail in any way: the others are still read
                 self.log(f"engine: {repository}: the poll failed: {error}")
+        self.save_facts()
+
+    def facts(self):
+        """`{reference: store.Entry}` of what is known of each reference: this daemon's reads over the file's. Nothing is read."""
+        found = {}
+        for reference, known in sorted(list(self.known.items()), key=lambda one: self.sequence.get(one[0], 0)):
+            before = self.stored.get(reference)
+            found[reference] = before if known.facts is None and before is not None else store.Entry(known.facts, known.pr, known.read_at)
+        return {**found, **{reference: entry for reference, entry in self.stored.items() if reference not in found}}
+
+    def save_facts(self):
+        """The file `<state>/daemon/facts.json`, after each poll (atomically): a restart or a CLI without a daemon lists from it."""
+        found = self.facts()
+        if found == self.written:
+            return
+        try:
+            store.save(self.state, found)
+            self.written = found
+        except OSError as error:
+            self.log(f"engine: facts.json was not written: {error}")
 
     def poll_repository(self, repository, engine):
         found = find(engine, create=True)
@@ -485,9 +512,18 @@ class Daemon:
         fingerprint = run.works_on_of(engine, known.ref).fingerprint(facts)
         before, known.fingerprint = known.fingerprint, fingerprint
         known.read_at = self.clock()
+        known.facts, known.pr = facts, self.pr_of(engine, known, facts)
         known.held = facts.blocked
         known.quiet = before == fingerprint or before is None
         return before is not None and before != fingerprint
+
+    def pr_of(self, engine, known, facts):
+        """The PR of the reference's branch, read with its facts; the last one stays when the host cannot be asked now."""
+        try:
+            return run.pr_of(engine, known.ref, run.works_on_of(engine, known.ref).branch(engine, facts))
+        except Exception as error:
+            self.log(f"engine: {known.ref.text()}: no PR read: {error}")
+            return known.pr
 
     def read_wakes(self):
         for reference in take_wakes(self.state):
@@ -757,7 +793,7 @@ class Daemon:
             return              # not connected: inbox_changed stays, the next tick tries again
         self.inbox_changed = False
         try:
-            notify.run(self.loaded, self.notifier, self.sent, api_json.items(self.state, self.engines().get), self.now(),
+            notify.run(self.loaded, self.notifier, self.sent, api_json.items(self.state, self.engines().get, self.facts().get), self.now(),
                        self.log, self.still_open)
         except (NotifyError, OSError) as error:
             self.log(f"engine: notifications: {error}")
@@ -880,11 +916,19 @@ def step_of(engine, ref, entries, facts=None):
     return ("asks: " if isinstance(decision, Ask) else "waits: ") + decision.step
 
 
-def task_rows(loaded, engines, state):
-    """A row for each task of the trackers' queues and the journals that is not closed, in the owner's order."""
+def task_rows(loaded, engines, state, facts):
+    """A row for each task of `facts` (`{reference: store.Entry}`, the daemon's) and of the journals that is not closed, in the owner's
+    order. Nothing is read from the tracker or the code host: a reference with no stored read shows `not read yet`."""
     found = {}
     for repository, engine in engines.items():
-        wanted = [ref for ref, _ in find(engine, create=False)]
+        wanted = []
+        for reference in facts:
+            try:
+                ref = refs.parse(loaded, reference)
+            except ValueError:
+                continue
+            if ref.repository == repository:
+                wanted.append(ref)
         for name in (n for r, n in Journal.all(state) if r == repository):
             try:
                 ref = refs.of_name(loaded, repository, name)
@@ -894,17 +938,21 @@ def task_rows(loaded, engines, state):
                 wanted.append(ref)
         for ref in wanted:
             entries = Journal(repository, ref.name(), engine.state).read()
-            facts = run.read(engine, ref, entries)
-            if facts.closed:
+            entry = facts.get(ref.text())
+            known = entry.facts if entry is not None else None
+            if known is not None and known.closed:
                 continue
-            branch = run.works_on_of(engine, ref).branch(engine, facts)
-            pr = run.pr_of(engine, ref, branch)
             asked = inbox.open_ask(entries)
             state_name = ("running" if agent_running(engine, entries) else "asks the owner" if inbox.held(asked)
                           else "waiting" if entries else "queued")
+            if known is None:
+                title, step, pr = ref.name(), store.NOT_READ, "none"
+            else:
+                pull = entry.pr
+                title, step, pr = known.title, step_of(engine, ref, entries, known), pull.url if pull else "none"
             found[ref.text()] = (bool(entries), Row(
-                ref.text(), facts.title, step_of(engine, ref, entries, facts), state_name, at_text(entries),
-                inbox.last_output(engine, entries), pr.url if pr else "none", ref.workflow, ref.id, api_json.number_of(loaded, ref)))
+                ref.text(), title, step, state_name, at_text(entries),
+                inbox.last_output(engine, entries), pr, ref.workflow, ref.id, api_json.number_of(loaded, ref)))
     place = rank(loaded.value("queue.order"), list(found))
     return [found[r][1] for r in sorted(found, key=lambda r: (not found[r][0], place[r]))]
 

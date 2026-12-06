@@ -49,12 +49,13 @@ def queue(loaded, rows):
             "order": [row.reference for row in rows], "tasks": [task(row) for row in rows]}
 
 
-def items(state, engine_of):
-    """The `ItemJson`s of every open question of a task under `state` (`engine_of(repository)`: its engine, None to skip)."""
+def items(state, engine_of, read=None):
+    """The `ItemJson`s of every open question of a task under `state` (`engine_of(repository)`: its engine, None to skip;
+    `read(reference)`: its stored `Entry`, so that nothing is read from the host)."""
     from . import inbox         # the inbox imports run, which is no business of the shapes above
     from .journal import NOTICES, Journal
     out = []
-    for found in inbox.listing(state, engine_of):
+    for found in inbox.listing(state, engine_of, read):
         if found.id == NOTICES:     # the daemon's own notice: nothing to answer
             continue
         repository = found.reference.rpartition("#")[0]

@@ -273,6 +273,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "list_refresh": {
+          "type": "integer",
+          "minimum": 1
+        },
         "events_keep": {
           "type": "integer",
           "minimum": 100

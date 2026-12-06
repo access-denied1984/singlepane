@@ -764,10 +764,10 @@ def test_what_the_owner_reads_and_answers_asks_no_code_host(tmp_path, monkeypatc
     repo, git, outside, engine = local(tmp_path, monkeypatch, world, text=LOCAL.replace('"task local", "pr comments", "pr review", "mention"', '"task local"'))
     engine.tracker.queue_candidates = lambda: [engine.tracker.task(7)]
     to_the_yes(tmp_path, engine)
-    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"demo": engine}, state=engine.state), loaded=engine.loaded)
+    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"demo": engine}, state=engine.state, facts=dict), loaded=engine.loaded)
     shown = inbox.listing(engine.state, lambda repository: engine)
     assert [(i.reference, i.step, i.pr) for i in shown] == [("demo#7", "owner yes on merge", None)]
-    assert [(row.reference, row.pr) for row in daemon.task_rows(engine.loaded, {"demo": engine}, engine.state)] == [("demo#7", "none")]
+    assert [(row.reference, row.pr) for row in daemon.task_rows(engine.loaded, {"demo": engine}, engine.state, {})] == [("demo#7", "none")]
     status, detail = api.get_task(server, {"ref": "demo#7"}, {}, b"")
     assert status == 200 and detail["pr"] is None
     assert api.get_tasks(server, {}, {}, b"")[0] == 200 and api.get_inbox(server, {}, {}, b"")[0] == 200

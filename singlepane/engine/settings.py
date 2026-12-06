@@ -128,6 +128,7 @@ SPEC = Table({
         "keepalive": Leaf("int", minimum=1),                                 # seconds between two `: keepalive` comments on an event stream
         "watch_interval": Leaf("int", minimum=1),                            # seconds between two looks at the journals for the event log
         "edit_retries": Leaf("int", minimum=1),                              # times `PUT /api/queue` re-reads engine.toml when it changed under it before it answers 409
+        "list_refresh": Leaf("int", minimum=1),                              # seconds: the page re-reads its lists (tasks, inbox, queue, report) at most this often
         "events_keep": Leaf("int", minimum=100),                             # lines kept in the event log (`events.jsonl`)
         "session_ttl": Leaf("int", minimum=60),                              # seconds a public-listener session lives (in memory; a daemon restart ends them)
     }),
