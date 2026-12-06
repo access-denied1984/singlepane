@@ -2048,30 +2048,6 @@ def engine_of(args):
     return engine_run.connect(loaded, ref.repository), ref
 
 
-def run_engine_inbox(args):
-    """`engine inbox`: what the engine asks of the owner, from the journals and the facts."""
-    from .engine import inbox, journal, settings
-    from .ports.tracker import TrackerError
-    engines = {}
-
-    def engine_of_repository(repository):
-        if repository not in engines:
-            try:
-                from .engine import run as engine_run
-                engines[repository] = engine_run.connect(settings.load(repository, args.config), repository)
-            except (settings.SettingsError, TrackerError, OSError, ValueError) as error:
-                print(f"engine: {repository}: {error}", file=sys.stderr)
-                engines[repository] = None
-        return engines[repository]
-    try:
-        items = inbox.listing(journal.state_root(), engine_of_repository)
-    except (TrackerError, OSError, ValueError) as error:
-        print(f"engine: {error}", file=sys.stderr)
-        return 1
-    print("\n".join(inbox.render(items)) if items else "the inbox is empty")
-    return 0
-
-
 def run_engine_answer(args):
     """`engine answer <reference> <option> [text]`: the owner's answer to the question of the reference, then one step."""
     from .engine import inbox, run as engine_run, settings
@@ -2200,17 +2176,64 @@ def run_engine_setup(args):
     return 0
 
 
-def run_engine_tasks(args):
-    """`engine queue` and `engine tasks`: the tasks of the queue and of the journals, read from the trackers and journals."""
-    from .engine import daemon, journal, settings
+def run_engine_lists(args):
+    """`engine tasks|queue|inbox|report`: the running daemon's local API answers; with none (or none that answers), the lists are built
+    from the journals and `<state>/daemon/facts.json` (with the time of the last read). Neither asks the tracker or the code host."""
+    from .engine import api, daemon, inbox, journal, settings, store
+    from .engine import run as engine_run
+    from .engine.daemon import Row
     from .ports.tracker import TrackerError
     try:
         found = daemon.Daemon(args.config, log=lambda text: print(text, file=sys.stderr))
-        rows = daemon.task_rows(found.loaded, found.engines(), found.state)
+        asked = None
+        if daemon.running(found.state):
+            path = {"tasks": "/api/tasks", "queue": "/api/queue", "inbox": "/api/inbox",
+                    "report": "/api/report" + (f"?week={week}" if (week := getattr(args, "week", None)) else "")}[args.action]
+            try:
+                asked = api.ask_local(found.loaded, path)
+            except OSError as error:
+                print(f"engine: the daemon is running but does not answer ({error}): listing from the files", file=sys.stderr)
+        if asked is not None:
+            tasks = lambda rows: [Row(r["ref"], r["title"], r["step"], r["state"], r["since"] or "", r["last_output"] or "", r["pr"] or "none",
+                                      r["workflow"], r["id"], r["number"]) for r in rows]
+            if args.action == "tasks":
+                lines = daemon.render_tasks(tasks(asked))
+            elif args.action == "queue":
+                lines = daemon.render_queue(found.loaded, tasks(asked["tasks"]))
+            elif args.action == "inbox":
+                lines = inbox.render([inbox.Item(i["ref"], i["id"], i["title"], i["step"], i["options"], i["pr"], i["output"] or "", i["head"],
+                                                 i["workflow"], i["number"]) for i in asked]) or ["the inbox is empty"]
+            else:
+                lines = json.dumps(asked, indent=2).splitlines()
+        else:
+            state = found.state if found.state is not None else journal.state_root()
+            facts = store.load(state)
+            lines = [f"last read: {store.read_time(facts)} (from {store.path_of(state)}; no daemon answers)"]
+            if args.action in ("tasks", "queue"):
+                rows = daemon.task_rows(found.loaded, found.engines(), state, facts)
+                lines += daemon.render_queue(found.loaded, rows) if args.action == "queue" else daemon.render_tasks(rows)
+            elif args.action == "inbox":
+                engines = {}
+
+                def engine_of_repository(repository):
+                    if repository not in engines:
+                        try:
+                            engines[repository] = engine_run.connect(settings.load(repository, args.config), repository)
+                        except (settings.SettingsError, TrackerError, OSError, ValueError) as error:
+                            print(f"engine: {repository}: {error}", file=sys.stderr)
+                            engines[repository] = None
+                    return engines[repository]
+                lines += inbox.render(inbox.listing(state, engine_of_repository, facts.get)) or ["the inbox is empty"]
+            else:
+                status, body = api.weekly(found.loaded, state, facts, getattr(args, "week", None))
+                if status != 200:
+                    print(f"engine: {body['error']}", file=sys.stderr)
+                    return 1
+                lines += json.dumps(body, indent=2).splitlines()
     except (settings.SettingsError, TrackerError, OSError, ValueError) as error:
         print(f"engine: {error}", file=sys.stderr)
         return 1
-    print("\n".join(daemon.render_queue(found.loaded, rows) if args.action == "queue" else daemon.render_tasks(rows)))
+    print("\n".join(lines))
     return 0
 
 
@@ -2224,8 +2247,6 @@ def run_engine_command(args):
             return run_engine_tracker(args)
         if args.action == "step":
             return run_engine_step(args)
-        if args.action == "inbox":
-            return run_engine_inbox(args)
         if args.action == "daemon":
             return run_engine_daemon(args)
         if args.action == "install":
@@ -2236,8 +2257,8 @@ def run_engine_command(args):
             return run_engine_funnel(args)
         if args.action == "setup":
             return run_engine_setup(args)
-        if args.action in ("queue", "tasks"):
-            return run_engine_tasks(args)
+        if args.action in ("queue", "tasks", "inbox", "report"):
+            return run_engine_lists(args)
         if args.action == "answer":
             return run_engine_answer(args)
         if args.action == "chat":
@@ -2446,6 +2467,7 @@ def run(argv=None):
     eng_actions.add_parser("queue", help="the queue: mode, parallel and the tasks in the owner's order")
     eng_actions.add_parser("tasks", help="each task: its step, since when, the last agent output, its PR")
     eng_actions.add_parser("inbox", help="what the engine asks of the owner: task, step, question, options, PR, last output")
+    eng_actions.add_parser("report", help="the week's merges, ends, rounds and owner answers").add_argument("--week", default=None, help="YYYY-Www (default: this week)")
     eng_answer = eng_actions.add_parser("answer", help="answer a task's question, then run one step of it")
     eng_answer.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_answer.add_argument("option")

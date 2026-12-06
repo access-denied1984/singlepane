@@ -64,16 +64,16 @@ def test_queue_lists_the_rows_in_order():
 
 
 def test_unknown_repository_404(tmp_path):
-    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {}, state=tmp_path), loaded=None)
+    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {}, state=tmp_path, facts=dict), loaded=None)
     status, body = api.ROUTES[("GET", "/api/task")](server, {"ref": "nope#1"}, {}, b"")
     assert status == 404
     assert api.ROUTES[("GET", "/api/task")](server, {"ref": "bad"}, {}, b"")[0] == 400
 
 
 def test_routes_are_registered_and_json_serializable(tmp_path, monkeypatch):
-    monkeypatch.setattr(daemon, "task_rows", lambda loaded, engines, state: [row(pr="none")])
+    monkeypatch.setattr(daemon, "task_rows", lambda loaded, engines, state, facts: [row(pr="none")])
     loaded = SimpleNamespace(value={"queue.mode": "always", "queue.parallel": 2}.get)
-    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {}, state=tmp_path), loaded=loaded)
+    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {}, state=tmp_path, facts=dict), loaded=loaded)
     status, found = api.ROUTES[("GET", "/api/tasks")](server, {}, {}, b"")
     assert status == 200 and json.dumps(found) and found[0]["pr"] is None
     assert api.ROUTES[("GET", "/api/queue")](server, {}, {}, b"")[1]["order"] == ["a/b#5"]
@@ -83,7 +83,7 @@ def test_routes_are_registered_and_json_serializable(tmp_path, monkeypatch):
 def test_a_task_reference_answers_with_its_workflow_id_and_number(tmp_path, monkeypatch):
     engine = engine_of(tmp_path, monkeypatch)
     Journal("a/b", "12", tmp_path).append({"step": "worker", "result": "done"})
-    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"a/b": engine}, state=tmp_path), loaded=LOADED)
+    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"a/b": engine}, state=tmp_path, facts=dict), loaded=LOADED)
     status, body = api.ROUTES[("GET", "/api/task")](server, {"ref": "a%2Fb%2312"}, {}, b"")
     assert status == 200
     assert (body["ref"], body["id"], body["workflow"], body["number"]) == ("a/b#12", "12", "task", 12)

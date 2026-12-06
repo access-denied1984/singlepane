@@ -351,4 +351,4 @@ def test_the_daemon_knows_the_tasks_of_an_epic_and_the_owners_order_names_the_ep
     found.poll()
     assert sorted(found.known) == [f"{REPOSITORY}#1", f"{REPOSITORY}#2"]
     assert found.owner_order() == [f"{REPOSITORY}#1", f"{REPOSITORY}#2"]
-    assert [r.reference for r in daemon.task_rows(found.loaded, {REPOSITORY: engine}, found.state)] == [f"{REPOSITORY}#1", f"{REPOSITORY}#2"]
+    assert [r.reference for r in daemon.task_rows(found.loaded, {REPOSITORY: engine}, found.state, found.facts())] == [f"{REPOSITORY}#1", f"{REPOSITORY}#2"]
