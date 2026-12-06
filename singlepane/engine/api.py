@@ -7,6 +7,7 @@ the table. Local requests need `Authorization: Bearer <token>` (or `?auth=<token
 the public listener refuses every bearer token and takes a session instead: `POST /api/session` trades the Mini App's
 signed initData (telegram_auth.py) for one, and every other public request carries it. CORS is answered there for `web.origin` only.
 """
+import hashlib
 import hmac
 import json
 import mimetypes
@@ -16,6 +17,7 @@ import secrets
 import threading
 import logging
 import time
+import tomllib
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
@@ -31,6 +33,7 @@ WEB = Path(__file__).resolve().parent.parent / "web"
 ROUTES = {}             # (method, path) -> handler(server, query, headers, body) -> (status, json-able)
 HOST = "127.0.0.1"
 ACTIVE = None           # the running Server, set by Server.start and cleared by Server.stop
+CREATED = ".created"    # `<machine folder>/roles/.created`: one line `<file name> <sha256>` per copy of an instruction this feature wrote
 METHODS = ("GET", "POST", "PUT", "DELETE", "OPTIONS")
 
 
@@ -312,7 +315,305 @@ def get_settings(server, query, headers, body):
     return 200, found
 
 
-ROUTES.update({("GET", "/api/settings"): get_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+def hidden_of(server, submitted=()):
+    """Every string of a secret key in the merges the machine's settings give (without a repository and for each one they list),
+    and the strings `submitted` gives for a secret key: what no answer of the settings endpoints may quote."""
+    machine = server.daemon.machine_file
+    try:
+        text = machine_file.read(settings.engine_file(machine))[0]
+        base = settings.load(None, machine, text)
+        merges = [base, *(settings.load(name, machine, text) for name in base.names("repositories"))]
+    except settings.SettingsError:      # a file that does not load: the daemon's own merge is what is left
+        merges = [server.loaded]
+    return settings_view.secrets(merges, submitted)
+
+
+def refusal(error, version_of):
+    """`(status, body)` of an error a settings write raises, or None for one that is not of this kind."""
+    if isinstance(error, settings_view.Refused):
+        return error.status, {"path": error.path, "error": str(error)}
+    if isinstance(error, settings_view.UnknownRepository):
+        return 404, {"error": str(error)}
+    if isinstance(error, machine_file.Stale):
+        return 409, {"error": "settings changed", "version": version_of(error.current)}
+    if isinstance(error, machine_file.Unsupported):
+        return 409, {"error": str(error), "path": error.key}
+    if isinstance(error, settings.SettingsError):
+        return 400, {"path": error.key or error.path, "error": str(error), "repository": error.repository}
+    return None
+
+
+def guarded(server, submitted, work, version_of=lambda current: current):
+    """`work()` as `(status, body)`; every error of a settings write becomes its answer, none of which quotes a secret. An error
+    nobody expected is `500 {"error": "internal error"}` and the log gets its type and redacted text."""
+    try:
+        return work()
+    except Exception as error:
+        hidden = hidden_of(server, submitted)
+        found = refusal(error, version_of)
+        if found is not None:
+            return found[0], settings_view.redact(found[1], hidden)
+        logging.getLogger(__name__).error("settings: %s: %s", type(error).__name__, settings_view.redact(str(error), hidden))
+        return 500, {"error": "internal error"}
+
+
+def asked(body, shape):
+    """The JSON object of a request body, 400 (`Refused`) when it is none."""
+    try:
+        given = json.loads(body or b"{}")
+    except ValueError:
+        given = None
+    if not isinstance(given, dict):
+        raise settings_view.Refused(400, None, f"expected {shape}")
+    return given
+
+
+def check_repository(server, repository):
+    """404 (`LookupError` as `settings_view.UnknownRepository`) when the machine's settings list no such repository."""
+    if repository is not None:
+        machine = server.daemon.machine_file
+        text = machine_file.read(settings.engine_file(machine))[0]
+        if repository not in settings.load(None, machine, text).names("repositories"):
+            raise settings_view.UnknownRepository(f"unknown repository {repository!r}")
+
+
+def commit(server, headers, expected, set_, reset, build, after=None):
+    """The write both settings routes make: `check_edit` for the listener, then `build(text) -> text` inside the transaction on
+    engine.toml, then the daemon reads its settings again and the `settings` event is appended. The new sha256 of the file."""
+    machine = server.daemon.machine_file
+    path = settings.engine_file(machine)
+    context = settings_view.Context(headers.get(":listener", LOCAL), settings.load(None, machine, machine_file.read(path)[0]))
+    settings_view.check_edit(context, set_, reset)
+    new = machine_file.transaction(path, expected, build, after)
+    server.daemon.reload(force=True)
+    server.events.append("settings", {"version": new})
+    return new
+
+
+def apply_changes(text, changes):
+    try:
+        return machine_file.apply(text, changes)
+    except (TypeError, ValueError) as error:       # a value no TOML text can hold
+        raise settings.SettingsError(str(error)) from None
+
+
+def put_settings(server, query, headers, body):
+    """`PUT /api/settings {version, repository?, set?, reset?}` (C5): the keys go into the machine's engine.toml when the edited
+    layer passes every check `settings.load` runs; the answer is the `GET` one."""
+    submitted = {}
+
+    def work():
+        given = asked(body, "{version, repository?, set?: {key: value}, reset?: [key]}")
+        version, repository = given.get("version"), given.get("repository")
+        set_, reset = given.get("set") or {}, given.get("reset") or []
+        if not (isinstance(version, str) and (repository is None or isinstance(repository, str)) and isinstance(set_, dict)
+                and isinstance(reset, list) and all(isinstance(key, str) for key in [*set_, *reset])):
+            raise settings_view.Refused(400, None, "expected {version, repository?, set?: {key: value}, reset?: [key]}")
+        submitted.update(set_)
+        check_repository(server, repository)
+
+        def build(text):
+            changes = [machine_file.Change(settings.parse_key(key), value) for key, value in set_.items()]
+            changes += [machine_file.Change(settings.parse_key(key), remove=True) for key in reset]
+            new = apply_changes(text, changes)
+            settings.validate(server.daemon.machine_file, new)
+            return new
+        commit(server, headers, version, set_, reset, build)
+        return 200, settings_view.view(server.daemon.machine_file, repository, headers.get(":listener", LOCAL))
+    return guarded(server, submitted, work)
+
+
+def sha(data):
+    return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
+
+
+def roles_folder(machine):
+    return Path(machine).parent / "roles"
+
+
+def instruction_of(machine, loaded, name):
+    """`(instruction, layer, bytes)` of a role: the `instruction` setting, the layer that set it and the file's bytes (None when the
+    file is absent or lies outside the shipped roles folder, the settings repository and `<machine folder>/roles/`)."""
+    path = f"roles.{name}.instruction"
+    if path not in loaded.values:
+        return None, None, None
+    instruction, layer = loaded.values[path]
+    file = settings.instruction_path(instruction, loaded.repo).resolve()
+    roots = [settings.SHIPPED_ROLES / "roles", loaded.repo, roles_folder(machine)]
+    try:
+        inside = any(root is not None and file.is_relative_to(Path(root).resolve()) for root in roots)
+        return instruction, layer, file.read_bytes() if inside and file.is_file() else None
+    except OSError:
+        return instruction, layer, None
+
+
+def read_instruction(server, name, repository, strict=True):
+    """The `GET /api/roles/<name>/instruction` answer for the files as they are now; a role with no `instruction` is an unknown
+    role, unless `strict` is off (the answer to a delete that left the role none)."""
+    machine = server.daemon.machine_file
+    text, engine = machine_file.read(settings.engine_file(machine))
+    check_repository(server, repository)
+    instruction, layer, data = instruction_of(machine, settings.load(repository, machine, text), name)
+    if instruction is None and strict:
+        raise settings_view.UnknownRepository(f"unknown role {name!r}")
+    return {"role": name, "instruction": instruction, "layer": layer, "text": None if data is None else data.decode(errors="replace"),
+            "version": f"{engine}.{sha(data or b'')}"}
+
+
+def get_instruction(server, query, headers, body):
+    name, repository = headers[":name"], query.get("repository") or None
+
+    def work():
+        found = read_instruction(server, name, repository)
+        return 200, settings_view.redact(found, hidden_of(server))
+    return guarded(server, (), work)
+
+
+def place_copy(folder, stem, text):
+    """`(file, created)`: the copy of `text` named by its hash. An existing file with other bytes (edited by hand) is never touched:
+    the next free `-2`, `-3`, … name is used. A new file is recorded in `.created` before it is returned."""
+    data = text.encode()
+    folder.mkdir(parents=True, exist_ok=True)
+    base, number = f"{stem}-{sha(data)[:12]}", 1
+    while True:
+        file = folder / (f"{base}.md" if number == 1 else f"{base}-{number}.md")
+        if not file.exists():
+            break
+        if file.read_bytes() == data:
+            return file, False
+        number += 1
+    with open(file, "xb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        with open(folder / CREATED, "a") as handle:
+            handle.write(f"{file.name} {sha(data)}\n")
+    except BaseException:
+        file.unlink(missing_ok=True)
+        raise
+    return file, True
+
+
+def forget(folder, name):
+    """Delete the copy `name` this request created and its line of `.created`."""
+    (folder / name).unlink(missing_ok=True)
+    listing = folder / CREATED
+    kept = [line for line in listing.read_text().splitlines() if line.partition(" ")[0] != name] if listing.is_file() else []
+    listing.write_text("".join(f"{line}\n" for line in kept))
+
+
+def referenced(machine, text):
+    """The absolute instruction paths the committed machine layer `text` and every settings-repository file of a served repository
+    name."""
+    found = set()
+
+    def collect(table):
+        for role in (table.get("roles") or {}).values():
+            value = role.get("instruction") if isinstance(role, dict) else None
+            if isinstance(value, str) and Path(value).expanduser().is_absolute():
+                found.add(Path(value).expanduser().resolve())
+    collect(tomllib.loads(text))
+    repo = settings.settings_repo(machine)
+    if repo is not None:
+        for name in settings.load(None, machine, text).names("repositories"):
+            file = repo / settings.REPOSITORY_FOLDER / f"{name}.toml"
+            if file.is_file():
+                collect(tomllib.loads(file.read_text()))
+    return found
+
+
+def clean_copies(machine, text):
+    """After a committed write: remove the copies of `.created` nothing names any more and that still hold the bytes written;
+    a copy the owner edited leaves the list and stays."""
+    folder = roles_folder(machine)
+    listing = folder / CREATED
+    if not listing.is_file():
+        return
+    named = referenced(machine, text)
+    kept = []
+    for line in listing.read_text().splitlines():
+        name, _, recorded = line.partition(" ")
+        file = folder / name
+        if not file.is_file() or sha(file.read_bytes()) != recorded:
+            continue
+        if file.resolve() in named:
+            kept.append(line)
+        else:
+            file.unlink()
+    listing.write_text("".join(f"{line}\n" for line in kept))
+
+
+def write_instruction(server, query, headers, body, remove):
+    """`PUT` (a new copy of the text, its path as `roles.<name>.instruction`) or `DELETE` (the key reset) of a role's instruction,
+    inside one transaction on engine.toml; the answer is the `GET` one with the new version."""
+    name, machine = headers[":name"], server.daemon.machine_file
+
+    def work():
+        if remove:
+            given, text = {"version": query.get("version"), "repository": query.get("repository") or None}, None
+        else:
+            given = asked(body, "{version, text, repository?}")
+            text = given.get("text")
+        version, repository = given.get("version"), given.get("repository")
+        engine, _, current_file = version.partition(".") if isinstance(version, str) else ("", "", "")
+        if not (engine and current_file and (repository is None or isinstance(repository, str)) and (remove or isinstance(text, str))):
+            raise settings_view.Refused(400, None, "expected {version, text, repository?}" if not remove else "expected ?version=")
+        check_repository(server, repository)
+        key = ("roles", name, "instruction")
+        shown = settings.toml_key(key)
+
+        def build(current):
+            loaded = settings.load(repository, machine, current)
+            if sha(instruction_of(machine, loaded, name)[2] or b"") != current_file:
+                raise machine_file.Stale(sha(current))
+            created = None
+            try:
+                if remove:
+                    change = machine_file.Change(key, remove=True)
+                else:
+                    file, new = place_copy(roles_folder(machine), re.sub(r"[^A-Za-z0-9_-]", "-", name), text)
+                    created = file.name if new else None
+                    change = machine_file.Change(key, str(file.absolute()))
+                new_text = apply_changes(current, [change])
+                settings.validate(machine, new_text)
+                return new_text
+            except BaseException:
+                if created is not None:
+                    forget(roles_folder(machine), created)
+                raise
+        commit(server, headers, engine, {} if remove else {shown: str(roles_folder(machine) / "x.md")}, [shown] if remove else [],
+               build, lambda new_text: clean_copies(machine, new_text))
+        return 200, settings_view.redact(read_instruction(server, name, repository, strict=False), hidden_of(server))
+
+    def version_of(current):
+        try:
+            return read_instruction(server, name, given_repository(query, body))["version"]
+        except Exception:
+            return current
+    return guarded(server, (), work, version_of)
+
+
+def given_repository(query, body):
+    try:
+        return query.get("repository") or json.loads(body or b"{}").get("repository")
+    except (ValueError, AttributeError):
+        return None
+
+
+def put_instruction(server, query, headers, body):
+    return write_instruction(server, query, headers, body, remove=False)
+
+
+def delete_instruction(server, query, headers, body):
+    return write_instruction(server, query, headers, body, remove=True)
+
+
+ROUTES.update({("GET", "/api/roles/{name}/instruction"): get_instruction, ("PUT", "/api/roles/{name}/instruction"): put_instruction,
+               ("DELETE", "/api/roles/{name}/instruction"): delete_instruction})
+
+
+ROUTES.update({("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue})
 
 

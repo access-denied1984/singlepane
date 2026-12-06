@@ -459,7 +459,11 @@ def schema():
 
 
 def instruction_path(instruction, repo=None):
-    """The file of a role's `instruction`: in the settings repository, else the shipped one of that name."""
+    """The file of a role's `instruction`: an absolute path as it is (`~` expanded), else in the settings repository, else the
+    shipped one of that name."""
+    own = Path(instruction).expanduser()
+    if own.is_absolute():
+        return own
     if repo is not None and (Path(repo) / instruction).is_file():
         return Path(repo) / instruction
     return SHIPPED_ROLES / instruction

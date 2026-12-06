@@ -4,11 +4,13 @@ An adapter is a factory `Settings -> Agent` (the port of singlepane/engine/agent
 terminal multiplexer, a process adapter in any language) is one more entry here and one more table in the settings.
 """
 import json
+import os
+import re
 import shlex
 from collections.abc import Callable
 from pathlib import Path
 
-from . import processes
+from . import machine_file, processes
 from .adapters import claude_agent, codex_agent, hermes_agent
 from .agent import UNKNOWN, Agent
 
@@ -90,8 +92,32 @@ def chat_argv(loaded, model, session, text=None):
     return [word.format(**words) for word in shlex.split(command)]
 
 
+EXTERNAL = re.compile(r"\{(env|file):([^{}]+)\}")      # a value that is exactly `{env:NAME}` or `{file:PATH}`
+
+
+def env_value(adapter, key, value, words):
+    """One `env` value: `{env:NAME}` and `{file:PATH}` give the variable's or the stripped file's text, passed verbatim (braces
+    in it stay); any other value is formatted with `words`. A missing variable or file is a `SettingsError` naming the key."""
+    found = EXTERNAL.fullmatch(value)
+    if found is None:
+        return value.format(**words)
+    kind, name = found.groups()
+    from .settings import SettingsError        # settings imports this module
+    path = f"agents.{adapter}.env.{key}"
+    toml = machine_file.key_text(("agents", adapter, "env", key))
+    if kind == "env":
+        if name not in os.environ:
+            raise SettingsError(f"{path}: the environment variable {name} is not set", path, toml)
+        return os.environ[name]
+    try:
+        return Path(name).expanduser().read_text().strip()
+    except (OSError, UnicodeDecodeError) as error:
+        raise SettingsError(f"{path}: cannot read {name}: {error.__class__.__name__}", path, toml) from None
+
+
 def agent_env(loaded, model):
     """The variables the chosen adapter adds to its environment for `model`'s provider (`env`; empty values left out)."""
     words = words_of(loaded, model)
-    found = {key: value.format(**words) for key, value in loaded.table(f"agents.{adapter_name(loaded, model.partition(':')[0])}.env").items()}
+    adapter = adapter_name(loaded, model.partition(":")[0])
+    found = {key: env_value(adapter, key, value, words) for key, value in loaded.table(f"agents.{adapter}.env").items()}
     return {key: value for key, value in found.items() if value}
