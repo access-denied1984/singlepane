@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from importlib import metadata
 
 from ..ports.tracker import TrackerError
+from . import bridge
 from .adapters import github
 
 GROUP = "singlepane.engine.trackers"
 BUILT_IN = "github"
+PROCESS = "process"     # `tracker = "process:<name>"`: the adapter `[adapters.<name>]`, a program the bridge starts (bridge.py)
 METHODS = ("task", "queue", "set_status", "blockers", "close", "closing_reference", "epic", "epic_tasks", "epic_of", "set_epic_status", "close_epic", "split")      # the `ports.Tracker` port
 
 
@@ -33,6 +35,9 @@ def connect_tracker(settings, repository):
     name = tracker_name(settings, repository)
     if name == BUILT_IN:
         return github.connect(settings, repository)[0]
+    if name == PROCESS:
+        adapter = settings.value(f"repositories.{repository}.tracker", "").partition(":")[2]
+        return bridge.connect_tracker(settings, adapter, repository)
     found = [entry for entry in entry_points_of() if entry.name == name]
     if not found:
         known = ", ".join(sorted({entry.name for entry in entry_points_of()})) or "none registered"

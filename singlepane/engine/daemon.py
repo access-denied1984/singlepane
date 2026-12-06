@@ -59,7 +59,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import api, api_json, chat, events, funnel, inbox, notify, refs, run, settings, store, watch, webhooks
+from . import api, api_json, bridge, chat, events, funnel, inbox, notify, refs, run, settings, store, watch, webhooks
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
@@ -272,6 +272,7 @@ class Daemon:
         self.funnel_run = funnel_run
         self.stats = stats or github.STATS     # the GitHub requests of this process (see adapters/github.py)
         self.loaded = load(None, self.machine_file)
+        bridge.LOG = log
         self.known, self.woken, self.busy, self.flying = {}, {}, {}, set()
         self.cache, self.discovered = {}, count()
         self.handles = {}               # reference -> (the journal file's stamp, the handles of its unfinished steps): the watch reads a journal again only when it changed
@@ -328,6 +329,7 @@ class Daemon:
         telegram = lambda found: {key: value for key, value in found.values.items() if key.startswith("telegram.")}
         changed = telegram(loaded) != telegram(self.loaded)
         self.loaded, self.cache = loaded, {}
+        bridge.stop_changed(loaded)     # an adapter program whose `[adapters.<name>]` changed is started again by its next call
         if changed and self.notifier is not None and not self.keep_notifier:
             self.drop_notifier()
         self.inbox_changed = True
@@ -1009,7 +1011,10 @@ def run_daemon(machine_file, log=print):
         found.log(f"daemon started: mode {found.value('queue.mode')}, parallel {found.value('queue.parallel')}, "
                   f"repositories {', '.join(found.served()) or 'none'}")
         found.log(f"daemon code at {found.started_at or 'no git checkout (no restart on update)'}")
-        found.serve(stop)
+        try:
+            found.serve(stop)
+        finally:
+            bridge.stop_all()
         found.log("daemon stopped")
     return found.exit_code or 0
 

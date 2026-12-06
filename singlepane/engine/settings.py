@@ -48,7 +48,7 @@ class NotHandedOver(SettingsError, ValueError):
 
 @dataclass(frozen=True)
 class Leaf:
-    kind: str                    # str | int | bool | list | authors | on | text_or_list
+    kind: str                    # str | int | bool | list | table | authors | on | text_or_list
     machine: bool = False        # allowed only in the machine layer
     enum: tuple = ()
     minimum: int | None = None
@@ -93,6 +93,23 @@ ADAPTER = Table({
     "profiles": Each(_text()),                  # Hermes: provider -> the profile that runs it
 })
 
+# The knobs of an adapter run as a process, shipped (`[adapter_defaults]`) and per adapter (`[adapters.<name>]`, which wins).
+PROCESS_KNOBS = {
+    "timeout": Leaf("int", minimum=1, description="Seconds a call (and `hello`) may take before the process is killed and the call fails as transient."),
+    "restart_wait": Leaf("int", minimum=0, description="Seconds a killed process waits before the next call starts a new one."),
+    "max_line": Leaf("int", minimum=1, description="The longest line (bytes) the engine accepts from the process; a longer one fails the call as transient."),
+    "log_line": Leaf("int", minimum=1, description="How many characters of a line the process writes to stderr are kept in the log."),
+    "check_event": Leaf("str", description="`adapter check --write`: the status event it sets on the sandbox task."),
+}
+# `[adapters.<name>]`: a program the engine starts and speaks JSON lines with (docs/adapters/protocol.md).
+PROCESS = Table({
+    "command": Leaf("list", machine=True, description="The program and its arguments; each one that starts with `~` is expanded as a path."),
+    "env": Each(Leaf("str", machine=True, description="`{env:NAME}`, `{file:PATH}` or a literal; the process gets the variable.")),
+    "settings": Leaf("table", machine=True, description="Passed to the process as is, in `hello`."),
+    "sandboxes": Leaf("list", machine=True, empty=True, description="Repositories `adapter check --write` may write in."),
+    **PROCESS_KNOBS,
+})
+
 WORKFLOW = Table({
     "prefix": Leaf("str", empty=True, description="How the references of this workflow start after `#`: empty, or lowercase words ending in `-` (C1)."),
     "id_pattern": _text(),                  # the regular expression the rest of the reference must match
@@ -128,6 +145,8 @@ SPEC = Table({
     }),
     "agent": Table({"adapter": Leaf("str", enum=tuple(AGENTS), description="The agent adapter that runs the roles: one of the registry's (singlepane/engine/agents.py).")}),
     "agents": Table({name: ADAPTER for name in AGENTS}),
+    "adapter_defaults": Table(PROCESS_KNOBS),
+    "adapters": Each(PROCESS),
     "api": Table({
         "port": Leaf("int", machine=True, minimum=1, maximum=65535),          # the local listener (127.0.0.1)
         "public_port": Leaf("int", machine=True, minimum=1, maximum=65535),   # the public listener (127.0.0.1, behind a tunnel); not `api.port`
@@ -219,6 +238,7 @@ SPEC = Table({
     }),
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
         "webhooks": Table({"github": Leaf("bool", description="true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")}),
+        "code_host": Leaf("str", description="Which code host serves the repository: `github`, or `process:<name>` (an adapter of `[adapters.<name>]`)."),
         "workflows": Leaf("list", description="The workflows the daemon runs for a repository: keys of `[workflows]`, each finds its references through its `starts_from`."),
         "branch": _text(),              # the task's branch name, with {number} and {slug}
         "folder": _text(),              # the task's worktree folder name, with {number}
@@ -253,6 +273,7 @@ SPEC = Table({
         "webhooks": Table({"github": Leaf("bool", description="true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")}),
         "public": Leaf("bool", description="true: everything the engine writes outside passes the forbidden-words check."),
         "tracker": _text(),
+        "code_host": Leaf("str", description="Which code host serves the repository: `github`, or `process:<name>` (an adapter of `[adapters.<name>]`)."),
         "check": _text(machine=True),     # the command the step `checks` runs in the task's worktree (checks_from command | both)
         "base": Leaf("str", description="The branch the work is delivered into: a name, or a glob (`release-*`) resolved by `base_order` and `base_date_pattern`; unset: the code host's default branch (remote workflows only)."),
         "base_order": BASE_ORDER,
@@ -375,6 +396,9 @@ def _leaf_problem(leaf, value):
                 return "must be a list of whole numbers"
         elif not isinstance(value, list) or not (value or leaf.empty) or not all(isinstance(item, str) and item for item in value):
             return "must be a list of strings" if leaf.empty else "must be a non-empty list of strings"
+    elif leaf.kind == "table":
+        if not isinstance(value, dict):
+            return "must be a table"
     elif leaf.kind == "text_or_list":
         if not (isinstance(value, str) and value) and not (isinstance(value, list) and value and all(isinstance(item, str) and item for item in value)):
             return "must be a name or a non-empty list of names"
@@ -440,6 +464,8 @@ def schema():
             inner = {"int": {"type": "integer"}, "list": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}}
             members = {"type": "string", "enum": list(item.enum)} if item.enum else inner.get(item.items, {"type": "string", "minLength": 1})
             return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": members}
+        if item.kind == "table":
+            return {"type": "object"}
         if item.kind == "text_or_list":
             return {"oneOf": [{"type": "string", "minLength": 1}, {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}]}
         if item.kind == "authors":
@@ -652,6 +678,7 @@ class Settings:
         self.check_web()
         self.check_ports()
         self.check_chat_send()
+        self.check_adapters()
         from . import refs      # refs reads settings
         for repository in ["", *self.names("repositories")]:
             refs.prefixes(self, repository)
@@ -678,6 +705,16 @@ class Settings:
                    for name in parts[3:4]}
             for workflow in [*self.names("workflows"), *sorted(own - set(self.names("workflows")))]:
                 self.check_workflow(workflow, repository, roles, STEPS)
+
+    def check_adapters(self):
+        """A repository's `tracker` or `code_host` of the form `process:<name>` names an adapter that has a `command`."""
+        for repository in self.names("repositories"):
+            for key in ("tracker", "code_host"):
+                value = self.repository_value(repository, key) or ""
+                name = value.partition(":")[2] if value.startswith("process:") else None
+                if name is not None and not self.value(f"adapters.{name}.command"):
+                    path = f"repositories.{repository}.{key}" if f"repositories.{repository}.{key}" in self.values else f"repository_defaults.{key}"
+                    self.fail(path, f"names the adapter {name!r}, which has no [adapters.{name}] command", repository)
 
     def wpath(self, repository, workflow, tail):
         """The path that holds the effective `<tail>` of a workflow: the repository's own, else the global one."""
@@ -764,6 +801,23 @@ class Settings:
 
     def lines(self):
         return [f"{path} = {json.dumps(value)}  ({layer})" for path, (value, layer) in self.values.items()]
+
+
+def repository_table(loaded, repository):
+    """The nested table of a repository's settings an adapter gets in `hello`: `repository_defaults` overlaid by `repositories.<repository>`
+    (as `load` merged them), nested by the keys' segments; a secret key's value is left out, a `*_file` key's path stays."""
+    from .settings_view import secret      # settings_view imports this module
+    table = {}
+    for head, size in ((("repository_defaults",), 1), (("repositories", repository), 2)):
+        for path, (value, _) in loaded.values.items():
+            parts = loaded.segments.get(path) or tuple(path.split("."))
+            if parts[:size] != head or len(parts) == size or secret(parts, value):
+                continue
+            node = table
+            for part in parts[size:-1]:
+                node = node.setdefault(part, {})
+            node[parts[-1]] = value
+    return table
 
 
 def handed_over(loaded, repository):
