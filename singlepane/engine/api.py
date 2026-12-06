@@ -273,6 +273,8 @@ def put_queue(server, query, headers, body):
         machine_file.set_values(settings.engine_file(server.daemon.machine_file), given, server.loaded.value("api.edit_retries"))
     except machine_file.Busy:
         return 409, {"error": "settings file busy"}
+    except machine_file.Unsupported as error:
+        return 409, {"error": str(error)}
     server.daemon.reload(force=True)
     status, found = get_queue(server, query, headers, b"")
     server.events.append("queue", {"queue": found})       # after the write is committed (fsync + replace)

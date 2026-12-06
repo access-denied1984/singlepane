@@ -2193,7 +2193,7 @@ def run_engine_setup(args):
             print(f"engine: telegram.via is set in {file}: left as it is")
             return 0
         machine_file.set_values(file, {"via": args.host}, loaded.value("api.edit_retries"), table="telegram")
-    except (settings.SettingsError, machine_file.Busy, OSError, ValueError) as error:
+    except (settings.SettingsError, machine_file.Busy, machine_file.Unsupported, OSError, ValueError) as error:
         print(f"engine: {error}", file=sys.stderr)
         return 1
     print(f"engine: telegram.via = {args.host!r} written to {file}")
