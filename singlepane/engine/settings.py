@@ -156,6 +156,9 @@ SPEC = Table({
         "settings_edit": Leaf("list", machine=True, empty=True, enum=LISTENERS, description="The listeners that accept settings writes."),
         "public_readonly": Leaf("list", machine=True, empty=True, description="Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."),
     }),
+    "webhooks": Table({
+        "secret_file": Leaf("str", machine=True),                            # the secret GitHub signs deliveries with, created (mode 0600) at first use
+    }),
     "funnel": Table({
         "enabled": Leaf("bool", machine=True),                               # the daemon turns the Tailscale Funnel on at start (else off)
         "port": Leaf("int", machine=True, minimum=1, maximum=65535),         # the https port of the Funnel
@@ -207,6 +210,7 @@ SPEC = Table({
         "rate_reserve": Leaf("int", minimum=0),         # GitHub requests left under which the poll stops reading until the reset time (writes go on)
         "token_lifetime": Leaf("int", minimum=1),       # seconds the code host login token is kept before `gh auth token` is asked again
         "safety_interval": Leaf("int", minimum=1),      # seconds between two passes over every task, the rare safety net
+        "webhook_poll_interval": Leaf("int", minimum=1),    # seconds between two polls of a repository whose webhook is on (`webhooks.github`): the safety pass of the events
         "watch_interval": Leaf("int", minimum=1),       # seconds between two looks at what the machine itself shows (agents, answers, settings files)
         "failures": Leaf("int", minimum=1),             # the same step failing this many times in a row goes to the inbox
         "lock_wait": Leaf("int", minimum=0, description="Seconds a merge into a target waits for the integration lock another merge holds; after that the step is `locked` and tried again at the next poll."),
@@ -214,6 +218,7 @@ SPEC = Table({
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
+        "webhooks": Table({"github": Leaf("bool", description="true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")}),
         "workflows": Leaf("list", description="The workflows the daemon runs for a repository: keys of `[workflows]`, each finds its references through its `starts_from`."),
         "branch": _text(),              # the task's branch name, with {number} and {slug}
         "folder": _text(),              # the task's worktree folder name, with {number}
@@ -245,6 +250,7 @@ SPEC = Table({
         "path": Leaf("str", machine=True),
         "engine": Leaf("str", machine=True, enum=(HANDED,),   # the handover: the engine serves this repository, the old code leaves it
                        description="`new`: the engine serves this repository and the old code starts no work for it."),
+        "webhooks": Table({"github": Leaf("bool", description="true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")}),
         "public": Leaf("bool", description="true: everything the engine writes outside passes the forbidden-words check."),
         "tracker": _text(),
         "check": _text(machine=True),     # the command the step `checks` runs in the task's worktree (checks_from command | both)

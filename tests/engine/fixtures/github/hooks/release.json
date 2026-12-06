@@ -1,0 +1,22 @@
+{
+ "headers": {
+  "X-GitHub-Event": "release",
+  "X-GitHub-Delivery": "00000000-0000-4000-8000-000000000012",
+  "X-GitHub-Hook-ID": "1",
+  "Content-Type": "application/json",
+  "User-Agent": "GitHub-Hookshot/0000000"
+ },
+ "payload": {
+  "action": "published",
+  "release": {
+   "id": 1
+  },
+  "repository": {
+   "full_name": "acme/demo",
+   "name": "demo",
+   "owner": {
+    "login": "acme"
+   }
+  }
+ }
+}

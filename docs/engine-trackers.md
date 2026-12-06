@@ -129,12 +129,35 @@ removed only when the last reference that keeps it ends its round.
 | `daemon.quiet_poll_interval` | 300 | threads of a PR are read again this often when its `updated_at` did not change |
 | `daemon.http_cache_entries` | 2000 | GitHub answers kept with their ETag (per URL, a list per page); every GET sends `If-None-Match` and a `304` (free of the rate limit) is answered from the cache; the least recently used is dropped |
 | `daemon.rate_reserve` | 500 | GitHub requests left under which the poll reads nothing until the reset time GitHub gave (one inbox notice names it); steps that write still run |
+| `daemon.webhook_poll_interval` | 1800 | a repository whose `webhooks.github` is true is polled this often instead of `daemon.poll_interval`: the poll is the safety pass of the webhook, and the catch-up after the machine slept (the clock jumped more than twice this) |
+| `webhooks.github` (per repository) | false | the repository's GitHub webhook is on; set by `singlepane engine webhook on <repository>` |
+| `webhooks.secret_file` | `~/.local/state/singlepane/webhook.secret` | machine layer; the secret deliveries are signed with, created (0600) at first use |
 | `queue.workflow_order` | `pr comments`, `task`, `pr review` | the order woken references are stepped (machine-wide) |
 
 Each source reads one list per repository (issues by the queue label, open PRs, mentions); a reference whose entry in it did not change
 (`updated_at`, state, status, head) is not read further until `daemon.quiet_poll_interval` has passed, unless it waits for checks or blockers.
 `GET /health` has `github: {requests_last_hour, not_modified_last_hour, remaining}`.
 A reference whose entry did change takes its task and open PR from those lists (no request of its own); checks, blockers and git are read as before.
+
+### Webhooks
+
+`singlepane engine webhook on|off|status <repository>` creates, removes or shows the repository's GitHub webhook (the owner's command, never run by the
+daemon): URL `web.api_url` + `/api/hooks/github`, the secret of `webhooks.secret_file`, the events below; `on` twice changes nothing and also sets
+`repositories.<name>.webhooks.github`. Deliveries come to the public listener, need no session and are accepted only with a valid
+`X-Hub-Signature-256` (else 401, nothing done); the answer is 204 at once, the daemon handles the delivery at its next pass. A delivery id
+(`X-GitHub-Delivery`) is handled once (`<state>/daemon/deliveries`). Each wake is a `webhook` line of the event log.
+
+| Event | Wakes |
+|---|---|
+| `issues`, `sub_issues` | the references of the task (and of its sub-issue); the sources are asked for new tasks |
+| `issue_comment` | the task's references, the PR's when it is a PR's comment; the sources are asked (a new mention) |
+| `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | the references whose PR number or PR branch it is |
+| `check_run`, `check_suite`, `status` | the references whose head is the SHA |
+| `push` | the references whose target is the branch |
+| any other | one poll of that repository |
+
+With the webhook on, the daemon polls the repository only every `daemon.webhook_poll_interval`; at its start, and when the clock jumped
+more than twice that interval since the last poll, every repository is polled at once (cheap with the ETag cache).
 
 Per workflow: `starts_from_now` (only what is newer than the first poll; `mention`) and `takes_slot` (false: takes no
 `queue.parallel` slot; `mention`).

@@ -16,6 +16,10 @@ Changes that wake a task, each naming one task:
 - an agent finished: its process is gone (looked at every `daemon.watch_interval`); a journal is read again only when its file changed, so a watch pass with nothing new reads no file and calls nothing outside;
 - an inbox answer: `engine answer` writes the answer and a wake file instead of running a step when a daemon runs;
 - a settings file changed: the settings are read again and every task is woken once, one after the other;
+- a GitHub webhook delivery (`POST /api/hooks/github`, `webhooks.py`): the references the event concerns are woken at once (an event the
+  registry does not know is one poll of its repository); a delivery id is handled once. A repository whose webhook is on
+  (`webhooks.github`) is polled only every `daemon.webhook_poll_interval`, the poll being the safety pass of the events; at start, and
+  when the clock jumped more than twice that interval since the last poll (the machine slept), every repository is polled at once;
 - the safety pass (every `daemon.safety_interval`): every task, whatever changed.
 
 A woken task is stepped one step at a time: a step that did something wakes the task again, a wait or a question parks it,
@@ -55,7 +59,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from . import api, api_json, chat, events, funnel, inbox, notify, refs, run, settings, store, watch
+from . import api, api_json, chat, events, funnel, inbox, notify, refs, run, settings, store, watch, webhooks
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
@@ -276,6 +280,11 @@ class Daemon:
         self.epics = {}                 # reference of an epic -> the references of its tasks, in dependency order
         self.paused_until, self.paused_in = None, None    # GitHub's reset time while the poll reads nothing, and the repository whose journal 0 shows the notice
         self.next_poll = 0.0
+        self.polled_at = {}             # repository -> when it was last polled: a repository with its webhook on waits `daemon.webhook_poll_interval`
+        self.last_poll = None           # when the poll last ran: a clock that jumped far past it means the machine slept
+        self.hooks, self.hooks_lock = [], threading.Lock()      # the deliveries received and not yet handled: (event, delivery id, payload)
+        self.deliveries = webhooks.Deliveries(folder(state) / "deliveries")
+        self.event_log = None           # the event log (`serve` hands it over); made when a wake is first written without one
         self.next_safety = self.clock() + self.loaded.value("daemon.safety_interval")
         self.seen = self.signature()
         self.kick = threading.Event()
@@ -460,11 +469,21 @@ class Daemon:
         self.inbox_changed = True
         return until is not None
 
-    def poll(self):
+    def poll_interval(self, repository):
+        """Seconds between two polls of the repository: `daemon.webhook_poll_interval` while its webhook is on, else `daemon.poll_interval`."""
+        on = self.loaded_of(repository).repository_value(repository, "webhooks.github")
+        return self.value("daemon.webhook_poll_interval" if on else "daemon.poll_interval")
+
+    def poll(self, now=None):
+        """Read every repository; with `now` (the tick's) only those whose interval has passed, else all."""
+        due, now = now is not None, self.clock() if now is None else now
         self.look_at_code()
         if self.pause_reads():
             return
         for repository, engine in self.engines().items():
+            if due and repository in self.polled_at and now < self.polled_at[repository] + self.poll_interval(repository):
+                continue
+            self.polled_at[repository] = now
             try:
                 self.poll_repository(repository, engine)
             except Exception as error:      # a tracker may fail in any way: the others are still read
@@ -491,6 +510,15 @@ class Daemon:
             self.log(f"engine: facts.json was not written: {error}")
 
     def poll_repository(self, repository, engine):
+        news, marked = self.discover(repository, engine)
+        with ExitStack() as window:
+            for port in (engine.tracker, engine.host):      # a port that lists answers a single read from its lists of this poll (adapters/github.py)
+                window.enter_context(getattr(port, "from_lists", nullcontext)())
+            self.read_known(repository, engine, news, marked)
+
+    def discover(self, repository, engine):
+        """What the sources of the repository find: new references are known and woken, a changed version is noted. `(news, marked)`:
+        reference -> whether its version changed, and the references that have a version."""
         found = find(engine, create=True)
         self.epics.update(found.groups)
         news, marked = {}, set()
@@ -516,10 +544,7 @@ class Daemon:
             if ref not in found_refs and ref.text() not in self.known \
                     and refs.idle(self.loaded_of(repository), repository, ref, Journal(repository, journal_name, self.state).read()) is None:
                 self.add_begun(engine, ref)         # a journal of a workflow that is not enabled starts nothing: the inbox shows it
-        with ExitStack() as window:
-            for port in (engine.tracker, engine.host):      # a port that lists answers a single read from its lists of this poll (adapters/github.py)
-                window.enter_context(getattr(port, "from_lists", nullcontext)())
-            self.read_known(repository, engine, news, marked)
+        return news, marked
 
     def read_known(self, repository, engine, news, marked):
         for reference, known in list(self.known.items()):
@@ -534,6 +559,69 @@ class Daemon:
             elif known.retry and not gave_up(self.journal(engine, known.ref).read()):
                 self.wake(reference, "tried again")
             known.retry = False
+
+    # webhooks
+
+    def receive(self, event, delivery, payload):
+        """A GitHub delivery, from the API's thread: kept for the next pass. False when its id was seen (a redelivery)."""
+        if not self.deliveries.fresh(delivery):
+            return False
+        with self.hooks_lock:
+            self.hooks.append((event, delivery, payload))
+        self.kick.set()
+        return True
+
+    def repository_named(self, full_name):
+        """The served repository whose GitHub is `owner/name`, else None."""
+        for repository in self.served():
+            try:
+                if github.slug_of(self.loaded_of(repository), repository).lower() == full_name.lower():
+                    return repository
+            except Exception:       # a repository with no GitHub is not this one
+                continue
+        return None
+
+    def read_hooks(self):
+        with self.hooks_lock:
+            batch, self.hooks = self.hooks, []
+        for event, delivery, payload in batch:
+            try:
+                self.handle_hook(event, delivery, payload)
+            except Exception as error:      # one delivery must not stop the others
+                self.log(f"engine: the webhook {event} {delivery}: {error!r}")
+
+    def handle_hook(self, event, delivery, payload):
+        name = webhooks.repository_of(payload)
+        repository = self.repository_named(name) if name else None
+        if repository is None:
+            self.log(f"engine: the webhook {event} {delivery} is for {name!r}, which this daemon does not serve")
+            return
+        engine, found, loaded = self.engine(repository), webhooks.concerns(event, payload), self.loaded_of(repository)
+        reading = engine is not None and not self.pause_reads()
+        if found.poll:
+            self.record_wake(repository, None, event, delivery, "polled")
+            if reading:
+                self.poll_repository(repository, engine)
+            return
+        news = {}
+        if found.discover and reading:
+            try:
+                news = self.discover(repository, engine)[0]
+            except Exception as error:      # the sources failing must not drop the wake of the references the delivery names
+                self.log(f"engine: {repository}: the webhook {event} {delivery}: the sources were not read: {error}")
+        for reference, known in list(self.known.items()):
+            if known.repository != repository or known.ended:
+                continue
+            works_on = loaded.workflow_value(repository, known.ref.workflow, "works_on")
+            if news.get(reference) or webhooks.matches(found, works_on, known):
+                known.quiet, known.read_at = False, 0.0         # its entry is not taken as resting at the next poll; the woken step reads fresh facts itself
+                self.wake(reference, f"webhook {event}")
+                self.record_wake(repository, reference, event, delivery, "woken")
+
+    def record_wake(self, repository, reference, event, delivery, what):
+        if self.event_log is None:
+            self.event_log = events.Log(self.state, self.value("api.events_keep"))
+        self.event_log.append("webhook", {"repository": repository, "ref": reference, "event": event, "delivery": delivery, "what": what})
 
     def add_begun(self, engine, ref):
         """A task with a journal the daemon has not met (it started): closed and cleaned up ones are left alone."""
@@ -763,14 +851,20 @@ class Daemon:
         self.reload()
         self.connect_notifier()
         now = self.clock()
+        if self.last_poll is not None and now - self.last_poll > 2 * self.value("daemon.webhook_poll_interval"):
+            self.log("engine: the clock jumped (the machine slept?): every repository is polled")
+            self.polled_at.clear()
+            self.next_poll = now
         if now >= self.next_poll:
             self.next_poll = now + self.value("daemon.poll_interval")
-            self.poll()
+            self.last_poll = now
+            self.poll(now)
             self.inbox_changed = True
         if now >= self.next_safety:
             self.next_safety = now + self.value("daemon.safety_interval")
             self.wake_all("safety pass")
         self.read_wakes()
+        self.read_hooks()
         self.watch_agents()
         for _ in range(STEPS_AT_MOST):
             self.harvest()
@@ -848,7 +942,7 @@ class Daemon:
             self.log(f"engine: the Funnel is not reconciled: {(done.stderr or done.stdout or '').strip()[:200]}")
 
     def serve(self, stop):
-        log = events.Log(self.state, self.value("api.events_keep"))
+        log = self.event_log = events.Log(self.state, self.value("api.events_keep"))
         stopped = threading.Event()
         watcher = threading.Thread(target=watch.run, daemon=True, name="events", args=(
             watch.Watcher(self.state), log, stopped, self.value("api.watch_interval"), self.log, self.watched))
