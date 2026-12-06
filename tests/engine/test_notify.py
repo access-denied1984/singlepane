@@ -175,3 +175,76 @@ def test_none_adapter_logs_what_it_would_send(machine):
     found.tick()
     assert any("would send demo#5@0" in line for line in logged)
     assert json.loads(notify.Sent(machine.state).path.read_text().splitlines()[-1])["state"] == "sent"
+
+
+class Tapped(Recorder):
+    """A notifier with taps: it remembers its start-up calls."""
+
+    def __init__(self, calls=None):
+        super().__init__()
+        self.calls = calls if calls is not None else []
+
+    def taps(self, timeout):
+        self.calls.append("taps")
+        self.calls.append("set_menu")
+        return []
+
+    def stop(self):
+        self.calls.append("stop")
+
+
+def test_the_notifier_connects_at_start_before_any_inbox_change(machine, monkeypatch):
+    built = []
+    monkeypatch.setattr(notify, "connect", lambda loaded, log=print, **wiring: built.append(Tapped()) or built[-1])
+    found = machine.daemon()
+    found.connect_notifier()                               # what the daemon does when it starts, before the first tick
+    assert built[0].calls == ["taps", "set_menu"]
+    found.inbox_changed = True
+    found.tick()
+    found.inbox_changed = True
+    found.tick()
+    assert len(built) == 1 and built[0].calls == ["taps", "set_menu"]      # the menu button is set once
+
+
+def test_a_handed_in_notifier_gets_its_taps_at_start(machine):
+    found = machine.daemon(notifier=Tapped())
+    found.connect_notifier()
+    found.connect_notifier()
+    assert found.notifier.calls == ["taps", "set_menu"]
+
+
+def test_a_failing_connect_is_logged_and_retried_at_the_next_tick(machine, monkeypatch):
+    attempts, logged = [], []
+
+    def connect(loaded, log=print, **wiring):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise notify.NotifyError("no network")
+        return Tapped()
+
+    monkeypatch.setattr(notify, "connect", connect)
+    found = machine.daemon()
+    found.log = logged.append
+    found.connect_notifier()                               # does not raise
+    assert found.notifier is None and any("no network" in text for text in logged)
+    found.tick()
+    assert len(attempts) == 2 and found.notifier.calls == ["taps", "set_menu"]
+
+
+def test_a_telegram_change_reconnects_with_the_old_taps_stopped_first(machine, monkeypatch):
+    calls, built = [], []
+    monkeypatch.setattr(notify, "connect", lambda loaded, log=print, **wiring: built.append(Tapped(calls)) or built[-1])
+    found = machine.daemon()
+    found.connect_notifier()
+    machine.set(SET_UP.replace("/nowhere/bot.token", "/nowhere/new.token"))
+    found.tick()
+    assert len(built) == 2
+    assert calls == ["taps", "set_menu", "stop", "taps", "set_menu"]
+
+
+def test_no_connect_without_a_notifier_set_up(tmp_path, monkeypatch):
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    found = Machine(tmp_path, "").daemon()
+    monkeypatch.setattr(notify, "connect", lambda *a, **k: pytest.fail("connected"))
+    found.connect_notifier()
+    assert found.notifier is None
