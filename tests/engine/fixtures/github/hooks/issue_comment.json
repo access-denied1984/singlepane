@@ -1,0 +1,28 @@
+{
+ "headers": {
+  "X-GitHub-Event": "issue_comment",
+  "X-GitHub-Delivery": "00000000-0000-4000-8000-000000000003",
+  "X-GitHub-Hook-ID": "1",
+  "Content-Type": "application/json",
+  "User-Agent": "GitHub-Hookshot/0000000"
+ },
+ "payload": {
+  "action": "created",
+  "issue": {
+   "number": 5,
+   "pull_request": {
+    "url": "https://api.github.com/repos/acme/demo/pulls/5"
+   }
+  },
+  "comment": {
+   "id": 99
+  },
+  "repository": {
+   "full_name": "acme/demo",
+   "name": "demo",
+   "owner": {
+    "login": "acme"
+   }
+  }
+ }
+}

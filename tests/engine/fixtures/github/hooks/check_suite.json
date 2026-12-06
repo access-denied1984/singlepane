@@ -1,0 +1,23 @@
+{
+ "headers": {
+  "X-GitHub-Event": "check_suite",
+  "X-GitHub-Delivery": "00000000-0000-4000-8000-000000000009",
+  "X-GitHub-Hook-ID": "1",
+  "Content-Type": "application/json",
+  "User-Agent": "GitHub-Hookshot/0000000"
+ },
+ "payload": {
+  "action": "completed",
+  "check_suite": {
+   "head_sha": "bbb2",
+   "status": "completed"
+  },
+  "repository": {
+   "full_name": "acme/demo",
+   "name": "demo",
+   "owner": {
+    "login": "acme"
+   }
+  }
+ }
+}

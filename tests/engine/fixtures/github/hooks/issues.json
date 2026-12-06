@@ -1,0 +1,23 @@
+{
+ "headers": {
+  "X-GitHub-Event": "issues",
+  "X-GitHub-Delivery": "00000000-0000-4000-8000-000000000001",
+  "X-GitHub-Hook-ID": "1",
+  "Content-Type": "application/json",
+  "User-Agent": "GitHub-Hookshot/0000000"
+ },
+ "payload": {
+  "action": "labeled",
+  "issue": {
+   "number": 1,
+   "state": "open"
+  },
+  "repository": {
+   "full_name": "acme/demo",
+   "name": "demo",
+   "owner": {
+    "login": "acme"
+   }
+  }
+ }
+}

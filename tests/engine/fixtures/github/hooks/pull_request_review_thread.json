@@ -1,0 +1,33 @@
+{
+ "headers": {
+  "X-GitHub-Event": "pull_request_review_thread",
+  "X-GitHub-Delivery": "00000000-0000-4000-8000-000000000007",
+  "X-GitHub-Hook-ID": "1",
+  "Content-Type": "application/json",
+  "User-Agent": "GitHub-Hookshot/0000000"
+ },
+ "payload": {
+  "action": "resolved",
+  "pull_request": {
+   "number": 5,
+   "state": "open",
+   "head": {
+    "ref": "feat/sp-1/x",
+    "sha": "aaa1"
+   },
+   "base": {
+    "ref": "main"
+   }
+  },
+  "thread": {
+   "node_id": "PRRT_x"
+  },
+  "repository": {
+   "full_name": "acme/demo",
+   "name": "demo",
+   "owner": {
+    "login": "acme"
+   }
+  }
+ }
+}

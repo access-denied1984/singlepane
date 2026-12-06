@@ -24,7 +24,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, settings_view, telegram_auth
+from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, settings_view, telegram_auth, webhooks
 from .adapters import github
 from .journal import Journal
 
@@ -731,6 +731,8 @@ def public(server, method, path, query, headers, body):
         return health(server)
     if method == "POST" and path == "/api/session":
         return open_session(server, headers)
+    if method == "POST" and path == "/api/hooks/github":
+        return github_hook(server, headers, body)
     if not path.startswith("/api/") or path == "/api/answer-tap":      # the tap forwarder is local only
         return reply(404, {"error": "not found"})
     authorization = headers.get("authorization", "")
@@ -744,6 +746,24 @@ def public(server, method, path, query, headers, body):
     if server.sessions.user(given) is None:
         return reply(401, {"error": "unauthorized"})
     return dispatch(server, method, path, query, headers, body)
+
+
+def github_hook(server, headers, body):
+    """`POST /api/hooks/github`: a GitHub delivery. No session: the `X-Hub-Signature-256` of the body under `webhooks.secret_file`
+    decides (401 and nothing done otherwise). Answered 204 at once; the daemon handles it at its next pass."""
+    if not webhooks.valid(webhooks.secret(server.loaded), body, headers.get(webhooks.SIGNATURE)):
+        return reply(401, {"error": "unauthorized"})
+    event = headers.get("x-github-event", "")
+    if event in webhooks.QUIET:
+        return 204, {}, b""
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        payload = None
+    if not event or not isinstance(payload, dict):
+        return reply(400, {"error": "expected a GitHub delivery: X-GitHub-Event and a JSON object"})
+    server.daemon.receive(event, headers.get("x-github-delivery"), payload)
+    return 204, {}, b""
 
 
 def open_session(server, headers):

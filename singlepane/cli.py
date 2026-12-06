@@ -2127,6 +2127,41 @@ def run_engine_funnel(args):
     return 0
 
 
+def run_engine_webhook(args):
+    """`engine webhook on|off|status <repository>`: the repository's GitHub webhook (the owner's command; the daemon never runs it).
+    `on` also sets `repositories.<name>.webhooks.github` in the machine's engine.toml, `off` resets it."""
+    from .engine import machine_file, settings, webhooks
+    from .engine.adapters import github
+    try:
+        loaded = settings.load(args.repository, args.config)
+        url = webhooks.url_of(loaded)
+        if url is None:
+            print("engine: web.api_url (the Funnel URL, machine layer) is not set: GitHub has nowhere to deliver", file=sys.stderr)
+            return 1
+        http, slug = webhooks.connect(loaded, args.repository), github.slug_of(loaded, args.repository)
+        if args.webhook_action == "status":
+            found = webhooks.status(http, slug, url)
+            print(f"{slug}: " + ("no webhook to " + url if found is None else
+                                f"webhook {found['id']} to {url}, {'active' if found['active'] else 'inactive'}, "
+                                f"{'events as shipped' if found['current'] else 'events or settings differ: run `on`'} ({', '.join(found['events'])})"))
+            print(f"repositories.{args.repository}.webhooks.github = {str(loaded.repository_value(args.repository, 'webhooks.github')).lower()}")
+            return 0
+        if args.webhook_action == "on":
+            print(f"{slug}: webhook {webhooks.on(http, slug, url, webhooks.secret(loaded))} ({url})")
+        else:
+            print(f"{slug}: webhook {webhooks.off(http, slug, url)} ({url})")
+        wanted = args.webhook_action == "on"
+        if loaded.repository_value(args.repository, "webhooks.github") != wanted:
+            file = settings.engine_file(loaded.files[settings.MACHINE])
+            keys = ("repositories", args.repository, "webhooks", "github")
+            machine_file.transaction(file, machine_file.read(file)[1], lambda text: machine_file.apply(text, [machine_file.Change(keys, wanted)]))
+            print(f"set repositories.{args.repository}.webhooks.github = {str(wanted).lower()} in {file}")
+    except (settings.SettingsError, machine_file.Stale, machine_file.Unsupported, OSError, github.GitHubError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def run_engine_open(args):
     """`engine open`: the standalone window, the default browser at the local listener with the token in the fragment."""
     from .engine import api, settings
@@ -2255,6 +2290,8 @@ def run_engine_command(args):
             return run_engine_open(args)
         if args.action == "funnel":
             return run_engine_funnel(args)
+        if args.action == "webhook":
+            return run_engine_webhook(args)
         if args.action == "setup":
             return run_engine_setup(args)
         if args.action in ("queue", "tasks", "inbox", "report"):
@@ -2459,6 +2496,9 @@ def run(argv=None):
     eng_actions.add_parser("daemon", help="keep the queue, notice changes and move workflows on (foreground; the unit runs this)")
     eng_funnel = eng_actions.add_parser("funnel", help="the Tailscale Funnel in front of the public listener: on, off or status")
     eng_funnel.add_argument("funnel_action", choices=["on", "off", "status"])
+    eng_webhook = eng_actions.add_parser("webhook", help="the repository's GitHub webhook that wakes the daemon: on, off or status")
+    eng_webhook.add_argument("webhook_action", choices=["on", "off", "status"])
+    eng_webhook.add_argument("repository")
     eng_setup = eng_actions.add_parser("setup", help="set up the engine for the agent host that runs it: telegram.via in the machine's engine.toml, only when it is not set there")
     eng_setup.add_argument("--host", required=True, choices=["hermes"])
     eng_actions.add_parser("open", help="open the page in the default browser, signed in to the local daemon")

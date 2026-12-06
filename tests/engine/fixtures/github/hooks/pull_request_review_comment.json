@@ -1,0 +1,33 @@
+{
+ "headers": {
+  "X-GitHub-Event": "pull_request_review_comment",
+  "X-GitHub-Delivery": "00000000-0000-4000-8000-000000000006",
+  "X-GitHub-Hook-ID": "1",
+  "Content-Type": "application/json",
+  "User-Agent": "GitHub-Hookshot/0000000"
+ },
+ "payload": {
+  "action": "created",
+  "pull_request": {
+   "number": 5,
+   "state": "open",
+   "head": {
+    "ref": "feat/sp-1/x",
+    "sha": "aaa1"
+   },
+   "base": {
+    "ref": "main"
+   }
+  },
+  "comment": {
+   "id": 8
+  },
+  "repository": {
+   "full_name": "acme/demo",
+   "name": "demo",
+   "owner": {
+    "login": "acme"
+   }
+  }
+ }
+}

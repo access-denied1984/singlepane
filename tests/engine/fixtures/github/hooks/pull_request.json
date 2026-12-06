@@ -1,0 +1,31 @@
+{
+ "headers": {
+  "X-GitHub-Event": "pull_request",
+  "X-GitHub-Delivery": "00000000-0000-4000-8000-000000000004",
+  "X-GitHub-Hook-ID": "1",
+  "Content-Type": "application/json",
+  "User-Agent": "GitHub-Hookshot/0000000"
+ },
+ "payload": {
+  "action": "synchronize",
+  "number": 5,
+  "pull_request": {
+   "number": 5,
+   "state": "open",
+   "head": {
+    "ref": "feat/sp-1/x",
+    "sha": "aaa1"
+   },
+   "base": {
+    "ref": "main"
+   }
+  },
+  "repository": {
+   "full_name": "acme/demo",
+   "name": "demo",
+   "owner": {
+    "login": "acme"
+   }
+  }
+ }
+}
