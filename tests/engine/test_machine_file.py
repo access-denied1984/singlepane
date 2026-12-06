@@ -159,3 +159,205 @@ def test_bad_body_is_400(tmp_path, monkeypatch, change):
     found = machine_with(tmp_path, monkeypatch).daemon()
     status, _, _ = put(found, change)
     assert status == 400
+
+
+# C1: apply / transaction
+
+import hashlib
+import tomllib
+
+from singlepane.engine.machine_file import Change, Stale, Unsupported, apply, transaction
+
+FIXTURE = '''# owner's file
+[providers.claude.limits]
+five_hour = 80   # keep low
+weekly = 90
+
+[providers.local1]
+# the local one
+kind = "local"
+url = "http://x"
+
+[roles."pr reviewer"]
+effort = "high"
+
+[workflows.task]
+on = { "merge: behind" = "update", "ci failed" = "fix" }
+steps = [
+    "a",   # first
+    "b",
+]
+
+[repositories."o/r"]
+statuses.queue = "Queue"
+public = false
+
+[[x]]
+a = 1
+'''
+
+
+def changed(old, new):
+    return [(a, b) for a, b in zip(old.splitlines(), new.splitlines()) if a != b]
+
+
+def test_apply_replaces_a_value_keeping_its_comment():
+    new = apply(FIXTURE, [Change(("providers", "claude", "limits", "five_hour"), 70)])
+    assert changed(FIXTURE, new) == [("five_hour = 80   # keep low", "five_hour = 70   # keep low")]
+    assert len(new) - len(FIXTURE) == 0
+
+
+def test_apply_adds_a_key_after_the_last_key_of_its_table():
+    new = apply(FIXTURE, [Change(("providers", "claude", "limits", "daily"), 5)])
+    assert "weekly = 90\ndaily = 5\n\n[providers.local1]" in new
+
+
+def test_apply_adds_a_table_header_for_a_key_without_one():
+    new = apply(FIXTURE, [Change(("roles", "pr reviewer", "rounds"), 3), Change(("roles", "new one", "effort"), "low")])
+    assert 'effort = "high"\nrounds = 3\n' in new and new.endswith('[roles."new one"]\neffort = "low"\n')
+    assert tomllib.loads(new)["roles"]["new one"] == {"effort": "low"}
+
+
+def test_apply_rewrites_an_inline_table_only():
+    new = apply(FIXTURE, [Change(("workflows", "task", "on", "merge: behind"), "rebase")])
+    assert changed(FIXTURE, new) == [(
+        'on = { "merge: behind" = "update", "ci failed" = "fix" }', 'on = { "merge: behind" = "rebase", "ci failed" = "fix" }')]
+    assert tomllib.loads(new)["workflows"]["task"]["on"] == {"merge: behind": "rebase", "ci failed": "fix"}
+
+
+def test_apply_edits_a_dotted_key_in_place():
+    new = apply(FIXTURE, [Change(("repositories", "o/r", "statuses", "queue"), "Next")])
+    assert changed(FIXTURE, new) == [('statuses.queue = "Queue"', 'statuses.queue = "Next"')]
+    added = apply(FIXTURE, [Change(("repositories", "o/r", "statuses", "review"), "R")])
+    assert 'statuses.queue = "Queue"\nstatuses.review = "R"\npublic' in added
+
+
+def test_apply_removes_a_multiline_array_key():
+    new = apply(FIXTURE, [Change(("workflows", "task", "steps"), remove=True)])
+    assert "steps" not in new and '"b"' not in new and "[workflows.task]\non =" in new
+    assert tomllib.loads(new)["workflows"]["task"].keys() == {"on"}
+
+
+def test_apply_removes_a_table_keeping_header_and_comment():
+    new = apply(FIXTURE, [Change(("providers", "local1"), remove=True)])
+    assert "[providers.local1]\n# the local one\n" in new and "kind" not in new and "url" not in new
+
+
+def test_a_section_the_editor_added_leaves_no_trace():
+    added = apply(FIXTURE, [Change(("providers", "new", "kind"), "local"), Change(("providers", "new", "url"), "u")])
+    assert "[providers.new]" in added
+    assert apply(added, [Change(("providers", "new"), remove=True)]) == FIXTURE
+
+
+@pytest.mark.parametrize("text", ['say "hi"', "back\\slash", "line\nbreak", "tab\there", "café", "\x01 ctl"])
+def test_strings_round_trip(text):
+    new = apply(FIXTURE, [Change(("providers", "claude", "limits", "label"), text)])
+    assert tomllib.loads(new)["providers"]["claude"]["limits"]["label"] == text
+    assert tomllib.loads(apply("", [Change(("a", "b"), text)]))["a"]["b"] == text
+
+
+def test_array_of_tables_is_left_alone_or_refused():
+    new = apply(FIXTURE, [Change(("providers", "claude", "limits", "weekly"), 1)])
+    assert new.endswith("[[x]]\na = 1\n")
+    with pytest.raises(Unsupported) as refused:
+        apply(FIXTURE, [Change(("x", "a"), 2)])
+    assert refused.value.key == "x.a"
+
+
+def test_a_broken_writer_fails_the_proof(monkeypatch):
+    monkeypatch.setattr(machine_file, "toml_value", lambda value: "1")
+    with pytest.raises(Unsupported):
+        apply(FIXTURE, [Change(("providers", "claude", "limits", "weekly"), 5)])
+
+
+def test_none_value_without_remove_is_refused():
+    with pytest.raises(ValueError):
+        apply(FIXTURE, [Change(("a", "b"))])
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def test_transaction_replaces_and_runs_after_once(tmp_path):
+    file = tmp_path / "engine.toml"
+    file.write_text("[a]\nb = 1\n")
+    seen = []
+    version = transaction(file, sha(file), lambda text: apply(text, [Change(("a", "b"), 2)]),
+                          after=lambda new: seen.append((new, file.read_text())))
+    assert file.read_text() == "[a]\nb = 2\n" and version == sha(file)
+    assert seen == [("[a]\nb = 2\n", "[a]\nb = 2\n")]
+
+
+def test_transaction_wrong_expected_is_stale_and_runs_nothing(tmp_path):
+    file = tmp_path / "engine.toml"
+    file.write_text("[a]\nb = 1\n")
+    calls = []
+    with pytest.raises(Stale) as stale:
+        transaction(file, "0" * 64, lambda text: calls.append("build") or text, after=lambda new: calls.append("after"))
+    assert stale.value.current == sha(file) and calls == [] and file.read_text() == "[a]\nb = 1\n"
+
+
+def test_transaction_write_between_build_and_replace_is_stale(tmp_path):
+    file = tmp_path / "engine.toml"
+    file.write_text("[a]\nb = 1\n")
+    calls = []
+
+    def build(text):
+        file.write_text("[a]\nb = 1\n# hand edit\n")
+        return "[a]\nb = 2\n"
+
+    with pytest.raises(Stale):
+        transaction(file, sha(file), build, after=lambda new: calls.append(1))
+    assert file.read_text() == "[a]\nb = 1\n# hand edit\n" and calls == [] and not list(tmp_path.glob("*.tmp"))
+
+
+def test_transaction_build_error_writes_nothing(tmp_path):
+    file = tmp_path / "engine.toml"
+    file.write_text("[a]\nb = 1\n")
+    calls = []
+
+    def build(text):
+        raise KeyError("no")
+
+    with pytest.raises(KeyError):
+        transaction(file, sha(file), build, after=lambda new: calls.append(1))
+    assert file.read_text() == "[a]\nb = 1\n" and calls == [] and not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("text", ["[telegram]\nvia = \"x\"\n[queue]\nparallel = 3\n", "queue.parallel = 3\n[daemon]\nfailures = 3\n",
+                                  "queue = { parallel = 3 }\n"])
+def test_set_values_edits_dotted_and_inline_definitions_in_place(tmp_path, text):
+    file = tmp_path / "engine.toml"
+    file.write_text(text)
+    machine_file.set_values(file, {"parallel": 5, "mode": "pause"}, 3)
+    after = file.read_text()
+    assert after.count("[queue]") == (1 if "[queue]" in text else 0)
+    assert tomllib.loads(after)["queue"] == {"parallel": 5, "mode": "pause"}
+
+
+@pytest.mark.parametrize("text", ["queue.parallel = 3\n", "queue = { parallel = 3 }\n"])
+def test_put_queue_and_setup_edit_dotted_and_inline_definitions(tmp_path, monkeypatch, text):
+    from singlepane import cli
+    machine = machine_with(tmp_path, monkeypatch, queue="")
+    machine.engine_file.write_text(text)
+    found = machine.daemon()
+    status, body, _ = put(found, {"parallel": 4})
+    assert status == 200 and tomllib.loads(machine.engine_file.read_text())["queue"]["parallel"] == 4
+    machine.engine_file.write_text("telegram = { max_age = 3 }\n" if "{" in text else "telegram.max_age = 3\n")
+    assert cli.run(["--config", str(machine.machine), "engine", "setup", "--host", "hermes"]) == 0
+    assert tomllib.loads(machine.engine_file.read_text())["telegram"] == {"max_age": 3, "via": "hermes"}
+
+
+def test_put_queue_inside_array_of_tables_is_409(tmp_path, monkeypatch, capsys):
+    from singlepane import cli
+    machine = machine_with(tmp_path, monkeypatch, queue="")
+    found = machine.daemon()
+    machine.engine_file.write_text("[[queue]]\nparallel = 1\n")
+    status, body, _ = put(found, {"parallel": 4})
+    assert status == 409 and body == {"error": "edit queue.parallel in engine.toml by hand"}
+    assert machine.engine_file.read_text() == "[[queue]]\nparallel = 1\n"
+    machine.engine_file.write_text("[telegram]\nmax_age = 1\n")
+    monkeypatch.setattr(machine_file, "set_values", lambda *a, **k: (_ for _ in ()).throw(Unsupported("telegram.via")))
+    assert cli.run(["--config", str(machine.machine), "engine", "setup", "--host", "hermes"]) == 1
+    assert "edit telegram.via in engine.toml by hand" in capsys.readouterr().err
