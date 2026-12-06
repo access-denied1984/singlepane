@@ -218,6 +218,7 @@ SPEC = Table({
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
+        "forgejo": Table({"parent_line": Leaf("str", description="The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`).")}),
         "webhooks": Table({"github": Leaf("bool", description="true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")}),
         "workflows": Leaf("list", description="The workflows the daemon runs for a repository: keys of `[workflows]`, each finds its references through its `starts_from`."),
         "branch": _text(),              # the task's branch name, with {number} and {slug}
@@ -248,6 +249,8 @@ SPEC = Table({
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
+        "host_url": Leaf("str", machine=True, description="The Forgejo server (`https://host[:port]`) of a repository whose tracker is `forgejo:owner/name`."),
+        "forgejo": Table({"parent_line": Leaf("str", description="The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`).")}),
         "engine": Leaf("str", machine=True, enum=(HANDED,),   # the handover: the engine serves this repository, the old code leaves it
                        description="`new`: the engine serves this repository and the old code starts no work for it."),
         "webhooks": Table({"github": Leaf("bool", description="true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")}),
