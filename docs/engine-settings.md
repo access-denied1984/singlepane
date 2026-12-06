@@ -1,0 +1,71 @@
+# Settings in the UI
+
+The page's **Settings** tab shows every key of the engine's settings (`singlepane/engine/settings.py`, `SPEC`) and
+writes the ones the owner may change. It is a form over the same layers the engine reads; no key has code of its own
+except the providers and roles views.
+
+## Layers
+
+A key's value comes from the first layer that has it: **this machine** (`engine.toml` beside the machine file), then
+the **settings repository** (`repositories/<name>.toml`, when a repository is selected), then the **recommended**
+values shipped with the engine. The page labels each field with its layer. `Reset to recommended` removes the key from
+`engine.toml`, so the layer below shows again.
+
+The UI writes only the machine's `engine.toml` (and role instruction copies under `<machine folder>/roles/`). It never
+writes the settings repository and never runs git. A file is written only after the edited machine layer passes every
+check `settings.load` runs, for the merge without a repository and for every repository the settings list; an error
+names the key (and the repository) and nothing is written.
+
+## Keys
+
+In the API a key is written in TOML dotted-key syntax: segments joined by `.`, a segment quoted unless it is
+`[A-Za-z0-9_-]+`, e.g. `queue.parallel`, `repositories."o/app.example".public`, `workflows.task.on."merge: behind"`.
+
+- `GET /api/settings[?repository=<name>]` gives the sections, the tables that accept new entries, the providers with
+  their state and the roles with the model each would pick now.
+- `PUT /api/settings` takes `{"version", "repository"?, "set": {key: value}, "reset": [key]}`. A new provider is one
+  `set` of several leaves of one name.
+- Keys the engine calls secret (a name with `token`, `key`, `secret` or `password`, and `agents.*.env` values that are
+  not a single reference) are shown as `set` / `not set` and are not settable from the UI. `agents.*.env` entries are
+  written as references only: `{word}`, `{env:NAME}` or `{file:PATH}`.
+- Every answer, error and event passes through a redaction of the secret values the layers hold.
+
+## Hand edits and `409`
+
+`version` is the sha256 of `engine.toml` as the page read it. The file is still the owner's: editing it by hand is
+allowed at any time. If the file changed after the page read it, the next `PUT` answers `409 {"error": "settings
+changed", "version": <current>}`, writes nothing, and the page reloads ("changed elsewhere, reloaded"); the hand edit is
+kept. Keys the file defines as a dotted key or inside an inline table are rewritten where they are, every other byte of
+the file stays. When an edit cannot be proven to change only what was asked (for example inside an array of tables), the
+answer is `409 {"error": "edit <key> in engine.toml by hand"}`.
+
+Instructions of a role have their own routes, `GET|PUT|DELETE /api/roles/<name>/instruction`; their `version` is
+`<sha256 of engine.toml>.<sha256 of the instruction file>`, so a hand edit of either makes the next write `409`.
+
+## `web.settings_edit`
+
+Machine layer only; a list of the listeners that accept settings writes: `local`, `public`. Default
+`["local", "public"]`. A listener not in the list shows every field read-only and answers `403` to a write. `[]`
+turns the screen into a viewer.
+
+## `web.public_readonly`
+
+Machine layer only; a list of patterns of keys that are shown but not written from the **public** listener (the Mini
+App behind the tunnel; the local listener is not affected). A pattern is dot-separated segments, `*` matching one
+whole segment; it matches a key when it matches the key's first segments, so `api` covers every `api.*`. Shipped:
+the listeners and credentials (`api`, `telegram`, `web`, `funnel`, `daemon`, `agents`, `skills`), what runs a
+repository (`repositories.*.check`, `repositories.*.merge_without_owner`), the workflow steps and routes (global and
+per repository), `providers.*.credits|url|config_dir` and `roles.*.instruction`.
+
+From the public listener a `set` of a matching key answers `403`; so does a `reset` of it, a `reset` of a table that
+holds one on this machine, and an edit of a role instruction. Nothing is written in those cases. Edit the list in
+`engine.toml` from the local listener or by hand.
+
+## Check by hand
+
+A second daemon on a temporary machine folder, free ports and `telegram.via = "none"` (no repositories) answers the
+whole screen: `GET /api/settings`, a `PUT` of `queue.parallel`, a new provider of kind `local` whose `url` answers
+`GET <url>/models`, `models.banned` and `roles.worker.models`; `singlepane --config <folder>/machine.toml engine
+providers --role worker` then prints the same pick as `roles[worker].picks`. On the public listener a session from
+`initData` signed with the test bot token in that folder writes `roles.worker.rounds` (200) and is refused
+`api.port` (403).
