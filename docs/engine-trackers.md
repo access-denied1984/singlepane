@@ -28,11 +28,14 @@ plugin holds none. The code host stays GitHub's, resolved from the repository's 
 
 ## The port
 
-The returned object has these methods (`ports.Task` is the value they exchange):
+The returned object has these methods (`ports.Task`, `ports.Epic` and `ports.QueueEntry` are the values they exchange). A plugin written for the earlier port (`queue_candidates`, number-only epics) has to be updated: the method list below is the port as it now is:
 
 - `task(number) -> Task`: one task read now; `state` is `open` or `closed`, `status` the tracker status of an open task
   (None when it has none).
-- `queue_candidates() -> list[Task]`: the open tasks in the status the settings map the event `queue` to.
+- `queue() -> list[QueueEntry]`: the tracker's queue in its own order, the open items in the status the settings map the event `queue`
+  to. A `QueueEntry` has a `kind`, `"task"` (its `task`) or `"epic"` (its `epic`, a `ports.Epic`), so a task's number and an epic's
+  id never collide: an epic `"12"` and a task 12 are two entries. GitHub: an issue with sub-issues is an `epic` entry (`id` = its
+  number as text), any other a `task` entry.
 - `blockers(number) -> list[int]`: the numbers of the tasks that still block this one; raise when the answer is
   incomplete rather than return a partial list.
 - `set_status(number, event) -> bool`: set the status the settings map `event` to; False when it is already there.
@@ -43,10 +46,19 @@ The returned object has these methods (`ports.Task` is the value they exchange):
 - `closing_reference(number) -> str`: the words the engine adds to a PR body so that the tracker itself closes the task when the
   PR merges (GitHub: `Closes #<number>`); `""` when the tracker has no such words.
 
-- `epic_tasks(number) -> list[int]`: the numbers of the tasks an epic groups (GitHub: its sub-issues), open or closed; `[]` for a task
-  that is not an epic. The engine queues an epic as its open tasks in the order `blockers` gives.
-- `epic_of(number) -> int | None`: the number of the epic the task is a sub-task of (GitHub: GraphQL `issue.parent`), `None` for a
+- `epic(id) -> Epic`: one epic read now (`id`, `title`, `state`, `status`, `url`, `body`, `updated`); `TrackerError` when it cannot be read.
+- `epic_tasks(id) -> list[int]`: the numbers of the tasks an epic groups (GitHub: its sub-issues), open or closed; `[]` for an id that is no
+  epic. The engine queues an epic as its open tasks in the order `blockers` gives; the plain tasks keep their slots and fill them in
+  dependency order.
+- `epic_of(number) -> str | None`: the id of the epic the task is a sub-task of (GitHub: GraphQL `issue.parent`, as text), `None` for a
   task in no epic; `TrackerError` when the read fails (never `None` for "unknown").
+- `set_epic_status(id, event) -> bool` and `close_epic(id, reason) -> bool`: `set_status` and `close` for an epic. The shipped steps
+  `task status: done` and `close task` call them (or the task methods) by what the reference's workflow works on; no step names epics.
+
+An epic's id is the id of a reference (`<repository>#epic-<id>`) and names journals and locks, so the setting `id_pattern` of the
+`epic` and `epic local` workflows (shipped `[1-9][0-9]*`) is what a tracker with other ids changes, e.g. `[A-Za-z0-9][A-Za-z0-9_-]*`.
+The settings check refuses an `id_pattern` that can match `/`, start with `.` or be `..`. An epic's branch and folder are named by the id
+(`{number}` of `epic_branch_name` and `epic_folder`); its PR and its prompt carry its title and body.
 - `split(number, tasks) -> list[int]`: create `tasks` (`{title, body}`) as sub-tasks of `number` and return their numbers; a sub-task
   with the same title is not made again. Look before writing.
 

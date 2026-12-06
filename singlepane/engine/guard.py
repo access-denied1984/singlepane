@@ -43,10 +43,17 @@ class Tracker(Wrapped):
         self.guard.check(f"the task status {event!r}", event, getattr(self.inner, "statuses", {}).get(event, ""))
         return self.inner.set_status(number, event)
 
+    def set_epic_status(self, id, event):
+        self.guard.check(f"the epic status {event!r}", event, getattr(self.inner, "statuses", {}).get(event, ""))
+        return self.inner.set_epic_status(id, event)
 
     def close(self, number, reason):
         self.guard.check("the closing reason", reason)
         return self.inner.close(number, reason)
+
+    def close_epic(self, id, reason):
+        self.guard.check("the closing reason", reason)
+        return self.inner.close_epic(id, reason)
 
     def split(self, number, tasks):
         self.guard.check("a sub-task", *(text for task in tasks for text in (task["title"], task.get("body", ""))))

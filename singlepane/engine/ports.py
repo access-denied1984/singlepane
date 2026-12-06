@@ -42,6 +42,29 @@ class Task:
 
 
 @dataclass(frozen=True)
+class Epic:
+    id: str                     # the tracker's name of the epic: a reference's id, so it never holds `/` and never starts with `.`
+    title: str
+    state: str                  # open | closed
+    status: str | None          # the tracker status of an open epic, None when it has none
+    url: str = ""
+    body: str = ""              # the epic's text
+    updated: str = ""           # the tracker's last-change mark of the epic, as the list of the queue gives it ("" when it has none)
+
+
+@dataclass(frozen=True)
+class QueueEntry:
+    kind: str                   # "task" | "epic": a task's number and an epic's id never collide
+    task: "Task | None" = None
+    epic: "Epic | None" = None
+
+
+def subject_id(subject) -> str:
+    """The number of a task or the id of an epic, as the text of a reference's id."""
+    return subject.id if isinstance(subject, Epic) else str(subject.number)
+
+
+@dataclass(frozen=True)
 class Pr:
     number: int
     state: str                  # open | closed | merged
@@ -90,7 +113,7 @@ class Mention:
 
 @dataclass(frozen=True)
 class Facts:
-    task: Task | None           # None for a reference that is no task (a PR, a mention)
+    task: Task | None           # None for a reference that is no task (a PR, a mention, an epic)
     head: str | None            # the head commit of the task's PR, else of its branch; None without a branch
     base: str                   # the PR's base branch, else the repository's
     pr: int | None              # the PR's number
@@ -109,13 +132,18 @@ class Facts:
     mention: "Mention | None" = None    # the comment a mention reference is about (None once it is deleted)
     target: str = ""            # the repository's target for this task: the branch its step `branch` journalled ("": not resolved yet, or not read)
     checkout_busy: bool = False     # the checkout a local merge updates is not on the target or has changes (read only for a workflow with a step that waits on it)
-    epic: int | None = None         # the epic in the queue (and not delivered) whose branch the task is delivered into, when the setting `epic_branch` is on
+    epic: str | None = None         # the id of the epic in the queue (and not delivered) whose branch the task is delivered into, when the setting `epic_branch` is on
     in_epic_branch: bool = False    # the task is delivered into its epic's branch (the epic has chosen it): its statuses and closing wait for the epic
     epic_branch_ready: bool = False     # the epic's branch exists where the workflow reads its base from
     earlier_members_pending: bool = False   # an earlier member of the task's epic (blockers first, ties by number) is open and not in the epic branch
     members_open: tuple = ()        # an epic: the numbers of its open tasks
     members_in: tuple = ()          # an epic: the numbers of the tasks delivered into its branch (read from their journals), open or not
     wait_note: str = ""             # why a wait on a fact of `waits` is held, for the row that shows it (an epic: the tasks it waits for)
+    subject: "Task | Epic | None" = None    # what the reference works on: its task or its epic (the task when not given); what the shared consumers read
+
+    def __post_init__(self):
+        if self.subject is None and self.task is not None:
+            object.__setattr__(self, "subject", self.task)
 
     @property
     def members_pending(self) -> tuple:
@@ -162,13 +190,16 @@ class Notify(Protocol):
 
 class Tracker(Protocol):
     def task(self, number: int) -> Task: ...
-    def queue_candidates(self) -> list[Task]: ...
+    def queue(self) -> list[QueueEntry]: ...                         # the tracker's queue in its own order, tasks and epics typed
     def set_status(self, number: int, event: str) -> bool: ...       # to the status the settings map `event` to; False when already there
     def blockers(self, number: int) -> list[int]: ...                # the numbers of the tasks that still block this one
     def close(self, number: int, reason: str) -> bool: ...           # close the task with `reason` (the setting close_reason); False when already closed
     def closing_reference(self, number: int) -> str: ...             # the words for a PR body that make the tracker close the task on merge ("" when it has none)
-    def epic_tasks(self, number: int) -> list[int]: ...              # the numbers of the tasks an epic groups, open or closed; [] for a task that is not an epic
-    def epic_of(self, number: int) -> int | None: ...                # the epic the task is a sub-task of; None for a task in none; TrackerError on a failed read
+    def epic(self, id: str) -> Epic: ...                              # TrackerError when it cannot be read
+    def epic_tasks(self, id: str) -> list[int]: ...                  # the numbers of the tasks an epic groups, open or closed; [] for an id that is no epic
+    def epic_of(self, number: int) -> str | None: ...                # the id of the epic the task is a sub-task of; None for a task in none; TrackerError on a failed read
+    def set_epic_status(self, id: str, event: str) -> bool: ...      # as `set_status`, for an epic
+    def close_epic(self, id: str, reason: str) -> bool: ...          # as `close`, for an epic
     def split(self, number: int, tasks: list[dict]) -> list[int]: ...   # create `tasks` ({title, body}) as sub-tasks of `number`; one already there (same title) is not made again; their numbers
     def mentions(self, me: str, since: str) -> list[Mention]: ...     # the comments changed since `since` that name `@me`, not mine, not bots'
     def mention(self, id: str) -> Mention | None: ...                 # None when deleted; TrackerError on a failed read
@@ -260,13 +291,14 @@ def stacking(tracker, host, git, number, default, stack=True, wait=True, epic=No
 
 
 def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, host_checks=True, wait=None,
-               target=None, base_from="remote", fetch=True, epic=None):
+               target=None, base_from="remote", fetch=True, epic=None, subject=None):
     """The facts of task `number` and of the PR of `branch` (None: the task has no branch yet), read now. `stack`: a task
     whose blocker has an open PR is based on that PR's branch (the setting `stack_on_blockers`); `wait` (default: as `stack`)
     holds a task back while a blocker has no open PR (the setting `wait_for_blockers`). `target`: the task's target branch as its
     journal holds it ("" when not resolved yet); None reads the repository's `base`, else the code host's default branch as before.
-    `base_from` and `fetch` go to every git call that reads the base. `epic`: the task is delivered into its epic's branch (epics.Route)."""
-    task = tracker.task(number)
+    `base_from` and `fetch` go to every git call that reads the base. `epic`: the task is delivered into its epic's branch (epics.Route).
+    `subject`: an epic read already (a reference to an epic: `number` is not asked of the tracker's tasks)."""
+    task = subject if subject is not None else tracker.task(number)
     if base_from == "local":
         return local_facts(tracker, task, branch, base, git, target, epic, stack if wait is None else wait)
     pr = host.pr_for_branch(branch) if branch else None
@@ -277,7 +309,7 @@ def read_facts(tracker, host, number, branch, base=None, git=None, stack=False, 
     wanted, blocked = stacking(tracker, host, git, number, default, stack, stack if wait is None else wait, epic) \
         if (stack or wait or epic is not None) and git is not None else (default, ())
     own = pr.base if pr else wanted
-    return Facts(task=task, head=head, base=own,
+    return Facts(task=task if isinstance(task, Task) else None, subject=task, head=head, base=own,
                  pr=pr.number if pr else None, checks=host.checks(head) if head and host_checks else "none",
                  closed=task.state == "closed",
                  base_ahead=git.base_ahead(branch, own, base_from, fetch) if git and branch and own else 0,
@@ -291,9 +323,9 @@ def local_facts(tracker, task, branch, base, git, target, epic=None, wait=False)
     default = target if target is not None else (base or "")
     if epic is not None and epic.target:
         default = epic.target
-    wanted, blocked = stacking(tracker, None, git, task.number, default, False, wait, epic) if epic is not None else (default, ())
+    wanted, blocked = stacking(tracker, None, git, int(subject_id(task)), default, False, wait, epic) if epic is not None else (default, ())
     head = git.branch_head(branch, "local") if branch else None
-    return Facts(task=task, head=head, base=wanted, pr=None, checks="none", closed=task.state == "closed",
+    return Facts(task=task if isinstance(task, Task) else None, subject=task, head=head, base=wanted, pr=None, checks="none", closed=task.state == "closed",
                  base_ahead=git.base_ahead(branch, wanted, "local", False) if branch and wanted else 0,
                  conflict=git.conflict(branch) if branch else False, wanted=wanted, blocked=blocked,
                  commit=git.commit(branch) if branch else None, target=default)

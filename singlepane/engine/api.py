@@ -626,7 +626,7 @@ def queue_task(server, query, headers, body):
         return 404, {"error": str(error)}
     except (ValueError, KeyError, TypeError, AttributeError):
         return 400, {"error": "expected {ref: <repository>#<reference>}"}
-    return set_queue_status(server, query, headers, ref.repository, inbox.task_number(ref), "queue")
+    return set_queue_status(server, query, headers, ref, "queue")
 
 
 def unqueue_task(server, query, headers, body):
@@ -637,15 +637,18 @@ def unqueue_task(server, query, headers, body):
         return 404, {"error": str(error)}
     except ValueError as error:
         return 400, {"error": str(error)}
-    return set_queue_status(server, query, headers, ref.repository, inbox.task_number(ref), "backlog")
+    return set_queue_status(server, query, headers, ref, "backlog")
 
 
-def set_queue_status(server, query, headers, repository, number, event):
-    engine = server.daemon.engines().get(repository)
+def set_queue_status(server, query, headers, ref, event):
+    engine = server.daemon.engines().get(ref.repository)
     if engine is None:
-        return 404, {"error": f"unknown repository {repository!r}"}
+        return 404, {"error": f"unknown repository {ref.repository!r}"}
     try:
-        engine.tracker.set_status(number, event)
+        if engine.loaded.workflow_value(ref.repository, ref.workflow, "works_on") == "epic":      # the reference names an epic by its id
+            engine.tracker.set_epic_status(ref.id, event)
+        else:
+            engine.tracker.set_status(inbox.task_number(ref), event)
     except Exception as error:
         if getattr(error, "reason", None) == "invalid":      # no status for the event: the message names the setting
             return 409, {"error": str(error)}

@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .journal import state_root
-from .ports import Comment, Facts, Mention, Pr, Task, Thread
+from .ports import Comment, Epic, Facts, Mention, Pr, Task, Thread
 
 FILE = "facts.json"
 NOT_READ = "not read yet"
@@ -40,6 +40,8 @@ def build(kind, found):
 def decode_facts(found):
     found = dict(found)
     found["task"] = build(Task, found["task"]) if found.get("task") else None
+    subject = found.get("subject")
+    found["subject"] = (build(Task, subject) if "number" in subject else build(Epic, subject)) if subject else None
     found["mention"] = build(Mention, found["mention"]) if found.get("mention") else None
     found["threads"] = tuple(build(Thread, {**thread, "comments": tuple(build(Comment, c) for c in thread.get("comments", ()))})
                              for thread in found.get("threads", ()))

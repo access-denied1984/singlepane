@@ -14,6 +14,7 @@ from pathlib import Path
 from ..adapters.github.git_tools import slug
 from . import targets
 from .journal import Journal, state_root
+from .ports import subject_id
 
 EPIC = "epic"                  # the `works_on` of the workflows that work on an epic
 FALLBACK_PREFIX = "epic-"      # the journal prefix of an epic when no workflow of the settings works on epics
@@ -40,7 +41,7 @@ def journal(engine, epic):
 
 @contextmanager
 def lock(engine, epic):
-    """The per-epic lock: `<state>/locks/<repository>/epic-<number>.lock`, one for the choice of the pair and every delivery into or of the epic."""
+    """The per-epic lock: `<state>/locks/<repository>/epic-<id>.lock`, one for the choice of the pair and every delivery into or of the epic."""
     root = Path(engine.state) if engine.state is not None else state_root()
     path = root / "locks" / engine.repository / f"epic-{epic}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +68,7 @@ def choose(engine, ref, epic):
             return chosen
         loaded = engine.loaded
         target = targets.of_settings(loaded, engine.repository, ref.workflow, engine.git, engine.host)
-        name = loaded.repository_value(engine.repository, "epic_branch_name").format(number=epic, slug=slug(engine.tracker.task(epic).title))
+        name = loaded.repository_value(engine.repository, "epic_branch_name").format(number=epic, slug=slug(engine.tracker.epic(epic).title))
         journal(engine, epic).append({"target": target, "epic_branch": name, "source": "engine"})
         return target, name
 
@@ -140,7 +141,7 @@ def route(engine, ref, number, local):
     if not enabled(engine):
         return None
     epic = engine.tracker.epic_of(number)
-    if epic is None or epic not in {task.number for task in engine.tracker.queue_candidates()}:
+    if epic is None or epic not in {entry.epic.id for entry in engine.tracker.queue() if entry.kind == "epic"}:
         return None
     chosen = pair(engine, epic)
     if epic_delivered(engine, epic, chosen, local):
@@ -214,7 +215,7 @@ def recheck_own(ctx):
         now = pull.head if pull else ctx.host.branch_head(branch)
     if now != ctx.facts.head:
         return "changed", f"the epic branch is at {now}, the checks and the yes were for {ctx.facts.head}"
-    pending = tuple(n for n in open_members(engine, ctx.task.number) if n not in members_in(engine, branch, now, ctx.local()))
+    pending = tuple(n for n in open_members(engine, subject_id(ctx.facts.subject)) if n not in members_in(engine, branch, now, ctx.local()))
     found = members_in(engine, branch, now, ctx.local())
     if pending or not found:
         return "wait", f"members_not_ready: {waiting_for(pending, found)}"
@@ -229,7 +230,7 @@ def kept_where(ctx):
 def finished(ctx):
     """The epic is delivered: its delivering step is `ok` and the head it merged is in the target."""
     entry = next((e for e in reversed(ctx.entries) if delivering(e)), None)
-    chosen = pair(ctx.engine, ctx.task.number)
+    chosen = pair(ctx.engine, subject_id(ctx.facts.subject))
     if entry is None or not chosen or not entry.get("head"):
         return False
     base_from = "local" if ctx.local() else "remote"

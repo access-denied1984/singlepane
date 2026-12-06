@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.engine.numbered import Numbered
 from singlepane import cli
 from singlepane.engine import daemon, inbox, run, settings, works_on
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
@@ -80,7 +81,7 @@ class FakeAgent:
         return self.state.get(handle, UNKNOWN)
 
 
-class FakeTracker:
+class FakeTracker(Numbered):
     def __init__(self):
         self.tasks = {}                 # number -> Task
         self.blocks = {}                # number -> the numbers that block it

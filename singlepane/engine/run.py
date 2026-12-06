@@ -48,7 +48,7 @@ from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN
 from .decide import PER, RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, begun, current_round, decide, entry_value, last_ended, recorded_value, waiting
 from .journal import Journal, state_root
-from .ports import LockTimeout, PushRefused, RemoteMoved, StaleHead, read_facts
+from .ports import LockTimeout, PushRefused, RemoteMoved, StaleHead, read_facts, subject_id
 from .vocabulary import CHECKOUT_BUSY, ENGINE_OWN, StepSpec
 from .works_on import WORKS_ON
 
@@ -124,7 +124,7 @@ class Ctx:
         self.loaded, self.tracker, self.host, self.git, self.agent = (
             engine.loaded, engine.tracker, engine.host, engine.git, engine.agent)
         self.works = works_on_of(engine, ref)
-        self.task, self.branch, self.model = facts.task, self.works.branch(engine, facts), None
+        self.task, self.subject, self.branch, self.model = facts.task, facts.subject, self.works.branch(engine, facts), None
 
     def source(self):
         """`(base_from, fetch)` of this reference's workflow: passed to every git call that reads the base."""
@@ -218,12 +218,10 @@ def tracker_run(ctx, step):
         if not tasks:
             return Aborted("the split lists no tasks: data.tasks of the role's verdict is empty")
         return Done("ok", {"tasks": ctx.tracker.split(ctx.task.number, tasks)})
-    if step == CLOSE:
-        if ctx.tracker.task(ctx.task.number).state == "closed":      # the code host closed it with the merge
-            return Done("ok")
-        ctx.tracker.close(ctx.task.number, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
+    if step == CLOSE:      # a task the code host closed with the merge is left as it is
+        ctx.works.close(ctx.engine, ctx.facts, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
     else:
-        ctx.tracker.set_status(ctx.task.number, TRACKER[step])
+        ctx.works.set_status(ctx.engine, ctx.facts, TRACKER[step])
     return Done("ok")
 
 
@@ -231,7 +229,7 @@ def tracker_run(ctx, step):
 
 def workspace(ctx, base=None):
     """The folder of the reference's worktree, made when missing: a task's by its folder setting, any other reference's by its workflow's."""
-    if ctx.task is not None:
+    if ctx.subject is not None:
         folder = ctx.works.folder(ctx.engine, ctx.facts) if ctx.works.folder else None
         if folder is None:
             return ctx.git.prepare(ctx.task, base or ctx.facts.base, *ctx.source())
@@ -287,8 +285,8 @@ def epic_member_branch(ctx):
 
 
 def git_epic_branch(ctx, step):
-    """The step of an epic: its branch exists (the reference is the epic's number)."""
-    made = make_epic_branch(ctx, int(ctx.ref.id))
+    """The step of an epic: its branch exists (the reference is the epic's id)."""
+    made = make_epic_branch(ctx, ctx.ref.id)
     return made if isinstance(made, Done) else Done("ok", {"target": made[0], "epic_branch": made[1]})
 
 
@@ -366,13 +364,13 @@ def git_review_checkout(ctx, step):
 
 
 def git_cleanup(ctx, step):
-    if ctx.task is not None and ctx.works.folder and ctx.works.folder(ctx.engine, ctx.facts):
+    if ctx.subject is not None and ctx.works.folder and ctx.works.folder(ctx.engine, ctx.facts):
         if not epics.finished(ctx):      # an epic that did not end delivered keeps its branch and worktree: with `local` they hold the only copy of its tasks' work
             where = epics.kept_where(ctx)
             notice(ctx, f"cleanup: the branch {where['branch']} and its worktree {where['folder']} are kept: the epic was not delivered")
             return Done(KEPT, where)
         ctx.git.remove(ctx.branch, ctx.works.folder(ctx.engine, ctx.facts))
-    elif ctx.task is not None:
+    elif ctx.subject is not None:
         ctx.git.cleanup(ctx.task)
     elif ctx.branch or ctx.facts.pr is not None:
         ctx.git.remove(ctx.branch, ctx.folder_name())
@@ -381,7 +379,7 @@ def git_cleanup(ctx, step):
 
 def merge_text(ctx):
     """The message of a merge commit the engine makes: the setting `merge_message` of the task."""
-    return ctx.loaded.repository_value(ctx.engine.repository, "merge_message").format(number=ctx.task.number, title=ctx.task.title)
+    return ctx.loaded.repository_value(ctx.engine.repository, "merge_message").format(number=subject_id(ctx.subject), title=ctx.subject.title)
 
 
 def notice(ctx, text):
@@ -426,7 +424,7 @@ def epic_delivery(ctx):
     """A member delivered into its epic's branch is delivered under the epic's lock, after the order is looked at again: yields the `Done`/`Pending` that
     stops the delivery (the epic was delivered or the branch changed meanwhile: `changed`; an earlier member is not in yet: wait), else None."""
     if ctx.works.recheck:           # the reference is itself delivered whole (an epic): its last read of its tasks and its branch head, under the epic's lock
-        with epics.lock(ctx.engine, ctx.task.number):
+        with epics.lock(ctx.engine, subject_id(ctx.subject)):
             found = ctx.works.recheck(ctx)
             if found is None:
                 yield None
@@ -617,14 +615,15 @@ def command_recover(ctx, step, started):
 def pr_body(ctx):
     """The PR's body from the settings' template and the journal of the current head."""
     value = lambda key: ctx.loaded.repository_value(ctx.engine.repository, key)
-    closing = "" if ctx.facts.in_epic_branch else ctx.tracker.closing_reference(ctx.task.number)       # what makes the tracker close the task on merge: not into an epic branch
-    return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.task, closing, value("pr_body_check_lines"),
-                                ctx.git.folder(ctx.task), str(Path.home()))
+    number = subject_id(ctx.subject)
+    closing = "" if ctx.facts.in_epic_branch or not number.isdigit() else ctx.tracker.closing_reference(int(number))       # what makes the tracker close the task on merge: not into an epic branch
+    folder = ctx.works.folder(ctx.engine, ctx.facts) if ctx.works.folder else ctx.git.folder(ctx.task)
+    return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.subject, closing, value("pr_body_check_lines"), folder, str(Path.home()))
 
 
 def host_open_pr(ctx, step):
     body = pr_body(ctx)
-    pr = ctx.host.open_pr(ctx.branch, ctx.facts.base, ctx.task.title, body)
+    pr = ctx.host.open_pr(ctx.branch, ctx.facts.base, ctx.subject.title, body)
     ctx.journal.append({PR_BODY: pr_body_text.digest(body), "head": pr.head, "source": "engine"})
     return Done("ok", head=pr.head)
 

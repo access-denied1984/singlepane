@@ -28,7 +28,7 @@ runs or its agent runs, unless its workflow has `takes_slot = false`. Begun refe
 tracker. `queue.mode`: `always`; `pause` (nothing new starts: a running task finishes the step it is in, i.e. its agent's
 result is recorded, and the next step waits); `schedule` (`always` inside the windows of `queue.schedule`, else `pause`).
 
-An epic in the tracker's queue (a task with sub-tasks: `Tracker.epic_tasks`) is its open tasks, in dependency order (`Tracker.blockers`,
+An epic in the tracker's queue (a queue entry of kind `epic`: `Tracker.queue`) is its open tasks, in dependency order (`Tracker.blockers`,
 ties by number); the epic itself is no task of the queue, and `queue.order` naming it places its tasks. A task waits while a blocker
 has no open PR to stack on (`decide`), so the order of an epic is kept by the facts, not by the order of the steps.
 
