@@ -792,6 +792,14 @@
           "type": "integer",
           "minimum": 1
         },
+        "http_cache_entries": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rate_reserve": {
+          "type": "integer",
+          "minimum": 0
+        },
         "token_lifetime": {
           "type": "integer",
           "minimum": 1

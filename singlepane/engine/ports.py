@@ -38,6 +38,7 @@ class Task:
     status: str | None          # the tracker status of an open task (e.g. ready), None when it has none
     url: str = ""
     body: str = ""              # the task's text
+    updated: str = ""           # the tracker's last-change mark of the task, as the list of the queue gives it ("" when it has none)
 
 
 @dataclass(frozen=True)

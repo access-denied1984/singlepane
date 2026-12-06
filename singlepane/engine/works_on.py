@@ -127,11 +127,11 @@ def dependency_order(tracker, members):
         ordered.append(ready[0])
 
 
-def queued_tasks(tracker):
-    """`(numbers, epics)`: the tasks of the tracker's queue, an epic replaced by its open tasks in dependency order, and
-    `{epic: [its tasks]}`."""
+def queued_tasks(tracker, candidates=None):
+    """`(numbers, epics)`: the tasks of the tracker's queue (`candidates`: its list as read already), an epic replaced by its open
+    tasks in dependency order, and `{epic: [its tasks]}`."""
     numbers, epics, plain, slots = [], {}, [], []
-    for task in tracker.queue_candidates():
+    for task in tracker.queue_candidates() if candidates is None else candidates:
         members = tracker.epic_tasks(task.number)
         if not members:
             plain.append(task.number)
@@ -150,11 +150,13 @@ def queued_tasks(tracker):
 
 
 def tracker_queue(engine, workflow, since):
-    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue, and its epics as groups; the tracker has no cheap mark of a change."""
+    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue, and its epics as groups; the version of a task is the mark of its entry in the list (its update time, state and status)."""
     prefix = engine.loaded.workflow_value(engine.repository, workflow, "prefix") or ""
     text = lambda number: Ref(engine.repository, workflow, str(number), prefix).text()
-    numbers, epics = queued_tasks(engine.tracker)
-    return Found([(Ref(engine.repository, workflow, str(number), prefix), "") for number in numbers],
+    candidates = engine.tracker.queue_candidates()
+    marks = {task.number: f"{task.updated}|{task.state}|{task.status}" for task in candidates}
+    numbers, epics = queued_tasks(engine.tracker, candidates)
+    return Found([(Ref(engine.repository, workflow, str(number), prefix), marks.get(number, "")) for number in numbers],
                  {text(epic): [text(n) for n in members] for epic, members in epics.items()})
 
 
@@ -343,7 +345,7 @@ def task_branches(engine):
 
 def our_prs(engine, workflow, since):
     """The open PRs of this repository's own branches that `pr_comments_on` says to look after, as references of `workflow`;
-    the version of one is the code host's mark of its last change. One listing, whatever the number of PRs."""
+    the version of one is the code host's mark of its last change with its head. One listing, whatever the number of PRs."""
     loaded, repository = engine.loaded, engine.repository
     prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
     prs = [pr for pr in engine.host.open_prs() if pr.state == "open" and pr.head_repo == repository]
@@ -353,11 +355,11 @@ def our_prs(engine, workflow, since):
     elif prs:
         branches = task_branches(engine)
         prs = [pr for pr in prs if pr.branch in branches]
-    return Found([(Ref(repository, workflow, str(pr.number), prefix), pr.updated) for pr in prs])
+    return Found([(Ref(repository, workflow, str(pr.number), prefix), f"{pr.updated}|{pr.head}") for pr in prs])
 
 
 def prs_to_review(engine, workflow, since):
-    """The open PRs of others the settings take for review, as references of `workflow`; the version is the head."""
+    """The open PRs of others the settings take for review, as references of `workflow`; the version is the update time with the head."""
     loaded, repository = engine.loaded, engine.repository
     prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
     authors = loaded.repository_value(repository, "review_authors")
@@ -365,7 +367,7 @@ def prs_to_review(engine, workflow, since):
     me = engine.host.me()
     wanted = lambda pull: pull.author != me and not (skip_drafts and pull.draft) and (
         authors == EVERYONE or pull.author in authors or me in pull.requested)
-    return Found([(Ref(repository, workflow, str(pull.number), prefix), pull.head) for pull in engine.host.open_prs() if wanted(pull)])
+    return Found([(Ref(repository, workflow, str(pull.number), prefix), f"{pull.updated}|{pull.head}") for pull in engine.host.open_prs() if wanted(pull)])
 
 
 # ---- a mention

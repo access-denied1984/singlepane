@@ -62,9 +62,11 @@ from .journal import Journal, state_root
 from .decide import last_ended
 from .works_on import SOURCES, Found
 from .ports import NotifyError
+from .adapters import github
 
 UNIT = "singlepane-engine.service"
 GAVE_UP = "gave up"
+RATE_LIMITED = "GitHub rate limit"
 RESTART_CODE = 75           # the daemon's exit when its code moved: `RestartForceExitStatus=75` of the unit starts it again
 NOT_UPDATED = "daemon: cannot update"
 STEPS_AT_MOST = 1000        # one tick never loops longer than this (a step that always leads to another)
@@ -259,11 +261,12 @@ class Known:
 class Daemon:
     def __init__(self, machine_file, *, state=None, connect=run.connect, step=run.step, pool=None, clock=time.time,
                  now=datetime.now, log=print, load=settings.load, checkout=None, funnel_run=funnel.execute,
-                 notifier=None):
+                 notifier=None, stats=None):
         self.machine_file, self.state, self.connect, self.step = Path(machine_file), state, connect, step
         self.pool = pool or ThreadPoolExecutor(max_workers=32)
         self.clock, self.now, self.log, self.load = clock, now, log, load
         self.funnel_run = funnel_run
+        self.stats = stats or github.STATS     # the GitHub requests of this process (see adapters/github.py)
         self.loaded = load(None, self.machine_file)
         self.known, self.woken, self.busy, self.flying = {}, {}, {}, set()
         self.cache, self.discovered = {}, count()
@@ -271,6 +274,7 @@ class Daemon:
         self.sequence = {}
         self.chatting = {}              # reference -> the future of a chat flush in the pool
         self.epics = {}                 # reference of an epic -> the references of its tasks, in dependency order
+        self.paused_until, self.paused_in = None, None    # GitHub's reset time while the poll reads nothing, and the repository whose journal 0 shows the notice
         self.next_poll = 0.0
         self.next_safety = self.clock() + self.loaded.value("daemon.safety_interval")
         self.seen = self.signature()
@@ -434,8 +438,32 @@ class Daemon:
         self.exit_code = RESTART_CODE
         self.kick.set()
 
+    def pause_reads(self):
+        """Whether the poll must read nothing: GitHub's `remaining` is under `daemon.rate_reserve` and its reset time is still to come.
+        The inbox shows one notice with that time (in the first repository's journal 0) until the reads go on; steps that write are not held."""
+        until = self.stats.paused_until(self.value("daemon.rate_reserve"))
+        if until == self.paused_until:
+            return until is not None
+        engines = self.engines()
+        if self.paused_until is not None and self.paused_in in engines:     # the pause is over (or its reset moved): the old notice is closed
+            notices = Journal(self.paused_in, 0, engines[self.paused_in].state)
+            if (ask := inbox.open_ask(notices.read())) and ask["asked"].startswith(RATE_LIMITED):
+                notices.append({"step": "daemon", "result": "resumed", "source": "daemon"})
+        self.paused_until, self.paused_in = until, next(iter(engines), None)
+        if until is not None and self.paused_in is not None:
+            at = datetime.fromtimestamp(until).astimezone().isoformat(timespec="seconds")
+            Journal(self.paused_in, 0, engines[self.paused_in].state).append(
+                {"asked": f"{RATE_LIMITED}: reads paused until {at}", "options": {}, "head": None,
+                 "reason": f"GitHub has {self.stats.remaining} requests left (daemon.rate_reserve is {self.value('daemon.rate_reserve')})",
+                 "source": "daemon"})
+            self.log(f"engine: GitHub rate limit: reads paused until {at}")
+        self.inbox_changed = True
+        return until is not None
+
     def poll(self):
         self.look_at_code()
+        if self.pause_reads():
+            return
         for repository, engine in self.engines().items():
             try:
                 self.poll_repository(repository, engine)
@@ -465,7 +493,7 @@ class Daemon:
     def poll_repository(self, repository, engine):
         found = find(engine, create=True)
         self.epics.update(found.groups)
-        news = {}
+        news, marked = {}, set()
         for ref, version in found:
             known = self.known.get(ref.text())
             if known is None:
@@ -474,6 +502,8 @@ class Daemon:
                 known.ended = False         # found again changed: a new round may begin
                 self.wake(ref.text(), "found again changed")
             news[ref.text()] = known.version != version
+            if version:
+                marked.add(ref.text())
             known.version = version
         found_refs = {ref for ref, _ in found}
         for name, journal_name in Journal.all(self.state):
@@ -489,7 +519,10 @@ class Daemon:
         for reference, known in list(self.known.items()):
             if known.repository != repository or known.ended or reference in self.busy or reference in self.flying:
                 continue
-            resting = known.quiet and not news.get(reference) and self.clock() - known.read_at < self.value("daemon.quiet_poll_interval")
+            unchanged = not news.get(reference) and self.clock() - known.read_at < self.value("daemon.quiet_poll_interval")
+            # a listed entry that did not change is not read further (while it waits for no checks and no blocker, which the list does not show)
+            listed = reference in marked and known.facts is not None and known.facts.checks != "pending" and not known.held
+            resting = unchanged and (known.quiet or listed)
             if not resting and self.changed(engine, known):
                 self.wake(reference, "changed on the host")
             elif known.retry and not gave_up(self.journal(engine, known.ref).read()):

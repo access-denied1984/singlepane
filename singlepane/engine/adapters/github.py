@@ -10,7 +10,7 @@ import urllib.parse
 from pathlib import Path
 
 from ...adapters.github.issues_client import gh_token, repo_slug
-from ...adapters.github.issues_transport import GitHubError, Transport
+from ...adapters.github.issues_transport import GitHubError, Stats, Transport
 from ..ports import Comment, IncompleteRead, Mention, Pr, StaleHead, Task, Thread
 
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
@@ -27,6 +27,7 @@ def fetch_of():
     return None
 
 
+STATS = Stats()            # what every transport of this process asked: `GET /health` and the daemon's rate reserve read it
 clock = time.monotonic     # tests replace this
 
 
@@ -75,7 +76,7 @@ def transport_of(settings, repository):
     token_file = settings.value(f"repositories.{repository}.token_file")
     token = (lambda: Path(token_file).expanduser().read_text().strip()) if token_file else kept(
         lambda: token_of(path), settings.value("daemon.token_lifetime", 300))
-    return Transport(token, fetch_of())
+    return Transport(token, fetch_of(), cache_entries=settings.value("daemon.http_cache_entries", 2000), stats=STATS)
 
 
 def kept(ask, lifetime):
@@ -95,7 +96,8 @@ def task_of(row, number, prefix):
         raise GitHubError(f"GitHub: #{number} is not an issue with the fields a task needs", 404, "missing")
     names = [label["name"] for label in row["labels"] if label["name"].startswith(prefix)]
     status = names[0][len(prefix):] if len(names) == 1 and row["state"] == "open" else None
-    return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "", row.get("body") or "")
+    return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "", row.get("body") or "",
+                row.get("updated_at") or "")
 
 
 def is_bot(row):

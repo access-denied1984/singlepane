@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, settings_view, telegram_auth
+from .adapters import github
 from .journal import Journal
 
 LOCAL, PUBLIC = "local", "public"
@@ -90,7 +91,7 @@ def health(server):
     loaded = server.loaded
     telegram = notify.status(loaded)
     return reply(200, {"ok": True, "version": version(), "at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                       "telegram": telegram, "list_refresh": loaded.value("api.list_refresh")})
+                       "telegram": telegram, "github": (getattr(server.daemon, "stats", None) or github.STATS).report(), "list_refresh": loaded.value("api.list_refresh")})
 
 
 class UnknownRepository(LookupError):
