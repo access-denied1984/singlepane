@@ -115,6 +115,8 @@ class Stats:
 
 
 class Transport:
+    page_key = "per_page"       # the query key that sets the size of a page (a Forgejo transport says `limit`)
+
     def __init__(self, token, fetch=None, api=API, size=100, cache_entries=CACHE_ENTRIES, stats=None):
         self.token, self.fetch, self.api, self.size = token, fetch or urlopen_fetch, api.rstrip("/"), size
         self.cache_entries, self.stats = cache_entries, stats or Stats()
@@ -123,6 +125,10 @@ class Transport:
     def redact(self, text):
         token = self.token()
         return text.replace(token, "<token>") if token else text
+
+    def request_headers(self):
+        return {"Authorization": f"Bearer {self.token()}", "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "singlepane"}
 
     def failure(self, text, status=None, reason="transient", write="none"):
         return GitHubError(self.redact(text), status, reason, write)
@@ -133,8 +139,7 @@ class Transport:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(query)
         if urllib.parse.urlsplit(url).netloc != urllib.parse.urlsplit(self.api).netloc:
             raise self.failure(f"{method} {path}: a link to another host is refused", reason="invalid")
-        headers = {"Authorization": f"Bearer {self.token()}", "Accept": "application/vnd.github+json",
-                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "singlepane"}
+        headers = self.request_headers()
         data = None if body is None else json.dumps(body).encode()
         cached = self.cached(url) if method == "GET" else None
         if cached:
@@ -177,13 +182,20 @@ class Transport:
     def get(self, path, query=None):
         return self.send("GET", path, query=query)[0]
 
-    def pages(self, path, query=None, check=None):
+    def pages(self, path, query=None, check=None, incomplete=None):
         """Every row of a list, following `Link: rel="next"`; rows seen twice (repository and number) are kept once.
         `check(row)` judges every row received, before the rows are deduplicated, so a partial row never hides
-        behind a complete one of the same number."""
-        items, seen, url, query = [], set(), path, {**(query or {}), "per_page": self.size}
-        for _ in range(MAX_PAGES):
-            chunk, headers = self.send("GET", url, query=query)
+        behind a complete one of the same number. `incomplete` (an exception class): what a list that stops short raises
+        instead of a failure, when a page after the first cannot be read or fewer rows came than `X-Total-Count` says."""
+        items, seen, url, query = [], set(), path, {**(query or {}), self.page_key: self.size}
+        raw = 0
+        for page in range(MAX_PAGES):
+            try:
+                chunk, headers = self.send("GET", url, query=query)
+            except TrackerError as error:
+                if incomplete and page:
+                    raise incomplete(f"GET {path}: page {page + 1} cannot be read ({error}); the list is incomplete") from error
+                raise
             if not isinstance(chunk, list):
                 raise self.failure(f"GET {path}: a list was expected")
             if not all(isinstance(row, dict) for row in chunk):
@@ -195,8 +207,12 @@ class Transport:
                                                      row.get("number", row.get("id", row.get("name"))))) not in seen
                      and not seen.add(key)]
             items += fresh
+            raw += len(chunk)
             found = re.search(r'<([^>]+)>;\s*rel="next"', headers.get("link", ""))
             if not found:
+                total = headers.get("x-total-count", "")
+                if incomplete and total.isdigit() and raw < int(total):
+                    raise incomplete(f"GET {path}: {raw} rows of {total}; the list is incomplete")
                 return items
             if chunk and not fresh:
                 raise self.failure(f"GET {path}: the server returned the same page again; it does not page")

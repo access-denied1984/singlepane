@@ -81,6 +81,15 @@ waits with that reason.
 A failure is raised as a subclass of `singlepane.ports.tracker.TrackerError`, so the commands report it instead of
 failing with a traceback.
 
+## Forgejo
+
+The engine ships a Forgejo tracker next to GitHub's: `[repositories.<name>] tracker = "forgejo:owner/name"`, with `host_url`
+(`https://host[:port]`) and `token_file` in the machine layer. A status is one `<status_prefix><name>` label. An epic is an issue
+that other issues name as their parent by a whole body line, `forgejo.parent_line` (shipped `Part of #{number}`), kept next to the edge
+"parent depends on child"; `blockers` leaves the children out, `epic_of` follows the body line, and `split` makes each child, its line and
+its edge so that a call cut off at any point is completed by the next. A list read follows every page or raises `IncompleteRead`.
+`mentions` reads the notifications, so the token needs the `read:notification` scope.
+
 ## Check a plugin without writing
 
     singlepane engine tracker <repository>#<task>

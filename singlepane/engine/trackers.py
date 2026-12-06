@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from importlib import metadata
 
 from ..ports.tracker import TrackerError
-from .adapters import github
+from .adapters import forgejo, github
 
 GROUP = "singlepane.engine.trackers"
 BUILT_IN = "github"
+TRACKERS = {"github": lambda settings, repository: github.connect(settings, repository)[0],
+            "forgejo": forgejo.connect_tracker}      # the trackers the engine ships, by the name before the colon of `tracker`
 METHODS = ("task", "queue", "set_status", "blockers", "close", "closing_reference", "epic", "epic_tasks", "epic_of", "set_epic_status", "close_epic", "split")      # the `ports.Tracker` port
 
 
@@ -29,10 +31,10 @@ def tracker_name(settings, repository):
 
 
 def connect_tracker(settings, repository):
-    """The `Tracker` of `repository`: GitHub's, or the plugin registered under its tracker name."""
+    """The `Tracker` of `repository`: one the engine ships (`TRACKERS`), or the plugin registered under its tracker name."""
     name = tracker_name(settings, repository)
-    if name == BUILT_IN:
-        return github.connect(settings, repository)[0]
+    if name in TRACKERS:
+        return TRACKERS[name](settings, repository)
     found = [entry for entry in entry_points_of() if entry.name == name]
     if not found:
         known = ", ".join(sorted({entry.name for entry in entry_points_of()})) or "none registered"
