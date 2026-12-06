@@ -114,7 +114,7 @@ def test_a_task_workflow_whose_pr_step_is_renamed_still_has_its_pr_found(world):
 def test_the_version_of_a_found_pr_is_its_update_mark(world):
     world.start_task(7)
     world.host.add(12, updated="2026-12-02T00:00:00Z")
-    assert [version for _, version in world.found()] == ["2026-12-02T00:00:00Z"]
+    assert [version for _, version in world.found()] == ["2026-12-02T00:00:00Z|h12"]      # the update mark with the head
 
 
 def test_a_pr_of_a_branch_no_task_journal_has_is_not_found_in_engine_mode(world):

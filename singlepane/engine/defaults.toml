@@ -55,6 +55,8 @@ workflow_order = ["pr comments", "task", "pr review"]   # the workflows in the o
 [daemon]
 poll_interval = 60               # the trackers and code hosts are read; a task whose facts changed is woken
 quiet_poll_interval = 300        # a task whose facts did not change at the last read is read again only this often (a change is followed at `poll_interval`)
+http_cache_entries = 2000        # GitHub answers kept with their ETag: a repeated read is conditional and a 304 costs no rate limit
+rate_reserve = 500               # GitHub requests left under which the poll reads nothing until the reset time GitHub gave; steps that write still run
 token_lifetime = 300             # the code host login (`gh auth token`, a process each time) is asked for again after this many seconds
 safety_interval = 3600           # the rare pass that wakes every task, whatever changed
 watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at

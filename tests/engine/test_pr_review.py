@@ -45,7 +45,7 @@ def found(engine):
 
 
 def test_a_colleagues_pr_is_found_as_a_review_reference(tmp_path):
-    assert found(engine_of(tmp_path, Host([pr(8)]))) == [("o/r#review-8", HEAD)]
+    assert found(engine_of(tmp_path, Host([pr(8)]))) == [("o/r#review-8", f"2026-01-01T00:00:00Z|{HEAD}")]
 
 
 def test_my_own_pr_is_not_found(tmp_path):

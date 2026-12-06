@@ -6,15 +6,20 @@ link to another host or more pages than `MAX_PAGES` raise instead of returning w
 """
 import json
 import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict, deque
 
 from ...ports.tracker import TrackerError
 
 API = "https://api.github.com"
 MAX_PAGES = 500
 TIMEOUT_SECONDS = 30
+CACHE_ENTRIES = 2000        # `daemon.http_cache_entries`
+HOUR = 3600
 REASONS = ("missing", "scope", "invalid", "rate_limited", "transient", "unsupported", "conflict")
 
 
@@ -66,9 +71,54 @@ def unsure(method, reads=False):
     return "none" if reads or method == "GET" else "unknown"
 
 
+class Stats:
+    """What the transports asked, shared by every transport of one token: the outcome of each request of the last hour (`200`,
+    `304`, `error`) and the last `X-RateLimit-Remaining` with the time GitHub resets it (`X-RateLimit-Reset`, epoch seconds)."""
+
+    def __init__(self, clock=time.time):
+        self.clock, self.lock = clock, threading.Lock()
+        self.events, self.remaining, self.reset = deque(), None, 0
+
+    def record(self, outcome, headers=None):
+        headers = headers or {}
+        with self.lock:
+            self.events.append((self.clock(), outcome))
+            for key, attribute in (("x-ratelimit-remaining", "remaining"), ("x-ratelimit-reset", "reset")):
+                try:
+                    setattr(self, attribute, int(headers[key]))
+                except (KeyError, ValueError):
+                    pass
+
+    def counts(self):
+        """`{outcome: how many}` of the last hour."""
+        with self.lock:
+            self.trim()
+            found = {}
+            for _, outcome in self.events:
+                found[outcome] = found.get(outcome, 0) + 1
+            return found
+
+    def trim(self):
+        while self.events and self.events[0][0] <= self.clock() - HOUR:
+            self.events.popleft()
+
+    def report(self):
+        counts = self.counts()
+        return {"requests_last_hour": sum(counts.values()), "not_modified_last_hour": counts.get("304", 0), "remaining": self.remaining}
+
+    def paused_until(self, reserve):
+        """The reset time (epoch seconds) while `remaining` is under `reserve` and the reset is still to come, else None."""
+        with self.lock:
+            if self.remaining is not None and self.remaining < reserve and self.reset > self.clock():
+                return self.reset
+        return None
+
+
 class Transport:
-    def __init__(self, token, fetch=None, api=API, size=100):
+    def __init__(self, token, fetch=None, api=API, size=100, cache_entries=CACHE_ENTRIES, stats=None):
         self.token, self.fetch, self.api, self.size = token, fetch or urlopen_fetch, api.rstrip("/"), size
+        self.cache_entries, self.stats = cache_entries, stats or Stats()
+        self.cache, self.cache_lock = OrderedDict(), threading.Lock()       # url -> (etag, body, headers): the last answer of each GET
 
     def redact(self, text):
         token = self.token()
@@ -86,19 +136,43 @@ class Transport:
         headers = {"Authorization": f"Bearer {self.token()}", "Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "singlepane"}
         data = None if body is None else json.dumps(body).encode()
+        cached = self.cached(url) if method == "GET" else None
+        if cached:
+            headers["If-None-Match"] = cached[0]
         try:
             status, reply, raw = self.fetch(method, url, headers, data)
         except (OSError, ValueError) as error:
+            self.stats.record("error")
             raise self.failure(f"{method} {path}: the server is not reachable ({type(error).__name__})",
                                write=unsure(method, reads)) from None
+        if status == 304 and cached:
+            self.stats.record("304", reply)
+            return (json.loads(cached[1]) if cached[1] else None), {**cached[2], **reply}      # a 304 may leave out the `Link` of the page
+        self.stats.record("200" if 200 <= status < 300 else "error", reply)
         if not 200 <= status < 300:
             detail = message_of(raw)
             raise self.failure(f"{method} {path}: HTTP {status}{': ' + detail if detail else ''}", status,
                                classify(status, reply, detail), unsure(method, reads) if status >= 500 else "none")
         try:
-            return (json.loads(raw) if raw else None), reply
+            found = (json.loads(raw) if raw else None), reply
         except ValueError:
             raise self.failure(f"{method} {path}: the answer is not JSON", write=unsure(method, reads)) from None
+        if method == "GET" and reply.get("etag"):
+            self.keep(url, reply["etag"], raw, reply)
+        return found
+
+    def cached(self, url):
+        with self.cache_lock:
+            if url in self.cache:
+                self.cache.move_to_end(url)
+            return self.cache.get(url)
+
+    def keep(self, url, etag, raw, headers):
+        with self.cache_lock:
+            self.cache[url] = (etag, raw, headers)
+            self.cache.move_to_end(url)
+            while len(self.cache) > self.cache_entries:
+                self.cache.popitem(last=False)
 
     def get(self, path, query=None):
         return self.send("GET", path, query=query)[0]
