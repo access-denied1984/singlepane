@@ -209,6 +209,7 @@ class Process:
             proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                     cwd=self.folder if self.folder.is_dir() else None)
         except OSError as error:
+            self.killed = time.monotonic()
             raise AdapterError(f"cannot start {command[0] if command else 'the adapter'}: {error.strerror or error.__class__.__name__}",
                                "transient", self.name) from None
         self.proc, self.inbox, self.fired = proc, queue.Queue(), False
@@ -247,9 +248,9 @@ class Process:
 
     def _kill(self):
         proc, self.proc = self.proc, None
-        self.killed = time.monotonic()
         if proc is None:
             return
+        self.killed = time.monotonic()
         proc.kill()
         proc.wait()
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
@@ -365,42 +366,58 @@ class Process:
 
 # ---- one process per (adapter, repository)
 
-_LOCK = threading.Lock()
-_PROCESSES = {}         # (name, repository) -> (Process, what it was made from)
+_LOCK = threading.Lock()        # guards the two dicts only; nothing slow is done holding it
+_PROCESSES = {}         # (name, repository) -> (Process, what it was made from); a process whose start failed stays: it keeps the restart clock
+_KEYLOCKS = {}          # (name, repository) -> the lock that serializes making and greeting that one process
 
 
 def process_for(loaded, name, repository):
-    """The process of adapter `name` for `repository` (None: the machine's); started and greeted when there is none, or the settings it was
-    made from changed. A start that fails is raised (`AdapterError`) and nothing is kept."""
+    """The process of adapter `name` for `repository` (None: the machine's); started and greeted when it is not running, or the settings it
+    was made from changed. A start that fails is raised (`AdapterError`); the process is kept, so the next start waits `restart_wait`."""
+    key = (name, repository)
     ports, config = ports_of(loaded, name, repository), config_of(loaded, name)
     made = (config, ports, settings.repository_table(loaded, repository) if repository else {})
     with _LOCK:
-        found = _PROCESSES.get((name, repository))
-        if found is not None and found[1] == made:
-            return found[0]
-        if found is not None:
+        keylock = _KEYLOCKS.setdefault(key, threading.Lock())
+    with keylock:
+        with _LOCK:
+            found = _PROCESSES.get(key)
+        if found is not None and found[1] != made:
             found[0].stop()
-            del _PROCESSES[(name, repository)]
-        process = Process(loaded, name, repository)
-        process.start()
-        _PROCESSES[(name, repository)] = (process, made)
+            with _LOCK:
+                _PROCESSES.pop(key, None)
+            found = None
+        if found is None:
+            process = Process(loaded, name, repository)
+            with _LOCK:
+                _PROCESSES[key] = (process, made)
+        else:
+            process = found[0]
+        if process.pid() is None:
+            process.start()
         return process
+
+
+def _stop(processes):
+    for process in processes:
+        process.stop()
 
 
 def stop_changed(loaded):
     """After a settings reload: stop the processes whose `[adapters.<name>]` (or the shipped knobs) is not what they were started with."""
     with _LOCK:
-        for key, (process, made) in list(_PROCESSES.items()):
-            if not loaded.value(f"adapters.{key[0]}.command") or config_of(loaded, key[0]) != made[0]:
-                process.stop()
-                del _PROCESSES[key]
+        gone = [(key, found[0]) for key, found in _PROCESSES.items()
+                if not loaded.value(f"adapters.{key[0]}.command") or config_of(loaded, key[0]) != found[1][0]]
+        for key, _ in gone:
+            del _PROCESSES[key]
+    _stop(process for _, process in gone)
 
 
 def stop_all():
     with _LOCK:
-        for process, _ in _PROCESSES.values():
-            process.stop()
+        gone = [found[0] for found in _PROCESSES.values()]
         _PROCESSES.clear()
+    _stop(gone)
 
 
 # ---- the tracker port

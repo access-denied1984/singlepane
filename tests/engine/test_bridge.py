@@ -158,6 +158,32 @@ def test_an_adapter_that_never_answers_hello_is_killed_after_the_timeout(setup):
     assert time.time() - started < 4 and caught.value.kind == "transient"
 
 
+def test_a_failed_hello_keeps_the_restart_wait_for_the_next_start(setup):
+    setup.adapter["restart_wait"] = 6
+    setup.wrapper(before='if (request.method === "hello") { process.exit(1); }')
+    loaded = setup.load()
+    with pytest.raises(bridge.AdapterError):
+        bridge.process_for(loaded, "file", "demo")
+    started = time.time()
+    with pytest.raises(bridge.AdapterError):
+        bridge.process_for(loaded, "file", "demo")
+    assert time.time() - started >= 5
+
+
+def test_a_hanging_hello_does_not_hold_up_another_repository(setup):
+    setup.adapter["timeout"] = 3
+    setup.wrapper(before='if (request.method === "hello" && request.params.repository === "slow") return true;')
+    setup.extra += '[repositories.slow]\nengine = "new"\ntracker = "process:file"\n[repositories.slow.statuses]\nqueue = "queue"\ntaken = "taken"\ndone = "done"\n'
+    loaded = setup.load()
+    slow = threading.Thread(target=lambda: pytest.raises(bridge.AdapterError, bridge.process_for, loaded, "file", "slow"))
+    slow.start()
+    time.sleep(0.5)
+    started = time.time()
+    bridge.process_for(loaded, "file", "demo")
+    assert time.time() - started < 2
+    slow.join()
+
+
 # ---- the settings
 
 def test_the_repository_table_is_the_defaults_overlaid_by_the_repository_without_a_secret(setup):
