@@ -1339,3 +1339,21 @@ def test_stop_without_running_agent(machine):
     inbox.stop_task(engine, REF1)
     assert [e for e in machine.journal(1).read() if e.get("action") == "stop"][-1]["aborted"] == []
     assert not [e for e in machine.journal(1).read() if "stopping" in e]
+
+
+def test_setup_failing_n_times_is_tried_again_then_gave_up(machine):
+    machine.set("[daemon]\nfailures = 3\n")
+    machine.tracker.add(1)
+
+    def behaviour(engine, number):
+        journal = Journal(engine.repository, number, engine.state)
+        journal.append({"started": "setup", "source": "engine"})
+        journal.append({"step": "setup", "result": "failed", "head": None, "source": "engine", "data": {"tail": "x"}})
+        return Outcome(Step("setup"), "failed")
+    machine.behaviour = behaviour
+    found = machine.daemon()
+    for _ in range(10):
+        found.tick()
+        machine.time += 61
+    assert machine.calls == [1, 1, 1]
+    assert inbox.open_ask(machine.journal(1).read())["asked"] == "setup: gave up"

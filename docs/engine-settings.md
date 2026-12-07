@@ -63,12 +63,27 @@ Machine layer only; a list of patterns of keys that are shown but not written fr
 App behind the tunnel; the local listener is not affected). A pattern is dot-separated segments, `*` matching one
 whole segment; it matches a key when it matches the key's first segments, so `api` covers every `api.*`. Shipped:
 the listeners and credentials (`api`, `telegram`, `web`, `funnel`, `daemon`, `agents`, `skills`), what runs a
-repository (`repositories.*.check`, `repositories.*.merge_without_owner`), the workflow steps and routes (global and
+repository (`repositories.*.check`, `repositories.*.setup`, `repositories.*.live_check`, the same two of `repository_defaults`, `repositories.*.merge_without_owner`), the workflow steps and routes (global and
 per repository), `providers.*.credits|url|config_dir` and `roles.*.instruction`.
 
 From the public listener a `set` of a matching key answers `403`; so does a `reset` of it, a `reset` of a table that
 holds one on this machine, and an edit of a role instruction. Nothing is written in those cases. Edit the list in
 `engine.toml` from the local listener or by hand.
+
+## `setup`: a command run in the new worktree
+
+`repositories.<r>.setup` (machine layer; shipped `""`, also a key of `repository_defaults`) is a shell command the step
+`setup` runs in the task's worktree (an epic's: its epic worktree) before any role starts, e.g.
+`ln -s ../../.venv .venv`. The step stands after `branch` in `task` and `task local`, after `epic branch` in `epic` and
+`epic local`; with no command it is skipped. It runs like the `check` command: a process of its own whose handle is
+journalled before it starts, found again after a daemon restart and never started twice. On exit 0 the engine writes
+`<worktree>/.singlepane/setup` with the sha256 of the command and records `setup: ok`; a recreated worktree or a changed
+command makes that entry stale, and `setup` runs again before the next role (also before the worker a base conflict
+routes to; an open question is not taken back, and its answer is not refused for `setup` alone). Exit ≠ 0, a lost process
+or `daemon.setup_timeout` seconds (shipped 600; the process group is killed) record `failed` with the last
+`daemon.output_tail_lines` lines (shipped 20); the daemon tries it again until it has failed `daemon.failures` times,
+then the inbox says `setup: gave up`. A Stop during `setup` stops its process group before anything is cleaned up. The
+public listener shows `setup` and does not write it.
 
 ## Stopping a task: what the engine can see
 
