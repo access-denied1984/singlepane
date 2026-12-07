@@ -1024,21 +1024,29 @@ class Daemon:
         if self.tapped or not notify.ready(self.loaded):
             return
         try:
-            found = self.notifier or notify.connect(self.loaded, self.log, answer=self.answer_tap, sent=self.sent)
+            found = self.notifier or notify.connect(self.loaded, self.log, answer=self.answer_tap, sent=self.sent, items=self.open_item)
             found.taps(self.value("telegram.poll_timeout"))
         except (NotifyError, OSError) as error:
             self.log(f"engine: notifications: {error}")
             return
         self.notifier, self.tapped = found, True
 
+    def open_item(self, qid):
+        """The `ItemJson` of the open question `qid`, or None when it is not open (what a tap is checked against)."""
+        return next((one for one in api_json.items(self.state, self.engines().get, self.facts().get) if one["qid"] == qid), None)
+
     def answer_tap(self, qid, option, user):
-        """What an adapter's tap does (C3): the answer through `inbox.answer_qid`; `ok`, or `already answered`."""
+        """What an adapter's tap does (C3, C4): `option` is a choice key (`a:<id>`: `inbox.record_choice`; `e:<option>`: `inbox.answer_qid`) or
+        an engine option as it is (a bridge adapter); `ok`, or `already answered`."""
         repository = qid.rpartition("@")[0].rpartition("#")[0]
         engine = self.engine(repository)
         if engine is None:
             raise inbox.AnswerError(f"{repository} is not served")
         try:
-            inbox.answer_qid(engine, qid, option)
+            if option.startswith("a:"):
+                inbox.record_choice(engine, qid, option[2:], None)
+            else:
+                inbox.answer_qid(engine, qid, option[2:] if option.startswith("e:") else option)
         except inbox.AnswerError as error:
             if str(error) == "already answered":
                 return str(error)

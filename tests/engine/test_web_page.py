@@ -217,3 +217,23 @@ def test_api_texts_follow_the_language_table():
 def test_a_settings_event_reaches_both_page_instances():
     found = node_json("page_strings.js", WEB)
     assert found["settings"] == [[["settings", {"kind": "settings", "seq": 1}]], [["settings", {"kind": "settings", "seq": 1}]]]
+
+
+def test_mini_app_link(tmp_path):
+    """The Open button's URL (api, qid, choice in its fragment) opens a session with Telegram's initData and the Inbox screen with the choice selected."""
+    import shutil
+    import subprocess
+    from urllib.parse import parse_qs, unquote
+    from singlepane.engine import notify
+    from tests.engine.test_notify import SET_UP, load
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("no node to run the page's script")
+    url = notify.open_url(load(tmp_path, SET_UP), "demo#5", "demo#5@1", "a:worker-runs")
+    fragment = parse_qs(url.partition("#")[2])
+    assert unquote(fragment["api"][0]) == "https://box.ts.net:8443" and fragment["qid"] == ["demo#5@1"] and fragment["choice"] == ["a:worker-runs"]
+    done = subprocess.run([node, str(Path(__file__).with_name("page_link.js")), str(WEB)], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stdout + done.stderr
+    found = json.loads(done.stdout.strip().splitlines()[-1])
+    assert found["session"] == ["init=1"] and (found["qid"], found["choice"]) == ("a/b#5@1", "a:worker-runs") and found["cleared"] == 1
+    assert found["confirm_for_choice"] and found["confirm_for_old_option"] and not found["confirm_for_qid_only"]

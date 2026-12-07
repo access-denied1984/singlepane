@@ -24,6 +24,9 @@ from .store import NOT_READ
 from .agent import FAILED
 
 
+SEEN = "seen"           # the one answer to a notice
+
+
 class AnswerError(Exception):
     """The owner's answer or chat cannot be done; the message says why."""
 
@@ -70,6 +73,7 @@ class Item:
     url: str = ""               # a mention: where to read it
     question: Question | None = None    # a role's structured question, when its data holds a valid one
     recommended: str | None = None      # the option (a role's option id, or a key of the settings' ask) to show first
+    kind: str = "question"              # "question", "merge" (a step of kind `ask` that delivers) or "notice" (a daemon's entry of journal 0)
 
 
 def _bounded(value, longest):
@@ -257,13 +261,19 @@ def recommended_of(workflow, asked, question):
     return route.get("recommended") if isinstance(route, dict) else None
 
 
+def kind_of(asked):
+    """`merge` for a step of kind `ask` that delivers (one the settings may pass by `auto_yes`), else `question`."""
+    spec = run.STEPS.get(step_of(asked))
+    return "merge" if spec is not None and spec.kind == "ask" and spec.auto_yes else "question"
+
+
 def item_of(engine, ref, entries, read=None):
     """The entry of an open question; with `read` (see `facts_of`) nothing is read from the tracker or the code host."""
     asked = open_ask(entries)
     if asked is None:
         return None
     question = asked_question(engine.loaded, entries, asked)
-    more = {"question": question, "recommended": recommended_of(workflow_of(engine, ref), asked, question)}
+    more = {"question": question, "recommended": recommended_of(workflow_of(engine, ref), asked, question), "kind": kind_of(asked)}
     if refs.idle(engine.loaded, engine.repository, ref, entries):       # not stepped: nothing is read from the code host for it
         return Item(ref.text(), ref.id, ref.name(), asked["asked"], options_of(engine, ref, asked), None,
                     asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref), **more)
@@ -310,8 +320,8 @@ def listing(state, engine_of, read=None):
             continue
         if not asked:
             continue
-        if name == NOTICES:     # the daemon's own notice (it belongs to no reference): nothing to look up, no answer to give
-            items.append(Item(f"{repository}#{NOTICES}", NOTICES, "daemon", asked["asked"], [], None, asked.get("reason", ""), None))
+        if name == NOTICES:     # the daemon's own notice (it belongs to no reference): nothing to look up, `seen` is its one answer
+            items.append(Item(f"{repository}#{NOTICES}", NOTICES, "daemon", asked["asked"], [SEEN], None, asked.get("reason", ""), None, kind="notice"))
             continue
         engine = engine_of(repository)
         if engine is None:
@@ -387,8 +397,38 @@ def under_question(engine, qid, write):
     daemon.wake(engine.state, ref.text())
 
 
+def parse_qid(qid):
+    """`(repository, name, index)` of `<repository>#<name>@<index>`; `name` is the journal's (`0`: the repository's notices, which no reference
+    names, so `refs.parse` is not used). ValueError when `qid` has not that form."""
+    reference, at, index = qid.rpartition("@")
+    repository, hash_, name = reference.rpartition("#")
+    if not (at and hash_ and repository and name and index.isdigit()):
+        raise ValueError(f"{qid!r} is not a question: <repository>#<name>@<index>")
+    return repository, name, int(index)
+
+
+def see_notice(engine, qid, option):
+    """Answer a notice of journal 0 (`seen`): one `seen` entry closes it. `AnswerError("already answered")` when `qid` is not the open one."""
+    repository, _, _ = parse_qid(qid)
+    if repository != engine.repository:
+        raise AnswerError(f"{qid!r} is not a question of {engine.repository}")
+    if option != SEEN:
+        raise BadOption(f"{option!r} is not an option of the notice (options: {SEEN})", [SEEN])
+    journal = Journal(repository, NOTICES, engine.state)
+    with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
+        entries = journal.read()
+        if qid_of(f"{repository}#{NOTICES}", entries) != qid:
+            raise AnswerError("already answered")
+        journal.append({"step": open_ask(entries)["asked"], "result": SEEN, "source": "owner"})
+
+
 def answer_qid(engine, qid, option, text=None):
     """The one path of an answer (API, bot, CLI): recorded only when `qid` is still the open question (see `under_question`)."""
+    try:
+        if parse_qid(qid)[1] == NOTICES:
+            return see_notice(engine, qid, option)
+    except ValueError:
+        raise AnswerError(f"{qid!r} is not a question of {engine.repository}") from None
     under_question(engine, qid, lambda ref, entries: record(engine, ref, option, text))
 
 

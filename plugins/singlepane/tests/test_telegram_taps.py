@@ -69,24 +69,24 @@ def test_factory_registers_the_sp_pattern_in_group_minus_one(fake_ptb):
     app = App()
     plugin().taps_factory(app, object())
     ((handler, group),) = app.added
-    assert group == -1 and handler.pattern == "^sp:"
-    assert re.match(handler.pattern, "sp:abc:0") and not re.match(handler.pattern, "approve:1")
+    assert group == -1 and handler.pattern == "^sp2?:"
+    assert re.match(handler.pattern, "sp:abc:0") and re.match(handler.pattern, "sp2:abc:1:0") and not re.match(handler.pattern, "approve:1")
 
 
 def test_handle_posts_the_tap_answers_the_callback_and_stops(fake_ptb, monkeypatch):
     module, app, posted = plugin(), App(), []
-    monkeypatch.setattr(module, "forward", lambda short, k, user: posted.append((short, k, user)) or "ok")
+    monkeypatch.setattr(module, "forward", lambda short, k, user, v=1, g=None, chat=None, message=None: posted.append((short, k, user, v, g, chat, message)) or "ok")
     module.taps_factory(app, object())
     query = Query("sp:0123456789:2")
     with pytest.raises(FakeStop):
         asyncio.run(app.added[0][0].callback(types.SimpleNamespace(callback_query=query), None))
-    assert posted == [("0123456789", 2, 42)] and query.answers == ["ok"]
+    assert posted == [("0123456789", 2, 42, 1, None, None, None)] and query.answers == ["ok"]
 
 
 def test_handle_says_offline_when_the_api_is_not_reachable(fake_ptb, monkeypatch):
     module, app = plugin(), App()
 
-    def down(short, k, user):
+    def down(short, k, user, *rest):
         raise OSError("refused")
 
     monkeypatch.setattr(module, "forward", down)
@@ -141,9 +141,11 @@ def test_forward_posts_to_the_local_api_with_the_local_token(tmp_path, monkeypat
             f'[api]\nport = {server.server_address[1]}\ntoken_file = "{tmp_path / "api.token"}"\n')
         (tmp_path / "api.token").write_text(SECRET + "\n")
         assert plugin().forward("abc", 1, 42) == "ok"
+        assert plugin().forward("abc", 1, 42, 2, 3, 77, 9) == "ok"
     finally:
         server.shutdown()
-    assert seen == {"path": "/api/answer-tap", "auth": f"Bearer {SECRET}", "body": {"short": "abc", "k": 1, "user": 42}}
+    assert seen == {"path": "/api/answer-tap", "auth": f"Bearer {SECRET}",
+                    "body": {"short": "abc", "g": 3, "k": 1, "user": 42, "v": 2, "chat": 77, "message": 9}}      # the later post
 
 
 def real_telegram():
@@ -164,7 +166,7 @@ def test_with_the_real_ptb_an_sp_update_reaches_only_the_plugin_and_another_only
     from telegram.ext import Application, CallbackQueryHandler
 
     module, reached, answered = plugin(), [], []
-    monkeypatch.setattr(module, "forward", lambda short, k, user: reached.append(("plugin", short, k, user)) or "ok")
+    monkeypatch.setattr(module, "forward", lambda short, k, user, *rest: reached.append(("plugin", short, k, user)) or "ok")
 
     async def answer(self, text=None, **_):
         answered.append(text)
@@ -188,3 +190,16 @@ def test_with_the_real_ptb_an_sp_update_reaches_only_the_plugin_and_another_only
     reached.clear()
     asyncio.run(app.process_update(update("approve:once")))
     assert reached == [("core", "approve:once")]
+
+
+def test_plugin_forwards_version(fake_ptb, monkeypatch):
+    module, app, posted = plugin(), App(), []
+    monkeypatch.setattr(module, "forward", lambda *args: posted.append(args) or "ok")
+    module.taps_factory(app, object())
+    shown = types.SimpleNamespace(chat=types.SimpleNamespace(id=77), message_id=9)
+    for data in ("sp2:abc:3:1", "sp:abc:1"):
+        query = Query(data)
+        query.message = shown
+        with pytest.raises(FakeStop):
+            asyncio.run(app.added[0][0].callback(types.SimpleNamespace(callback_query=query), None))
+    assert posted == [("abc", 1, 42, 2, 3, 77, 9), ("abc", 1, 42, 1, None, 77, 9)]

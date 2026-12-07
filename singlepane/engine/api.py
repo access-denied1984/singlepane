@@ -169,7 +169,10 @@ def post_answer(server, query, headers, body):
         if not (isinstance(qid, str) and (isinstance(option, str) or choice is not None and option is None)
                 and (text is None or isinstance(text, str))):
             raise TypeError
-        engine, _ = locate(server, qid.rpartition("@")[0])
+        repository = inbox.parse_qid(qid)[0]       # not `locate`: journal 0 (notices) is no reference
+        engine = server.daemon.engines().get(repository)
+        if engine is None:
+            raise UnknownRepository(f"unknown repository {repository!r}")
     except UnknownRepository as error:
         return 404, {"error": str(error)}
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -187,24 +190,26 @@ def post_answer(server, query, headers, body):
 
 
 def post_answer_tap(server, query, headers, body):
-    """`POST /api/answer-tap {short, k, user}` (local listener only): a tap on a button of the Hermes bot, forwarded by the
-    plugin in the Hermes gateway. Answers `{text}` for the callback: what the own bot says to the same tap."""
+    """`POST /api/answer-tap {short, g?, k, user, v?, chat?, message?}` (local listener only): a tap on a button of the Hermes bot, forwarded by
+    the plugin in the Hermes gateway (`v` 1: `sp:<short>:<k>`, the default; `v` 2: `sp2:<short>:<g>:<k>`; `chat` and `message` are the tapped
+    message). Answers `{text}` for the callback: what the own bot says to the same tap (`BotNotify.tap`)."""
     try:
         given = json.loads(body or b"{}")
-        short, k, user = given["short"], given["k"], given["user"]
-        if not (isinstance(short, str) and isinstance(k, int) and isinstance(user, int)) or isinstance(k, bool) or isinstance(user, bool):
+        short, k, user, v = given["short"], given["k"], given["user"], given.get("v", 1)
+        g, chat, message = given.get("g"), given.get("chat"), given.get("message")
+        numbers = [k, user, v] + [one for one in (g, chat, message) if one is not None]
+        if not (isinstance(short, str) and v in (1, 2) and all(isinstance(one, int) and not isinstance(one, bool) for one in numbers)
+                and (v == 1 or g is not None)):
             raise TypeError
     except (ValueError, KeyError, TypeError, AttributeError):
-        return 400, {"error": "expected {short, k, user}"}
+        return 400, {"error": "expected {short, g?, k, user, v?, chat?, message?}"}
     if user not in server.loaded.value("telegram.owners"):
         return 200, {"text": "not allowed"}
-    daemon = server.daemon
-    qid = daemon.sent.qid(short)
-    item = next((one for one in api_json.items(daemon.state, daemon.engines().get, daemon.facts().get) if one["qid"] == qid), None)
-    if item is None or not 0 <= k < len(item["options"]):
+    tap = getattr(server.daemon.notifier, "tap", None)
+    if tap is None:
         return 200, {"text": "already answered"}
     try:
-        return 200, {"text": daemon.answer_tap(qid, item["options"][k], user)}
+        return 200, {"text": tap(short, g, k, v, user, chat, message)}
     except Exception as error:       # a refused answer (bad option, busy, stale): said to the owner, never replayed
         return 200, {"text": str(error)[:150] or "failed"}
 
