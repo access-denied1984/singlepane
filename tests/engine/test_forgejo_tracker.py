@@ -365,3 +365,12 @@ def test_a_forgejo_repository_without_its_server_is_refused(tmp_path):
     (tmp_path / "engine.toml").write_text(f'[repositories.sandbox]\ntracker = "forgejo:{REPO}"\n')
     with pytest.raises(forgejo.TrackerError):
         forgejo.connect_tracker(settings.load(None, machine_file=tmp_path / "machine.toml"), "sandbox")
+
+
+def test_task_labels_and_created():
+    row = {"number": 5, "title": "t", "state": "open", "html_url": "u", "created_at": "2026-11-01T10:00:00Z",
+           "labels": [{"name": "status/ready"}, {"name": "bug"}]}
+    task = forgejo.task_of(row, "status/")
+    assert task.labels == ("status/ready", "bug") and task.created == "2026-11-01T10:00:00Z"
+    bare = forgejo.task_of({"number": 5, "state": "open", "labels": []}, "status/")
+    assert bare.labels == () and bare.created == ""

@@ -54,15 +54,29 @@ class EpicEntry:
 
 
 @dataclass(frozen=True)
+class Listed:
+    title: str
+    labels: tuple               # the label names as last read
+    created: str                # ISO creation time as the tracker gave it
+    first_listed: str           # ISO time the engine first saw the task in a queue list or an epic
+    last_listed: str            # ISO time of the last read that listed it; stops moving when the task leaves the list
+
+
+@dataclass(frozen=True)
 class Stored:
     references: dict = field(default_factory=dict)     # reference -> Entry
     epics: dict = field(default_factory=dict)          # reference of an epic -> EpicEntry
-    tasks: dict = field(default_factory=dict)          # reference -> Listed (kept as read; written by a later task)
+    tasks: dict = field(default_factory=dict)          # reference -> Listed: every task a queue list or an epic read showed; never pruned
 
 
 def encode_epic(entry):
     return {"id": entry.id, "title": entry.title, "members": {str(n): asdict(m) for n, m in entry.members.items()},
             "order": list(entry.order), "read_at": entry.read_at, "first_read": entry.first_read}
+
+
+def decode_listed(found):
+    return Listed(str(found["title"]), tuple(str(label) for label in found["labels"]), str(found["created"]),
+                  str(found["first_listed"]), str(found["last_listed"]))
 
 
 def decode_epic(found):
@@ -125,7 +139,7 @@ def load(state, log=print):
     if "version" not in text:
         return Stored(decoded(text, decode, log))
     return Stored(decoded(text.get("references"), decode, log), decoded(text.get("epics"), decode_epic, log),
-                  decoded(text.get("tasks"), dict, log))
+                  decoded(text.get("tasks"), decode_listed, log))
 
 
 def save(state, stored):
@@ -138,7 +152,7 @@ def save(state, stored):
             json.dump({"version": VERSION,
                        "references": {reference: encode(entry) for reference, entry in sorted(stored.references.items())},
                        "epics": {reference: encode_epic(entry) for reference, entry in sorted(stored.epics.items())},
-                       "tasks": dict(sorted(stored.tasks.items()))}, out)
+                       "tasks": {reference: asdict(entry) for reference, entry in sorted(stored.tasks.items())}}, out)
         os.replace(name, path)
     except BaseException:
         Path(name).unlink(missing_ok=True)
