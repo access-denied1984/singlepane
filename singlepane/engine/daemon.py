@@ -63,7 +63,7 @@ from . import api, api_json, bridge, chat, events, funnel, inbox, notify, refs, 
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
-from .decide import last_ended
+from .decide import begun, last_ended
 from .works_on import SOURCES, Found
 from .ports import NotifyError
 from .adapters import github
@@ -1054,8 +1054,16 @@ def step_of(engine, ref, entries, facts=None):
     return ("asks: " if isinstance(decision, Ask) else "waits: ") + decision.step
 
 
+def round_ended(entries):
+    """Whether the work of the journal has ended and was cleaned up, and no new round has begun since: the task is not in work."""
+    last = last_ended(entries)
+    after = entries[last + 1:]
+    cleaned = any(e.get("step") == "cleanup" and e.get("result") in ("ok", run.KEPT) for e in after)
+    return last >= 0 and cleaned and not begun(after)
+
+
 def task_rows(loaded, engines, state, facts):
-    """A row for each task of `facts` (`{reference: store.Entry}`, the daemon's) and of the journals that is not closed, in the owner's
+    """A row for each task of `facts` (`{reference: store.Entry}`, the daemon's) and of the journals that is not closed and whose round has not ended, in the owner's
     order. Nothing is read from the tracker or the code host: a reference with no stored read shows `not read yet`."""
     found = {}
     for repository, engine in engines.items():
@@ -1078,7 +1086,7 @@ def task_rows(loaded, engines, state, facts):
             entries = Journal(repository, ref.name(), engine.state).read()
             entry = facts.get(ref.text())
             known = entry.facts if entry is not None else None
-            if known is not None and known.closed:
+            if known is not None and known.closed or round_ended(entries):
                 continue
             asked = inbox.open_ask(entries)
             state_name = ("running" if agent_running(engine, entries) else "asks the owner" if inbox.held(asked)

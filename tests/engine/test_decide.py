@@ -535,3 +535,13 @@ def test_the_owner_answers_the_conflict_limit():
     assert decide(workflow, facts(conflict=True), stop) == End("stop")
     assert decide(workflow, facts(conflict=True), retry) == Step("worker")
     assert decide(workflow, facts(conflict=True), retry + CONFLICT_RUN) == Step("worker")
+
+
+ABORTED_LIMIT = EARLY[:3] + RESOLVES + [e("worker", "done", "h1"), {"aborted": "merge base"}]
+
+
+@pytest.mark.parametrize("answer, expected", [("one more round", Step("worker")), ("stop", End("stop"))])
+def test_the_owners_answer_to_a_round_limit_after_an_aborted_base_merge_is_no_conflict_run(answer, expected):
+    assert decide(WORKFLOW, facts(conflict=True), ABORTED_LIMIT) == Ask("worker: round limit", WORKER_LIMIT)
+    journal = ABORTED_LIMIT + [e("worker", "round limit", None, "owner", answer=answer)]
+    assert decide(WORKFLOW, facts(conflict=True), journal) == expected

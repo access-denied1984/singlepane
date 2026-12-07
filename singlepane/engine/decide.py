@@ -229,7 +229,7 @@ def _replay(workflow, journal):
             if not resolving:
                 state.conflicts = 0
             resolving = False
-        conflict_run = conflicted and step == workflow.on.get(CONFLICT)
+        conflict_run = conflicted and step == workflow.on.get(CONFLICT) and entry.get("source") != "owner"      # the owner's answer is no run
         if step == MERGE_BASE and result == "ok" or not conflict_run and step != MERGE_BASE:
             conflicted = False                          # the merge went through, or another step ran: the conflict is behind
         if conflict_run:
