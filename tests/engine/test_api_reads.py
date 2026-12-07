@@ -128,3 +128,14 @@ def test_route_overwrites_the_listener_header_and_dispatch_decodes_a_name(tmp_pa
     monkeypatch.setitem(api.ROUTES, ("GET", "/api/test"), lambda server, query, headers, body: (200, {"l": headers[":listener"]}))
     status, _, content = api.route("local", "GET", "/api/test", {}, {"host": "127.0.0.1:1", "authorization": "Bearer t", ":listener": "public"}, b"")
     assert json.loads(content) == {"l": "local"}
+
+
+def test_item_json_carries_question_and_recommended():
+    found = Item("a/b#5", "5", "t", "worker", ["done"], None, "", "abc")
+    shown = api_json.item(found, "a/b#5@7")
+    assert shown["question"] is None and shown["recommended"] is None
+    asked = inbox.question_of(LOADED, {"question": "Who?", "options": [{"id": "x", "label": "Me", "recommended": True}, {"id": "y", "label": "You", "detail": "d"}]})
+    shown = api_json.item(Item("a/b#5", "5", "t", "worker", ["done"], None, "", "abc", question=asked, recommended="x"), "a/b#5@7")
+    assert shown["recommended"] == "x"
+    assert shown["question"] == {"text": "Who?", "done": [], "not_done": [], "options": [
+        {"id": "x", "label": "Me", "detail": "", "recommended": True}, {"id": "y", "label": "You", "detail": "d", "recommended": False}]}
