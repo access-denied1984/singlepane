@@ -6,7 +6,7 @@ from datetime import datetime
 import pytest
 
 from singlepane.engine import notify, settings
-from singlepane.engine.decide import Wait
+from singlepane.engine.decisions import Wait
 from singlepane.engine.run import Outcome
 from tests.engine.test_daemon import REPOSITORY, Machine
 

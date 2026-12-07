@@ -7,7 +7,7 @@ import pytest
 
 from singlepane import cli
 from singlepane.engine import settings, skills
-from singlepane.engine.decide import Wait
+from singlepane.engine.decisions import Wait
 from singlepane.engine.journal import Journal
 
 from tests.engine.test_run import NUMBER, REPOSITORY, SCRIPT, build, drive, engine_step
