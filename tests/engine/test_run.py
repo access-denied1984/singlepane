@@ -344,7 +344,19 @@ def test_a_provider_that_must_wait_makes_the_step_a_wait_and_starts_nothing(tmp_
     before = len(journal(tmp_path).read())
     outcome = engine_step(engine)
     assert outcome.decision == Wait("worker") and "claude:sonnet: closed" in outcome.note
-    assert agent.started == [] and len(journal(tmp_path).read()) == before
+    assert agent.started == [] and [e for e in journal(tmp_path).read()[before:] if "waiting" not in e] == []
+
+
+def test_waiting_journalled_once_per_note(tmp_path):
+    notes = iter(["a: closed", "a: closed", "a: closed", "b: closed"])
+    wait = lambda role, loaded, now: providers.Wait(None, (next(notes),))
+    world, agent, engine = build(tmp_path, SCRIPT, choose=wait)
+    drive(engine, 3)
+    for _ in range(4):
+        engine_step(engine)
+    waits = [e for e in journal(tmp_path).read() if "waiting" in e]
+    assert [(e["waiting"], e["source"]) for e in waits] == [("worker", "engine")] * 2
+    assert [e["reason"] for e in waits] == ["no model is open: a: closed", "no model is open: b: closed"]
 
 
 def test_a_failed_agent_is_recorded_and_the_owner_asked(tmp_path):

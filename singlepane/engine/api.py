@@ -18,13 +18,13 @@ import threading
 import logging
 import time
 import tomllib
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, settings_view, telegram_auth, webhooks
+from . import api_json, chat, events, inbox, machine_file, notify, providers, report, run, settings, settings_view, telegram_auth, webhooks
 from .adapters import github
 from .journal import Journal
 
@@ -313,6 +313,24 @@ def get_settings(server, query, headers, body):
         logging.getLogger(__name__).error("settings: %s: %s", type(error).__name__, settings_view.redact(str(error), hidden))
         return 500, {"error": "internal error"}
     return 200, found
+
+
+def get_providers(server, query, headers, body):
+    """`GET /api/providers`: each provider's verdict as `GET /api/settings` gives it, with its latest reading (`stale` when older than
+    twice `report.reading_interval`; null before the first)."""
+    status, found = get_settings(server, {}, {":listener": LOCAL}, b"")
+    if status != 200:
+        return status, found
+    latest = providers.latest_readings(server.daemon.state)
+    stale_after = timedelta(seconds=2 * server.loaded.value("report.reading_interval"))
+    answer = []
+    for one in found["providers"]:
+        line = latest.get(one["name"])
+        if line is not None:
+            line = {key: line[key] for key in ("at", "five_hour", "week", "five_hour_resets", "week_resets")}
+            line["stale"] = providers.now() - datetime.fromisoformat(line["at"]) > stale_after
+        answer.append({key: one[key] for key in ("name", "kind", "state", "reason", "reopens")} | {"reading": line})
+    return 200, answer
 
 
 def hidden_of(server, submitted=()):
@@ -613,7 +631,7 @@ ROUTES.update({("GET", "/api/roles/{name}/instruction"): get_instruction, ("PUT"
                ("DELETE", "/api/roles/{name}/instruction"): delete_instruction})
 
 
-ROUTES.update({("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+ROUTES.update({("GET", "/api/providers"): get_providers, ("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue})
 
 

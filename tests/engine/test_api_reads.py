@@ -128,3 +128,34 @@ def test_route_overwrites_the_listener_header_and_dispatch_decodes_a_name(tmp_pa
     monkeypatch.setitem(api.ROUTES, ("GET", "/api/test"), lambda server, query, headers, body: (200, {"l": headers[":listener"]}))
     status, _, content = api.route("local", "GET", "/api/test", {}, {"host": "127.0.0.1:1", "authorization": "Bearer t", ":listener": "public"}, b"")
     assert json.loads(content) == {"l": "local"}
+
+
+def providers_server(tmp_path, monkeypatch, readings=()):
+    server = settings_server(tmp_path, monkeypatch)
+    server.daemon.state = tmp_path / "state"
+    server.daemon.state.mkdir(exist_ok=True)
+    (server.daemon.state / "providers.jsonl").write_text("".join(json.dumps(r) + "\n" for r in readings))
+    from singlepane.engine import settings_view
+    from singlepane.accounts.usage import Window, Windows
+    idle = Windows(Window(1, None), Window(1, None))
+    monkeypatch.setattr(settings_view.providers, "READERS", {"claude": lambda *a, **k: idle, "codex": lambda *a, **k: idle})
+    return server
+
+
+def reading(at, provider="claude"):
+    return {"at": at.isoformat(), "provider": provider, "five_hour": 11, "week": 22, "five_hour_resets": None, "week_resets": None}
+
+
+def test_providers_api(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    latest = reading(now - timedelta(seconds=10))
+    server = providers_server(tmp_path, monkeypatch, [reading(now - timedelta(days=1)), latest])
+    status, found = api.ROUTES[("GET", "/api/providers")](server, {}, {}, b"")
+    by = {p["name"]: p for p in found}
+    assert status == 200 and set(by["claude"]) == {"name", "kind", "state", "reason", "reopens", "reading"}
+    assert by["claude"]["reading"] == {"at": latest["at"], "five_hour": 11, "week": 22,
+                                      "five_hour_resets": None, "week_resets": None, "stale": False}
+    assert by["codex"]["reading"] is None
+    old = providers_server(tmp_path, monkeypatch, [reading(now - timedelta(hours=1))])
+    assert {p["name"]: p for p in api.ROUTES[("GET", "/api/providers")](old, {}, {}, b"")[1]}["claude"]["reading"]["stale"] is True

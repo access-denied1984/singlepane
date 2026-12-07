@@ -9,8 +9,11 @@ What each kind of provider is checked by (all of it settings, `[providers.<name>
 `[models] banned` lists models that are never used. When no model is open the result is a `Wait` until the earliest
 moment a closed provider reopens.
 """
+import json
+import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 from ..accounts import endpoint, usage
@@ -22,6 +25,54 @@ READERS = {"claude": usage.claude_usage, "codex": usage.codex_usage, "local": en
 
 def now():
     return datetime.now(timezone.utc)
+
+
+READINGS = "providers.jsonl"
+
+
+def _iso(moment):
+    return moment.isoformat() if moment is not None else None
+
+
+def _lines(path):
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return []
+    found = []
+    for line in text.splitlines():
+        try:
+            found.append(json.loads(line))
+        except ValueError:
+            continue
+    return found
+
+
+def record_reading(state, provider, reading, at, interval=300, keep=120):
+    """Append the windows of a subscription's `reading` to `<state>/providers.jsonl`, at most once per `interval` seconds per provider;
+    lines older than `keep` days are cut."""
+    path = Path(state) / READINGS
+    lines = _lines(path)
+    last = max((datetime.fromisoformat(r["at"]) for r in lines if r.get("provider") == provider), default=None)
+    if last is not None and timedelta(0) <= at - last < timedelta(seconds=interval):
+        return
+    five, week = reading
+    lines.append({"at": at.isoformat(), "provider": provider, "five_hour": five.used_pct, "week": week.used_pct,
+                  "five_hour_resets": _iso(five.resets_at), "week_resets": _iso(week.resets_at)})
+    cut = at - timedelta(days=keep)
+    text = "".join(json.dumps(r) + "\n" for r in lines if datetime.fromisoformat(r["at"]) >= cut)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text)
+    os.replace(temporary, path)
+
+
+def latest_readings(state):
+    """`{provider: its latest line of providers.jsonl}`."""
+    found = {}
+    for line in _lines(Path(state) / READINGS):
+        found[line.get("provider")] = line
+    return found
 
 
 @dataclass(frozen=True)
@@ -72,13 +123,15 @@ def _reopening(windows, limits):
     return max(w.resets_at for w in over)
 
 
-def _subscription(loaded, provider, now_, read):
+def _subscription(loaded, provider, now_, read, record=None):
     client = _need(loaded, provider, "client", "a subscription says whether it is claude or codex")
     limits = _limits(loaded, provider)
     if client == "claude":
         reading = read(provider, client, _need(loaded, provider, "config_dir", "where the Claude account's files are"))
     else:
         reading = read(provider, client).under(_need(loaded, provider, "credits", "whether a codex account may draw paid credits past its plan"))
+    if record:
+        record(provider, reading)
     is_open, reason = pool_verdict(reading, now_, limits)
     return is_open, reason, None if is_open else _reopening(reading, limits)
 
@@ -111,10 +164,18 @@ def _reader(readers):
     return read
 
 
-def _verdict(model, loaded, provider, kind, now_, read):
+def _recorder(loaded, now_, state):
+    """`record(provider, reading)` into `state` as the settings say (`report.reading_interval`, `report.readings_keep`); None without a state."""
+    if state is None:
+        return None
+    interval, keep = loaded.value("report.reading_interval"), loaded.value("report.readings_keep")
+    return lambda provider, reading: record_reading(state, provider, reading, now_, interval, keep)
+
+
+def _verdict(model, loaded, provider, kind, now_, read, record=None):
     try:
         if kind == "subscription":
-            is_open, reason, reopens = _subscription(loaded, provider, now_, read)
+            is_open, reason, reopens = _subscription(loaded, provider, now_, read, record)
         elif kind == "local":
             is_open, reason, reopens = _local(loaded, provider, read)
         else:
@@ -136,11 +197,12 @@ def provider_status(loaded, name, now_, readers=None):
         return Verdict(name, False, f"incomplete: {error}")
 
 
-def status(role, loaded, now_, readers=None):
-    """A `Verdict` for each model of `role`, in the order of its settings. Each provider is read once."""
+def status(role, loaded, now_, readers=None, state=None):
+    """A `Verdict` for each model of `role`, in the order of its settings. Each provider is read once; with a `state`, each
+    subscription's reading is recorded there (`record_reading`)."""
     if role not in loaded.names("roles"):
         raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
-    read = _reader(readers)
+    read, record = _reader(readers), _recorder(loaded, now_, state)
     banned = loaded.value("models.banned")
     found = []
     for model in loaded.value(f"roles.{role}.models", []):
@@ -151,13 +213,13 @@ def status(role, loaded, now_, readers=None):
         kind = loaded.value(f"providers.{provider}.kind")
         if kind is None:
             raise SettingsError(f"no provider {provider!r} in the settings (known: {', '.join(loaded.names('providers'))})")
-        found.append(_verdict(model, loaded, provider, kind, now_, read))
+        found.append(_verdict(model, loaded, provider, kind, now_, read, record))
     return found
 
 
-def choose(role, loaded, now_, readers=None):
+def choose(role, loaded, now_, readers=None, state=None):
     """`Pick(model)` of the first open model of `role`, else `Wait` until the earliest reopening."""
-    verdicts = status(role, loaded, now_, readers)
+    verdicts = status(role, loaded, now_, readers, state)
     for verdict in verdicts:
         if verdict.open:
             return Pick(verdict.model)
