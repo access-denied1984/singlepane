@@ -1,0 +1,515 @@
+# The agent adapter that runs the roles: one of hermes | claude | codex (singlepane/engine/agents.py). Each has a table below
+# holding its command lines as data. One argument per word; the words {model} {effort} {folder} {prompt} {role} {provider}
+# are replaced in each argument, so a prompt needs no quoting. `{permission_mode}` is the role's `write_args` (a role that
+# writes code) or `read_args` as one word, the argument `{sandbox_args}` those arguments split into words. `command` runs in
+# `{folder}`. `--` ends the options: a role's text starts with `---` and would be read as one. `chat` opens a session ({session}) for the owner (`singlepane engine chat <task>`), `chat_send` sends {text}
+# to it. `env` is added to the command's environment ({config_dir}: the provider's). `models` maps the settings' model name
+# to the CLI's where they differ. `write_args` / `read_args` are recorded from each CLI's --help (claude 2.1.306, codex-cli
+# 0.169.0); a role that must write `.singlepane/result.json` cannot be given a sandbox that forbids it, so `read_args` is the
+# narrowest that still lets it.
+[agent]
+adapter = "claude"                       # the adapter for every provider that has no `[providers.<p>] agent` of its own
+
+[agents.hermes]
+command = "hermes -p {profile} chat -Q --in {folder} --format stream-json -m {model} --reasoning {effort} -q {prompt}"
+chat = "hermes -p {profile} --resume {session}"
+chat_send = "hermes -p {profile} chat -Q --resume {session} -q {text}"
+profiles = { claude = "claude", codex = "codex" }     # provider -> the Hermes profile that runs it (default: the provider's name)
+
+[agents.claude]
+command = "claude -p --output-format stream-json --verbose --model {model} --effort {effort} --permission-mode {permission_mode} -- {prompt}"
+chat = "claude --resume {session}"
+chat_send = "claude -p --resume {session} {text}"
+write_args = "bypassPermissions"         # --permission-mode: acceptEdits | auto | bypassPermissions | manual | dontAsk | plan
+read_args = "acceptEdits"
+env = { CLAUDE_CONFIG_DIR = "{config_dir}" }
+
+[agents.codex]
+command = "codex exec --json -C {folder} -m {model} -c model_reasoning_effort={effort} {sandbox_args} -- {prompt}"
+chat = "codex resume {session}"
+chat_send = "codex exec resume {session} {text}"
+write_args = "-s danger-full-access"     # --sandbox: read-only | workspace-write | danger-full-access
+read_args = "-s workspace-write"
+
+[agents.codex.models]
+terra = "gpt-6.1-terra"                  # the codex CLI refuses `terra` (HTTP 400: not supported with a ChatGPT account)
+
+# The settings below are the shipped layer of the engine's settings (singlepane/engine/settings.py reads them; the schema
+# is settings.schema.json). A settings repository (`engine/<repository>.toml`) and the machine's `engine.toml` override single
+# keys of it; `singlepane engine settings show <repository>` prints every value with its layer.
+
+# What the owner may do with every inbox entry besides its own options: `retry` runs the asked step again, `stop` ends the
+# task's workflow (the engine's own work on it is cleaned up). An option of the entry with the same name wins.
+[inbox]
+actions = ["retry", "stop"]
+answer_wait = 30                 # seconds an answer waits for a running step of the task before it is refused as busy
+
+[queue]
+parallel = 2                     # tasks running at once
+mode = "always"                  # always | schedule | pause: pause starts nothing new and lets a running task finish its step
+schedule = []                    # mode schedule: the windows work may start in, local time, e.g. ["22:00-07:00"]
+order = []                       # the owner's order, e.g. ["acme/app#12", "acme/app#9"]: tasks and epics; the others follow as the tracker lists them
+workflow_order = ["pr comments", "task", "pr review"]   # the workflows in the order their woken references are stepped, across repositories; one not listed goes last
+
+# The daemon (`singlepane engine daemon`): what it reads and when. Seconds.
+[daemon]
+poll_interval = 60               # the trackers and code hosts are read; a task whose facts changed is woken
+quiet_poll_interval = 300        # a task whose facts did not change at the last read is read again only this often (a change is followed at `poll_interval`)
+http_cache_entries = 2000        # GitHub answers kept with their ETag: a repeated read is conditional and a 304 costs no rate limit
+rate_reserve = 500               # GitHub requests left under which the poll reads nothing until the reset time GitHub gave; steps that write still run
+token_lifetime = 300             # the code host login (`gh auth token`, a process each time) is asked for again after this many seconds
+webhook_poll_interval = 1800     # a repository whose webhook is on (`webhooks.github`) is polled this often instead of `poll_interval`: the events wake what they concern, the poll is the safety pass
+safety_interval = 3600           # the rare pass that wakes every task, whatever changed
+watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at
+failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries
+lock_wait = 600                  # seconds a merge into a target waits for the integration lock another merge holds; then the step is `locked` and tried at the next poll
+restart_on_update = true         # the base of `code_repository` (a machine setting; unset = off) moved: no new steps, the daemon updates its checkout and exits 75, systemd starts it again
+
+# The HTTP API (singlepane/engine/api.py), served by the daemon on 127.0.0.1 only. Machine layer only.
+[api]
+port = 8765                                         # the local listener: the owner's machine, bearer token
+public_port = 8766                                  # the public listener, reached through a tunnel; must differ from port
+token_file = "~/.local/state/singlepane/api.token"  # created (mode 0600) the first time the API starts
+keepalive = 15                                      # seconds: an open event stream gets a `: keepalive` comment this often
+watch_interval = 1                                  # seconds: the journals of every process are looked at for new lines (event log)
+edit_retries = 5                                     # PUT /api/queue edits engine.toml; it is read again this many times when the file changed meanwhile, then 409
+list_refresh = 10                                   # seconds: the page re-reads its lists (tasks, inbox, queue, report) at most this often, whatever the events
+events_keep = 100000                                # lines kept in the event log; an older Last-Event-ID gets `reset`
+session_ttl = 3600                                  # seconds: a public-listener session lives this long; the page then posts its initData again
+
+# The Telegram Mini App's identity check on the public listener. `token_file` (the bot's token) and `owners` (Telegram user ids) are machine layer only.
+[telegram]
+via = "bot"                                         # none | bot | hermes: with `bot`, no token_file or no owners (machine layer) means nothing is sent (`GET /health`: telegram: not set up (<key>))
+notify = ["all"]                                    # what the owner is told: "all", a step name (e.g. "owner yes on merge"), "gave up"
+quiet_hours = []                                    # windows "HH:MM-HH:MM", local time: a question that comes inside one is sent when it ends
+max_age = 86400                                     # seconds: initData older than this is refused (the page says "reopen the Mini App")
+poll_timeout = 25                                   # seconds: one long poll of the own bot's getUpdates waits for a button tap
+owners = []                                         # nobody is let in until the machine's engine.toml lists user ids
+target = "TELEGRAM_BOT_TOKEN"                       # with `hermes`: the variable of ~/.hermes/.env that holds the Hermes bot's token (machine layer only)
+
+[web]
+origin = "https://access-denied1984.github.io"      # the page's origin: the public listener answers CORS for it and for no other
+page = "https://access-denied1984.github.io/singlepane/"   # the Mini App page a notification opens; `api_url` (machine layer, the Funnel URL) is unset: no notifications
+settings_edit = ["local", "public"]                 # the listeners that accept settings writes (machine layer only)
+public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "workflows.*.steps", "workflows.*.on", "repositories.*.workflows.*.steps", "repositories.*.workflows.*.on", "repositories.*.check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
+
+# The Tailscale Funnel that carries the public listener to the internet (`singlepane engine funnel on|off|status`). Machine layer only.
+[funnel]
+enabled = false                                     # the daemon turns the Funnel on at start; false: it turns it off
+port = 8443                                         # the https port of the Funnel
+
+# GitHub webhooks (`singlepane engine webhook on <repository>`): deliveries arrive at `POST /api/hooks/github` of the public listener.
+[webhooks]
+secret_file = "~/.local/state/singlepane/webhook.secret"   # signs the deliveries (HMAC-SHA256); created (mode 0600) the first time it is needed. Machine layer only.
+
+[providers.claude]
+kind = "subscription"            # subscription | api_key | local
+client = "claude"               # whose limit windows are read
+config_dir = "~/.claude"        # the account's CLAUDE_CONFIG_DIR
+models = ["sonnet"]             # the models the settings page offers for this provider
+
+[providers.claude.limits]       # a provider is closed at a window's max (percent used); the buffer is points ahead of an even pace
+five_hour_max = 85
+weekly_max = 95
+weekly_buffer = 10
+
+[providers.codex]
+kind = "subscription"
+client = "codex"
+agent = "codex"                 # the adapter that runs this provider's models (default: [agent] adapter); a Hermes owner sets "hermes"
+credits = "deny"                # allow: go on drawing paid credits past the plan's windows
+models = ["terra"]
+
+[providers.codex.limits]
+five_hour_max = 85
+weekly_max = 95
+weekly_buffer = 10
+
+[models]
+banned = []                      # provider:model never used
+
+[skills]
+adapter = "superpowers"          # the skill set the roles use: superpowers | none (singlepane/engine/skills.py)
+
+# Where each agent adapter keeps the superpowers skills (`<skill>/SKILL.md` under a folder; globs and `~` allowed), recorded
+# from this machine (claude 2.1.306, hermes, codex-cli 0.169.0), and the command that installs the set for it.
+[skills.superpowers.claude]
+dirs = ["~/.claude/plugins/cache/*/superpowers/*/skills", "~/.claude/skills"]
+install = "claude plugin install superpowers@claude-plugins-official"
+
+[skills.superpowers.hermes]
+dirs = ["~/.hermes/plugins/superpowers/skills", "~/.hermes/skills", "~/.hermes/skills/*"]
+install = "hermes plugins install obra/superpowers"
+
+[skills.superpowers.codex]
+dirs = ["~/.codex/skills", "~/.codex/plugins/cache/*/superpowers/*/skills", "~/.codex/.tmp/plugins/plugins/superpowers/skills"]
+install = "codex plugin add superpowers"
+
+[roles.worker]
+instruction = "roles/worker.md"  # a file of the settings repository, else the shipped one of that name
+models = ["claude:sonnet", "codex:terra"]   # the first one within its limits
+effort = "medium"
+writes_code = true
+verdicts = ["done", "split", "ask_owner"]
+skills = ["test-driven-development", "systematic-debugging", "verification-before-completion"]
+passes = ["done"]                # the verdicts that let the workflow go on; any other unrouted verdict goes to the owner
+rounds = 3
+
+[roles.reviewer]
+instruction = "roles/reviewer.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = false
+verdicts = ["go", "no_go", "escalate"]
+skills = ["receiving-code-review", "verification-before-completion"]
+passes = ["go"]
+rounds = 3
+
+[roles.fixer]
+instruction = "roles/fixer.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = true
+verdicts = ["done", "ask_owner"]
+skills = ["test-driven-development", "systematic-debugging", "verification-before-completion"]
+passes = ["done"]
+rounds = 3
+
+[roles."pr reviewer"]
+instruction = "roles/pr-reviewer.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = false
+verdicts = ["draft", "skip"]
+skills = ["receiving-code-review", "verification-before-completion"]
+passes = ["draft"]
+rounds = 3
+
+# The workflow "task -> merged PR". A step is a role or one of: take task, branch, merge base, push, checks, open PR,
+# owner yes on merge, merge, task status: done, close task. `on` maps "<step>: <result>" (or an event such as "base conflict")
+# to the step the workflow goes to, or to {ask = {option = step}} to ask the owner; `end` stops the workflow.
+[workflows.task]
+prefix = ""                                  # its references are bare numbers: `owner/name#12`; another workflow's start with its own prefix, e.g. `pr-`
+id_pattern = "[1-9][0-9]*"                   # what follows the prefix: the task's number
+works_on = "task"                            # the registry entry its references are read through (how facts are read, what a role is told)
+conflict_rounds = 5                          # base conflicts resolved in a row before the owner is asked; they use up none of the role's rounds
+starts_from = "tracker queue"                # where its references come from: a source that yields what it works on
+base_from = "remote"                         # where the target branch is read from: remote (<remote>/<target>) | local (the local branch)
+fetch = true                                 # false: the workflow runs no `git fetch`
+starts_from_now = false                      # true: only what is newer than the daemon's first poll of this workflow (a starting point kept in journal 0)
+takes_slot = true                            # false: its steps run whatever `queue.parallel` says and take none of its slots
+steps = ["take task", "branch", "merge base", "worker", "push", "reviewer", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task"]
+# `per.<fact>` are the steps whose result counts only for the value the fact had then: a change sends the workflow back to the first of them.
+# `head`: the head of the PR or remote branch; `commit`: the local HEAD of the worktree (a new local commit is pushed again); `threads`: the comments needing work.
+[workflows.task.per]
+head = ["reviewer", "checks", "owner yes on merge"]
+commit = ["push"]
+
+# `waits` holds a step back while a fact is truthy; the merge waits for comment threads that need work while `merge_waits_for_threads`.
+# A list holds the step back while any of its facts is truthy: `earlier_members_pending` is true for a task delivered into an epic branch while an earlier member of the epic is not in it yet.
+[workflows.task.waits]
+merge = ["needs_work", "earlier_members_pending"]
+
+# The workflow "task -> merged into the target branch, locally": the same task, with no PR and no code host. It is not enabled (`workflows` of the
+# repository lists `task` instead); a repository enables it in place of `task` (the two share the empty prefix, and a journal of one is continued by the other).
+# The checks are the repository's `check` command run on the committed work; the owner's yes approves the local head `merge locally` merges.
+# To publish the target afterwards, list `owner yes on push target` and `push target` after `merge locally` and add the routes
+# `"push target: moved" = "push target"`, `"push target: changed" = "owner yes on push target"` and `limits."push target" = 3`.
+[workflows."task local"]
+prefix = ""
+id_pattern = "[1-9][0-9]*"
+works_on = "task"
+conflict_rounds = 5
+starts_from = "tracker queue"
+base_from = "local"
+fetch = false
+checks_from = "command"
+steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge locally", "task status: done", "close task"]
+
+[workflows."task local".per]
+head = ["reviewer", "checks", "owner yes on merge"]
+
+[workflows."task local".waits]
+"merge locally" = ["earlier_members_pending"]
+
+[workflows."task local".passes]
+"take task" = ["ok"]
+"branch" = ["ok"]
+"merge base" = ["ok"]
+"checks" = ["passed"]
+"owner yes on merge" = ["yes"]
+"merge locally" = ["ok"]
+"task status: done" = ["ok"]
+"close task" = ["ok"]
+
+[workflows."task local".on]
+"reviewer: no_go" = "worker"
+"checks: failed" = "worker"
+"checks: changed" = "worker"                 # the worktree held uncommitted work, or changed while the command ran: the worker commits it
+"merge locally: behind" = "merge base"       # the target moved on: merged in again, then checked again
+"merge locally: changed" = "merge base"      # the epic of the task was delivered or its branch moved meanwhile: the new target is merged in, then checked again
+"base conflict" = "worker"
+"base conflict: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
+"reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
+"owner yes on merge: no" = "worker"
+"owner yes on merge: stop" = "end"
+"worker: split" = { ask = { yes = "split task", no = "worker" } }
+"worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
+
+# The workflow "epic -> merged PR into the target": an epic whose tasks were delivered into its branch (the setting `epic_branch`) is checked and merged
+# whole. It is not enabled (list `epic` in the repository's `workflows`, next to `task`). It waits, with its row naming them, while an open task of the
+# epic is not in its branch; the owner's yes and the checks are for the exact head of the epic branch, and a task delivered meanwhile gives a new head.
+[workflows.epic]
+prefix = "epic-"
+id_pattern = "[1-9][0-9]*"
+works_on = "epic"
+starts_from = "epics"
+base_from = "remote"
+fetch = true
+steps = ["epic branch", "merge base", "push", "checks", "open PR", "owner yes on merge", "merge", "tasks status: done", "close tasks", "task status: done", "close task"]
+limits = { "merge base" = 3, "tasks status: done" = 3, "close tasks" = 3 }
+
+[workflows.epic.per]
+head = ["checks", "owner yes on merge"]
+commit = ["push"]
+
+[workflows.epic.waits]
+"checks" = "members_not_ready"
+"open PR" = "members_not_ready"
+"merge" = "members_not_ready"
+
+[workflows.epic.passes]
+"epic branch" = ["ok"]
+"merge base" = ["ok"]
+"push" = ["ok"]
+"checks" = ["passed"]
+"open PR" = ["ok"]
+"owner yes on merge" = ["yes"]
+"merge" = ["ok"]
+"tasks status: done" = ["ok"]
+"close tasks" = ["ok"]
+"task status: done" = ["ok"]
+"close task" = ["ok"]
+
+[workflows.epic.on]
+"merge: behind" = "merge base"
+"merge: changed" = "merge base"              # a task of the epic was delivered after the checks: the new head is checked and approved again
+"push: moved" = "merge base"
+"push: changed" = "merge base"
+"checks: changed" = "merge base"
+"base conflict" = { ask = { "retry" = "merge base", "stop" = "end" } }
+"owner yes on merge: no" = "end"
+"owner yes on merge: stop" = "end"
+"tasks status: done: partial" = "tasks status: done"
+"close tasks: partial" = "close tasks"
+"merge base: round limit" = { ask = { "one more round" = "merge base", "stop" = "end" } }
+"tasks status: done: round limit" = { ask = { "one more round" = "tasks status: done", "stop" = "end" } }
+"close tasks: round limit" = { ask = { "one more round" = "close tasks", "stop" = "end" } }
+
+# The workflow "epic -> merged into the target, locally": the same epic with no PR and no code host; its checks are the repository's `check` command.
+# Not enabled either; list `epic local` next to `task local`.
+[workflows."epic local"]
+prefix = "epic-"
+id_pattern = "[1-9][0-9]*"
+works_on = "epic"
+starts_from = "epics"
+base_from = "local"
+fetch = false
+checks_from = "command"
+steps = ["epic branch", "merge base", "checks", "owner yes on merge", "merge locally", "tasks status: done", "close tasks", "task status: done", "close task"]
+limits = { "merge base" = 3, "tasks status: done" = 3, "close tasks" = 3 }
+
+[workflows."epic local".per]
+head = ["checks", "owner yes on merge"]
+
+[workflows."epic local".waits]
+"checks" = "members_not_ready"
+"merge locally" = "members_not_ready"
+
+[workflows."epic local".passes]
+"epic branch" = ["ok"]
+"merge base" = ["ok"]
+"checks" = ["passed"]
+"owner yes on merge" = ["yes"]
+"merge locally" = ["ok"]
+"tasks status: done" = ["ok"]
+"close tasks" = ["ok"]
+"task status: done" = ["ok"]
+"close task" = ["ok"]
+
+[workflows."epic local".on]
+"merge locally: behind" = "merge base"
+"merge locally: changed" = "merge base"
+"checks: changed" = "merge base"
+"base conflict" = { ask = { "retry" = "merge base", "stop" = "end" } }
+"owner yes on merge: no" = "end"
+"owner yes on merge: stop" = "end"
+"tasks status: done: partial" = "tasks status: done"
+"close tasks: partial" = "close tasks"
+"merge base: round limit" = { ask = { "one more round" = "merge base", "stop" = "end" } }
+"tasks status: done: round limit" = { ask = { "one more round" = "tasks status: done", "stop" = "end" } }
+"close tasks: round limit" = { ask = { "one more round" = "close tasks", "stop" = "end" } }
+
+# The workflow "a colleague's PR -> a review of it": its references are `review-<PR number>`.
+[workflows."pr review"]
+prefix = "review-"
+id_pattern = "[0-9]+"
+works_on = "pr"                              # the PR as the code host shows it
+starts_from = "PRs to review"                # the open PRs of others (see `review_authors`) or that request my review
+folder = "review-{id}"                       # the detached worktree of the PR's head, removed when the round ends
+base_from = "remote"
+fetch = true
+steps = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
+again_when = "head"                          # a head that came after the round ended starts the next round
+starts_when = "unreviewed"                   # a head I reviewed already (by hand, or the owner's `no`) starts none
+
+[workflows."pr review".per]
+head = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
+
+[workflows."pr review".passes]
+"review checkout" = ["ok"]
+"owner yes on review" = ["yes"]
+"post review" = ["ok"]
+
+[workflows."pr review".on]
+"owner yes on review: no" = "end"
+"pr reviewer: skip" = "end"
+"post review: stale" = "pr reviewer"         # the head moved on: a new checkout and a new draft
+"post review: closed" = "end"
+
+# The results of a step that let the workflow go on (a role's are `passes` of the role). Any other result that `on` does not route goes to the owner.
+[workflows.task.passes]
+"take task" = ["ok"]
+"branch" = ["ok"]
+"merge base" = ["ok"]
+"push" = ["ok"]
+"checks" = ["passed"]
+"open PR" = ["ok"]
+"owner yes on merge" = ["yes"]
+"merge" = ["ok"]
+"task status: done" = ["ok"]
+"close task" = ["ok"]
+
+[workflows.task.on]
+"reviewer: no_go" = "worker"
+"checks: failed" = "worker"
+"push: moved" = "worker"                    # the remote branch moved on: the worker sees what is there
+"push: changed" = "worker"                  # the worktree moved on after the owner's yes for the push
+"merge: behind" = "merge base"              # the target has what the PR's head has not: merged in again, then checked again
+"merge: changed" = "merge base"             # the epic of the task was delivered or its branch moved meanwhile: the new target is merged in, then checked again
+"base conflict" = "worker"                  # the worker resolves the merge left in the worktree; then merge base goes on
+"base conflict: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
+"reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" } }
+"owner yes on merge: no" = "worker"          # the owner's text reaches the worker with what the journal holds since it last ran
+"owner yes on merge: stop" = "end"
+"worker: split" = { ask = { yes = "split task", no = "worker" } }   # the worker's `split` lists tasks in its data; yes creates them as sub-tasks and ends this task
+"worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" } }
+
+# The workflow "PR with comments -> every thread answered": its references are `pr-<PR number>`. Every write on the user's behalf
+# (`push`, `reply in threads`) stands behind its own ask step; remove the ask step from `steps` and the write goes without asking.
+[workflows."pr comments"]
+prefix = "pr-"
+id_pattern = "[0-9]+"                        # the PR's number
+works_on = "pr"                              # facts of a PR: head, threads, the comments that need work
+starts_from = "our PRs"                      # the open PRs found through `pr_comments_on`
+folder = "pr-{id}"                           # the worktree of a PR whose branch has none yet
+base_from = "remote"
+fetch = true
+steps = ["pr branch", "merge base", "fixer", "reviewer", "checks", "owner yes on push", "push", "owner yes on reply", "reply in threads"]
+checks_from = "command"                      # the checks run on the local commit before the approval
+conflict_rounds = 5
+again_when = "threads"                       # a round that ended on other comments than the ones now starts again
+starts_when = "needs_work"                   # a round starts only while a comment needs work
+
+[workflows."pr comments".per]
+commit = ["reviewer", "checks", "owner yes on push"]
+threads = ["fixer", "reviewer", "checks", "owner yes on push", "push", "owner yes on reply", "reply in threads"]
+
+[workflows."pr comments".passes]
+"pr branch" = ["ok"]
+"merge base" = ["ok"]
+"checks" = ["passed", "none"]
+"owner yes on push" = ["yes"]
+"push" = ["ok"]
+"owner yes on reply" = ["yes"]
+"reply in threads" = ["ok"]
+
+[workflows."pr comments".on]
+"reviewer: no_go" = "fixer"
+"checks: failed" = "fixer"
+"base conflict" = "fixer"
+"base conflict: round limit" = { ask = { "one more round" = "fixer", "stop" = "end" } }
+"push: moved" = "fixer"
+"push: changed" = "fixer"
+"checks: changed" = "fixer"                  # the worktree held uncommitted work, or changed while the command ran
+"owner yes on push: no" = "fixer"
+"owner yes on reply: no" = "fixer"
+"reply in threads: stale" = "fixer"
+"reply in threads: closed" = "end"
+"reviewer: round limit" = { ask = { "one more round" = "fixer", "accept" = "checks", "stop" = "end" } }
+"fixer: round limit" = { ask = { "one more round" = "fixer", "stop" = "end" } }
+
+# The workflow "mention -> inbox entry": a comment that names me becomes one inbox entry (author, text, url), which ends when the owner answers `seen`
+# or the comment is deleted. It writes nothing outside; a role listed before `inbox entry` works on the comment like any other.
+[workflows.mention]
+prefix = "mention-"
+id_pattern = "(issue|review)-[0-9]+"
+works_on = "mention"
+starts_from = "mentions"
+starts_from_now = true                       # only what is newer than the daemon's first poll of this workflow
+takes_slot = false                           # an inbox entry runs no agent: it takes no slot of `queue.parallel`
+steps = ["inbox entry"]
+
+[workflows.mention.passes]
+"inbox entry" = ["seen"]
+
+# The knobs of an adapter run as a process (`[adapters.<name>]` in the machine's engine.toml sets any of them for one adapter).
+[adapter_defaults]
+timeout = 60            # seconds a call may take before the process is killed and the call fails as transient
+restart_wait = 5        # seconds a killed process waits before the next call starts a new one
+max_line = 1048576      # the longest line (bytes) accepted from the process
+log_line = 2000         # characters of a stderr line kept in the log
+check_event = "taken"   # `adapter check --write`: the status event set on the sandbox task
+
+# The shipped value of each setting a repository may override as `[repositories.<name>]` (read by Settings.repository_value).
+[repository_defaults]
+workflows = ["task", "pr comments", "pr review", "mention"]   # the workflows the daemon runs for a repository
+code_host = "github"                 # github | process:<name>: which code host serves the repository
+branch = "feat/sp-{number}/{slug}"   # the task's branch: {number} and {slug} (of the title)
+folder = "sp-{number}"               # the task's worktree folder under the worktrees directory
+forgejo.parent_line = "Part of #{number}"   # Forgejo: the whole body line that names a task's epic; {number} is the epic's
+webhooks.github = false              # true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it at `daemon.webhook_poll_interval`
+remote = "origin"                    # the git remote the base is read from and branches are pushed to
+base_order = [["name version", "commit date"]]   # how a glob `base` (e.g. "release-*") picks one branch: the first alternative that applies to every match sorts them, the highest wins
+base_date_pattern = ""               # the regex for the key `name date` (named groups day, month, year); e.g. "release-(?P<day>\\d{1,2})-(?P<month>\\d{1,2})"
+status_prefix = "status/"            # the label prefix that encodes a task status on GitHub
+merge_method = "merge"               # merge | squash | rebase
+require_up_to_date = true            # a merge needs the target's head in the head it merges; a head without it is `behind` and the target is merged in again first
+merge_message = "Merge #{number}: {title}"   # the message of a local merge commit (and of a merge the engine pushes): {number} and {title} of the task
+merge_via = "host"                   # host: the code host merges (the target checked after it) | push: the engine builds the merge commit and pushes it over the exact target head
+epic_branch = false                  # true: the tasks of an epic in the queue are delivered into the epic's own branch (made from the target), the epic into the target
+epic_branch_name = "epic/{number}-{slug}"   # the epic branch: {number} and {slug} (of the title) of the epic, rendered once and journalled
+epic_folder = "epic-{number}"        # the worktree folder of the epic branch, under the worktrees directory
+close_reason = "completed"           # why a merged task is closed (step `close task`); GitHub: completed | not_planned
+stack_on_blockers = true          # a task whose blocker has an open PR branches from it, and is retargeted when the blocker merges
+wait_for_blockers = true          # a task whose blocker is open and has no PR yet waits for it (a blocker with an open PR is stacked on)
+review_authors = "everyone"        # whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is always taken
+review_skip_drafts = true          # a draft PR is not taken for review
+review_reviewed_by_owner_counts = true   # a head I reviewed by hand counts as reviewed
+pr_body_check_lines = 20           # the last lines of the checks output that the PR body carries
+pr_body = """
+{summary}
+
+## Checks
+{checks}
+
+## Review
+{review}
+
+Task: {task_url}
+{closing}
+"""                                  # the PR body: {summary} of the worker, {checks}, {review}, {task_url}, {closing}, {title}
+merge_waits_for_threads = true     # a task's merge waits while its PR has comment threads that need work
+reply_template = "{text}\n\n(commit {commit})"   # a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as
+pr_comments_on = "engine"          # engine: the open PRs of branches that a task of the engine works on | mine: every open PR by the user
+checks_from = "codehost"           # codehost: the code host's checks | command: the repository's `check` command run in the task's worktree | both
