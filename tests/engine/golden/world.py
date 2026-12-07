@@ -1,0 +1,149 @@
+"""The fakes a scenario plays against: the world classes of `tests/engine/test_run.py`, extended where a scenario needs more (blockers, a second PR,
+the epic's branch, a base that moves) and wrapped so that the calls of a scenario are known (`RECORDINGS.md` has a line per method called)."""
+import tempfile
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+
+from singlepane.engine import providers, run, settings
+from singlepane.engine.ports import Pr, Task
+from tests.engine import test_run as existing
+from tests.engine.test_run import Crash, NUMBER, REPOSITORY, TASK
+
+__all__ = ["Crash", "NUMBER", "REPOSITORY", "TASK", "Fakes", "build", "calls_of", "load"]
+
+BLOCKER = 3                                 # the task that blocks the task under test
+EPIC = 9                                    # the epic of the task under test, when a scenario makes one
+EPIC_BRANCH = "epic/9"
+DEFAULT = {"worker": ("done", {}), "reviewer": ("go", {})}
+BASE = '[skills]\nadapter = "none"\n'
+
+
+class Recorded:
+    """A fake whose public methods note that they were called: `world.called` holds `Class.method`."""
+    kind = ""
+
+    def __getattribute__(self, name):
+        found = super().__getattribute__(name)
+        if name.startswith("_") or not callable(found) or name in ("w", "kind"):
+            return found
+        called, kind = super().__getattribute__("w").called, super().__getattribute__("kind")
+
+        def note(*args, **kwargs):
+            called.add(f"{kind}.{name}")
+            return found(*args, **kwargs)
+        return note
+
+
+class World(existing.World):
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        self.called, self.script = set(), {}
+        self.pr_base, self.ahead = "main", 0
+        self.blockers, self.blocker_pr = [], None           # open blockers; the state of the blocker's PR ("open" | "merged" | None)
+        self.epic_members, self.epic_reads = (), None
+
+    def pr(self, branch):
+        found = super().pr(branch)
+        return found and replace(found, base=self.pr_base)
+
+    def verdicts(self, role, *verdicts):
+        """Queue the verdicts of the next runs of `role`: a name, or a `(name, data)` pair."""
+        self.script.setdefault(role, []).extend(v if isinstance(v, tuple) else (v, {"findings": ["it is wrong"]} if v == "no_go" else {}) for v in verdicts)
+
+
+class Tracker(Recorded, existing.Tracker):
+    kind = "Tracker"
+
+    def task(self, number):
+        if number == NUMBER:
+            return super().task(number)
+        return Task(number, f"task {number}", "open" if number in self.w.blockers else "closed", "queue", f"https://t/{number}", "")
+
+    def blockers(self, number): return list(self.w.blockers)
+    def split(self, number, tasks): return [100 + i for i, _ in enumerate(tasks)]
+
+    # an epic that holds the task under test, in the queue
+    def queue_candidates(self): return [Task(EPIC, "the epic", "open", "queue", "https://t/9", "")] if self.w.epic_members else []
+    def epic_tasks(self, number): return list(self.w.epic_members) if number == EPIC else []
+
+    def epic_of(self, number):
+        if self.w.epic_reads is not None:                   # a task taken out of its epic after `epic_reads` more reads of it
+            if self.w.epic_reads <= 0:
+                return None
+            self.w.epic_reads -= 1
+        return EPIC if number in self.w.epic_members else None
+
+
+class Host(Recorded, existing.Host):
+    kind = "Host"
+
+    def pr_for_branch(self, branch):
+        if branch == Git.blocker_branch and self.w.blocker_pr:
+            return Pr(30, self.w.blocker_pr, "bh", "main", branch, "https://pr/30")
+        return super().pr_for_branch(branch)
+
+    def open_pr(self, branch, base, title, body):
+        self.w.pr_base = base
+        return super().open_pr(branch, base, title, body)
+
+    def retarget(self, pr, base):
+        self.w.pr_base = base
+        return True
+
+
+class Git(Recorded, existing.Git):
+    kind = "Git"
+    blocker_branch = f"feat/sp-{BLOCKER}/blocker"
+
+    def branch(self, task): return self.blocker_branch if task.number == BLOCKER else super().branch(task)
+    def base_ahead(self, branch, base=None, *_): return self.w.ahead
+
+    def merge_base(self, folder, base=None, *_):
+        found = super().merge_base(folder, base)
+        if found == "merged" and self.w.ahead:
+            self.w.ahead, self.w.local = 0, f"{self.w.local}+"
+        return found
+
+    # the epic's branch
+    @contextmanager
+    def integration_lock(self, wait): yield
+    def ensure_branch(self, name, start, publish): self.w.remote.setdefault(name, "e0")
+    def branch_head(self, branch, source="remote"): return self.w.remote.get(branch)
+    def worktree_of(self, branch): return None
+
+
+class Agent(Recorded, existing.Agent):
+    kind = "Agent"
+
+    def start(self, role, model, folder, prompt, effort="medium", handle=None):
+        queued = self.w.script.get(role)
+        self.script = {role: [queued.pop(0) if queued else DEFAULT[role]]}
+        return super().start(role, model, folder, prompt, effort, handle)
+
+
+class Fakes:
+    """One world with its tracker, code host, git and agent, and the engine over them."""
+
+    def __init__(self, tmp_path):
+        self.world = World(tmp_path)
+        self.tmp = tmp_path
+        self.agent = Agent(self.world, {})
+        self.engine = run.Engine(load(tmp_path, ""), REPOSITORY, Tracker(self.world), Host(self.world), Git(self.world),
+                                 self.agent, state=tmp_path / "state", choose=lambda role, loaded, now: providers.Pick("claude:sonnet"))
+
+
+def load(tmp_path, text):
+    """The settings with the machine file's `engine.toml` holding `text` (skills off: a scenario does not depend on what the machine has installed)."""
+    (tmp_path / "engine.toml").write_text(BASE + text)
+    return settings.load(None, machine_file=tmp_path / "machine.toml")
+
+
+def build(tmp_path):
+    return Fakes(tmp_path)
+
+
+def calls_of(scenario):
+    """The `Class.method` names the scenario's fakes were called through."""
+    from tests.engine.golden import scenarios
+    return scenarios.run_moves(scenario).world.called
