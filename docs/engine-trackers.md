@@ -129,9 +129,12 @@ with one inbox notice; it goes on by itself when the checkout is clean. If the t
 the task goes back to `merge base` and is checked again. Enable it in place of `task`:
 
 ```toml
-[repositories."owner/name"]
+[repository_defaults]
 workflows = ["task local", "pr comments", "pr review", "mention"]
 ```
+
+(The list of enabled workflows is the `workflows` of `[repository_defaults]`; under `[repositories."owner/name"]` the name `workflows`
+holds the tables that change one workflow, as below.)
 
 Both share the empty prefix: a journal begun by one is continued by the other. A journal of a workflow that is no longer enabled
 is not stepped; the inbox shows `workflow <name> is not enabled` until you enable it again or answer `stop`.
@@ -164,9 +167,11 @@ may be worked on in parallel but are delivered in the epic's order, one at a tim
 epic. The epic is delivered whole through the workflow `epic` (a PR) or `epic local`; enable it beside the task workflow:
 
 ```toml
+[repository_defaults]
+workflows = ["task", "epic", "pr comments", "pr review", "mention"]
+
 [repositories."owner/name"]
 epic_branch = true
-workflows = ["task", "epic", "pr comments", "pr review", "mention"]
 ```
 
 The epic waits (`members_not_ready`) while an open sub-task is not in its branch, and a task added after the checks passed makes
