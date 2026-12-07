@@ -476,14 +476,14 @@ class Daemon:
         on = self.loaded_of(repository).repository_value(repository, "webhooks.github")
         return self.value("daemon.webhook_poll_interval" if on else "daemon.poll_interval")
 
-    def poll(self, now=None):
-        """Read every repository; with `now` (the tick's) only those whose interval has passed, else all."""
+    def poll(self, now=None, force=()):
+        """Read every repository; with `now` (the tick's) only those whose interval has passed or that are in `force`, else all."""
         due, now = now is not None, self.clock() if now is None else now
         self.look_at_code()
         if self.pause_reads():
             return
         for repository, engine in self.engines().items():
-            if due and repository in self.polled_at and now < self.polled_at[repository] + self.poll_interval(repository):
+            if due and repository not in force and repository in self.polled_at and now < self.polled_at[repository] + self.poll_interval(repository):
                 continue
             self.polled_at[repository] = now
             try:
@@ -665,6 +665,31 @@ class Daemon:
                 self.add(ref, "answered")
                 self.known[reference].ended = False
                 self.woken[reference] = "inbox answer"
+
+    def read_adapter_events(self):
+        """The `changed` events the adapter programs sent (C4): each reference they name is woken as an inbox answer wakes it, with the reason
+        `adapter <name>`; a repository is returned (it is polled at this tick). What names a repository the process does not serve is dropped."""
+        polled = set()
+        for process, params in bridge.take_changes():
+            repository = params.get("repository")
+            if isinstance(repository, str):
+                if repository == process.repository and repository in self.served():
+                    polled.add(repository)
+                else:
+                    self.log(f"engine: adapter {process.name}: the poll of {repository!r} is dropped: the process does not serve it")
+            for reference in params.get("refs") or ():
+                try:
+                    ref = refs.parse(self.loaded_of(str(reference).rpartition("#")[0]), reference)
+                except ValueError as error:
+                    self.log(f"engine: adapter {process.name}: the reference {reference!r} is dropped: {error}")
+                    continue
+                if ref.repository != process.repository or ref.repository not in self.served():
+                    self.log(f"engine: adapter {process.name}: the reference {reference!r} is dropped: the process does not serve {ref.repository}")
+                    continue
+                self.add(ref, "answered")
+                self.known[reference].ended = False
+                self.woken[reference] = f"adapter {process.name}"
+        return polled
 
     def handles_in(self, engine, reference, ref):
         """The handles of the reference's unfinished steps; its journal is read only when the file changed since the last look."""
@@ -853,6 +878,7 @@ class Daemon:
         self.reload()
         self.connect_notifier()
         now = self.clock()
+        asked = self.read_adapter_events()
         if self.last_poll is not None and now - self.last_poll > 2 * self.value("daemon.webhook_poll_interval"):
             self.log("engine: the clock jumped (the machine slept?): every repository is polled")
             self.polled_at.clear()
@@ -860,7 +886,10 @@ class Daemon:
         if now >= self.next_poll:
             self.next_poll = now + self.value("daemon.poll_interval")
             self.last_poll = now
-            self.poll(now)
+            self.poll(now, asked)
+            self.inbox_changed = True
+        elif asked:
+            self.poll(now, asked)
             self.inbox_changed = True
         if now >= self.next_safety:
             self.next_safety = now + self.value("daemon.safety_interval")

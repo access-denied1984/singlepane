@@ -45,7 +45,8 @@ The first request of every process: `{"protocol": 1, "ports": ["tracker", "host"
 "repository_settings": {...}}`. `repository_settings` is the repository's settings as a nested table (`repository_defaults` overlaid by the
 repository's own keys; `statuses` is `{event: status}`; a secret is left out, a `*_file` key keeps its path). The answer is
 `{"protocol": 1, "methods": {"tracker": ["task", ...]}}`. A protocol other than 1, or a method of a listed port that is missing, refuses the
-repository (the engine names what is missing).
+repository (the engine names what is missing). The exception is the `host` port: a host lists the methods it implements, and the engine
+refuses to enable a workflow whose steps need one it lacks (`supports()`); a call of an unlisted one fails as `unsupported`.
 
 ## Methods and answers
 
@@ -67,3 +68,13 @@ adapters' do.
 
 Changing `[adapters.<name>]` and reloading the settings stops that adapter's processes; the next call starts a new one. The daemon's stop
 stops them all.
+
+## Code hosts, notifications and events
+
+`code_host = "process:<name>"` serves the `host` port (`pr_for_branch`, `open_pr`, `merge(pr, head)` and the rest of `methods.json`); `merge` of a head
+that is no longer the PR's raises `stale_head`. `telegram.via = "process:<name>"` serves `notify` for the machine: `send` gets every item after the
+forbidden-words check (an item holding one is logged and never sent); any error of `send` or `close` is a notification error the daemon logs.
+Taps are events, not `taps` results: `{"method": "tap", "params": {"qid", "option", "user"}}`, answered when `user` is one of `telegram.owners`.
+`{"method": "changed", "params": {"refs": ["<repository>#<reference>", ...]}}` wakes those references at the next tick (reason `adapter <name>`);
+`{"repository": "<r>"}` polls that repository at the next tick. A reference or repository the process does not serve is dropped and logged.
+`examples/adapters/file-tracker/index.js` serves all three ports (a bare repository, a notes file, a tap on request).

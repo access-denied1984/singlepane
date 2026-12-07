@@ -43,6 +43,12 @@ def connect(loaded, log=print, **wiring):
     """The adapter of `telegram.via`; `wiring` (what the daemon hands an adapter that takes taps: `answer`) goes to it."""
     from .adapters import notify_hermes, notify_none, telegram_bot     # noqa: F401  each adapter registers itself in NOTIFIERS
     via = loaded.value("telegram.via")
+    if via.startswith("process:"):      # an adapter program (bridge.py): `[adapters.<name>]`
+        from . import bridge
+        try:
+            return bridge.NotifyProxy(bridge.process_for(loaded, via.partition(":")[2], None), answer=wiring.get("answer"))
+        except bridge.AdapterError as error:
+            raise NotifyError(str(error)) from None
     if via not in NOTIFIERS:
         raise NotifyError(f"telegram.via = {via!r} has no adapter")
     return NOTIFIERS[via](loaded, log, **wiring)

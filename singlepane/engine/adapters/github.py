@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ...adapters.github.issues_client import gh_token, repo_slug
 from ...adapters.github.issues_transport import GitHubError, Stats, Transport
-from ..ports import Comment, Epic, IncompleteRead, Mention, Pr, QueueEntry, StaleHead, Task, Thread
+from ..ports import Comment, Epic, IncompleteRead, Mention, Pr, QueueEntry, StaleHead, Task, Thread, host_methods
 
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
 PASSED = {"success", "neutral", "skipped"}
@@ -329,6 +329,9 @@ class GitHubCodeHost:
 
     def from_lists(self):
         return self.listed.window()
+
+    def supports(self):
+        return frozenset(host_methods())
 
     def pr_for_branch(self, branch):
         """The PR of `branch`: the open one, else a merged one, else the latest closed one; None when there is none.

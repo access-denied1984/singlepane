@@ -32,6 +32,7 @@ class WorksOn:
     subject: Callable | None = None     # (engine, facts) -> the Task or Epic the reference works on, as the facts read it
     set_status: Callable | None = None  # (engine, facts, event) -> bool: the tracker status of the subject
     close: Callable | None = None       # (engine, facts, reason) -> bool: close the subject; False when it is closed already
+    needs_host: tuple = ()              # the `CodeHost` methods reading its facts calls beyond the steps': a repository whose host lacks one cannot run the workflow
 
 
 @dataclass(frozen=True)
@@ -437,7 +438,7 @@ WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: eng
                             subject=subject_of, set_status=task_status, close=task_close),
             "epic": WorksOn(epic_facts, epic_describe, epic_branch_of, epic_fingerprint, folder=epic_folder, sync=epic_sync, recheck=epics.recheck_own, exact_head=True,
                             subject=subject_of, set_status=epic_status, close=epic_close),
-            "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint),
+            "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint, needs_host=("threads", "reviews_by")),
             "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
 SOURCES = {"tracker queue": Source("task", tracker_queue), "epics": Source("epic", epics_in_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
            "mentions": Source("mention", mentions_of_me)}

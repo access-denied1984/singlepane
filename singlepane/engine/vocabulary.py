@@ -24,6 +24,7 @@ class StepSpec:
     consumes: str = ""                # the result field this step uses from the round's last role entry that has it
     effect: str = ""                  # engine_own steps only: retarget | split | cleanup
     engine_own: bool = False          # a step the engine runs on its own, not listed in workflows
+    needs_host: tuple = ()            # the `CodeHost` methods the step calls: a workflow listing it cannot be enabled for a host that lacks one
 
 
 RETARGET, SPLIT, CLEANUP = "retarget", "split", "cleanup"      # the effects of the engine-own steps
@@ -40,6 +41,7 @@ MERGE_BASE = "merge base"      # the engine step whose aborted run is a base con
 
 CHECKOUT_BUSY = "checkout_busy"      # the Facts attribute a local merge waits on while the checkout it updates is not on the target or has changes
 THREADS_FACT = "needs_work"      # the Facts attribute `merge_waits_for_threads` switches: a `waits` entry naming it holds a step back for comment threads
+FACT_NEEDS = {THREADS_FACT: ("threads",)}      # a Facts attribute a workflow's `waits` names -> the `CodeHost` methods reading it needs
 
 OWNER_ACTIONS = ("retry", "stop")
 RETRY, STOP = OWNER_ACTIONS

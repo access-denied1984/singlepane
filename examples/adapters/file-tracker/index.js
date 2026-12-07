@@ -1,11 +1,14 @@
 #!/usr/bin/env node
-// An example adapter: the tracker port over one JSON file named in `settings.file` (docs/adapters/protocol.md).
+// An example adapter (docs/adapters/protocol.md): the tracker port over one JSON file named in `settings.file`; the host port (a minimal
+// code host: its pull requests are in the same file, its branches in the bare repository `settings.repository`); the notify port (every item
+// it is sent is a line of the file `settings.notes`; with `settings.tap_user` it answers by tapping the item's first option as that user).
 // No dependencies. Run by the engine as `command = ["node", "<this file>"]`; it speaks JSON lines on stdin and stdout.
 //
 // The file: {"tasks": [{"number", "title", "state", "status", "url", "body", "updated", "blockers": [numbers], "epic": id | null,
 // "parent": number | null}], "epics": [{"id", "title", "state", "status", "url", "body", "updated"}], "mentions": [Mention]}.
 "use strict";
 const fs = require("fs");
+const {execFileSync} = require("child_process");
 const readline = require("readline");
 
 let config = {settings: {}, repository_settings: {}};
@@ -14,7 +17,8 @@ class NotFound extends Error {}
 
 function load() {
   const found = JSON.parse(fs.readFileSync(config.settings.file, "utf8"));
-  return {tasks: found.tasks || [], epics: found.epics || [], mentions: found.mentions || []};
+  return {tasks: found.tasks || [], epics: found.epics || [], mentions: found.mentions || [], prs: found.prs || [], checks: found.checks || {},
+          reviews: found.reviews || []};
 }
 
 function save(data) {
@@ -51,7 +55,125 @@ function close(one) {
   return true;
 }
 
+// ---- the host port
+
+const PR = ["number", "state", "head", "base", "branch", "url", "title", "author", "merge_commit"];
+
+function git(...args) {
+  return execFileSync("git", ["--git-dir", config.settings.repository, ...args], {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trim();
+}
+
+function branchHead(branch) {
+  try {
+    return git("rev-parse", "--verify", "--quiet", `refs/heads/${branch}`);
+  } catch (error) {
+    return null;
+  }
+}
+
+function pr(data, number) {
+  const found = data.prs.find((one) => one.number === number);
+  if (!found) throw new NotFound(`no pull request ${number}`);
+  return found;
+}
+
+// an open pull request's head is its branch's head now
+const prView = (one) => view({...one, head: one.state === "open" ? branchHead(one.branch) || one.head : one.head}, PR);
+
+const host = {
+  pr_for_branch: ({branch}) => {
+    const mine = load().prs.filter((one) => one.branch === branch);
+    const found = ["open", "merged", "closed"].map((state) => mine.filter((one) => one.state === state).pop()).find(Boolean);
+    return found ? prView(found) : null;
+  },
+  open_pr: ({branch, base, title, body}) => {
+    const data = load();
+    let found = data.prs.find((one) => one.branch === branch && one.state === "open");
+    if (!found) {
+      const head = branchHead(branch);
+      if (!head) throw new NotFound(`no branch ${branch}`);
+      found = {number: Math.max(0, ...data.prs.map((one) => one.number)) + 1, state: "open", head, base, branch, title, body, author: "file",
+               url: `file://pr/${data.prs.length + 1}`};
+      data.prs.push(found);
+      save(data);
+    }
+    return prView(found);
+  },
+  edit_pr: ({pr: number, body}) => {
+    const data = load();
+    const found = pr(data, number);
+    if (found.body === body) return false;
+    found.body = body;
+    save(data);
+    return true;
+  },
+  merge: ({pr: number, head}) => {
+    const data = load();
+    const found = pr(data, number);
+    if (found.state === "merged" && found.head === head) return false;
+    if (found.state !== "open") throw Object.assign(new Error(`pull request ${number} is ${found.state}`), {kind: "refused"});
+    if (branchHead(found.branch) !== head) throw Object.assign(new Error(`the head of ${found.branch} is not ${head}`), {kind: "stale_head"});
+    try {
+      git("merge-base", "--is-ancestor", `refs/heads/${found.base}`, head);
+    } catch (error) {
+      throw Object.assign(new Error(`${found.base} is not an ancestor of ${head}: not a fast-forward`), {kind: "refused"});
+    }
+    git("update-ref", `refs/heads/${found.base}`, head);
+    Object.assign(found, {state: "merged", head, merge_commit: head});
+    save(data);
+    return true;
+  },
+  retarget: ({pr: number, base}) => {
+    const data = load();
+    const found = pr(data, number);
+    if (found.base === base) return false;
+    found.base = base;
+    save(data);
+    return true;
+  },
+  checks: ({head}) => load().checks[head] || "none",
+  branch_head: ({branch}) => branchHead(branch),
+  default_branch: () => git("symbolic-ref", "--short", "HEAD"),
+  me: () => "file",
+  pr: ({number}) => prView(pr(load(), number)),
+  open_prs: () => load().prs.filter((one) => one.state === "open").map(prView),
+  threads: () => [],
+  reviews_by: ({pr: number, me}) => load().reviews.filter((one) => one.pr === number && one.author === me).map(({id, commit, body, state}) => ({id, commit, body, state})),
+  post_review: ({pr: number, head, draft, marker}) => {
+    const data = load();
+    const mine = data.reviews.find((one) => one.pr === number && one.body.includes(marker));
+    if (mine) return mine.id;
+    const body = `${draft.body || ""}\n${marker}`;
+    const id = `review-${data.reviews.length + 1}`;
+    data.reviews.push({id, pr: number, author: "file", commit: head, body, state: "COMMENTED"});
+    save(data);
+    return id;
+  },
+  reply: ({thread_id, marker}) => `${thread_id}-${marker}`,
+  resolve: () => false,
+  first_parents: ({sha, count}) => git("rev-list", "--first-parent", "-n", String(count + 1), sha).split("\n").slice(1),
+};
+
+// ---- the notify port
+
+const emit = (message) => process.stdout.write(JSON.stringify({jsonrpc: "2.0", ...message}) + "\n");
+
+const notify = {
+  send: ({item, open_url}) => {
+    if (item.title === "fail") throw Object.assign(new Error("the notes file is refused"), {kind: "refused"});
+    const notes = config.settings.notes;
+    fs.appendFileSync(notes, JSON.stringify({item, open_url}) + "\n");
+    const message = fs.readFileSync(notes, "utf8").split("\n").filter(Boolean).length;
+    if ("tap_user" in config.settings) emit({method: "tap", params: {qid: item.qid, option: item.options[0], user: config.settings.tap_user}});
+    return [{chat: 7, message}];
+  },
+  taps: () => [],      // taps are events the process sends on its own
+  close: () => null,
+};
+
 const methods = {
+  host,
+  notify,
   tracker: {
     task: ({number}) => view(task(load(), number), TASK),
     queue: () => {
