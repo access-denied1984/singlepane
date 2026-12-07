@@ -452,6 +452,28 @@ def record_choice(engine, qid, option_id, text):
     under_question(engine, qid, write)
 
 
+def stop_task(engine, ref):
+    """The owner's Stop of a running task (C5), under the step lock: one `stopping` entry listing every unfinished process handle,
+    durable before anything is signalled (the daemon then signals and finishes it); with no process the terminal stop at once.
+    `AnswerError` when the round has ended, or a stop is already recorded."""
+    from . import daemon        # the daemon imports this module
+    journal = journal_of(engine, ref)
+    with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
+        entries = journal.read()
+        live = entries[last_ended(entries) + 1:]
+        if not begun(live):
+            raise AnswerError("the task has no running round")
+        if run.stopping_of(entries) or any(e.get("action") == STOP for e in live):
+            raise AnswerError("already stopping")
+        handles = [{"step": step, "handle": handles[-1]} for step, started in run.unfinished(live).items()
+                   if (handles := [e["handle"] for e in started if e.get("handle")])]
+        if handles:
+            journal.append({"stopping": handles, "source": "owner"})
+        else:
+            journal.append({"action": STOP, "aborted": [], "reason": "stopped by the owner", "source": "owner"})
+    daemon.wake(engine.state, ref.text())
+
+
 def answer(engine, ref, option, text=None):
     """Answer the open question of reference `ref` (through `answer_qid`) and run one step; its `Outcome`."""
     qid = qid_of(ref.text(), journal_of(engine, ref).read())

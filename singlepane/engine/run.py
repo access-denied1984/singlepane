@@ -50,6 +50,7 @@ from .agent import FINISHED, RESULT_FILE, UNKNOWN
 from .decide import PER, RETARGET_STEP, SPLIT_TASK, Ask, End, Step, Wait, Workflow, begun, current_round, decide, entry_value, last_ended, recorded_value, waiting
 from .journal import Journal, state_root
 from .ports import LockTimeout, PushRefused, RemoteMoved, StaleHead, read_facts, subject_id
+from .rounds import stopping_of
 from .vocabulary import CHECKOUT_BUSY, ENGINE_OWN, StepSpec
 from .works_on import WORKS_ON
 
@@ -576,11 +577,16 @@ def checks_from(loaded, repository, workflow):
     return loaded.workflow_value(repository, workflow, "checks_from") or loaded.repository_value(repository, "checks_from")
 
 
-def command_check(ctx):
-    if ctx.engine.command is None:
+def command_runner(engine):
+    if engine.command is None:
         from .adapters.command_check import CommandCheck
-        ctx.engine.command = CommandCheck()
-    return ctx.engine.command
+        engine.command = CommandCheck(launch_wait=engine.loaded.value("daemon.launch_wait", 30),
+                                      launch_grace=engine.loaded.value("daemon.launch_grace", 5))
+    return engine.command
+
+
+def command_check(ctx):
+    return command_runner(ctx.engine)
 
 
 def host_checks(ctx, step):
@@ -607,7 +613,8 @@ def host_checks(ctx, step):
     if (why := unbound(ctx, folder, commit)) is not None:
         return Done("changed", {"reason": why, "commit": commit}, head=head)
     handle = uuid.uuid4().hex
-    ctx.journal.append({"started": step, "handle": handle, "folder": folder, "head": head, "commit": commit, "branch": ctx.branch, "source": "engine"})   # known before the process exists
+    ctx.journal.append({"started": step, "handle": handle, "runs": "command", "folder": folder, "head": head, "commit": commit,
+                        "branch": ctx.branch, "source": "engine"})   # known before the process exists
     command_check(ctx).start(handle, folder, command)
     return Pending(f"command {handle}", started=True)
 
@@ -627,6 +634,8 @@ def command_recover(ctx, step, started):
     begun = [e for e in started if e.get("handle")]
     if not begun:
         return None
+    if stopping_of(ctx.entries):
+        return Pending("stopping")          # the owner stopped the round: no result is recorded for a run being stopped
     info, runner = begun[-1], command_check(ctx)
     state = runner.poll(info["handle"])
     if state == "unknown":
@@ -1062,7 +1071,7 @@ def role_run(ctx, step):
     remote = remote_head(ctx) if ctx.branch else None
     handle = uuid.uuid4().hex
     snapshot = snapshot_of(ctx, step)
-    ctx.journal.append({"started": step, "handle": handle, "model": ctx.model, "folder": folder, "remote": remote,
+    ctx.journal.append({"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
                         **({"snapshot": snapshot} if snapshot else {})})        # known before the agent exists
     ctx.agent.start(step, ctx.model, folder, role_prompt(ctx, step, folder, bool(snapshot)),
@@ -1082,6 +1091,8 @@ def role_recover(ctx, step, started):
     begun = [e for e in started if e.get("handle")]
     if not begun:
         return None
+    if stopping_of(ctx.entries):
+        return Pending("stopping")          # the owner stopped the round: no result is recorded for an agent being stopped
     info = begun[-1]
     state = ctx.agent.poll(info["handle"])
     if state == UNKNOWN:
@@ -1207,14 +1218,35 @@ def locked(path):
 
 
 def unfinished(entries):
-    """`{step: its started entries}` of the steps begun and neither finished nor aborted, in the order they began."""
+    """`{step: its started entries}` of the steps begun and neither finished nor aborted, in the order they began. The stop of the
+    owner (`{action: stop, aborted: [step, ...]}`) aborts every step it lists."""
     begun = {}
     for entry in entries:
         if "started" in entry:
             begun.setdefault(entry["started"], []).append(entry)
+        elif isinstance(entry.get("aborted"), list):
+            for step in entry["aborted"]:
+                begun.pop(step, None)
         elif entry.get("step") in begun or entry.get("aborted") in begun:
             begun.pop(entry.get("step") or entry.get("aborted"), None)
     return begun
+
+
+def runs_of(entries, step, handle):
+    """What the `started` entry of `handle` launched: `agent` or `command` (an entry from before `runs` is an agent unless it is `checks`)."""
+    for entry in reversed(entries):
+        if entry.get("started") == step and entry.get("handle") == handle:
+            return entry.get("runs") or ("command" if step == "checks" else "agent")
+    return "command" if step == "checks" else "agent"
+
+
+STOPPERS = {"agent": lambda engine, handle, force: engine.agent.stop(handle, force),
+            "command": lambda engine, handle, force: command_runner(engine).stop(handle, force)}
+
+
+def stop_handles(engine, entries, stopping, force):
+    """`Stopped` of each handle the `stopping` entry lists, by the stopper its `started` entry names."""
+    return [STOPPERS[runs_of(entries, item["step"], item["handle"])](engine, item["handle"], force) for item in stopping["stopping"]]
 
 
 def record(ctx, step, done):
@@ -1279,6 +1311,8 @@ def run_step(ctx, step):
 
 def recover(ctx):
     """Look at every step found started and not finished; the outcome of the first that the facts settle."""
+    if stopping_of(ctx.entries):
+        return Outcome(Wait("stopping"), None, "the owner stopped the task: its processes are being stopped")
     for step, started in unfinished(ctx.entries).items():
         kind = KINDS[kind_of(ctx, step)] if step in ctx.loaded.names("roles") or step in STEPS else None
         try:

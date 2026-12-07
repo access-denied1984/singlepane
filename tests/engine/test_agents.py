@@ -297,3 +297,331 @@ def test_cached_result_without_usage(env):
     (home / "result.json").write_text(old)
     assert adapter.result("old").get("usage") is None
     assert (home / "result.json").read_text() == old
+
+
+# ---- stopping a running task: the launch protocol and ownership (C5)
+
+import json
+import signal
+import subprocess
+
+from singlepane.engine.adapters.command_check import CommandCheck
+
+
+def until(condition, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if found := condition():
+            return found
+        time.sleep(0.03)
+    raise AssertionError("the condition did not come true")
+
+
+class Clock:
+    def __init__(self):
+        self.now = time.time()
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def runner(tmp_path):
+    """A `ProcessAgent` running `sh -c <prompt>`, and a `CommandCheck`, on a state folder of the test; every process is killed at the end."""
+    folder = tmp_path / "work"
+    folder.mkdir()
+    made = []
+
+    def make(kind="agent", **options):
+        found = (processes.ProcessAgent("sh -c {prompt}", lambda lines: None, state=tmp_path / "agents", **options) if kind == "agent"
+                 else CommandCheck(state=tmp_path / "checks", **options))
+        made.append(found)
+        return found
+
+    make.folder, make.tmp = folder, tmp_path
+    yield make
+    for found in made:
+        for home in found.state.glob("*"):
+            info = json.loads(next(home.glob("*.json")).read_text()) if list(home.glob("*.json")) else {}
+            if info.get("run_token"):
+                owned = processes.owned(info["run_token"])
+                for fd in owned.fds:
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                owned.close()
+
+
+def start(found, handle, command, folder):
+    if isinstance(found, CommandCheck):
+        return found.start(handle, folder, command)
+    return found.start("worker", "p:m", str(folder), command, handle=handle)
+
+
+def info_of(found, handle):
+    return json.loads(next((found.state / handle).glob("*.json")).read_text())
+
+
+def crash_after_spawn(monkeypatch):
+    def die(*args, **kwargs):
+        raise KeyboardInterrupt("the engine died between the process and its record")
+    monkeypatch.setattr(processes, "record_started", die)
+
+
+@pytest.mark.parametrize("kind", ["agent", "check"])
+def test_agent_crash_between_spawn_and_pid(runner, monkeypatch, kind):           # also the check's: `test_check_crash_between_spawn_and_pid`
+    clock = Clock()
+    found = runner(kind, launch_wait=1, launch_grace=1, clock=clock)
+    marker = runner.tmp / "ran"
+    crash_after_spawn(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        start(found, "h", f"touch {marker}", runner.folder)
+    monkeypatch.undo()
+    token = info_of(found, "h")["run_token"]
+    assert info_of(found, "h")["pid"] is None and found.poll("h") == "running"
+    assert found.stop("h") == "signalled"                       # in the window a Stop waits it out, never `gone`
+    until(lambda: not processes.owned(token).fds)               # the wrapper saw no `go` and exited by itself
+    assert not marker.exists()                                  # without running the command
+    clock.now += 1.9
+    assert found.poll("h") == "running" and found.stop("h") == "signalled"
+    clock.now += 0.2
+    assert found.poll("h") == "finished" and found.stop("h") == "gone"
+
+
+def test_check_crash_between_spawn_and_pid(runner, monkeypatch):
+    test_agent_crash_between_spawn_and_pid(runner, monkeypatch, "check")
+
+
+def test_launch_deadline_is_settings(env):
+    tmp_path, _ = env
+    loaded = load(tmp_path, "[daemon]\nlaunch_wait = 2\nlaunch_grace = 1\n")
+    agent = agents.connect(loaded).adapter("claude")
+    assert (agent.launch_wait, agent.launch_grace) == (2, 1)
+    assert (agents.connect(load(tmp_path, "")).adapter("claude").launch_wait, agents.connect(load(tmp_path, "")).adapter("claude").launch_grace) == (30, 5)
+    clock = Clock()
+    agent.clock = clock
+    home = agent.state / "h"
+    home.mkdir(parents=True)
+    processes.write_json(home / "agent.json", {"pid": None, "started": None, "folder": "/x", "created": clock(), "run_token": "t",
+                                               "launch_wait": 2, "launch_grace": 1})
+    clock.now += 2.9
+    assert agent.poll("h") == "running"
+    clock.now += 0.2
+    assert agent.poll("h") == "finished"        # after launch_wait + launch_grace, with no exit: lost, a retry is safe
+
+
+def test_launch_env_kept(runner, monkeypatch):
+    monkeypatch.setenv("FROM_DAEMON", "d")
+    agent = runner("agent", env={"AGENT_VAR": "{role}"})
+    out = runner.tmp / "env.txt"
+    handle = start(agent, "a", f'echo "$AGENT_VAR $AGENT_DIR $FROM_DAEMON $SINGLEPANE_RUN" > {out}', runner.folder)
+    until(lambda: agent.poll(handle) == "finished")
+    token = info_of(agent, "a")["run_token"]
+    assert out.read_text().split() == ["worker", str(agent.state / "a"), "d", token]
+    assert (agent.state / "a" / "exit").read_text() == "0"
+    assert agent.result("a")["verdict"] == "failed"       # it left no result.json, as before: only the exit file is read
+    check = runner("check")
+    out2 = runner.tmp / "env2.txt"
+    start(check, "c", f'echo "$RUN_DIR $SINGLEPANE_RUN" > {out2}', runner.folder)
+    until(lambda: check.poll("c") == "finished")
+    assert out2.read_text().split() == [str(check.state / "c"), info_of(check, "c")["run_token"]]
+    assert check.result("c")["exit"] == 0
+    other = processes.ProcessAgent("sh -c {prompt}", lambda lines: None, state=agent.state)       # a new engine reads the same run
+    assert other.poll(handle) == "finished" and other.stop(handle) == "gone"
+
+
+def test_wrapper_owned_while_waiting_for_go_and_between_children(runner, monkeypatch):    # `test_wrapper_owned_while_waiting_for_go` and `..._between_children`
+    seen = {}
+
+    def without_go(home, info, process, name):
+        processes.write_json(home / name, {**info, "pid": process.pid, "pgid": process.pid, "started": processes.process_start(process.pid)})
+    monkeypatch.setattr(processes, "record_started", without_go)
+    agent = runner("agent", launch_wait=30)
+    start(agent, "w", "true", runner.folder)
+    token = info_of(agent, "w")["run_token"]
+    wrapper_pid = info_of(agent, "w")["pid"]
+    assert b"SINGLEPANE_RUN=" + token.encode() in Path(f"/proc/{wrapper_pid}/environ").read_bytes()      # in /proc while it waits for `go`
+    assert agent.stop("w") == "signalled"
+    until(lambda: agent.stop("w") == "gone")
+    monkeypatch.undo()
+    handle = start(agent, "b", "sleep 0.4; sleep 60", runner.folder)       # between two child commands the shell is still the owner
+    token = info_of(agent, "b")["run_token"]
+    time.sleep(0.2)
+    pids = {Path(f"/proc/{pid}").name for pid in [info_of(agent, "b")["pid"]]}
+    assert any(str(info_of(agent, "b")["pid"]) in pids for _ in [0]) and processes.owned(token).fds
+    assert agent.stop(handle) == "signalled"
+    until(lambda: agent.stop(handle) == "gone")
+    assert not processes.owned(token).fds
+
+
+def test_signal_never_hits_reused_pid(runner, monkeypatch):
+    agent = runner("agent")
+    handle = start(agent, "r", "sleep 60", runner.folder)
+    sent = []
+    real = signal.pidfd_send_signal
+
+    def spy(fd, sig, *rest):
+        sent.append(sig)
+        return real(fd, sig, *rest)
+    monkeypatch.setattr(signal, "pidfd_send_signal", spy)
+    monkeypatch.setattr(os, "kill", lambda *a: pytest.fail("a signal by pid number"))
+    monkeypatch.setattr(os, "killpg", lambda *a: pytest.fail("a signal to a group"))
+    token = info_of(agent, "r")["run_token"]
+    found = processes.owned(token)               # discovered
+    process = agent.children[handle]
+    real(found.fds[0], signal.SIGKILL)           # it exits between discovery and the signal
+    process.wait()
+    for fd in found.fds:
+        with pytest.raises(ProcessLookupError):
+            signal.pidfd_send_signal(fd, signal.SIGTERM)       # the pidfd names that very process: no other one can get it
+    found.close()
+    assert agent.stop(handle) in ("gone", "signalled") and all(sig in (signal.SIGTERM, signal.SIGKILL) for sig in sent)
+
+
+def test_setsid_child_owned(runner):
+    for kind in ("agent", "check"):
+        found = runner(kind)
+        marker = runner.tmp / f"pid-{kind}"
+        handle = start(found, kind, f"setsid sh -c 'echo $$ > {marker}; exec sleep 60' &", runner.folder)
+        until(lambda: marker.exists() and marker.read_text().strip())
+        until(lambda: found.poll(handle) == "finished")      # the leader is gone, the setsid child lives on
+        child = int(marker.read_text())
+        assert processes.process_start(child) is not None
+        assert found.stop(handle) == "signalled"
+        until(lambda: processes.process_start(child) is None or found.stop(handle) == "gone")
+        assert found.stop(handle) == "gone"
+        # after a restart: a new adapter object reads the same state
+        marker2 = runner.tmp / f"pid2-{kind}"
+        handle = start(found, kind + "2", f"setsid sh -c 'echo $$ > {marker2}; exec sleep 60' &", runner.folder)
+        until(lambda: marker2.exists() and marker2.read_text().strip())
+        again = runner(kind)
+        again.state = found.state
+        assert again.stop(handle) == "signalled"
+        until(lambda: again.stop(handle) == "gone")
+
+
+def test_stop_signals_group_and_forces_after_grace(runner):
+    agent = runner("agent")
+    handle = start(agent, "g", "sleep 60 & sleep 60", runner.folder)
+    token = info_of(agent, "g")["run_token"]
+    until(lambda: len(processes.owned(token).fds) >= 3)
+    assert agent.stop(handle) == "signalled"
+    until(lambda: agent.stop(handle) == "gone")
+    handle = start(agent, "f", "trap '' TERM; sleep 60 & wait", runner.folder)       # a child that ignores SIGTERM
+    token = info_of(agent, "f")["run_token"]
+    time.sleep(0.3)
+    assert agent.stop(handle) == "signalled"
+    time.sleep(0.3)
+    assert processes.owned(token).fds                                   # SIGTERM did not end the shell
+    assert agent.stop(handle, force=True) == "signalled"
+    until(lambda: agent.stop(handle) == "gone")
+
+
+def test_stop_dead_leader_child_survives(runner):
+    agent = runner("agent")
+    handle = start(agent, "d", "sleep 60 &", runner.folder)          # the leader exits at once, its child lives
+    until(lambda: agent.poll(handle) == "finished")
+    token = info_of(agent, "d")["run_token"]
+    assert processes.owned(token).fds
+    assert agent.stop(handle) == "signalled"
+    until(lambda: agent.stop(handle) == "gone")
+
+
+def test_stop_unknown_ownership(runner, monkeypatch):
+    agent = runner("agent")
+    handle = start(agent, "u", "sleep 60", runner.folder)
+    token = info_of(agent, "u")["run_token"]
+    real = processes.environ_of
+    leader = info_of(agent, "u")["pid"]
+
+    def unreadable(pid):
+        if pid == leader:
+            raise PermissionError(pid)
+        return real(pid)
+    monkeypatch.setattr(processes, "environ_of", unreadable)
+    assert agent.stop(handle) == "unknown"
+    monkeypatch.undo()
+    assert processes.owned(token).fds                  # nothing was signalled
+    assert agent.stop(handle) == "signalled"
+
+
+def test_stop_after_pgid_reused(runner):
+    agent = runner("agent")
+    handle = start(agent, "p", "true", runner.folder)
+    until(lambda: agent.poll(handle) == "finished")
+    pgid = info_of(agent, "p")["pgid"]
+    stranger = subprocess.Popen(["sleep", "60"], start_new_session=True)       # an unrelated process
+    try:
+        info = info_of(agent, "p")
+        processes.write_json(agent.state / "p" / "agent.json", {**info, "pgid": stranger.pid, "pid": stranger.pid})
+        assert pgid != stranger.pid
+        assert agent.stop(handle) == "gone"
+        assert stranger.poll() is None                 # not signalled
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
+def fake_cgroup(tmp_path, monkeypatch, pids):
+    own = tmp_path / "self-cgroup"
+    own.write_text("0::/user.slice/user@1000.service/app.slice/singlepane-engine.service\n")
+    procs = tmp_path / "root" / "user.slice/user@1000.service/app.slice/singlepane-engine.service"
+    procs.mkdir(parents=True)
+    monkeypatch.setattr(processes, "SELF_CGROUP", own)
+    monkeypatch.setattr(processes, "CGROUP_ROOT", tmp_path / "root")
+    file = procs / "cgroup.procs"
+    file.write_text("".join(f"{pid}\n" for pid in [os.getpid(), *pids]))        # the format read from the live service: one pid a line
+    return file
+
+
+def old_handle(agent, name, pid):
+    home = agent.state / name
+    home.mkdir(parents=True, exist_ok=True)
+    processes.write_json(home / "agent.json", {"pid": pid, "started": processes.process_start(pid), "folder": "/x", "role": "worker", "model": "p:m"})
+
+
+def test_old_handle_drained(runner, monkeypatch):                # and `test_old_handle_setsid_child`
+    agent = runner("agent")
+    env = {k: v for k, v in os.environ.items() if k != processes.TOKEN_ENV}
+    leader = subprocess.Popen(["sh", "-c", "sleep 0.8 & setsid sleep 60 & wait"], env=env, start_new_session=True)
+    old_handle(agent, "o", leader.pid)
+    time.sleep(0.3)
+    stray = subprocess.Popen(["sleep", "60"], env=env, start_new_session=True)       # an old child in another session
+    cgroup = fake_cgroup(runner.tmp, monkeypatch, [leader.pid, stray.pid])
+    try:
+        assert agent.stop("o") == "signalled" and leader.poll() is None and stray.poll() is None       # drained, nothing signalled
+        leader.kill()
+        leader.wait()
+        assert agent.stop("o") == "unknown"                  # the leader is gone but an old process of the service lives
+        assert stray.poll() is None
+        stray.kill()
+        stray.wait()
+        cgroup.write_text(f"{os.getpid()}\n")
+        assert agent.stop("o") == "gone"                     # only the daemon in the cgroup: every old process is gone
+        cgroup.write_text(f"{os.getpid()}\n{subprocess.getoutput('echo $$')}\n")
+        token_child = subprocess.Popen(["sleep", "5"], env={**env, processes.TOKEN_ENV: "x"})
+        cgroup.write_text(f"{os.getpid()}\n{token_child.pid}\n")
+        assert agent.stop("o") == "gone"                     # a token process is a launch of the new kind: not an old one
+        token_child.kill()
+        token_child.wait()
+        monkeypatch.setattr(processes, "SELF_CGROUP", runner.tmp / "missing")
+        assert agent.stop("o") == "unknown"                  # no readable service cgroup
+    finally:
+        for process in (leader, stray):
+            process.kill()
+            process.wait()
+        subprocess.run(["pkill", "-f", "sleep 60"], check=False)
+
+
+def test_old_handle_of_a_check_is_the_same(runner, monkeypatch):
+    check = runner("check")
+    env = {k: v for k, v in os.environ.items() if k != processes.TOKEN_ENV}
+    leader = subprocess.Popen(["sleep", "60"], env=env, start_new_session=True)
+    home = check.state / "o"
+    home.mkdir(parents=True)
+    processes.write_json(home / "run.json", {"pid": leader.pid, "started": processes.process_start(leader.pid), "folder": "/x", "command": "x"})
+    fake_cgroup(runner.tmp, monkeypatch, [leader.pid])
+    try:
+        assert check.stop("o") == "signalled" and leader.poll() is None
+    finally:
+        leader.kill()
+        leader.wait()
+    assert check.stop("o") == "gone"

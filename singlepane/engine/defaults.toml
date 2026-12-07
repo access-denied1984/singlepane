@@ -71,6 +71,9 @@ safety_interval = 3600           # the rare pass that wakes every task, whatever
 watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at
 failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries
 lock_wait = 600                  # seconds a merge into a target waits for the integration lock another merge holds; then the step is `locked` and tried at the next poll
+stop_grace = 10                  # seconds a Stop waits after SIGTERM before it sends SIGKILL to what still runs
+launch_wait = 30                 # seconds a started process waits for the engine to record it (its `go` file) before it exits 125 without running the command
+launch_grace = 5                 # seconds after `launch_wait` a run with no recorded pid still counts as running (the Stop waits them out)
 restart_on_update = true         # the base of `code_repository` (a machine setting; unset = off) moved: no new steps, the daemon updates its checkout and exits 75, systemd starts it again
 
 # The HTTP API (singlepane/engine/api.py), served by the daemon on 127.0.0.1 only. Machine layer only.

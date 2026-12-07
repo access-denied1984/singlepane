@@ -1030,6 +1030,21 @@
           "minimum": 0,
           "description": "Seconds a merge into a target waits for the integration lock another merge holds; after that the step is `locked` and tried again at the next poll."
         },
+        "stop_grace": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds a Stop waits after SIGTERM before it sends SIGKILL to the processes of the task that still run."
+        },
+        "launch_wait": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Seconds a started agent or check waits for the engine to record its process before it exits 125 without running the command."
+        },
+        "launch_grace": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds after `daemon.launch_wait` that a run whose process was never recorded still counts as running."
+        },
         "restart_on_update": {
           "type": "boolean"
         },
