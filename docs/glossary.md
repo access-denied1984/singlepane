@@ -38,3 +38,5 @@ added here first.
 | **node** | one place in a scheme; its id is the step name of today | `review` |
 | **edge** | from → to with an optional condition | `review` → `merge` when `result == 'go'` |
 | **gateway** | a node that only routes: `xor`, `fork`, `join` | a `fork` that sends one task to two reviewers |
+| **fact** | a typed value a condition may read: live (read through a port) or journal (derived from the journal alone) | `base_ahead`, `visits('worker')` |
+| **registry** | the code list of facts and actions a scheme may name; a new need adds an entry, never syntax | `FACTS` in `fact_registry.py` |
