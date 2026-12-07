@@ -7,15 +7,23 @@ The transport is GitHub's (`adapters/github/issues_transport.py`: conditional GE
 Forgejo's authorization header and its page-size key; a list read is complete or raises `IncompleteRead`.
 """
 import re
+import time
+import urllib.parse
 from pathlib import Path
 
 from ...adapters.github.issues_transport import GitHubError
 from ...adapters.github.issues_transport import Transport as BaseTransport
 from ...ports.tracker import TrackerError
-from ..ports import Epic, IncompleteRead, Mention, QueueEntry, Task
-from .github import names, statuses_of
+from ..ports import Comment, Epic, IncompleteRead, Mention, Pr, QueueEntry, StaleHead, Task, Thread
+from .github import Listed, by_age, names, statuses_of
 
 PAGE_SIZE = 50              # Forgejo's largest page
+MERGE_TRIES = 5             # a merge Forgejo answers 405 "try again later" (it is still checking the PR) is asked this many times
+MERGE_PAUSE = 2             # seconds between those
+DO = {"merge": "merge", "squash": "squash", "rebase": "rebase"}        # the engine's merge_method -> Forgejo's `Do`
+CHECK_STATES = {"success": "passed", "pending": "pending", "failure": "failed", "error": "failed", "warning": "failed"}     # a warning is no pass
+HOST_METHODS = frozenset({"pr_for_branch", "open_pr", "pr", "open_prs", "edit_pr", "retarget", "merge", "checks", "branch_head", "default_branch",
+                          "me", "first_parents", "threads", "reviews_by"})      # post_review, reply and resolve are not here (task 6b)
 
 
 class Transport(BaseTransport):
@@ -25,7 +33,8 @@ class Transport(BaseTransport):
         super().__init__(token, fetch, api, size, **options)
 
     def request_headers(self):
-        return {"Authorization": f"token {self.token()}", "Accept": "application/json", "User-Agent": "singlepane"}
+        return {"Authorization": f"token {self.token()}", "Accept": "application/json", "Content-Type": "application/json",
+                "User-Agent": "singlepane"}
 
 
 def fetch_of():
@@ -241,3 +250,190 @@ class ForgejoTracker:
         if mention is None:
             raise GitHubError(f"Forgejo: comment {id} has not the fields a mention needs", reason="invalid")
         return mention
+
+
+def connect_host(settings, repository):
+    """The code host of `repository` on the Forgejo at its `host_url` (the tracker may be another one)."""
+    host = settings.value(f"repositories.{repository}.host_url", "").rstrip("/")
+    token_file = settings.value(f"repositories.{repository}.token_file")
+    if not host or not token_file:
+        raise TrackerError(f"engine: repositories.{repository} needs host_url and token_file (machine layer) for a Forgejo code host")
+    http = Transport(lambda: Path(token_file).expanduser().read_text().strip(), fetch_of(), host + "/api/v1",
+                     cache_entries=settings.value("daemon.http_cache_entries", 2000))
+    return ForgejoCodeHost(slug_of(settings, repository), http, settings.repository_value(repository, "merge_method"))
+
+
+def pr_of(row):
+    merged = bool(row.get("merged"))
+    head, base = row["head"], row["base"]
+    return Pr(row["number"], "merged" if merged else row["state"], head["sha"], base["ref"], head.get("ref") or "", row.get("html_url") or "",
+              row.get("title") or "", (row.get("user") or {}).get("login") or "", bool(row.get("draft")),
+              (head.get("repo") or {}).get("full_name") or "", row.get("updated_at") or "",
+              tuple(r["login"] for r in row.get("requested_reviewers") or ()), (row.get("merge_commit_sha") or "") if merged else "")
+
+
+def comment_of(row):
+    login = (row.get("user") or {}).get("login") or "ghost"        # an account that was deleted
+    return Comment(str(row["id"]), login, row.get("body") or "", row.get("updated_at") or "", login.endswith("[bot]"))
+
+
+class ForgejoCodeHost:
+    def __init__(self, repo, http, merge_method):
+        self.repo, self.http, self.merge_method = repo, http, merge_method
+        self.listed = Listed()
+        self.pause = time.sleep
+
+    def from_lists(self):
+        return self.listed.window()
+
+    def supports(self):
+        return HOST_METHODS
+
+    def _path(self, tail):
+        return f"/repos/{self.repo}{tail}"
+
+    def _pr(self, number):
+        return pr_of(self.http.get(self._path(f"/pulls/{number}")))
+
+    def pr(self, number):
+        return self._pr(number)
+
+    def me(self):
+        login = (self.http.get("/user") or {}).get("login")
+        if not login:
+            raise GitHubError("Forgejo: /user has no login", reason="invalid")
+        return login
+
+    def default_branch(self):
+        return self.http.get(self._path(""))["default_branch"]
+
+    def branch_head(self, branch):
+        try:
+            row = self.http.get(self._path(f"/branches/{urllib.parse.quote(branch, safe='/')}"))
+        except GitHubError as error:
+            if error.reason == "missing":
+                return None
+            raise
+        return row["commit"]["id"]
+
+    def _pulls(self, state):
+        return [pr_of(row) for row in self.http.pages(self._path("/pulls"), {"state": state}, incomplete=IncompleteRead)]
+
+    def open_prs(self):
+        found = self._pulls("open")
+        self.listed.rows = {pr.branch: pr for pr in sorted(found, key=lambda pr: pr.number, reverse=True) if pr.state == "open" and pr.head_repo == self.repo}
+        return found
+
+    def pr_for_branch(self, branch):
+        """The PR of `branch`: the open one, else a merged one, else the latest closed one; None when there is none. Forgejo cannot filter the list by
+        branch, so the whole list is read (or, in a poll's window, the open PRs the list of open PRs showed)."""
+        if (listed := self.listed.get(branch)) is not None:
+            return listed
+        found = sorted((pr for pr in self._pulls("all") if pr.branch == branch and pr.head_repo in ("", self.repo)), key=lambda pr: pr.number, reverse=True)
+        for state in ("open", "merged", "closed"):
+            for pr in found:
+                if pr.state == state:
+                    return pr
+        return None
+
+    def open_pr(self, branch, base, title, body):
+        existing = self.pr_for_branch(branch)
+        if existing and existing.state == "open":
+            return existing
+        try:
+            row, _ = self.http.send("POST", self._path("/pulls"), {"title": title, "body": body, "head": branch, "base": base})
+        except GitHubError as error:
+            if error.write == "none" and error.reason not in ("invalid", "conflict"):
+                raise
+            again = self.pr_for_branch(branch)      # a create that may have gone through; Forgejo answers 409 for a PR that exists
+            if again and again.state == "open":
+                return again
+            raise
+        return pr_of(row)
+
+    def edit_pr(self, pr, body):
+        if (self.http.get(self._path(f"/pulls/{pr}")).get("body") or "") == body:
+            return False
+        self.http.send("PATCH", self._path(f"/pulls/{pr}"), {"body": body})
+        return True
+
+    def retarget(self, pr, base):
+        if self._pr(pr).base == base:
+            return False
+        self.http.send("PATCH", self._path(f"/pulls/{pr}"), {"base": base})
+        return True
+
+    def merge(self, pr, head):
+        now = self._pr(pr)
+        if now.head != head:
+            raise StaleHead(f"PR #{pr} is at {now.head[:12]}, not at {head[:12]}: not merged")
+        if now.state == "merged":
+            return False
+        if now.state != "open":
+            raise GitHubError(f"Forgejo: PR #{pr} is closed without a merge", reason="conflict")
+        body = {"Do": DO[self.merge_method], "head_commit_id": head}
+        for attempt in range(MERGE_TRIES):
+            try:
+                self.http.send("POST", self._path(f"/pulls/{pr}/merge"), body)
+                return True
+            except GitHubError as error:
+                if error.status == 409:
+                    raise StaleHead(f"PR #{pr}: Forgejo refused the merge, the head is not {head[:12]} any more") from None
+                if error.status == 405 and attempt + 1 < MERGE_TRIES:       # "Please try again later": the server is still checking the PR
+                    self.pause(MERGE_PAUSE)
+                    continue
+                if error.write == "unknown" and self._pr(pr).state == "merged":
+                    return True
+                raise
+
+    def checks(self, head):
+        """`passed` | `failed` | `pending` | `none` for the commit `head`: the combined commit status (a Forgejo with no statuses says an empty state)."""
+        row = self.http.get(self._path(f"/commits/{head}/status"))
+        if not isinstance(row, dict) or not isinstance(row.get("total_count"), int):
+            raise GitHubError("Forgejo: the checks answer is incomplete; the read is not trusted")
+        if not row["total_count"]:
+            return "none"
+        if row.get("state") not in CHECK_STATES:
+            raise GitHubError(f"Forgejo: the combined status {row.get('state')!r} of {head[:12]} is not one this adapter knows")
+        return CHECK_STATES[row["state"]]
+
+    def first_parents(self, sha, count):
+        """The first parents of `sha`, one after the other, `count` of them at most (`sha` itself is not in the list), as the host's history says."""
+        found = []
+        for _ in range(count):
+            row = self.http.get(self._path(f"/git/commits/{sha}"))
+            parents = row.get("parents") if isinstance(row, dict) else None
+            if not isinstance(parents, list):
+                raise GitHubError(f"Forgejo: the commit {sha} has no parents list; the read is not trusted")
+            if not parents:
+                break
+            sha = parents[0]["sha"]
+            found.append(sha)
+        return found
+
+    def reviews_by(self, pr, me):
+        """My reviews of the PR, every page: `[{id, commit, body, state}]`."""
+        rows = self.http.pages(self._path(f"/pulls/{pr}/reviews"), incomplete=IncompleteRead)
+        return [{"id": row["id"], "commit": row.get("commit_id") or "", "body": row.get("body") or "", "state": row.get("state") or ""}
+                for row in rows if (row.get("user") or {}).get("login") == me]
+
+    def threads(self, pr):
+        """Every review thread of the PR with all its comments, plus the PR's general comments as the thread `conversation`. Forgejo has no thread
+        object: the comments of the reviews on one line of one file are a thread (its id is the first comment's), resolved when one of them is."""
+        try:
+            grouped = {}
+            for review in self.http.pages(self._path(f"/pulls/{pr}/reviews"), incomplete=IncompleteRead):
+                for row in self.http.pages(self._path(f"/pulls/{pr}/reviews/{review['id']}/comments"), incomplete=IncompleteRead):
+                    grouped.setdefault((row.get("path"), row.get("position") or row.get("original_position") or None), []).append(row)
+            general = [comment_of(row) for row in self.http.pages(self._path(f"/issues/{pr}/comments"), incomplete=IncompleteRead)]
+            found = []
+            for (path, line), rows in grouped.items():
+                comments = by_age([comment_of(row) for row in rows])
+                found.append(Thread(comments[0].id, path, line, any(row.get("resolver") for row in rows), comments))
+        except (GitHubError, KeyError, TypeError, ValueError) as error:
+            if isinstance(error, IncompleteRead):
+                raise
+            raise IncompleteRead(f"threads of PR #{pr} are incomplete: {error}") from error
+        if general:
+            found.append(Thread("conversation", None, None, False, by_age(general)))
+        return found

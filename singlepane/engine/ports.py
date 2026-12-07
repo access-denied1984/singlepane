@@ -222,7 +222,7 @@ class CodeHost(Protocol):
     def post_review(self, pr: int, head: str, draft: dict, marker: str) -> str: ...   # the review id; my review holding `marker` is returned without posting; ValueError for an invalid draft before any call
     def reply(self, pr: int, thread_id: str, body: str, marker: str) -> str: ...   # the new comment's id; my comment holding `marker` already in the thread is returned without posting
     def resolve(self, pr: int, thread_id: str) -> bool: ...           # False when the thread is resolved already (nothing is called)
-    def first_parents(self, sha: str, count: int) -> list[str]: ...  # `sha`, then its first parents, `count` commits back at most (the host's history: no fetch needed)
+    def first_parents(self, sha: str, count: int) -> list[str]: ...  # the first parents after `sha` (not `sha` itself), oldest last, `count` of them at most (the host's history: no fetch needed)
     def supports(self) -> frozenset[str]: ...                         # the names of the methods above the host implements (GitHub: all); a step or fact that needs one the host lacks cannot be enabled
 
 

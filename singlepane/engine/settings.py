@@ -241,7 +241,7 @@ SPEC = Table({
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
         "forgejo": Table({"parent_line": Leaf("str", description="The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`).")}),
         "webhooks": Table({"github": Leaf("bool", description="true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")}),
-        "code_host": Leaf("str", description="Which code host serves the repository: `github`, or `process:<name>` (an adapter of `[adapters.<name>]`)."),
+        "code_host": Leaf("str", description="Which code host serves the repository: `github`, `forgejo` (the Forgejo at `host_url`), or `process:<name>` (an adapter of `[adapters.<name>]`)."),
         "tracker": _text(),
         "workflows": Leaf("list", description="The workflows the daemon runs for a repository: keys of `[workflows]`, each finds its references through its `starts_from`."),
         "branch": _text(),              # the task's branch name, with {number} and {slug}
@@ -279,7 +279,7 @@ SPEC = Table({
         "webhooks": Table({"github": Leaf("bool", description="true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")}),
         "public": Leaf("bool", description="true: everything the engine writes outside passes the forbidden-words check."),
         "tracker": _text(),
-        "code_host": Leaf("str", description="Which code host serves the repository: `github`, or `process:<name>` (an adapter of `[adapters.<name>]`)."),
+        "code_host": Leaf("str", description="Which code host serves the repository: `github`, `forgejo` (the Forgejo at `host_url`), or `process:<name>` (an adapter of `[adapters.<name>]`)."),
         "check": _text(machine=True),     # the command the step `checks` runs in the task's worktree (checks_from command | both)
         "base": Leaf("str", description="The branch the work is delivered into: a name, or a glob (`release-*`) resolved by `base_order` and `base_date_pattern`; unset: the code host's default branch (remote workflows only)."),
         "base_order": BASE_ORDER,

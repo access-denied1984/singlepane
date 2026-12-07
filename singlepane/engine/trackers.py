@@ -14,7 +14,7 @@ BUILT_IN = "github"
 PROCESS = "process"     # `tracker = "process:<name>"`: the adapter `[adapters.<name>]`, a program the bridge starts (bridge.py)
 TRACKERS = {"github": lambda settings, repository: github.connect(settings, repository)[0],
             "forgejo": forgejo.connect_tracker}      # the trackers the engine ships, by the name before the colon of `tracker`
-HOSTS = {"github": github.connect_host}      # the code hosts the engine ships, by the value of `code_host` (`process:<name>` is the bridge's)
+HOSTS = {"github": github.connect_host, "forgejo": forgejo.connect_host}      # the code hosts the engine ships, by the value of `code_host` (`process:<name>` is the bridge's)
 METHODS = ("task", "queue", "set_status", "blockers", "close", "closing_reference", "epic", "epic_tasks", "epic_of", "set_epic_status", "close_epic", "split")      # the `ports.Tracker` port
 
 
@@ -75,13 +75,15 @@ def connect_host(settings, repository):
 
 
 def host_supports(settings, repository):
-    """The methods of the repository's code host when its adapter says them (`process:<name>`: its `hello`), else None: every method is taken to
-    be there (a shipped host) or the adapter cannot be asked (the repository's own connect then reports why)."""
+    """The methods of the repository's code host when it says them (`supports()`; `process:<name>`: its `hello`), else None: every method is taken to
+    be there (GitHub) or the host cannot be asked (the repository's own connect then reports why)."""
     name = host_name(settings, repository)
-    if not name.startswith(f"{PROCESS}:"):
+    if name == BUILT_IN:
         return None
     try:
-        return bridge.connect_host(settings, name.partition(":")[2], repository).supports()
+        if name.startswith(f"{PROCESS}:"):
+            return bridge.connect_host(settings, name.partition(":")[2], repository).supports()
+        return HOSTS[name](settings, repository).supports()
     except Exception:
         return None
 

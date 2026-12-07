@@ -974,7 +974,7 @@
         "code_host": {
           "type": "string",
           "minLength": 1,
-          "description": "Which code host serves the repository: `github`, or `process:<name>` (an adapter of `[adapters.<name>]`)."
+          "description": "Which code host serves the repository: `github`, `forgejo` (the Forgejo at `host_url`), or `process:<name>` (an adapter of `[adapters.<name>]`)."
         },
         "tracker": {
           "type": "string",
@@ -1188,7 +1188,7 @@
           "code_host": {
             "type": "string",
             "minLength": 1,
-            "description": "Which code host serves the repository: `github`, or `process:<name>` (an adapter of `[adapters.<name>]`)."
+            "description": "Which code host serves the repository: `github`, `forgejo` (the Forgejo at `host_url`), or `process:<name>` (an adapter of `[adapters.<name>]`)."
           },
           "check": {
             "type": "string",
