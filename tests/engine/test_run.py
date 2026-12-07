@@ -25,6 +25,9 @@ NUMBER = 7
 TASK = Ref(REPOSITORY, "task", str(NUMBER), "")      # the reference of the task under test
 
 
+USAGE = {"input": 5, "output": 6, "cache_read": 7, "cache_write": 8, "reasoning": 2}
+
+
 class Crash(BaseException):
     """The engine process dies here: nothing after it runs, and no handler of an ordinary error sees it."""
 
@@ -182,7 +185,7 @@ class Agent:
         if role == "worker" and verdict == "done":
             self.w.commits += 1
             self.w.local = f"c{self.w.commits}"
-        self.done[handle] = {"verdict": verdict, "data": data, "session": f"s-{handle}"}
+        self.done[handle] = {"verdict": verdict, "data": data, "session": f"s-{handle}", "usage": USAGE}
         self.waiting[handle] = self.running
         if self.w.crash == "after_agent_start":
             raise Crash()
@@ -996,3 +999,11 @@ def test_a_crash_after_the_host_merge_is_checked_against_the_target_read_before_
         engine_step(engine)
     world.crash = None
     assert label(engine_step(engine)) == ("merge", "unchecked") and world.merges == 1
+
+
+def test_role_entry_records_usage_and_model(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 5)
+    worker = [e for e in journal(tmp_path).read() if e.get("step") == "worker"][0]
+    assert worker["usage"] == USAGE and worker["model"] == agent.started[0]["model"]
+    assert all("usage" not in e for e in journal(tmp_path).read() if e.get("step") != "worker" and e.get("source") != "role")

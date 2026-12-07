@@ -182,6 +182,14 @@ SPEC = Table({
         "settings_edit": Leaf("list", machine=True, empty=True, enum=LISTENERS, description="The listeners that accept settings writes."),
         "public_readonly": Leaf("list", machine=True, empty=True, description="Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."),
     }),
+    "look": Table({
+        "theme": Leaf("str", description="A shipped theme (telegram, linear, github) or the name of a file in <machine folder>/themes/."),
+        "appearance": Leaf("str", enum=("system", "light", "dark")),
+        "font": Leaf("str", empty=True, description="\"\" = the theme's font; else one of `fonts`."),
+        "fonts": Leaf("list", description="The fonts the page ships."),
+        "language": Leaf("str", empty=True, description="\"\" = the client's language when a table for it exists, else en; else a listed language."),
+        "mode": Leaf("str", enum=("auto", "ios", "md")),
+    }),
     "webhooks": Table({
         "secret_file": Leaf("str", machine=True),                            # the secret GitHub signs deliveries with, created (mode 0600) at first use
     }),
@@ -238,6 +246,7 @@ SPEC = Table({
         "http_cache_entries": Leaf("int", minimum=1),   # GitHub answers kept with their ETag for conditional reads (the least recently used one is dropped)
         "rate_reserve": Leaf("int", minimum=0),         # GitHub requests left under which the poll stops reading until the reset time (writes go on)
         "token_lifetime": Leaf("int", minimum=1),       # seconds the code host login token is kept before `gh auth token` is asked again
+        "epic_refresh": Leaf("int", minimum=1),         # seconds between two full reads of an epic of the queue (its snapshot: members, states, order)
         "safety_interval": Leaf("int", minimum=1),      # seconds between two passes over every task, the rare safety net
         "webhook_poll_interval": Leaf("int", minimum=1),    # seconds between two polls of a repository whose webhook is on (`webhooks.github`): the safety pass of the events
         "watch_interval": Leaf("int", minimum=1),       # seconds between two looks at what the machine itself shows (agents, answers, settings files)
@@ -697,6 +706,21 @@ class Settings:
             if value is not None and not value.startswith("https://"):
                 self.fail(key, f"must be an https URL: {value!r}")
 
+    def check_look(self):
+        """`look.theme` is a readable theme, `look.font` one of `look.fonts`, `look.language` a language with a table."""
+        from . import look      # look reads settings' files only through the machine folder
+        folder = self.files[MACHINE].parent
+        try:
+            look.theme(self.value("look.theme"), folder)
+        except ValueError as error:
+            self.fail("look.theme", f"{error}")
+        font = self.value("look.font")
+        if font and font not in self.value("look.fonts"):
+            self.fail("look.font", f"is {font!r}, which is not one of look.fonts ({', '.join(self.value('look.fonts'))})")
+        language = self.value("look.language")
+        if language and language not in look.languages(folder):
+            self.fail("look.language", f"is {language!r}, which has no table (known: {', '.join(look.languages(folder))})")
+
     def check_ports(self):
         if self.value("api.port") == self.value("api.public_port"):
             self.fail("api.public_port", f"must differ from api.port ({self.value('api.port')})")
@@ -721,6 +745,7 @@ class Settings:
         self.check_works_on()
         self.check_schedule()
         self.check_web()
+        self.check_look()
         self.check_ports()
         self.check_chat_send()
         self.check_adapters()

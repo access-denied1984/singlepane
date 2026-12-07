@@ -30,6 +30,8 @@ def write_lock(vendor, version):
     vendor = Path(vendor)
     files = sorted(path for path in vendor.rglob("*") if path.is_file() and path.name != "LOCK")
     lines = [f"# vendored by scripts/vendor_ionic.py: @ionic/core {version}"]
+    if (vendor / "fonts").is_dir():
+        lines.append("# fonts/: @fontsource-variable/{inter,roboto,golos-text,ibm-plex-sans,manrope}, latin and cyrillic subsets, wght axis (SIL OFL)")
     lines += [f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(vendor).as_posix()}" for path in files]
     (vendor / "LOCK").write_text("\n".join(lines) + "\n")
 
@@ -40,8 +42,13 @@ def vendor(version, icons, destination=VENDOR):
         core = pack(f"@ionic/core@{version}", scratch)
         wanted = json.loads((core / "package.json").read_text())["dependencies"]["ionicons"].lstrip("^~")
         pictures = pack(f"ionicons@{wanted}", scratch)
+        fonts = Path(scratch) / "fonts"
+        if (destination / "fonts").is_dir():
+            shutil.copytree(destination / "fonts", fonts)      # the fonts are not Ionic's: they stay
         if destination.exists():
             shutil.rmtree(destination)
+        if fonts.is_dir():
+            shutil.copytree(fonts, destination / "fonts")
         # every icon of ionicons is in dist/ionic/svg: only the named ones are kept
         shutil.copytree(core / "dist" / "ionic", destination / "ionic", ignore=shutil.ignore_patterns("svg", "*.map"))
         (destination / "css").mkdir()

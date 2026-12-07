@@ -66,6 +66,7 @@ http_cache_entries = 2000        # GitHub answers kept with their ETag: a repeat
 rate_reserve = 500               # GitHub requests left under which the poll reads nothing until the reset time GitHub gave; steps that write still run
 token_lifetime = 300             # the code host login (`gh auth token`, a process each time) is asked for again after this many seconds
 webhook_poll_interval = 1800     # a repository whose webhook is on (`webhooks.github`) is polled this often instead of `poll_interval`: the events wake what they concern, the poll is the safety pass
+epic_refresh = 1800              # an epic of the queue is read in full again this often (sooner when its list mark changes or a member is closed or delivered by the engine)
 safety_interval = 3600           # the rare pass that wakes every task, whatever changed
 watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at
 failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries
@@ -109,6 +110,15 @@ public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skil
 [funnel]
 enabled = false                                     # the daemon turns the Funnel on at start; false: it turns it off
 port = 8443                                         # the https port of the Funnel
+
+# The look of the page (`GET /api/look`). Not under `web`: `web` is read-only from the public listener, the look is meant to be changed from the phone.
+[look]
+theme = "telegram"                                  # a shipped theme (telegram, linear, github) or a file name in <machine folder>/themes/
+appearance = "system"                               # system | light | dark
+font = ""                                           # "" = the theme's; else one of `fonts`
+fonts = ["Inter", "Roboto", "Golos Text", "IBM Plex Sans", "Manrope"]   # the fonts the page ships
+language = ""                                       # "" = the client's language when a strings table exists, else en
+mode = "auto"                                       # auto | ios | md: Ionic's look; a change reloads the page
 
 # GitHub webhooks (`singlepane engine webhook on <repository>`): deliveries arrive at `POST /api/hooks/github` of the public listener.
 [webhooks]
