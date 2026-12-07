@@ -469,7 +469,8 @@ def stop_all():
 
 def _task(found):
     return Task(found["number"], found["title"], found["state"], found["status"], found.get("url", ""), found.get("body", ""), found.get("updated", ""),
-                tuple(found.get("labels", ())), found.get("created", ""))
+                tuple(found.get("labels", ())), found.get("created", ""),
+                found.get("open_blockers"), found.get("blockers_total"), found.get("subtasks"))
 
 
 def _epic(found):
