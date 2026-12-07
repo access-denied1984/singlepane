@@ -953,11 +953,12 @@ REPLIES_NOTE = (' The data also holds "summary" (what you changed and why, for t
 
 
 def history(entries, role):
-    """What the other steps recorded since this role last ran: its findings and reasons."""
-    mine = [i for i, e in enumerate(entries) if e.get("step") == role]
+    """What was recorded since this role last ran (its last entry of `source: role`): the other steps' findings and
+    reasons, and the owner's answers, with their text, to this role's own questions."""
+    mine = [i for i, e in enumerate(entries) if e.get("step") == role and e.get("source") == "role"]
     seen = entries[mine[-1] + 1:] if mine else entries
-    lines = [f"- {e['step']}: {e['result']} {json.dumps(e['data'], ensure_ascii=False)}" for e in seen
-             if e.get("step") and e.get("data")]
+    lines = [f"- {e['step']}: {e.get('result') or e.get('answer')}" + (f" {json.dumps(e['data'], ensure_ascii=False)}" if e.get("data") else "")
+             for e in seen if e.get("step") and (e.get("data") or e.get("source") == "owner")]
     return "Recorded since you last ran:\n" + "\n".join(lines) + "\n" if lines else ""
 
 
