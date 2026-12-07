@@ -41,6 +41,9 @@ class Task:
     updated: str = ""           # the tracker's last-change mark of the task, as the list of the queue gives it ("" when it has none)
     labels: tuple = ()          # all the label names of the task
     created: str = ""           # ISO time the task was created ("" when the tracker does not say)
+    open_blockers: int | None = None    # open issues blocking it; None: the tracker does not say
+    blockers_total: int | None = None   # all blocked-by edges, open or closed; changes when an edge is added or removed
+    subtasks: int | None = None         # sub-issues it holds; > 0: an epic; None: the tracker does not say
 
 
 @dataclass(frozen=True)

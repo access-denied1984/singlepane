@@ -435,6 +435,16 @@ def test_bridge_task_labels_round_trip(setup):
     assert queued[2].labels == () and queued[2].created == ""
 
 
+def test_bridge_task_without_counts(setup):
+    task = tracker_of(setup).task(1)
+    assert (task.open_blockers, task.blockers_total, task.subtasks) == (None, None, None)
+    data = json.loads(setup.data.read_text())
+    data["tasks"][0].update(open_blockers=1, blockers_total=2, subtasks=0)
+    setup.data.write_text(json.dumps(data))
+    task = tracker_of(setup).task(1)
+    assert (task.open_blockers, task.blockers_total, task.subtasks) == (1, 2, 0)
+
+
 def test_bridge_task_labels_of_a_wrong_type_are_invalid(setup):
     setup.wrapper(before='if (request.method === "tracker.task") { out({jsonrpc: "2.0", id: request.id, result: {number: 1, title: "t", state: "open", status: null, labels: "bug"}}); return true; }')
     with pytest.raises(TrackerError, match="labels") as caught:
