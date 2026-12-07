@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from singlepane.engine import inbox, refs, run, settings
-from singlepane.engine.decide import End, Wait
+from singlepane.engine.decisions import End, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Mention
 from singlepane.engine.works_on import SOURCES, WORKS_ON

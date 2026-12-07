@@ -19,7 +19,7 @@ from tests.engine.numbered import Numbered
 from singlepane import cli
 from singlepane.engine import daemon, inbox, run, settings, store, works_on
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
-from singlepane.engine.decide import End, Wait, Step
+from singlepane.engine.decisions import End, Wait, Step
 from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
 from singlepane.engine.ports import Facts, Task
