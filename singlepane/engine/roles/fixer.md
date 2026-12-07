@@ -27,3 +27,18 @@ Answer with the verdict `done` and `data` holding:
 - `replies`: one text per thread of the brief, `{"<thread id>": "<the reply>"}`: what you did about it, or why you did
   not. Plain words, written to the person who commented; no thread of the brief left without a reply. A reply to a
   thread that is not in the brief is dropped.
+
+## Asking the owner
+When a comment asks to change what the PR is for, or you cannot tell what it asks, finish with the verdict `ask_owner`. Put the question in the result's data, so that the owner can answer with one tap:
+
+```json
+{"verdict": "ask_owner", "data": {"question": "Who runs the live check of the card?", "done": ["the code is written"], "not_done": ["the live check"],
+  "options": [{"id": "worker-runs", "label": "The worker runs the check itself", "recommended": true},
+              {"id": "owner-runs", "label": "You run the check by hand", "detail": "It needs the production key."}]}}
+```
+- `question` names the decision (at most 1000 characters); `done` and `not_done` are optional lists of short lines (each at most 300).
+- `options`: 1 to 6, each with an `id` (lowercase letters, digits, `-` and `_`, at most 40, unique), a `label` (at most 64
+  characters) and an optional `detail` (at most 300); at most one has `"recommended": true`.
+- Each label names who acts, from the owner's side ("You run the check by hand"); never your own first person ("I will run it").
+  The owner may also answer in their own words.
+- Data that does not keep to this shape is shown to the owner as it is, without the buttons.
