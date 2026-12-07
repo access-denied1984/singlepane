@@ -663,7 +663,9 @@ class NotifyProxy:
             self.answer(qid, option, user)
 
     def send(self, item, open_url):
-        texts = [item.get(key) for key in ("title", "question", "text")] + list(item.get("options") or [])
+        asked = item.get("question") if isinstance(item.get("question"), dict) else {}
+        texts = [item.get(key) for key in ("title", "question", "text")] + list(item.get("options") or []) + [asked.get("text")] + [
+            text for option in asked.get("options") or [] for text in (option.get("label"), option.get("detail"))]
         try:
             self.guard.check("a notification", *(text for text in texts if isinstance(text, str)))
         except guard.Forbidden as error:

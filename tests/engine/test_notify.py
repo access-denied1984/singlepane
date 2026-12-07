@@ -248,3 +248,54 @@ def test_no_connect_without_a_notifier_set_up(tmp_path, monkeypatch):
     monkeypatch.setattr(notify, "connect", lambda *a, **k: pytest.fail("connected"))
     found.connect_notifier()
     assert found.notifier is None
+
+
+# ---- choices (C4)
+
+def test_deep_link_choice(tmp_path):
+    from urllib.parse import parse_qs, unquote
+    loaded = load(tmp_path, SET_UP)
+    found = {**item(), "choices": [{"key": "a:worker-runs", "label": "x", "recommended": True}, {"key": "e:stop", "label": "stop", "recommended": False}]}
+    seen = []
+
+    class Spy(Recorder):
+        def send(self, one, open_url):
+            seen.append(open_url)
+            return super().send(one, open_url)
+
+    notify.deliver(loaded, Spy(), notify.Sent(tmp_path), found)
+    assert "choice=a:worker-runs" in seen[0]
+    fragment = parse_qs(seen[0].partition("#")[2])
+    assert fragment["qid"] == [found["qid"]] and unquote(fragment["api"][0]) == "https://box.ts.net:8443" and fragment["choice"] == ["a:worker-runs"]
+    plain = {**found, "choices": [{"key": "e:yes", "label": "yes", "recommended": False}]}
+    assert "choice=" not in notify.open_url(loaded, plain["ref"], plain["qid"], notify.recommended_key(plain))
+
+
+def test_bounds_checked_against_message_limit(tmp_path):
+    load(tmp_path, "[inbox]\nlabel_max = 64\n")
+    with pytest.raises(settings.SettingsError, match="label_max|inbox.question_max"):
+        load(tmp_path, "[inbox]\nlabel_max = 3000\n")
+
+
+def test_sent_readers_skip_key_records(tmp_path):
+    sent = notify.Sent(tmp_path)
+    short = sent.mark_sending("demo#5@1")
+    assert sent.next_generation("demo#5@1", short, ["e:yes"]) == 1
+    assert sent.pending() == ["demo#5@1"] and sent.known() == {"demo#5@1"}      # a crash after a `keys` line, before the send
+    assert "keys" in (tmp_path / "telegram" / "sent.jsonl").read_text()
+    assert all("keys" not in line for line in sent.lines())
+    sent.mark_sent("demo#5@1", [{"chat": 42, "message": 7}])
+    assert sent.pending() == [] and sent.open_sent() == {"demo#5@1": [{"chat": 42, "message": 7}]}
+    assert sent.of("demo#5@1") == {"qid": "demo#5@1", "short": short, "state": "sent", "sent": [{"chat": 42, "message": 7}]}
+    sent.mark_closed("demo#5@1")
+    assert sent.open_sent() == {} and sent.generation(short, 1) == ["e:yes"] and sent.generation(short, 2) is None
+
+
+def test_a_crash_after_a_keys_line_sends_the_question_normally(tmp_path):
+    loaded = load(tmp_path, SET_UP)
+    sent = notify.Sent(tmp_path)
+    short = sent.mark_sending("demo#5@1")
+    sent.next_generation("demo#5@1", short, ["e:yes"])          # the daemon died before the message went out
+    notifier = Recorder()
+    notify.run(loaded, notifier, sent, [item()], datetime(2026, 12, 5, 12, 0))
+    assert [q for q, _ in notifier.sends] == ["demo#5@1"] and sent.pending() == []

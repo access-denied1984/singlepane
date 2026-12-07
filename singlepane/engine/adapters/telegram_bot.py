@@ -3,7 +3,9 @@
 Messages go out with `sendMessage`; a tap is read by long-polling `getUpdates` in a daemon thread of its own. The offset
 (`<state>/telegram.offset`) is saved only after a tap was handled (`answer` returned), so a crash replays the tap, and the
 qid check of `inbox.answer_qid` ("already answered") makes the replay harmless. A button's `callback_data` is
-`sp:<short>:<k>` (`k` = the option's index); `short -> qid` comes from `notify.Sent`.
+`sp2:<short>:<g>:<k>`: `g` is the generation of the keyboard (a `keys` line of `notify.Sent` holds the choice keys it was sent with)
+and `k` the index in them, so a tap always acts on the key its button showed, however the choices changed since. `short -> qid` comes
+from `notify.Sent`. The older `sp:<short>:<k>` is never answered: the keyboard is sent again.
 """
 import json
 import threading
@@ -11,15 +13,28 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .. import notify
+from .. import look, notify, settings
 from ..ports import NotifyError, Tap
 
 API = "https://api.telegram.org/bot{token}/{method}"
 PREFIX = "sp"
+PREFIX_CHOICES = "sp2"
 DONE = f"{PREFIX}:closed:0"         # the inert button a closed message shows
 NOT_MODIFIED = "message is not modified"
 RETRY_AFTER = 5                     # seconds before the poll thread asks again after a failure
-TEXT_LIMIT = 3500                   # of the output shown in a message (Telegram's limit is 4096)
+TEXT_LIMIT = 3500                   # of the output shown in a message
+MESSAGE_LIMIT = 4096                # characters of one Telegram message
+
+
+def parse(data):
+    """`(short, g, k, v)` of a button's `callback_data`: `sp2:<short>:<g>:<k>` is `v` 2, the older `sp:<short>:<k>` is `v` 1 with no `g`; None
+    when it is none of ours."""
+    parts = str(data).split(":")
+    if len(parts) == 4 and parts[0] == PREFIX_CHOICES and parts[1] and parts[2].isdigit() and parts[3].isdigit():
+        return parts[1], int(parts[2]), int(parts[3]), 2
+    if len(parts) == 3 and parts[0] == PREFIX and parts[1] and parts[2].isdigit():
+        return parts[1], None, int(parts[2]), 1
+    return None
 
 
 def post(url, payload, timeout):
@@ -38,9 +53,12 @@ def post(url, payload, timeout):
 
 
 class BotNotify:
-    def __init__(self, token, owners, http, sent, answer, poll_timeout=25, log=print, menu_url=None):
+    def __init__(self, token, owners, http, sent, answer, poll_timeout=25, log=print, menu_url=None, items=None, translate=None, link=None):
+        """`answer(qid, key, user)`: what a tap does (a key of the item's `choices`); `items(qid)`: the open `ItemJson` of `qid`, or None;
+        `translate(option)`: the label of an engine option in the language of `look.language`; `link(item)`: the Open button's URL."""
         self.token, self.owners, self.http, self.sent, self.answer = token, list(owners), http, sent, answer
         self.poll_timeout, self.log, self.menu_url = poll_timeout, log, menu_url
+        self.items, self.translate, self.link = items or (lambda qid: None), translate or str, link
         self.offset_file = Path(sent.path).parent.parent / "telegram.offset"
         self.stopped, self.thread = threading.Event(), None
 
@@ -57,31 +75,42 @@ class BotNotify:
 
     # sending
 
-    def keyboard(self, item, short, open_url):
-        rows = [[{"text": option, "callback_data": f"{PREFIX}:{short}:{k}"}] for k, option in enumerate(item["options"])]
-        rows += [[{"text": action, "callback_data": f"{PREFIX}:{short}:{len(rows) + k}"}] for k, action in enumerate(item.get("actions", []))]
+    def label(self, choice):
+        """A button's text: the agent's own label as written, an engine option in the language of `look.language`."""
+        return self.translate(choice["key"][2:]) if choice["key"].startswith("e:") else choice["label"]
+
+    def keyboard(self, item, short, g, open_url):
+        rows = [[{"text": self.label(choice), "callback_data": f"{PREFIX_CHOICES}:{short}:{g}:{k}"}] for k, choice in enumerate(notify.choices_of(item))]
         if open_url:
             rows.append([{"text": "Open", "web_app": {"url": open_url}}])
         return {"inline_keyboard": rows}
 
     def text(self, item):
         parts = [item["title"], f"{item['ref']}: {item['step']}"]
+        question = item.get("question")
+        if question:
+            parts.append(question["text"])
+            parts.append("\n".join(f"{n}. {o['label']}" + (f" \u2014 {o['detail']}" if o.get("detail") else "") for n, o in enumerate(question["options"], 1)))
         if item.get("pr"):
             parts.append(f"PR {item['pr']}")
-        if item.get("output"):
-            parts.append(item["output"][:TEXT_LIMIT])
-        return "\n\n".join(parts)
+        room = MESSAGE_LIMIT - len("\n\n".join(parts)) - 3
+        if item.get("output") and room > 0:
+            parts.append(item["output"][:min(TEXT_LIMIT, room)])
+        return "\n\n".join(parts)[:MESSAGE_LIMIT]
 
     def send(self, item, open_url):
         """One message to each owner that has none yet for this question; the ones that went out are returned. When an owner's
-        send fails the earlier ones are recorded here (they are not returned) and only the rest is sent on the next try."""
+        send fails the earlier ones are recorded here (they are not returned) and only the rest is sent on the next try. The keyboard's
+        keys are written (a new generation) before the first message goes out."""
         qid = item["qid"]
         short = self.sent.short_of(qid) or self.sent.mark_sending(qid)
         have = {line["chat"] for line in self.sent.lines() if line["qid"] == qid and line.get("state") == "sent" and "chat" in line}
-        markup, text, out = self.keyboard(item, short, open_url), self.text(item), []
+        markup, text, out = None, self.text(item), []
         for owner in self.owners:
             if owner in have:
                 continue
+            if markup is None:
+                markup = self.keyboard(item, short, self.sent.next_generation(qid, short, [c["key"] for c in notify.choices_of(item)]), open_url)
             try:
                 message = self.call("sendMessage", {"chat_id": owner, "text": text, "reply_markup": markup})
             except NotifyError as error:
@@ -91,6 +120,17 @@ class BotNotify:
                 raise NotifyError(f"owner {owner}: {error}") from None
             out.append({"chat": owner, "message": message["message_id"]})
         return out
+
+    def refresh(self, item, chat, message, short):
+        """Put the current choices on the tapped message: the next generation's keys are written, then the keyboard is edited. A failed
+        edit is logged (the next tap tries again); older generations still resolve to their own keys."""
+        g = self.sent.next_generation(item["qid"], short, [c["key"] for c in notify.choices_of(item)])
+        try:
+            self.call("editMessageReplyMarkup", {"chat_id": chat, "message_id": message,
+                                                 "reply_markup": self.keyboard(item, short, g, self.link(item) if self.link else None)})
+        except NotifyError as error:
+            if NOT_MODIFIED not in str(error):
+                self.log(f"engine: {item['qid']}: keyboard not refreshed: {error}")
 
     def close(self, qid, sent, text):
         """Replace the buttons of every message in `sent` by one inert button showing `text`; every message is tried."""
@@ -166,32 +206,26 @@ class BotNotify:
         except NotifyError as error:        # a replayed tap's query is too old to be answered: nothing to do
             self.log(f"engine: telegram: {error}")
 
-    def tapped(self, query):
-        """`(qid, option)` of a button tap, None when it is not one of ours or cannot be resolved."""
-        parts = str(query.get("data", "")).split(":")
-        if len(parts) != 3 or parts[0] != PREFIX or not parts[2].isdigit():
-            return None
-        qid = self.sent.qid(parts[1])
-        buttons = ((query.get("message") or {}).get("reply_markup") or {}).get("inline_keyboard", [])
-        option = next((button["text"] for row in buttons for button in row if button.get("callback_data") == query["data"]), None)
-        return (qid, option) if qid and option else None
-
-    def handle(self, update):
-        query = update.get("callback_query")
-        if not query:
-            return
-        if query.get("from", {}).get("id") not in self.owners:
-            return self.reply(query, "not allowed")
-        found = self.tapped(query)
-        if found is None:
-            return self.reply(query, "already answered")
-        qid, option = found
-        try:
-            result = self.answer(qid, option, query["from"]["id"])
-        except Exception as error:           # a refused answer (bad option, busy): tell the owner, never replay it forever
-            self.log(f"engine: telegram: {qid}: {error}")
-            return self.reply(query, str(error)[:150] or "failed")
-        self.reply(query, result)
+    def tap(self, short, g, k, v, user, chat=None, message=None):
+        """What a tap says back, and does (C4). `v` 2: the key is `keys[k]` of generation `g` of `short`, acted on only while the open item still
+        offers it; else (`changed`) or for the older `v` 1 (`sent again`) the tapped message gets the current keyboard. A closed question is
+        `already answered`. A refused answer raises."""
+        if user not in self.owners:
+            return "not allowed"
+        qid = self.sent.qid(short)
+        item = self.items(qid) if qid else None
+        if item is None:
+            return "already answered"
+        refresh = lambda: self.refresh(item, chat, message, short) if chat is not None and message is not None else None
+        if v != 2:
+            refresh()
+            return "sent again"
+        keys = self.sent.generation(short, g) or []
+        key = keys[k] if k < len(keys) else None
+        if key is None or key not in [c["key"] for c in notify.choices_of(item)]:
+            refresh()
+            return "changed"
+        result = self.answer(qid, key, user)
         if result in ("ok", "already answered"):
             messages = [{"chat": line["chat"], "message": line["message"]} for line in self.sent.lines()
                         if line["qid"] == qid and line.get("state") == "sent" and "chat" in line]
@@ -200,10 +234,39 @@ class BotNotify:
                 self.sent.mark_closed(qid)
             except NotifyError as error:
                 self.log(f"engine: {qid}: buttons not removed: {error}")
+        return result
+
+    def handle(self, update):
+        query = update.get("callback_query")
+        if not query:
+            return
+        found = parse(query.get("data", ""))
+        if found is None or query.get("from", {}).get("id") not in self.owners:
+            return self.reply(query, "already answered" if found is None and query.get("from", {}).get("id") in self.owners else "not allowed")
+        shown = query.get("message") or {}
+        try:
+            text = self.tap(*found, query["from"]["id"], (shown.get("chat") or {}).get("id"), shown.get("message_id"))
+        except Exception as error:           # a refused answer (bad option, busy): tell the owner, never replay it forever
+            self.log(f"engine: telegram: {found[0]}: {error}")
+            return self.reply(query, str(error)[:150] or "failed")
+        self.reply(query, text)
 
 
-def build(loaded, log=print, answer=None, sent=None, http=post, **_):
-    """`(loaded, log)` of `notify.connect`; `answer` is wired by the daemon (`inbox.answer_qid` behind it)."""
+def link(loaded):
+    """`link(item)`: the Open button's URL of an item, with the recommended choice selected."""
+    return lambda item: (notify.open_url(loaded, item["ref"], item["qid"], notify.recommended_key(item)) if loaded.value("web.api_url") else None)
+
+
+def translator(loaded):
+    """`translate(option)`: the engine option in the language of `look.language` (`""`: English), the option itself when no table has it."""
+    def translate(option):
+        tables = look.tables(loaded.files[settings.MACHINE].parent)
+        return tables[look.resolve(loaded.value("look.language"), None, tables)].get("option." + option.replace(" ", "_"), option)
+    return translate
+
+
+def build(loaded, log=print, answer=None, sent=None, http=post, items=None, **_):
+    """`(loaded, log)` of `notify.connect`; `answer` and `items` are wired by the daemon (`inbox.answer_qid` and the open items behind them)."""
     path = Path(loaded.value("telegram.token_file")).expanduser()
     try:
         token = path.read_text().strip()
@@ -213,7 +276,7 @@ def build(loaded, log=print, answer=None, sent=None, http=post, **_):
         raise NotifyError("telegram.token_file is empty")
     return BotNotify(token, loaded.value("telegram.owners"), http, sent or notify.Sent(), answer or (lambda *_: "already answered"),
                      loaded.value("telegram.poll_timeout"), log,
-                     notify.open_url(loaded, None, None) if loaded.value("web.api_url") else None)
+                     notify.open_url(loaded, None, None) if loaded.value("web.api_url") else None, items, translator(loaded), link(loaded))
 
 
 notify.NOTIFIERS["bot"] = build

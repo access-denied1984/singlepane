@@ -37,8 +37,15 @@ def question(asked):
             "options": [{"id": o.id, "label": o.label, "detail": o.detail, "recommended": o.recommended} for o in asked.options]}
 
 
+def choices(found):
+    """The owner's choices of an item (C4): a role's options first (`a:<id>`), then the engine's options and actions (`e:<option>`)."""
+    agent = [{"key": f"a:{o.id}", "label": o.label, "recommended": o.recommended} for o in (found.question.options if found.question else ())]
+    return agent + [{"key": f"e:{option}", "label": option, "recommended": found.question is None and option == found.recommended}
+                    for option in found.options]
+
+
 def item(found, qid):
-    return {"qid": qid, "ref": found.reference, "title": found.title, "step": found.step, "options": list(found.options),
+    return {"qid": qid, "kind": found.kind, "choices": choices(found), "ref": found.reference, "title": found.title, "step": found.step, "options": list(found.options),
             "pr": null(found.pr), "output": null(found.output), "head": null(found.head),
             "workflow": found.workflow, "id": found.id, "number": found.number,
             "question": question(found.question), "recommended": found.recommended}
@@ -62,11 +69,9 @@ def items(state, engine_of, read=None):
     """The `ItemJson`s of every open question of a task under `state` (`engine_of(repository)`: its engine, None to skip;
     `read(reference)`: its stored `Entry`, so that nothing is read from the host)."""
     from . import inbox         # the inbox imports run, which is no business of the shapes above
-    from .journal import NOTICES, Journal
+    from .journal import Journal
     out = []
     for found in inbox.listing(state, engine_of, read):
-        if found.id == NOTICES:     # the daemon's own notice: nothing to answer
-            continue
         repository = found.reference.rpartition("#")[0]
         qid = inbox.qid_of(found.reference, Journal(repository, found.reference.rpartition("#")[2], state).read())
         if qid:

@@ -16,7 +16,7 @@ const PAGES = {};      // name -> { tab, title(arg), render(root, arg), footer?(
 const stacks = {};     // tab -> [{ name, arg }]: the pages pushed on it, the tab's own page first
 for (const tab of TABS) stacks[tab] = [];
 let tab = "tasks";
-const state = { pending: null, messages: {} };    // pending: {qid, option} to confirm; messages: ref -> [ChatJson], this tab only
+const state = { pending: null, messages: {} };    // pending: {qid, choice} from a notification link, shown selected; messages: ref -> [ChatJson], this tab only
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -168,7 +168,8 @@ const lang = language(params, telegram && telegram.initDataUnsafe && telegram.in
 if (document.documentElement) document.documentElement.setAttribute("lang", lang);
 if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("ion-palette-dark");   // until /api/look answers
 
-if (params.get("qid") && params.get("option")) state.pending = { qid: params.get("qid"), option: params.get("option") };
+// A notification's link: `qid` opens that question, `choice` (a key of its choices) is shown selected; an older link has `option` (an engine option).
+if (params.get("qid")) state.pending = { qid: params.get("qid"), choice: params.get("choice") || (params.get("option") ? "e:" + params.get("option") : null) };
 const ready = loadStrings(lang).then(() => {
   label();
   for (const node of document.querySelectorAll("ion-tab-button")) node.addEventListener("click", () => show(node.dataset.tab));
