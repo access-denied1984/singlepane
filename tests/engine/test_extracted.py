@@ -55,3 +55,20 @@ def test_no_engine_module_but_decide_imports_the_moved_names_from_decide():
             if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == "decide":
                 found += [f"{path.name}: {a.name}" for a in node.names if a.name in MOVED]
     assert found == []
+
+
+def test_no_test_takes_a_decision_type_from_decide():
+    import ast
+    import pathlib
+
+    tests = pathlib.Path(__file__).parents[1]
+    oracle = tests / "engine" / "golden" / "oracle"
+    types = {"Ask", "End", "Step", "Wait"}
+    found = []
+    for path in sorted(tests.rglob("*.py")):
+        if oracle in path.parents:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.module == "singlepane.engine.decide":
+                found += [f"{path.name}: {a.name}" for a in node.names if a.name in types]
+    assert found == []

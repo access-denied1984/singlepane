@@ -16,7 +16,7 @@ import pytest
 from tests.engine.numbered import Numbered
 from singlepane.engine import decide, providers, run, settings
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
-from singlepane.engine.decide import Ask, End, Step, Wait
+from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Pr, RemoteMoved, StaleHead, Task
 from singlepane.engine.refs import Ref

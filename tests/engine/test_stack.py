@@ -11,7 +11,8 @@ import pytest
 from tests.engine.numbered import Numbered
 from singlepane.engine import daemon, decide, run, settings, works_on
 from singlepane.engine.agent import FINISHED, UNKNOWN
-from singlepane.engine.decide import Ask, End, Step, Wait, Workflow
+from singlepane.engine.decide import Workflow
+from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
 from singlepane.engine.ports import Facts, Pr, Task

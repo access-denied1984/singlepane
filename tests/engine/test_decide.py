@@ -6,7 +6,8 @@ import pytest
 
 from singlepane.engine import decide as decide_module
 from singlepane.engine import ports, run, settings, vocabulary
-from singlepane.engine.decide import Ask, End, Step, Wait, Workflow, decide
+from singlepane.engine.decide import Workflow, decide
+from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.ports import Facts, Task
 
 WORKFLOW = Workflow.from_settings(settings.load(None, machine_file="/nonexistent/machine.toml"), "task", run.STEPS)
