@@ -206,19 +206,13 @@ def step_of(asked):
 
 def own_options(workflow, asked):
     """What the question itself offers: the recorded ask's options, else the step's passes and routes of the settings."""
-    if asked.get("options"):
-        return list(asked["options"])
-    step = asked["asked"]
-    found = sorted(workflow.passes.get(step, ()))
-    prefix = f"{step}: "
-    found += [key[len(prefix):] for key in workflow.on if key.startswith(prefix) and not key.endswith(LIMIT) and not isinstance(workflow.on[key], dict)]   # an ask is a question of its own, not an answer
-    return list(dict.fromkeys(found))
+    return workflow.own_options(asked["asked"], asked)
 
 
 def actions_of(engine, workflow, asked):
     """The settings' `inbox.actions` that apply to this question (a retry needs a step of the workflow)."""
     wanted = [a for a in engine.loaded.value("inbox.actions", []) if a in OWNER_ACTIONS]
-    return [a for a in wanted if a != RETRY or step_of(asked) in workflow.steps]
+    return [a for a in wanted if a != RETRY or workflow.retryable(step_of(asked))]
 
 
 def options_of(engine, ref, asked):
@@ -371,7 +365,7 @@ def stale_fact(engine, ref, asked, entries):
     if "commit" not in asked:
         return None
     facts, workflow = run.read(engine, ref, entries), workflow_of(engine, ref)
-    now = {"head": facts.head, "commit": run.approved_commit(engine, facts, asked["asked"])}
+    now = {"head": facts.head, "commit": run.approved_commit(workflow, engine, facts, asked["asked"])}
     now.update({fact: PER[fact](facts, current_round(workflow, facts, entries)[0]) for fact in (asked.get("per") or {})})
     return next((fact for fact, value in now.items()
                  if (asked.get(fact) if fact in ("head", "commit") else asked["per"][fact]) != value), None)

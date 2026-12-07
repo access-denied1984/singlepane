@@ -47,7 +47,7 @@ from ..adapters.github.git_tools import git as run_git
 from . import agents, epics, guard, probe, providers, refs, settings, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN
-from .decide import RETARGET_STEP, SPLIT_TASK, Workflow, current_round, decide, waiting
+from .decide import RETARGET_STEP, SPLIT_TASK, Workflow
 from .decisions import Ask, End, Step, Wait
 from .per import PER, entry_value, recorded_value
 from .rounds import begun, last_ended
@@ -116,7 +116,10 @@ class Kind:
 
 
 def workflow_of(engine, ref):
-    return engine.workflow or Workflow.from_settings(engine.loaded, ref.workflow, STEPS, engine.repository)
+    """The `Flow` of `ref`'s workflow: the settings' `Workflow` (an injected one is given the live registry and roles it was built without)."""
+    if engine.workflow is None:
+        return Workflow.from_settings(engine.loaded, ref.workflow, STEPS, engine.repository)
+    return replace(engine.workflow, registry=engine.workflow.registry or STEPS, roles=engine.workflow.roles or frozenset(engine.loaded.names("roles")))
 
 
 def works_on_of(engine, ref):
@@ -130,8 +133,8 @@ def works_on_of(engine, ref):
 class Ctx:
     def __init__(self, engine, ref, journal, entries, facts, workflow=None):
         self.engine, self.ref, self.journal, self.entries, self.facts = engine, ref, journal, entries, facts
-        self.workflow = workflow or workflow_of(engine, ref)
-        self.round = current_round(self.workflow, facts, entries)[0]
+        self.flow = workflow or workflow_of(engine, ref)
+        self.round = self.flow.round_of(facts, entries)[0]
         self.loaded, self.tracker, self.host, self.git, self.agent = (
             engine.loaded, engine.tracker, engine.host, engine.git, engine.agent)
         self.works = works_on_of(engine, ref)
@@ -163,7 +166,7 @@ class Ctx:
     def per(self, head):
         """`{fact: value}` of the facts the workflow's `per` names except `head`, as an entry made now records them."""
         now = replace(self.facts, head=head, commit=self.git.commit(self.branch))
-        return {fact: recorded_value(fact, now, self.round) for fact in self.workflow.per if fact != "head"}
+        return {fact: recorded_value(fact, now, self.round) for fact in self.flow.per_facts() if fact != "head"}
 
 
 # ---- tracker actions
@@ -354,8 +357,8 @@ def changed(ctx, folder, remote):
 
 def approval(ctx, step):
     """The answer of the ask step that approves `step`'s write, when the workflow lists it: its latest entry of the round, else None."""
-    ask = STEPS[step].approved_by
-    if not ask or ask not in ctx.workflow.steps:
+    ask = ctx.flow.approver_of(step)
+    if not ask:
         return None
     return next((e for e in reversed(ctx.round) if e.get("step") == ask and e.get("result") == "yes"), None)
 
@@ -424,12 +427,6 @@ def notice(ctx, text):
             and not any("step" in e for e in entries[last + 1:]):
         return
     ctx.journal.append({"notice": text, "head": ctx.facts.head, "source": "engine"})
-
-
-def waits_on_fact(workflow, decision):
-    """Whether `decision` is a wait for the fact a step's `wait_while` names (`<step>: <fact>`)."""
-    step, _, fact = decision.step.partition(": ")
-    return isinstance(decision, Wait) and bool(fact) and workflow.spec(step).wait_while == fact
 
 
 def merged_locally(ctx, target, merged, head):
@@ -595,7 +592,7 @@ def command_check(ctx):
 def host_checks(ctx, step):
     """`checks_from`: the code host's result (`codehost`); the repository's `check` command run in the task's worktree
     (`command`); both: the host first, a failed or pending host result ends the step, else the command decides."""
-    head, source = ctx.facts.head, checks_from(ctx.loaded, ctx.engine.repository, ctx.workflow.name)
+    head, source = ctx.facts.head, checks_from(ctx.loaded, ctx.engine.repository, ctx.flow.name)
     if not head:
         return Done("none", head=head)
     if source != "command":
@@ -929,18 +926,18 @@ def merge_recover(ctx, step, started):
 
 # ---- the owner
 
-def approved_commit(engine, facts, step):
+def approved_commit(flow, engine, facts, step):
     """The commit a question of `step` records and its answer counts for: the local commit of the task, or for a step that approves the target
     (`approves = "target"`) the local head of the target."""
-    if step in STEPS and STEPS[step].approves == "target":
+    if flow.approves(step) == "target":
         return engine.git.branch_head(facts.wanted or facts.target, "local")
     return facts.commit
 
 
 def question(ctx, step, options, source="engine", **more):
     """Record a question for the owner once: not again while nothing has happened since the same one."""
-    entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": approved_commit(ctx.engine, ctx.facts, step), **more}
-    if per := {fact: PER[fact](ctx.facts, ctx.round) for fact in ctx.workflow.per if fact != "head"}:
+    entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": approved_commit(ctx.flow, ctx.engine, ctx.facts, step), **more}
+    if per := {fact: PER[fact](ctx.facts, ctx.round) for fact in ctx.flow.per_facts() if fact != "head"}:
         entry["per"] = per
     asked = [i for i, e in enumerate(ctx.entries) if "asked" in e]
     if asked:
@@ -952,7 +949,7 @@ def question(ctx, step, options, source="engine", **more):
 
 def shown(ctx, step):
     """What the owner is shown with the question of `step`: the draft it approves (its event, body and number of comments)."""
-    field = ctx.workflow.spec(step).consumes
+    field = ctx.flow.consumes(step)
     draft = consumed(ctx, field) if field else None
     if not isinstance(draft, dict):
         return {}
@@ -1054,7 +1051,7 @@ def keep_result_out_of_git(folder):
 
 def replying(ctx):
     """Whether the workflow lists a step that posts what a role answers per thread (`consumes` replies)."""
-    return any(spec.consumes == "replies" for spec in ctx.workflow.specs.values())
+    return ctx.flow.replies()
 
 
 def snapshot_of(ctx, role):
@@ -1200,7 +1197,7 @@ ACTIONS = {      # the actions a node's `do` names; `results` are the literals o
 
 
 def kind_of(ctx, step):
-    kind = STEPS[step].kind if step in STEPS else ("role" if step in ctx.loaded.names("roles") else None)
+    kind = ctx.flow.node_kind(step)
     if kind is None:
         raise ValueError(f"engine: no step kind for {step!r}")
     return kind
@@ -1317,7 +1314,7 @@ def recover(ctx):
     if stopping_of(ctx.entries):
         return Outcome(Wait("stopping"), None, "the owner stopped the task: its processes are being stopped")
     for step, started in unfinished(ctx.entries).items():
-        kind = KINDS[kind_of(ctx, step)] if step in ctx.loaded.names("roles") or step in STEPS else None
+        kind = KINDS[kind_of(ctx, step)] if ctx.flow.node_kind(step) else None
         try:
             found = kind.recover(ctx, step, started) if kind and kind.recover else None
         except guard.Forbidden as error:
@@ -1426,27 +1423,27 @@ def step(engine, ref):
             return found
         if ctx.works.before and (refused := ctx.works.before(ctx)) is not None:
             return refused
-        decision = decide(workflow, facts, entries)
+        decision = workflow.decisions(facts, entries)[0]
         if isinstance(decision, Step):
             if (busy := take_branch(ctx)) is not None:
                 return busy
             if kind_of(ctx, decision.name) == "role":
                 wait_for_chat(engine, ref)
             return run_step(ctx, decision.name)
-        if isinstance(decision, Wait) and (auto := workflow.spec(decision.step).auto_yes) \
+        if isinstance(decision, Wait) and (auto := workflow.auto_yes(decision.step)) \
                 and engine.loaded.repository_value(engine.repository, auto):
             return pass_owner_yes(ctx, decision.step)
-        if isinstance(decision, Wait) and waits_on_fact(workflow, decision):
+        if isinstance(decision, Wait) and workflow.waits_on_fact(decision):
             notice(ctx, decision.step)
             release_branch(ctx)
             return Outcome(decision)
         if isinstance(decision, (Ask, Wait)):
             options = decision.options if isinstance(decision, Ask) else {}
-            if isinstance(decision, Ask) or workflow.spec(decision.step).kind == "ask":
+            if isinstance(decision, Ask) or workflow.node_kind(decision.step) == "ask":
                 question(ctx, decision.step, options, **shown(ctx, decision.step))
-            if isinstance(decision, Ask) or workflow.spec(decision.step).kind == "ask" or waiting(workflow, decision):
+            if isinstance(decision, Ask) or workflow.node_kind(decision.step) == "ask" or workflow.waiting(decision):
                 release_branch(ctx)
-            note = "options: " + ", ".join(options) if options else (facts.wait_note if waiting(workflow, decision) else "")
+            note = "options: " + ", ".join(options) if options else (facts.wait_note if workflow.waiting(decision) else "")
             return Outcome(decision, None, note)
         return ended(ctx, decision)
 
@@ -1463,7 +1460,7 @@ def ended(ctx, decision):
     if not ctx.entries:
         return Outcome(decision)
     last = last_ended(ctx.entries)
-    if ctx.workflow.again_when:
+    if ctx.flow.again_when():
         worked = begun(ctx.entries[last + 1:])
     else:
         worked = last < 0                                   # the report reads it: once per task
@@ -1471,23 +1468,23 @@ def ended(ctx, decision):
         ctx.journal.append({"ended": decision.reason, "again": again_value(ctx), "source": "engine"})
     release_branch(ctx)
     entries = ctx.journal.read()
-    if any(e.get("step") == "cleanup" and e.get("result") in ("ok", KEPT) for e in entries[last_ended(entries) + 1:]):
+    if any(e.get("step") == ctx.flow.on_end() and e.get("result") in ("ok", KEPT) for e in entries[last_ended(entries) + 1:]):
         return Outcome(decision)
     keepers = [ref for ref in worktree_keepers(ctx.engine, ctx.branch) if ref != ctx.ref] if ctx.branch else []
     if keepers:                 # another reference's round still works in this worktree: its cleanup, the last, removes it
-        kept = record(ctx, "cleanup", Done(KEPT, {"kept_for": [r.text() for r in keepers]}))
+        kept = record(ctx, ctx.flow.on_end(), Done(KEPT, {"kept_for": [r.text() for r in keepers]}))
         return Outcome(decision, kept.result, kept.note)
-    done = run_step(ctx, "cleanup")
+    done = run_step(ctx, ctx.flow.on_end())
     return Outcome(decision, done.result, done.note)
 
 
 def again_value(ctx):
     """What the round worked on: the `again_when` fact as recorded on the entry of its last step listed under it, else its value now."""
-    fact = ctx.workflow.again_when
+    fact = ctx.flow.again_when()
     if not fact:
         return None
-    listed = ctx.workflow.per.get(fact, ())
-    entry = next((e for e in reversed(ctx.round) if e.get("step") == (listed[0] if listed else None)), None)
+    first = ctx.flow.per_first(fact)
+    entry = next((e for e in reversed(ctx.round) if e.get("step") == (first or None)), None)
     return entry_value(entry, fact) if entry else PER[fact](ctx.facts, ctx.round)
 
 
