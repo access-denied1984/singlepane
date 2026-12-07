@@ -148,7 +148,7 @@ def shipped(name, steps):
     """The shipped table `name` cut down to `steps`: its waits, routes, limits and per-fact steps are the shipped ones."""
     loaded = settings.load("demo", _machine_with(None, ""))
     full = Workflow.from_settings(loaded, name, run.STEPS, "demo")
-    return Workflow(name, tuple(steps), full.on, {fact: tuple(s for s in listed if s in steps) for fact, listed in full.per.items()}, full.again_when,
+    return Workflow(name, tuple(steps), full.on, {fact: tuple(s for s in listed if s in steps) for fact, listed in full.per.items()}, full.again_on,
                     full.starts_when, full.waits, full.rounds, {s: full.passes[s] for s in steps}, full.conflict_rounds,
                     {**ENGINE_OWN, **{s: run.STEPS[s] for s in steps if s in run.STEPS}})
 
