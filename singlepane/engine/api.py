@@ -169,7 +169,10 @@ def post_answer(server, query, headers, body):
         if not (isinstance(qid, str) and (isinstance(option, str) or choice is not None and option is None)
                 and (text is None or isinstance(text, str))):
             raise TypeError
-        engine, _ = locate(server, qid.rpartition("@")[0])
+        repository = inbox.parse_qid(qid)[0]       # not `locate`: journal 0 (notices) is no reference
+        engine = server.daemon.engines().get(repository)
+        if engine is None:
+            raise UnknownRepository(f"unknown repository {repository!r}")
     except UnknownRepository as error:
         return 404, {"error": str(error)}
     except (ValueError, KeyError, TypeError, AttributeError):
