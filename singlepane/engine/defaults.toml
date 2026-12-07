@@ -75,6 +75,8 @@ lock_wait = 600                  # seconds a merge into a target waits for the i
 stop_grace = 10                  # seconds a Stop waits after SIGTERM before it sends SIGKILL to what still runs
 launch_wait = 30                 # seconds a started process waits for the engine to record it (its `go` file) before it exits 125 without running the command
 launch_grace = 5                 # seconds after `launch_wait` a run with no recorded pid still counts as running (the Stop waits them out)
+setup_timeout = 600              # seconds the step `setup` may run; then its process group is killed and the step fails
+output_tail_lines = 20           # lines of a failed command's output kept in its journal entry
 restart_on_update = true         # the base of `code_repository` (a machine setting; unset = off) moved: no new steps, the daemon updates its checkout and exits 75, systemd starts it again
 
 # The HTTP API (singlepane/engine/api.py), served by the daemon on 127.0.0.1 only. Machine layer only.
@@ -108,7 +110,7 @@ target = "TELEGRAM_BOT_TOKEN"                       # with `hermes`: the variabl
 origin = "https://access-denied1984.github.io"      # the page's origin: the public listener answers CORS for it and for no other
 page = "https://access-denied1984.github.io/singlepane/"   # the Mini App page a notification opens; `api_url` (machine layer, the Funnel URL) is unset: no notifications
 settings_edit = ["local", "public"]                 # the listeners that accept settings writes (machine layer only)
-public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "workflows.*.steps", "workflows.*.on", "repositories.*.workflows.*.steps", "repositories.*.workflows.*.on", "repositories.*.check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
+public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "workflows.*.steps", "workflows.*.on", "repositories.*.workflows.*.steps", "repositories.*.workflows.*.on", "repositories.*.check", "repositories.*.setup", "repositories.*.live_check", "repository_defaults.setup", "repository_defaults.live_check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
 
 # The Tailscale Funnel that carries the public listener to the internet (`singlepane engine funnel on|off|status`). Machine layer only.
 [funnel]
@@ -224,10 +226,11 @@ base_from = "remote"                         # where the target branch is read f
 fetch = true                                 # false: the workflow runs no `git fetch`
 starts_from_now = false                      # true: only what is newer than the daemon's first poll of this workflow (a starting point kept in journal 0)
 takes_slot = true                            # false: its steps run whatever `queue.parallel` says and take none of its slots
-steps = ["take task", "branch", "merge base", "worker", "push", "reviewer", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task"]
+steps = ["take task", "branch", "setup", "merge base", "worker", "push", "reviewer", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task"]
 # `per.<fact>` are the steps whose result counts only for the value the fact had then: a change sends the workflow back to the first of them.
 # `head`: the head of the PR or remote branch; `commit`: the local HEAD of the worktree (a new local commit is pushed again); `threads`: the comments needing work.
 [workflows.task.per]
+setup = ["setup"]
 head = ["reviewer", "checks", "owner yes on merge"]
 commit = ["push"]
 
@@ -250,15 +253,17 @@ starts_from = "tracker queue"
 base_from = "local"
 fetch = false
 checks_from = "command"
-steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge locally", "task status: done", "close task"]
+steps = ["take task", "branch", "setup", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge locally", "task status: done", "close task"]
 
 [workflows."task local".per]
+setup = ["setup"]
 head = ["reviewer", "checks", "owner yes on merge"]
 
 [workflows."task local".waits]
 "merge locally" = ["earlier_members_pending"]
 
 [workflows."task local".passes]
+"setup" = ["ok"]
 "take task" = ["ok"]
 "branch" = ["ok"]
 "merge base" = ["ok"]
@@ -292,10 +297,11 @@ works_on = "epic"
 starts_from = "epics"
 base_from = "remote"
 fetch = true
-steps = ["epic branch", "merge base", "push", "checks", "open PR", "owner yes on merge", "merge", "tasks status: done", "close tasks", "task status: done", "close task"]
+steps = ["epic branch", "setup", "merge base", "push", "checks", "open PR", "owner yes on merge", "merge", "tasks status: done", "close tasks", "task status: done", "close task"]
 limits = { "merge base" = 3, "tasks status: done" = 3, "close tasks" = 3 }
 
 [workflows.epic.per]
+setup = ["setup"]
 head = ["checks", "owner yes on merge"]
 commit = ["push"]
 
@@ -305,6 +311,7 @@ commit = ["push"]
 "merge" = "members_not_ready"
 
 [workflows.epic.passes]
+"setup" = ["ok"]
 "epic branch" = ["ok"]
 "merge base" = ["ok"]
 "push" = ["ok"]
@@ -342,10 +349,11 @@ starts_from = "epics"
 base_from = "local"
 fetch = false
 checks_from = "command"
-steps = ["epic branch", "merge base", "checks", "owner yes on merge", "merge locally", "tasks status: done", "close tasks", "task status: done", "close task"]
+steps = ["epic branch", "setup", "merge base", "checks", "owner yes on merge", "merge locally", "tasks status: done", "close tasks", "task status: done", "close task"]
 limits = { "merge base" = 3, "tasks status: done" = 3, "close tasks" = 3 }
 
 [workflows."epic local".per]
+setup = ["setup"]
 head = ["checks", "owner yes on merge"]
 
 [workflows."epic local".waits]
@@ -353,6 +361,7 @@ head = ["checks", "owner yes on merge"]
 "merge locally" = "members_not_ready"
 
 [workflows."epic local".passes]
+"setup" = ["ok"]
 "epic branch" = ["ok"]
 "merge base" = ["ok"]
 "checks" = ["passed"]
@@ -405,6 +414,7 @@ head = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
 
 # The results of a step that let the workflow go on (a role's are `passes` of the role). Any other result that `on` does not route goes to the owner.
 [workflows.task.passes]
+"setup" = ["ok"]
 "take task" = ["ok"]
 "branch" = ["ok"]
 "merge base" = ["ok"]
@@ -539,4 +549,5 @@ Task: {task_url}
 merge_waits_for_threads = true     # a task's merge waits while its PR has comment threads that need work
 reply_template = "{text}\n\n(commit {commit})"   # a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as
 pr_comments_on = "engine"          # engine: the open PRs of branches that a task of the engine works on | mine: every open PR by the user
+setup = ""                         # a shell command run in the new worktree before any role (e.g. `ln -s ../../.venv .venv`); "" = no step `setup`
 checks_from = "codehost"           # codehost: the code host's checks | command: the repository's `check` command run in the task's worktree | both
