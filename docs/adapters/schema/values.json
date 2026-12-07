@@ -42,6 +42,18 @@
    },
    "created": {
     "type": "string"
+   },
+   "open_blockers": {
+    "type": "integer",
+    "nullable": true
+   },
+   "blockers_total": {
+    "type": "integer",
+    "nullable": true
+   },
+   "subtasks": {
+    "type": "integer",
+    "nullable": true
    }
   }
  },

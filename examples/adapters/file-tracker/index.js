@@ -4,7 +4,7 @@
 // it is sent is a line of the file `settings.notes`; with `settings.tap_user` it answers by tapping the item's first option as that user).
 // No dependencies. Run by the engine as `command = ["node", "<this file>"]`; it speaks JSON lines on stdin and stdout.
 //
-// The file: {"tasks": [{"number", "title", "state", "status", "url", "body", "updated", "labels": [names], "created", "blockers": [numbers], "epic": id | null,
+// The file: {"tasks": [{"number", "title", "state", "status", "url", "body", "updated", "labels": [names], "created", "open_blockers", "blockers_total", "subtasks" (counts, optional), "blockers": [numbers], "epic": id | null,
 // "parent": number | null}], "epics": [{"id", "title", "state", "status", "url", "body", "updated"}], "mentions": [Mention]}.
 "use strict";
 const fs = require("fs");
@@ -38,7 +38,7 @@ function epic(data, id) {
 }
 
 const view = (one, keys) => Object.fromEntries(keys.filter((key) => key in one).map((key) => [key, one[key]]));
-const TASK = ["number", "title", "state", "status", "url", "body", "updated", "labels", "created"];
+const TASK = ["number", "title", "state", "status", "url", "body", "updated", "labels", "created", "open_blockers", "blockers_total", "subtasks"];
 const EPIC = ["id", "title", "state", "status", "url", "body", "updated"];
 const statusOf = (event) => (config.repository_settings.statuses || {})[event];
 

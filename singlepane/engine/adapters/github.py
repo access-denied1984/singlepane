@@ -98,7 +98,16 @@ def task_of(row, number, prefix):
     names = [label["name"] for label in row["labels"] if label["name"].startswith(prefix)]
     status = names[0][len(prefix):] if len(names) == 1 and row["state"] == "open" else None
     return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "", row.get("body") or "",
-                row.get("updated_at") or "", tuple(label["name"] for label in row["labels"]), row.get("created_at") or "")
+                row.get("updated_at") or "", tuple(label["name"] for label in row["labels"]), row.get("created_at") or "",
+                *counts_of(row))
+
+
+def counts_of(row):
+    """`(open_blockers, blockers_total, subtasks)` of a REST issue row; None for a summary the row lacks."""
+    def count(summary, key):
+        value = (row.get(summary) or {}).get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return count("issue_dependencies_summary", "blocked_by"), count("issue_dependencies_summary", "total_blocked_by"), count("sub_issues_summary", "total")
 
 
 def is_bot(row):
