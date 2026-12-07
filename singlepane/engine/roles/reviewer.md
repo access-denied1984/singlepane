@@ -20,6 +20,21 @@ Read the card, then the whole diff with the code around it and its callers.
 One pass: report everything. Each finding: `file:line`, a quote of 1-3 lines, the defect in one sentence and the
 evidence. Without evidence it is a `nit`. `must` blocks; `nit` never does. `GO` when there is no `must`.
 
+## Asking the owner
+At the round limit with a `must` still open, finish with the verdict `escalate`. Put the question in the result's data, so that the owner can answer with one tap:
+
+```json
+{"verdict": "escalate", "data": {"question": "Who runs the live check of the card?", "done": ["the code is written"], "not_done": ["the live check"],
+  "options": [{"id": "worker-runs", "label": "The worker runs the check itself", "recommended": true},
+              {"id": "owner-runs", "label": "You run the check by hand", "detail": "It needs the production key."}]}}
+```
+- `question` names the decision (at most 1000 characters); `done` and `not_done` are optional lists of short lines (each at most 300).
+- `options`: 1 to 6, each with an `id` (lowercase letters, digits, `-` and `_`, at most 40, unique), a `label` (at most 64
+  characters) and an optional `detail` (at most 300); at most one has `"recommended": true`.
+- Each label names who acts, from the owner's side ("You run the check by hand"); never your own first person ("I will run it").
+  The owner may also answer in their own words.
+- Data that does not keep to this shape is shown to the owner as it is, without the buttons.
+
 ## On the Hermes Kanban board
 The task body is the card; the worker's summary and its commits on the worktree's branch are the change. `NO_GO` is
 `kanban_request_changes` with every finding; `GO` is completing the task with a summary naming the approved commit.

@@ -29,10 +29,19 @@ def task(row):
             "workflow": row.workflow, "id": row.id, "number": row.number}
 
 
+def question(asked):
+    """A role's structured question (`inbox.Question`) as JSON; None when the item holds none."""
+    if asked is None:
+        return None
+    return {"text": asked.text, "done": list(asked.done), "not_done": list(asked.not_done),
+            "options": [{"id": o.id, "label": o.label, "detail": o.detail, "recommended": o.recommended} for o in asked.options]}
+
+
 def item(found, qid):
     return {"qid": qid, "ref": found.reference, "title": found.title, "step": found.step, "options": list(found.options),
             "pr": null(found.pr), "output": null(found.output), "head": null(found.head),
-            "workflow": found.workflow, "id": found.id, "number": found.number}
+            "workflow": found.workflow, "id": found.id, "number": found.number,
+            "question": question(found.question), "recommended": found.recommended}
 
 
 def detail(engine, ref, entries, step=None, pr=None, facts=None):
