@@ -85,6 +85,11 @@ list_refresh = 10                                   # seconds: the page re-reads
 events_keep = 100000                                # lines kept in the event log; an older Last-Event-ID gets `reset`
 session_ttl = 3600                                  # seconds: a public-listener session lives this long; the page then posts its initData again
 
+# What the report reads of the providers: each subscription's windows are noted in providers.jsonl.
+[report]
+reading_interval = 300                              # seconds: a provider's windows are written at most this often
+readings_keep = 120                                 # days of readings kept
+
 # The Telegram Mini App's identity check on the public listener. `token_file` (the bot's token) and `owners` (Telegram user ids) are machine layer only.
 [telegram]
 via = "bot"                                         # none | bot | hermes: with `bot`, no token_file or no owners (machine layer) means nothing is sent (`GET /health`: telegram: not set up (<key>))

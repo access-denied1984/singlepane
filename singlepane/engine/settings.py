@@ -160,6 +160,10 @@ SPEC = Table({
         "events_keep": Leaf("int", minimum=100),                             # lines kept in the event log (`events.jsonl`)
         "session_ttl": Leaf("int", minimum=60),                              # seconds a public-listener session lives (in memory; a daemon restart ends them)
     }),
+    "report": Table({
+        "reading_interval": Leaf("int", minimum=1),                          # seconds: a subscription's windows are written to providers.jsonl at most this often per provider
+        "readings_keep": Leaf("int", minimum=1),                             # days of providers.jsonl kept
+    }),
     "telegram": Table({
         "via": Leaf("str", enum=("none", "bot", "hermes"), prefix="process:",
                     description="Who sends the owner's notifications: nobody, the own bot, the Hermes bot, or the adapter `process:<name>` (`[adapters.<name>]`)."),
