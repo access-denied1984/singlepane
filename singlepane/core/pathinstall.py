@@ -94,9 +94,7 @@ def stable_python(name="python3", path=None):
     return getattr(sys, "_base_executable", None) or sys.executable
 
 
-def wrapper_text(clone, python=None, command="singlepane", path=None):
-    """`python` None: the stable interpreter (`stable_python`); a given one is used as given."""
-    python = python or stable_python(path=path)
+def wrapper_text(clone, python, command="singlepane"):
     return ("#!/bin/sh\n"
             f"PYTHONPATH={shlex.quote(str(clone))}${{PYTHONPATH:+:$PYTHONPATH}} export PYTHONPATH\n"
             f"{ENV_PROG}={command} export {ENV_PROG}\n"

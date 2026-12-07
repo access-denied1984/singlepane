@@ -182,10 +182,14 @@ def adapter_sites(python, root):
     return [site for site in json.loads(done.stdout) if Path(site).is_dir()]
 
 
-def install(clone, root, bin_dir, command, python=None, sites=None):
+def install(clone, root, bin_dir, command, python=None, sites=None, venv_python=None):
     """Installs the tree of `clone`'s HEAD as a version beside the others and records it as `next`; the command keeps
-    running from what it ran from. Returns the commit. A version that already exists is left as it is."""
+    running from what it ran from. Returns the commit. A version that already exists is left as it is. `python` is the
+    installing interpreter, whose site directories the version keeps seeing; the venv is built from `venv_python` (the
+    stable interpreter, `pathinstall.stable_python`), so it does not hang on the environment that ran the install."""
+    from . import pathinstall
     root, python = Path(root), python or sys.executable
+    venv_python = venv_python or pathinstall.stable_python()
     sites = adapter_sites(python, root) if sites is None else [str(site) for site in sites]
     commit = _git(clone, "rev-parse", "HEAD").strip()
     target = version_dir(root, commit)
@@ -197,11 +201,10 @@ def install(clone, root, bin_dir, command, python=None, sites=None):
             archive = _git(clone, "archive", "--format=tar", commit, text=False)
             with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
                 tree.extractall(building / "src", filter="tar")
-            subprocess.run([python, "-m", "venv", "--without-pip", str(building / "venv")], check=True, capture_output=True)
+            subprocess.run([venv_python, "-m", "venv", "--without-pip", str(building / "venv")], check=True, capture_output=True)
             for packages in (building / "venv").glob("lib/python*/site-packages"):
                 (packages / "singlepane-adapters.pth").write_text(
                     "".join(f"import site; site.addsitedir({site!r})\n" for site in sites))
-            from . import pathinstall           # the wrapper text is the one `install` without pip has always written
             wrapper = building / "bin" / command
             wrapper.parent.mkdir()
             wrapper.write_text(pathinstall.wrapper_text(target / "src", target / "venv" / "bin" / "python", command))

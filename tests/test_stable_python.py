@@ -30,13 +30,6 @@ def test_an_interpreter_given_in_settings_is_used_as_given(tmp_path):
     assert pathinstall.stable_python(str(venv), "/nonexistent") == str(venv)
 
 
-def test_the_launcher_text_names_the_stable_interpreter(tmp_path):
-    venv = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
-    stable = fake_python(tmp_path / "usr" / "bin")
-    text = pathinstall.wrapper_text("/clone", None, path=f"{venv.parent}{os.pathsep}{stable.parent}")
-    assert f"exec {stable} -P -m singlepane" in text and str(venv) not in text
-
-
 def test_the_unit_runs_the_stable_interpreter_and_sets_pythonpath(tmp_path):
     venv = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
     stable = fake_python(tmp_path / "usr" / "bin")
@@ -71,3 +64,21 @@ def test_doctor_passes_when_the_interpreters_exist(tmp_path):
     launcher = tmp_path / "singlepane"
     launcher.write_text(pathinstall.wrapper_text("/clone", str(exe)))
     assert doctor.interpreters([launcher, tmp_path / "absent"]) == (True, "")
+
+
+def test_a_version_venv_is_built_from_the_stable_interpreter_not_the_installing_one(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from singlepane.core import versions
+    log = tmp_path / "builder.log"
+    builder = tmp_path / "usr" / "bin" / "python3"
+    builder.parent.mkdir(parents=True)
+    builder.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexec {sys.executable} "$@"\n')
+    builder.chmod(0o755)
+    installing = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
+    monkeypatch.setattr(pathinstall, "stable_python", lambda name="python3", path=None: str(builder))
+    repo = Path(__file__).resolve().parents[1]
+    commit = versions.install(repo, tmp_path / "share", tmp_path / "bin", "singlepane", python=str(installing), sites=[])
+    assert "-m venv" in log.read_text()
+    launcher = (tmp_path / "share" / "versions" / commit / "bin" / "singlepane").read_text()
+    assert str(tmp_path / "share" / "versions" / commit / "venv" / "bin" / "python") in launcher
