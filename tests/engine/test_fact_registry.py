@@ -1,0 +1,87 @@
+import dataclasses
+
+from singlepane.engine import per, ports, settings_view
+from singlepane.engine.fact_registry import FACTS, UNEXPOSED, Cost, Fact, PerKind, fact, register
+from singlepane.engine.ports import Facts, Task
+
+SOURCES = ("tracker", "host", "git")
+PORTS = {"tracker": ports.Tracker, "host": ports.CodeHost, "git": ports.Git}
+
+
+def facts(**changes):
+    task = Task(number=1, title="t", state="open", status=None)
+    return dataclasses.replace(Facts(task=task, head="h1", base="main", pr=3, checks="passed", closed=False), **changes)
+
+
+def test_every_facts_attribute_is_registered_or_unexposed():
+    attributes = {f.name for f in dataclasses.fields(Facts)}
+    attributes |= {n for n, v in vars(Facts).items() if isinstance(v, property)}
+    attributes |= {"needs_work", "blocked_reason"}      # the scalar projections of two tuples
+    missing = {a for a in attributes if a not in FACTS and a not in UNEXPOSED}
+    assert not missing
+    assert not set(FACTS) & (set(UNEXPOSED) - {"threads"})
+    assert all(reason for reason in UNEXPOSED.values())
+    assert set(UNEXPOSED) == {"task", "subject", "mention", "threads", "members_open", "members_in", "members_pending",
+                              "wait_note", "blocked"}
+    assert FACTS["threads"].type == "string"
+
+
+def test_every_port_names_a_method_of_its_protocol():
+    for entry in FACTS.values():
+        for name in entry.ports:
+            port, method = name.split(".")
+            assert port in PORTS, name
+            assert hasattr(PORTS[port], method), name
+
+
+def test_projections():
+    assert FACTS["needs_work"].read(facts(needs_work=())) is False
+    assert FACTS["needs_work"].read(facts(needs_work=(("t", "c", "u"),))) is True
+    assert FACTS["blocked_reason"].read(facts(blocked=(7,))) == "blocked by #7"
+    assert FACTS["blocked_reason"].read(facts(blocked=())) == ""
+    assert FACTS["threads"].read(facts(needs_work=())) == ""
+    triples = (("t", "c", "u"),)
+    assert FACTS["threads"].read(facts(needs_work=triples)) == per.work_digest(triples)
+
+
+def test_live_facts_read_the_attribute():
+    sample = facts(base_ahead=2, commit="c1", reviewed=True)
+    assert FACTS["head"].read(sample) == "h1" and FACTS["base_ahead"].read(sample) == 2
+    assert FACTS["unreviewed"].read(sample) is False and FACTS["checks"].enum == ports.CHECKS
+    assert FACTS["pr"].nullable and FACTS["pr"].type == "int" and not FACTS["base"].nullable
+
+
+def test_the_per_kinds_equal_the_old_ones():
+    sample = facts(commit="c1", needs_work=(("t", "c", "u"), ("t2", "c2", "u2")))
+    journals = ([], [{"snapshot": {"t": {"c": "u"}}}])
+    assert {k for k, v in FACTS.items() if v.per} == {"head", "commit", "threads"}
+    for kind in ("head", "commit", "threads"):
+        declared = FACTS[kind].per
+        for journal in journals:
+            assert declared.now(sample, journal) == per.PER[kind](sample, journal)
+            assert declared.recorded(sample, journal) == per.RECORDED.get(kind, per.PER[kind])(sample, journal)
+
+
+def test_no_fact_is_secret_or_named_like_one():
+    for name, entry in FACTS.items():
+        assert not entry.secret
+        assert not any(word in name for word in settings_view.SECRET_WORDS), name
+
+
+def test_cost_shape():
+    for name, entry in FACTS.items():
+        assert entry.cost.rate in ("free", "per_poll", "per_decision"), name
+        assert entry.cost.calls >= 0, name
+        if entry.cost.rate == "free":
+            assert not entry.ports and entry.cost.calls == 0, name
+    assert {k for k, v in FACTS.items() if v.cost.rate == "per_decision"} == {"needs_work", "checkout_busy"}
+
+
+def test_register_and_lookup():
+    assert fact("head") is FACTS["head"] and fact("nope") is None
+    probe = Fact(name="zz_probe", type="bool", read=lambda f: True)
+    register(probe)
+    try:
+        assert fact("zz_probe") is probe
+    finally:
+        del FACTS["zz_probe"]
