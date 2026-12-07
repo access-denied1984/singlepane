@@ -1,6 +1,7 @@
 // The page frame: the router (`show`, `PAGES`), the notice, the offline banner and the event hooks. The screens are modules
 // in screens/, each registering its pages. Text is set with textContent on plain elements only, never on an ion-* one.
 import { t, language, loadStrings } from "./strings.js";
+import * as look from "./look.js";
 import * as tasks from "./screens/tasks.js";
 import * as inbox from "./screens/inbox.js";
 import * as queue from "./screens/queue.js";
@@ -124,6 +125,18 @@ async function counts() {
   count(await SP.get("/api/inbox"));
 }
 
+const telegram = window.Telegram && window.Telegram.WebApp;
+function label() {
+  for (const node of document.querySelectorAll("[data-t]")) node.textContent = t(node.dataset.t);
+}
+// The look (theme, appearance, font, language, strings) is read from /api/look and applied; a changed one redraws the page.
+async function reread() {
+  await guard(() => look.load(SP, telegram));
+  label();
+  draw();
+  refresh();
+}
+
 const ctx = { el, button, guard, notice, show, back, refresh, state, count };
 for (const screen of [tasks, inbox, queue, history, report, chat, settings]) screen.register(PAGES, ctx);
 
@@ -138,7 +151,7 @@ function offlineCheck() {
 SP.hooks.reconnect = refresh;
 SP.hooks.forbidden = () => notice(t("api.reopen"));
 SP.hooks.event = (kind, event) => {
-  if (kind === "settings") return;      // Task 10's screens read it; the frame has nothing to redraw yet
+  if (kind === "settings") { reread(); return; }
   if (event && event.kind === "chat" && event.chat && state.messages[event.chat.ref]) {
     const list = state.messages[event.chat.ref];
     const index = list.findIndex((m) => m.id === event.chat.id);
@@ -151,14 +164,13 @@ SP.hooks.event = (kind, event) => {
 };
 
 const { params } = SP;
-const telegram = window.Telegram && window.Telegram.WebApp;
 const lang = language(params, telegram && telegram.initDataUnsafe && telegram.initDataUnsafe.user, window.navigator ? window.navigator.language : "en");
 if (document.documentElement) document.documentElement.setAttribute("lang", lang);
-if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("ion-palette-dark");
+if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("ion-palette-dark");   // until /api/look answers
 
 if (params.get("qid") && params.get("option")) state.pending = { qid: params.get("qid"), option: params.get("option") };
 const ready = loadStrings(lang).then(() => {
-  for (const node of document.querySelectorAll("[data-t]")) node.textContent = t(node.dataset.t);
+  label();
   for (const node of document.querySelectorAll("ion-tab-button")) node.addEventListener("click", () => show(node.dataset.tab));
   $("#back").addEventListener("click", back);
 });
@@ -166,7 +178,8 @@ const ready = loadStrings(lang).then(() => {
 offlineCheck();
 setInterval(offlineCheck, 5000);
 SP.health().then((found) => { if (found && found.list_refresh > 0) listSeconds = found.list_refresh; });
-ready.then(() => SP.start()).then(() => {
+ready.then(() => SP.start()).then(() => guard(() => look.load(SP, telegram))).then(() => {
+  label();
   const first = state.pending ? "inbox" : "tasks";
   return show(first).then(() => params.get("ref") && !state.pending ? show("history", params.get("ref")) : null);
 }, (error) => { notice(error.message); show("tasks"); });

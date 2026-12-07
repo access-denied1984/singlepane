@@ -1,0 +1,23 @@
+{
+  "name": "github",
+  "light": {
+    "--ion-background-color": "#ffffff",
+    "--ion-text-color": "#1f2328",
+    "--ion-color-step-600": "#59636e",
+    "--ion-color-primary": "#0969da",
+    "--ion-item-background": "#f6f8fa",
+    "--ion-toolbar-background": "#f6f8fa",
+    "--ion-tab-bar-background": "#f6f8fa",
+    "font-family": "\"Roboto\", system-ui, sans-serif"
+  },
+  "dark": {
+    "--ion-background-color": "#0d1117",
+    "--ion-text-color": "#e6edf3",
+    "--ion-color-step-600": "#9198a1",
+    "--ion-color-primary": "#4493f8",
+    "--ion-item-background": "#151b23",
+    "--ion-toolbar-background": "#151b23",
+    "--ion-tab-bar-background": "#151b23",
+    "font-family": "\"Roboto\", system-ui, sans-serif"
+  }
+}
