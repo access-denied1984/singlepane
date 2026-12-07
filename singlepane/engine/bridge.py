@@ -16,8 +16,9 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..ports.tracker import TrackerError
-from . import agents, settings
-from .ports import Epic, IncompleteRead, Mention, NotifyError, PushRefused, QueueEntry, RemoteMoved, StaleHead, Task
+from . import agents, guard, settings
+from .ports import (Comment, Epic, IncompleteRead, Mention, NotifyError, Pr, PushRefused, QueueEntry, RemoteMoved, StaleHead, Task, Thread,
+                    host_methods)
 from .settings_view import redact, secrets
 
 LOG = print                     # where the process's stderr lines and the bridge's notes go (the daemon sets its own)
@@ -143,7 +144,7 @@ class Process:
     (and `restart_wait` once after a failure)."""
 
     def __init__(self, loaded, name, repository):
-        self.name, self.repository = name, repository
+        self.name, self.repository, self.loaded = name, repository, loaded
         self.ports = ports_of(loaded, name, repository)
         self.config = config_of(loaded, name)
         self.folder = loaded.files[settings.MACHINE].parent
@@ -153,6 +154,8 @@ class Process:
         self.hidden = {text for text in secrets([loaded]) | _file_secrets(self.config["settings"]) | _file_secrets(table) if text}
         self.methods = {}
         self.events = queue.SimpleQueue()       # `(method, params)` the process sent without an id; the daemon drains it (C4)
+        self.handlers = {}                      # event method -> a function taking its params: an event it handles is not queued (a notifier's taps)
+        self.event_lock = threading.Lock()
         self.lock = threading.Lock()
         self.proc, self.inbox, self.ids, self.killed = None, None, 0, None
         self.fired = False
@@ -234,11 +237,46 @@ class Process:
             except ValueError:
                 message = None
             if isinstance(message, dict) and "id" not in message and message.get("method") in EVENTS:
-                self.events.put((message["method"], message.get("params") or {}))
+                self.event(message["method"], message.get("params") or {})
             elif isinstance(message, dict) and "id" in message:
                 inbox.put(("line", message))
             else:
                 inbox.put(("bad", text))
+
+    def event(self, method, params):
+        """An event of the process: given to the handler of its method when there is one, else kept for the daemon."""
+        with self.event_lock:
+            handler = self.handlers.get(method)
+            if handler is None:
+                self.events.put((method, params))
+                return
+        try:
+            handler(params)
+        except Exception as error:      # an event must not end the reader of the process
+            self.note(f"the {method} event failed: {error.__class__.__name__}: {error}", "event")
+
+    def handle(self, method, handler):
+        """Give `method` events to `handler` from now on, those kept so far included."""
+        with self.event_lock:
+            self.handlers[method] = handler
+            kept = []
+            while not self.events.empty():
+                kept.append(self.events.get())
+        for found, params in kept:
+            if found == method:
+                self.event(found, params)
+            else:
+                self.events.put((found, params))
+
+    def take(self, method):
+        """The params of the kept events of `method`, oldest first."""
+        found, rest = [], []
+        with self.event_lock:
+            while not self.events.empty():
+                (found if (item := self.events.get())[0] == method else rest).append(item)
+            for item in rest:
+                self.events.put(item)
+        return [params for _, params in found]
 
     def _read_err(self, proc, inbox):
         for raw in proc.stderr:
@@ -328,7 +366,7 @@ class Process:
             for port in self.ports:
                 listed = answer["methods"].get(port) if problem is None else None
                 missing = [method for method in wanted[port] if method not in (listed or [])]
-                if problem is None and missing:
+                if problem is None and missing and port != "host":      # a host says what it can do (`supports`); the settings check holds the rest to it
                     problem = f"hello: the adapter lacks the {port} methods {', '.join(missing)}"
             if problem:
                 raise AdapterError(f"the adapter {self.name}: {problem}", "other", self.name)
@@ -396,6 +434,13 @@ def process_for(loaded, name, repository):
         if process.pid() is None:
             process.start()
         return process
+
+
+def take_changes():
+    """`[(process, params)]` of every `changed` event the processes sent since the last call (the daemon's tick reads them)."""
+    with _LOCK:
+        found = [found[0] for found in _PROCESSES.values()]
+    return [(process, params) for process in found for params in process.take("changed")]
 
 
 def _stop(processes):
@@ -508,3 +553,125 @@ def statuses_of(loaded, repository):
 def connect_tracker(loaded, name, repository):
     """The tracker of `repository` over adapter `name`."""
     return TrackerProxy(process_for(loaded, name, repository), statuses_of(loaded, repository))
+
+
+# ---- the host port
+
+def _pr(found):
+    return Pr(**{key: (tuple(value) if key == "requested" else value) for key, value in found.items() if key in Pr.__dataclass_fields__})
+
+
+def _thread(found):
+    return Thread(found["id"], found["path"], found["line"], found["resolved"], tuple(Comment(**{key: one[key] for key in Comment.__dataclass_fields__})
+                                                                                          for one in found["comments"]))
+
+
+class HostProxy:
+    """The `ports.CodeHost` of a repository whose `code_host` is `process:<name>`. What the adapter did not list at `hello` is not called:
+    it raises `unsupported` (the step asks the owner) and `supports()` leaves it out."""
+
+    def __init__(self, process):
+        self.process = process
+
+    def supports(self):
+        return frozenset(self.process.methods.get("host", ())) & frozenset(host_methods())
+
+    def _call(self, method, decode=None, **params):
+        if method not in self.supports():
+            raise self.process.fail("host", f"{method}: the adapter {self.process.name} does not support it", "unsupported")
+        result = self.process.call("host", method, params)
+        try:
+            return result if decode is None else decode(result)
+        except (KeyError, TypeError, ValueError) as error:
+            raise self.process.fail("host", f"{method}: the answer cannot be used: {error}") from None
+
+    def pr_for_branch(self, branch):
+        return self._call("pr_for_branch", lambda found: None if found is None else _pr(found), branch=branch)
+
+    def open_pr(self, branch, base, title, body):
+        return self._call("open_pr", _pr, branch=branch, base=base, title=title, body=body)
+
+    def edit_pr(self, pr, body):
+        return self._call("edit_pr", pr=pr, body=body)
+
+    def merge(self, pr, head):
+        return self._call("merge", pr=pr, head=head)
+
+    def retarget(self, pr, base):
+        return self._call("retarget", pr=pr, base=base)
+
+    def checks(self, head):
+        return self._call("checks", head=head)
+
+    def branch_head(self, branch):
+        return self._call("branch_head", branch=branch)
+
+    def default_branch(self):
+        return self._call("default_branch")
+
+    def me(self):
+        return self._call("me")
+
+    def pr(self, number):
+        return self._call("pr", _pr, number=number)
+
+    def open_prs(self):
+        return self._call("open_prs", lambda found: [_pr(one) for one in found])
+
+    def threads(self, pr):
+        return self._call("threads", lambda found: [_thread(one) for one in found], pr=pr)
+
+    def reviews_by(self, pr, me):
+        return self._call("reviews_by", pr=pr, me=me)
+
+    def post_review(self, pr, head, draft, marker):
+        return self._call("post_review", pr=pr, head=head, draft=draft, marker=marker)
+
+    def reply(self, pr, thread_id, body, marker):
+        return self._call("reply", pr=pr, thread_id=thread_id, body=body, marker=marker)
+
+    def resolve(self, pr, thread_id):
+        return self._call("resolve", pr=pr, thread_id=thread_id)
+
+    def first_parents(self, sha, count):
+        return self._call("first_parents", sha=sha, count=count)
+
+
+def connect_host(loaded, name, repository):
+    """The code host of `repository` over adapter `name`."""
+    return HostProxy(process_for(loaded, name, repository))
+
+
+# ---- the notify port
+
+class NotifyProxy:
+    """The `ports.Notify` of `telegram.via = "process:<name>"`. A tap is an event of the process: `answer(qid, option, user)` gets it when `user`
+    is one of `telegram.owners`. Every item is checked against the forbidden words before it leaves (an external program may publish anywhere)."""
+
+    def __init__(self, process, answer=None, guard_=None):
+        self.process, self.answer, self.guard = process, answer, guard_ or guard.Guard()
+        process.handle("tap", self.tapped)
+
+    def tapped(self, params):
+        qid, option, user = params.get("qid"), params.get("option"), params.get("user")
+        if not isinstance(qid, str) or not isinstance(option, str) or isinstance(user, bool) or not isinstance(user, int):
+            self.process.note(f"a tap is refused: it is not {{qid, option, user}}: {json.dumps(params)[:200]}", "tap")
+        elif user not in (self.process.loaded.value("telegram.owners", []) or []):
+            self.process.note(f"a tap of user {user} is refused: not one of telegram.owners", "tap")
+        elif self.answer is not None:
+            self.answer(qid, option, user)
+
+    def send(self, item, open_url):
+        texts = [item.get(key) for key in ("title", "question", "text")] + list(item.get("options") or [])
+        try:
+            self.guard.check("a notification", *(text for text in texts if isinstance(text, str)))
+        except guard.Forbidden as error:
+            self.process.note(f"{item.get('qid', '?')} is not sent: {error}", "notify")
+            return []
+        return self.process.call("notify", "send", {"item": item, "open_url": open_url})
+
+    def taps(self, timeout):
+        return []       # the adapter's taps are events, answered as they come
+
+    def close(self, qid, sent, text):
+        self.process.call("notify", "close", {"qid": qid, "sent": sent, "text": text})

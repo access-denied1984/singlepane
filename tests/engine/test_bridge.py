@@ -44,11 +44,13 @@ class Setup:
         self.adapter = {"command": ["node", str(EXAMPLE)], "timeout": 10, "restart_wait": 0}
         self.repository = 'engine = "new"\ntracker = "process:file"\n'
         self.extra = ""
+        self.more = {}          # more keys of `[adapters.file.settings]`
 
     def toml(self):
         lines = ['[skills]\nadapter = "none"\n[adapters.file]']
         lines += [f"{key} = {json.dumps(value)}" for key, value in self.adapter.items()]
-        lines += [f'[adapters.file.settings]\nfile = {json.dumps(str(self.data))}', "[adapters.file.env]"]
+        lines += [f'[adapters.file.settings]\nfile = {json.dumps(str(self.data))}', *(f"{key} = {json.dumps(value)}" for key, value in self.more.items()),
+                  "[adapters.file.env]"]
         lines += [f"{key} = {json.dumps(value)}" for key, value in getattr(self, "env", {}).items()]
         return "\n".join(lines) + f'\n[repositories.demo]\n{self.repository}[repositories.demo.statuses]\nqueue = "queue"\ntaken = "taken"\ndone = "done"\n' + self.extra
 

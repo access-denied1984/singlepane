@@ -388,11 +388,19 @@
         "via": {
           "type": "string",
           "minLength": 1,
-          "enum": [
-            "none",
-            "bot",
-            "hermes"
-          ]
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "bot",
+                "hermes"
+              ]
+            },
+            {
+              "pattern": "^process:."
+            }
+          ],
+          "description": "Who sends the owner's notifications: nobody, the own bot, the Hermes bot, or the adapter `process:<name>` (`[adapters.<name>]`)."
         },
         "notify": {
           "type": "array",

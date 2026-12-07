@@ -14,6 +14,7 @@ BUILT_IN = "github"
 PROCESS = "process"     # `tracker = "process:<name>"`: the adapter `[adapters.<name>]`, a program the bridge starts (bridge.py)
 TRACKERS = {"github": lambda settings, repository: github.connect(settings, repository)[0],
             "forgejo": forgejo.connect_tracker}      # the trackers the engine ships, by the name before the colon of `tracker`
+HOSTS = {"github": github.connect_host}      # the code hosts the engine ships, by the value of `code_host` (`process:<name>` is the bridge's)
 METHODS = ("task", "queue", "set_status", "blockers", "close", "closing_reference", "epic", "epic_tasks", "epic_of", "set_epic_status", "close_epic", "split")      # the `ports.Tracker` port
 
 
@@ -57,14 +58,37 @@ def connect_tracker(settings, repository):
     return tracker
 
 
+def host_name(settings, repository):
+    """The `code_host` of `repository`; GitHub when it is unset."""
+    return settings.repository_value(repository, "code_host") or BUILT_IN
+
+
 def connect_host(settings, repository):
-    """The code host of `repository`: GitHub's (the only one so far), whichever tracker serves its tasks."""
-    return github.connect_host(settings, repository)
+    """The code host of `repository`: one of `HOSTS`, or the adapter `process:<name>` (bridge.py), whichever tracker serves its tasks."""
+    name = host_name(settings, repository)
+    if name.startswith(f"{PROCESS}:"):
+        return bridge.connect_host(settings, name.partition(":")[2], repository)
+    if name not in HOSTS:
+        raise TrackerPluginError(f"engine: repositories.{repository}.code_host names {name!r}, which is not a code host "
+                                 f"(known: {', '.join([*HOSTS, f'{PROCESS}:<name>'])})")
+    return HOSTS[name](settings, repository)
+
+
+def host_supports(settings, repository):
+    """The methods of the repository's code host when its adapter says them (`process:<name>`: its `hello`), else None: every method is taken to
+    be there (a shipped host) or the adapter cannot be asked (the repository's own connect then reports why)."""
+    name = host_name(settings, repository)
+    if not name.startswith(f"{PROCESS}:"):
+        return None
+    try:
+        return bridge.connect_host(settings, name.partition(":")[2], repository).supports()
+    except Exception:
+        return None
 
 
 def connect(settings, repository):
     """The tracker and the code host of `repository`."""
-    if tracker_name(settings, repository) == BUILT_IN:
+    if tracker_name(settings, repository) == BUILT_IN and host_name(settings, repository) == BUILT_IN:
         return github.connect(settings, repository)
     return connect_tracker(settings, repository), connect_host(settings, repository)
 

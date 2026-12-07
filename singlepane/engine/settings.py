@@ -56,6 +56,7 @@ class Leaf:
     description: str = ""        # shown in the JSON Schema
     empty: bool = False          # a list may be empty
     items: str = "str"           # list: the type of its items, str | int | list (a list of lists of strings)
+    prefix: str = ""             # str: besides `enum`, a text that starts with this and goes on (`process:<name>`) is accepted
 
 
 @dataclass(frozen=True)
@@ -159,7 +160,8 @@ SPEC = Table({
         "session_ttl": Leaf("int", minimum=60),                              # seconds a public-listener session lives (in memory; a daemon restart ends them)
     }),
     "telegram": Table({
-        "via": _text(enum=("none", "bot", "hermes")),                        # who sends the owner's notifications: nobody, the own bot, the Hermes bot
+        "via": Leaf("str", enum=("none", "bot", "hermes"), prefix="process:",
+                    description="Who sends the owner's notifications: nobody, the own bot, the Hermes bot, or the adapter `process:<name>` (`[adapters.<name>]`)."),
         "notify": Leaf("list", empty=True),                                  # what is sent: `all`, a step name, `gave up`
         "quiet_hours": Leaf("list", empty=True),                             # windows "HH:MM-HH:MM" (local time) in which nothing is sent; held until they end
         "max_age": Leaf("int", minimum=1),                                   # seconds: Mini App initData older than this is refused
@@ -374,8 +376,8 @@ def _leaf_problem(leaf, value):
     if leaf.kind == "str":
         if not isinstance(value, str) or not (value or leaf.empty):
             return "must be a string" if leaf.empty else "must be a non-empty string"
-        if leaf.enum and value not in leaf.enum:
-            return f"must be one of {', '.join(leaf.enum)}"
+        if leaf.enum and value not in leaf.enum and not (leaf.prefix and value.startswith(leaf.prefix) and len(value) > len(leaf.prefix)):
+            return f"must be one of {', '.join(leaf.enum)}" + (f", or {leaf.prefix}<name>" if leaf.prefix else "")
     elif leaf.kind == "int":
         if isinstance(value, bool) or not isinstance(value, int):
             return "must be a whole number"
@@ -458,7 +460,8 @@ def schema():
 
     def leaf_type(item):
         if item.kind == "str":
-            return {"type": "string", **({} if item.empty else {"minLength": 1}), **({"enum": list(item.enum)} if item.enum else {})}
+            allowed = ({"anyOf": [{"enum": list(item.enum)}, {"pattern": f"^{re.escape(item.prefix)}."}]} if item.prefix else {"enum": list(item.enum)}) if item.enum else {}
+            return {"type": "string", **({} if item.empty else {"minLength": 1}), **allowed}
         if item.kind == "int":
             return {"type": "integer", **({"minimum": item.minimum} if item.minimum is not None else {}),
                                      **({"maximum": item.maximum} if item.maximum is not None else {})}
@@ -620,12 +623,39 @@ class Settings:
                         self.fail(path("folder"), f"must be a text ending with {{id}} and no other placeholder: {folder!r}")
                     starts[workflow] = start
             self.check_enabled(repository)
+            if repository:
+                self.check_host(repository)
             own = (self.repository_value(repository, "folder") or "").partition("{number}")[0] if repository else ""
             for workflow, start in starts.items():
                 clash = [other for other, taken in {**starts, "the repository's folder": own}.items()
                          if other != workflow and taken and (start.startswith(taken) or taken.startswith(start))]
                 if clash:
                     self.fail(f"workflows.{workflow}.folder", f"starts like the folder of {clash[0]}: {start!r}")
+
+    def check_host(self, repository):
+        """Every workflow a repository runs can be served by its code host: a method its steps, its `works_on` and the facts of its `waits` call
+        is in the host's `supports()`; the error names the host, the workflow and the method."""
+        from . import refs, trackers
+        from .run import STEPS      # run imports this module
+        from .vocabulary import FACT_NEEDS, fact_list
+        from .works_on import WORKS_ON
+        enabled = refs.enabled(self, repository)
+        if not enabled:
+            return
+        supported = trackers.host_supports(self, repository)
+        if supported is None:
+            return
+        for workflow in enabled:
+            steps = self.workflow_value(repository, workflow, "steps", [])
+            needs = [(f"the step {step!r}", method) for step in steps if step in STEPS for method in STEPS[step].needs_host]
+            works_on = WORKS_ON.get(self.workflow_value(repository, workflow, "works_on"))
+            needs += [("its works_on", method) for method in (works_on.needs_host if works_on else ())]
+            for step, named in self.workflow_value(repository, workflow, "waits", {}).items():
+                needs += [(f"the fact {fact!r} it waits on at {step!r}", method) for fact in fact_list(named) for method in FACT_NEEDS.get(fact, ())]
+            for why, method in needs:
+                if method not in supported:
+                    self.fail(f"repositories.{repository}.code_host", f"is {self.repository_value(repository, 'code_host')!r}, whose host lacks {method!r}, "
+                              f"which the workflow {workflow!r} needs ({why})", repository)
 
     def check_enabled(self, repository):
         """Among a repository's enabled workflows at most one finds its references in each source, and its task and epic workflows read

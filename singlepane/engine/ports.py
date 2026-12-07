@@ -223,6 +223,18 @@ class CodeHost(Protocol):
     def reply(self, pr: int, thread_id: str, body: str, marker: str) -> str: ...   # the new comment's id; my comment holding `marker` already in the thread is returned without posting
     def resolve(self, pr: int, thread_id: str) -> bool: ...           # False when the thread is resolved already (nothing is called)
     def first_parents(self, sha: str, count: int) -> list[str]: ...  # `sha`, then its first parents, `count` commits back at most (the host's history: no fetch needed)
+    def supports(self) -> frozenset[str]: ...                         # the names of the methods above the host implements (GitHub: all); a step or fact that needs one the host lacks cannot be enabled
+
+
+def host_methods():
+    """The names of the methods of the `CodeHost` port (`supports` itself not counted)."""
+    return tuple(name for name in vars(CodeHost) if not name.startswith("_") and name != "supports" and callable(vars(CodeHost)[name]))
+
+
+def supports_of(host):
+    """What `host` implements: its `supports()`, every method of the port for a host that does not say."""
+    say = getattr(host, "supports", None)
+    return frozenset(say()) if callable(say) else frozenset(host_methods())
 
 
 class Git(Protocol):
