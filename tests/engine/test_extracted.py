@@ -1,0 +1,37 @@
+"""The pure helpers `decide.py` shares live in their own modules (task 6a of the constructor)."""
+
+
+def test_the_shared_helpers_live_in_their_modules():
+    from singlepane.engine import decide, decisions, per, rounds
+    from singlepane.engine.decisions import Ask, End, Step, Wait
+    from singlepane.engine.per import PER, RECORDED, entry_value, new_work, recorded_value, work_digest
+    from singlepane.engine.ports import blocked_reason
+    from singlepane.engine.rounds import NOTHING, begun, last_ended
+
+    assert decide.Step is decisions.Step is Step
+    assert decide.Wait is Wait and decide.Ask is Ask and decide.End is End
+    assert decide.PER is per.PER is PER and decide.RECORDED is RECORDED
+    assert decide.work_digest is work_digest and decide.new_work is new_work
+    assert decide.entry_value is entry_value and decide.recorded_value is recorded_value
+    assert decide.begun is rounds.begun is begun and decide.last_ended is last_ended and decide.NOTHING == NOTHING
+    assert decide.blocked_reason is blocked_reason
+    assert blocked_reason([3, "unreadable"]) == "blocked by #3; unreadable"
+    assert last_ended([{"step": "a"}, {"ended": "x"}, {"step": "b"}]) == 1
+
+
+def test_decisions_have_a_token_and_a_via_that_default_to_empty():
+    from singlepane.engine.decisions import Ask, Step, Wait
+
+    assert Step("x") == Step("x", "", "")
+    assert Step("x").token == "" and Step("x").via == ""
+    assert Wait("x").token == ""
+    assert Ask("a", {}).token == ""
+
+
+def test_begun_ignores_the_given_on_end_entries():
+    from singlepane.engine.rounds import begun
+    from singlepane.engine.vocabulary import CLEANUP, own
+
+    assert begun([{"step": "c"}], on_end="c") is False
+    assert begun([{"step": "c"}]) is True
+    assert begun([{"step": own(CLEANUP)}]) is False
