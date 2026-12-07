@@ -6,7 +6,7 @@ import pytest
 
 from singlepane.engine import api, api_json, daemon, inbox, run, settings
 from singlepane.engine.refs import Ref
-from singlepane.engine.inbox import Item
+from singlepane.engine.inbox import Item, Option, Question
 from singlepane.engine.journal import Journal
 
 
@@ -170,3 +170,22 @@ def test_item_json_carries_question_and_recommended():
     assert shown["recommended"] == "x"
     assert shown["question"] == {"text": "Who?", "done": [], "not_done": [], "options": [
         {"id": "x", "label": "Me", "detail": "", "recommended": True}, {"id": "y", "label": "You", "detail": "d", "recommended": False}]}
+
+
+def structured_item(**changes):
+    options = (Option("worker-runs", "The worker runs it", "on this box", True), Option("stop", "Nobody does it"))
+    return Item("a/b#5", "5", "t", "worker", ["done", "retry", "stop"], None, "", "abc",
+                question=Question("Who runs it?", (), (), options), recommended="worker-runs", **changes)
+
+
+def test_choices_order():
+    found = api_json.item(structured_item(), "a/b#5@3")
+    assert [c["key"] for c in found["choices"]] == ["a:worker-runs", "a:stop", "e:done", "e:retry", "e:stop"]
+    assert found["choices"][1] == {"key": "a:stop", "label": "Nobody does it", "recommended": False}
+    assert found["choices"][2] == {"key": "e:done", "label": "done", "recommended": False}
+    assert found["choices"][0]["recommended"] is True and found["kind"] == "question"
+
+
+def test_an_engine_option_is_recommended_by_the_settings_ask():
+    asked = Item("a/b#5", "5", "t", "reviewer: round limit", ["one more round", "stop"], None, "", "abc", recommended="one more round")
+    assert [(c["key"], c["recommended"]) for c in api_json.item(asked, "a/b#5@3")["choices"]] == [("e:one more round", True), ("e:stop", False)]

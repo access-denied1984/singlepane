@@ -16,9 +16,9 @@ Changes that wake a task, each naming one task:
 - an agent finished: its process is gone (looked at every `daemon.watch_interval`); a journal is read again only when its file changed, so a watch pass with nothing new reads no file and calls nothing outside;
 - an inbox answer: `engine answer` writes the answer and a wake file instead of running a step when a daemon runs;
 - a settings file changed: the settings are read again and every task is woken once, one after the other;
-- a GitHub webhook delivery (`POST /api/hooks/github`, `webhooks.py`): the references the event concerns are woken at once (an event the
+- a webhook delivery (`POST /api/hooks/<provider>`, `webhooks.py`: GitHub or Forgejo): the references the event concerns are woken at once (an event the
   registry does not know is one poll of its repository); a delivery id is handled once. A repository whose webhook is on
-  (`webhooks.github`) is polled only every `daemon.webhook_poll_interval`, the poll being the safety pass of the events; at start, and
+  (`webhooks.<provider>`) is polled only every `daemon.webhook_poll_interval`, the poll being the safety pass of the events; at start, and
   when the clock jumped more than twice that interval since the last poll (the machine slept), every repository is polled at once;
 - the safety pass (every `daemon.safety_interval`): every task, whatever changed.
 
@@ -483,7 +483,9 @@ class Daemon:
 
     def poll_interval(self, repository):
         """Seconds between two polls of the repository: `daemon.webhook_poll_interval` while its webhook is on, else `daemon.poll_interval`."""
-        on = self.loaded_of(repository).repository_value(repository, "webhooks.github")
+        loaded = self.loaded_of(repository)
+        provider = webhooks.provider_of(loaded, repository)
+        on = provider is not None and loaded.repository_value(repository, f"webhooks.{provider}")
         return self.value("daemon.webhook_poll_interval" if on else "daemon.poll_interval")
 
     def poll(self, now=None, force=()):
@@ -656,41 +658,43 @@ class Daemon:
 
     # webhooks
 
-    def receive(self, event, delivery, payload):
-        """A GitHub delivery, from the API's thread: kept for the next pass. False when its id was seen (a redelivery)."""
+    def receive(self, event, delivery, payload, provider="github"):
+        """A delivery of the code host `provider`, from the API's thread: kept for the next pass. False when its id was seen (a redelivery)."""
         if not self.deliveries.fresh(delivery):
             return False
         with self.hooks_lock:
-            self.hooks.append((event, delivery, payload))
+            self.hooks.append((event, delivery, payload, provider))
         self.kick.set()
         return True
 
-    def repository_named(self, full_name):
-        """The served repository whose GitHub is `owner/name`, else None."""
+    def repository_named(self, full_name, provider="github"):
+        """The served repository whose host is `provider` and whose repository there is `owner/name`, else None."""
         for repository in self.served():
             try:
-                if github.slug_of(self.loaded_of(repository), repository).lower() == full_name.lower():
+                loaded = self.loaded_of(repository)
+                if webhooks.provider_of(loaded, repository) == provider \
+                        and webhooks.PROVIDERS[provider].slug_of(loaded, repository).lower() == full_name.lower():
                     return repository
-            except Exception:       # a repository with no GitHub is not this one
+            except Exception:       # a repository that is not on that host is not this one
                 continue
         return None
 
     def read_hooks(self):
         with self.hooks_lock:
             batch, self.hooks = self.hooks, []
-        for event, delivery, payload in batch:
+        for event, delivery, payload, provider in batch:
             try:
-                self.handle_hook(event, delivery, payload)
+                self.handle_hook(event, delivery, payload, provider)
             except Exception as error:      # one delivery must not stop the others
                 self.log(f"engine: the webhook {event} {delivery}: {error!r}")
 
-    def handle_hook(self, event, delivery, payload):
+    def handle_hook(self, event, delivery, payload, provider="github"):
         name = webhooks.repository_of(payload)
-        repository = self.repository_named(name) if name else None
+        repository = self.repository_named(name, provider) if name else None
         if repository is None:
             self.log(f"engine: the webhook {event} {delivery} is for {name!r}, which this daemon does not serve")
             return
-        engine, found, loaded = self.engine(repository), webhooks.concerns(event, payload), self.loaded_of(repository)
+        engine, found, loaded = self.engine(repository), webhooks.concerns(event, payload, provider), self.loaded_of(repository)
         reading = engine is not None and not self.pause_reads()
         if found.poll:
             self.record_wake(repository, None, event, delivery, "polled")
@@ -1021,21 +1025,29 @@ class Daemon:
         if self.tapped or not notify.ready(self.loaded):
             return
         try:
-            found = self.notifier or notify.connect(self.loaded, self.log, answer=self.answer_tap, sent=self.sent)
+            found = self.notifier or notify.connect(self.loaded, self.log, answer=self.answer_tap, sent=self.sent, items=self.open_item)
             found.taps(self.value("telegram.poll_timeout"))
         except (NotifyError, OSError) as error:
             self.log(f"engine: notifications: {error}")
             return
         self.notifier, self.tapped = found, True
 
+    def open_item(self, qid):
+        """The `ItemJson` of the open question `qid`, or None when it is not open (what a tap is checked against)."""
+        return next((one for one in api_json.items(self.state, self.engines().get, self.facts().get) if one["qid"] == qid), None)
+
     def answer_tap(self, qid, option, user):
-        """What an adapter's tap does (C3): the answer through `inbox.answer_qid`; `ok`, or `already answered`."""
+        """What an adapter's tap does (C3, C4): `option` is a choice key (`a:<id>`: `inbox.record_choice`; `e:<option>`: `inbox.answer_qid`) or
+        an engine option as it is (a bridge adapter); `ok`, or `already answered`."""
         repository = qid.rpartition("@")[0].rpartition("#")[0]
         engine = self.engine(repository)
         if engine is None:
             raise inbox.AnswerError(f"{repository} is not served")
         try:
-            inbox.answer_qid(engine, qid, option)
+            if option.startswith("a:"):
+                inbox.record_choice(engine, qid, option[2:], None)
+            else:
+                inbox.answer_qid(engine, qid, option[2:] if option.startswith("e:") else option)
         except inbox.AnswerError as error:
             if str(error) == "already answered":
                 return str(error)

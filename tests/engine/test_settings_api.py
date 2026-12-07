@@ -420,3 +420,12 @@ def test_check_edit_raises_the_refusals(folder):
         settings_view.check_edit(context, {"api.port": 1}, [])
     assert error.value.status == 403 and error.value.path == "api.port"
     assert settings_view.check_edit(settings_view.Context("local", loaded), {"queue.parallel": 3}, []) is None
+
+
+def test_every_look_key_is_written_through_the_public_listener(server, folder):
+    for key, value in (("theme", "linear"), ("appearance", "dark"), ("font", "Roboto"), ("language", ""), ("mode", "md")):
+        status, answer = put(server, folder, {f"look.{key}": value}, listener="public")
+        assert status == 200, (key, answer)
+        assert section(answer, f"look.{key}")["readonly"] is False and section(answer, f"look.{key}")["value"] == value
+    status, answer = put(server, folder, reset=["look.theme", "look.appearance"], listener="public")
+    assert status == 200 and section(answer, "look.theme")["layer"] == "shipped"

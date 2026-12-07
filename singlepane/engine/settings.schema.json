@@ -1066,6 +1066,10 @@
             "github": {
               "type": "boolean",
               "description": "true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`."
+            },
+            "forgejo": {
+              "type": "boolean",
+              "description": "true: the repository's Forgejo webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`."
             }
           }
         },
@@ -1272,6 +1276,10 @@
               "github": {
                 "type": "boolean",
                 "description": "true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`."
+              },
+              "forgejo": {
+                "type": "boolean",
+                "description": "true: the repository's Forgejo webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`."
               }
             }
           },

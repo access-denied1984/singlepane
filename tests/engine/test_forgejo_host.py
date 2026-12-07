@@ -331,10 +331,10 @@ SIX_A = {"pr_for_branch", "open_pr", "pr", "open_prs", "edit_pr", "retarget", "m
          "first_parents", "threads", "reviews_by"}
 
 
-def test_supports_lists_the_methods_of_6a_only():
+def test_supports_lists_every_method_but_resolve():
     host, _ = make()
-    assert host.supports() == frozenset(SIX_A)
-    assert not {"post_review", "reply", "resolve"} & host.supports()
+    assert host.supports() == frozenset(SIX_A | {"post_review", "reply"})
+    assert "resolve" not in host.supports()
 
 
 def machine(tmp_path, monkeypatch, workflows):
@@ -354,16 +354,10 @@ def test_the_shipped_task_workflow_with_the_thread_wait_passes_the_settings_chec
     assert loaded.repository_value("demo", "merge_waits_for_threads") is True
 
 
-def test_a_workflow_that_posts_reviews_is_refused_for_forgejo_naming_both(tmp_path, monkeypatch):
-    with pytest.raises(settings.SettingsError) as caught:
-        machine(tmp_path, monkeypatch, ["pr review"])
-    assert "post_review" in str(caught.value) and "pr review" in str(caught.value) and "forgejo" in str(caught.value)
-
-
 def test_the_registry_connects_a_forgejo_host(tmp_path, monkeypatch):
     loaded = machine(tmp_path, monkeypatch, ["task"])
     assert "forgejo" in trackers.HOSTS
     host = trackers.connect_host(loaded, "demo")
-    assert isinstance(host, forgejo.ForgejoCodeHost) and host.supports() == frozenset(SIX_A)
+    assert isinstance(host, forgejo.ForgejoCodeHost) and host.supports() == frozenset(SIX_A | {"post_review", "reply"})
     tracker, host = trackers.connect(loaded, "demo")
     assert isinstance(host, forgejo.ForgejoCodeHost)

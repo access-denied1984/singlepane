@@ -120,9 +120,20 @@ def tap_server(tmp_path, world_engine, owners=(42,)):
     loaded = SimpleNamespace(value=lambda key, default=None: {"telegram.owners": list(owners)}.get(key, default))
     state = world_engine.state
     fake = SimpleNamespace(engine=lambda repository: world_engine)
-    daemon_like = SimpleNamespace(engines=lambda: {answer_tests.REPOSITORY: world_engine}, state=state, sent=notify.Sent(state), facts=dict,
-                                  answer_tap=lambda qid, option, user: daemon.Daemon.answer_tap(fake, qid, option, user))
+    daemon_like = SimpleNamespace(engines=lambda: {answer_tests.REPOSITORY: world_engine}, state=state, sent=notify.Sent(state), facts=dict)
+    daemon_like.answer_tap = lambda qid, option, user: daemon.Daemon.answer_tap(fake, qid, option, user)
+    daemon_like.open_item = lambda qid: daemon.Daemon.open_item(daemon_like, qid)
+    daemon_like.notifier = notify_hermes.HermesBotNotify(lambda: SECRET, list(owners), bot_tests.Api(), daemon_like.sent,
+                                                          answer=daemon_like.answer_tap, items=daemon_like.open_item)
     return SimpleNamespace(daemon=daemon_like, loaded=loaded)
+
+
+def sent_short(server, qid):
+    """The short of `qid` after its message went out with the Hermes bot (generation 1)."""
+    found, sent = server.daemon.open_item(qid), server.daemon.sent
+    short = sent.mark_sending(qid)
+    sent.mark_sent(qid, server.daemon.notifier.send(found, ""))
+    return short
 
 
 def post_tap(server, **body):
@@ -133,29 +144,40 @@ def post_tap(server, **body):
 def test_answer_tap_of_an_owner_records_the_answer(tmp_path):
     world, engine = answer_tests.at_merge_question(tmp_path)
     server = tap_server(tmp_path, engine)
-    qid = answer_tests.open_qid(tmp_path)
-    short = server.daemon.sent.mark_sending(qid)
-    assert post_tap(server, short=short, k=0, user=42) == (200, {"text": "ok"})
+    short = sent_short(server, answer_tests.open_qid(tmp_path))
+    assert post_tap(server, short=short, g=1, k=0, user=42, v=2) == (200, {"text": "ok"})
     owner = [e for e in answer_tests.journal(tmp_path).read() if e.get("source") == "owner"]
     assert [e["result"] for e in owner] == ["yes"]
-    assert post_tap(server, short=short, k=0, user=42) == (200, {"text": "already answered"})
+    assert post_tap(server, short=short, g=1, k=0, user=42, v=2) == (200, {"text": "already answered"})
+
+
+def test_answer_tap_of_the_older_button_is_sent_again_and_records_nothing(tmp_path):
+    world, engine = answer_tests.at_merge_question(tmp_path)
+    server = tap_server(tmp_path, engine)
+    short = sent_short(server, answer_tests.open_qid(tmp_path))
+    assert post_tap(server, short=short, k=0, user=42, chat=42, message=101) == (200, {"text": "sent again"})
+    assert not any(e.get("source") == "owner" for e in answer_tests.journal(tmp_path).read())
+    (edit,) = server.daemon.notifier.http.of("editMessageReplyMarkup")
+    assert (edit["chat_id"], edit["message_id"]) == (42, 101) and edit["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"sp2:{short}:2:0"
 
 
 def test_answer_tap_of_a_stranger_is_not_allowed_and_records_nothing(tmp_path):
     world, engine = answer_tests.at_merge_question(tmp_path)
     server = tap_server(tmp_path, engine)
-    short = server.daemon.sent.mark_sending(answer_tests.open_qid(tmp_path))
-    assert post_tap(server, short=short, k=0, user=7) == (200, {"text": "not allowed"})
+    short = sent_short(server, answer_tests.open_qid(tmp_path))
+    assert post_tap(server, short=short, g=1, k=0, user=7, v=2) == (200, {"text": "not allowed"})
     assert not any(e.get("source") == "owner" for e in answer_tests.journal(tmp_path).read())
 
 
-def test_answer_tap_with_an_unknown_short_or_option_or_body(tmp_path):
+def test_answer_tap_with_an_unknown_short_or_key_or_body(tmp_path):
     world, engine = answer_tests.at_merge_question(tmp_path)
     server = tap_server(tmp_path, engine)
-    short = server.daemon.sent.mark_sending(answer_tests.open_qid(tmp_path))
-    assert post_tap(server, short="nope", k=0, user=42) == (200, {"text": "already answered"})
-    assert post_tap(server, short=short, k=99, user=42) == (200, {"text": "already answered"})
+    short = sent_short(server, answer_tests.open_qid(tmp_path))
+    assert post_tap(server, short="nope", g=1, k=0, user=42, v=2) == (200, {"text": "already answered"})
+    assert post_tap(server, short=short, g=1, k=99, user=42, v=2) == (200, {"text": "changed"})
+    assert post_tap(server, short=short, g=9, k=0, user=42, v=2) == (200, {"text": "changed"})
     assert post_tap(server, short=short, user=42)[0] == 400
+    assert post_tap(server, short=short, k=0, user=42, v=2)[0] == 400           # v 2 names its generation
     assert api.ROUTES[("POST", "/api/answer-tap")](server, {}, {}, b"nonsense")[0] == 400
 
 
