@@ -1098,7 +1098,7 @@ KINDS = {
     "ask": Kind(ask_run),
 }
 STEPS = {      # the only place step names live in code; a role is no entry (its kind is `role`)
-    "take task": StepSpec("tracker"),
+    "take task": StepSpec("tracker", takes=True),
     "branch": StepSpec("git"),
     REVIEW_CHECKOUT: StepSpec("git"),
     "owner yes on review": StepSpec("ask", consumes="draft"),
@@ -1120,10 +1120,10 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "owner yes on push target": StepSpec("ask", approves="target"),
     "owner yes on merge": StepSpec("ask", auto_yes="merge_without_owner"),
     "task status: done": StepSpec("tracker", skip_if="in_epic_branch"),
-    CLOSE: StepSpec("tracker", skip_if="in_epic_branch"),
+    CLOSE: StepSpec("tracker", skip_if="in_epic_branch", closes_task=True),
     "epic branch": StepSpec("git", skip_if="epic_branch_ready"),
     "tasks status: done": StepSpec("tracker"),
-    "close tasks": StepSpec("tracker"),
+    "close tasks": StepSpec("tracker", closes_task=True),
     **ENGINE_OWN,
 }
 
