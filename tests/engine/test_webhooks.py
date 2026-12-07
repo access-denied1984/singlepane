@@ -434,17 +434,30 @@ def test_a_hook_that_github_lists_with_the_events_in_its_own_order_is_current(ho
 
 
 # ---- Forgejo
-# The deliveries of tests/engine/fixtures/forgejo/hooks are written by hand after Forgejo's webhook documentation (headers `X-Forgejo-Event`,
-# `X-Forgejo-Delivery`, `X-Forgejo-Signature`: the bare hex HMAC-SHA256 of the body): the sandbox could not deliver to a machine of this network
-# (the hook is created and its test is fired, nothing arrives). What the sandbox did record is the hook's own API (fixtures/forgejo/reviews_recorded.json).
+# The deliveries of tests/engine/fixtures/forgejo/hooks are recorded from a Forgejo 15.0.10 sandbox (repository anon/harness-sandbox, hook secret
+# `fixture-secret`; host names replaced, signatures recomputed): the event is named by `X-Forgejo-Event-Type` (`X-Forgejo-Event` is coarser, a PR
+# comment is `issue_comment` there), the signature `X-Forgejo-Signature` is the bare hex HMAC-SHA256 of the raw body. The hook's own API is in
+# fixtures/forgejo/reviews_recorded.json.
 FORGEJO = Path(__file__).parent / "fixtures" / "forgejo" / "hooks"
 RECORDED_HOOKS = json.loads((Path(__file__).parent / "fixtures" / "forgejo" / "reviews_recorded.json").read_text())["calls"]
+FORGEJO_EVENT_NAMES = ("issues", "issue_comment", "pull_request_comment", "pull_request", "pull_request_sync", "pull_request_review_approved",
+                       "pull_request_review_rejected", "pull_request_review_comment", "push")
+F_TASK, F_PR, F_BRANCH = 18, 19, "rec-hooks"                      # the issue, the PR and the branch of the recorded deliveries
+F_TASK_REF, F_PR_REF, F_OTHER_REF = f"{REPOSITORY}#18", f"{REPOSITORY}#pr-19", f"{REPOSITORY}#31"
 FORGEJO_URL = "https://box.ts.net:8443/api/hooks/forgejo"
 
 
 def forgejo_delivery(event):
     found = json.loads((FORGEJO / f"{event}.json").read_text())
-    return found["headers"], found["payload"]
+    payload = json.loads(found["body"])
+    if payload["repository"]["full_name"] == "anon/harness-sandbox":
+        payload["repository"]["full_name"] = "acme/demo"          # only the repository's name is the tests'
+    return found["headers"], payload
+
+
+def forgejo_raw(event):
+    found = json.loads((FORGEJO / f"{event}.json").read_text())
+    return found["headers"], found["body"].encode(), found["secret"]
 
 
 def forgejo_sign(body, secret=SECRET):
@@ -455,7 +468,7 @@ def test_the_providers_are_a_registry_with_github_and_forgejo():
     assert set(webhooks.PROVIDERS) == {"github", "forgejo"}
     github, forgejo = webhooks.PROVIDERS["github"], webhooks.PROVIDERS["forgejo"]
     assert (github.signature_header, github.event_header, github.delivery_header) == ("x-hub-signature-256", "x-github-event", "x-github-delivery")
-    assert (forgejo.signature_header, forgejo.event_header, forgejo.delivery_header) == ("x-forgejo-signature", "x-forgejo-event", "x-forgejo-delivery")
+    assert (forgejo.signature_header, forgejo.event_header, forgejo.delivery_header) == ("x-forgejo-signature", "x-forgejo-event-type", "x-forgejo-delivery")
 
 
 def test_a_forgejo_signature_is_the_bare_hex_hmac_sha256_of_the_body():
@@ -467,28 +480,41 @@ def test_a_forgejo_signature_is_the_bare_hex_hmac_sha256_of_the_body():
     assert not valid(SECRET, body, "sha256=" + forgejo_sign(body))      # GitHub's form is not Forgejo's
 
 
+def test_each_recorded_forgejo_delivery_is_signed_as_the_provider_checks_it():
+    for event in FORGEJO_EVENT_NAMES:
+        headers, body, secret = forgejo_raw(event)
+        assert headers["X-Forgejo-Event-Type"] == event
+        assert webhooks.PROVIDERS["forgejo"].valid(secret, body, headers["X-Forgejo-Signature"]), event
+        assert not webhooks.PROVIDERS["forgejo"].valid("other", body, headers["X-Forgejo-Signature"]), event
+
+
 def test_each_forgejo_event_names_what_it_concerns():
     names = lambda event: webhooks.concerns(event, forgejo_delivery(event)[1], "forgejo")
-    assert names("issues").tasks == (28,) and names("issues").discover
+    assert names("issues").tasks == (F_TASK,) and names("issues").discover
     comment = names("issue_comment")
-    assert comment.tasks == (28,) and comment.prs == () and comment.discover
+    assert comment.tasks == (F_TASK,) and comment.prs == () and comment.discover
     pr_comment = names("pull_request_comment")
-    assert pr_comment.tasks == (30,) and pr_comment.prs == (30,)
-    for event in ("pull_request", "pull_request_review_approved", "pull_request_review_comment"):
-        assert names(event).prs == (30,) and names(event).branches == (BRANCH,), event
+    assert pr_comment.tasks == (F_PR,) and pr_comment.prs == (F_PR,)
+    for event in ("pull_request", "pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment"):
+        assert names(event).prs == (F_PR,) and names(event).branches == (F_BRANCH,), event
     assert names("pull_request").discover is True
-    assert names("pull_request_sync").prs == (30,) and names("pull_request_sync").discover is False       # "synchronized", as GitHub's "synchronize"
-    assert names("push").targets == (BRANCH,)
+    assert names("pull_request_sync").prs == (F_PR,) and names("pull_request_sync").discover is False       # "synchronized", as GitHub's "synchronize"
+    assert names("push").targets == (F_BRANCH,)
     assert webhooks.concerns("release", {}, "forgejo").poll is True
 
 
 def forgejo_world(machine, extra=""):  # noqa: F811
-    """The daemon of a repository that is on Forgejo, with the five references of `known_world`."""
+    """The daemon of a repository that is on Forgejo, with the references of the recorded deliveries (issue 18, PR 19 on branch `rec-hooks`, a task 31 delivering into it)."""
     machine.engine_file.write_text(f'[skills]\nadapter = "none"\n[queue]\nparallel = 1\n[repositories.{REPOSITORY}]\nengine = "new"\n'
                                    f'tracker = "forgejo:acme/demo"\ncode_host = "forgejo"\nhost_url = "https://forgejo.example"\n{extra}')
     machine.set = lambda text: None
     found = machine.daemon()
-    known_world(found)
+    for text, ref, read, pr in ((F_TASK_REF, Ref(REPOSITORY, "task", str(F_TASK)), facts(HEAD, F_PR), Pr(F_PR, "open", HEAD, "main", F_BRANCH)),
+                                (F_OTHER_REF, Ref(REPOSITORY, "task", "31"), facts(OLD_HEAD, None, base=F_BRANCH, target=F_BRANCH), None),
+                                (F_PR_REF, Ref(REPOSITORY, "pr comments", str(F_PR), "pr-"), facts(HEAD, F_PR), None)):
+        found.add(ref, "queued")
+        found.known[text].facts, found.known[text].pr = read, pr
+    found.woken.clear()
     found.polled_repositories = []
     found.poll_repository = lambda repository, engine, *rest, **more: found.polled_repositories.append(repository)
     return found
@@ -502,14 +528,15 @@ def woken_by_forgejo(found, event):
 
 
 @pytest.mark.parametrize("event, expected", [
-    ("issues", {TASK1}),
-    ("issue_comment", {TASK1}),
-    ("pull_request_comment", {TASK1, OUR_PR}),
-    ("pull_request", {TASK1, OUR_PR}),
-    ("pull_request_sync", {TASK1, OUR_PR}),
-    ("pull_request_review_approved", {TASK1, OUR_PR}),
-    ("pull_request_review_comment", {TASK1, OUR_PR}),
-    ("push", {TASK2}),
+    ("issues", {F_TASK_REF}),
+    ("issue_comment", {F_TASK_REF}),
+    ("pull_request_comment", {F_TASK_REF, F_PR_REF}),
+    ("pull_request", {F_TASK_REF, F_PR_REF}),
+    ("pull_request_sync", {F_TASK_REF, F_PR_REF}),
+    ("pull_request_review_approved", {F_TASK_REF, F_PR_REF}),
+    ("pull_request_review_rejected", {F_TASK_REF, F_PR_REF}),
+    ("pull_request_review_comment", {F_TASK_REF, F_PR_REF}),
+    ("push", {F_OTHER_REF}),
 ])
 def test_a_forgejo_delivery_wakes_exactly_the_references_it_concerns(machine, event, expected):  # noqa: F811
     found = forgejo_world(machine)
@@ -545,7 +572,7 @@ def test_a_github_delivery_for_a_forgejo_repository_wakes_nothing(machine):  # n
 
 def forgejo_post(server, event, signature="valid", body=None, delivery_id="d-1", path="/api/hooks/forgejo"):
     body = json.dumps({"repository": {"full_name": "acme/demo"}}).encode() if body is None else body
-    headers = {"X-Forgejo-Event": event, "X-Forgejo-Delivery": delivery_id, "Content-Type": "application/json"}
+    headers = {"X-Forgejo-Event-Type": event, "X-Forgejo-Delivery": delivery_id, "Content-Type": "application/json"}
     if signature == "valid":
         headers["X-Forgejo-Signature"] = forgejo_sign(body)
     elif signature:

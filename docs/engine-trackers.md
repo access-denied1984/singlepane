@@ -260,7 +260,7 @@ owner's command, never run by the daemon): URL `web.api_url` + `/api/hooks/<prov
 changes nothing and also sets `repositories.<name>.webhooks.<provider>`. Deliveries come to the public listener, need no session and are accepted only
 with a valid signature (GitHub: `X-Hub-Signature-256`; Forgejo: `X-Forgejo-Signature`, the bare hex HMAC-SHA256; else 401, nothing done); the answer is
 204 at once, the daemon handles the delivery at its next pass. A delivery id (`X-GitHub-Delivery`, `X-Forgejo-Delivery`) is handled once
-(`<state>/daemon/deliveries`). Each wake is a `webhook` line of the event log. The table is GitHub's; Forgejo's events (`X-Forgejo-Event`) are `issues`,
+(`<state>/daemon/deliveries`). Each wake is a `webhook` line of the event log. The table is GitHub's; Forgejo's events (`X-Forgejo-Event-Type`) are `issues`,
 `issue_comment`, `pull_request_comment` (a PR's comment: the task's and the PR's references), `pull_request`, `pull_request_sync`,
 `pull_request_review_approved`, `pull_request_review_rejected`, `pull_request_review_comment` and `push`, woken as the rows below.
 

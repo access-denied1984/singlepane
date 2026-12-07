@@ -79,10 +79,10 @@ def sub_issue(payload):
 
 
 def comment(payload):
-    """A comment of an issue (a PR is one: its comment concerns the PR as well); a new mention may be in it."""
+    """A comment of an issue (a PR is one: its comment concerns the PR as well); Forgejo sends `pull_request: null` for a plain issue; a new mention may be in it."""
     found = payload.get("issue") or {}
     number = _number(found)
-    return Concerns(tasks=_numbers(found), prs=(number,) if number is not None and "pull_request" in found else (), discover=True)
+    return Concerns(tasks=_numbers(found), prs=(number,) if number is not None and found.get("pull_request") else (), discover=True)
 
 
 def pull(payload):
@@ -174,7 +174,7 @@ class Provider:
 PROVIDERS = {
     "github": Provider("x-hub-signature-256", "x-github-event", "x-github-delivery", valid, EVENTS,
                        github_hook_body, lambda slug: f"/repos/{slug}/hooks", github_current, github.slug_of, github.transport_of, QUIET),
-    "forgejo": Provider("x-forgejo-signature", "x-forgejo-event", "x-forgejo-delivery", forgejo_valid, FORGEJO_EVENTS,
+    "forgejo": Provider("x-forgejo-signature", "x-forgejo-event-type", "x-forgejo-delivery", forgejo_valid, FORGEJO_EVENTS,
                         forgejo_hook_body, lambda slug: f"/repos/{slug}/hooks", forgejo_current, forgejo.slug_of, forgejo.transport_of),
 }
 
