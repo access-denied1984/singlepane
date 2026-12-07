@@ -14,7 +14,7 @@ import pytest
 
 from singlepane.engine import epics, run, settings, works_on
 from singlepane.engine.adapters.command_check import CommandCheck
-from singlepane.engine.decide import Ask, End, Step, Wait
+from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Task
 from singlepane.engine.refs import Ref
