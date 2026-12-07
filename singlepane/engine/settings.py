@@ -858,7 +858,7 @@ class Settings:
 
     def check_per(self, workflow, repository, steps, roles, fail):
         """`per`, `again_when`, `starts_when`, `waits` of a workflow name known facts and steps of its list."""
-        from .decide import PER      # decide imports this module
+        from .per import PER      # decide imports this module
         from .ports import Facts
         facts = {*Facts.__dataclass_fields__, *(n for n, v in vars(Facts).items() if isinstance(v, property))}
         for fact, listed in self.workflow_value(repository, workflow, "per", {}).items():
