@@ -1,0 +1,333 @@
+{
+ "Task": {
+  "type": "object",
+  "required": [
+   "number",
+   "title",
+   "state",
+   "status"
+  ],
+  "properties": {
+   "number": {
+    "type": "integer"
+   },
+   "title": {
+    "type": "string"
+   },
+   "state": {
+    "type": "string",
+    "enum": [
+     "open",
+     "closed"
+    ]
+   },
+   "status": {
+    "type": "string",
+    "nullable": true
+   },
+   "url": {
+    "type": "string"
+   },
+   "body": {
+    "type": "string"
+   },
+   "updated": {
+    "type": "string"
+   }
+  }
+ },
+ "Epic": {
+  "type": "object",
+  "required": [
+   "id",
+   "title",
+   "state",
+   "status"
+  ],
+  "properties": {
+   "id": {
+    "type": "string"
+   },
+   "title": {
+    "type": "string"
+   },
+   "state": {
+    "type": "string",
+    "enum": [
+     "open",
+     "closed"
+    ]
+   },
+   "status": {
+    "type": "string",
+    "nullable": true
+   },
+   "url": {
+    "type": "string"
+   },
+   "body": {
+    "type": "string"
+   },
+   "updated": {
+    "type": "string"
+   }
+  }
+ },
+ "QueueEntry": {
+  "type": "object",
+  "required": [
+   "kind"
+  ],
+  "properties": {
+   "kind": {
+    "type": "string",
+    "enum": [
+     "task",
+     "epic"
+    ]
+   },
+   "task": {
+    "$ref": "values.json#/Task",
+    "nullable": true
+   },
+   "epic": {
+    "$ref": "values.json#/Epic",
+    "nullable": true
+   }
+  }
+ },
+ "Pr": {
+  "type": "object",
+  "required": [
+   "number",
+   "state",
+   "head",
+   "base",
+   "branch"
+  ],
+  "properties": {
+   "number": {
+    "type": "integer"
+   },
+   "state": {
+    "type": "string",
+    "enum": [
+     "open",
+     "closed",
+     "merged"
+    ]
+   },
+   "head": {
+    "type": "string"
+   },
+   "base": {
+    "type": "string"
+   },
+   "branch": {
+    "type": "string"
+   },
+   "url": {
+    "type": "string"
+   },
+   "title": {
+    "type": "string"
+   },
+   "author": {
+    "type": "string"
+   },
+   "draft": {
+    "type": "boolean"
+   },
+   "head_repo": {
+    "type": "string"
+   },
+   "updated": {
+    "type": "string"
+   },
+   "requested": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "merge_commit": {
+    "type": "string"
+   },
+   "commits": {
+    "type": "integer"
+   }
+  }
+ },
+ "Comment": {
+  "type": "object",
+  "required": [
+   "id",
+   "author",
+   "body",
+   "updated",
+   "bot"
+  ],
+  "properties": {
+   "id": {
+    "type": "string"
+   },
+   "author": {
+    "type": "string"
+   },
+   "body": {
+    "type": "string"
+   },
+   "updated": {
+    "type": "string"
+   },
+   "bot": {
+    "type": "boolean"
+   }
+  }
+ },
+ "Thread": {
+  "type": "object",
+  "required": [
+   "id",
+   "path",
+   "line",
+   "resolved",
+   "comments"
+  ],
+  "properties": {
+   "id": {
+    "type": "string"
+   },
+   "path": {
+    "type": "string",
+    "nullable": true
+   },
+   "line": {
+    "type": "integer",
+    "nullable": true
+   },
+   "resolved": {
+    "type": "boolean"
+   },
+   "comments": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/Comment"
+    }
+   }
+  }
+ },
+ "Mention": {
+  "type": "object",
+  "required": [
+   "id",
+   "where",
+   "number",
+   "author",
+   "body",
+   "url",
+   "updated"
+  ],
+  "properties": {
+   "id": {
+    "type": "string"
+   },
+   "where": {
+    "type": "string",
+    "enum": [
+     "issue",
+     "review"
+    ]
+   },
+   "number": {
+    "type": "integer"
+   },
+   "author": {
+    "type": "string"
+   },
+   "body": {
+    "type": "string"
+   },
+   "url": {
+    "type": "string"
+   },
+   "updated": {
+    "type": "string"
+   }
+  }
+ },
+ "Review": {
+  "type": "object",
+  "required": [
+   "id",
+   "commit",
+   "body",
+   "state"
+  ],
+  "properties": {
+   "id": {
+    "type": "string"
+   },
+   "commit": {
+    "type": "string"
+   },
+   "body": {
+    "type": "string"
+   },
+   "state": {
+    "type": "string"
+   }
+  }
+ },
+ "Item": {
+  "type": "object",
+  "required": [
+   "qid",
+   "title",
+   "step",
+   "options"
+  ],
+  "properties": {
+   "qid": {
+    "type": "string"
+   },
+   "ref": {
+    "type": "string"
+   },
+   "title": {
+    "type": "string"
+   },
+   "step": {
+    "type": "string"
+   },
+   "options": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ "Sent": {
+  "type": "object"
+ },
+ "Tap": {
+  "type": "object",
+  "required": [
+   "qid",
+   "option",
+   "user"
+  ],
+  "properties": {
+   "qid": {
+    "type": "string"
+   },
+   "option": {
+    "type": "string"
+   },
+   "user": {
+    "type": "integer"
+   }
+  }
+ }
+}

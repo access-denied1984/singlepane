@@ -206,3 +206,15 @@ def test_the_read_only_tracker_passes_the_mention_reads():
             return id
     tracker = trackers.ReadOnly(Inner())
     assert tracker.mentions("me", "s") == [("m", "me", "s")] and tracker.mention("issue-5") == "issue-5"
+
+
+def test_the_tracker_kind_comes_from_repository_defaults_when_the_repository_sets_none(tmp_path, monkeypatch):
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "engine.toml").write_text('[adapters.file]\ncommand = ["node", "x.js"]\n[repository_defaults]\ntracker = "process:file"\n'
+                                        '[repositories.bare]\nbase = "master"\n'
+                                        '[repositories.own]\ntracker = "github:o/r"\n')
+    loaded = settings.load("bare", config / "machine.toml")
+    assert trackers.tracker_name(loaded, "bare") == "process"
+    assert trackers.tracker_name(loaded, "own") == "github"
