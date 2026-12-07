@@ -253,6 +253,9 @@ SPEC = Table({
         "watch_interval": Leaf("int", minimum=1),       # seconds between two looks at what the machine itself shows (agents, answers, settings files)
         "failures": Leaf("int", minimum=1),             # the same step failing this many times in a row goes to the inbox
         "lock_wait": Leaf("int", minimum=0, description="Seconds a merge into a target waits for the integration lock another merge holds; after that the step is `locked` and tried again at the next poll."),
+        "stop_grace": Leaf("int", minimum=0, description="Seconds a Stop waits after SIGTERM before it sends SIGKILL to the processes of the task that still run."),
+        "launch_wait": Leaf("int", minimum=1, description="Seconds a started agent or check waits for the engine to record its process before it exits 125 without running the command."),
+        "launch_grace": Leaf("int", minimum=0, description="Seconds after `daemon.launch_wait` that a run whose process was never recorded still counts as running."),
         "restart_on_update": Leaf("bool"),              # restart (exit 75) between steps when the base of `code_repository` moved
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),

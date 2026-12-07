@@ -4,6 +4,7 @@ The outside is fakes (a tracker with a task list, an agent whose processes the t
 writes the journal the way `run.step` does; the journal is a real one in a temporary folder.
 """
 import fcntl
+import json
 import itertools
 import os
 import subprocess
@@ -76,10 +77,16 @@ class FakeCheckout:
 
 class FakeAgent:
     def __init__(self):
-        self.state = {}
+        self.state, self.stops, self.answers = {}, [], {}
 
     def poll(self, handle):
         return self.state.get(handle, UNKNOWN)
+
+    def stop(self, handle, force=False):
+        """What `stop` answers is the test's: `answers[handle]` (a list, the last one stays), `gone` by default; every call is kept."""
+        self.stops.append((handle, force))
+        answers = self.answers.get(handle, ["gone"])
+        return answers.pop(0) if len(answers) > 1 else answers[0]
 
 
 class FakeTracker(Numbered):
@@ -1228,3 +1235,107 @@ def test_listed_never_pruned(machine):
     found.tick()
     assert f"{REPOSITORY}#1" in listed(found)
     assert machine.daemon().listed().keys() == listed(found).keys()
+
+
+# ---- stopping a running task (the owner's Stop; the processes' side is tests/engine/test_agents.py)
+
+def stopping_machine(machine, handles=("agent-1",)):
+    """A task whose worker runs under `handles` (one `started` entry each, the last of them the live one)."""
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    for handle in handles[1:]:
+        machine.journal(1).append({"started": "reviewer", "handle": handle, "runs": "agent", "source": "engine"})
+        machine.agent.state[handle] = RUNNING
+    return found, machine.connect(found.loaded, REPOSITORY)
+
+
+def stop_entries(machine):
+    return [e for e in machine.journal(1).read() if "stopping" in e or e.get("action") == "stop"]
+
+
+def test_stop_intent_first(machine):
+    found, engine = stopping_machine(machine, ("agent-1", "agent-2"))
+    machine.agent.answers = {"agent-1": ["signalled"], "agent-2": ["signalled"]}
+    inbox.stop_task(engine, REF1)
+    assert machine.agent.stops == []                                         # nothing is signalled before the entry is in the journal
+    [entry] = stop_entries(machine)
+    assert entry["stopping"] == [{"step": "worker", "handle": "agent-1"}, {"step": "reviewer", "handle": "agent-2"}] and entry["source"] == "owner"
+    found.watch_agents()
+    assert [h for h, _ in machine.agent.stops] == ["agent-1", "agent-2"]
+
+
+def test_stop_entry_is_single_line(machine):
+    found, engine = stopping_machine(machine, ("agent-1", "agent-2"))
+    inbox.stop_task(engine, REF1)
+    found.watch_agents()
+    lines = [l for l in machine.journal(1).path.read_text().splitlines() if '"action": "stop"' in l]
+    assert len(lines) == 1                                           # one line: a crash leaves the whole entry or none
+    assert json.loads(lines[0])["aborted"] == ["worker", "reviewer"] and json.loads(lines[0])["reason"] == "stopped by the owner"
+
+
+def test_no_step_while_stopping(machine):
+    found, engine = stopping_machine(machine)
+    machine.agent.answers = {"agent-1": ["signalled"]}
+    inbox.stop_task(engine, REF1)
+    found.watch_agents()
+    assert [e for e in machine.journal(1).read() if e.get("action") == "stop"] == []
+    assert run.stopping_of(machine.journal(1).read()) is not None     # still open: `decide` starts nothing (tests/engine/test_run.py)
+
+
+def test_two_handles_one_survives(machine):
+    found, engine = stopping_machine(machine, ("agent-1", "agent-2"))
+    machine.agent.answers = {"agent-2": ["signalled", "signalled", "gone"]}
+    inbox.stop_task(engine, REF1)
+    found.watch_agents()
+    found.watch_agents()
+    assert [e for e in machine.journal(1).read() if e.get("action") == "stop"] == []       # the second handle is still alive
+    found.watch_agents()
+    assert len([e for e in machine.journal(1).read() if e.get("action") == "stop"]) == 1
+
+
+def test_crash_before_signal(machine):
+    found, engine = stopping_machine(machine)
+    inbox.stop_task(engine, REF1)
+    del found                                                    # the daemon dies after the intent, before any signal
+    fresh = machine.daemon()
+    fresh.tick()
+    fresh.watch_agents()
+    assert machine.agent.stops and len([e for e in machine.journal(1).read() if e.get("action") == "stop"]) == 1
+
+
+def test_crash_during_grace(machine):
+    found, engine = stopping_machine(machine)
+    machine.agent.answers = {"agent-1": ["signalled"]}
+    inbox.stop_task(engine, REF1)
+    machine.time = datetime.now().timestamp()
+    found.watch_agents()
+    assert machine.agent.stops == [("agent-1", False)]                # inside the grace: SIGTERM only
+    del found
+    machine.time = datetime.now().timestamp() + 11                    # the journal stamps entries with the wall clock
+    fresh = machine.daemon()
+    fresh.tick()
+    machine.agent.answers = {"agent-1": ["gone"]}
+    fresh.watch_agents()
+    assert ("agent-1", True) in machine.agent.stops                                 # SIGKILL after the grace
+    assert len([e for e in machine.journal(1).read() if e.get("action") == "stop"]) == 1
+
+
+def test_unknown_ownership_keeps_the_stop_open(machine):
+    found, engine = stopping_machine(machine)
+    machine.agent.answers = {"agent-1": ["unknown"]}
+    inbox.stop_task(engine, REF1)
+    found.watch_agents()
+    assert [e for e in machine.journal(1).read() if e.get("action") == "stop"] == []
+
+
+def test_stop_without_running_agent(machine):
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    machine.finish(1)
+    found.tick()                                            # the worker is recorded: nothing is unfinished
+    engine = machine.connect(found.loaded, REPOSITORY)
+    inbox.stop_task(engine, REF1)
+    assert [e for e in machine.journal(1).read() if e.get("action") == "stop"][-1]["aborted"] == []
+    assert not [e for e in machine.journal(1).read() if "stopping" in e]

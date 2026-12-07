@@ -189,6 +189,26 @@ def post_answer(server, query, headers, body):
     return 200, {"ok": True}
 
 
+def post_stop(server, query, headers, body):
+    """`POST /api/task/stop {ref}`: the owner stops the task's running processes (`inbox.stop_task`); 409 when its round has ended or a
+    stop is already recorded."""
+    try:
+        given = json.loads(body or b"{}")
+        if not isinstance(given["ref"], str):
+            raise TypeError
+        engine, ref = locate(server, given["ref"])
+    except UnknownRepository as error:
+        return 404, {"error": str(error)}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 400, {"error": "expected {ref}"}
+    try:
+        inbox.stop_task(engine, ref)
+    except inbox.AnswerError as error:
+        return 409, {"error": str(error)}
+    server.daemon.kick.set()
+    return 200, {"ok": True}
+
+
 def post_answer_tap(server, query, headers, body):
     """`POST /api/answer-tap {short, g?, k, user, v?, chat?, message?}` (local listener only): a tap on a button of the Hermes bot, forwarded by
     the plugin in the Hermes gateway (`v` 1: `sp:<short>:<k>`, the default; `v` 2: `sp2:<short>:<g>:<k>`; `chat` and `message` are the tapped
@@ -667,7 +687,7 @@ ROUTES.update({("GET", "/api/roles/{name}/instruction"): get_instruction, ("PUT"
                ("DELETE", "/api/roles/{name}/instruction"): delete_instruction})
 
 
-ROUTES.update({("GET", "/api/providers"): get_providers, ("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+ROUTES.update({("POST", "/api/task/stop"): post_stop, ("GET", "/api/providers"): get_providers, ("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue, ("GET", "/api/look"): get_look})
 
 

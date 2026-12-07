@@ -4,6 +4,7 @@
 next: `Step` (run a step), `Wait` (nothing to do until something changes), `Ask` (the owner decides) or `End`. No phase is
 stored, so a new engine version derives the step again from the same journal.
 
+While the owner's `stopping` entry has no stop action after it, nothing starts (`Wait("stopping")`).
 An entry with `action` `retry` or `stop` is the owner's too (the inbox's actions): retry undoes the step and every later one
 and restarts its rounds, stop ends the workflow.
 An entry is `{step, result, head, source}`: the result of a step for a head, recorded by a role, the engine or the owner
@@ -39,7 +40,7 @@ from dataclasses import dataclass, field
 from .decisions import Ask, End, Step, Wait
 from .per import PER, RECORDED, entry_value, new_work, recorded_value, work_digest
 from .ports import Facts, blocked_reason
-from .rounds import NOTHING, begun, last_ended
+from .rounds import NOTHING, begun, last_ended, stopping_of
 from .settings import END
 from .agent import FAILED
 from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, fact_list, own
@@ -333,6 +334,8 @@ def waiting(workflow, decision):
 
 
 def decide(workflow, facts, journal):
+    if stopping_of(journal):
+        return Wait("stopping")             # the owner's Stop is open: no step starts, so no handle is added after it
     entries, stopped = current_round(workflow, facts, journal)
     state = _replay(workflow, entries)
     finals = [step for step in workflow.steps if workflow.spec(step).final]
