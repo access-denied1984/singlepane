@@ -39,7 +39,8 @@ def test_pyproject_names_the_package_and_the_console_script():
 
 def test_every_folder_of_the_package_is_a_package():
     missing = [str(folder.relative_to(ROOT)) for folder in [PACKAGE, *PACKAGE.rglob("*")]
-               if folder.is_dir() and folder.name != "__pycache__" and not (folder / "__init__.py").is_file()]
+               if folder.is_dir() and folder.name != "__pycache__" and not (folder / "__init__.py").is_file()
+               and not folder.is_relative_to(PACKAGE / "web" / "vendor") and folder.parent != PACKAGE / "web"]   # the page's files are package data
     assert missing == []
 
 

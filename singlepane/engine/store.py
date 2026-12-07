@@ -4,11 +4,16 @@ Lists and reports (tasks, queue, inbox, report) are built from journals and this
 the daemon's poll reads the facts and the PR of a reference and keeps them (`Known.facts`, `Known.pr`, `Known.read_at`); the file
 is written after each poll (atomically) and read at start, so a restart or a CLI without a daemon shows the same lists.
 `{reference: Entry}` is the shape every reader takes; a reference with no entry (or an entry without facts) is `not read yet`.
+
+The file is `{"version": 2, "references": {reference: Entry}, "epics": {reference: EpicEntry}, "tasks": {reference: Listed}}`; a file with no
+`version` is the flat `{reference: Entry}` of the first engine and loads with no epics and no tasks. An entry that cannot be decoded is
+dropped alone. `EpicEntry` is the snapshot of an epic of the queue (its members, their order, when it was first and last read): lists and
+reports read only it.
 """
 import json
 import os
 import tempfile
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +21,7 @@ from .journal import state_root
 from .ports import Comment, Epic, Facts, Mention, Pr, Task, Thread
 
 FILE = "facts.json"
+VERSION = 2
 NOT_READ = "not read yet"
 
 
@@ -24,6 +30,44 @@ class Entry:
     facts: Facts | None
     pr: Pr | None
     read_at: float              # epoch seconds of the read; 0 when it never happened
+
+
+@dataclass(frozen=True)
+class Member:
+    state: str                  # open | closed
+    title: str
+    first_seen: str             # ISO time the daemon first saw it in the epic
+
+
+@dataclass(frozen=True)
+class EpicEntry:
+    id: str                     # the tracker's id of the epic
+    title: str
+    members: dict               # task number -> Member, every member of the epic, open or closed
+    order: tuple                # the members' numbers in `works_on.dependency_order`
+    read_at: float              # epoch seconds of the last full read
+    first_read: str             # ISO time of the first full read; later reads never change it
+
+    def progress(self):
+        """`done 2, all 7`: the closed members and all of them."""
+        return f"done {sum(m.state == 'closed' for m in self.members.values())}, all {len(self.members)}"
+
+
+@dataclass(frozen=True)
+class Stored:
+    references: dict = field(default_factory=dict)     # reference -> Entry
+    epics: dict = field(default_factory=dict)          # reference of an epic -> EpicEntry
+    tasks: dict = field(default_factory=dict)          # reference -> Listed (kept as read; written by a later task)
+
+
+def encode_epic(entry):
+    return {"id": entry.id, "title": entry.title, "members": {str(n): asdict(m) for n, m in entry.members.items()},
+            "order": list(entry.order), "read_at": entry.read_at, "first_read": entry.first_read}
+
+
+def decode_epic(found):
+    return EpicEntry(str(found["id"]), str(found["title"]), {int(n): build(Member, m) for n, m in found["members"].items()},
+                     tuple(int(n) for n in found["order"]), float(found["read_at"]), str(found["first_read"]))
 
 
 def encode(entry):
@@ -59,23 +103,42 @@ def path_of(state):
     return Path(state if state is not None else state_root()) / "daemon" / FILE
 
 
-def load(state):
-    """`{reference: Entry}` of the file; empty when there is none or it cannot be read (the next poll writes it again)."""
+def decoded(found, how, log):
+    """`{reference: how(item)}` of the items that decode; each one that does not is dropped alone, with one log line."""
+    kept = {}
+    for reference, item in (found if isinstance(found, dict) else {}).items():
+        try:
+            kept[reference] = how(item)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            log(f"engine: facts.json: the entry {reference} was dropped: {error!r}")
+    return kept
+
+
+def load(state, log=print):
+    """`Stored` of the file; empty when there is none or it cannot be read (the next poll writes it again)."""
     try:
         text = json.loads(path_of(state).read_text())
-        return {reference: decode(found) for reference, found in text.items()}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
+    except (OSError, ValueError):
+        return Stored()
+    if not isinstance(text, dict):
+        return Stored()
+    if "version" not in text:
+        return Stored(decoded(text, decode, log))
+    return Stored(decoded(text.get("references"), decode, log), decoded(text.get("epics"), decode_epic, log),
+                  decoded(text.get("tasks"), dict, log))
 
 
-def save(state, entries):
-    """Write `{reference: Entry}` atomically: a reader never meets half of it."""
+def save(state, stored):
+    """Write `Stored` (version 2) atomically: a reader never meets half of it."""
     path = path_of(state)
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=FILE + ".")
     try:
         with os.fdopen(handle, "w") as out:
-            json.dump({reference: encode(entry) for reference, entry in sorted(entries.items())}, out)
+            json.dump({"version": VERSION,
+                       "references": {reference: encode(entry) for reference, entry in sorted(stored.references.items())},
+                       "epics": {reference: encode_epic(entry) for reference, entry in sorted(stored.epics.items())},
+                       "tasks": dict(sorted(stored.tasks.items()))}, out)
         os.replace(name, path)
     except BaseException:
         Path(name).unlink(missing_ok=True)

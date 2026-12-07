@@ -654,6 +654,10 @@
                         "type": "string",
                         "minLength": 1
                       }
+                    },
+                    "recommended": {
+                      "type": "string",
+                      "minLength": 1
                     }
                   }
                 }
@@ -849,6 +853,31 @@
         "answer_wait": {
           "type": "integer",
           "minimum": 1
+        },
+        "option_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The pattern (a regular expression, matched whole) an option id of a role's structured question must match."
+        },
+        "options_max": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "question_max": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "label_max": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "detail_max": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line_max": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
@@ -913,6 +942,10 @@
           "minimum": 0
         },
         "token_lifetime": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "epic_refresh": {
           "type": "integer",
           "minimum": 1
         },
@@ -1515,6 +1548,10 @@
                               "type": "string",
                               "minLength": 1
                             }
+                          },
+                          "recommended": {
+                            "type": "string",
+                            "minLength": 1
                           }
                         }
                       }
