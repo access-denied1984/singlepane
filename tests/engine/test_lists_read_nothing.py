@@ -157,3 +157,33 @@ def test_the_page_refreshes_lists_at_most_once_per_list_refresh():
 
 def test_list_refresh_is_a_shipped_setting():
     assert settings.load(None, "/nonexistent/machine.toml").value("api.list_refresh") == 10
+
+
+def rows_of(found, machine):
+    return daemon.task_rows(found.loaded, found.engines(), machine.state, found.facts())
+
+
+def test_a_task_whose_round_ended_and_was_cleaned_up_is_no_row(machine):
+    machine.journal(7).append({"step": "merge", "result": "ok", "data": {}})
+    machine.journal(7).append({"ended": "merged"})
+    machine.journal(7).append({"step": "cleanup", "result": "ok"})
+    found = machine.daemon()
+    assert rows_of(found, machine) == []
+    assert api.ROUTES[("GET", "/api/tasks")](server_of(found), {}, {}, b"")[1] == []
+    assert api.ROUTES[("GET", "/api/queue")](server_of(found), {}, {}, b"")[1]["tasks"] == []
+
+
+def test_a_begun_journal_and_a_queued_reference_are_still_rows(machine):
+    machine.journal(7).append({"started": "worker", "handle": "a", "source": "engine"})
+    machine.tracker.add(8)
+    found = machine.daemon()
+    found.tick()
+    assert {row.reference for row in rows_of(found, machine)} >= {f"{REPOSITORY}#7", f"{REPOSITORY}#8"}
+
+
+def test_an_ended_task_with_a_new_round_shows_again(machine):
+    machine.journal(7).append({"ended": "merged"})
+    machine.journal(7).append({"step": "cleanup", "result": "ok"})
+    machine.journal(7).append({"started": "worker", "handle": "b", "source": "engine"})
+    found = machine.daemon()
+    assert [row.reference for row in rows_of(found, machine)] == [f"{REPOSITORY}#7"]
