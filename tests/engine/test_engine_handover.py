@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from singlepane.engine import daemon, guard, inbox, run, settings
-from singlepane.engine.decide import Step
+from singlepane.engine.decisions import Step
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Task
 

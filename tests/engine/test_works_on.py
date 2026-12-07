@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from singlepane.engine import api_json, daemon, inbox, ports, refs, run, settings
-from singlepane.engine.decide import Wait
+from singlepane.engine.decisions import Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.works_on import SOURCES, WORKS_ON, Source, WorksOn
 from tests.engine import test_run as base
