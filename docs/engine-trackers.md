@@ -108,9 +108,95 @@ are settings. A repository changes one key with `[repositories.<r>.workflows.<na
 | Workflow | References | Works on | Starts from | Steps |
 |---|---|---|---|---|
 | `task` | `owner/name#12` | a task | the tracker's queue | take task, branch, merge base, worker, push, reviewer, checks, open PR, owner yes on merge, merge, task status: done, close task |
+| `task local` | `owner/name#12` | a task | the tracker's queue | take task, branch, merge base, worker, reviewer, checks, owner yes on merge, merge locally, task status: done, close task (not enabled) |
+| `epic` | `owner/name#epic-10` | an epic | `epics` | epic branch, merge base, push, checks, open PR, owner yes on merge, merge, tasks status: done, close tasks, task status: done, close task (not enabled) |
+| `epic local` | `owner/name#epic-10` | an epic | `epics` | epic branch, merge base, checks, owner yes on merge, merge locally, tasks status: done, close tasks, task status: done, close task (not enabled) |
 | `pr comments` | `owner/name#pr-5` | my PR | `our PRs` | pr branch, merge base, fixer, reviewer, checks, owner yes on push, push, owner yes on reply, reply in threads |
 | `pr review` | `owner/name#review-5` | a colleague's PR | `PRs to review` | review checkout, pr reviewer, owner yes on review, post review |
 | `mention` | `owner/name#mention-issue-9` | a comment naming me | `mentions` | inbox entry |
+
+### Delivery without a PR, and epic branches
+
+The word **target** is the branch the work is delivered into; **epic branch**, **local merge** and **task local** are in
+`docs/glossary.md`.
+
+**`task local`** is `task` with no PR and no code host: `base_from = "local"` (the target is read from the local repository),
+`fetch = false`, `checks_from = "command"`. The repository's `check` command runs on the committed files only; uncommitted or
+changed files make the result `changed` and send the task back to the worker. The owner's yes approves the local head, and
+`merge locally` makes the merge commit (`merge_message`) on the target: the target ref moves only if it is still the head the
+commit was built on, then the main checkout follows. A main checkout that is not on the target or has changes makes the step wait
+with one inbox notice; it goes on by itself when the checkout is clean. If the target moved meanwhile the result is `behind` and
+the task goes back to `merge base` and is checked again. Enable it in place of `task`:
+
+```toml
+[repository_defaults]
+workflows = ["task local", "pr comments", "pr review", "mention"]
+```
+
+(The list of enabled workflows is the `workflows` of `[repository_defaults]`; under `[repositories."owner/name"]` the name `workflows`
+holds the tables that change one workflow, as below.)
+
+Both share the empty prefix: a journal begun by one is continued by the other. A journal of a workflow that is no longer enabled
+is not stepped; the inbox shows `workflow <name> is not enabled` until you enable it again or answer `stop`.
+
+To publish the target afterwards, list `owner yes on push target` and `push target` after `merge locally` and add the routes
+(the shipped tables cannot route to a step they do not list):
+
+```toml
+[repositories."owner/name".workflows."task local"]
+steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge locally",
+         "owner yes on push target", "push target", "task status: done", "close task"]
+
+[repositories."owner/name".workflows."task local".on]
+"push target: moved" = "push target"
+"push target: changed" = "owner yes on push target"
+
+[repositories."owner/name".workflows."task local".limits]
+"push target" = 3
+```
+
+(Copy the rest of the table's `passes`, `on` and `per` along: a table you set replaces the shipped value. `push target` needs
+`passes."push target" = ["ok"]` and `passes."owner yes on push target" = ["yes"]`.) The push sends the exact commit the yes was
+for, with a lease on the remote head it read; a remote that is not an ancestor of it is `diverged`, a question.
+
+**Epic branches.** With `epic_branch = true` (shipped `false`), a task whose epic is in the queue is started from and delivered
+into the epic's branch (`epic_branch_name`, shipped `epic/{number}-{slug}`, rendered once and journalled in the epic's journal
+together with the target, so a newer `release-*` or a renamed epic changes nothing for it). Its PR targets the epic branch and has
+no closing reference; with `task local` the merge goes into the epic's worktree (`epic_folder`, shipped `epic-{number}`). Members
+may be worked on in parallel but are delivered in the epic's order, one at a time; their task statuses and closing wait for the
+epic. The epic is delivered whole through the workflow `epic` (a PR) or `epic local`; enable it beside the task workflow:
+
+```toml
+[repository_defaults]
+workflows = ["task", "epic", "pr comments", "pr review", "mention"]
+
+[repositories."owner/name"]
+epic_branch = true
+```
+
+The epic waits (`members_not_ready`) while an open sub-task is not in its branch, and a task added after the checks passed makes
+it wait again and check again. After the epic is delivered, `tasks status: done` and `close tasks` act on the members delivered
+with it; a task of that epic taken later goes to the target as an ordinary task. The epic's worktree and local branch are kept
+until the epic is delivered (with `base_from = "local"` they hold the only copy of the members' work); the remote branch is never
+deleted by the engine. `task` and `epic` need the same `base_from`, and only one workflow per source (`tracker queue`, `epics`)
+may be enabled.
+
+**The target.** `base` is a branch name, or a glob such as `release-*`. A glob picks one branch among the matches (local or
+remote branches per `base_from`) by `base_order`: a list of alternatives, each a list of sort keys (`name version`, `name date`,
+`commit date`); the first alternative whose keys all apply to every match sorts them, the highest wins. `name date` reads the
+groups `year`, `month`, `day` of `base_date_pattern`; with a pattern that matches only some names that key does not apply and the
+next alternative is used. For release branches named by date:
+
+```toml
+[repositories."owner/name"]
+base = "release-*"
+base_date_pattern = "release-(?P<day>\\d{1,2})-(?P<month>\\d{1,2})"
+base_order = [["name date", "commit date"], ["name version", "commit date"]]
+```
+
+The choice is journalled by the task's step `branch` and kept for the task. A glob that matches no branch stops the task with a
+question naming `base`. With `base` unset, a remote workflow uses the code host's default branch and a local one stops with
+`branch: no target`.
 
 ### Asking before a write
 
