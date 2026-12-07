@@ -85,6 +85,7 @@ class FakeTracker(Numbered):
     def __init__(self):
         self.tasks = {}                 # number -> Task
         self.blocks = {}                # number -> the numbers that block it
+        self.members = {}               # epic number -> the numbers of its tasks
 
     def add(self, number, status="queue", state="open"):
         self.tasks[number] = Task(number, f"task {number}", state, status, f"https://t/{number}", "")
@@ -99,7 +100,7 @@ class FakeTracker(Numbered):
         return [b for b in self.blocks.get(number, []) if self.tasks[b].state == "open"]
 
     def epic_tasks(self, number):
-        return []
+        return self.members.get(number, [])
 
     def mentions(self, me, since):
         return []
@@ -1008,3 +1009,140 @@ def test_tasks_show_the_workflow_of_each_reference(machine, prs):
     rows = daemon.task_rows(found.loaded, found.engines(), machine.state, found.facts())
     assert {row.reference: row.workflow for row in rows} == {f"{REPOSITORY}#1": "task", f"{REPOSITORY}#pr-3": "pr comments"}
     assert "workflow: pr" in "\n".join(daemon.render_tasks(rows))
+
+
+# ---- the epic snapshot (store.EpicEntry)
+
+EPIC_REFERENCE = f"{REPOSITORY}#10"
+
+
+def with_epic(machine, members=range(11, 18), closed=(11, 12)):
+    """An epic #10 in the queue with seven member tasks (the `closed` ones closed); the steps of the members only wait."""
+    machine.tracker.add(10)
+    for number in members:
+        machine.tracker.add(number, "ready", "closed" if number in closed else "open")
+    machine.tracker.members[10] = list(members)
+    machine.by_ref = lambda engine, ref: Outcome(Wait("owner yes on merge"))
+    return machine.daemon()
+
+
+def snapshot(found):
+    return found.epics_stored()[EPIC_REFERENCE]
+
+
+def test_epic_snapshot_counts(machine):
+    found = with_epic(machine)
+    assert found.epics_stored() == {}
+    found.tick()
+    entry = snapshot(found)
+    assert entry.progress() == "done 2, all 7" and entry.id == "10" and entry.title == "task 10"
+    assert entry.members[11].state == "closed" and entry.members[13].state == "open" and entry.order == tuple(range(11, 18))
+
+
+def close_by(machine, found, number, step):
+    """The engine's step `step` of member `number` closes it (or delivers it) and is journalled ok."""
+    def behave(engine, ref):
+        if int(ref.id) == number:
+            machine.tracker.tasks[number] = machine.tracker.tasks[number].__class__(number, "task", "closed", None, "u", "")
+            return Outcome(Step(step), "ok")
+        return Outcome(Wait("owner yes on merge"))
+    machine.by_ref = behave
+    found.wake(f"{REPOSITORY}#{number}", "test")
+    found.tick()
+    machine.by_ref = lambda engine, ref: Outcome(Wait("owner yes on merge"))
+
+
+def test_member_closing_after_first_poll(machine):
+    found = with_epic(machine)
+    found.tick()
+    machine.tracker.add(15, "ready", "closed")              # closed by hand
+    machine.time += 120
+    found.tick()
+    assert snapshot(found).progress() == "done 2, all 7"    # not looked at before the next epic_refresh
+    machine.time += 1800
+    found.tick()
+    assert snapshot(found).progress() == "done 3, all 7"
+    close_by(machine, found, 16, "close task")              # the engine's own step: seen at once
+    assert snapshot(found).progress() == "done 4, all 7"
+    close_by(machine, found, 17, "merge locally")           # delivered: seen at once
+    assert snapshot(found).progress() == "done 5, all 7"
+
+
+def test_dependency_order_change(machine):
+    found = with_epic(machine)
+    found.tick()
+    assert snapshot(found).order == tuple(range(11, 18))
+    machine.tracker.blocks[13] = [17]
+    machine.time += 1800
+    found.tick()
+    assert snapshot(found).order.index(17) < snapshot(found).order.index(13)
+
+
+def test_epic_member_added_first_seen(machine):
+    found = with_epic(machine)
+    found.tick()
+    first = snapshot(found)
+    machine.clock_now = datetime(2026, 12, 5, 9, 30)
+    machine.tracker.add(18, "ready")
+    machine.tracker.members[10].append(18)
+    machine.time += 1800
+    found.tick()
+    entry = snapshot(found)
+    assert entry.members[18].first_seen == "2026-12-05T09:30:00" and len(entry.members) == 8
+    assert entry.members[13].first_seen == first.members[13].first_seen == "2026-12-04T12:00:00"
+
+
+def test_epic_snapshot_survives_restart(machine):
+    found = with_epic(machine)
+    found.tick()
+    before = snapshot(found)
+    again = machine.daemon()                                # no tick: nothing is read
+    assert again.epics_stored() == {EPIC_REFERENCE: before}
+
+
+def test_first_read_immutable(machine):
+    found = with_epic(machine)
+    found.tick()
+    first = snapshot(found)
+    machine.clock_now = datetime(2026, 12, 6, 8, 0)
+    machine.time += 1800
+    found.tick()
+    later = snapshot(found)
+    assert later.read_at == first.read_at + 1800 and later.first_read == first.first_read == "2026-12-04T12:00:00"
+    again = machine.daemon()
+    machine.clock_now = datetime(2026, 12, 7, 8, 0)
+    machine.time += 1800
+    again.tick()
+    assert snapshot(again).first_read == first.first_read and snapshot(again).read_at > later.read_at
+
+
+def test_an_epic_whose_list_mark_changes_is_read_again_at_once(machine):
+    found = with_epic(machine)
+    found.tick()
+    machine.tracker.add(15, "ready", "closed")
+    machine.tracker.tasks[10] = machine.tracker.tasks[10].__class__(10, "task 10", "open", "queue", "u", "", "changed")
+    machine.time += 61                                      # the next poll, not the next refresh
+    found.tick()
+    assert snapshot(found).progress() == "done 3, all 7"
+
+
+def test_facts_mapping_unchanged(machine):
+    from tests.engine.test_store import FLAT
+    (machine.state / "daemon").mkdir(parents=True)
+    (machine.state / "daemon" / "facts.json").write_text(FLAT.read_text())
+    flat = daemon.store.load(machine.state).references
+    found = machine.daemon()
+    assert found.facts() == flat
+    found.save_facts()                                      # nothing differs: the file stays as it was
+    found.epic_snap = {"x#e": snapshot_of_nothing()}
+    found.save_facts()
+    assert machine.daemon().facts() == flat
+    assert set(machine.daemon().epics_stored()) == {"x#e"}
+
+
+def snapshot_of_nothing():
+    return daemon.store.EpicEntry("1", "t", {}, (), 1.0, "2026-12-04T12:00:00")
+
+
+def test_the_shipped_epic_refresh_is_half_an_hour(machine):
+    assert machine.daemon().value("daemon.epic_refresh") == 1800
