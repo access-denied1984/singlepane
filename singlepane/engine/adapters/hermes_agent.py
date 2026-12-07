@@ -21,11 +21,16 @@ def session_of(lines):
     return session
 
 
+def usage_of(lines):
+    """Hermes reports no token usage."""
+    return None
+
+
 class HermesAgent(processes.ProcessAgent):
     def __init__(self, profile_of=lambda provider: provider, command=None, state=None, **options):
         """`profile_of(provider)` is the Hermes profile of a provider; `command` is the command line as settings data
         (default: `engine/defaults.toml`)."""
-        super().__init__(command or default_command(), session_of, state=state,
+        super().__init__(command or default_command(), session_of, usage_of, state=state,
                          context=lambda provider: {"profile": profile_of(provider)}, **options)
 
 

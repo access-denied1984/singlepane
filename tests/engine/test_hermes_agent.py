@@ -40,7 +40,7 @@ def test_verdict_and_session_are_read(env, monkeypatch):
     adapter = agent(tmp_path)
     handle = adapter.start("reviewer", "claude-personal:sonnet", str(folder), "say go", effort="high")
     wait_finished(adapter, handle)
-    assert adapter.result(handle) == {"verdict": "go", "data": {"n": 1}, "session": SESSION}
+    assert adapter.result(handle) == {"verdict": "go", "data": {"n": 1}, "session": SESSION, "usage": None}
     argv = (tmp_path / "log").read_text().split()
     assert argv == ["-p", "profile-of-claude-personal", "chat", "-Q", "--in", str(folder), "--format", "stream-json",
                     "-m", "sonnet", "--reasoning", "high", "-q", "say", "go"]
@@ -118,7 +118,7 @@ def test_engine_restart_mid_run_reads_the_result_once(env, monkeypatch):
     go.write_text("")
     wait_finished(restarted, handle)
     first = restarted.result(handle)
-    assert first == {"verdict": "no_go", "data": {"why": "x"}, "session": SESSION}
+    assert first == {"verdict": "no_go", "data": {"why": "x"}, "session": SESSION, "usage": None}
     (folder / ".singlepane" / "result.json").unlink()      # the stored answer does not depend on the file any more
     assert agent(tmp_path).result(handle) == first
     assert len((tmp_path / "log").read_text().splitlines()) == 1     # the agent ran once

@@ -82,6 +82,8 @@ class Done:
     head: str | None = None     # the head the result counts for (None: read now)
     source: str = "engine"
     session: str | None = None
+    usage: dict | None = None   # the tokens a role run used
+    model: str | None = None    # the model a role ran on
     note: str = ""
     commit: str | None = None   # an owner's yes counts for this local commit only
 
@@ -1087,7 +1089,7 @@ def role_recover(ctx, step, started):
         data = {**(data if isinstance(data, dict) else {}), **changed(ctx, info["folder"], info.get("remote"))}
     if isinstance(info.get("snapshot"), dict) and isinstance(data, dict) and isinstance(data.get("replies"), dict):
         data = answered(data, info["snapshot"])
-    return Done(verdict, data, head, "role", found.get("session"))
+    return Done(verdict, data, head, "role", found.get("session"), found.get("usage"), info.get("model"))
 
 
 KINDS = {
@@ -1221,6 +1223,10 @@ def record(ctx, step, done):
         entry["data"] = done.data
     if done.session:
         entry["session"] = done.session
+    if done.usage:
+        entry["usage"] = done.usage
+    if done.model:
+        entry["model"] = done.model
     ctx.journal.append(entry)
     return Outcome(Step(step), done.result, done.note)
 

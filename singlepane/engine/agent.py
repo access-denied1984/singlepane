@@ -14,6 +14,7 @@ class AgentResult(TypedDict):
     verdict: str
     data: dict
     session: str | None     # the agent's own session id, as its output reports it; none when the output had none
+    usage: dict | None      # {"input", "output", "cache_read", "cache_write", "reasoning"} token counts; none when unknown
 
 
 class Agent(Protocol):
