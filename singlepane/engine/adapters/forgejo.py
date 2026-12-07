@@ -33,7 +33,8 @@ class Transport(BaseTransport):
         super().__init__(token, fetch, api, size, **options)
 
     def request_headers(self):
-        return {"Authorization": f"token {self.token()}", "Accept": "application/json", "User-Agent": "singlepane"}
+        return {"Authorization": f"token {self.token()}", "Accept": "application/json", "Content-Type": "application/json",
+                "User-Agent": "singlepane"}
 
 
 def fetch_of():

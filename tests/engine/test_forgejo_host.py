@@ -59,10 +59,11 @@ class Replay:
     def __init__(self, *indexes, extra=None):
         self.answers = {(call(i)["method"], plain(call(i)["url"])): answer(i) for i in indexes}
         self.answers.update({(method, plain(url)): got for (method, url), got in (extra or {}).items()})
-        self.seen, self.writes = [], []
+        self.seen, self.writes, self.types = [], [], []
 
     def __call__(self, method, url, headers, body):
         self.seen.append((method, url))
+        self.types.append((method, headers.get("Content-Type")))
         if method != "GET":
             self.writes.append((method, url, json.loads(body) if body else None))
         if (method, plain(url)) not in self.answers:
@@ -125,6 +126,13 @@ def test_a_pr_list_that_stops_short_is_an_incomplete_read():
     host, _ = make(extra={("GET", url_of(LIST_OPEN)): (200, body, {"x-total-count": "9"})})
     with pytest.raises(ports.IncompleteRead):
         host.open_prs()
+
+
+def test_every_request_says_its_body_is_json():
+    """Live: Forgejo answers 422 `[Head]: Required` to a PR create whose body is not declared JSON (urllib then sends it as a form)."""
+    host, replay = make(LIST_BEFORE, CREATE_A)
+    host.open_pr(N["branch_a"], "main", "t", "b")
+    assert ("POST", "application/json") in replay.types
 
 
 def test_open_pr_finds_an_existing_pr_before_it_creates():

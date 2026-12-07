@@ -53,12 +53,12 @@
      "url": "https://forgejo.example/anon/harness-sandbox/commit/ddfaf8544dd3ffc31308c05518514f961428048e",
      "author": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "username": "anon"
      },
      "committer": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "username": "anon"
      },
      "verification": {
@@ -110,12 +110,12 @@
      "url": "https://forgejo.example/anon/harness-sandbox/commit/dd0e3c82d15be94806ca0d67ef081b079f8b5892",
      "author": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "username": "anon"
      },
      "committer": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "username": "anon"
      },
      "verification": {
@@ -1649,12 +1649,12 @@
      "url": "https://forgejo.example/anon/harness-sandbox/commit/6a49a83f8b9c2711af6c3e40cb05e1329d58499f",
      "author": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "username": "anon"
      },
      "committer": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "username": "anon"
      },
      "verification": {
@@ -1978,12 +1978,12 @@
      "url": "https://forgejo.example/anon/harness-sandbox/commit/3175918fe2eb801ac36de90e7cdba41e1581e4f9",
      "author": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "username": "anon"
      },
      "committer": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "username": "anon"
      },
      "verification": {
@@ -2022,12 +2022,12 @@
      "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/git/commits/3175918fe2eb801ac36de90e7cdba41e1581e4f9",
      "author": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "date": "2026-12-07T07:13:48Z"
      },
      "committer": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "date": "2026-12-07T07:13:48Z"
      },
      "message": "Merge pull request 'A 1796627620' (#10) from sp-a-1796627620 into main\n",
@@ -2094,12 +2094,12 @@
      "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/git/commits/ddfaf8544dd3ffc31308c05518514f961428048e",
      "author": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "date": "2026-12-06T16:29:10Z"
      },
      "committer": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "date": "2026-12-06T16:29:10Z"
      },
      "message": "Initial commit\n",
@@ -2155,12 +2155,12 @@
      "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/git/commits/6a49a83f8b9c2711af6c3e40cb05e1329d58499f",
      "author": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "date": "2026-12-07T07:13:45Z"
      },
      "committer": {
       "name": "anon",
-      "email": "anon@homelab.local",
+      "email": "anon@localhost",
       "date": "2026-12-07T07:13:45Z"
      },
      "message": "add a-1796627620.txt\n",
