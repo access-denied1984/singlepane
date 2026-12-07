@@ -930,7 +930,7 @@ def test_a_workflow_with_no_start_condition_met_makes_no_entry(tmp_path):
 
 def test_a_round_ends_with_what_it_worked_on_and_starts_again_when_that_changed(tmp_path):
     world, agent, engine = build(tmp_path, {"worker": [("done", {}), ("done", {})]},
-                                 workflow=flow(*PUSHING, per={"head": ("push",)}, again_when="head"))
+                                 workflow=flow(*PUSHING, per={"head": ("push",)}, again_on="head"))
     drive(engine, 5)
     assert engine_step(engine).decision == End("done") and world.cleanups == 1
     ended = [e for e in journal(tmp_path).read() if "ended" in e]
