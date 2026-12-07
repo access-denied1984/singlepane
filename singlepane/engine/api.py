@@ -24,11 +24,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-<<<<<<< HEAD
-from . import api_json, chat, events, inbox, machine_file, notify, providers, report, run, settings, settings_view, telegram_auth, webhooks
-=======
-from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, report, run, settings, settings_view, telegram_auth, webhooks
->>>>>>> origin/master
+from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, report, run, settings, settings_view, telegram_auth, webhooks
 from .adapters import github
 from .journal import Journal
 
@@ -666,13 +662,8 @@ ROUTES.update({("GET", "/api/roles/{name}/instruction"): get_instruction, ("PUT"
                ("DELETE", "/api/roles/{name}/instruction"): delete_instruction})
 
 
-<<<<<<< HEAD
 ROUTES.update({("GET", "/api/providers"): get_providers, ("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
-               ("GET", "/api/queue"): get_queue})
-=======
-ROUTES.update({("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue, ("GET", "/api/look"): get_look})
->>>>>>> origin/master
 
 
 def queue_task(server, query, headers, body):
