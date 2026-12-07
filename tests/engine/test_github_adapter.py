@@ -932,3 +932,12 @@ def test_a_merged_pr_carries_its_merge_commit_and_its_commit_count():
     host, _ = sandbox(None, {("GET", f"{API}/repos/{SANDBOX}/pulls/27"): (200, {**fixture("pull"), **case["pr_row"]})})
     pr = host.pr(27)
     assert pr.state == "merged" and pr.merge_commit == case["merge_commit_sha"] and pr.commits == 2
+
+
+def test_task_labels_and_created():
+    row = {"number": 5, "title": "t", "state": "open", "html_url": "u", "created_at": "2026-11-01T10:00:00Z",
+           "labels": [{"name": "status/ready"}, {"name": "bug"}]}
+    task = github.task_of(row, 5, "status/")
+    assert task.labels == ("status/ready", "bug") and task.created == "2026-11-01T10:00:00Z"
+    bare = github.task_of({"number": 5, "state": "open", "labels": []}, 5, "status/")
+    assert bare.labels == () and bare.created == ""
