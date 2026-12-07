@@ -991,6 +991,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "epic_refresh": {
+          "type": "integer",
+          "minimum": 1
+        },
         "safety_interval": {
           "type": "integer",
           "minimum": 1

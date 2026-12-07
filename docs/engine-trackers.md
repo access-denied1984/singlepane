@@ -234,6 +234,7 @@ removed only when the last reference that keeps it ends its round.
 | `review_skip_drafts` | true | draft PRs are not reviewed |
 | `review_reviewed_by_owner_counts` | true | a head I reviewed by hand counts as reviewed |
 | `daemon.quiet_poll_interval` | 300 | threads of a PR are read again this often when its `updated_at` did not change |
+| `daemon.epic_refresh` | 1800 | an epic of the queue is read in full (members, their states, dependency order; `facts.json` `epics`) this often; sooner when its list mark changes or when the engine's own step that closes or delivers one of its members is journalled ok. Lists and reports read only that snapshot |
 | `daemon.http_cache_entries` | 2000 | GitHub answers kept with their ETag (per URL, a list per page); every GET sends `If-None-Match` and a `304` (free of the rate limit) is answered from the cache; the least recently used is dropped |
 | `daemon.rate_reserve` | 500 | GitHub requests left under which the poll reads nothing until the reset time GitHub gave (one inbox notice names it); steps that write still run |
 | `daemon.webhook_poll_interval` | 1800 | a repository whose `webhooks.github` is true is polled this often instead of `daemon.poll_interval`: the poll is the safety pass of the webhook, and the catch-up after the machine slept (the clock jumped more than twice this) |

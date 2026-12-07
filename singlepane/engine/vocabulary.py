@@ -16,6 +16,8 @@ class StepSpec:
     wait_while: str = ""              # a Facts attribute: the step waits while it is truthy
     redo_while: str = ""              # a Facts attribute: a done step runs again while it is truthy
     until_delivered: bool = False     # redo_while stops once a delivering step of the workflow is done
+    takes: bool = False               # the step that takes a task on (`take task`)
+    closes_task: bool = False         # the step that closes a task in the tracker (`close task`, `close tasks`)
     delivers: bool = False            # the step that puts the work into its target (`merge`, `merge locally`)
     final: bool = False               # once done, a closed task or PR no longer ends the round; set only on delivering steps
     approves: str = "head"            # an ask step: what its yes approves, `head` (the head asked about) or `target` (the local target head)
