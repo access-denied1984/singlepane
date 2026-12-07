@@ -10,6 +10,8 @@ NAMES = {
     ("xs",): Sig("list<string>"),
     ("pr",): Sig("int", nullable=True),
     ("who",): Sig("string", nullable=True),
+    ("flag",): Sig("bool", nullable=True),
+    ("tags",): Sig("list<string>", nullable=True),
     ("result",): Sig("string", enum=("go", "no_go")),
 }
 
@@ -71,6 +73,23 @@ def test_nullable_needs_a_guard():
     chk("pr == null")
     chk("pr != null")
     chk("pr != null || b")
+
+
+def test_every_value_use_of_a_nullable_name_needs_a_guard():
+    bad("who in ['a']", "nullable")
+    bad("'a' in tags", "nullable")
+    bad("!flag", "nullable")
+    bad("flag && b", "nullable")
+    bad("b && flag", "nullable")
+    bad("flag || b", "nullable")
+    bad("pr == n", "nullable")
+    bad("who", "nullable", want="string")
+    chk("who != null && who in ['a']")
+    chk("tags != null && 'a' in tags")
+    chk("flag != null && !flag")
+    chk("flag != null && flag")
+    chk("pr != null && pr == n")
+    chk("who == null || b")
 
 
 def test_enum_literals_are_checked():
