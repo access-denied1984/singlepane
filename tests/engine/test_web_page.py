@@ -217,3 +217,85 @@ def test_api_texts_follow_the_language_table():
 def test_a_settings_event_reaches_both_page_instances():
     found = node_json("page_strings.js", WEB)
     assert found["settings"] == [[["settings", {"kind": "settings", "seq": 1}]], [["settings", {"kind": "settings", "seq": 1}]]]
+
+
+@pytest.fixture(scope="module")
+def settings_screen():
+    return node_json("page_settings.js", WEB)
+
+
+def test_field_builder_picks_one_widget_per_kind(settings_screen):
+    found = settings_screen["widgets"]
+    assert found["queue.parallel"] == "number" and found["queue.mode"] == "select" and found["roles.worker.models"] == "list"
+    assert found["telegram.owners"] == "list" and found['repositories."o/r".base_order'] == "json"
+    assert found['workflows.task.on."merge: behind"'] == "text" and found["agents.claude.env.X"] == "text"
+    assert found["repository_defaults.merge_waits_for_threads"] == "toggle"
+    assert found["telegram.token_file"] == "readonly" and found["web.public_readonly"] == "readonly"
+    assert settings_screen["description"] == "Seconds between polls."
+
+
+def test_field_builder_gives_the_reason_of_a_read_only_field(settings_screen):
+    assert settings_screen["secret_reason"] == "settings.reason.secret"
+    assert settings_screen["phone_reason"] == "settings.reason.phone"
+    assert settings_screen["not_editable_reason"] == "settings.reason.not_editable"
+
+
+def test_field_builder_parses_and_refuses_input(settings_screen):
+    assert settings_screen["parse_int_bad"] == "settings.error.min"
+    assert settings_screen["parse_int_ok"] == 4 and settings_screen["parse_list_ints"] == [5, 6]
+    assert settings_screen["parse_json_bad"] == "settings.error.json"
+
+
+def test_settings_root_has_the_four_groups_and_search_finds_both_poll_keys(settings_screen):
+    assert settings_screen["root_groups"] == [True] * 4
+    assert settings_screen["search_paths"] == ["daemon.poll_interval", "daemon.quiet_poll_interval"]
+
+
+def test_a_saved_change_toasts_with_undo_and_undo_restores(settings_screen):
+    assert settings_screen["put_set"] == {"version": "v1", "set": {"queue.parallel": 5}}
+    assert settings_screen["toast_text"] and settings_screen["has_undo"]
+    assert settings_screen["undo_put"]["set"] == {"queue.parallel": 2}
+    assert settings_screen["undo_reset_put"]["reset"] == ["queue.mode"]
+
+
+def test_a_conflict_reloads_and_a_refusal_shows_at_its_field(settings_screen):
+    assert settings_screen["conflict_reloaded"] and settings_screen["conflict_notice"]
+    assert settings_screen["field_error"] and settings_screen["field_error_not_elsewhere"]
+
+
+def test_the_public_listener_shows_the_lock_and_no_edit(settings_screen):
+    assert settings_screen["locked_icon"] == 1 and settings_screen["locked_inputs"] == 0
+
+
+def test_look_rows_write_the_look_keys_and_the_page_reapplies(settings_screen):
+    assert settings_screen["look_written"] == {"theme": {"look.theme": "linear"}, "appearance": {"look.appearance": "dark"},
+                                               "font": {"look.font": "Roboto"}, "language": {"look.language": "ru"}}
+    assert settings_screen["look_reapplied"]
+    assert settings_screen["look_options"]["font"] == ["", "Inter", "Roboto"]
+    assert settings_screen["look_options"]["language"] == ["", "en", "ru"]
+
+
+def test_subscriptions_show_bars_stale_time_and_not_read_yet(settings_screen):
+    assert settings_screen["bars"] == [0.42, 0.17] and settings_screen["not_read"] and settings_screen["fresh_has_no_stale"]
+    assert settings_screen["stale_marked"]
+
+
+def test_providers_view_removes_only_removable_and_adds_with_one_put(settings_screen):
+    assert settings_screen["remove_count"] == 1
+    assert settings_screen["add_puts"] == 1 and settings_screen["add_body"] == {"providers.local2.kind": "local"}
+    assert settings_screen["remove_body"] == ["providers.extra"]
+
+
+def test_roles_view_offers_provider_models_and_shows_the_pick(settings_screen):
+    assert settings_screen["role_picks"]
+    assert settings_screen["role_offers"] == ["extra:m"]       # claude:sonnet is in the list already
+
+
+def test_the_settings_page_reads_the_settings_again_on_each_render(settings_screen):
+    assert settings_screen["rerender_reads"] == 1
+
+
+def test_a_role_instruction_is_saved_with_its_version_and_reset(settings_screen):
+    assert settings_screen["instruction_shown"]
+    assert settings_screen["instruction_put"] == ["/api/roles/worker/instruction", {"version": "v1.abc", "text": "new text"}]
+    assert settings_screen["instruction_del"] == "/api/roles/worker/instruction?version=v1.abc"

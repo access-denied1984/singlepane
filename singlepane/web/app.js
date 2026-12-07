@@ -137,7 +137,7 @@ async function reread() {
   refresh();
 }
 
-const ctx = { el, button, guard, notice, show, back, refresh, state, count };
+const ctx = { el, button, guard, notice, show, back, refresh, state, count, look: { apply: reread, lang: () => lang } };
 for (const screen of [tasks, inbox, queue, history, report, chat, settings]) screen.register(PAGES, ctx);
 
 function offlineCheck() {
