@@ -30,6 +30,15 @@ In the API a key is written in TOML dotted-key syntax: segments joined by `.`, a
   written as references only: `{word}`, `{env:NAME}` or `{file:PATH}`.
 - Every answer, error and event passes through a redaction of the secret values the layers hold.
 
+## `daemon.python`
+
+The interpreter the engine's systemd unit (`singlepane engine install`) runs, and the one a launcher written without an
+interpreter runs. Machine-only. The shipped default is the name `python3`: the first executable of that name on `PATH`
+whose directory is not a virtual environment's `bin` (a `pyvenv.cfg` beside it, or the active `VIRTUAL_ENV`), so removing the
+environment that ran the install does not break the unit or the hooks. A value with a `/` is a path and is used as given. The
+unit also sets `Environment=PYTHONPATH=<clone>`: the engine needs no third-party package, so any Python of the supported
+version imports it. `singlepane doctor` (check `interpreters`) names a launcher or unit file whose interpreter does not exist.
+
 ## Hand edits and `409`
 
 `version` is the sha256 of `engine.toml` as the page read it. The file is still the owner's: editing it by hand is

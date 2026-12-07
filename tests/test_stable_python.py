@@ -1,0 +1,73 @@
+"""The launcher and the systemd unit run an interpreter that is not inside a virtual environment, so removing the
+environment that ran the install does not break them (SP-384)."""
+import os
+import stat
+from pathlib import Path
+
+from singlepane.core import doctor, pathinstall
+from singlepane.engine import daemon, settings
+
+
+def fake_python(directory, venv=False):
+    directory.mkdir(parents=True)
+    exe = directory / "python3"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    if venv:
+        (directory.parent / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    return exe
+
+
+def test_the_default_skips_the_virtual_environments_on_path(tmp_path):
+    venv = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
+    stable = fake_python(tmp_path / "usr" / "bin")
+    path = f"{venv.parent}{os.pathsep}{stable.parent}"
+    assert pathinstall.stable_python("python3", path) == str(stable)
+
+
+def test_an_interpreter_given_in_settings_is_used_as_given(tmp_path):
+    venv = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
+    assert pathinstall.stable_python(str(venv), "/nonexistent") == str(venv)
+
+
+def test_the_launcher_text_names_the_stable_interpreter(tmp_path):
+    venv = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
+    stable = fake_python(tmp_path / "usr" / "bin")
+    text = pathinstall.wrapper_text("/clone", None, path=f"{venv.parent}{os.pathsep}{stable.parent}")
+    assert f"exec {stable} -P -m singlepane" in text and str(venv) not in text
+
+
+def test_the_unit_runs_the_stable_interpreter_and_sets_pythonpath(tmp_path):
+    venv = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
+    stable = fake_python(tmp_path / "usr" / "bin")
+    text = daemon.unit_text(Path("/home/x/machine.toml"), path=f"{venv.parent}{os.pathsep}{stable.parent}", clone=Path("/home/x/sp"))
+    assert f"ExecStart={stable} -m singlepane" in text and str(venv) not in text.split("ExecStart=")[1]
+    assert "Environment=PYTHONPATH=/home/x/sp\n" in text
+
+
+def test_the_unit_uses_the_interpreter_named_in_settings(tmp_path):
+    venv = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
+    text = daemon.unit_text(Path("/m.toml"), python=str(venv), path="/usr/bin", clone=Path("/c"))
+    assert f"ExecStart={venv} -m singlepane" in text
+
+
+def test_the_setting_is_shipped_with_a_default_that_is_a_name():
+    assert settings.load(None, Path("/nonexistent/machine.toml")).value("daemon.python") == "python3"
+
+
+def test_doctor_flags_a_launcher_and_a_unit_whose_interpreter_is_gone(tmp_path):
+    launcher = tmp_path / "bin" / "singlepane"
+    launcher.parent.mkdir()
+    launcher.write_text(pathinstall.wrapper_text("/clone", "/gone/venv/bin/python3"))
+    unit = tmp_path / "singlepane-engine.service"
+    unit.write_text(daemon.unit_text(Path("/m.toml"), python="/gone2/bin/python3", path="/usr/bin", clone=Path("/c")))
+    ok, why = doctor.interpreters([launcher, unit])
+    assert not ok
+    assert str(launcher) in why and "/gone/venv/bin/python3" in why and str(unit) in why and "/gone2/bin/python3" in why
+
+
+def test_doctor_passes_when_the_interpreters_exist(tmp_path):
+    exe = fake_python(tmp_path / "usr" / "bin")
+    launcher = tmp_path / "singlepane"
+    launcher.write_text(pathinstall.wrapper_text("/clone", str(exe)))
+    assert doctor.interpreters([launcher, tmp_path / "absent"]) == (True, "")

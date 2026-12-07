@@ -7,6 +7,7 @@ them. The model check calls the model, so it is cached for an hour while it pass
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -351,10 +352,37 @@ def harness_import():
     return code == 0, "" if code == 0 else f"import singlepane.api fails outside the clone: {out[-200:]}"
 
 
+def interpreters(files=None):
+    """The launcher (`singlepane` on PATH) and the engine's unit run an interpreter that exists: one removed with the
+    virtual environment that ran the install fails every hook, so the file and the missing path are named."""
+    if files is None:
+        from ..engine import daemon
+        found = shutil.which("singlepane")
+        files = [Path(found)] if found else []
+        files.append(daemon.unit_dir() / daemon.UNIT)
+    gone = []
+    for file in files:
+        try:
+            text = Path(file).read_text()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in text.splitlines():
+            if line.startswith("ExecStart="):
+                words = shlex.split(line[len("ExecStart="):].replace("%%", "%"))
+            elif line.startswith("exec "):
+                words = shlex.split(line)[1:]
+            else:
+                continue
+            if words and not os.access(words[0], os.X_OK):
+                gone.append(f"{file}: {words[0]} does not exist")
+    return not gone, "; ".join(gone)
+
+
 def checks(machine, controls_file=None):
     profiles = sorted({pool.profile for pool in machine.pools.values() if pool.profile})
     out = [("singlepane command", True, harness_command),
            ("singlepane import", True, harness_import),
+           ("interpreters", True, interpreters),
            ("owner channel", True, owner_channel(machine.owner_channel)),
            ("model pool", True, lambda: pool_model(machine, datetime.now(timezone.utc))),
            ("webhook route", True, webhook_route),

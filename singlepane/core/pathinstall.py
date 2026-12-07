@@ -74,7 +74,29 @@ def user_site():
     return Path(site.getusersitepackages())
 
 
-def wrapper_text(clone, python, command="singlepane"):
+def in_virtualenv(directory):
+    """True when `directory` is the `bin` of a virtual environment (`pyvenv.cfg` beside it, or the active `VIRTUAL_ENV`)."""
+    directory = Path(directory)
+    active = os.environ.get("VIRTUAL_ENV")
+    return (directory.parent / "pyvenv.cfg").is_file() or bool(active and directory.parent == Path(active))
+
+
+def stable_python(name="python3", path=None):
+    """The interpreter the launcher and the unit run: `name` as given when it is a path (the owner chose it), else the
+    first executable of that name on `path` (default `PATH`) outside a virtual environment, so removing the environment
+    that ran the install does not take it away. With none on `path`, the base interpreter of this one."""
+    if os.sep in str(name):
+        return str(name)
+    for directory in (os.environ.get("PATH", "") if path is None else path).split(os.pathsep):
+        found = Path(directory or ".") / name
+        if directory and found.is_file() and os.access(found, os.X_OK) and not in_virtualenv(directory):
+            return str(found)
+    return getattr(sys, "_base_executable", None) or sys.executable
+
+
+def wrapper_text(clone, python=None, command="singlepane", path=None):
+    """`python` None: the stable interpreter (`stable_python`); a given one is used as given."""
+    python = python or stable_python(path=path)
     return ("#!/bin/sh\n"
             f"PYTHONPATH={shlex.quote(str(clone))}${{PYTHONPATH:+:$PYTHONPATH}} export PYTHONPATH\n"
             f"{ENV_PROG}={command} export {ENV_PROG}\n"

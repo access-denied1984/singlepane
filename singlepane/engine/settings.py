@@ -226,6 +226,7 @@ SPEC = Table({
     }),
     "daemon": Table({
         "poll_interval": Leaf("int", minimum=1),        # seconds between two reads of the trackers and code hosts
+        "python": Leaf("str", machine=True, description="The interpreter the engine's systemd unit runs: a path is used as given; a name (the default `python3`) is the first one on PATH outside a virtual environment."),
         "quiet_poll_interval": Leaf("int", minimum=1),  # seconds before a task whose facts did not change is read again (poll_interval while they change)
         "http_cache_entries": Leaf("int", minimum=1),   # GitHub answers kept with their ETag for conditional reads (the least recently used one is dropped)
         "rate_reserve": Leaf("int", minimum=0),         # GitHub requests left under which the poll stops reading until the reset time (writes go on)

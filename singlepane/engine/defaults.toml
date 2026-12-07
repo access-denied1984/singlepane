@@ -53,6 +53,7 @@ workflow_order = ["pr comments", "task", "pr review"]   # the workflows in the o
 
 # The daemon (`singlepane engine daemon`): what it reads and when. Seconds.
 [daemon]
+python = "python3"               # the unit's interpreter: a name = the first on PATH outside a virtual environment (it outlives the one that ran the install); a path is used as given
 poll_interval = 60               # the trackers and code hosts are read; a task whose facts changed is woken
 quiet_poll_interval = 300        # a task whose facts did not change at the last read is read again only this often (a change is followed at `poll_interval`)
 http_cache_entries = 2000        # GitHub answers kept with their ETag: a repeated read is conditional and a 304 costs no rate limit
