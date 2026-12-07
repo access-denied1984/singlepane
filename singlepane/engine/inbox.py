@@ -11,6 +11,7 @@ and the `on` routes `<step>: <result>`. An answer is one journal entry the repla
 """
 import fcntl
 import json
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from .decide import PER, begun, current_round, last_ended
 from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY, STOP
 from .journal import NOTICES, Journal
 from .store import NOT_READ
+from .agent import FAILED
 
 
 class AnswerError(Exception):
@@ -32,6 +34,23 @@ class BadOption(AnswerError):
     def __init__(self, message, options):
         super().__init__(message)
         self.options = options
+
+
+@dataclass(frozen=True)
+class Option:
+    id: str
+    label: str
+    detail: str = ""
+    recommended: bool = False
+
+
+@dataclass(frozen=True)
+class Question:
+    """What a role's `ask_owner` data holds, validated: the decision asked, what is and is not done, and the options."""
+    text: str
+    done: tuple[str, ...]
+    not_done: tuple[str, ...]
+    options: tuple[Option, ...]
 
 
 @dataclass(frozen=True)
@@ -49,6 +68,60 @@ class Item:
     author: str = ""            # a mention: who wrote it
     text: str = ""              # a mention: what it says
     url: str = ""               # a mention: where to read it
+    question: Question | None = None    # a role's structured question, when its data holds a valid one
+    recommended: str | None = None      # the option (a role's option id, or a key of the settings' ask) to show first
+
+
+def _bounded(value, longest):
+    return isinstance(value, str) and 0 < len(value) <= longest
+
+
+def _lines(value, longest):
+    """The tuple of lines of a `done` / `not_done` value (absent: none), or None when it is no list of bounded texts."""
+    if value is None:
+        return ()
+    return tuple(value) if isinstance(value, list) and all(_bounded(line, longest) for line in value) else None
+
+
+def question_of(loaded, data):
+    """The `Question` that a role's `ask_owner` data holds (C3), or None when it holds no valid one: the bounds are the `inbox.*` settings."""
+    if not isinstance(data, dict):
+        return None
+    done, not_done = _lines(data.get("done"), line_max := loaded.value("inbox.line_max")), _lines(data.get("not_done"), line_max)
+    raw = data.get("options")
+    if not (_bounded(data.get("question"), loaded.value("inbox.question_max")) and done is not None and not_done is not None
+            and isinstance(raw, list) and 1 <= len(raw) <= loaded.value("inbox.options_max")):
+        return None
+    options = []
+    for one in raw:
+        if not isinstance(one, dict):
+            return None
+        detail, recommended = one.get("detail", ""), one.get("recommended", False)
+        if not (isinstance(one.get("id"), str) and re.fullmatch(loaded.value("inbox.option_id"), one["id"])
+                and _bounded(one.get("label"), loaded.value("inbox.label_max"))
+                and isinstance(detail, str) and len(detail) <= loaded.value("inbox.detail_max") and isinstance(recommended, bool)):
+            return None
+        options.append(Option(one["id"], one["label"], detail, recommended))
+    if len({o.id for o in options}) != len(options) or sum(o.recommended for o in options) > 1:
+        return None
+    return Question(data["question"], done, not_done, tuple(options))
+
+
+def asked_question(loaded, entries, asked):
+    """The structured question behind the open ask `asked` (`{asked: <step>}` with no options of the settings), or None: the ask shows as
+    today. It is that of the latest entry of the step before the ask in the round, written by a role with a result nothing passes; None
+    when that data holds no valid question, or an entry of the step came after the ask."""
+    if asked is None or asked.get("options"):
+        return None
+    step = asked["asked"]
+    at = next((i for i in range(len(entries) - 1, -1, -1) if entries[i] is asked or entries[i] == asked), None)
+    if at is None or any(e.get("step") == step for e in entries[at + 1:]):
+        return None
+    start = last_ended(entries) + 1
+    entry = next((e for e in reversed(entries[start:at]) if e.get("step") == step), None)
+    if entry is None or entry.get("source") != "role" or entry.get("result") in (FAILED, *loaded.value(f"roles.{step}.passes", [])):
+        return None
+    return question_of(loaded, entry.get("data"))
 
 
 def workflow_of(engine, ref):
@@ -176,24 +249,34 @@ def journal_of(engine, ref):
     return Journal(ref.repository, ref.name(), engine.state)
 
 
+def recommended_of(workflow, asked, question):
+    """What the owner is pointed to: the option a role's question recommends, else the `recommended` of the settings' ask."""
+    if question is not None:
+        return next((o.id for o in question.options if o.recommended), None)
+    route = workflow.on.get(asked["asked"])
+    return route.get("recommended") if isinstance(route, dict) else None
+
+
 def item_of(engine, ref, entries, read=None):
     """The entry of an open question; with `read` (see `facts_of`) nothing is read from the tracker or the code host."""
     asked = open_ask(entries)
     if asked is None:
         return None
+    question = asked_question(engine.loaded, entries, asked)
+    more = {"question": question, "recommended": recommended_of(workflow_of(engine, ref), asked, question)}
     if refs.idle(engine.loaded, engine.repository, ref, entries):       # not stepped: nothing is read from the code host for it
         return Item(ref.text(), ref.id, ref.name(), asked["asked"], options_of(engine, ref, asked), None,
-                    asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
+                    asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref), **more)
     facts, pr = facts_of(engine, ref, entries, read)
     if facts is None:
         return Item(ref.text(), ref.id, f"{ref.name()} ({NOT_READ})", asked["asked"], options_of(engine, ref, asked), None,
-                    asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref))
+                    asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref), **more)
     if facts.closed:
         return None
     return Item(ref.text(), ref.id, facts.title, asked["asked"],
                 options_of(engine, ref, asked), pr.url if pr else None, asked.get("shows") or last_output(engine, entries),
                 asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref),
-                *((facts.mention.author, facts.mention.body, facts.mention.url) if facts.mention else ()))
+                *((facts.mention.author, facts.mention.body, facts.mention.url) if facts.mention else ()), **more)
 
 
 def find(engine, ref, read=None):
@@ -282,9 +365,9 @@ def stale_fact(engine, ref, asked, entries):
                  if (asked.get(fact) if fact in ("head", "commit") else asked["per"][fact]) != value), None)
 
 
-def answer_qid(engine, qid, option, text=None):
-    """The one path of an answer (API, bot, CLI): under the task's step lock, the answer is recorded only when `qid` is still
-    the open question, then the daemon is woken. `AnswerError("already answered")` when it is not."""
+def under_question(engine, qid, write):
+    """The one path of an answer: under the task's step lock, `write(ref, entries)` runs only when `qid` is still the open question and
+    its facts are still the ones it recorded, then the daemon is woken. `AnswerError("already answered")` when `qid` is not open."""
     from . import daemon        # the daemon imports this module
     reference, _, _ = qid.rpartition("@")
     try:
@@ -300,8 +383,33 @@ def answer_qid(engine, qid, option, text=None):
         entries = journal.read()
         if (changed := stale_fact(engine, ref, open_ask(entries), entries)) is not None:
             raise AnswerError(f"stale: {changed} changed")
-        record(engine, ref, option, text)
+        write(ref, entries)
     daemon.wake(engine.state, ref.text())
+
+
+def answer_qid(engine, qid, option, text=None):
+    """The one path of an answer (API, bot, CLI): recorded only when `qid` is still the open question (see `under_question`)."""
+    under_question(engine, qid, lambda ref, entries: record(engine, ref, option, text))
+
+
+def record_choice(engine, qid, option_id, text):
+    """The answer to a role's structured question (the `answer_qid` path): the option `option_id`, or the owner's own `text`, goes to the
+    role as a retry of its step with the choice as data. `BadOption` when `option_id` is none of the question's options."""
+    def write(ref, entries):
+        asked = open_ask(entries)
+        question = asked_question(engine.loaded, entries, asked)
+        if question is None:
+            raise AnswerError(f"{asked['asked']!r} holds no question with options")
+        chosen = next((o for o in question.options if o.id == option_id), None) if option_id is not None else None
+        if option_id is not None and chosen is None:
+            ids = [o.id for o in question.options]
+            raise BadOption(f"{option_id!r} is not an option of the question (options: {', '.join(ids)})", ids)
+        if chosen is None and not text:
+            raise AnswerError("an answer needs an option or a text")
+        data = {**({"option": chosen.id, "label": chosen.label} if chosen else {}), **({"text": text} if text else {})}
+        step = step_of(asked)
+        journal_of(engine, ref).append({"step": step, "result": RETRY, "action": RETRY, "head": asked.get("head"), "source": "owner", "data": data})
+    under_question(engine, qid, write)
 
 
 def answer(engine, ref, option, text=None):

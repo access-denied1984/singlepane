@@ -151,19 +151,34 @@ def get_queue(server, query, headers, body):
 
 
 def post_answer(server, query, headers, body):
-    """`POST /api/answer {qid, option, text?}`: the owner's answer through `inbox.answer_qid` (C5)."""
+    """`POST /api/answer {qid, option, text?}`: an option of the question (the settings', or an action); `{qid, choice: {option?, text?}}`:
+    the choice of an option of a role's structured question, or the owner's own text. Exactly one of `option` and `choice`.
+    409 with the reason when it is refused (`already answered`, a bad option, stale)."""
     try:
         given = json.loads(body or b"{}")
-        qid, option, text = given["qid"], given["option"], given.get("text")
-        if not (isinstance(qid, str) and isinstance(option, str) and (text is None or isinstance(text, str))):
+        qid, text = given["qid"], given.get("text")
+        if ("choice" in given) == ("option" in given):
+            raise TypeError
+        if "choice" in given:
+            choice = given["choice"]
+            option, text = choice.get("option"), choice.get("text")
+            if not isinstance(choice, dict) or set(choice) - {"option", "text"} or "text" in given:
+                raise TypeError
+        else:
+            choice, option = None, given["option"]
+        if not (isinstance(qid, str) and (isinstance(option, str) or choice is not None and option is None)
+                and (text is None or isinstance(text, str))):
             raise TypeError
         engine, _ = locate(server, qid.rpartition("@")[0])
     except UnknownRepository as error:
         return 404, {"error": str(error)}
     except (ValueError, KeyError, TypeError, AttributeError):
-        return 400, {"error": "expected {qid, option, text?}"}
+        return 400, {"error": "expected {qid, option, text?} or {qid, choice: {option?, text?}}"}
     try:
-        inbox.answer_qid(engine, qid, option, text)
+        if choice is not None:
+            inbox.record_choice(engine, qid, option, text)
+        else:
+            inbox.answer_qid(engine, qid, option, text)
     except inbox.BadOption as error:
         return 409, {"error": str(error), "options": error.options}
     except inbox.AnswerError as error:

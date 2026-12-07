@@ -74,6 +74,7 @@ def _text(machine=False, enum=()):
     return Leaf("str", machine, enum)
 
 
+MESSAGE_MAX = 4096          # characters of one Telegram message
 EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
 PR_COMMENTS_ON = ("engine", "mine")
@@ -220,7 +221,10 @@ SPEC = Table({
         }),
     })),
     "models": Table({"banned": Leaf("list", empty=True)}),          # provider:model never used
-    "inbox": Table({"actions": Leaf("list", empty=True), "answer_wait": Leaf("int", minimum=1)}),         # what the owner may do with every inbox entry
+    "inbox": Table({"actions": Leaf("list", empty=True), "answer_wait": Leaf("int", minimum=1),         # what the owner may do with every inbox entry
+                    "option_id": Leaf("str", description="The pattern (a regular expression, matched whole) an option id of a role's structured question must match."),
+                    "options_max": Leaf("int", minimum=1), "question_max": Leaf("int", minimum=1), "label_max": Leaf("int", minimum=1),
+                    "detail_max": Leaf("int", minimum=1), "line_max": Leaf("int", minimum=1)}),     # structured questions: most options, and longest texts (characters)
     "queue": Table({
         "parallel": Leaf("int", minimum=1),
         "mode": _text(enum=("always", "schedule", "pause")),
@@ -418,10 +422,12 @@ def _leaf_problem(leaf, value):
     elif leaf.kind == "on":
         if isinstance(value, str) and value:
             return None
-        ask = value.get("ask") if isinstance(value, dict) and set(value) == {"ask"} else None
+        ask = value.get("ask") if isinstance(value, dict) and set(value) <= {"ask", "recommended"} else None
         if not (isinstance(ask, dict) and ask and all(isinstance(key, str) and isinstance(target, str) and target
                                                       for key, target in ask.items())):
-            return "must be a step name or {ask = {option = step}}"
+            return "must be a step name or {ask = {option = step}, recommended = option}"
+        if "recommended" in value and not (isinstance(value["recommended"], str) and value["recommended"]):
+            return "recommended must be the name of an option of ask"
     return None
 
 
@@ -484,7 +490,8 @@ def schema():
         return {"oneOf": [{"type": "string", "minLength": 1},
                           {"type": "object", "required": ["ask"], "additionalProperties": False,
                            "properties": {"ask": {"type": "object", "minProperties": 1,
-                                                  "additionalProperties": {"type": "string", "minLength": 1}}}}]}
+                                                  "additionalProperties": {"type": "string", "minLength": 1}},
+                                          "recommended": {"type": "string", "minLength": 1}}}]}
 
     def node(item):
         if isinstance(item, Leaf):
@@ -717,6 +724,7 @@ class Settings:
         self.check_ports()
         self.check_chat_send()
         self.check_adapters()
+        self.check_question_bounds()
         from . import refs      # refs reads settings
         for repository in ["", *self.names("repositories")]:
             refs.prefixes(self, repository)
@@ -743,6 +751,17 @@ class Settings:
                    for name in parts[3:4]}
             for workflow in [*self.names("workflows"), *sorted(own - set(self.names("workflows")))]:
                 self.check_workflow(workflow, repository, roles, STEPS)
+
+    def check_question_bounds(self):
+        """The inbox's structured question: `inbox.option_id` is a regular expression, and the largest message a question can make
+        (the question and every option's label and detail) stays within the 4096 characters of a Telegram message."""
+        try:
+            re.compile(self.value("inbox.option_id"))
+        except re.error as error:
+            self.fail("inbox.option_id", f"is not a regular expression ({error})")
+        largest = self.value("inbox.question_max") + self.value("inbox.options_max") * (self.value("inbox.label_max") + self.value("inbox.detail_max"))
+        if largest > MESSAGE_MAX:
+            self.fail("inbox.question_max", f"with inbox.options_max, label_max and detail_max allows a message of {largest} characters, over the {MESSAGE_MAX} of one")
 
     def check_adapters(self):
         """A repository's `tracker` or `code_host` of the form `process:<name>` names an adapter that has a `command`."""
@@ -788,6 +807,8 @@ class Settings:
                 continue
             if colon and step not in steps:
                 fail(path, f"names {step!r}, which is not in the steps of {workflow}")
+            if isinstance(value, dict) and "recommended" in value and value["recommended"] not in value["ask"]:
+                fail(path, f"recommended {value['recommended']!r} is not an option of its ask (options: {', '.join(value['ask'])})")
             targets = value["ask"].values() if isinstance(value, dict) else [value]
             for target in targets:
                 if target != END and target not in steps and target not in routable():

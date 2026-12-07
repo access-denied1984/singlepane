@@ -159,3 +159,14 @@ def test_providers_api(tmp_path, monkeypatch):
     assert by["codex"]["reading"] is None
     old = providers_server(tmp_path, monkeypatch, [reading(now - timedelta(hours=1))])
     assert {p["name"]: p for p in api.ROUTES[("GET", "/api/providers")](old, {}, {}, b"")[1]}["claude"]["reading"]["stale"] is True
+
+
+def test_item_json_carries_question_and_recommended():
+    found = Item("a/b#5", "5", "t", "worker", ["done"], None, "", "abc")
+    shown = api_json.item(found, "a/b#5@7")
+    assert shown["question"] is None and shown["recommended"] is None
+    asked = inbox.question_of(LOADED, {"question": "Who?", "options": [{"id": "x", "label": "Me", "recommended": True}, {"id": "y", "label": "You", "detail": "d"}]})
+    shown = api_json.item(Item("a/b#5", "5", "t", "worker", ["done"], None, "", "abc", question=asked, recommended="x"), "a/b#5@7")
+    assert shown["recommended"] == "x"
+    assert shown["question"] == {"text": "Who?", "done": [], "not_done": [], "options": [
+        {"id": "x", "label": "Me", "detail": "", "recommended": True}, {"id": "y", "label": "You", "detail": "d", "recommended": False}]}
