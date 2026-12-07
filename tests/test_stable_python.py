@@ -82,3 +82,18 @@ def test_a_version_venv_is_built_from_the_stable_interpreter_not_the_installing_
     assert "-m venv" in log.read_text()
     launcher = (tmp_path / "share" / "versions" / commit / "bin" / "singlepane").read_text()
     assert str(tmp_path / "share" / "versions" / commit / "venv" / "bin" / "python") in launcher
+
+
+def test_the_setting_reaches_the_version_venv_build(tmp_path):
+    import sys
+    from singlepane.core import versions
+    log = tmp_path / "chosen.log"
+    chosen = tmp_path / "opt" / "py" / "bin" / "python3"
+    chosen.parent.mkdir(parents=True)
+    chosen.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexec {sys.executable} "$@"\n')
+    chosen.chmod(0o755)
+    machine = tmp_path / "machine.toml"
+    (tmp_path / "engine.toml").write_text(f'[daemon]\npython = "{chosen}"\n')
+    repo = Path(__file__).resolve().parents[1]
+    versions.install(repo, tmp_path / "share", tmp_path / "bin", "singlepane", sites=[], config=machine)
+    assert "-m venv" in log.read_text()

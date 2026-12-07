@@ -182,14 +182,24 @@ def adapter_sites(python, root):
     return [site for site in json.loads(done.stdout) if Path(site).is_dir()]
 
 
-def install(clone, root, bin_dir, command, python=None, sites=None, venv_python=None):
+def configured_python(config=None):
+    """The `daemon.python` setting of this machine, or None when the settings cannot be read."""
+    from ..engine import settings
+    try:
+        return settings.load(None, config).value("daemon.python")
+    except (settings.SettingsError, OSError):
+        return None
+
+
+def install(clone, root, bin_dir, command, python=None, sites=None, venv_python=None, config=None):
     """Installs the tree of `clone`'s HEAD as a version beside the others and records it as `next`; the command keeps
     running from what it ran from. Returns the commit. A version that already exists is left as it is. `python` is the
-    installing interpreter, whose site directories the version keeps seeing; the venv is built from `venv_python` (the
-    stable interpreter, `pathinstall.stable_python`), so it does not hang on the environment that ran the install."""
+    installing interpreter, whose site directories the version keeps seeing; the venv is built from `venv_python`, else
+    from the `daemon.python` setting of the machine file `config` (`pathinstall.stable_python`), so it does not hang on
+    the environment that ran the install."""
     from . import pathinstall
     root, python = Path(root), python or sys.executable
-    venv_python = venv_python or pathinstall.stable_python()
+    venv_python = venv_python or pathinstall.stable_python(configured_python(config) or "python3")
     sites = adapter_sites(python, root) if sites is None else [str(site) for site in sites]
     commit = _git(clone, "rev-parse", "HEAD").strip()
     target = version_dir(root, commit)
@@ -355,19 +365,19 @@ def apply_pending(projects, state_dir_of, apply, root=None, own_lock_fd=None, sw
     return wanted
 
 
-def install_after_merge(repo, root=None, python=None):
+def install_after_merge(repo, root=None, python=None, config=None):
     """After a merge into `repo`: when it is the clone singlepane is installed from, the next version is installed
     beside the running one. Returns the commit installed, or None when `repo` is not that clone."""
     root = Path(root or default_root())
     found = layout(root)
     if found is None or Path(found["source"]).resolve() != Path(repo).resolve():
         return None
-    return install(repo, root, found["bin_dir"], found["command"], python)
+    return install(repo, root, found["bin_dir"], found["command"], python, config=config)
 
 
-def after_merge(repo, projects, state_dir_of, apply, root=None, python=None, **idle_args):
+def after_merge(repo, projects, state_dir_of, apply, root=None, python=None, config=None, **idle_args):
     """`install_after_merge`, and the switch to the new version at once when `apply` allows and singlepane is idle."""
-    commit = install_after_merge(repo, root, python)
+    commit = install_after_merge(repo, root, python, config)
     if commit:
         apply_pending(projects, state_dir_of, apply, root, **idle_args)
     return commit

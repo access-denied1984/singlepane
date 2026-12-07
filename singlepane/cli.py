@@ -1794,14 +1794,14 @@ HERMES_HOOKS = Path.home() / ".hermes" / "hooks"             # the default profi
 GATEWAY_HOOKS_DIR = Path(__file__).resolve().parent.parent / "gateway_hooks"
 
 
-def install_version(source, command):
+def install_version(source, command, config=None):
     """Installs the HEAD of `source` as a version of singlepane (`core/versions.py`). Nothing runs from an older
     version on the first install, so the new one becomes current at once; later it waits for the tick (or `update`).
     The command, the `.pth` file naming `current` and the paths that follow it are put in place. Returns
     `(commit, switched, first)`."""
     root = versions.default_root()
     first = versions.current(root) is None
-    commit = versions.install(source, root, pathinstall.user_bin(), command)
+    commit = versions.install(source, root, pathinstall.user_bin(), command, config=config)
     if first:
         versions.switch(root, commit, pathinstall.user_bin(), command)
     if versions.current(root):
@@ -1834,7 +1834,7 @@ def run_install(args):
                 print(f"{command}: pip uninstall {name} failed:\n{gone.stderr[-500:]}", file=sys.stderr)
                 return 1
     try:
-        commit, first, root = install_version(source, command)
+        commit, first, root = install_version(source, command, getattr(args, "config", None))
     except (OSError, subprocess.SubprocessError) as error:
         print(f"{command}: version not installed: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
         return 1
@@ -1865,7 +1865,7 @@ def run_update(args, machine):
         return 1
     command = command_names.invoked()
     try:
-        commit, first, root = install_version(clone, command)
+        commit, first, root = install_version(clone, command, getattr(args, "config", None))
     except (OSError, subprocess.SubprocessError) as error:
         print(f"{command}: version not installed: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
         return 1
