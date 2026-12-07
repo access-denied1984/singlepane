@@ -322,7 +322,7 @@ def test_old_answer_path_unchanged(tmp_path):
 def test_api_answers_a_notice_of_journal_zero(tmp_path):
     state = tmp_path / "notices"
     Journal(REPOSITORY, "0", state).append({"asked": "daemon: cannot update", "options": {}, "reason": "dirty", "source": "daemon"})
-    engine = SimpleNamespace(repository=REPOSITORY, state=state, loaded=None)
+    engine = SimpleNamespace(repository=REPOSITORY, state=state, loaded=fakes.LOADED)
     qid = f"{REPOSITORY}#0@0"
     assert post(engine, {"qid": qid, "option": "seen"}) == (200, {"ok": True})
     assert Journal(REPOSITORY, "0", state).read()[-1]["result"] == "seen"
