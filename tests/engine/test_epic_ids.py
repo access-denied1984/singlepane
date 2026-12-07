@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 import pytest
 
 from singlepane.engine import guard, ports, refs, run, works_on
-from singlepane.engine.decide import Step
+from singlepane.engine.decisions import Step
 from singlepane.engine.ports import Epic, QueueEntry, Task, subject_id
 from singlepane.engine.refs import Ref
 from singlepane.engine.settings import SettingsError

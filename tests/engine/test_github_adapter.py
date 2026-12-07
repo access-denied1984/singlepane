@@ -941,3 +941,17 @@ def test_task_labels_and_created():
     assert task.labels == ("status/ready", "bug") and task.created == "2026-11-01T10:00:00Z"
     bare = github.task_of({"number": 5, "state": "open", "labels": []}, 5, "status/")
     assert bare.labels == () and bare.created == ""
+
+
+def test_task_of_reads_the_summaries():
+    rows = {row["number"]: row for row in fixture("rows_with_summaries") if "pull_request" not in row}
+    blocked = {**rows[45], "issue_dependencies_summary": {**rows[45]["issue_dependencies_summary"], "blocked_by": 1}}
+    task = github.task_of(blocked, 45, "status/")
+    assert (task.open_blockers, task.blockers_total, task.subtasks) == (1, 1, 0)
+    assert github.task_of(rows[37], 37, "status/").subtasks == 3
+
+
+def test_task_of_without_summaries_gives_none():
+    row = {k: v for k, v in fixture("rows_with_summaries")[-1].items() if k not in ("issue_dependencies_summary", "sub_issues_summary", "pull_request")}
+    task = github.task_of(row, row["number"], "status/")
+    assert (task.open_blockers, task.blockers_total, task.subtasks) == (None, None, None)
