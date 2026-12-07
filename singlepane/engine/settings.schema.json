@@ -989,6 +989,11 @@
           "type": "integer",
           "minimum": 1
         },
+        "python": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The interpreter the engine's systemd unit runs: a path is used as given; a name (the default `python3`) is the first one on PATH outside a virtual environment."
+        },
         "quiet_poll_interval": {
           "type": "integer",
           "minimum": 1
