@@ -42,7 +42,7 @@ from .ports import Facts, blocked_reason
 from .rounds import NOTHING, begun, last_ended
 from .settings import END
 from .agent import FAILED
-from .vocabulary import CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, fact_list, own
+from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, fact_list, own
 
 def waits_of(found, repository, name):
     """The `waits` of a workflow: the settings' table, without the entries that wait for comment threads when the repository's
@@ -64,16 +64,110 @@ class Workflow:
     steps: tuple
     on: dict = field(default_factory=dict)
     per: dict = field(default_factory=dict)         # fact (a key of PER) -> the steps whose result counts only for the value it had then
-    again_when: str = ""                            # a key of PER: a round ended on another value of it starts again
+    again_on: str = ""                              # the setting `again_when`, a key of PER: a round ended on another value of it starts again
     starts_when: str = ""                           # a Facts attribute that must be truthy to start a round
     waits: dict = field(default_factory=dict)       # step -> the Facts attributes it waits for: the step waits while one of them is truthy
     rounds: dict = field(default_factory=dict)      # step -> how many runs before the owner is asked (roles' rounds, workflow limits)
     passes: dict = field(default_factory=dict)      # step -> the results that pass
     conflict_rounds: int = 5                        # base conflicts resolved in a row before the owner is asked (`base conflict: round limit`)
     specs: dict = field(default_factory=lambda: dict(ENGINE_OWN))   # step -> its StepSpec (what it can do); decide reads nothing else
+    registry: dict = field(default_factory=dict)    # every step the registry knows (not only the listed): for a node the list does not name
+    roles: frozenset = frozenset()                  # the names of the settings' roles
 
     def spec(self, step):
         return self.specs.get(step, ROLE)
+
+    def _known(self, node):
+        return self.specs.get(node) or self.registry.get(node)
+
+    # ---- the `Flow` facade (flow.py)
+
+    def decisions(self, facts, entries):
+        return [decide(self, facts, entries)]
+
+    def round_of(self, facts, entries):
+        return current_round(self, facts, entries)
+
+    def node_kind(self, node):
+        known = self._known(node)
+        if known is not None:
+            return known.kind
+        return "role" if node in self.roles or node in self.steps else None
+
+    def role_of_node(self, node):
+        return node if self.node_kind(node) == "role" else ""
+
+    def per_facts(self):
+        return tuple(self.per)
+
+    def per_of(self, node):
+        return tuple(fact for fact, listed in self.per.items() if node in listed)
+
+    def per_first(self, fact):
+        return next(iter(self.per.get(fact, ())), "")
+
+    def approver_of(self, node):
+        ask = getattr(self._known(node), "approved_by", "")
+        return ask if ask in self.steps else ""
+
+    def approves(self, node):
+        return getattr(self._known(node), "approves", "head")
+
+    def consumes(self, node):
+        return getattr(self._known(node), "consumes", "")
+
+    def auto_yes(self, node):
+        return getattr(self._known(node), "auto_yes", "")
+
+    def tags(self, node):
+        return frozenset()
+
+    def own_options(self, node, asked):
+        """What the question itself offers: the recorded ask's options, else the step's passes and routes of the settings."""
+        if asked.get("options"):
+            return list(asked["options"])
+        found = sorted(self.passes.get(node, ()))
+        prefix = f"{node}: "
+        found += [key[len(prefix):] for key in self.on if key.startswith(prefix) and not key.endswith(LIMIT) and not isinstance(self.on[key], dict)]   # an ask is a question of its own, not an answer
+        return list(dict.fromkeys(found))
+
+    def retryable(self, node):
+        return node in self.steps
+
+    def repinnable(self):
+        return False
+
+    def reads(self, fact):
+        return any(fact in fact_list(named) for named in self.waits.values()) \
+            or any(getattr(self._known(node), "wait_while", "") == fact for node in self.steps)
+
+    def wakes(self, facts):
+        return ()
+
+    def needs_host(self):
+        return tuple(dict.fromkeys(method for node in self.steps for method in getattr(self._known(node), "needs_host", ())))
+
+    def again_when(self):
+        return self.again_on
+
+    def on_end(self):
+        return own(CLEANUP)
+
+    def waiting(self, decision):
+        return waiting(self, decision)
+
+    def waits_on_fact(self, decision):
+        """Whether `decision` is a wait for the fact a step's `wait_while` names (`<step>: <fact>`)."""
+        if not isinstance(decision, Wait):
+            return False
+        step, _, fact = decision.step.partition(": ")
+        return bool(fact) and self.spec(step).wait_while == fact
+
+    def replies(self):
+        return any(spec.consumes == "replies" for spec in self.specs.values())
+
+    def active_tokens(self, facts, entries):
+        return [""]
 
     @classmethod
     def from_settings(cls, found, name, specs, repository=None):
@@ -89,7 +183,7 @@ class Workflow:
         per = {fact: tuple(step for step in steps_listed if step in steps) for fact, steps_listed in value("per", {}).items()}
         kept = {**ENGINE_OWN, **{step: specs[step] for step in steps if step in specs}}
         return cls(name, steps, on, per, value("again_when", ""), value("starts_when", ""), waits_of(found, repository, name), rounds, passes,
-                   value("conflict_rounds", 5), kept)
+                   value("conflict_rounds", 5), kept, dict(specs), frozenset(roles))
 
 
 class _Replay:
@@ -217,11 +311,11 @@ def current_round(workflow, facts, journal):
     """`(the entries of the round now, the End when no round is to start)`: after an `ended` a workflow with `again_when` starts
     a new round only when that fact is not the value the last round worked on; `starts_when` gates the start of a round only."""
     last = last_ended(journal)
-    ended = journal[last] if last >= 0 and workflow.again_when else None
+    ended = journal[last] if last >= 0 and workflow.again_on else None
     entries = journal[last + 1:] if ended else journal
     if begun(entries):
         return entries, None
-    if ended and ended.get("again") == PER[workflow.again_when](facts, entries):
+    if ended and ended.get("again") == PER[workflow.again_on](facts, entries):
         return entries, End(ended["ended"])
     if workflow.starts_when and not getattr(facts, workflow.starts_when):
         return entries, End(ended["ended"] if ended else NOTHING)

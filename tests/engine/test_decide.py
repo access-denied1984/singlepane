@@ -441,7 +441,7 @@ def test_a_commit_that_moved_sends_the_workflow_back_to_the_first_step_under_per
     assert decide(flow, facts(commit="c2"), journal) == Step("b")
 
 
-ROUND = dict(again_when="head", per={"head": ("a",)})
+ROUND = dict(again_on="head", per={"head": ("a",)})
 
 
 def test_a_new_round_starts_when_the_head_it_worked_on_is_not_the_head_now():
