@@ -381,6 +381,20 @@
         }
       }
     },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reading_interval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "readings_keep": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
     "telegram": {
       "type": "object",
       "additionalProperties": false,
