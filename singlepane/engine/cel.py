@@ -1,4 +1,4 @@
-"""The condition language (a restricted CEL subset): the parser. Pure; the evaluator is a later task."""
+"""The condition language (a restricted CEL subset): the parser, the type checker and the evaluator. Pure."""
 from dataclasses import dataclass, field
 
 MAX_CHARS, MAX_DEPTH = 1000, 12
@@ -240,7 +240,6 @@ def parse(text):
     return expr
 
 
-
 @dataclass(frozen=True)
 class Sig:
     type: str
@@ -328,8 +327,6 @@ def _check(expr, scope, guarded):
         return Sig("list<string>")
     if isinstance(expr, Name):
         sig = scope.name(expr.parts)
-        if sig is None and expr.parts[0] == "data" and len(expr.parts) > 1:
-            sig = Sig("any", nullable=True)
         if sig is None:
             _fail(expr, f"unknown name {'.'.join(expr.parts)}")
         return sig

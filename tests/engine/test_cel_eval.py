@@ -155,7 +155,7 @@ def test_top_type_must_be_bool():
     bad("'x'", "bool")
     bad("xs", "bool")
     assert chk("n", want="int").type == "int"
-    assert chk("n + 0".replace(" + 0", ""), want=None).type == "int"
+    assert chk("n", want=None).type == "int"
     assert chk("b").type == "bool"
     with pytest.raises(CelError):
         chk("b", want="int")
@@ -165,3 +165,13 @@ def test_error_offset_points_at_the_node():
     with pytest.raises(CelError) as e:
         chk("b && 'a' < 1")
     assert e.value.at == 5
+
+
+def test_data_is_unknown_when_the_scope_does_not_supply_it():
+    class NoData(Scope):
+        def name(self, parts):
+            return None if parts[0] == "data" else super().name(parts)
+
+    with pytest.raises(CelError) as e:
+        check(parse("data.tail == 'x'"), NoData(), "bool")
+    assert "unknown name data.tail" in str(e.value)
