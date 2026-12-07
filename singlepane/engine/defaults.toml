@@ -105,6 +105,15 @@ public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skil
 enabled = false                                     # the daemon turns the Funnel on at start; false: it turns it off
 port = 8443                                         # the https port of the Funnel
 
+# The look of the page (`GET /api/look`). Not under `web`: `web` is read-only from the public listener, the look is meant to be changed from the phone.
+[look]
+theme = "telegram"                                  # a shipped theme (telegram, linear, github) or a file name in <machine folder>/themes/
+appearance = "system"                               # system | light | dark
+font = ""                                           # "" = the theme's; else one of `fonts`
+fonts = ["Inter", "Roboto", "Golos Text", "IBM Plex Sans", "Manrope"]   # the fonts the page ships
+language = ""                                       # "" = the client's language when a strings table exists, else en
+mode = "auto"                                       # auto | ios | md: Ionic's look; a change reloads the page
+
 # GitHub webhooks (`singlepane engine webhook on <repository>`): deliveries arrive at `POST /api/hooks/github` of the public listener.
 [webhooks]
 secret_file = "~/.local/state/singlepane/webhook.secret"   # signs the deliveries (HMAC-SHA256); created (mode 0600) the first time it is needed. Machine layer only.
