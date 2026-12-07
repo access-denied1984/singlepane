@@ -281,6 +281,30 @@ def test_the_queue_is_the_open_tasks_in_the_queue_status_as_task_entries():
     assert [(entry.kind, entry.task.number) for entry in tracker.queue()] == [("task", 7)]
 
 
+def summarised(number, total):
+    row = issue(number, ["status/ready"])
+    return {**row, "sub_issues_summary": {"total": total, "completed": 0, "percent_completed": 0}}
+
+
+LIST = ("GET", url("/issues?state=open&labels=status%2Fready&per_page=100"))
+
+
+def test_github_queue_no_epic_tasks_per_row():
+    tracker, _, replay = make({LIST: (200, [summarised(7, 0), summarised(8, 2)])}, STATUSES)
+    entries = tracker.queue()
+    assert [(entry.kind, (entry.task or entry.epic).number if entry.task else entry.epic.id) for entry in entries] == [("task", 7), ("epic", "8")]
+    assert [call for call in replay.seen if "sub_issues" in call[1]] == []
+    assert len([call for call in replay.seen if call[1].split("?")[0].endswith("/issues")]) == 1
+
+
+def test_github_queue_falls_back_without_summary():
+    plain = issue(7, ["status/ready"])
+    del plain["sub_issues_summary"]
+    tracker, _, replay = make({LIST: (200, [plain]), ("GET", url("/issues/7/sub_issues?per_page=100")): (200, [issue(1, [])])}, STATUSES)
+    assert [entry.kind for entry in tracker.queue()] == ["epic"]
+    assert ("GET", url("/issues/7/sub_issues?per_page=100")) in replay.seen
+
+
 # ---- settings: statuses as data
 
 @pytest.fixture
