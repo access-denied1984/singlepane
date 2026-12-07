@@ -114,5 +114,18 @@
   "button.undo": "Вернуть",
   "button.reset": "Сбросить",
   "button.save": "Сохранить",
-  "button.add_provider": "Добавить"
+  "button.add_provider": "Добавить",
+  "option.yes": "Одобрить",
+  "option.no": "Вернуть",
+  "option.stop": "Остановить",
+  "option.retry": "Повторить",
+  "option.one_more_round": "Ещё раунд",
+  "option.accept": "Принять",
+  "option.seen": "Прочитано",
+  "option.done": "Готово",
+  "inbox.choice": "Выбрано: {choice}",
+  "inbox.send": "Отправить",
+  "inbox.own": "или напишите свой ответ",
+  "inbox.already": "Уже отвечено",
+  "inbox.changed": "Варианты изменились"
 }

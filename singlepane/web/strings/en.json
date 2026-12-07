@@ -114,5 +114,18 @@
   "button.undo": "Undo",
   "button.reset": "Reset",
   "button.save": "Save",
-  "button.add_provider": "Add provider"
+  "button.add_provider": "Add provider",
+  "option.yes": "Approve",
+  "option.no": "Send back",
+  "option.stop": "Stop task",
+  "option.retry": "Try again",
+  "option.one_more_round": "One more round",
+  "option.accept": "Accept",
+  "option.seen": "Mark seen",
+  "option.done": "Mark done",
+  "inbox.choice": "Selected: {choice}",
+  "inbox.send": "Send",
+  "inbox.own": "or write your own answer",
+  "inbox.already": "Already answered",
+  "inbox.changed": "The choices changed"
 }

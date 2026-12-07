@@ -5,6 +5,7 @@ The outside is the fakes of test_run.py; the journal is a real one in a temporar
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -215,13 +216,14 @@ def test_the_commands_are_wired(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out.startswith("step worker")
 
 
-def test_a_notice_of_journal_zero_is_listed_and_never_answerable(tmp_path):
+def test_a_notice_of_journal_zero_is_listed_and_answered_seen_only(tmp_path):
     from singlepane.engine import api_json
     from singlepane.engine.journal import Journal
     Journal(REPOSITORY, "0", tmp_path / "state").append({"asked": "not updated", "options": {}, "reason": "dirty", "source": "daemon"})
     found = inbox.listing(tmp_path / "state", lambda repository: None)
-    assert [(i.reference, i.id, i.title, i.options, i.output) for i in found] == [(f"{REPOSITORY}#0", "0", "daemon", [], "dirty")]
-    assert api_json.items(tmp_path / "state", lambda repository: None) == []
+    assert [(i.reference, i.id, i.title, i.options, i.output) for i in found] == [(f"{REPOSITORY}#0", "0", "daemon", ["seen"], "dirty")]
+    (notice,) = api_json.items(tmp_path / "state", lambda repository: None)       # listed as a notice, answered `seen` only
+    assert notice["kind"] == "notice" and notice["options"] == ["seen"]
 
 
 def test_an_ask_is_open_until_a_step_or_a_start_follows_it():
@@ -397,3 +399,71 @@ def test_choice_after_new_head_refused(tmp_path):
     with pytest.raises(inbox.AnswerError, match="stale: commit changed"):
         inbox.record_choice(engine, qid, "worker-runs", None)
     assert journal(tmp_path).read() == before
+
+
+# ---- choices everywhere an answer starts (C4)
+
+def notice_state(tmp_path):
+    from singlepane.engine.journal import Journal
+    state = tmp_path / "state"
+    Journal(REPOSITORY, "0", state).append({"asked": "daemon: cannot update", "options": {}, "reason": "dirty", "source": "daemon"})
+    return state
+
+
+def test_notice_item(tmp_path):
+    from singlepane.engine import api_json
+    (found,) = api_json.items(notice_state(tmp_path), lambda repository: None)
+    assert (found["kind"], found["qid"], found["step"]) == ("notice", f"{REPOSITORY}#0@0", "daemon: cannot update")
+    assert found["choices"] == [{"key": "e:seen", "label": "seen", "recommended": False}] and found["question"] is None
+
+
+def test_notice_seen_closes(tmp_path):
+    from singlepane.engine import api_json
+    from singlepane.engine.journal import Journal
+    state = notice_state(tmp_path)
+    engine = SimpleNamespace(repository=REPOSITORY, state=state, loaded=LOADED)
+    inbox.answer_qid(engine, f"{REPOSITORY}#0@0", "seen")
+    assert Journal(REPOSITORY, "0", state).read()[-1] | {"at": 0} == {"step": "daemon: cannot update", "result": "seen", "source": "owner", "at": 0}
+    assert api_json.items(state, lambda repository: None) == []
+    with pytest.raises(inbox.AnswerError, match="already answered"):
+        inbox.answer_qid(engine, f"{REPOSITORY}#0@0", "seen")
+    Journal(REPOSITORY, "0", state).append({"asked": "again", "options": {}, "source": "daemon"})
+    with pytest.raises(inbox.BadOption):
+        inbox.answer_qid(engine, f"{REPOSITORY}#0@2", "yes")
+
+
+def test_parse_qid_notice():
+    from singlepane.engine import refs
+    assert inbox.parse_qid("a/b#0@3") == ("a/b", "0", 3)
+    assert inbox.parse_qid("a/b#T5@12") == ("a/b", "T5", 12)
+    with pytest.raises(ValueError):
+        refs.parse(LOADED, "a/b#0")
+    for bad in ("a/b#0", "a/b@3", "#0@3", "a/b#0@x"):
+        with pytest.raises(ValueError):
+            inbox.parse_qid(bad)
+
+
+def test_the_kind_of_an_item(tmp_path):
+    world, agent, engine = at_merge_question(tmp_path)
+    assert inbox.find(engine, TASK).kind == "merge"
+    world, agent, engine = at_round_limit(tmp_path / "limit")
+    assert inbox.find(engine, TASK).kind == "question"
+
+
+def test_tap_agent_stop_is_not_stop(tmp_path):
+    from singlepane.engine import daemon
+    stop = ask_data(options=[{"id": "stop", "label": "Nobody does it"}, {"id": "go", "label": "Carry on"}])
+    world, agent, engine = at_worker_question(tmp_path, stop)
+    fake = SimpleNamespace(engine=lambda repository: engine)
+    assert daemon.Daemon.answer_tap(fake, inbox.qid_of(REF, journal(tmp_path).read()), "a:stop", 42) == "ok"
+    last = journal(tmp_path).read()[-1]
+    assert (last["result"], last["action"], last["data"]["option"]) == ("retry", "retry", "stop")
+    assert next_decision(tmp_path, engine) == Step("worker")
+
+
+def test_tap_engine_choice(tmp_path):
+    from singlepane.engine import daemon
+    world, agent, engine = at_round_limit(tmp_path)
+    fake = SimpleNamespace(engine=lambda repository: engine)
+    assert daemon.Daemon.answer_tap(fake, inbox.qid_of(REF, journal(tmp_path).read()), "e:one more round", 42) == "ok"
+    assert [e["answer"] for e in journal(tmp_path).read() if "answer" in e] == ["one more round"]

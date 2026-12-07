@@ -6,12 +6,14 @@ from `~/.hermes/.env` by the name in `telegram.target` each time it is used, and
 """
 from .. import notify, telegram_auth
 from ..ports import NotifyError
+from . import telegram_bot
 from .telegram_bot import BotNotify, post
 
 
 class HermesBotNotify(BotNotify):
-    def __init__(self, token_reader, owners, http, sent, log=print):
+    def __init__(self, token_reader, owners, http, sent, log=print, answer=None, items=None, translate=None, link=None):
         self.owners, self.http, self.sent, self.log, self.token_reader = list(owners), http, sent, log, token_reader
+        self.answer, self.items, self.translate, self.link = answer or (lambda *_: "already answered"), items or (lambda qid: None), translate or str, link
 
     @property
     def token(self):
@@ -24,7 +26,7 @@ class HermesBotNotify(BotNotify):
         return None
 
 
-def build(loaded, log=print, sent=None, http=post, **_):
+def build(loaded, log=print, sent=None, http=post, answer=None, items=None, **_):
     """`(loaded, log)` of `notify.connect`; the token is looked up when a message goes out."""
     name = loaded.value("telegram.target")
 
@@ -34,7 +36,8 @@ def build(loaded, log=print, sent=None, http=post, **_):
             raise NotifyError(f"{name} is not set in ~/.hermes/.env")
         return token
 
-    return HermesBotNotify(reader, loaded.value("telegram.owners"), http, sent or notify.Sent(), log)
+    return HermesBotNotify(reader, loaded.value("telegram.owners"), http, sent or notify.Sent(), log, answer, items,
+                           telegram_bot.translator(loaded), telegram_bot.link(loaded))
 
 
 notify.NOTIFIERS["hermes"] = build

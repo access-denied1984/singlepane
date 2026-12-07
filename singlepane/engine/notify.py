@@ -5,6 +5,7 @@ No second store of workflow state: a question is the open `asked` entry of a jou
 `{qid, short, state: sent, chat, message}` after each owner's message, `{qid, state: closed}` when answered. Delivery is at
 least once: a `sending` without `sent` is sent again on start.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ from .ports import NotifyError
 
 NOTIFIERS = {}          # via -> a function `(loaded, log) -> Notify`; the adapters register themselves (adapters/notify_*.py)
 ALL, GAVE_UP = "all", "gave up"
+KEYS = "keys"           # the `kind` of a line of sent.jsonl that records a keyboard generation
 SHORTS = (10, 16, 40)   # hex digits of a short, tried in turn
 
 
@@ -54,10 +56,21 @@ def connect(loaded, log=print, **wiring):
     return NOTIFIERS[via](loaded, log, **wiring)
 
 
-def open_url(loaded, ref, qid):
-    """The link of the "Open" button: the page, and the API it reaches, the task and the question."""
+def open_url(loaded, ref, qid, choice=None):
+    """The link of the "Open" button: the page, and the API it reaches, the task, the question and the choice to show selected (a key of
+    `ItemJson.choices`; the page sends nothing until the owner presses Send)."""
     return (loaded.value("web.page") + "#api=" + quote(loaded.value("web.api_url"), safe="")
-            + (f"&ref={quote(ref, safe='')}" if ref else "") + (f"&qid={quote(qid, safe='')}" if qid else ""))
+            + (f"&ref={quote(ref, safe='')}" if ref else "") + (f"&qid={quote(qid, safe='')}" if qid else "")
+            + (f"&choice={quote(choice, safe=':')}" if choice else ""))
+
+
+def choices_of(item):
+    """The choices of an `ItemJson`: its `choices`, or (an item of an adapter that predates them) its `options` as engine choices."""
+    return item.get("choices") or [{"key": f"e:{option}", "label": option, "recommended": False} for option in item.get("options", [])]
+
+
+def recommended_key(item):
+    return next((one["key"] for one in choices_of(item) if one.get("recommended")), None)
 
 
 def wanted(loaded, item):
@@ -86,7 +99,7 @@ class Sent:
     def __init__(self, state=None):
         self.path = (Path(state) if state is not None else state_root()) / "telegram" / "sent.jsonl"
 
-    def lines(self):
+    def records(self):
         try:
             text = self.path.read_text()
         except FileNotFoundError:
@@ -100,6 +113,24 @@ class Sent:
             if isinstance(line, dict) and "qid" in line:
                 found.append(line)
         return found
+
+    def lines(self):
+        """The delivery lines (sending, sent, closed); the `keys` records of the keyboards are `generation`'s."""
+        return [line for line in self.records() if line.get("kind") != KEYS]
+
+    def generation(self, short, g):
+        """The choice keys of keyboard generation `g` of `short`, or None when there is none (never written)."""
+        return next((line["keys"] for line in self.records() if line.get("kind") == KEYS and line.get("short") == short and line.get("g") == g), None)
+
+    def next_generation(self, qid, short, keys):
+        """Write the keys of the next keyboard generation of `short` (1 for the first) and return its number. Under the lock
+        `<state>/telegram/sent.lock`: read the highest `g`, append, fsync, release, so two refreshes never get the same `g`."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.with_name("sent.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            g = 1 + max((line["g"] for line in self.records() if line.get("kind") == KEYS and line.get("short") == short), default=0)
+            self.add({"kind": KEYS, "qid": qid, "short": short, "g": g, "keys": list(keys)})
+        return g
 
     def add(self, line):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,7 +204,7 @@ class Sent:
 def deliver(loaded, notifier, sent, item):
     """Send one question: `sending` first, `sent` after; a refusal (`NotifyError`) leaves it `sending` and is raised."""
     sent.mark_sending(item["qid"])
-    url = open_url(loaded, item["ref"], item["qid"]) if loaded.value("web.api_url") else ""
+    url = open_url(loaded, item["ref"], item["qid"], recommended_key(item)) if loaded.value("web.api_url") else ""
     sent.mark_sent(item["qid"], notifier.send(item, url))
 
 
