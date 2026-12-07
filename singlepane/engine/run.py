@@ -40,6 +40,7 @@ import json
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
@@ -66,6 +67,10 @@ class Engine:
     now: object = providers.now
     workflow: object = None     # None: the repository's workflow `task` of the settings
     command: object = None      # runs the repository's check command (adapters/command_check.py); None: on the user's state directory
+
+    def __post_init__(self):
+        if self.choose is providers.choose:          # the readings of the providers are noted under the state
+            self.choose = partial(providers.choose, state=self.state if self.state is not None else state_root())
 
 
 @dataclass(frozen=True)
@@ -1238,7 +1243,17 @@ def settle(ctx, step, found):
     if isinstance(found, Aborted):
         ctx.journal.append({"aborted": step, "reason": found.reason, "source": "engine"})
         return Outcome(Step(step), None, found.reason)
-    return Outcome(Step(step), "started", found.note) if found.started else Outcome(Wait(step), None, found.note)
+    if found.started:
+        return Outcome(Step(step), "started", found.note)
+    journal_waiting(ctx, step, found.note)
+    return Outcome(Wait(step), None, found.note)
+
+
+def journal_waiting(ctx, step, note):
+    """A step held back with a `note` (a wait for a model, a busy lock) is journalled once per change of the note."""
+    last = next((e for e in reversed(ctx.journal.read()) if e.get("waiting") == step), None)
+    if note and (last is None or last["reason"] != note):
+        ctx.journal.append({"waiting": step, "reason": note, "source": "engine"})
 
 
 def refuse(ctx, step, error):
@@ -1252,6 +1267,7 @@ def refuse(ctx, step, error):
 def run_step(ctx, step):
     kind = KINDS[kind_of(ctx, step)]
     if kind.ready and (stop := kind.ready(ctx, step)):
+        journal_waiting(ctx, step, stop.note)
         return Outcome(Wait(step), None, stop.note)
     ctx.journal.append({"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine"})
     try:

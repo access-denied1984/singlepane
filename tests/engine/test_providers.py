@@ -1,4 +1,5 @@
 """Engine providers and limits: the first model of a role whose provider is within its limits; `engine providers`."""
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -272,3 +273,34 @@ def test_provider_status_closes_an_unreadable_provider(tmp_path):
         raise UsageError("no usage file")
     verdict = providers.provider_status(load(tmp_path), "claude", NOW, readers(claude=broken))
     assert not verdict.open and verdict.reason.startswith("unreadable: ")
+
+
+def readings_of(state):
+    path = state / "providers.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def claude_readings(state):
+    return [r for r in readings_of(state) if r["provider"] == "claude"]
+
+
+def test_reading_recorded_once_per_interval(tmp_path):
+    loaded = load(tmp_path)
+    state, found = tmp_path / "state", readers(claude=windows(10, 20), codex=windows(0, 0))
+    providers.choose("worker", loaded, NOW, found, state=state)
+    providers.choose("worker", loaded, NOW + timedelta(seconds=100), found, state=state)
+    assert len(claude_readings(state)) == 1
+    providers.choose("worker", loaded, NOW + timedelta(seconds=400), found, state=state)
+    lines = claude_readings(state)
+    assert [r["at"] for r in lines] == [NOW.isoformat(), (NOW + timedelta(seconds=400)).isoformat()]
+    assert lines[0] == {"at": NOW.isoformat(), "provider": "claude", "five_hour": 10, "week": 20,
+                        "five_hour_resets": (NOW + timedelta(hours=2)).isoformat(), "week_resets": (NOW + timedelta(hours=48)).isoformat()}
+
+
+def test_readings_cut_to_keep(tmp_path):
+    state = tmp_path / "state"
+    old, recent = NOW - timedelta(days=130), NOW - timedelta(days=10)
+    providers.record_reading(state, "claude", windows(1, 1), old)
+    providers.record_reading(state, "claude", windows(2, 2), recent, interval=300, keep=120)
+    providers.record_reading(state, "claude", windows(3, 3), NOW, interval=300, keep=120)
+    assert [r["five_hour"] for r in readings_of(state)] == [2, 3]
