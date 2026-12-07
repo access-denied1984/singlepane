@@ -8,6 +8,7 @@ import itertools
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import pytest
 
 from tests.engine.numbered import Numbered
 from singlepane import cli
-from singlepane.engine import daemon, inbox, run, settings, works_on
+from singlepane.engine import daemon, inbox, run, settings, store, works_on
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decide import End, Wait, Step
 from singlepane.engine.journal import Journal
@@ -1146,3 +1147,84 @@ def snapshot_of_nothing():
 
 def test_the_shipped_epic_refresh_is_half_an_hour(machine):
     assert machine.daemon().value("daemon.epic_refresh") == 1800
+
+
+# ---- the listed tasks (store.Listed)
+
+def put_task(machine, number, labels=("bug",), created="2026-11-01T10:00:00Z", status="queue", state="open"):
+    machine.tracker.add(number, status, state)
+    machine.tracker.tasks[number] = replace(machine.tracker.tasks[number], labels=tuple(labels), created=created)
+
+
+def listed(found):
+    return found.listed()
+
+
+def test_listed_kept_from_queue(machine):
+    put_task(machine, 1)
+    found = machine.daemon()
+    found.tick()
+    entry = listed(found)[f"{REPOSITORY}#1"]
+    assert entry == store.Listed("task 1", ("bug",), "2026-11-01T10:00:00Z", "2026-12-04T12:00:00", "2026-12-04T12:00:00")
+
+
+def test_listed_survives_leaving_list(machine):
+    put_task(machine, 1)
+    found = machine.daemon()
+    found.tick()
+    before = listed(found)[f"{REPOSITORY}#1"]
+    machine.clock_now = datetime(2026, 12, 5, 9, 0)
+    machine.tracker.add(1, "taken")
+    machine.time += 1800
+    found.tick()
+    assert listed(found)[f"{REPOSITORY}#1"] == before
+
+
+def test_listed_last_listed_moves_while_listed(machine):
+    put_task(machine, 1)
+    found = machine.daemon()
+    found.tick()
+    machine.clock_now = datetime(2026, 12, 5, 9, 0)
+    machine.time += 1800
+    found.tick()
+    entry = listed(found)[f"{REPOSITORY}#1"]
+    assert entry.first_listed == "2026-12-04T12:00:00" and entry.last_listed == "2026-12-05T09:00:00"
+
+
+def test_listed_survives_restart(machine):
+    put_task(machine, 1)
+    found = machine.daemon()
+    found.tick()
+    assert machine.daemon().listed() == listed(found) != {}
+
+
+def test_epic_member_listed(machine):
+    found = with_epic(machine)
+    put_task(machine, 13, status="ready")
+    found.tick()
+    entry = listed(found)[f"{REPOSITORY}#13"]
+    assert entry.labels == ("bug",) and entry.first_listed == "2026-12-04T12:00:00" and entry.created == "2026-11-01T10:00:00Z"
+    machine.clock_now = datetime(2026, 12, 5, 9, 0)
+    machine.time += 1800
+    found.tick()
+    assert listed(found)[f"{REPOSITORY}#13"].first_listed == "2026-12-04T12:00:00"
+
+
+def test_unseen_task_not_counted(machine):
+    put_task(machine, 1)
+    put_task(machine, 2, status="ready")                # a bug issue never queued, in no epic
+    found = machine.daemon()
+    found.tick()
+    assert list(listed(found)) == [f"{REPOSITORY}#1"]
+
+
+def test_listed_never_pruned(machine):
+    put_task(machine, 1)
+    found = machine.daemon()
+    found.tick()
+    machine.clock_now = datetime(2027, 1, 20, 9, 0)
+    machine.tracker.add(1, "taken")
+    machine.time += 400 * 86400
+    found.tick()
+    assert f"{REPOSITORY}#1" in listed(found)
+    assert machine.daemon().listed().keys() == listed(found).keys()

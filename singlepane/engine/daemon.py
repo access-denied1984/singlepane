@@ -241,6 +241,7 @@ def find(engine, create):
         found += got
         found.groups.update(getattr(got, "groups", {}))
         found.marks.update(getattr(got, "marks", {}))
+        found.tasks.update(getattr(got, "tasks", {}))
     return found
 
 
@@ -304,6 +305,7 @@ class Daemon:
         self.polled = False
         self.stored = store.load(state, log)    # `store.Stored`: what the last daemon read, shown until this one reads it again
         self.written = self.stored              # what facts.json holds
+        self.listed_tasks = dict(self.stored.tasks)     # reference -> `store.Listed`: every task a queue list or an epic read showed
         self.epic_snap = dict(self.stored.epics)    # reference of an epic -> `store.EpicEntry`: the snapshot lists and reports read
         self.epic_where = {}            # reference of an epic -> (repository, the tracker's id of the epic)
         self.epic_marks = {}            # reference of an epic -> the mark of its list entry at the last poll
@@ -512,8 +514,15 @@ class Daemon:
         return dict(self.epic_snap)
 
     def listed(self):
-        """`{reference: Listed}`: empty until a later task writes it. Nothing is read."""
-        return dict(self.stored.tasks)
+        """`{reference: store.Listed}`: the tasks the lists and the epics showed, kept after they leave. Nothing is read."""
+        return dict(self.listed_tasks)
+
+    def note_listed(self, reference, task):
+        """Keep what a read of the queue list or of an epic showed of `task`: `first_listed` never changes, `last_listed` moves with each read."""
+        stamp = self.now().isoformat(timespec="seconds")
+        before = self.listed_tasks.get(reference)
+        self.listed_tasks[reference] = store.Listed(task.title, tuple(task.labels), task.created,
+                                                    before.first_listed if before is not None else stamp, stamp)
 
     def save_facts(self):
         """The file `<state>/daemon/facts.json`, after each poll (atomically): a restart or a CLI without a daemon lists from it."""
@@ -539,6 +548,8 @@ class Daemon:
         found = find(engine, create=True)
         self.epics.update(found.groups)
         self.note_epics(repository, found.marks)
+        for reference, task in found.tasks.items():
+            self.note_listed(reference, task)
         news, marked = {}, set()
         for ref, version in found:
             known = self.known.get(ref.text())
@@ -619,6 +630,9 @@ class Daemon:
         epic = tracker.epic(id)
         numbers = tracker.epic_tasks(id)
         tasks = {number: tracker.task(number) for number in numbers}
+        for number, task in tasks.items():
+            if (reference := works_on.member_text(engine, number)) is not None:
+                self.note_listed(reference, task)
         seen = before.members if before is not None else {}
         members = {number: store.Member(task.state, task.title, seen[number].first_seen if number in seen else stamp)
                    for number, task in sorted(tasks.items())}

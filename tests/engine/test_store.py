@@ -34,7 +34,7 @@ def test_load_flat_v1(tmp_path):
 def test_save_load_v2_round_trip(tmp_path):
     shutil.copy(FLAT, put(tmp_path, ""))
     stored = store.load(tmp_path)
-    stored = store.Stored(stored.references, {"acme/app#epic-10": epic()}, {"acme/app#1": {"title": "kept as read"}})
+    stored = store.Stored(stored.references, {"acme/app#epic-10": epic()}, {"acme/app#1": store.Listed("kept as read", ("bug",), "", "a", "b")})
     store.save(tmp_path, stored)
     assert json.loads(store.path_of(tmp_path).read_text())["version"] == 2
     assert store.load(tmp_path) == stored
@@ -52,3 +52,17 @@ def test_bad_entry_dropped_alone(tmp_path):
 
 def test_progress_counts_closed_and_all(tmp_path):
     assert epic().progress() == "done 1, all 2"
+
+
+def test_listed_round_trip(tmp_path):
+    listed = {"acme/app#1": store.Listed("t", ("bug",), "2026-11-01T10:00:00Z", "2026-12-01T00:00:00", "2026-12-02T00:00:00")}
+    store.save(tmp_path, store.Stored({}, {}, listed))
+    assert store.load(tmp_path).tasks == listed
+
+
+def test_a_bad_listed_entry_is_dropped_alone(tmp_path):
+    good = {"title": "t", "labels": ["bug"], "created": "", "first_listed": "a", "last_listed": "b"}
+    put(tmp_path, json.dumps({"version": 2, "references": {}, "epics": {}, "tasks": {"a#1": good, "a#2": {"labels": 3}}}))
+    lines = []
+    stored = store.load(tmp_path, log=lines.append)
+    assert list(stored.tasks) == ["a#1"] and len(lines) == 1
