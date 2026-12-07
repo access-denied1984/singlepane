@@ -26,6 +26,7 @@ fakes = shared_fakes()
 LOADED, NUMBER, TASK, REPOSITORY, SCRIPT = fakes.LOADED, fakes.NUMBER, fakes.TASK, fakes.REPOSITORY, fakes.SCRIPT
 build, drive, engine_step, journal, label = fakes.build, fakes.drive, fakes.engine_step, fakes.journal, fakes.label
 
+REF = f"{REPOSITORY}#{NUMBER}"
 LIMIT_SCRIPT = {"worker": [("done", {"summary": "round %d" % i}) for i in range(4)],
                 "reviewer": [("no_go", {"findings": ["still wrong"]})] * 3}
 
@@ -228,3 +229,171 @@ def test_an_ask_is_open_until_a_step_or_a_start_follows_it():
     assert inbox.open_ask([asked]) is asked and inbox.qid_of("a#1", [asked]) == "a#1@0"
     for later in ({"step": "owner yes on merge", "result": "yes"}, {"started": "worker"}):
         assert inbox.open_ask([asked, later]) is None and inbox.qid_of("a#1", [asked, later]) is None
+
+
+# ---- structured questions and choices (C3)
+
+OPTIONS = [{"id": "worker-runs", "label": "The worker runs the check itself", "recommended": True},
+           {"id": "owner-runs", "label": "You run the check by hand", "detail": "It needs the production key."},
+           {"id": "skip", "label": "The check is dropped from the card"}]
+ASK = {"question": "Who runs the live check of the card?", "done": ["the code is written"], "not_done": ["the live check"], "options": OPTIONS}
+
+
+def ask_data(**changes):
+    return {**ASK, **changes}
+
+
+def loaded_with(**values):
+    found = settings.load(None, machine_file="/nonexistent/machine.toml")
+    for key, value in values.items():
+        found.values[key.replace("__", ".")] = (value, "machine")
+    return found
+
+
+def at_worker_question(tmp_path, data=None):
+    world, agent, engine = build(tmp_path, {"worker": [("ask_owner", ASK if data is None else data), ("done", {})], "reviewer": [("go", {})]})
+    for _ in range(8):
+        if isinstance(engine_step(engine).decision, Ask):
+            break
+    return world, agent, engine
+
+
+def test_question_over_bounds():
+    found = loaded_with()
+    assert inbox.question_of(found, ask_data(options=[{"id": "a", "label": "x" * 65}])) is None
+    assert inbox.question_of(found, ask_data(options=[{"id": "a", "label": "x" * 64}])) is not None
+    assert inbox.question_of(found, ask_data(question="q" * 1001)) is None
+    assert inbox.question_of(found, ask_data(question="q" * 1000)) is not None
+    assert inbox.question_of(found, ask_data(options=[{"id": "a", "label": "x", "detail": "d" * 301}])) is None
+    assert inbox.question_of(found, ask_data(options=[{"id": "a", "label": "x", "detail": "d" * 300}])) is not None
+    assert inbox.question_of(found, ask_data(done=["d" * 301])) is None
+    assert inbox.question_of(found, ask_data(not_done=["d" * 301])) is None
+    assert inbox.question_of(found, ask_data(done=["d" * 300], not_done=["d" * 300])) is not None
+    assert inbox.question_of(loaded_with(inbox__line_max=400), ask_data(done=["d" * 301])) is not None
+
+
+def test_question_of_valid():
+    found = inbox.question_of(loaded_with(), ASK)
+    assert found.text == ASK["question"] and found.done == ("the code is written",) and found.not_done == ("the live check",)
+    assert [o.id for o in found.options] == ["worker-runs", "owner-runs", "skip"]
+    assert [o.recommended for o in found.options] == [True, False, False]
+    assert found.options[1].detail == "It needs the production key." and found.options[0].detail == ""
+
+
+def test_question_of_refuses():
+    found = loaded_with()
+    one = lambda **kw: {"id": "a", "label": "A", **kw}
+    for options in ([one(), one(label="B")],                                  # duplicate ids
+                    [one(recommended=True), {**one(recommended=True), "id": "b"}],      # two recommended
+                    [],                                                                  # none
+                    [{**one(), "id": f"o{i}"} for i in range(7)],                      # seven
+                    [one(id="Stop!")], [one(label=5)]):
+        assert inbox.question_of(found, ask_data(options=options)) is None, options
+    assert inbox.question_of(found, None) is None and inbox.question_of(found, {"question": "x"}) is None
+    assert inbox.question_of(found, ask_data(question=3)) is None
+
+
+def test_question_limits_are_settings():
+    seven = [{"id": f"o{i}", "label": "L"} for i in range(7)]
+    assert inbox.question_of(loaded_with(), ask_data(options=seven)) is None
+    assert len(inbox.question_of(loaded_with(inbox__options_max=8), ask_data(options=seven)).options) == 7
+
+
+def test_asked_question_found(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path)
+    entries = journal(tmp_path).read()
+    found = inbox.asked_question(engine.loaded, entries, inbox.open_ask(entries))
+    assert found.text == ASK["question"] and len(found.options) == 3
+    item = inbox.find(engine, TASK)
+    assert item.question == found and item.recommended == "worker-runs"
+
+
+def test_asked_question_stale(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path)
+    entries = journal(tmp_path).read()
+    asked = inbox.open_ask(entries)
+    later = entries + [{"step": "worker", "result": "done", "head": None, "source": "role"}]
+    assert inbox.asked_question(engine.loaded, later, asked) is None
+
+
+def test_an_invalid_question_shows_as_today(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path, {"question": "free text only"})
+    item = inbox.find(engine, TASK)
+    assert item.question is None and item.recommended is None and item.options == ["done", "retry", "stop"]
+
+
+def test_choice_is_retry_with_data(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path)
+    inbox.record_choice(engine, inbox.qid_of(REF, journal(tmp_path).read()), "worker-runs", None)
+    entries = journal(tmp_path).read()
+    assert next_decision(tmp_path, engine) == Step("worker")
+    assert entries[-1] == {**entries[-1], "step": "worker", "result": "retry", "action": "retry", "source": "owner",
+                           "data": {"option": "worker-runs", "label": "The worker runs the check itself"}}
+    history = run.history(entries, "worker")
+    assert '"option": "worker-runs"' in history and "The worker runs the check itself" in history
+    assert inbox.find(engine, TASK) is None
+
+
+def test_choice_id_stop_does_not_end(tmp_path):
+    stop = ask_data(options=[{"id": "stop", "label": "Nobody does it"}, {"id": "go", "label": "Carry on"}])
+    world, agent, engine = at_worker_question(tmp_path, stop)
+    inbox.record_choice(engine, inbox.qid_of(REF, journal(tmp_path).read()), "stop", None)
+    assert next_decision(tmp_path, engine) == Step("worker")
+    last = journal(tmp_path).read()[-1]
+    assert last["result"] == "retry" and last["action"] == "retry" and last["data"]["option"] == "stop"
+
+
+def test_own_answer_text_only(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path)
+    inbox.record_choice(engine, inbox.qid_of(REF, journal(tmp_path).read()), None, "Use the staging key")
+    last = journal(tmp_path).read()[-1]
+    assert last["data"] == {"text": "Use the staging key"} and last["action"] == "retry"
+    assert next_decision(tmp_path, engine) == Step("worker")
+
+
+def test_choice_with_text_keeps_both(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path)
+    inbox.record_choice(engine, inbox.qid_of(REF, journal(tmp_path).read()), "skip", "but note it")
+    assert journal(tmp_path).read()[-1]["data"] == {"option": "skip", "label": "The check is dropped from the card", "text": "but note it"}
+
+
+def test_bad_choice_refused(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path)
+    before = journal(tmp_path).read()
+    with pytest.raises(inbox.BadOption) as error:
+        inbox.record_choice(engine, inbox.qid_of(REF, before), "nope", None)
+    assert error.value.options == ["worker-runs", "owner-runs", "skip"]
+    with pytest.raises(inbox.AnswerError):
+        inbox.record_choice(engine, inbox.qid_of(REF, before), None, "")
+    assert journal(tmp_path).read() == before
+
+
+def test_choice_for_a_question_that_holds_none_is_refused(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path, {"question": "free text only"})
+    before = journal(tmp_path).read()
+    with pytest.raises(inbox.AnswerError):
+        inbox.record_choice(engine, inbox.qid_of(REF, before), "worker-runs", None)
+    assert journal(tmp_path).read() == before
+
+
+def test_choice_for_replaced_question_refused(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path)
+    old = inbox.qid_of(REF, journal(tmp_path).read())
+    inbox.record_choice(engine, old, "worker-runs", None)
+    journal(tmp_path).append({"step": "worker", "result": "ask_owner", "head": None, "source": "role", "data": ASK})
+    journal(tmp_path).append({"asked": "worker", "options": {}, "head": None, "commit": "c0", "source": "engine"})
+    before = journal(tmp_path).read()
+    assert inbox.qid_of(REF, before) != old
+    with pytest.raises(inbox.AnswerError, match="already answered"):
+        inbox.record_choice(engine, old, "worker-runs", None)
+    assert journal(tmp_path).read() == before
+
+
+def test_choice_after_new_head_refused(tmp_path):
+    world, agent, engine = at_worker_question(tmp_path)
+    qid = inbox.qid_of(REF, journal(tmp_path).read())
+    world.local = "c-other"
+    before = journal(tmp_path).read()
+    with pytest.raises(inbox.AnswerError, match="stale: commit changed"):
+        inbox.record_choice(engine, qid, "worker-runs", None)
+    assert journal(tmp_path).read() == before

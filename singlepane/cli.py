@@ -2263,7 +2263,7 @@ def run_engine_lists(args):
                 lines = json.dumps(asked, indent=2).splitlines()
         else:
             state = found.state if found.state is not None else journal.state_root()
-            facts = store.load(state)
+            facts = store.load(state).references
             lines = [f"last read: {store.read_time(facts)} (from {store.path_of(state)}; no daemon answers)"]
             if args.action in ("tasks", "queue"):
                 rows = daemon.task_rows(found.loaded, found.engines(), state, facts)

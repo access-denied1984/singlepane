@@ -49,7 +49,7 @@ def test_claude_gets_the_shipped_command_for_a_worker_and_its_session_is_read(en
     tmp_path, folder = env
     monkeypatch.setenv("FAKE_ENV_LOG", str(tmp_path / "envlog"))
     result, argv = run_agent(tmp_path, folder, '[agent]\nadapter = "claude"\n', "worker", "claude:sonnet")
-    assert result == {"verdict": "done", "data": {"n": 1}, "session": CLAUDE_SESSION}
+    assert result == {"verdict": "done", "data": {"n": 1}, "session": CLAUDE_SESSION, "usage": None}
     assert argv == ["-p", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--effort", "high",
                     "--permission-mode", "bypassPermissions", "--", "go"]
     assert (folder / ".singlepane" / "result.json").exists()            # the folder was its working directory
@@ -84,7 +84,8 @@ def test_a_provider_without_config_dir_sets_no_claude_config_dir(env, monkeypatc
 def test_codex_gets_the_shipped_command_with_the_mapped_model_and_its_session_is_read(env):
     tmp_path, folder = env
     result, argv = run_agent(tmp_path, folder, '[agent]\nadapter = "codex"\n', "worker", "codex:terra")
-    assert result == {"verdict": "done", "data": {"n": 1}, "session": CODEX_SESSION}
+    assert result == {"verdict": "done", "data": {"n": 1}, "session": CODEX_SESSION,
+                      "usage": {"input": 16491, "output": 150, "cache_read": 16000, "cache_write": 0, "reasoning": 0}}
     assert argv == ["exec", "--json", "-C", str(folder), "-m", "gpt-6.1-terra", "-c", "model_reasoning_effort=high",
                     "-s", "danger-full-access", "--", "go"]
 
@@ -105,7 +106,7 @@ def test_hermes_runs_as_before_from_its_own_table(env):
     tmp_path, folder = env
     machine = '[agent]\nadapter = "hermes"\n[agents.hermes.profiles]\nclaude = "alt"\n'
     result, argv = run_agent(tmp_path, folder, machine, "worker", "claude:sonnet")
-    assert result == {"verdict": "done", "data": {"n": 1}, "session": HERMES_SESSION}
+    assert result == {"verdict": "done", "data": {"n": 1}, "session": HERMES_SESSION, "usage": None}
     assert argv == ["-p", "alt", "chat", "-Q", "--in", str(folder), "--format", "stream-json", "-m", "sonnet",
                     "--reasoning", "high", "-q", "go"]
 
@@ -233,3 +234,66 @@ def test_chat_of_a_model_uses_its_providers_adapter(tmp_path):
     loaded = load(tmp_path, "")
     assert agents.chat_argv(loaded, "codex:terra", "S1") == ["codex", "resume", "S1"]
     assert agents.agent_env(loaded, "codex:terra") == {}
+
+
+# token usage of a run, read from the recorded output (the fixtures are lines of real `out.jsonl` files)
+
+USAGE = FIXTURES / "usage"
+
+
+def usage_lines(name):
+    return (USAGE / name).read_text().splitlines()
+
+
+def test_claude_usage_of():
+    assert claude_agent.usage_of(usage_lines("claude.jsonl")) == {
+        "input": 24, "output": 4473, "cache_read": 547237, "cache_write": 49240, "reasoning": 1522}
+
+
+def test_codex_usage_of():
+    assert codex_agent.usage_of(usage_lines("codex.jsonl")) == {
+        "input": (34724 - 19072) + (52438 - 46720), "output": 117 + 263, "cache_read": 19072 + 46720,
+        "cache_write": 0, "reasoning": 0}
+
+
+def test_codex_reasoning_is_recorded_and_not_added_to_output():
+    line = '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":7,"reasoning_output_tokens":5}}'
+    assert codex_agent.usage_of([line]) == {"input": 6, "output": 7, "cache_read": 4, "cache_write": 0, "reasoning": 5}
+
+
+def test_usage_missing_fields_zero():
+    zero = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}
+    assert claude_agent.usage_of(['{"type":"result","usage":{}}']) == zero
+    assert codex_agent.usage_of(['{"type":"turn.completed","usage":{"output_tokens":3}}']) == {**zero, "output": 3}
+
+
+def test_usage_malformed_lines_skipped():
+    good = usage_lines("claude.jsonl")[0]
+    assert claude_agent.usage_of(["not json", "[1]", good, '{"type":"result","usage":'])["output"] == 4473
+    assert codex_agent.usage_of(["{", '{"type":"turn.completed","usage":5}', '{"type":"turn.completed","usage":{"output_tokens":3}}'])["output"] == 3
+
+
+@pytest.mark.parametrize("parser", [claude_agent.usage_of, codex_agent.usage_of])
+def test_usage_none_without_event(parser):
+    assert parser(["not json", '{"type":"x"}', ""]) is None
+
+
+def test_hermes_usage_none():
+    assert hermes_agent.usage_of(usage_lines("claude.jsonl")) is None
+
+
+def test_result_carries_usage_of_the_output(env):
+    tmp_path, folder = env
+    found, _ = run_agent(tmp_path, folder, "", "worker", "claude:sonnet")
+    assert "usage" in found
+
+
+def test_cached_result_without_usage(env):
+    tmp_path, folder = env
+    adapter = processes.ProcessAgent("true", claude_agent.session_of, claude_agent.usage_of, state=processes.STATE)
+    home = processes.STATE / "old"
+    home.mkdir(parents=True)
+    old = '{"verdict": "done", "data": {}, "session": "s"}'
+    (home / "result.json").write_text(old)
+    assert adapter.result("old").get("usage") is None
+    assert (home / "result.json").read_text() == old

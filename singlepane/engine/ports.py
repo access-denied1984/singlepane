@@ -39,6 +39,8 @@ class Task:
     url: str = ""
     body: str = ""              # the task's text
     updated: str = ""           # the tracker's last-change mark of the task, as the list of the queue gives it ("" when it has none)
+    labels: tuple = ()          # all the label names of the task
+    created: str = ""           # ISO time the task was created ("" when the tracker does not say)
 
 
 @dataclass(frozen=True)
@@ -341,3 +343,9 @@ def local_facts(tracker, task, branch, base, git, target, epic=None, wait=False)
                  base_ahead=git.base_ahead(branch, wanted, "local", False) if branch and wanted else 0,
                  conflict=git.conflict(branch) if branch else False, wanted=wanted, blocked=blocked,
                  commit=git.commit(branch) if branch else None, target=default)
+
+
+def blocked_reason(blocked) -> str:
+    """The wait of a task held back: `blocked by #1, #2` for blockers, the text itself for a read that failed."""
+    numbers = ", ".join(f"#{b}" for b in blocked if isinstance(b, int))
+    return "; ".join(([f"blocked by {numbers}"] if numbers else []) + [b for b in blocked if isinstance(b, str)])

@@ -82,6 +82,8 @@ class Done:
     head: str | None = None     # the head the result counts for (None: read now)
     source: str = "engine"
     session: str | None = None
+    usage: dict | None = None   # the tokens a role run used
+    model: str | None = None    # the model a role ran on
     note: str = ""
     commit: str | None = None   # an owner's yes counts for this local commit only
 
@@ -125,6 +127,7 @@ class Ctx:
             engine.loaded, engine.tracker, engine.host, engine.git, engine.agent)
         self.works = works_on_of(engine, ref)
         self.task, self.subject, self.branch, self.model = facts.task, facts.subject, self.works.branch(engine, facts), None
+        self.args = {}      # the arguments of the node being run (the scheme runner sets them)
 
     def source(self):
         """`(base_from, fetch)` of this reference's workflow: passed to every git call that reads the base."""
@@ -186,6 +189,14 @@ def epic_members(ctx):
 
 
 def members_run(ctx, step):
+    return write_members(ctx, MEMBERS[step])
+
+
+def run_members(ctx, node):
+    return write_members(ctx, ctx.args["what"])
+
+
+def write_members(ctx, what):
     """`done` on each task in the epic's branch, or closing each, and each read back; the ones that failed make the result `partial` (written again at the
     next step: a task already as wanted is skipped)."""
     failed = []
@@ -194,7 +205,7 @@ def members_run(ctx, step):
             found = ctx.tracker.task(number)
             if found.state == "closed":
                 continue
-            if MEMBERS[step] == "done":
+            if what == "done":
                 if found.status != "done":
                     ctx.tracker.set_status(number, "done")
                     if ctx.tracker.task(number).status != "done":
@@ -210,19 +221,32 @@ def members_run(ctx, step):
     return Done("partial", {"failed": failed}, note=f"{len(failed)} of the epic's tasks were not written") if failed else Done("ok")
 
 
+def run_split(ctx, node):
+    tasks = split_tasks(ctx.entries)
+    if not tasks:
+        return Aborted("the split lists no tasks: data.tasks of the role's verdict is empty")
+    return Done("ok", {"tasks": ctx.tracker.split(ctx.task.number, tasks)})
+
+
+def run_close(ctx, node):      # a task the code host closed with the merge is left as it is
+    ctx.works.close(ctx.engine, ctx.facts, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
+    return Done("ok")
+
+
+def run_set_status(ctx, node):
+    ctx.works.set_status(ctx.engine, ctx.facts, ctx.args["status"])
+    return Done("ok")
+
+
 def tracker_run(ctx, step):
     if step in MEMBERS:
         return members_run(ctx, step)
     if step == SPLIT_TASK:
-        tasks = split_tasks(ctx.entries)
-        if not tasks:
-            return Aborted("the split lists no tasks: data.tasks of the role's verdict is empty")
-        return Done("ok", {"tasks": ctx.tracker.split(ctx.task.number, tasks)})
-    if step == CLOSE:      # a task the code host closed with the merge is left as it is
-        ctx.works.close(ctx.engine, ctx.facts, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
-    else:
-        ctx.works.set_status(ctx.engine, ctx.facts, TRACKER[step])
-    return Done("ok")
+        return run_split(ctx, step)
+    if step == CLOSE:
+        return run_close(ctx, step)
+    ctx.args = {"status": TRACKER[step]}
+    return run_set_status(ctx, step)
 
 
 # ---- git actions
@@ -245,7 +269,8 @@ def workspace(ctx, base=None):
 def git_branch(ctx, step):
     """The worktree of the branch; for a task, first its target: the journalled one, else the repository's `base` resolved now, and
     recorded in the result as `data.target` so that a newer release branch never moves a task under way."""
-    if step != "branch" or ctx.task is None:
+    journal = ctx.args["journal_target"] if "journal_target" in ctx.args else step == "branch"
+    if not journal or ctx.task is None:
         workspace(ctx)
         return Done("ok")
     if ctx.facts.epic is not None:
@@ -1064,7 +1089,7 @@ def role_recover(ctx, step, started):
         data = {**(data if isinstance(data, dict) else {}), **changed(ctx, info["folder"], info.get("remote"))}
     if isinstance(info.get("snapshot"), dict) and isinstance(data, dict) and isinstance(data.get("replies"), dict):
         data = answered(data, info["snapshot"])
-    return Done(verdict, data, head, "role", found.get("session"))
+    return Done(verdict, data, head, "role", found.get("session"), found.get("usage"), info.get("model"))
 
 
 KINDS = {
@@ -1075,7 +1100,7 @@ KINDS = {
     "ask": Kind(ask_run),
 }
 STEPS = {      # the only place step names live in code; a role is no entry (its kind is `role`)
-    "take task": StepSpec("tracker"),
+    "take task": StepSpec("tracker", takes=True),
     "branch": StepSpec("git"),
     REVIEW_CHECKOUT: StepSpec("git"),
     "owner yes on review": StepSpec("ask", consumes="draft"),
@@ -1097,11 +1122,61 @@ STEPS = {      # the only place step names live in code; a role is no entry (its
     "owner yes on push target": StepSpec("ask", approves="target"),
     "owner yes on merge": StepSpec("ask", auto_yes="merge_without_owner"),
     "task status: done": StepSpec("tracker", skip_if="in_epic_branch"),
-    CLOSE: StepSpec("tracker", skip_if="in_epic_branch"),
+    CLOSE: StepSpec("tracker", skip_if="in_epic_branch", closes_task=True),
     "epic branch": StepSpec("git", skip_if="epic_branch_ready"),
     "tasks status: done": StepSpec("tracker"),
-    "close tasks": StepSpec("tracker"),
+    "close tasks": StepSpec("tracker", closes_task=True),
     **ENGINE_OWN,
+}
+
+
+@dataclass(frozen=True)
+class Action:
+    kind: str                   # the Kind of KINDS that readies it
+    run: object                 # (ctx, node) -> Done | Pending | Aborted; reads ctx.args
+    recover: object = None      # (ctx, node, started) -> Done | Pending | None
+    needs_host: tuple = ()
+    approved_by: str = ""
+    consumes: str = ""
+    results: frozenset = frozenset()
+
+
+def action(kind, run, name, *results, recover=None):
+    """An entry of `ACTIONS`: what STEPS says of the step of the same name (`needs_host`, `approved_by`, `consumes`) is copied, not written twice."""
+    spec = STEPS.get(name)
+    return Action(kind, run, recover, spec.needs_host if spec else (), spec.approved_by if spec else "", spec.consumes if spec else "", frozenset(results))
+
+
+def git_action(name, *results):
+    return action("git", GIT[name], name, *results, recover=git_recover)
+
+
+def host_action(name, *results):
+    return action("codehost", HOST[RETARGET_STEP if name == "retarget" else name], name, *results, recover=host_recover)
+
+
+_MERGE_BEHIND = ("behind", "changed")       # `epic_delivery` stops a delivering step with `changed`
+ACTIONS = {      # the actions a node's `do` names; `results` are the literals of every `Done` the function (and its helpers) can return
+    "set status": action("tracker", run_set_status, "set status", "ok"),
+    "close task": action("tracker", run_close, CLOSE, "ok"),
+    "split task": action("tracker", run_split, "split task", "ok"),
+    "members": action("tracker", run_members, "members", "ok", "partial"),
+    "branch": git_action("branch", "ok", "no target"),
+    "pr branch": git_action("pr branch", "ok", "no target"),
+    "review checkout": git_action(REVIEW_CHECKOUT, "ok"),
+    "merge base": git_action("merge base", "ok"),
+    "push": git_action("push", "ok", "changed", "moved"),
+    "push target": git_action("push target", "ok", "changed", "diverged", "moved", "refused"),
+    "merge locally": git_action("merge locally", "ok", *_MERGE_BEHIND, "checkout not updated"),
+    "epic branch": git_action("epic branch", "ok", "no target"),
+    "cleanup": git_action("cleanup", "ok", KEPT),
+    "checks": host_action("checks", "none", "changed", "passed", "failed"),
+    "open PR": host_action("open PR", "ok"),
+    "merge": host_action("merge", "ok", "unchecked", "closed", "refused", *_MERGE_BEHIND),
+    "retarget": host_action("retarget", "ok"),
+    "post review": host_action("post review", "ok", "closed", "stale"),
+    "reply in threads": host_action("reply in threads", "ok", "closed", "stale"),
+    "resolve threads": host_action("resolve threads", "ok", "closed", "stale"),
 }
 
 
@@ -1148,6 +1223,10 @@ def record(ctx, step, done):
         entry["data"] = done.data
     if done.session:
         entry["session"] = done.session
+    if done.usage:
+        entry["usage"] = done.usage
+    if done.model:
+        entry["model"] = done.model
     ctx.journal.append(entry)
     return Outcome(Step(step), done.result, done.note)
 

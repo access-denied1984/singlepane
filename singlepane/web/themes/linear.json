@@ -1,0 +1,23 @@
+{
+  "name": "linear",
+  "light": {
+    "--ion-background-color": "#fbfbfb",
+    "--ion-text-color": "#1b1c1f",
+    "--ion-color-step-600": "#6b6f76",
+    "--ion-color-primary": "#5e6ad2",
+    "--ion-item-background": "#ffffff",
+    "--ion-toolbar-background": "#ffffff",
+    "--ion-tab-bar-background": "#ffffff",
+    "font-family": "\"Inter\", system-ui, sans-serif"
+  },
+  "dark": {
+    "--ion-background-color": "#101012",
+    "--ion-text-color": "#e6e6e9",
+    "--ion-color-step-600": "#8a8f98",
+    "--ion-color-primary": "#7c85f0",
+    "--ion-item-background": "#17181b",
+    "--ion-toolbar-background": "#17181b",
+    "--ion-tab-bar-background": "#17181b",
+    "font-family": "\"Inter\", system-ui, sans-serif"
+  }
+}

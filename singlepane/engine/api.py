@@ -24,7 +24,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, settings_view, telegram_auth, webhooks
+from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, report, run, settings, settings_view, telegram_auth, webhooks
 from .adapters import github
 from .journal import Journal
 
@@ -151,19 +151,34 @@ def get_queue(server, query, headers, body):
 
 
 def post_answer(server, query, headers, body):
-    """`POST /api/answer {qid, option, text?}`: the owner's answer through `inbox.answer_qid` (C5)."""
+    """`POST /api/answer {qid, option, text?}`: an option of the question (the settings', or an action); `{qid, choice: {option?, text?}}`:
+    the choice of an option of a role's structured question, or the owner's own text. Exactly one of `option` and `choice`.
+    409 with the reason when it is refused (`already answered`, a bad option, stale)."""
     try:
         given = json.loads(body or b"{}")
-        qid, option, text = given["qid"], given["option"], given.get("text")
-        if not (isinstance(qid, str) and isinstance(option, str) and (text is None or isinstance(text, str))):
+        qid, text = given["qid"], given.get("text")
+        if ("choice" in given) == ("option" in given):
+            raise TypeError
+        if "choice" in given:
+            choice = given["choice"]
+            option, text = choice.get("option"), choice.get("text")
+            if not isinstance(choice, dict) or set(choice) - {"option", "text"} or "text" in given:
+                raise TypeError
+        else:
+            choice, option = None, given["option"]
+        if not (isinstance(qid, str) and (isinstance(option, str) or choice is not None and option is None)
+                and (text is None or isinstance(text, str))):
             raise TypeError
         engine, _ = locate(server, qid.rpartition("@")[0])
     except UnknownRepository as error:
         return 404, {"error": str(error)}
     except (ValueError, KeyError, TypeError, AttributeError):
-        return 400, {"error": "expected {qid, option, text?}"}
+        return 400, {"error": "expected {qid, option, text?} or {qid, choice: {option?, text?}}"}
     try:
-        inbox.answer_qid(engine, qid, option, text)
+        if choice is not None:
+            inbox.record_choice(engine, qid, option, text)
+        else:
+            inbox.answer_qid(engine, qid, option, text)
     except inbox.BadOption as error:
         return 409, {"error": str(error), "options": error.options}
     except inbox.AnswerError as error:
@@ -265,6 +280,22 @@ def ask_local(loaded, path):
         raise OSError(f"the daemon answered {error.code} to {path}") from None
     except ValueError as error:
         raise OSError(f"the daemon's answer to {path} is not JSON: {error}") from None
+
+
+def look(loaded, machine_folder, lang=None):
+    """The `GET /api/look` answer (C2): the theme, the look settings and the strings of the language in force."""
+    available = look_files.tables(machine_folder)
+    language = look_files.resolve(loaded.value("look.language"), lang, available)
+    return {"theme": look_files.theme(loaded.value("look.theme"), machine_folder), "appearance": loaded.value("look.appearance"),
+            "font": loaded.value("look.font"), "language": language, "language_setting": loaded.value("look.language"),
+            "mode": loaded.value("look.mode"), "languages": list(available), "fonts": loaded.value("look.fonts"),
+            "strings": available[language]}
+
+
+def get_look(server, query, headers, body):
+    """`GET /api/look?lang=<client language>`."""
+    loaded = server.loaded
+    return 200, look(loaded, loaded.files[settings.MACHINE].parent, query.get("lang"))
 
 
 def put_queue(server, query, headers, body):
@@ -614,7 +645,7 @@ ROUTES.update({("GET", "/api/roles/{name}/instruction"): get_instruction, ("PUT"
 
 
 ROUTES.update({("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
-               ("GET", "/api/queue"): get_queue})
+               ("GET", "/api/queue"): get_queue, ("GET", "/api/look"): get_look})
 
 
 def queue_task(server, query, headers, body):

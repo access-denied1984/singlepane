@@ -42,11 +42,13 @@ class Source:
 
 
 class Found(list):
-    """What a source finds, `[(Ref, version)]`; `groups` maps the text of a reference that stands for several (an epic) to the texts of its members, in order."""
+    """What a source finds, `[(Ref, version)]`; `groups` maps the text of a reference that stands for several (an epic) to the texts of its members, in order; `marks`, to its tracker id and the mark of its list entry."""
 
-    def __init__(self, items=(), groups=None):
+    def __init__(self, items=(), groups=None, marks=None, tasks=None):
         super().__init__(items)
+        self.tasks = tasks or {}        # the text of a reference -> the `Task` the list showed for it
         self.groups = groups or {}
+        self.marks = marks or {}        # the same keys -> (the tracker's id of the epic, the mark of its entry in the list)
 
 
 # ---- the task
@@ -174,8 +176,20 @@ def tracker_queue(engine, workflow, since):
     entries = engine.tracker.queue()
     marks = {entry.task.number: f"{entry.task.updated}|{entry.task.state}|{entry.task.status}" for entry in entries if entry.kind == "task"}
     numbers, epics = queued_tasks(engine.tracker, entries)
+    epic_marks = {text(entry.epic.id): (entry.epic.id, entry.epic.updated) for entry in entries if entry.kind == "epic"}
     return Found([(Ref(engine.repository, workflow, str(number), prefix), marks.get(number, "")) for number in numbers],
-                 {text(epic): [text(n) for n in members] for epic, members in epics.items()})
+                 {text(epic): [text(n) for n in members] for epic, members in epics.items()}, epic_marks,
+                 {text(entry.task.number): entry.task for entry in entries if entry.kind == "task"})
+
+
+def member_text(engine, number):
+    """The reference text of task `number` as the workflow that reads the tracker's queue names it, or None when no workflow does."""
+    loaded = engine.loaded
+    for workflow in loaded.repository_value(engine.repository, "workflows"):
+        if loaded.workflow_value(engine.repository, workflow, "starts_from") == "tracker queue":
+            prefix = loaded.workflow_value(engine.repository, workflow, "prefix") or ""
+            return Ref(engine.repository, workflow, str(number), prefix).text()
+    return None
 
 
 # ---- a PR and its comment threads

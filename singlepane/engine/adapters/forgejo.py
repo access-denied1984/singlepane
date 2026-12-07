@@ -91,7 +91,7 @@ def task_of(row, prefix):
     labels = [label["name"] for label in row["labels"] if label["name"].startswith(prefix)]
     status = labels[0][len(prefix):] if len(labels) == 1 and row["state"] == "open" else None
     return Task(row["number"], row.get("title") or "", row["state"], status, row.get("html_url") or "", row.get("body") or "",
-                row.get("updated_at") or "")
+                row.get("updated_at") or "", tuple(label["name"] for label in row["labels"]), row.get("created_at") or "")
 
 
 def epic_of_task(task):

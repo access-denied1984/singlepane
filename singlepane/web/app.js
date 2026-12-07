@@ -1,229 +1,185 @@
-// The screens: tasks, inbox, queue, history, report, chat. Text is set with textContent only.
-"use strict";
-(function () {
-  const $ = (selector) => document.querySelector(selector);
-  const body = (id) => $("#" + id + " .body");
-  let screen = "tasks", current = null, pending = null;      // current: the task of history/chat; pending: {qid, option} to confirm
-  const messages = {};                                          // ref -> [ChatJson], this tab only
+// The page frame: the router (`show`, `PAGES`), the notice, the offline banner and the event hooks. The screens are modules
+// in screens/, each registering its pages. Text is set with textContent on plain elements only, never on an ion-* one.
+import { t, language, loadStrings } from "./strings.js";
+import * as look from "./look.js";
+import * as tasks from "./screens/tasks.js";
+import * as inbox from "./screens/inbox.js";
+import * as queue from "./screens/queue.js";
+import * as history from "./screens/history.js";
+import * as report from "./screens/report.js";
+import * as chat from "./screens/chat.js";
+import * as settings from "./screens/settings.js";
 
-  function el(tag, attrs, ...children) {
-    const node = document.createElement(tag);
-    for (const [key, value] of Object.entries(attrs || {})) {
-      if (key === "class") node.className = value;
-      else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
-      else node.setAttribute(key, value);
-    }
-    for (const child of children.flat()) if (child != null) node.append(child);
-    return node;
-  }
-  const button = (text, onclick, extra) => el("button", Object.assign({ type: "button", onclick }, extra), text);
+const $ = (selector) => document.querySelector(selector);
+const TABS = ["inbox", "tasks", "report", "settings"];
+const PAGES = {};      // name -> { tab, title(arg), render(root, arg), footer?(arg), lists?, live? }
+const stacks = {};     // tab -> [{ name, arg }]: the pages pushed on it, the tab's own page first
+for (const tab of TABS) stacks[tab] = [];
+let tab = "tasks";
+const state = { pending: null, messages: {} };    // pending: {qid, option} to confirm; messages: ref -> [ChatJson], this tab only
 
-  function notice(text) {
-    const node = $("#notice");
-    node.textContent = text || "";
-    node.hidden = !text;
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
   }
-  async function guard(work) {
-    try { notice(""); return await work(); } catch (error) {
-      notice(error.body && error.body.options ? error.message + " (options: " + error.body.options.join(", ") + ")" : error.message);
-    }
-  }
+  for (const child of children.flat()) if (child != null) node.append(child);
+  return node;
+}
+const button = (text, onclick, extra) => el("button", Object.assign({ type: "button", onclick }, extra), text);
+const show_ = (node, on) => { node.style.display = on ? "" : "none"; };
 
-  function show(name, ref) {
-    screen = name;
-    if (ref) current = ref;
-    for (const section of document.querySelectorAll("main section")) section.hidden = section.id !== name;
-    for (const tab of document.querySelectorAll("#nav button")) tab.classList.toggle("on", tab.dataset.screen === name);
-    for (const mark of document.querySelectorAll("#" + name + " .ref")) mark.textContent = current || "";
-    refresh();
+function notice(text) {
+  const node = $("#notice");
+  node.textContent = text || "";
+  show_(node, !!text);
+}
+async function guard(work) {
+  try { notice(""); return await work(); } catch (error) {
+    notice(error.body && error.body.options ? t("error.options", { message: error.message, options: error.body.options.join(", ") }) : error.message);
   }
+}
 
-  const renderers = { tasks, inbox, queue, history, report, chat };
-  let listAt = 0, listTimer = null, listSeconds = 10;   // when the lists were last read, the pending re-read, `api.list_refresh` (from /health)
-  let flight = null, again = false;                     // the screen's read in flight, and an event that came while it ran
+function top() {
+  const stack = stacks[tab];
+  return stack.length ? stack[stack.length - 1] : { name: tab, arg: null };
+}
 
-  async function refresh() {
-    listAt = Date.now();
-    await guard(() => renderers[screen]());
-    if (screen !== "inbox") guard(counts);
+// show(name) switches to a tab (its own pushed pages stay; the tab pressed again returns to its page); show(name, arg) of any
+// other page pushes it on the tab it belongs to (the current one when the page names none), with Back and the tab bar hidden.
+function show(name, arg) {
+  const page = PAGES[name];
+  if (TABS.includes(name) && arg === undefined) {
+    if (tab === name) stacks[name].length = 0;
+    tab = name;
+  } else {
+    tab = page.tab && page.tab !== name ? page.tab : tab;
+    stacks[tab].push({ name, arg });
   }
+  draw();
+  return refresh();
+}
 
-  // The lists (tasks, inbox, queue, report, the inbox count) are re-read on an event at most once per `api.list_refresh` seconds.
-  async function refreshLists() {
-    listAt = Date.now();
-    if (["tasks", "inbox", "queue", "report"].includes(screen)) await guard(() => renderers[screen]());
-    if (screen !== "inbox") guard(counts);
-  }
-  function lists() {
-    const wait = listAt + listSeconds * 1000 - Date.now();
-    if (wait <= 0) { clearTimeout(listTimer); listTimer = null; refreshLists(); return; }
-    if (!listTimer) listTimer = setTimeout(() => { listTimer = null; refreshLists(); }, wait);
-  }
+function back() {
+  if (!stacks[tab].length) return;
+  stacks[tab].pop();
+  draw();
+  refresh();
+}
 
-  // A journal or chat event of the reference shown (history, chat) re-reads that screen alone; events during a read make one more.
-  function shown() {
-    if (flight) { again = true; return; }
-    flight = guard(() => renderers[screen]()).finally(() => { flight = null; if (again) { again = false; shown(); } });
+function draw() {
+  const { name, arg } = top();
+  const page = PAGES[name];
+  const pushed = stacks[tab].length > 0;
+  $("#title span").textContent = page.title(arg);
+  show_($("#back"), pushed);
+  show_($("#tabs"), !pushed);
+  for (const node of document.querySelectorAll("ion-tab-button")) {
+    if (node.dataset.tab === tab) node.setAttribute("selected", ""); else node.removeAttribute("selected");
   }
-  async function counts() {
-    const items = await SP.get("/api/inbox");
-    $("#inbox-count").textContent = items.length ? "(" + items.length + ")" : "";
-  }
+  const footer = $("#footer");
+  const content = page.footer ? page.footer(arg) : null;
+  footer.replaceChildren(...(content ? [content] : []));
+  show_(footer, !!content);
+}
 
-  function taskCard(task) {
-    return el("div", { class: "card" },
-      el("div", { class: "row" }, el("span", { class: "title" }, task.title), el("span", { class: "state " + task.state.replace(/ /g, "-") }, task.state)),
-      el("div", { class: "muted" }, task.ref + " · " + task.step + (task.since ? " · since " + task.since : "")),
-      task.last_output ? el("pre", {}, task.last_output) : null,
-      el("div", { class: "row" },
-        button("History", () => show("history", task.ref)), button("Chat", () => show("chat", task.ref)),
-        task.pr ? el("a", { href: task.pr, target: "_blank", rel: "noopener" }, "PR") : null));
-  }
+let listAt = 0, listTimer = null, listSeconds = 10;   // when the lists were last read, the pending re-read, `api.list_refresh` (from /health)
+let flight = null, again = false;                     // the page's read in flight, and an event that came while it ran
 
-  async function tasks() {
-    const list = await SP.get("/api/tasks");
-    body("tasks").replaceChildren(...(list.length ? list.map(taskCard) : [el("p", { class: "muted" }, "No tasks.")]));
-  }
+async function render() {
+  const { name, arg } = top();
+  await guard(() => PAGES[name].render($("#page"), arg));
+}
 
-  async function answer(item, option, text) {
-    await guard(async () => {
-      await SP.post("/api/answer", { qid: item.qid, option, text: text || undefined });
-      pending = null;
-      await refresh();
-    });
-  }
+async function refresh() {
+  listAt = Date.now();
+  await render();
+  if (top().name !== "inbox") guard(counts);
+}
 
-  async function inbox() {
-    const items = await SP.get("/api/inbox");
-    $("#inbox-count").textContent = items.length ? "(" + items.length + ")" : "";
-    const cards = items.map((item) => {
-      const text = el("input", { placeholder: "note (optional)" });
-      const chosen = pending && pending.qid === item.qid && item.options.includes(pending.option) ? pending.option : null;
-      return el("div", { class: "card" + (chosen ? " confirm" : "") },
-        el("div", { class: "title" }, item.title),
-        el("div", { class: "muted" }, item.ref + " · " + item.step),
-        item.output ? el("pre", {}, item.output) : null,
-        item.pr ? el("a", { href: item.pr, target: "_blank", rel: "noopener" }, "PR") : null,
-        chosen ? el("div", {}, "Answer “" + chosen + "”?") : null,
-        el("div", { class: "row" }, text, chosen
-          ? [button("Confirm " + chosen, () => answer(item, chosen, text.value)), button("Cancel", () => { pending = null; refresh(); })]
-          : item.options.map((option) => button(option, () => answer(item, option, text.value)))));
-    });
-    body("inbox").replaceChildren(...(cards.length ? cards : [el("p", { class: "muted" }, "Nothing is asked of you.")]));
-  }
+// The lists (tasks, inbox, queue, report, the inbox count) are re-read on an event at most once per `api.list_refresh` seconds.
+async function refreshLists() {
+  listAt = Date.now();
+  if (PAGES[top().name].lists) await render();
+  if (top().name !== "inbox") guard(counts);
+}
+function lists() {
+  const wait = listAt + listSeconds * 1000 - Date.now();
+  if (wait <= 0) { clearTimeout(listTimer); listTimer = null; refreshLists(); return; }
+  if (!listTimer) listTimer = setTimeout(() => { listTimer = null; refreshLists(); }, wait);
+}
 
-  async function queue() {
-    const found = await SP.get("/api/queue");
-    const edit = (change) => guard(async () => { await SP.put("/api/queue", change); await refresh(); });
-    const move = (index, step) => {
-      const order = found.order.slice();
-      [order[index], order[index + step]] = [order[index + step], order[index]];
-      edit({ order });
-    };
-    const mode = el("select", { onchange: () => edit({ mode: mode.value }) },
-      ["always", "schedule", "pause", found.mode].filter((v, i, all) => all.indexOf(v) === i).map((name) => el("option", name === found.mode ? { selected: "" } : {}, name)));
-    const parallel = el("input", { type: "number", min: "1", value: String(found.parallel), size: "3",
-      onchange: () => edit({ parallel: parseInt(parallel.value, 10) }) });
-    const add = el("input", { placeholder: "repository#number" });
-    const rows = found.tasks.map((task, index) => el("div", { class: "card" },
-      el("div", { class: "row" }, el("span", { class: "title" }, task.title), el("span", { class: "state" }, task.state)),
-      el("div", { class: "muted" }, task.ref + " · " + task.step),
-      el("div", { class: "row" },
-        button("↑", () => move(index, -1), index === 0 ? { disabled: "" } : {}),
-        button("↓", () => move(index, 1), index === found.tasks.length - 1 ? { disabled: "" } : {}),
-        button("Remove", () => guard(async () => { await SP.del("/api/queue/tasks" + SP.ref(task.ref)); await refresh(); })))));
-    body("queue").replaceChildren(
-      el("div", { class: "row" }, el("label", {}, "mode ", mode), el("label", {}, "parallel ", parallel)),
-      el("div", { class: "row grow" }, add, button("Add", () => guard(async () => {
-        await SP.post("/api/queue/tasks", { ref: add.value.trim() }); await refresh(); }))),
-      ...(rows.length ? rows : [el("p", { class: "muted" }, "The queue is empty.")]));
-  }
+// A journal or chat event of the reference shown (history, chat) re-reads that page alone; events during a read make one more.
+function shown() {
+  if (flight) { again = true; return; }
+  flight = render().finally(() => { flight = null; if (again) { again = false; shown(); } });
+}
 
-  async function history() {
-    if (!current) return body("history").replaceChildren(el("p", { class: "muted" }, "Pick a task."));
-    const found = await SP.get("/api/task" + SP.ref(current));
-    body("history").replaceChildren(
-      el("div", { class: "title" }, found.title + (found.closed ? " (closed)" : "")),
-      el("div", { class: "muted" }, "step: " + (found.step || "—") + (found.pr ? " · " : "") ),
-      found.pr ? el("a", { href: found.pr, target: "_blank", rel: "noopener" }, "PR") : null,
-      el("div", { class: "row" }, button("Chat", () => show("chat", current))),
-      ...found.history.map((entry) => el("div", { class: "entry" },
-        el("div", { class: "muted" }, "#" + entry.index + " " + (entry.at || "")),
-        el("div", {}, entry.step ? entry.step + ": " + (entry.result || "") : "asked: " + (entry.asked || "")),
-        entry.output ? el("pre", {}, entry.output) : null)));
-  }
+function count(items) {
+  $("#inbox-count").textContent = items.length ? String(items.length) : "";
+  show_($("#inbox-badge"), items.length > 0);
+}
+async function counts() {
+  count(await SP.get("/api/inbox"));
+}
 
-  async function report() {
-    const week = el("input", { placeholder: "YYYY-Www", size: "9" });
-    const load = async () => {
-      const found = await SP.get("/api/report" + (week.value ? "?week=" + encodeURIComponent(week.value) : ""));
-      week.value = found.week;
-      const list = (items, text) => items.length ? items.map((item) => el("div", {}, text(item))) : [el("div", { class: "muted" }, "none")];
-      body("report").replaceChildren(
-        el("div", { class: "row" }, week, button("Show", () => guard(load))),
-        el("div", { class: "muted" }, found.from + " → " + found.to),
-        el("h3", {}, "Merged"), ...list(found.merged, (m) => m.ref + " " + (m.pr || "") + " " + m.at),
-        el("h3", {}, "Ended"), ...list(found.ended, (m) => m.ref + ": " + m.reason + " " + m.at),
-        el("h3", {}, "Rounds"), ...list(Object.entries(found.rounds), ([role, n]) => role + ": " + n),
-        el("div", {}, "Owner answers: " + found.owner_answers),
-        el("h3", {}, "Gave up"), ...list(found.gave_up, (ref) => ref));
-    };
-    await load();
-  }
+const telegram = window.Telegram && window.Telegram.WebApp;
+function label() {
+  for (const node of document.querySelectorAll("[data-t]")) node.textContent = t(node.dataset.t);
+}
+// The look (theme, appearance, font, language, strings) is read from /api/look and applied; a changed one redraws the page.
+async function reread() {
+  await guard(() => look.load(SP, telegram));
+  label();
+  draw();
+  refresh();
+}
 
-  function draw(list) {
-    return list.map((message) => el("div", {},
-      el("div", { class: "msg me" }, message.text),
-      message.state === "replied" ? el("div", { class: "msg" }, message.reply)
-        : message.state === "failed" ? el("div", { class: "msg", style: "color:var(--bad)" }, message.error || "failed")
-        : el("div", { class: "msg muted" }, message.state + "…")));
-  }
-  async function chat() {
-    if (!current) return body("chat").replaceChildren(el("p", { class: "muted" }, "Pick a task."));
-    const list = messages[current] = messages[current] || [];
-    for (const [index, message] of list.entries()) {
-      if (message.state === "queued" || message.state === "sent") {
-        try { list[index] = await SP.get("/api/chat" + SP.ref(current) + "&id=" + encodeURIComponent(message.id)); } catch (error) { /* shown on send */ }
-      }
-    }
-    const text = el("input", { placeholder: "message to the agent" });
-    const send = () => guard(async () => {
-      if (!text.value.trim()) return;
-      list.push(await SP.post("/api/chat", { ref: current, text: text.value }));
-      text.value = "";
-      await chat();
-    });
-    text.addEventListener("keydown", (event) => { if (event.key === "Enter") send(); });
-    body("chat").replaceChildren(...draw(list), el("div", { class: "row grow" }, text, button("Send", send)));
-  }
+const ctx = { el, button, guard, notice, show, back, refresh, state, count };
+for (const screen of [tasks, inbox, queue, history, report, chat, settings]) screen.register(PAGES, ctx);
 
-  function offlineCheck() {
-    SP.health().then((found) => {
-      const banner = $("#offline");
-      banner.hidden = !!found;
-      if (!found) banner.textContent = SP.offlineText();
-    });
+function offlineCheck() {
+  SP.health().then((found) => {
+    const banner = $("#offline");
+    show_(banner, !found);
+    if (!found) banner.textContent = SP.offlineText();
+  });
+}
+
+SP.hooks.reconnect = refresh;
+SP.hooks.forbidden = () => notice(t("api.reopen"));
+SP.hooks.event = (kind, event) => {
+  if (kind === "settings") { reread(); return; }
+  if (event && event.kind === "chat" && event.chat && state.messages[event.chat.ref]) {
+    const list = state.messages[event.chat.ref];
+    const index = list.findIndex((m) => m.id === event.chat.id);
+    if (index >= 0) list[index] = event.chat;
   }
+  const ref = event && (event.ref || (event.chat && event.chat.ref));
+  const { name, arg } = top();
+  if (ref && ref === arg && PAGES[name].live) shown();
+  lists();
+};
 
-  SP.hooks.reconnect = refresh;
-  SP.hooks.forbidden = () => notice("reopen the Mini App");
-  SP.hooks.event = (kind, event) => {
-    if (event && event.kind === "chat" && event.chat && messages[event.chat.ref]) {
-      const list = messages[event.chat.ref];
-      const index = list.findIndex((m) => m.id === event.chat.id);
-      if (index >= 0) list[index] = event.chat;
-    }
-    const ref = event && (event.ref || (event.chat && event.chat.ref));
-    if (ref && ref === current && (screen === "history" || screen === "chat")) shown();
-    lists();
-  };
-  for (const tab of document.querySelectorAll("#nav button")) tab.addEventListener("click", () => show(tab.dataset.screen));
+const { params } = SP;
+const lang = language(params, telegram && telegram.initDataUnsafe && telegram.initDataUnsafe.user, window.navigator ? window.navigator.language : "en");
+if (document.documentElement) document.documentElement.setAttribute("lang", lang);
+if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("ion-palette-dark");   // until /api/look answers
 
-  const { params } = SP;
-  if (params.get("ref")) current = params.get("ref");
-  if (params.get("qid") && params.get("option")) pending = { qid: params.get("qid"), option: params.get("option") };
-  offlineCheck();
-  setInterval(offlineCheck, 5000);
-  SP.health().then((found) => { if (found && found.list_refresh > 0) listSeconds = found.list_refresh; });
-  SP.start().then(() => show(pending ? "inbox" : params.get("ref") ? "history" : "tasks"), (error) => { notice(error.message); show("tasks"); });
-})();
+if (params.get("qid") && params.get("option")) state.pending = { qid: params.get("qid"), option: params.get("option") };
+const ready = loadStrings(lang).then(() => {
+  label();
+  for (const node of document.querySelectorAll("ion-tab-button")) node.addEventListener("click", () => show(node.dataset.tab));
+  $("#back").addEventListener("click", back);
+});
+
+offlineCheck();
+setInterval(offlineCheck, 5000);
+SP.health().then((found) => { if (found && found.list_refresh > 0) listSeconds = found.list_refresh; });
+ready.then(() => SP.start()).then(() => guard(() => look.load(SP, telegram))).then(() => {
+  label();
+  const first = state.pending ? "inbox" : "tasks";
+  return show(first).then(() => params.get("ref") && !state.pending ? show("history", params.get("ref")) : null);
+}, (error) => { notice(error.message); show("tasks"); });
