@@ -243,6 +243,100 @@
         }
       }
     },
+    "adapter_defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Seconds a call (and `hello`) may take before the process is killed and the call fails as transient."
+        },
+        "restart_wait": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds a killed process waits before the next call starts a new one."
+        },
+        "max_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The longest line (bytes) the engine accepts from the process; a longer one fails the call as transient."
+        },
+        "log_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many characters of a line the process writes to stderr are kept in the log."
+        },
+        "check_event": {
+          "type": "string",
+          "minLength": 1,
+          "description": "`adapter check --write`: the status event it sets on the sandbox task."
+        }
+      }
+    },
+    "adapters": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The program and its arguments; each one that starts with `~` is expanded as a path."
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "description": "`{env:NAME}`, `{file:PATH}` or a literal; the process gets the variable."
+            }
+          },
+          "settings": {
+            "type": "object",
+            "description": "Passed to the process as is, in `hello`."
+          },
+          "sandboxes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Repositories `adapter check --write` may write in."
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Seconds a call (and `hello`) may take before the process is killed and the call fails as transient."
+          },
+          "restart_wait": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Seconds a killed process waits before the next call starts a new one."
+          },
+          "max_line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The longest line (bytes) the engine accepts from the process; a longer one fails the call as transient."
+          },
+          "log_line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many characters of a line the process writes to stderr are kept in the log."
+          },
+          "check_event": {
+            "type": "string",
+            "minLength": 1,
+            "description": "`adapter check --write`: the status event it sets on the sandbox task."
+          }
+        }
+      }
+    },
     "api": {
       "type": "object",
       "additionalProperties": false,
@@ -869,6 +963,15 @@
             }
           }
         },
+        "code_host": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Which code host serves the repository: `github`, or `process:<name>` (an adapter of `[adapters.<name>]`)."
+        },
+        "tracker": {
+          "type": "string",
+          "minLength": 1
+        },
         "workflows": {
           "type": "array",
           "minItems": 1,
@@ -1073,6 +1176,11 @@
           "tracker": {
             "type": "string",
             "minLength": 1
+          },
+          "code_host": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Which code host serves the repository: `github`, or `process:<name>` (an adapter of `[adapters.<name>]`)."
           },
           "check": {
             "type": "string",

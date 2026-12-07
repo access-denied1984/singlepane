@@ -1,0 +1,69 @@
+# Adapters in any language: the process bridge
+
+An adapter is a program the engine starts and speaks **JSON lines** with: one JSON object per line on the program's stdin and stdout, UTF-8.
+It serves one or more *ports* (`tracker`, `host`, `notify`) for one repository (or, for notifications, for the machine). The engine's
+side is `singlepane/engine/bridge.py`; a working adapter is `examples/adapters/file-tracker/index.js` (Node.js, no dependencies; the
+tracker port over a JSON file).
+
+## Settings (machine layer, `engine.toml`)
+
+```toml
+[adapters.file]
+command = ["node", "~/adapters/file-tracker/index.js"]    # a word that starts with ~ is expanded as a path
+timeout = 60            # seconds a call may take; shipped in [adapter_defaults], with the three below
+restart_wait = 5        # seconds a killed process waits before the next call starts a new one
+max_line = 1048576      # the longest line (bytes) the engine accepts
+log_line = 2000         # characters of a stderr line kept in the log
+[adapters.file.env]     # {env:NAME}, {file:PATH} (the file's stripped text) or a literal
+TOKEN = "{file:~/.config/file-adapter.token}"
+[adapters.file.settings]    # passed to the program as is
+file = "/home/me/tasks.json"
+
+[repositories.demo]
+tracker = "process:file"        # the tracker port is served by [adapters.file]
+code_host = "process:file"      # (optional) the host port too: one program, one process
+```
+
+A secret reaches the program only as a path (`*_file`) or through `env`; no setting holds a secret value.
+
+## Lines
+
+The engine sends `{"jsonrpc": "2.0", "id": n, "method": "<port>.<method>", "params": {...}}`; the program answers with the line that has the
+same `id`: `{"jsonrpc": "2.0", "id": n, "result": ...}` or `{"jsonrpc": "2.0", "id": n, "error": {"code": 1, "message": "...", "data": {"kind": "..."}}}`.
+`kind` is one of `not_found`, `incomplete`, `stale_head`, `remote_moved`, `refused`, `unsupported`, `transient`, `other`
+(missing: `other`); each port raises the exception its callers catch for it (`bridge.RAISES`). A line without an `id` and with the method
+`changed` or `tap` is an event the program sends on its own.
+
+Calls to one process are serialized: one request is on the wire at a time. **Anything but the answer's line** — a line that is not JSON
+(a stray `console.log`), one longer than `max_line`, another `id`, the end of the program's output, no answer within `timeout` — kills the
+process and fails the call as `transient`; the next call starts a new process after `restart_wait`. What the program writes to stderr goes
+to the engine's log, redacted (a credential it was given becomes `***`) and cut at `log_line` characters.
+
+## hello
+
+The first request of every process: `{"protocol": 1, "ports": ["tracker", "host"], "repository": "demo" | null, "settings": {...},
+"repository_settings": {...}}`. `repository_settings` is the repository's settings as a nested table (`repository_defaults` overlaid by the
+repository's own keys; `statuses` is `{event: status}`; a secret is left out, a `*_file` key keeps its path). The answer is
+`{"protocol": 1, "methods": {"tracker": ["task", ...]}}`. A protocol other than 1, or a method of a listed port that is missing, refuses the
+repository (the engine names what is missing).
+
+## Methods and answers
+
+`docs/adapters/schema/methods.json` gives, for every method of the three ports, its named params and the schema of its result;
+`values.json` holds the shared values (`Task`, `Epic`, `QueueEntry`, `Pr`, `Thread`, `Comment`, `Mention`, ...). The engine checks every answer
+against them before it uses it; a violation fails the call as `other`, naming the path (`result[0].task.state: expected string, got 3`).
+The schema language is a small subset: `type`, `required`, `properties`, `items`, `enum`, `nullable`, `additionalProperties`, and `$ref`
+to `values.json#/<Name>`.
+
+Tracker (`tracker.<method>`): `task`, `queue`, `set_status`, `blockers`, `close`, `closing_reference`, `epic`, `epic_tasks`, `epic_of`,
+`set_epic_status`, `close_epic`, `split`, `mentions`, `mention`. `set_status` and `set_epic_status` get the status the settings map the
+event to (`{"number", "event", "status"}`), so the program never needs the engine's event names. A task and an epic are two kinds of queue
+entry (`{"kind": "task", "task": {...}}`), a task's number and an epic's id never collide.
+
+Every write the engine makes through an adapter passes the forbidden-words check of a `public` repository first, as the built-in
+adapters' do.
+
+## Reloading
+
+Changing `[adapters.<name>]` and reloading the settings stops that adapter's processes; the next call starts a new one. The daemon's stop
+stops them all.

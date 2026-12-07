@@ -463,9 +463,18 @@ steps = ["inbox entry"]
 [workflows.mention.passes]
 "inbox entry" = ["seen"]
 
+# The knobs of an adapter run as a process (`[adapters.<name>]` in the machine's engine.toml sets any of them for one adapter).
+[adapter_defaults]
+timeout = 60            # seconds a call may take before the process is killed and the call fails as transient
+restart_wait = 5        # seconds a killed process waits before the next call starts a new one
+max_line = 1048576      # the longest line (bytes) accepted from the process
+log_line = 2000         # characters of a stderr line kept in the log
+check_event = "taken"   # `adapter check --write`: the status event set on the sandbox task
+
 # The shipped value of each setting a repository may override as `[repositories.<name>]` (read by Settings.repository_value).
 [repository_defaults]
 workflows = ["task", "pr comments", "pr review", "mention"]   # the workflows the daemon runs for a repository
+code_host = "github"                 # github | process:<name>: which code host serves the repository
 branch = "feat/sp-{number}/{slug}"   # the task's branch: {number} and {slug} (of the title)
 folder = "sp-{number}"               # the task's worktree folder under the worktrees directory
 forgejo.parent_line = "Part of #{number}"   # Forgejo: the whole body line that names a task's epic; {number} is the epic's

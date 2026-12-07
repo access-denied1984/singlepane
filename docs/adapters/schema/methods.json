@@ -1,0 +1,470 @@
+{
+ "tracker": {
+  "task": {
+   "params": {
+    "number": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "$ref": "values.json#/Task"
+   }
+  },
+  "queue": {
+   "params": {},
+   "result": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/QueueEntry"
+    }
+   }
+  },
+  "set_status": {
+   "params": {
+    "number": {
+     "type": "integer"
+    },
+    "event": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
+  "blockers": {
+   "params": {
+    "number": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "type": "integer"
+    }
+   }
+  },
+  "close": {
+   "params": {
+    "number": {
+     "type": "integer"
+    },
+    "reason": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
+  "closing_reference": {
+   "params": {
+    "number": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "type": "string"
+   }
+  },
+  "epic": {
+   "params": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "$ref": "values.json#/Epic"
+   }
+  },
+  "epic_tasks": {
+   "params": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "type": "integer"
+    }
+   }
+  },
+  "epic_of": {
+   "params": {
+    "number": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "type": "string",
+    "nullable": true
+   }
+  },
+  "set_epic_status": {
+   "params": {
+    "id": {
+     "type": "string"
+    },
+    "event": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
+  "close_epic": {
+   "params": {
+    "id": {
+     "type": "string"
+    },
+    "reason": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
+  "split": {
+   "params": {
+    "number": {
+     "type": "integer"
+    },
+    "tasks": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "title"
+      ],
+      "properties": {
+       "title": {
+        "type": "string"
+       },
+       "body": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "type": "integer"
+    }
+   }
+  },
+  "mentions": {
+   "params": {
+    "me": {
+     "type": "string"
+    },
+    "since": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/Mention"
+    }
+   }
+  },
+  "mention": {
+   "params": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "$ref": "values.json#/Mention",
+    "nullable": true
+   }
+  }
+ },
+ "host": {
+  "pr_for_branch": {
+   "params": {
+    "branch": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "$ref": "values.json#/Pr",
+    "nullable": true
+   }
+  },
+  "open_pr": {
+   "params": {
+    "branch": {
+     "type": "string"
+    },
+    "base": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "$ref": "values.json#/Pr"
+   }
+  },
+  "edit_pr": {
+   "params": {
+    "pr": {
+     "type": "integer"
+    },
+    "body": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
+  "merge": {
+   "params": {
+    "pr": {
+     "type": "integer"
+    },
+    "head": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
+  "retarget": {
+   "params": {
+    "pr": {
+     "type": "integer"
+    },
+    "base": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
+  "checks": {
+   "params": {
+    "head": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "string",
+    "enum": [
+     "passed",
+     "failed",
+     "pending",
+     "none"
+    ]
+   }
+  },
+  "branch_head": {
+   "params": {
+    "branch": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "string",
+    "nullable": true
+   }
+  },
+  "default_branch": {
+   "params": {},
+   "result": {
+    "type": "string"
+   }
+  },
+  "me": {
+   "params": {},
+   "result": {
+    "type": "string"
+   }
+  },
+  "pr": {
+   "params": {
+    "number": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "$ref": "values.json#/Pr"
+   }
+  },
+  "open_prs": {
+   "params": {},
+   "result": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/Pr"
+    }
+   }
+  },
+  "threads": {
+   "params": {
+    "pr": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/Thread"
+    }
+   }
+  },
+  "reviews_by": {
+   "params": {
+    "pr": {
+     "type": "integer"
+    },
+    "me": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/Review"
+    }
+   }
+  },
+  "post_review": {
+   "params": {
+    "pr": {
+     "type": "integer"
+    },
+    "head": {
+     "type": "string"
+    },
+    "draft": {
+     "type": "object"
+    },
+    "marker": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "string"
+   }
+  },
+  "reply": {
+   "params": {
+    "pr": {
+     "type": "integer"
+    },
+    "thread_id": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    },
+    "marker": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "string"
+   }
+  },
+  "resolve": {
+   "params": {
+    "pr": {
+     "type": "integer"
+    },
+    "thread_id": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
+  "first_parents": {
+   "params": {
+    "sha": {
+     "type": "string"
+    },
+    "count": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ "notify": {
+  "send": {
+   "params": {
+    "item": {
+     "$ref": "values.json#/Item"
+    },
+    "open_url": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/Sent"
+    }
+   }
+  },
+  "taps": {
+   "params": {
+    "timeout": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/Tap"
+    }
+   }
+  },
+  "close": {
+   "params": {
+    "qid": {
+     "type": "string"
+    },
+    "sent": {
+     "type": "array",
+     "items": {
+      "$ref": "values.json#/Sent"
+     }
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "null"
+   }
+  }
+ }
+}
