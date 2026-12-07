@@ -59,7 +59,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from ..core import pathinstall
+from ..core import pathinstall, versions
 from . import api, api_json, bridge, chat, events, funnel, inbox, notify, refs, run, settings, store, watch, webhooks
 from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
@@ -1113,9 +1113,10 @@ def unit_text(machine_file, python=None, path=None, clone=None):
     """The user systemd unit: the daemon of this machine's settings, restarted on failure. Agents run in their own
     session and outlive a restart (`KillMode=process`): the new daemon finds them by their handles. `python` is the
     `daemon.python` setting (a name is looked up on the path outside virtual environments); `PYTHONPATH` names the clone,
-    so any interpreter of the supported version imports the engine."""
+    so any interpreter of the supported version imports the engine. The default clone is the source the install
+    recorded: the running code may be a `versions/<commit>` directory that pruning removes."""
     python = pathinstall.stable_python(python or "python3", path)
-    clone = Path(clone) if clone else Path(__file__).resolve().parents[2]
+    clone = Path(clone) if clone else versions.source_of() or Path(__file__).resolve().parents[2]
     path = (os.environ.get("PATH", "") if path is None else path).replace("%", "%%")
     command = " ".join(shlex.quote(word) for word in (python, "-m", "singlepane", "--config", str(machine_file), "engine", "daemon"))
     return "\n".join([

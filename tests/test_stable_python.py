@@ -97,3 +97,15 @@ def test_the_setting_reaches_the_version_venv_build(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     versions.install(repo, tmp_path / "share", tmp_path / "bin", "singlepane", sites=[], config=machine)
     assert "-m venv" in log.read_text()
+
+
+def test_the_unit_pythonpath_is_the_source_clone_not_the_running_version(tmp_path, monkeypatch):
+    """Run through the installed launcher, `__file__` is `versions/<commit>/src`, which prune removes."""
+    import json
+    from singlepane.core import versions
+    root = tmp_path / "share"
+    root.mkdir()
+    (root / "layout.json").write_text(json.dumps({"source": "/home/x/sp", "command": "singlepane", "bin_dir": "/b"}))
+    monkeypatch.setattr(versions, "default_root", lambda: root)
+    text = daemon.unit_text(Path("/m.toml"), python="/usr/bin/python3", path="/usr/bin")
+    assert "Environment=PYTHONPATH=/home/x/sp\n" in text
