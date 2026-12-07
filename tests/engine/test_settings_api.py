@@ -10,12 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import agents, api, machine_file, settings, settings_view
+from singlepane.engine import agents, api, events, machine_file, settings, settings_view
 
 
 class FakeDaemon:
     def __init__(self, machine):
-        self.machine_file, self.state, self.reloads = machine, None, []
+        self.machine_file, self.state, self.reloads = machine, machine.parent / "state", []
         self.loaded = settings.load(None, machine)
 
     def reload(self, force=False):
@@ -39,6 +39,17 @@ def server(folder):
     found = api.Server(daemon, daemon.loaded, ports=(0, 0))
     found.start()
     yield found
+    found.stop()
+
+
+def test_the_server_fixture_never_touches_the_real_state_folder(folder, monkeypatch):
+    def refuse():
+        raise AssertionError("events.state_root() was read: the server would use the real state folder")
+    monkeypatch.setattr(events, "state_root", refuse)
+    monkeypatch.setattr("singlepane.engine.journal.state_root", refuse)
+    daemon = FakeDaemon(folder / "machine.toml")
+    found = api.Server(daemon, daemon.loaded, ports=(0, 0))
+    found.start()
     found.stop()
 
 

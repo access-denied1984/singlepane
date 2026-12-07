@@ -477,6 +477,7 @@ workflows = ["task", "pr comments", "pr review", "mention"]   # the workflows th
 code_host = "github"                 # github | process:<name>: which code host serves the repository
 branch = "feat/sp-{number}/{slug}"   # the task's branch: {number} and {slug} (of the title)
 folder = "sp-{number}"               # the task's worktree folder under the worktrees directory
+forgejo.parent_line = "Part of #{number}"   # Forgejo: the whole body line that names a task's epic; {number} is the epic's
 webhooks.github = false              # true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it at `daemon.webhook_poll_interval`
 remote = "origin"                    # the git remote the base is read from and branches are pushed to
 base_order = [["name version", "commit date"]]   # how a glob `base` (e.g. "release-*") picks one branch: the first alternative that applies to every match sorts them, the highest wins

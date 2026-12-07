@@ -7,11 +7,13 @@ from importlib import metadata
 
 from ..ports.tracker import TrackerError
 from . import bridge
-from .adapters import github
+from .adapters import forgejo, github
 
 GROUP = "singlepane.engine.trackers"
 BUILT_IN = "github"
 PROCESS = "process"     # `tracker = "process:<name>"`: the adapter `[adapters.<name>]`, a program the bridge starts (bridge.py)
+TRACKERS = {"github": lambda settings, repository: github.connect(settings, repository)[0],
+            "forgejo": forgejo.connect_tracker}      # the trackers the engine ships, by the name before the colon of `tracker`
 METHODS = ("task", "queue", "set_status", "blockers", "close", "closing_reference", "epic", "epic_tasks", "epic_of", "set_epic_status", "close_epic", "split")      # the `ports.Tracker` port
 
 
@@ -26,18 +28,17 @@ def entry_points_of():
 
 def tracker_name(settings, repository):
     """The tracker kind of `repository`: the `tracker` setting up to its colon; GitHub when it is unset."""
-    value = settings.value(f"repositories.{repository}.tracker", "")
-    return value.partition(":")[0] or BUILT_IN
+    return (settings.repository_value(repository, "tracker") or "").partition(":")[0] or BUILT_IN
 
 
 def connect_tracker(settings, repository):
-    """The `Tracker` of `repository`: GitHub's, or the plugin registered under its tracker name."""
+    """The `Tracker` of `repository`: one the engine ships (`TRACKERS`), or the plugin registered under its tracker name."""
     name = tracker_name(settings, repository)
-    if name == BUILT_IN:
-        return github.connect(settings, repository)[0]
     if name == PROCESS:
-        adapter = settings.value(f"repositories.{repository}.tracker", "").partition(":")[2]
+        adapter = (settings.repository_value(repository, "tracker") or "").partition(":")[2]
         return bridge.connect_tracker(settings, adapter, repository)
+    if name in TRACKERS:
+        return TRACKERS[name](settings, repository)
     found = [entry for entry in entry_points_of() if entry.name == name]
     if not found:
         known = ", ".join(sorted({entry.name for entry in entry_points_of()})) or "none registered"

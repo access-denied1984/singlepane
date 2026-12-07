@@ -942,6 +942,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "forgejo": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "parent_line": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`)."
+            }
+          }
+        },
         "webhooks": {
           "type": "object",
           "additionalProperties": false,
@@ -956,6 +967,10 @@
           "type": "string",
           "minLength": 1,
           "description": "Which code host serves the repository: `github`, or `process:<name>` (an adapter of `[adapters.<name>]`)."
+        },
+        "tracker": {
+          "type": "string",
+          "minLength": 1
         },
         "workflows": {
           "type": "array",
@@ -1119,6 +1134,22 @@
           "path": {
             "type": "string",
             "minLength": 1
+          },
+          "host_url": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The Forgejo server (`https://host[:port]`) of a repository whose tracker is `forgejo:owner/name`."
+          },
+          "forgejo": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "parent_line": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`)."
+              }
+            }
           },
           "engine": {
             "type": "string",
