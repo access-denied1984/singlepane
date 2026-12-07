@@ -78,3 +78,21 @@ Taps are events, not `taps` results: `{"method": "tap", "params": {"qid", "optio
 `{"method": "changed", "params": {"refs": ["<repository>#<reference>", ...]}}` wakes those references at the next tick (reason `adapter <name>`);
 `{"repository": "<r>"}` polls that repository at the next tick. A reference or repository the process does not serve is dropped and logged.
 `examples/adapters/file-tracker/index.js` serves all three ports (a bare repository, a notes file, a tap on request).
+
+## Checking an adapter
+
+`singlepane engine adapter check <name> --repository <r> [--task N] [--pr N] [--write]` runs every read method of each port the adapter serves
+for `<r>` (the tracker's, the code host's, `notify`'s `taps`) and checks each answer against `methods.json`. One line per method:
+`passed`, `failed` (with the path of the wrong value, e.g. `result.number: expected integer`) or `not exercised` (the object it needs is
+absent: no epic, no pull request, a code-host method the adapter does not list). The objects are `--task` / `--pr`, else the first entries of
+`queue()` / `open_prs()`. The exit status is 1 when any line failed, 2 when the command refused to run.
+
+`--write` is for sandbox repositories only: it is refused, before any call, unless the repository is in `adapters.<name>.sandboxes`
+(machine layer), `--task` is given, and `adapters.<name>.check_event` (shipped `taken`) is an event of the repository's `statuses`. It then
+`split`s the task into one child `adapter check <utc time>`, sets the child's status to `check_event` and reads it back as the mapped status,
+closes it with the repository's `close_reason` and reads it back closed. When the adapter returns no child the later steps are
+`not exercised`; a failing step names the child (`#<number>`) so it can be cleaned by hand. An adapter that serves `notify` is sent one item
+`adapter check`. The check never calls a code-host write method.
+
+`examples/adapters/github-reader/index.js` reads the GitHub REST API (settings `slug`, optional `token_file`) and refuses every write; it is
+what `adapter check` was tried against on a sandbox repository.

@@ -2128,6 +2128,20 @@ def run_engine_funnel(args):
     return 0
 
 
+def run_engine_adapter(args):
+    """`engine adapter check <name> --repository <r>`: every method of the ports the adapter serves, one line each (exit 1 on a failure)."""
+    from .engine import adapter_check, settings
+    try:
+        loaded = settings.load(args.repository, args.config)
+        lines = adapter_check.check(loaded, args.name, args.repository, args.task, args.pr, args.write)
+    except adapter_check.Refused as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 2
+    for one in lines:
+        print(f"{one.port}.{one.method}: {one.outcome}" + (f" ({one.detail})" if one.detail else ""))
+    return 1 if any(one.outcome == adapter_check.FAILED for one in lines) else 0
+
+
 def run_engine_webhook(args):
     """`engine webhook on|off|status <repository>`: the repository's GitHub webhook (the owner's command; the daemon never runs it).
     `on` also sets `repositories.<name>.webhooks.github` in the machine's engine.toml, `off` resets it."""
@@ -2293,6 +2307,8 @@ def run_engine_command(args):
             return run_engine_funnel(args)
         if args.action == "webhook":
             return run_engine_webhook(args)
+        if args.action == "adapter":
+            return run_engine_adapter(args)
         if args.action == "setup":
             return run_engine_setup(args)
         if args.action in ("queue", "tasks", "inbox", "report"):
@@ -2497,6 +2513,13 @@ def run(argv=None):
     eng_actions.add_parser("daemon", help="keep the queue, notice changes and move workflows on (foreground; the unit runs this)")
     eng_funnel = eng_actions.add_parser("funnel", help="the Tailscale Funnel in front of the public listener: on, off or status")
     eng_funnel.add_argument("funnel_action", choices=["on", "off", "status"])
+    eng_adapter = eng_actions.add_parser("adapter", help="an adapter program (adapters.<name>) against the ports it serves")
+    eng_adapter.add_argument("adapter_action", choices=["check"])
+    eng_adapter.add_argument("name")
+    eng_adapter.add_argument("--repository", required=True)
+    eng_adapter.add_argument("--task", type=int, default=None, help="the task the reads use (default: the first of the queue)")
+    eng_adapter.add_argument("--pr", type=int, default=None, help="the pull request the reads use (default: the first open one)")
+    eng_adapter.add_argument("--write", action="store_true", help="in a sandbox repository: split the task, set the child's status, close it")
     eng_webhook = eng_actions.add_parser("webhook", help="the repository's GitHub webhook that wakes the daemon: on, off or status")
     eng_webhook.add_argument("webhook_action", choices=["on", "off", "status"])
     eng_webhook.add_argument("repository")
