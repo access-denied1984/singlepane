@@ -51,6 +51,11 @@ def json_events(lines):
             yield event
 
 
+def count(value):
+    """A token count of a field: the integer, or 0 when the field is missing or not a number."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def read_verdict(path):
     try:
         raw = json.loads(Path(path).read_text())
@@ -78,12 +83,12 @@ def command_words(command, words, args=""):
 
 
 class ProcessAgent:
-    def __init__(self, command, session_of, state=None, models=None, env=None, write_args="", read_args="",
+    def __init__(self, command, session_of, usage_of=lambda lines: None, state=None, models=None, env=None, write_args="", read_args="",
                  writes_code=lambda role: False, context=lambda provider: {}):
         """`command`: the command line as settings data. `session_of(lines)`: the session id of the agent's output lines, or
-        None. `models`: the settings' model name -> the CLI's name. `env`: variables (templates) added to the environment.
+        None. `usage_of(lines)`: the token usage of those lines (the five counts), or None. `models`: the settings' model name -> the CLI's name. `env`: variables (templates) added to the environment.
         `writes_code(role)` picks `write_args` or `read_args`; `context(provider)`: the words the provider's settings add."""
-        self.command, self.session_of = command, session_of
+        self.command, self.session_of, self.usage_of = command, session_of, usage_of
         self.models, self.env = models or {}, env or {}
         self.write_args, self.read_args = write_args, read_args
         self.writes_code, self.context = writes_code, context
@@ -133,21 +138,22 @@ class ProcessAgent:
         if self.poll(handle) != FINISHED:
             raise RuntimeError(f"agent {handle} is still running")
         info = json.loads((home / "agent.json").read_text())
-        session = self.session_of((home / "out.jsonl").read_text(errors="replace").splitlines())
+        output = (home / "out.jsonl").read_text(errors="replace").splitlines()
+        session, usage = self.session_of(output), self.usage_of(output)
         verdict, data = read_verdict(Path(info["folder"]) / RESULT_FILE)
         code = (home / "exit").read_text().strip() if (home / "exit").exists() else None
         if code != "0":
             tail = (home / "err.txt").read_text(errors="replace")[-200:].strip()
             reason = "agent was killed or lost" if code is None else f"agent exited with code {code}"
             verdict, data = FAILED, {"reason": reason + (f": {tail}" if tail else "")}
-        done = {"verdict": verdict, "data": data, "session": session}
+        done = {"verdict": verdict, "data": data, "session": session, "usage": usage}
         with tempfile.NamedTemporaryFile("w", dir=home, delete=False) as handle_out:
             json.dump(done, handle_out)
         os.replace(handle_out.name, stored)
         return done
 
 
-def from_settings(loaded, name, session_of, state=None, context=None):
+def from_settings(loaded, name, session_of, usage_of=lambda lines: None, state=None, context=None):
     """The `ProcessAgent` of the adapter `name`, from its table `[agents.<name>]` of the settings. `context(provider)` adds
     words to the provider's own (`config_dir`, expanded)."""
     base = f"agents.{name}"
@@ -156,7 +162,7 @@ def from_settings(loaded, name, session_of, state=None, context=None):
         config_dir = loaded.value(f"providers.{provider}.config_dir")
         return {"config_dir": str(Path(config_dir).expanduser()) if config_dir else "", **(context(provider) if context else {})}
 
-    return ProcessAgent(loaded.value(f"{base}.command"), session_of, state=state, models=loaded.table(f"{base}.models"),
+    return ProcessAgent(loaded.value(f"{base}.command"), session_of, usage_of, state=state, models=loaded.table(f"{base}.models"),
                         env=loaded.table(f"{base}.env"), write_args=loaded.value(f"{base}.write_args", ""),
                         read_args=loaded.value(f"{base}.read_args", ""),
                         writes_code=lambda role: bool(loaded.value(f"roles.{role}.writes_code", False)),
