@@ -431,3 +431,301 @@ def test_a_hook_that_github_lists_with_the_events_in_its_own_order_is_current(ho
     assert webhooks.on(host.http, "acme/demo", URL, SECRET) == "unchanged"
     assert [c for c in host.calls if c[0] != "GET"] == []
     assert webhooks.status(host.http, "acme/demo", URL)["current"] is True
+
+
+# ---- Forgejo
+# The deliveries of tests/engine/fixtures/forgejo/hooks are written by hand after Forgejo's webhook documentation (headers `X-Forgejo-Event`,
+# `X-Forgejo-Delivery`, `X-Forgejo-Signature`: the bare hex HMAC-SHA256 of the body): the sandbox could not deliver to a machine of this network
+# (the hook is created and its test is fired, nothing arrives). What the sandbox did record is the hook's own API (fixtures/forgejo/reviews_recorded.json).
+FORGEJO = Path(__file__).parent / "fixtures" / "forgejo" / "hooks"
+RECORDED_HOOKS = json.loads((Path(__file__).parent / "fixtures" / "forgejo" / "reviews_recorded.json").read_text())["calls"]
+FORGEJO_URL = "https://box.ts.net:8443/api/hooks/forgejo"
+
+
+def forgejo_delivery(event):
+    found = json.loads((FORGEJO / f"{event}.json").read_text())
+    return found["headers"], found["payload"]
+
+
+def forgejo_sign(body, secret=SECRET):
+    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def test_the_providers_are_a_registry_with_github_and_forgejo():
+    assert set(webhooks.PROVIDERS) == {"github", "forgejo"}
+    github, forgejo = webhooks.PROVIDERS["github"], webhooks.PROVIDERS["forgejo"]
+    assert (github.signature_header, github.event_header, github.delivery_header) == ("x-hub-signature-256", "x-github-event", "x-github-delivery")
+    assert (forgejo.signature_header, forgejo.event_header, forgejo.delivery_header) == ("x-forgejo-signature", "x-forgejo-event", "x-forgejo-delivery")
+
+
+def test_a_forgejo_signature_is_the_bare_hex_hmac_sha256_of_the_body():
+    valid, body = webhooks.PROVIDERS["forgejo"].valid, b'{"a": 1}'
+    assert valid(SECRET, body, forgejo_sign(body))
+    assert not valid(SECRET, body, forgejo_sign(body, "other"))
+    assert not valid(SECRET, body, forgejo_sign(b'{"a": 2}'))
+    assert not valid(SECRET, body, None) and not valid("", body, forgejo_sign(body, ""))
+    assert not valid(SECRET, body, "sha256=" + forgejo_sign(body))      # GitHub's form is not Forgejo's
+
+
+def test_each_forgejo_event_names_what_it_concerns():
+    names = lambda event: webhooks.concerns(event, forgejo_delivery(event)[1], "forgejo")
+    assert names("issues").tasks == (28,) and names("issues").discover
+    comment = names("issue_comment")
+    assert comment.tasks == (28,) and comment.prs == () and comment.discover
+    pr_comment = names("pull_request_comment")
+    assert pr_comment.tasks == (30,) and pr_comment.prs == (30,)
+    for event in ("pull_request", "pull_request_review_approved", "pull_request_review_comment"):
+        assert names(event).prs == (30,) and names(event).branches == (BRANCH,), event
+    assert names("pull_request").discover is True
+    assert names("pull_request_sync").prs == (30,) and names("pull_request_sync").discover is False       # "synchronized", as GitHub's "synchronize"
+    assert names("push").targets == (BRANCH,)
+    assert webhooks.concerns("release", {}, "forgejo").poll is True
+
+
+def forgejo_world(machine, extra=""):  # noqa: F811
+    """The daemon of a repository that is on Forgejo, with the five references of `known_world`."""
+    machine.engine_file.write_text(f'[skills]\nadapter = "none"\n[queue]\nparallel = 1\n[repositories.{REPOSITORY}]\nengine = "new"\n'
+                                   f'tracker = "forgejo:acme/demo"\ncode_host = "forgejo"\nhost_url = "https://forgejo.example"\n{extra}')
+    machine.set = lambda text: None
+    found = machine.daemon()
+    known_world(found)
+    found.polled_repositories = []
+    found.poll_repository = lambda repository, engine, *rest, **more: found.polled_repositories.append(repository)
+    return found
+
+
+def woken_by_forgejo(found, event):
+    headers, payload = forgejo_delivery(event)
+    assert found.receive(event, headers["X-Forgejo-Delivery"], payload, "forgejo")
+    found.read_hooks()
+    return set(found.woken)
+
+
+@pytest.mark.parametrize("event, expected", [
+    ("issues", {TASK1}),
+    ("issue_comment", {TASK1}),
+    ("pull_request_comment", {TASK1, OUR_PR}),
+    ("pull_request", {TASK1, OUR_PR}),
+    ("pull_request_sync", {TASK1, OUR_PR}),
+    ("pull_request_review_approved", {TASK1, OUR_PR}),
+    ("pull_request_review_comment", {TASK1, OUR_PR}),
+    ("push", {TASK2}),
+])
+def test_a_forgejo_delivery_wakes_exactly_the_references_it_concerns(machine, event, expected):  # noqa: F811
+    found = forgejo_world(machine)
+    assert woken_by_forgejo(found, event) == expected
+    assert found.polled_repositories == []
+
+
+def test_a_forgejo_redelivery_wakes_nothing_twice(machine):  # noqa: F811
+    found = forgejo_world(machine)
+    headers, payload = forgejo_delivery("pull_request")
+    assert found.receive("pull_request", headers["X-Forgejo-Delivery"], payload, "forgejo") is True
+    found.read_hooks()
+    found.woken.clear()
+    assert found.receive("pull_request", headers["X-Forgejo-Delivery"], payload, "forgejo") is False
+    found.read_hooks()
+    assert found.woken == {}
+
+
+def test_a_forgejo_delivery_for_a_repository_that_is_on_github_wakes_nothing(machine):  # noqa: F811
+    found = machine.daemon()          # `demo` is github:acme/demo
+    known_world(found)
+    found.poll_repository = lambda *a, **k: None
+    assert woken_by_forgejo(found, "pull_request") == set()
+
+
+def test_a_github_delivery_for_a_forgejo_repository_wakes_nothing(machine):  # noqa: F811
+    found = forgejo_world(machine)
+    headers, payload = delivery("pull_request")
+    assert found.receive("pull_request", headers["X-GitHub-Delivery"], payload)
+    found.read_hooks()
+    assert found.woken == {}
+
+
+def forgejo_post(server, event, signature="valid", body=None, delivery_id="d-1", path="/api/hooks/forgejo"):
+    body = json.dumps({"repository": {"full_name": "acme/demo"}}).encode() if body is None else body
+    headers = {"X-Forgejo-Event": event, "X-Forgejo-Delivery": delivery_id, "Content-Type": "application/json"}
+    if signature == "valid":
+        headers["X-Forgejo-Signature"] = forgejo_sign(body)
+    elif signature:
+        headers["X-Forgejo-Signature"] = signature
+    request = urllib.request.Request(f"http://127.0.0.1:{server.public_port}{path}", headers=headers, method="POST", data=body)
+    try:
+        with urllib.request.urlopen(request) as answer:
+            return answer.status, answer.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def test_a_signed_forgejo_delivery_on_the_public_listener_is_204_and_handed_to_the_daemon_as_forgejo(listener):
+    assert forgejo_post(listener, "pull_request") == (204, b"")
+    [(event, delivery_id, payload, provider)] = listener.got
+    assert (event, delivery_id, provider, payload["repository"]["full_name"]) == ("pull_request", "d-1", "forgejo", "acme/demo")
+
+
+@pytest.mark.parametrize("signature", [None, "", "0" * 64, "sha256=" + "0" * 64])
+def test_a_forgejo_delivery_with_a_bad_signature_does_nothing(listener, signature):
+    assert forgejo_post(listener, "pull_request", signature=signature)[0] == 401
+    assert listener.got == []
+
+
+def test_a_forgejo_delivery_signed_for_another_body_is_401(listener):
+    other = json.dumps({"repository": {"full_name": "acme/other"}}).encode()
+    assert forgejo_post(listener, "pull_request", signature=forgejo_sign(other))[0] == 401 and listener.got == []
+
+
+def test_a_github_signature_on_the_forgejo_route_and_the_reverse_do_nothing(listener):
+    body = json.dumps({"repository": {"full_name": "acme/demo"}}).encode()
+    assert forgejo_post(listener, "pull_request", signature=sign(body))[0] == 401
+    assert post(listener, "pull_request", signature=forgejo_sign(body))[0] == 401
+    assert listener.got == []
+
+
+def test_a_forgejo_delivery_without_an_event_or_not_json_is_400(listener):
+    assert forgejo_post(listener, "", body=b'{"repository": {}}')[0] == 400
+    assert forgejo_post(listener, "push", body=b"not json", signature=forgejo_sign(b"not json"))[0] == 400
+    assert listener.got == []
+
+
+def test_an_unknown_provider_has_no_route(listener):
+    assert forgejo_post(listener, "push", path="/api/hooks/gitea")[0] == 404 and listener.got == []
+
+
+# ---- the hook of a Forgejo repository
+class ForgejoHooks:
+    """Forgejo's `/repos/acme/demo/hooks` as the sandbox answered: the secret is never returned, the events asked for come back widened
+    (`issues` brings `issue_assign`, ...), `push` is always among them."""
+
+    def __init__(self):
+        self.rows, self.calls = [], []
+
+    def __call__(self, method, url, headers, body):
+        path = url.removeprefix(API).split("?")[0]
+        data = json.loads(body) if body else None
+        self.calls.append((method, path, data))
+        if path == "/repos/acme/demo/hooks" and method == "GET":
+            return 200, {}, json.dumps(self.rows).encode()
+        if path == "/repos/acme/demo/hooks" and method == "POST":
+            row = {**RECORDED_HOOKS[1]["body"], "id": len(self.rows) + 1, "url": data["config"]["url"], "branch_filter": data.get("branch_filter", ""),
+                   "config": {k: v for k, v in data["config"].items() if k != "secret"}, "active": data["active"], "events": self.widen(data["events"])}
+            self.rows.append(row)
+            return 201, {}, json.dumps(row).encode()
+        if method in ("PATCH", "DELETE") and path.startswith("/repos/acme/demo/hooks/"):
+            row = next(r for r in self.rows if r["id"] == int(path.rsplit("/", 1)[1]))
+            if method == "DELETE":
+                self.rows.remove(row)
+                return 204, {}, b""
+            row.update({"active": data["active"], "events": self.widen(data["events"]), "branch_filter": data.get("branch_filter", ""),
+                        "config": {k: v for k, v in data["config"].items() if k != "secret"}, "url": data["config"]["url"]})
+            return 200, {}, json.dumps(row).encode()
+        return 404, {}, b'{"message": "no"}'
+
+    @staticmethod
+    def widen(events):
+        every = RECORDED_HOOKS[1]["body"]["events"]
+        wanted = set(events) | {"push"}
+        for one in events:
+            wanted |= {name for name in every if name.startswith(one.split("_")[0] + "_") and name.rsplit("_", 1)[-1] in ("assign", "label", "milestone")}
+        return [name for name in every if name in wanted]
+
+
+@pytest.fixture
+def forgejo_host():
+    from singlepane.adapters.github.issues_transport import Transport
+    fake = ForgejoHooks()
+    fake.http = Transport(lambda: "t0ken", fake)
+    return fake
+
+
+def test_the_forgejo_hook_body_is_a_forgejo_hook_to_the_url_with_the_secret_and_every_branch():
+    body = webhooks.PROVIDERS["forgejo"].hook_body(FORGEJO_URL, SECRET, ("push", "issues"))
+    assert body == {"type": "forgejo", "active": True, "events": ["push", "issues"], "branch_filter": "*",
+                    "config": {"url": FORGEJO_URL, "content_type": "json", "secret": SECRET}}
+    assert webhooks.PROVIDERS["forgejo"].hooks_path("acme/demo") == "/repos/acme/demo/hooks"
+
+
+def test_forgejo_on_creates_one_hook_and_a_second_on_changes_nothing(forgejo_host):
+    assert webhooks.on(forgejo_host.http, "acme/demo", FORGEJO_URL, SECRET, "forgejo") == "created"
+    assert len(forgejo_host.rows) == 1
+    forgejo_host.calls.clear()
+    assert webhooks.on(forgejo_host.http, "acme/demo", FORGEJO_URL, SECRET, "forgejo") == "unchanged"
+    assert [c for c in forgejo_host.calls if c[0] != "GET"] == []      # Forgejo widened the events: that is no difference
+
+
+def test_forgejo_on_brings_a_hook_that_lacks_an_event_up_to_date_without_dropping_its_branch_filter(forgejo_host):
+    webhooks.on(forgejo_host.http, "acme/demo", FORGEJO_URL, SECRET, "forgejo")
+    forgejo_host.rows[0]["events"] = ["issues"]
+    assert webhooks.on(forgejo_host.http, "acme/demo", FORGEJO_URL, SECRET, "forgejo") == "updated"
+    assert "pull_request_sync" in forgejo_host.rows[0]["events"] and forgejo_host.rows[0]["branch_filter"] == "*" and len(forgejo_host.rows) == 1
+
+
+def test_forgejo_off_and_status(forgejo_host):
+    assert webhooks.status(forgejo_host.http, "acme/demo", FORGEJO_URL, "forgejo") is None
+    webhooks.on(forgejo_host.http, "acme/demo", FORGEJO_URL, SECRET, "forgejo")
+    shown = webhooks.status(forgejo_host.http, "acme/demo", FORGEJO_URL, "forgejo")
+    assert shown["id"] == 1 and shown["active"] and shown["current"] and shown["url"] == FORGEJO_URL
+    assert webhooks.off(forgejo_host.http, "acme/demo", FORGEJO_URL, "forgejo") == "removed"
+    assert forgejo_host.rows == [] and webhooks.off(forgejo_host.http, "acme/demo", FORGEJO_URL, "forgejo") == "absent"
+
+
+def test_other_hooks_of_a_forgejo_repository_are_left_alone(forgejo_host):
+    forgejo_host.rows = [{"id": n, "active": True, "events": ["push"], "config": {"url": f"https://x.example/{n}"}} for n in range(1, 4)]
+    webhooks.on(forgejo_host.http, "acme/demo", FORGEJO_URL, SECRET, "forgejo")
+    assert len(forgejo_host.rows) == 4
+
+
+@pytest.fixture
+def forgejo_cli(machine, monkeypatch, capsys):  # noqa: F811
+    machine.engine_file.write_text(f'[skills]\nadapter = "none"\n[web]\napi_url = "https://box.ts.net:8443"\n[webhooks]\nsecret_file = "{machine.root / "hook.secret"}"\n'
+                                   f'[api]\ntoken_file = "{machine.root / "api.token"}"\n[repositories.{REPOSITORY}]\nengine = "new"\n'
+                                   f'tracker = "forgejo:acme/demo"\ncode_host = "forgejo"\nhost_url = "https://forgejo.example"\n')
+    host = ForgejoHooks()
+    from singlepane.adapters.github.issues_transport import Transport
+    monkeypatch.setattr(webhooks, "connect", lambda loaded, repository: Transport(lambda: "t0ken", host))
+    machine.hooks = host
+    return machine
+
+
+def test_the_command_on_for_a_forgejo_repository_creates_one_forgejo_hook_and_sets_its_setting(forgejo_cli, capsys):
+    assert run_cli(forgejo_cli, "on", REPOSITORY) == 0
+    [row] = forgejo_cli.hooks.rows
+    assert row["url"] == FORGEJO_URL and row["type"] == "forgejo"
+    assert settings.load(REPOSITORY, forgejo_cli.machine).repository_value(REPOSITORY, "webhooks.forgejo") is True
+    assert settings.load(REPOSITORY, forgejo_cli.machine).repository_value(REPOSITORY, "webhooks.github") is False
+    writes = len([c for c in forgejo_cli.hooks.calls if c[0] != "GET"])
+    assert run_cli(forgejo_cli, "on", REPOSITORY) == 0
+    assert len(forgejo_cli.hooks.rows) == 1 and len([c for c in forgejo_cli.hooks.calls if c[0] != "GET"]) == writes      # a second `on` changes nothing
+    assert run_cli(forgejo_cli, "status", REPOSITORY) == 0 and "active" in capsys.readouterr().out
+    assert run_cli(forgejo_cli, "off", REPOSITORY) == 0 and forgejo_cli.hooks.rows == []
+    assert settings.load(REPOSITORY, forgejo_cli.machine).repository_value(REPOSITORY, "webhooks.forgejo") is False
+
+
+def test_the_command_for_a_repository_whose_host_has_no_webhooks_is_refused(forgejo_cli, capsys):
+    forgejo_cli.engine_file.write_text(forgejo_cli.engine_file.read_text().replace('code_host = "forgejo"', 'code_host = "process:thing"'))
+    forgejo_cli.engine_file.write_text(forgejo_cli.engine_file.read_text() + "[adapters.thing]\ncommand = [\"thing\"]\n")
+    assert run_cli(forgejo_cli, "on", REPOSITORY) == 1
+    assert forgejo_cli.hooks.rows == [] and "webhook" in capsys.readouterr().err
+
+
+def test_the_webhook_settings_of_forgejo_have_their_shipped_value(machine):  # noqa: F811
+    loaded = settings.load(REPOSITORY, machine.machine)
+    assert loaded.repository_value(REPOSITORY, "webhooks.forgejo") is False
+
+
+def test_with_a_forgejo_webhook_on_the_repository_is_polled_at_the_webhook_interval(machine):  # noqa: F811
+    found = forgejo_world(machine, f'[repositories.{REPOSITORY}.webhooks]\nforgejo = true\n[daemon]\npoll_interval = 60\nwebhook_poll_interval = 1800\nsafety_interval = 100000000\n')
+    poll_counter(found)
+    for _ in range(40):
+        found.tick()
+        machine.time += 60
+    assert len(found.polls) == 2
+
+
+def test_the_github_setting_does_not_slow_the_polls_of_a_forgejo_repository(machine):  # noqa: F811
+    found = forgejo_world(machine, f'[repositories.{REPOSITORY}.webhooks]\ngithub = true\n[daemon]\npoll_interval = 60\nwebhook_poll_interval = 1800\nsafety_interval = 100000000\n')
+    poll_counter(found)
+    for _ in range(40):
+        found.tick()
+        machine.time += 60
+    assert len(found.polls) > 10

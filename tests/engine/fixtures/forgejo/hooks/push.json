@@ -1,0 +1,39 @@
+{
+ "recorded": false,
+ "note": "written by hand after Forgejo's webhook documentation: the sandbox cannot reach this machine (see the module docstring of test_forgejo_reviews.py)",
+ "headers": {
+  "Content-Type": "application/json",
+  "X-Forgejo-Event": "push",
+  "X-Forgejo-Event-Type": "push",
+  "X-Gitea-Event": "push",
+  "X-Forgejo-Delivery": "00000000-0000-4000-8000-000000000008",
+  "X-Gitea-Delivery": "00000000-0000-4000-8000-000000000008"
+ },
+ "payload": {
+  "ref": "refs/heads/feat/sp-28/sp-287-live-check-webhook-wakes",
+  "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "after": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "commits": [],
+  "repository": {
+   "id": 9,
+   "full_name": "acme/demo",
+   "name": "demo",
+   "owner": {
+    "id": 3,
+    "login": "anon",
+    "username": "anon"
+   },
+   "default_branch": "main"
+  },
+  "pusher": {
+   "id": 3,
+   "login": "anon",
+   "username": "anon"
+  },
+  "sender": {
+   "id": 3,
+   "login": "anon",
+   "username": "anon"
+  }
+ }
+}

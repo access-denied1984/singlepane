@@ -1,0 +1,1270 @@
+{
+ "repository": "anon/harness-sandbox",
+ "recorded_by": "rec.py against anon/harness-sandbox on Forgejo 15.0.10; the token stripped; user objects cut to id/login/username; hook url replaced",
+ "numbers": {
+  "pr": 17,
+  "issue": 16,
+  "head": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+  "branch": "sp-w-1796630349",
+  "comment": 11156,
+  "review": 5
+ },
+ "calls": [
+  {
+   "method": "GET",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/hooks",
+   "request": null,
+   "status": 200,
+   "headers": {
+    "x-total-count": "0"
+   },
+   "body": []
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/hooks",
+   "request": {
+    "type": "forgejo",
+    "active": true,
+    "events": [
+     "issues",
+     "issue_comment",
+     "pull_request",
+     "pull_request_comment",
+     "pull_request_review_approved",
+     "pull_request_review_rejected",
+     "pull_request_review_comment",
+     "pull_request_sync",
+     "push",
+     "status"
+    ],
+    "config": {
+     "url": "http://hook.example/api/hooks/forgejo",
+     "content_type": "json",
+     "secret": "recorded-secret"
+    },
+    "branch_filter": "*"
+   },
+   "status": 201,
+   "headers": {},
+   "body": {
+    "id": 2,
+    "type": "forgejo",
+    "branch_filter": "*",
+    "url": "http://hook.example/api/hooks/forgejo",
+    "config": {
+     "content_type": "json",
+     "url": "http://hook.example/api/hooks/forgejo"
+    },
+    "events": [
+     "push",
+     "issues",
+     "issue_assign",
+     "issue_label",
+     "issue_milestone",
+     "issue_comment",
+     "pull_request",
+     "pull_request_assign",
+     "pull_request_label",
+     "pull_request_milestone",
+     "pull_request_comment",
+     "pull_request_review_approved",
+     "pull_request_review_rejected",
+     "pull_request_review_comment",
+     "pull_request_sync",
+     "pull_request_review_request"
+    ],
+    "authorization_header": "",
+    "content_type": "json",
+    "metadata": null,
+    "active": true,
+    "updated_at": "2026-12-07T07:59:09Z",
+    "created_at": "2026-12-07T07:59:09Z"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/hooks",
+   "request": null,
+   "status": 200,
+   "headers": {
+    "x-total-count": "1"
+   },
+   "body": [
+    {
+     "id": 2,
+     "type": "forgejo",
+     "branch_filter": "*",
+     "url": "http://hook.example/api/hooks/forgejo",
+     "config": {
+      "content_type": "json",
+      "url": "http://hook.example/api/hooks/forgejo"
+     },
+     "events": [
+      "push",
+      "issues",
+      "issue_assign",
+      "issue_label",
+      "issue_milestone",
+      "issue_comment",
+      "pull_request",
+      "pull_request_assign",
+      "pull_request_label",
+      "pull_request_milestone",
+      "pull_request_comment",
+      "pull_request_review_approved",
+      "pull_request_review_rejected",
+      "pull_request_review_comment",
+      "pull_request_sync",
+      "pull_request_review_request"
+     ],
+     "authorization_header": "",
+     "content_type": "json",
+     "metadata": null,
+     "active": true,
+     "updated_at": "2026-12-07T07:59:09Z",
+     "created_at": "2026-12-07T07:59:09Z"
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/hooks/2",
+   "request": null,
+   "status": 200,
+   "headers": {},
+   "body": {
+    "id": 2,
+    "type": "forgejo",
+    "branch_filter": "*",
+    "url": "http://hook.example/api/hooks/forgejo",
+    "config": {
+     "content_type": "json",
+     "url": "http://hook.example/api/hooks/forgejo"
+    },
+    "events": [
+     "push",
+     "issues",
+     "issue_assign",
+     "issue_label",
+     "issue_milestone",
+     "issue_comment",
+     "pull_request",
+     "pull_request_assign",
+     "pull_request_label",
+     "pull_request_milestone",
+     "pull_request_comment",
+     "pull_request_review_approved",
+     "pull_request_review_rejected",
+     "pull_request_review_comment",
+     "pull_request_sync",
+     "pull_request_review_request"
+    ],
+    "authorization_header": "",
+    "content_type": "json",
+    "metadata": null,
+    "active": true,
+    "updated_at": "2026-12-07T07:59:09Z",
+    "created_at": "2026-12-07T07:59:09Z"
+   }
+  },
+  {
+   "method": "PATCH",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/hooks/2",
+   "request": {
+    "active": true,
+    "events": [
+     "issues",
+     "pull_request"
+    ],
+    "config": {
+     "url": "http://hook.example/api/hooks/forgejo",
+     "content_type": "json",
+     "secret": "recorded-secret"
+    }
+   },
+   "status": 200,
+   "headers": {},
+   "body": {
+    "id": 2,
+    "type": "forgejo",
+    "branch_filter": "",
+    "url": "http://hook.example/api/hooks/forgejo",
+    "config": {
+     "content_type": "json",
+     "url": "http://hook.example/api/hooks/forgejo"
+    },
+    "events": [
+     "issues",
+     "issue_assign",
+     "issue_label",
+     "issue_milestone",
+     "issue_comment",
+     "pull_request",
+     "pull_request_assign",
+     "pull_request_label",
+     "pull_request_milestone",
+     "pull_request_comment",
+     "pull_request_review_approved",
+     "pull_request_review_rejected",
+     "pull_request_review_comment",
+     "pull_request_sync",
+     "pull_request_review_request"
+    ],
+    "authorization_header": "",
+    "content_type": "json",
+    "metadata": null,
+    "active": true,
+    "updated_at": "2026-12-07T07:59:09Z",
+    "created_at": "2026-12-07T07:59:09Z"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/hooks/2",
+   "request": null,
+   "status": 200,
+   "headers": {},
+   "body": {
+    "id": 2,
+    "type": "forgejo",
+    "branch_filter": "",
+    "url": "http://hook.example/api/hooks/forgejo",
+    "config": {
+     "content_type": "json",
+     "url": "http://hook.example/api/hooks/forgejo"
+    },
+    "events": [
+     "issues",
+     "issue_assign",
+     "issue_label",
+     "issue_milestone",
+     "issue_comment",
+     "pull_request",
+     "pull_request_assign",
+     "pull_request_label",
+     "pull_request_milestone",
+     "pull_request_comment",
+     "pull_request_review_approved",
+     "pull_request_review_rejected",
+     "pull_request_review_comment",
+     "pull_request_sync",
+     "pull_request_review_request"
+    ],
+    "authorization_header": "",
+    "content_type": "json",
+    "metadata": null,
+    "active": true,
+    "updated_at": "2026-12-07T07:59:09Z",
+    "created_at": "2026-12-07T07:59:09Z"
+   }
+  },
+  {
+   "method": "PATCH",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/hooks/2",
+   "request": {
+    "active": true,
+    "events": [
+     "issues",
+     "issue_comment",
+     "pull_request",
+     "pull_request_comment",
+     "pull_request_review_approved",
+     "pull_request_review_rejected",
+     "pull_request_review_comment",
+     "pull_request_sync",
+     "push",
+     "status"
+    ],
+    "config": {
+     "url": "http://hook.example/api/hooks/forgejo",
+     "content_type": "json",
+     "secret": "recorded-secret"
+    }
+   },
+   "status": 200,
+   "headers": {},
+   "body": {
+    "id": 2,
+    "type": "forgejo",
+    "branch_filter": "",
+    "url": "http://hook.example/api/hooks/forgejo",
+    "config": {
+     "content_type": "json",
+     "url": "http://hook.example/api/hooks/forgejo"
+    },
+    "events": [
+     "push",
+     "issues",
+     "issue_assign",
+     "issue_label",
+     "issue_milestone",
+     "issue_comment",
+     "pull_request",
+     "pull_request_assign",
+     "pull_request_label",
+     "pull_request_milestone",
+     "pull_request_comment",
+     "pull_request_review_approved",
+     "pull_request_review_rejected",
+     "pull_request_review_comment",
+     "pull_request_sync",
+     "pull_request_review_request"
+    ],
+    "authorization_header": "",
+    "content_type": "json",
+    "metadata": null,
+    "active": true,
+    "updated_at": "2026-12-07T07:59:09Z",
+    "created_at": "2026-12-07T07:59:09Z"
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/issues",
+   "request": {
+    "title": "hook 1796630349",
+    "body": "x"
+   },
+   "status": 201,
+   "headers": {},
+   "body": {
+    "id": 622,
+    "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/issues/16",
+    "html_url": "https://forgejo.example/anon/harness-sandbox/issues/16",
+    "number": 16,
+    "user": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "original_author": "",
+    "original_author_id": 0,
+    "title": "hook 1796630349",
+    "body": "x",
+    "ref": "",
+    "assets": [],
+    "labels": [],
+    "milestone": null,
+    "assignee": null,
+    "assignees": null,
+    "state": "open",
+    "is_locked": false,
+    "comments": 0,
+    "created_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:13Z",
+    "closed_at": null,
+    "due_date": null,
+    "pull_request": null,
+    "repository": {
+     "id": 9,
+     "name": "harness-sandbox",
+     "owner": "anon",
+     "full_name": "anon/harness-sandbox"
+    },
+    "pin_order": 0
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/issues/16/comments",
+   "request": {
+    "body": "issue comment"
+   },
+   "status": 201,
+   "headers": {},
+   "body": {
+    "id": 11153,
+    "html_url": "https://forgejo.example/anon/harness-sandbox/issues/16#issuecomment-11153",
+    "pull_request_url": "",
+    "issue_url": "https://forgejo.example/anon/harness-sandbox/issues/16",
+    "user": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "original_author": "",
+    "original_author_id": 0,
+    "body": "issue comment",
+    "assets": [],
+    "created_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:13Z"
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls",
+   "request": {
+    "title": "W 1796630349",
+    "body": "b",
+    "head": "sp-w-1796630349",
+    "base": "main"
+   },
+   "status": 201,
+   "headers": {},
+   "body": {
+    "id": 7,
+    "url": "https://forgejo.example/anon/harness-sandbox/pulls/17",
+    "number": 17,
+    "user": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "title": "W 1796630349",
+    "body": "b",
+    "labels": [],
+    "milestone": null,
+    "assignee": null,
+    "assignees": null,
+    "requested_reviewers": [],
+    "requested_reviewers_teams": [],
+    "state": "open",
+    "draft": false,
+    "is_locked": false,
+    "comments": 0,
+    "review_comments": 0,
+    "additions": 2,
+    "deletions": 0,
+    "changed_files": 1,
+    "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17",
+    "diff_url": "https://forgejo.example/anon/harness-sandbox/pulls/17.diff",
+    "patch_url": "https://forgejo.example/anon/harness-sandbox/pulls/17.patch",
+    "mergeable": true,
+    "merged": false,
+    "merged_at": null,
+    "merge_commit_sha": null,
+    "merged_by": null,
+    "allow_maintainer_edit": false,
+    "base": {
+     "label": "main",
+     "ref": "main",
+     "sha": "ea54b595f133e9c3244363d46ab0067c0a5e9f4e",
+     "repo_id": 9,
+     "repo": {
+      "id": 9,
+      "owner": {
+       "id": 3,
+       "login": "anon",
+       "username": "anon"
+      },
+      "name": "harness-sandbox",
+      "full_name": "anon/harness-sandbox",
+      "description": "Live checks of the singlepane Forgejo adapter",
+      "empty": false,
+      "private": true,
+      "fork": false,
+      "template": false,
+      "parent": null,
+      "mirror": false,
+      "size": 38,
+      "language": "",
+      "languages_url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/languages",
+      "html_url": "https://forgejo.example/anon/harness-sandbox",
+      "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox",
+      "link": "",
+      "ssh_url": "ssh://forgejo@forgejo.example/anon/harness-sandbox.git",
+      "clone_url": "https://forgejo.example/anon/harness-sandbox.git",
+      "original_url": "",
+      "website": "",
+      "stars_count": 0,
+      "forks_count": 0,
+      "watchers_count": 1,
+      "open_issues_count": 7,
+      "open_pr_counter": 4,
+      "release_counter": 0,
+      "default_branch": "main",
+      "archived": false,
+      "created_at": "2026-12-06T16:29:10Z",
+      "updated_at": "2026-12-07T07:59:11Z",
+      "archived_at": "1970-01-01T00:00:00Z",
+      "permissions": {
+       "admin": true,
+       "push": true,
+       "pull": true
+      },
+      "has_issues": true,
+      "internal_tracker": {
+       "enable_time_tracker": true,
+       "allow_only_contributors_to_track_time": true,
+       "enable_issue_dependencies": true
+      },
+      "has_wiki": true,
+      "has_wiki_contents": false,
+      "wiki_branch": "main",
+      "wiki_ssh_url": "ssh://forgejo@forgejo.example/anon/harness-sandbox.wiki.git",
+      "wiki_clone_url": "https://forgejo.example/anon/harness-sandbox.wiki.git",
+      "globally_editable_wiki": false,
+      "has_pull_requests": true,
+      "has_projects": true,
+      "has_releases": true,
+      "has_packages": false,
+      "has_actions": false,
+      "ignore_whitespace_conflicts": false,
+      "allow_merge_commits": true,
+      "allow_rebase": true,
+      "allow_rebase_explicit": true,
+      "allow_squash_merge": true,
+      "allow_fast_forward_only_merge": true,
+      "allow_rebase_update": true,
+      "default_delete_branch_after_merge": false,
+      "default_merge_style": "merge",
+      "default_allow_maintainer_edit": false,
+      "default_update_style": "merge",
+      "avatar_url": "",
+      "internal": false,
+      "mirror_interval": "",
+      "object_format_name": "sha1",
+      "mirror_updated": "0001-01-01T00:00:00Z",
+      "repo_transfer": null,
+      "topics": []
+     }
+    },
+    "head": {
+     "label": "sp-w-1796630349",
+     "ref": "sp-w-1796630349",
+     "sha": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+     "repo_id": 9,
+     "repo": {
+      "id": 9,
+      "owner": {
+       "id": 3,
+       "login": "anon",
+       "username": "anon"
+      },
+      "name": "harness-sandbox",
+      "full_name": "anon/harness-sandbox",
+      "description": "Live checks of the singlepane Forgejo adapter",
+      "empty": false,
+      "private": true,
+      "fork": false,
+      "template": false,
+      "parent": null,
+      "mirror": false,
+      "size": 38,
+      "language": "",
+      "languages_url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/languages",
+      "html_url": "https://forgejo.example/anon/harness-sandbox",
+      "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox",
+      "link": "",
+      "ssh_url": "ssh://forgejo@forgejo.example/anon/harness-sandbox.git",
+      "clone_url": "https://forgejo.example/anon/harness-sandbox.git",
+      "original_url": "",
+      "website": "",
+      "stars_count": 0,
+      "forks_count": 0,
+      "watchers_count": 1,
+      "open_issues_count": 7,
+      "open_pr_counter": 4,
+      "release_counter": 0,
+      "default_branch": "main",
+      "archived": false,
+      "created_at": "2026-12-06T16:29:10Z",
+      "updated_at": "2026-12-07T07:59:11Z",
+      "archived_at": "1970-01-01T00:00:00Z",
+      "permissions": {
+       "admin": true,
+       "push": true,
+       "pull": true
+      },
+      "has_issues": true,
+      "internal_tracker": {
+       "enable_time_tracker": true,
+       "allow_only_contributors_to_track_time": true,
+       "enable_issue_dependencies": true
+      },
+      "has_wiki": true,
+      "has_wiki_contents": false,
+      "wiki_branch": "main",
+      "wiki_ssh_url": "ssh://forgejo@forgejo.example/anon/harness-sandbox.wiki.git",
+      "wiki_clone_url": "https://forgejo.example/anon/harness-sandbox.wiki.git",
+      "globally_editable_wiki": false,
+      "has_pull_requests": true,
+      "has_projects": true,
+      "has_releases": true,
+      "has_packages": false,
+      "has_actions": false,
+      "ignore_whitespace_conflicts": false,
+      "allow_merge_commits": true,
+      "allow_rebase": true,
+      "allow_rebase_explicit": true,
+      "allow_squash_merge": true,
+      "allow_fast_forward_only_merge": true,
+      "allow_rebase_update": true,
+      "default_delete_branch_after_merge": false,
+      "default_merge_style": "merge",
+      "default_allow_maintainer_edit": false,
+      "default_update_style": "merge",
+      "avatar_url": "",
+      "internal": false,
+      "mirror_interval": "",
+      "object_format_name": "sha1",
+      "mirror_updated": "0001-01-01T00:00:00Z",
+      "repo_transfer": null,
+      "topics": []
+     }
+    },
+    "merge_base": "ea54b595f133e9c3244363d46ab0067c0a5e9f4e",
+    "due_date": null,
+    "created_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:13Z",
+    "closed_at": null,
+    "pin_order": 0,
+    "flow": 0
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/issues/17/comments",
+   "request": {
+    "body": "pr conversation comment"
+   },
+   "status": 201,
+   "headers": {},
+   "body": {
+    "id": 11155,
+    "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11155",
+    "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17",
+    "issue_url": "",
+    "user": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "original_author": "",
+    "original_author_id": 0,
+    "body": "pr conversation comment",
+    "assets": [],
+    "created_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:13Z"
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/reviews",
+   "request": {
+    "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+    "event": "COMMENT",
+    "body": "rb",
+    "comments": [
+     {
+      "path": "w-1796630349.txt",
+      "new_position": 1,
+      "body": "first inline"
+     }
+    ]
+   },
+   "status": 200,
+   "headers": {},
+   "body": {
+    "id": 5,
+    "user": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "team": null,
+    "state": "COMMENT",
+    "body": "rb",
+    "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+    "stale": false,
+    "official": false,
+    "dismissed": false,
+    "comments_count": 1,
+    "submitted_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:13Z",
+    "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11157",
+    "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/reviews/5/comments",
+   "request": null,
+   "status": 200,
+   "headers": {},
+   "body": [
+    {
+     "id": 11156,
+     "body": "first inline",
+     "user": {
+      "id": 3,
+      "login": "anon",
+      "username": "anon"
+     },
+     "resolver": null,
+     "pull_request_review_id": 5,
+     "created_at": "2026-12-07T07:59:13Z",
+     "updated_at": "2026-12-07T07:59:13Z",
+     "path": "w-1796630349.txt",
+     "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+     "original_commit_id": "",
+     "diff_hunk": "@@ -0,0 +1,2 @@\n+one",
+     "position": 1,
+     "original_position": 0,
+     "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11156",
+     "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17"
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/comments/11156/replies",
+   "request": {
+    "body": "reply A"
+   },
+   "status": 405,
+   "headers": {},
+   "body": null
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/reviews/5/comments",
+   "request": {
+    "body": "reply B"
+   },
+   "status": 200,
+   "headers": {},
+   "body": {
+    "id": 11158,
+    "body": "reply B",
+    "user": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "resolver": null,
+    "pull_request_review_id": 5,
+    "created_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:13Z",
+    "path": "",
+    "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+    "original_commit_id": "",
+    "diff_hunk": "@@ -0,0 +1,2 @@\n+one",
+    "position": 0,
+    "original_position": 0,
+    "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11158",
+    "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17"
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/issues/comments/11156/replies",
+   "request": {
+    "body": "reply C"
+   },
+   "status": 404,
+   "headers": {},
+   "body": {
+    "message": "404 page not found\n"
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/reviews",
+   "request": {
+    "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+    "event": "COMMENT",
+    "body": "",
+    "comments": [
+     {
+      "path": "w-1796630349.txt",
+      "new_position": 1,
+      "body": "reply D same line"
+     }
+    ]
+   },
+   "status": 200,
+   "headers": {},
+   "body": {
+    "id": 6,
+    "user": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "team": null,
+    "state": "COMMENT",
+    "body": "",
+    "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+    "stale": false,
+    "official": false,
+    "dismissed": false,
+    "comments_count": 1,
+    "submitted_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:13Z",
+    "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11160",
+    "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17"
+   }
+  },
+  {
+   "method": "GET",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/reviews",
+   "request": null,
+   "status": 200,
+   "headers": {
+    "x-total-count": "2"
+   },
+   "body": [
+    {
+     "id": 5,
+     "user": {
+      "id": 3,
+      "login": "anon",
+      "username": "anon"
+     },
+     "team": null,
+     "state": "COMMENT",
+     "body": "rb",
+     "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+     "stale": false,
+     "official": false,
+     "dismissed": false,
+     "comments_count": 2,
+     "submitted_at": "2026-12-07T07:59:13Z",
+     "updated_at": "2026-12-07T07:59:13Z",
+     "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11157",
+     "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17"
+    },
+    {
+     "id": 6,
+     "user": {
+      "id": 3,
+      "login": "anon",
+      "username": "anon"
+     },
+     "team": null,
+     "state": "COMMENT",
+     "body": "",
+     "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+     "stale": false,
+     "official": false,
+     "dismissed": false,
+     "comments_count": 1,
+     "submitted_at": "2026-12-07T07:59:13Z",
+     "updated_at": "2026-12-07T07:59:13Z",
+     "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11160",
+     "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17"
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/reviews/5/comments",
+   "request": null,
+   "status": 200,
+   "headers": {},
+   "body": [
+    {
+     "id": 11156,
+     "body": "first inline",
+     "user": {
+      "id": 3,
+      "login": "anon",
+      "username": "anon"
+     },
+     "resolver": null,
+     "pull_request_review_id": 5,
+     "created_at": "2026-12-07T07:59:13Z",
+     "updated_at": "2026-12-07T07:59:13Z",
+     "path": "w-1796630349.txt",
+     "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+     "original_commit_id": "",
+     "diff_hunk": "@@ -0,0 +1,2 @@\n+one",
+     "position": 1,
+     "original_position": 0,
+     "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11156",
+     "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17"
+    },
+    {
+     "id": 11158,
+     "body": "reply B",
+     "user": {
+      "id": 3,
+      "login": "anon",
+      "username": "anon"
+     },
+     "resolver": null,
+     "pull_request_review_id": 5,
+     "created_at": "2026-12-07T07:59:13Z",
+     "updated_at": "2026-12-07T07:59:13Z",
+     "path": "",
+     "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+     "original_commit_id": "",
+     "diff_hunk": "@@ -0,0 +1,2 @@\n+one",
+     "position": 0,
+     "original_position": 0,
+     "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11158",
+     "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17"
+    }
+   ]
+  },
+  {
+   "method": "GET",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/reviews/6/comments",
+   "request": null,
+   "status": 200,
+   "headers": {},
+   "body": [
+    {
+     "id": 11159,
+     "body": "reply D same line",
+     "user": {
+      "id": 3,
+      "login": "anon",
+      "username": "anon"
+     },
+     "resolver": null,
+     "pull_request_review_id": 6,
+     "created_at": "2026-12-07T07:59:13Z",
+     "updated_at": "2026-12-07T07:59:13Z",
+     "path": "w-1796630349.txt",
+     "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+     "original_commit_id": "",
+     "diff_hunk": "@@ -0,0 +1,2 @@\n+one",
+     "position": 1,
+     "original_position": 0,
+     "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17#issuecomment-11159",
+     "pull_request_url": "https://forgejo.example/anon/harness-sandbox/pulls/17"
+    }
+   ]
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/reviews",
+   "request": {
+    "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+    "event": "APPROVED",
+    "body": "ok"
+   },
+   "status": 422,
+   "headers": {},
+   "body": {
+    "message": "approve your own pull is not allowed",
+    "url": "https://forgejo.example/api/swagger"
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17/reviews",
+   "request": {
+    "commit_id": "bf7c64682fafd1ed90509c448247cf2a42789c05",
+    "event": "REQUEST_CHANGES",
+    "body": "no"
+   },
+   "status": 422,
+   "headers": {},
+   "body": {
+    "message": "reject your own pull is not allowed",
+    "url": "https://forgejo.example/api/swagger"
+   }
+  },
+  {
+   "method": "POST",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/statuses/bf7c64682fafd1ed90509c448247cf2a42789c05",
+   "request": {
+    "state": "success",
+    "context": "ci"
+   },
+   "status": 201,
+   "headers": {},
+   "body": {
+    "id": 1,
+    "status": "success",
+    "target_url": "",
+    "description": "",
+    "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/statuses/bf7c64682fafd1ed90509c448247cf2a42789c05",
+    "context": "ci",
+    "creator": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "created_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:13Z"
+   }
+  },
+  {
+   "method": "PATCH",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/issues/16",
+   "request": {
+    "state": "closed"
+   },
+   "status": 201,
+   "headers": {},
+   "body": {
+    "id": 622,
+    "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/issues/16",
+    "html_url": "https://forgejo.example/anon/harness-sandbox/issues/16",
+    "number": 16,
+    "user": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "original_author": "",
+    "original_author_id": 0,
+    "title": "hook 1796630349",
+    "body": "x",
+    "ref": "",
+    "assets": [],
+    "labels": [],
+    "milestone": null,
+    "assignee": null,
+    "assignees": null,
+    "state": "closed",
+    "is_locked": false,
+    "comments": 1,
+    "created_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:19Z",
+    "closed_at": "2026-12-07T07:59:19Z",
+    "due_date": null,
+    "pull_request": null,
+    "repository": {
+     "id": 9,
+     "name": "harness-sandbox",
+     "owner": "anon",
+     "full_name": "anon/harness-sandbox"
+    },
+    "pin_order": 0
+   }
+  },
+  {
+   "method": "PATCH",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/pulls/17",
+   "request": {
+    "state": "closed"
+   },
+   "status": 201,
+   "headers": {},
+   "body": {
+    "id": 7,
+    "url": "https://forgejo.example/anon/harness-sandbox/pulls/17",
+    "number": 17,
+    "user": {
+     "id": 3,
+     "login": "anon",
+     "username": "anon"
+    },
+    "title": "W 1796630349",
+    "body": "b",
+    "labels": [],
+    "milestone": null,
+    "assignee": null,
+    "assignees": null,
+    "requested_reviewers": [],
+    "requested_reviewers_teams": [],
+    "state": "closed",
+    "draft": false,
+    "is_locked": false,
+    "comments": 2,
+    "review_comments": 2,
+    "additions": 3,
+    "deletions": 0,
+    "changed_files": 1,
+    "html_url": "https://forgejo.example/anon/harness-sandbox/pulls/17",
+    "diff_url": "https://forgejo.example/anon/harness-sandbox/pulls/17.diff",
+    "patch_url": "https://forgejo.example/anon/harness-sandbox/pulls/17.patch",
+    "mergeable": true,
+    "merged": false,
+    "merged_at": null,
+    "merge_commit_sha": null,
+    "merged_by": null,
+    "allow_maintainer_edit": false,
+    "base": {
+     "label": "main",
+     "ref": "main",
+     "sha": "ea54b595f133e9c3244363d46ab0067c0a5e9f4e",
+     "repo_id": 9,
+     "repo": {
+      "id": 9,
+      "owner": {
+       "id": 3,
+       "login": "anon",
+       "username": "anon"
+      },
+      "name": "harness-sandbox",
+      "full_name": "anon/harness-sandbox",
+      "description": "Live checks of the singlepane Forgejo adapter",
+      "empty": false,
+      "private": true,
+      "fork": false,
+      "template": false,
+      "parent": null,
+      "mirror": false,
+      "size": 40,
+      "language": "",
+      "languages_url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/languages",
+      "html_url": "https://forgejo.example/anon/harness-sandbox",
+      "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox",
+      "link": "",
+      "ssh_url": "ssh://forgejo@forgejo.example/anon/harness-sandbox.git",
+      "clone_url": "https://forgejo.example/anon/harness-sandbox.git",
+      "original_url": "",
+      "website": "",
+      "stars_count": 0,
+      "forks_count": 0,
+      "watchers_count": 1,
+      "open_issues_count": 6,
+      "open_pr_counter": 3,
+      "release_counter": 0,
+      "default_branch": "main",
+      "archived": false,
+      "created_at": "2026-12-06T16:29:10Z",
+      "updated_at": "2026-12-07T07:59:14Z",
+      "archived_at": "1970-01-01T00:00:00Z",
+      "permissions": {
+       "admin": true,
+       "push": true,
+       "pull": true
+      },
+      "has_issues": true,
+      "internal_tracker": {
+       "enable_time_tracker": true,
+       "allow_only_contributors_to_track_time": true,
+       "enable_issue_dependencies": true
+      },
+      "has_wiki": true,
+      "has_wiki_contents": false,
+      "wiki_branch": "main",
+      "wiki_ssh_url": "ssh://forgejo@forgejo.example/anon/harness-sandbox.wiki.git",
+      "wiki_clone_url": "https://forgejo.example/anon/harness-sandbox.wiki.git",
+      "globally_editable_wiki": false,
+      "has_pull_requests": true,
+      "has_projects": true,
+      "has_releases": true,
+      "has_packages": false,
+      "has_actions": false,
+      "ignore_whitespace_conflicts": false,
+      "allow_merge_commits": true,
+      "allow_rebase": true,
+      "allow_rebase_explicit": true,
+      "allow_squash_merge": true,
+      "allow_fast_forward_only_merge": true,
+      "allow_rebase_update": true,
+      "default_delete_branch_after_merge": false,
+      "default_merge_style": "merge",
+      "default_allow_maintainer_edit": false,
+      "default_update_style": "merge",
+      "avatar_url": "",
+      "internal": false,
+      "mirror_interval": "",
+      "object_format_name": "sha1",
+      "mirror_updated": "0001-01-01T00:00:00Z",
+      "repo_transfer": null,
+      "topics": []
+     }
+    },
+    "head": {
+     "label": "sp-w-1796630349",
+     "ref": "sp-w-1796630349",
+     "sha": "9f33972272fb8fc2b550544e0a60fe11e9b0fe56",
+     "repo_id": 9,
+     "repo": {
+      "id": 9,
+      "owner": {
+       "id": 3,
+       "login": "anon",
+       "username": "anon"
+      },
+      "name": "harness-sandbox",
+      "full_name": "anon/harness-sandbox",
+      "description": "Live checks of the singlepane Forgejo adapter",
+      "empty": false,
+      "private": true,
+      "fork": false,
+      "template": false,
+      "parent": null,
+      "mirror": false,
+      "size": 40,
+      "language": "",
+      "languages_url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/languages",
+      "html_url": "https://forgejo.example/anon/harness-sandbox",
+      "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox",
+      "link": "",
+      "ssh_url": "ssh://forgejo@forgejo.example/anon/harness-sandbox.git",
+      "clone_url": "https://forgejo.example/anon/harness-sandbox.git",
+      "original_url": "",
+      "website": "",
+      "stars_count": 0,
+      "forks_count": 0,
+      "watchers_count": 1,
+      "open_issues_count": 6,
+      "open_pr_counter": 3,
+      "release_counter": 0,
+      "default_branch": "main",
+      "archived": false,
+      "created_at": "2026-12-06T16:29:10Z",
+      "updated_at": "2026-12-07T07:59:14Z",
+      "archived_at": "1970-01-01T00:00:00Z",
+      "permissions": {
+       "admin": true,
+       "push": true,
+       "pull": true
+      },
+      "has_issues": true,
+      "internal_tracker": {
+       "enable_time_tracker": true,
+       "allow_only_contributors_to_track_time": true,
+       "enable_issue_dependencies": true
+      },
+      "has_wiki": true,
+      "has_wiki_contents": false,
+      "wiki_branch": "main",
+      "wiki_ssh_url": "ssh://forgejo@forgejo.example/anon/harness-sandbox.wiki.git",
+      "wiki_clone_url": "https://forgejo.example/anon/harness-sandbox.wiki.git",
+      "globally_editable_wiki": false,
+      "has_pull_requests": true,
+      "has_projects": true,
+      "has_releases": true,
+      "has_packages": false,
+      "has_actions": false,
+      "ignore_whitespace_conflicts": false,
+      "allow_merge_commits": true,
+      "allow_rebase": true,
+      "allow_rebase_explicit": true,
+      "allow_squash_merge": true,
+      "allow_fast_forward_only_merge": true,
+      "allow_rebase_update": true,
+      "default_delete_branch_after_merge": false,
+      "default_merge_style": "merge",
+      "default_allow_maintainer_edit": false,
+      "default_update_style": "merge",
+      "avatar_url": "",
+      "internal": false,
+      "mirror_interval": "",
+      "object_format_name": "sha1",
+      "mirror_updated": "0001-01-01T00:00:00Z",
+      "repo_transfer": null,
+      "topics": []
+     }
+    },
+    "merge_base": "ea54b595f133e9c3244363d46ab0067c0a5e9f4e",
+    "due_date": null,
+    "created_at": "2026-12-07T07:59:13Z",
+    "updated_at": "2026-12-07T07:59:19Z",
+    "closed_at": "2026-12-07T07:59:19Z",
+    "pin_order": 0,
+    "flow": 0
+   }
+  },
+  {
+   "method": "DELETE",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/hooks/2",
+   "request": null,
+   "status": 204,
+   "headers": {},
+   "body": null
+  },
+  {
+   "method": "GET",
+   "url": "https://forgejo.example/api/v1/repos/anon/harness-sandbox/hooks",
+   "request": null,
+   "status": 200,
+   "headers": {
+    "x-total-count": "0"
+   },
+   "body": []
+  }
+ ]
+}

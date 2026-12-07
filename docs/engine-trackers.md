@@ -90,6 +90,12 @@ that other issues name as their parent by a whole body line, `forgejo.parent_lin
 its edge so that a call cut off at any point is completed by the next. A list read follows every page or raises `IncompleteRead`.
 `mentions` reads the notifications, so the token needs the `read:notification` scope.
 
+`code_host = "forgejo"` is the code host of the same server. Its `post_review` and `reply` work as recorded on a real Forgejo: a review is posted with
+its inline comments by line (`new_position`), and since Forgejo has no reply call, a reply is a review of one comment on the same line of the same
+file, which Forgejo shows in the same conversation. Forgejo cannot resolve a comment (the API has no call for it), so `resolve` is not in the host's
+`supports()`, and a workflow with the step `resolve threads` cannot be enabled for a Forgejo repository; the shipped workflows do not use it.
+The webhook of a Forgejo repository is made by `singlepane engine webhook on` (see Webhooks).
+
 ## Check a plugin without writing
 
     singlepane engine tracker <repository>#<task>
@@ -236,8 +242,8 @@ removed only when the last reference that keeps it ends its round.
 | `daemon.quiet_poll_interval` | 300 | threads of a PR are read again this often when its `updated_at` did not change |
 | `daemon.http_cache_entries` | 2000 | GitHub answers kept with their ETag (per URL, a list per page); every GET sends `If-None-Match` and a `304` (free of the rate limit) is answered from the cache; the least recently used is dropped |
 | `daemon.rate_reserve` | 500 | GitHub requests left under which the poll reads nothing until the reset time GitHub gave (one inbox notice names it); steps that write still run |
-| `daemon.webhook_poll_interval` | 1800 | a repository whose `webhooks.github` is true is polled this often instead of `daemon.poll_interval`: the poll is the safety pass of the webhook, and the catch-up after the machine slept (the clock jumped more than twice this) |
-| `webhooks.github` (per repository) | false | the repository's GitHub webhook is on; set by `singlepane engine webhook on <repository>` |
+| `daemon.webhook_poll_interval` | 1800 | a repository whose `webhooks.<provider>` (the provider of its `code_host`) is true is polled this often instead of `daemon.poll_interval`: the poll is the safety pass of the webhook, and the catch-up after the machine slept (the clock jumped more than twice this) |
+| `webhooks.github`, `webhooks.forgejo` (per repository) | false | the repository's webhook on its code host is on; set by `singlepane engine webhook on <repository>` |
 | `webhooks.secret_file` | `~/.local/state/singlepane/webhook.secret` | machine layer; the secret deliveries are signed with, created (0600) at first use |
 | `queue.workflow_order` | `pr comments`, `task`, `pr review` | the order woken references are stepped (machine-wide) |
 
@@ -248,17 +254,20 @@ A reference whose entry did change takes its task and open PR from those lists (
 
 ### Webhooks
 
-`singlepane engine webhook on|off|status <repository>` creates, removes or shows the repository's GitHub webhook (the owner's command, never run by the
-daemon): URL `web.api_url` + `/api/hooks/github`, the secret of `webhooks.secret_file`, the events below; `on` twice changes nothing and also sets
-`repositories.<name>.webhooks.github`. Deliveries come to the public listener, need no session and are accepted only with a valid
-`X-Hub-Signature-256` (else 401, nothing done); the answer is 204 at once, the daemon handles the delivery at its next pass. A delivery id
-(`X-GitHub-Delivery`) is handled once (`<state>/daemon/deliveries`). Each wake is a `webhook` line of the event log.
+`singlepane engine webhook on|off|status <repository>` creates, removes or shows the repository's webhook on its code host (`github` or `forgejo`; the
+owner's command, never run by the daemon): URL `web.api_url` + `/api/hooks/<provider>`, the secret of `webhooks.secret_file`, the events below; `on` twice
+changes nothing and also sets `repositories.<name>.webhooks.<provider>`. Deliveries come to the public listener, need no session and are accepted only
+with a valid signature (GitHub: `X-Hub-Signature-256`; Forgejo: `X-Forgejo-Signature`, the bare hex HMAC-SHA256; else 401, nothing done); the answer is
+204 at once, the daemon handles the delivery at its next pass. A delivery id (`X-GitHub-Delivery`, `X-Forgejo-Delivery`) is handled once
+(`<state>/daemon/deliveries`). Each wake is a `webhook` line of the event log. The table is GitHub's; Forgejo's events (`X-Forgejo-Event`) are `issues`,
+`issue_comment`, `pull_request_comment` (a PR's comment: the task's and the PR's references), `pull_request`, `pull_request_sync`,
+`pull_request_review_approved`, `pull_request_review_rejected`, `pull_request_review_comment` and `push`, woken as the rows below.
 
 | Event | Wakes |
 |---|---|
 | `issues`, `sub_issues` | the references of the task (and of its sub-issue); the sources are asked for new tasks |
 | `issue_comment` | the task's references, the PR's when it is a PR's comment; the sources are asked (a new mention) |
-| `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | the references whose PR number or PR branch it is |
+| `pull_request`, `pull_request_sync`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | the references whose PR number or PR branch it is |
 | `check_run`, `check_suite`, `status` | the references whose head is the SHA |
 | `push` | the references whose target is the branch |
 | any other | one poll of that repository |

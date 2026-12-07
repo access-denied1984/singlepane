@@ -1,0 +1,43 @@
+{
+ "recorded": false,
+ "note": "written by hand after Forgejo's webhook documentation: the sandbox cannot reach this machine (see the module docstring of test_forgejo_reviews.py)",
+ "headers": {
+  "Content-Type": "application/json",
+  "X-Forgejo-Event": "issues",
+  "X-Forgejo-Event-Type": "issues",
+  "X-Gitea-Event": "issues",
+  "X-Forgejo-Delivery": "00000000-0000-4000-8000-000000000001",
+  "X-Gitea-Delivery": "00000000-0000-4000-8000-000000000001"
+ },
+ "payload": {
+  "action": "opened",
+  "number": 28,
+  "issue": {
+   "id": 1,
+   "number": 28,
+   "state": "open",
+   "title": "t",
+   "user": {
+    "id": 3,
+    "login": "anon",
+    "username": "anon"
+   }
+  },
+  "repository": {
+   "id": 9,
+   "full_name": "acme/demo",
+   "name": "demo",
+   "owner": {
+    "id": 3,
+    "login": "anon",
+    "username": "anon"
+   },
+   "default_branch": "main"
+  },
+  "sender": {
+   "id": 3,
+   "login": "anon",
+   "username": "anon"
+  }
+ }
+}

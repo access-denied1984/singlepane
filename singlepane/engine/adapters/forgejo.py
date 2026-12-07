@@ -15,15 +15,16 @@ from ...adapters.github.issues_transport import GitHubError
 from ...adapters.github.issues_transport import Transport as BaseTransport
 from ...ports.tracker import TrackerError
 from ..ports import Comment, Epic, IncompleteRead, Mention, Pr, QueueEntry, StaleHead, Task, Thread
-from .github import Listed, by_age, names, statuses_of
+from .github import Listed, by_age, checked, names, statuses_of
 
 PAGE_SIZE = 50              # Forgejo's largest page
 MERGE_TRIES = 5             # a merge Forgejo answers 405 "try again later" (it is still checking the PR) is asked this many times
 MERGE_PAUSE = 2             # seconds between those
 DO = {"merge": "merge", "squash": "squash", "rebase": "rebase"}        # the engine's merge_method -> Forgejo's `Do`
+REVIEW_EVENTS = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "REQUEST_CHANGES", "COMMENT": "COMMENT"}      # a review draft's event -> Forgejo's
 CHECK_STATES = {"success": "passed", "pending": "pending", "failure": "failed", "error": "failed", "warning": "failed"}     # a warning is no pass
 HOST_METHODS = frozenset({"pr_for_branch", "open_pr", "pr", "open_prs", "edit_pr", "retarget", "merge", "checks", "branch_head", "default_branch",
-                          "me", "first_parents", "threads", "reviews_by"})      # post_review, reply and resolve are not here (task 6b)
+                          "me", "first_parents", "threads", "reviews_by", "post_review", "reply"})      # `resolve` is not here: Forgejo has no way to resolve a comment
 
 
 class Transport(BaseTransport):
@@ -52,14 +53,19 @@ def slug_of(settings, repository):
     return slug
 
 
-def connect_tracker(settings, repository):
-    """The `Tracker` of `repository` on the Forgejo at its `host_url`, read with the token in its `token_file`."""
+def transport_of(settings, repository, what="tracker"):
+    """The transport to the Forgejo at the repository's `host_url`, with the token in its `token_file`."""
     host = settings.value(f"repositories.{repository}.host_url", "").rstrip("/")
     token_file = settings.value(f"repositories.{repository}.token_file")
     if not host or not token_file:
-        raise TrackerError(f"engine: repositories.{repository} needs host_url and token_file (machine layer) for a Forgejo tracker")
-    http = Transport(lambda: Path(token_file).expanduser().read_text().strip(), fetch_of(), host + "/api/v1",
+        raise TrackerError(f"engine: repositories.{repository} needs host_url and token_file (machine layer) for a Forgejo {what}")
+    return Transport(lambda: Path(token_file).expanduser().read_text().strip(), fetch_of(), host + "/api/v1",
                      cache_entries=settings.value("daemon.http_cache_entries", 2000))
+
+
+def connect_tracker(settings, repository):
+    """The `Tracker` of `repository` on the Forgejo at its `host_url`, read with the token in its `token_file`."""
+    http = transport_of(settings, repository, "tracker")
     return ForgejoTracker(slug_of(settings, repository), http, statuses_of(settings, repository),
                           settings.repository_value(repository, "status_prefix"), settings.repository_value(repository, "forgejo.parent_line"))
 
@@ -254,12 +260,7 @@ class ForgejoTracker:
 
 def connect_host(settings, repository):
     """The code host of `repository` on the Forgejo at its `host_url` (the tracker may be another one)."""
-    host = settings.value(f"repositories.{repository}.host_url", "").rstrip("/")
-    token_file = settings.value(f"repositories.{repository}.token_file")
-    if not host or not token_file:
-        raise TrackerError(f"engine: repositories.{repository} needs host_url and token_file (machine layer) for a Forgejo code host")
-    http = Transport(lambda: Path(token_file).expanduser().read_text().strip(), fetch_of(), host + "/api/v1",
-                     cache_entries=settings.value("daemon.http_cache_entries", 2000))
+    http = transport_of(settings, repository, "code host")
     return ForgejoCodeHost(slug_of(settings, repository), http, settings.repository_value(repository, "merge_method"))
 
 
@@ -437,3 +438,58 @@ class ForgejoCodeHost:
         if general:
             found.append(Thread("conversation", None, None, False, by_age(general)))
         return found
+
+    def _thread(self, pr, thread_id):
+        found = [thread for thread in self.threads(pr) if thread.id == thread_id]
+        if not found:
+            raise ValueError(f"PR #{pr} has no thread {thread_id!r}")
+        return found[0]
+
+    @staticmethod
+    def _marked(thread, marker, me):
+        """The id of my comment in `thread` that holds `marker`, else None."""
+        for comment in thread.comments:
+            if comment.author == me and marker in comment.body:
+                return comment.id
+        return None
+
+    def post_review(self, pr, head, draft, marker):
+        """Post `draft` as a review of `head`; my review that holds `marker` is returned instead of posting a second one. An invalid draft is a
+        `ValueError` before any call. An inline comment is given by its line in the new file (`new_position`)."""
+        comments = checked(draft)
+        for review in self.reviews_by(pr, self.me()):
+            if marker in review["body"]:
+                return str(review["id"])
+        body = f"{draft.get('body') or ''}\n\n{marker}".strip()
+        row, _ = self.http.send("POST", self._path(f"/pulls/{pr}/reviews"),
+                                {"commit_id": head, "event": REVIEW_EVENTS[draft["event"]], "body": body,
+                                 "comments": [{"path": c["path"], "new_position": c["line"], "body": c["body"]} for c in comments]})
+        return str(row["id"])
+
+    def reply(self, pr, thread_id, body, marker):
+        """The id of my reply holding `marker` in the thread: the one already there, else a new post of `body` with the marker as its last line.
+        Forgejo has no reply call: a comment of a review of its own on the same line of the same file is shown in the same conversation, and
+        `threads` groups it so. A post that may have gone through is looked for by its marker before it is given up."""
+        thread = self._thread(pr, thread_id)
+        me = self.me()
+        found = self._marked(thread, marker, me)
+        if found:
+            return found
+        text = body if marker in body else f"{body}\n\n{marker}"
+        try:
+            if thread.id == "conversation":
+                row, _ = self.http.send("POST", self._path(f"/issues/{pr}/comments"), {"body": text})
+            else:
+                row, _ = self.http.send("POST", self._path(f"/pulls/{pr}/reviews"),
+                                        {"commit_id": self._pr(pr).head, "event": "COMMENT", "body": "",
+                                         "comments": [{"path": thread.path, "new_position": thread.line, "body": text}]})
+        except GitHubError as error:
+            if error.write == "none":
+                raise
+            found = self._marked(self._thread(pr, thread_id), marker, me)
+            if found:
+                return found
+            raise
+        if thread.id == "conversation":
+            return str(row["id"])
+        return self._marked(self._thread(pr, thread_id), marker, me) or str(row["id"])
