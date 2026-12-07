@@ -17,6 +17,7 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
   let errors = {};                 // path -> the refusal the server gave for that field
   let toast = null;                // {text, undo?: change}
   let timer = null;
+  let shown = null;                // the page last painted: a re-render of it (the `settings` event) keeps the toast and errors
 
   const load = async (query) => { view = await SP.get("/api/settings" + (query || "")); return view; };
   const fieldOf = (path) => { const section = view.sections.find((s) => s.path === path); return section ? describe(section, view) : null; };
@@ -64,7 +65,9 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
     PAGES[name] = Object.assign({
       tab: "settings", title: (arg) => String(arg),
       async render(root, arg) {
-        errors = {}; toast = null;
+        const key = name + "\u0000" + String(arg);
+        if (key !== shown) { errors = {}; toast = null; }
+        shown = key;
         await load();
         const data = prepare ? await prepare(arg) : null;
         const repaint = () => root.replaceChildren(...[toastNode(repaint), ...build(repaint, arg, data)].filter(Boolean));

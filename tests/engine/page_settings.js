@@ -150,6 +150,9 @@ const shownPages = [];
   out.toast_text = text(all2).includes(en["settings.saved"]);
   const undo = buttons(all2, en["button.undo"])[0];
   out.has_undo = !!undo;
+  // the `settings` event of our own PUT re-renders the same page: the toast stays
+  await w2.PAGES["settings-all"].render(all2);
+  out.toast_after_event = text(all2).includes(en["settings.saved"]) && buttons(all2, en["button.undo"]).length === 1;
   await undo.listeners.click();
   await settle();
   out.undo_put = w2.state.puts[1];

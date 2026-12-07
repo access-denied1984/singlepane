@@ -254,6 +254,7 @@ def test_settings_root_has_the_four_groups_and_search_finds_both_poll_keys(setti
 def test_a_saved_change_toasts_with_undo_and_undo_restores(settings_screen):
     assert settings_screen["put_set"] == {"version": "v1", "set": {"queue.parallel": 5}}
     assert settings_screen["toast_text"] and settings_screen["has_undo"]
+    assert settings_screen["toast_after_event"]
     assert settings_screen["undo_put"]["set"] == {"queue.parallel": 2}
     assert settings_screen["undo_reset_put"]["reset"] == ["queue.mode"]
 
