@@ -23,22 +23,37 @@ SECTIONS = ("tasks", "inbox", "queue", "history", "report", "chat")
 class Ids(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.sections, self.scripts = [], []
+        self.sections, self.scripts, self.tags, self.tabs, self.tab_bars = [], [], set(), [], 0
 
     def handle_starttag(self, tag, attrs):
         found = dict(attrs)
+        self.tags.add(tag)
+        if tag == "ion-tab-bar":
+            self.tab_bars += 1
+        if tag == "ion-tab-button":
+            self.tabs.append(found.get("tab"))
         if tag == "section":
             self.sections.append(found.get("id"))
         if tag == "script":
             self.scripts.append(found.get("src"))
 
 
-def test_index_has_the_six_sections_and_no_remote_script():
+def test_index_is_the_ionic_frame_and_the_six_screens_are_modules():
     page = Ids()
     page.feed((WEB / "index.html").read_text())
-    assert page.sections == list(SECTIONS)
+    assert "ion-app" in page.tags and "main" in page.tags and not page.sections
     assert page.scripts and all(src and not re.match(r"\w+:|//", src) for src in page.scripts)
+    assert "vendor/ionic/ionic.esm.js" in page.scripts and "app.js" in page.scripts
     assert "telegram.org" not in (WEB / "index.html").read_text()
+    for name in SECTIONS:
+        assert "export function register" in (WEB / "screens" / f"{name}.js").read_text(), name
+
+
+def test_tab_bar():
+    page = Ids()
+    page.feed((WEB / "index.html").read_text())
+    assert page.tab_bars == 1
+    assert page.tabs == ["inbox", "tasks", "report", "settings"]
 
 
 LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
@@ -72,25 +87,28 @@ def test_fields_are_a_subset_of_the_api_shapes(tmp_path, monkeypatch):
 
 def test_offline_text_in_api_js():
     text = (WEB / "api.js").read_text()
-    assert "singlepane is offline (" in text
-    assert '"last answer "' in text and '"no answer yet"' in text
+    for key in ("api.offline", "api.last_answer", "api.no_answer", "api.reopen", "api.http_error"):     # the texts are keys
+        assert f'"{key}"' in text, key
+    assert "singlepane is offline" not in text
     assert "EventSource(base + \"/api/events?auth=\" + encodeURIComponent(state.auth))" in text
     assert "replaceState" in text
-    for kind in ("journal", "queue", "chat", "reset"):    # events.frame names each event by its kind: onmessage never sees them
+    for kind in ("journal", "queue", "chat", "settings", "reset"):    # events.frame names each event by its kind: onmessage never sees them
         assert f'"{kind}"' in text, kind
     assert "onmessage" not in text
 
 
 def test_package_data_includes_web():
     data = tomllib.loads(Path(api.__file__).resolve().parents[2].joinpath("pyproject.toml").read_text())
+    assert {"web/*", "web/*/*", "web/vendor/*/*"} <= set(data["tool"]["setuptools"]["package-data"]["singlepane"])
     assert "web/*" in data["tool"]["setuptools"]["package-data"]["singlepane"]
     assert data["project"]["dependencies"] == []
 
 
 def test_local_listener_serves_the_page_files(server):  # noqa: F811
     status, body, headers = ask(server.local_port, "/")
-    assert status == 200 and b'id="tasks"' in body and headers["Content-Type"].startswith("text/html")
-    for name in ("app.js", "api.js", "style.css", "fields.json"):
+    assert status == 200 and b"<ion-app" in body and headers["Content-Type"].startswith("text/html")
+    for name in ("app.js", "api.js", "style.css", "fields.json", "strings.js", "strings/en.json", "screens/tasks.js",
+                 "vendor/LOCK", "vendor/ionic/ionic.esm.js", "vendor/ionic/svg/list-outline.svg"):
         assert ask(server.local_port, "/" + name)[0] == 200, name
 
 
@@ -102,3 +120,100 @@ def test_engine_open_starts_the_browser_at_the_fragment(loaded, monkeypatch):  #
     opener, url = seen[0]
     assert opener in ("xdg-open", "open")
     assert url == f"http://127.0.0.1:{loaded.value('api.port')}/#auth={api.token(loaded)}"
+
+
+def text_files():
+    """The page's own files: everything of `web` but `vendor/` (third-party, checked by its LOCK)."""
+    found = [path for path in WEB.rglob("*") if path.is_file() and "vendor" not in path.relative_to(WEB).parts
+             and path.suffix in (".html", ".js", ".css", ".json")]
+    assert len(found) > 8
+    return found
+
+
+def test_page_loads_nothing_remote():
+    for path in text_files():
+        assert not re.search(r"https?://", path.read_text()), path.name
+
+
+LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\'|`((?:[^`\\]|\\.)*)`')
+DOM_NAMES = {"Enter"}
+CLASS_NAMES = re.compile(r"\bclass\s*:\s*$")
+KEY_CALL = re.compile(r"\bt\(\s*$")
+
+
+def texts_in(source):
+    """String literals of a module that read as text (a letter and a space, a capital, or a non-ASCII letter) and are not
+    the key of a `t(...)` call. A regex over the source: the page's modules keep to one style (no regex literals)."""
+    found = []
+    source = re.sub(r"(?s:/\*.*?\*/)|(?<=\s)//[^\n]*|^//[^\n]*", lambda match: " " * len(match.group()), source, flags=re.M)
+    for match in LITERAL.finditer(source):
+        if KEY_CALL.search(source[:match.start()]):
+            continue
+        value = next(group for group in match.groups() if group is not None)
+        if CLASS_NAMES.search(source[:match.start()]) or re.fullmatch(r"\s*[a-z][a-z-]*\s*", value) or value in DOM_NAMES:     # a class list, or a padded one-word fragment of one
+            continue
+        value = re.sub(r"\$\{[^}]*\}", "", value)
+        if re.search(r"[^\W\d_]", value) and (re.search(r"\s", value) or re.match(r"[A-Z]", value.strip()) or not value.isascii()):
+            found.append(value)
+    return found
+
+
+def test_no_text_in_modules():
+    assert texts_in('el("p", {}, "Nothing is asked of you.")') == ["Nothing is asked of you."]
+    assert texts_in('el("p", {}, t("inbox.empty"))') == []
+    assert texts_in('el("div", { class: "card" }, "step: " + x)') == ["step: "]
+    assert texts_in('el("p", { placeholder: `Привет ${x}` })') == ["Привет "]
+    assert texts_in('x(); // it\'s a comment, not text\nel("p", {}, t("a.b"))') == []
+    assert texts_in('x();\nel("p", {}, "Visible")  // it\'s a comment') == ["Visible"]
+    assert texts_in('SP.get("/api/tasks" + SP.ref(ref)); el("div", { class: "row grow" }, " · ")') == []
+    for name in SECTIONS:
+        source = (WEB / "screens" / f"{name}.js").read_text()
+        assert texts_in(source) == [], name
+
+
+def test_strings_have_the_same_keys():
+    en = json.loads((WEB / "strings" / "en.json").read_text())
+    ru = json.loads((WEB / "strings" / "ru.json").read_text())
+    assert set(en) == set(ru)
+    assert all(isinstance(value, str) and value.strip() for table in (en, ru) for value in table.values())
+    for key in en:      # the same {placeholders} in both languages
+        assert sorted(re.findall(r"\{(\w+)\}", en[key])) == sorted(re.findall(r"\{(\w+)\}", ru[key])), key
+
+
+def used_keys():
+    keys = set()
+    for path in [WEB / "app.js", WEB / "api.js", *(WEB / "screens").glob("*.js")]:
+        keys |= set(re.findall(r'\bt\(\s*"([\w.]+)"', path.read_text()))
+    keys |= set(re.findall(r'data-t="([\w.]+)"', (WEB / "index.html").read_text()))
+    return keys
+
+
+def test_every_key_the_page_uses_is_in_the_table():
+    en = json.loads((WEB / "strings" / "en.json").read_text())
+    assert used_keys() and used_keys() <= set(en), used_keys() - set(en)
+
+
+def node_json(script, *args):
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("no node to run the page's script")
+    done = subprocess.run([node, str(Path(__file__).with_name(script)), *map(str, args)], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_api_texts_follow_the_language_table():
+    ru = json.loads((WEB / "strings" / "ru.json").read_text())
+    found = node_json("page_strings.js", WEB)
+    assert found["offline_no_answer"] == ru["api.offline"].replace("{last}", ru["api.no_answer"])
+    assert found["offline_last"] == ru["api.offline"].replace("{last}", ru["api.last_answer"].replace("{time}", "10:30"))
+    assert found["forbidden"] == ru["api.reopen"]
+    assert found["http_error"] == ru["api.http_error"].replace("{status}", "500")
+    assert found["fallback"] == "Back" and found["placeholder"] == "a 7 b"
+
+
+def test_a_settings_event_reaches_both_page_instances():
+    found = node_json("page_strings.js", WEB)
+    assert found["settings"] == [[["settings", {"kind": "settings", "seq": 1}]], [["settings", {"kind": "settings", "seq": 1}]]]

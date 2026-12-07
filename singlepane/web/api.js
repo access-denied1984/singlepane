@@ -11,11 +11,12 @@
   const base = (store.getItem("sp.api") || "").replace(/\/+$/, "");   // absent = same origin
   const state = { base, auth: store.getItem("sp.auth"), expires: 0, kind: telegram ? "Session" : "Bearer", source: null, retry: 0 };
   const hooks = { reconnect: () => {}, event: () => {}, offline: () => {}, forbidden: () => {} };
+  const t = (key, vars) => (window.SPStrings ? window.SPStrings.t(key, vars) : key);   // strings.js sets it; before that, keys
   const HEALTH_KEY = "singlepane.lastHealth:" + (base || location.origin);
 
   function offlineText() {
     const at = localStorage.getItem(HEALTH_KEY);
-    return "singlepane is offline (" + (at ? "last answer " + at.slice(11, 16) : "no answer yet") + ")";
+    return t("api.offline", { last: at ? t("api.last_answer", { time: at.slice(11, 16) }) : t("api.no_answer") });
   }
 
   async function health() {
@@ -32,8 +33,8 @@
 
   async function openSession() {
     const answer = await fetch(base + "/api/session", { method: "POST", headers: { "X-Telegram-Init-Data": telegram.initData } });
-    if (answer.status === 403) { hooks.forbidden(); throw new Error("reopen the Mini App"); }
-    if (!answer.ok) throw new Error("session: " + answer.status);
+    if (answer.status === 403) { hooks.forbidden(); throw new Error(t("api.reopen")); }
+    if (!answer.ok) throw new Error(t("api.session_error", { status: answer.status }));
     const found = await answer.json();
     state.auth = found.session;
     state.expires = found.expires;
@@ -68,7 +69,7 @@
       let found = null;
       try { found = text ? JSON.parse(text) : null; } catch (error) { found = { error: text }; }
       if (!answer.ok && answer.status !== 202) {
-        const failure = new Error((found && found.error) || "HTTP " + answer.status);
+        const failure = new Error((found && found.error) || t("api.http_error", { status: answer.status }));
         failure.status = answer.status;
         failure.body = found;
         throw failure;
@@ -83,7 +84,7 @@
     const source = new EventSource(base + "/api/events?auth=" + encodeURIComponent(state.auth));
     state.source = source;
     source.onopen = () => { state.retry = 0; hooks.reconnect(); };     // lists are read again after every (re)connect
-    for (const kind of ["journal", "queue", "chat"]) {                // the server names every event by its kind
+    for (const kind of ["journal", "queue", "chat", "settings"]) {                // the server names every event by its kind
       source.addEventListener(kind, (message) => { try { hooks.event(kind, JSON.parse(message.data)); } catch (error) { /* a line of ours only */ } });
     }
     source.addEventListener("reset", () => hooks.reconnect());
