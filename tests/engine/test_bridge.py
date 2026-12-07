@@ -421,3 +421,22 @@ def test_the_validator_checks_the_subset_it_is_given():
     for value, where in (({}, "result"), ({"a": True}, "result.a"), ({"a": 1, "b": 2}, "result.b"), ({"a": 1, "c": ["y"]}, "result.c[0]"),
                          ({"a": 1, "z": 1}, "result.z"), ([], "result")):
         assert where in (bridge.validate(schema, value, "result") or "")
+
+
+def test_bridge_task_labels_round_trip(setup):
+    data = json.loads(setup.data.read_text())
+    data["tasks"][0].update(labels=["bug", "status/queue"], created="2026-11-01T10:00:00Z")
+    setup.data.write_text(json.dumps(data))
+    tracker = tracker_of(setup)
+    assert tracker.task(1).labels == ("bug", "status/queue") and tracker.task(1).created == "2026-11-01T10:00:00Z"
+    queued = {entry.task.number: entry.task for entry in tracker.queue() if entry.kind == "task"}
+    assert queued[1].labels == ("bug", "status/queue") and queued[1].created == "2026-11-01T10:00:00Z"
+    assert tracker.task(2).labels == () and tracker.task(2).created == ""      # an adapter that omits them: the defaults
+    assert queued[2].labels == () and queued[2].created == ""
+
+
+def test_bridge_task_labels_of_a_wrong_type_are_invalid(setup):
+    setup.wrapper(before='if (request.method === "tracker.task") { out({jsonrpc: "2.0", id: request.id, result: {number: 1, title: "t", state: "open", status: null, labels: "bug"}}); return true; }')
+    with pytest.raises(TrackerError, match="labels") as caught:
+        tracker_of(setup).task(1)
+    assert caught.value.kind == "other"
