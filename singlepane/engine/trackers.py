@@ -81,7 +81,9 @@ def host_supports(settings, repository):
     if name == BUILT_IN:
         return None
     try:
-        return connect_host(settings, repository).supports()
+        if name.startswith(f"{PROCESS}:"):
+            return bridge.connect_host(settings, name.partition(":")[2], repository).supports()
+        return HOSTS[name](settings, repository).supports()
     except Exception:
         return None
 
