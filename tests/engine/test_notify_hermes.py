@@ -212,7 +212,7 @@ def test_setup_sets_via_once_and_leaves_an_explicit_value(tmp_path, monkeypatch)
 def test_install_calls_setup(tmp_path, monkeypatch):
     monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(cli, "install_version", lambda source, command: ("a" * 40, True, tmp_path / "root"))
+    monkeypatch.setattr(cli, "install_version", lambda source, command, config=None: ("a" * 40, True, tmp_path / "root"))
     monkeypatch.setattr(cli, "link_plugins", lambda plugins: 0)
     monkeypatch.setattr(cli, "link_gateway_hooks", lambda hooks: 0)
     monkeypatch.setattr(cli.pathinstall, "have_pip", lambda python: False)

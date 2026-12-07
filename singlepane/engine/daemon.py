@@ -59,6 +59,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+from ..core import pathinstall, versions
 from . import api, api_json, bridge, chat, events, funnel, inbox, notify, refs, run, settings, store, watch, webhooks
 from .agent import FAILED, RUNNING
 from .decide import Workflow, decide
@@ -1109,15 +1110,20 @@ class Daemon:
 
 # ---- the commands
 
-def unit_text(machine_file, python=None, path=None):
+def unit_text(machine_file, python=None, path=None, clone=None):
     """The user systemd unit: the daemon of this machine's settings, restarted on failure. Agents run in their own
-    session and outlive a restart (`KillMode=process`): the new daemon finds them by their handles."""
-    python = python or sys.executable
+    session and outlive a restart (`KillMode=process`): the new daemon finds them by their handles. `python` is the
+    `daemon.python` setting (a name is looked up on the path outside virtual environments); `PYTHONPATH` names the clone,
+    so any interpreter of the supported version imports the engine. The default clone is the source the install
+    recorded: the running code may be a `versions/<commit>` directory that pruning removes."""
+    python = pathinstall.stable_python(python or "python3", path)
+    clone = Path(clone) if clone else versions.source_of() or Path(__file__).resolve().parents[2]
     path = (os.environ.get("PATH", "") if path is None else path).replace("%", "%%")
     command = " ".join(shlex.quote(word) for word in (python, "-m", "singlepane", "--config", str(machine_file), "engine", "daemon"))
     return "\n".join([
         "[Unit]", "Description=singlepane engine daemon: keeps the queue and moves workflows on", "After=network-online.target", "",
-        "[Service]", "Type=simple", f"Environment=PATH={path}", f"ExecStart={command.replace('%', '%%')}",
+        "[Service]", "Type=simple", f"Environment=PATH={path}",
+        f"Environment=PYTHONPATH={str(clone).replace('%', '%%')}", f"ExecStart={command.replace('%', '%%')}",
         "Restart=on-failure", "RestartForceExitStatus=75", "RestartSec=10", "KillMode=process", "",
         "[Install]", "WantedBy=default.target", ""])
 
@@ -1131,7 +1137,8 @@ def install(machine_file, directory=None):
     """Write the unit file; nothing is enabled or started. Returns the file."""
     file = Path(directory) / UNIT if directory else unit_dir() / UNIT
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(unit_text(Path(machine_file).expanduser().resolve()))
+    machine_file = Path(machine_file).expanduser().resolve()
+    file.write_text(unit_text(machine_file, settings.load(None, machine_file).value("daemon.python")))
     return file
 
 
