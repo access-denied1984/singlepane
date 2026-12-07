@@ -1,23 +1,23 @@
-// Runs singlepane/web/app.js against a stub page and a stub SP with a fake clock, and prints the requests 20 events cause.
+// Runs singlepane/web/app.js (an ES module) against a stub page and a stub SP with a fake clock, and prints the requests 20 events cause.
 // usage: node page_events.js <app.js>
 "use strict";
-const fs = require("fs");
-const vm = require("vm");
-const source = fs.readFileSync(process.argv[2], "utf8");
+const { pathToFileURL } = require("url");
+let instances = 0;
 
 function run(start, events) {
   let now = 1000000, timers = [];
   const requests = [];
   const element = () => {
-    const node = { dataset: {}, classList: { toggle() {} }, hidden: false, textContent: "", className: "",
-      append() {}, setAttribute() {}, addEventListener() {}, replaceChildren() {}, querySelector: () => element() };
+    const node = { dataset: {}, classList: { toggle() {}, add() {} }, style: {}, textContent: "", className: "",
+      append() {}, setAttribute() {}, removeAttribute() {}, addEventListener() {}, replaceChildren() {}, querySelector: () => element() };
     return node;
   };
-  const tab = (name) => Object.assign(element(), { dataset: { screen: name } });
+  const tab = (name) => Object.assign(element(), { dataset: { tab: name } });
   const document = {
     createElement: () => element(),
     querySelector: () => element(),
-    querySelectorAll: (selector) => (selector === "#nav button" ? ["tasks", "inbox", "queue", "history", "report", "chat"].map(tab) : []),
+    documentElement: element(),
+    querySelectorAll: (selector) => (selector === "ion-tab-button" ? ["inbox", "tasks", "report", "settings"].map(tab) : []),
   };
   const hooks = {};
   const params = new Map(start.ref ? [["ref", start.ref]] : []);
@@ -27,11 +27,11 @@ function run(start, events) {
     post: async () => ({}), put: async () => ({}), del: async () => ({}),
     health: async () => ({ list_refresh: 10 }), offlineText: () => "", start: async () => {},
   };
-  const context = { document, SP, window: { SP }, console, Date: { now: () => now }, setInterval: () => 0,
-    setTimeout: (fn, ms) => { timers.push({ at: now + ms, fn }); return timers.length; }, clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; } };
-  context.window.document = document;
-  vm.createContext(context);
-  vm.runInContext(source, context);
+  const window = { SP, document, navigator: { language: "en" } };
+  Object.assign(globalThis, { document, SP, window, Date: { now: () => now }, setInterval: () => 0,
+    fetch: async () => ({ json: async () => ({}) }),
+    setTimeout: (fn, ms) => { timers.push({ at: now + ms, fn }); return timers.length; }, clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; } });
+  const loaded = import(pathToFileURL(process.argv[2]).href + "?instance=" + instances++);   // a page of its own: the module is read afresh
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   const advance = async (ms) => {
     now += ms;
@@ -39,6 +39,7 @@ function run(start, events) {
     for (let i = 0; i < 5; i++) await settle();
   };
   return (async () => {
+    await loaded;
     for (let i = 0; i < 5; i++) await settle();
     requests.length = 0;
     for (let i = 0; i < 20; i++) { hooks.event("journal", { kind: "journal", ref: events.ref, index: i, entry: {} }); await advance(50); }
