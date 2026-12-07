@@ -251,3 +251,69 @@ def test_answer_waits_at_most_answer_wait_then_busy(tmp_path):
     with inbox.step_lock(journal(tmp_path), 1):
         with pytest.raises(inbox.AnswerError, match="busy"):
             inbox.answer_qid(engine, open_qid(tmp_path), "yes", None)
+
+
+# ---- choices (C3)
+
+def at_worker_question(tmp_path):
+    ask = {"question": "Who runs it?", "options": [{"id": "a", "label": "The worker runs it"}, {"id": "b", "label": "You run it"}]}
+    world, agent, engine = build(tmp_path, {"worker": [("ask_owner", ask), ("done", {})], "reviewer": [("go", {})]})
+    for _ in range(8):
+        engine_step(engine)
+        if inbox.open_ask(journal(tmp_path).read()):
+            break
+    return world, engine
+
+
+def choice_race(engine, qid):
+    out = multiprocessing.get_context("fork").Queue()
+
+    def child(option):
+        try:
+            inbox.record_choice(engine, qid, option, None)
+            out.put("ok")
+        except inbox.AnswerError as error:
+            out.put(str(error))
+    processes = [multiprocessing.get_context("fork").Process(target=child, args=(o,)) for o in ("a", "b")]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(20)
+    return sorted(out.get(timeout=5) for _ in processes)
+
+
+def test_two_choices_one_recorded(tmp_path):
+    world, engine = at_worker_question(tmp_path)
+    assert choice_race(engine, open_qid(tmp_path)) == ["already answered", "ok"]
+    assert len([e for e in journal(tmp_path).read() if e.get("source") == "owner"]) == 1
+
+
+def post(engine, body):
+    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {REPOSITORY: engine}, state=engine.state))
+    return api.ROUTES[("POST", "/api/answer")](server, {}, {}, json.dumps(body).encode())
+
+
+def test_answer_body_needs_one_of(tmp_path):
+    world, engine = at_worker_question(tmp_path)
+    qid = open_qid(tmp_path)
+    assert post(engine, {"qid": qid, "choice": {"option": "a"}, "option": "done"})[0] == 400
+    assert post(engine, {"qid": qid})[0] == 400
+    assert post(engine, {"qid": qid, "choice": "a"})[0] == 400
+    assert post(engine, {"qid": qid, "choice": {"option": 3}})[0] == 400
+    assert not any(e.get("source") == "owner" for e in journal(tmp_path).read())
+
+
+def test_choice_over_the_wire(tmp_path):
+    world, engine = at_worker_question(tmp_path)
+    qid = open_qid(tmp_path)
+    assert post(engine, {"qid": qid, "choice": {"option": "zzz"}})[0] == 409
+    assert post(engine, {"qid": qid, "choice": {"option": "a", "text": "now"}}) == (200, {"ok": True})
+    assert journal(tmp_path).read()[-1]["data"] == {"option": "a", "label": "The worker runs it", "text": "now"}
+    assert post(engine, {"qid": qid, "choice": {"option": "a"}}) == (409, {"error": "already answered"})
+
+
+def test_old_answer_path_unchanged(tmp_path):
+    world, engine = at_merge_question(tmp_path)
+    assert post(engine, {"qid": open_qid(tmp_path), "option": "yes"}) == (200, {"ok": True})
+    owner = [e for e in journal(tmp_path).read() if e.get("source") == "owner"]
+    assert [(e["step"], e["result"]) for e in owner] == [("owner yes on merge", "yes")] and "action" not in owner[0]

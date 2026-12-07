@@ -27,7 +27,7 @@ def test_pages_build_adds_telegram_script(tmp_path):
     assert page.count(TELEGRAM) == 1 and page.count("telegram.org") == 1
     first = source.index("<script")
     assert page == source[:first] + TELEGRAM + source[first:]
-    for name in ("app.js", "api.js", "style.css", "fields.json"):
+    for name in ("app.js", "api.js", "style.css", "fields.json", "strings.js"):
         assert (tmp_path / "_site" / name).read_bytes() == (WEB / name).read_bytes()
 
 

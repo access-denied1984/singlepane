@@ -96,7 +96,7 @@ def test_shipped_workflow_task_follows_the_epic(home):
     assert steps[:3] == ["take task", "branch", "merge base"] and steps[-3:] == ["merge", "task status: done", "close task"]
     assert loaded.value("workflows.task.starts_from") == "tracker queue"
     ask = loaded.value("workflows.task.on.reviewer: round limit")
-    assert ask == {"ask": {"one more round": "worker", "accept": "checks", "stop": "end"}}
+    assert ask == {"ask": {"one more round": "worker", "accept": "checks", "stop": "end"}, "recommended": "one more round"}
 
 
 def test_no_repository_file_and_no_machine_file_is_shipped_only(tmp_path, monkeypatch):
@@ -324,7 +324,7 @@ def test_passes_and_limits_are_settings(home):
     assert found.value("workflows.task.passes.checks") == ["passed"]
     assert found.value("roles.worker.rounds") == 3
     assert found.value("workflows.task.on.base conflict") == "worker"       # the agent that resolves a conflict is a setting
-    assert found.value("workflows.task.on.worker: round limit") == {"ask": {"one more round": "worker", "stop": "end"}}
+    assert found.value("workflows.task.on.worker: round limit") == {"ask": {"one more round": "worker", "stop": "end"}, "recommended": "one more round"}
 
 
 def test_a_role_passes_only_its_own_verdicts(home):
@@ -530,3 +530,42 @@ def test_settings_edit_names_the_listeners_it_allows(home):
     with pytest.raises(settings.SettingsError, match="local, public"):
         settings.validate(home.machine, '[web]\nsettings_edit = ["phone"]\n')
     assert settings.validate(home.machine, "[web]\nsettings_edit = []\n") is None
+
+
+def test_recommended_route_checked(home):
+    home.repository_layer('[workflows.task.on]\n"worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" }, recommended = "maybe" }\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "recommended" in str(error.value) and "worker: round limit" in str(error.value)
+    home.repository_layer('[workflows.task.on]\n"worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" }, recommended = "stop" }\n')
+    assert home.load().workflow_value("", "task", "on")["worker: round limit"]["recommended"] == "stop"
+
+
+def test_recommended_shipped_only_where_offered(home):
+    loaded = home.load()
+    seen = 0
+    for workflow in loaded.names("workflows"):
+        for key, value in loaded.workflow_value("", workflow, "on", {}).items():
+            if isinstance(value, dict) and key.endswith(": round limit"):
+                assert value.get("recommended") == "one more round" and "one more round" in value["ask"], (workflow, key)
+                seen += 1
+            else:
+                assert not (isinstance(value, dict) and "recommended" in value), (workflow, key)
+    assert seen >= 3
+
+
+def test_question_bounds_are_checked_against_the_message_limit(home):
+    home.repository_layer("[inbox]\nquestion_max = 3000\n")
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "inbox.question_max" in str(error.value) and "4096" in str(error.value)
+    home.repository_layer('[inbox]\noption_id = "["\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "inbox.option_id" in str(error.value)
+
+
+def test_inbox_question_defaults(home):
+    loaded = home.load()
+    assert [loaded.value(f"inbox.{k}") for k in ("options_max", "question_max", "label_max", "detail_max", "line_max")] == [6, 1000, 64, 300, 300]
+    assert loaded.value("inbox.option_id") == "[a-z0-9][a-z0-9_-]{0,39}"

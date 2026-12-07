@@ -65,6 +65,7 @@ from .agent import FAILED, RUNNING
 from .decide import Ask, End, Step, Wait, Workflow, blocked_reason, decide
 from .journal import Journal, state_root
 from .decide import begun, last_ended
+from . import works_on
 from .works_on import SOURCES, Found
 from .ports import NotifyError
 from .adapters import github
@@ -240,6 +241,7 @@ def find(engine, create):
         got = SOURCES[value("starts_from")].find(engine, workflow, since)
         found += got
         found.groups.update(getattr(got, "groups", {}))
+        found.marks.update(getattr(got, "marks", {}))
     return found
 
 
@@ -301,8 +303,13 @@ class Daemon:
         self.sent = notify.Sent(state)
         self.inbox_changed = True       # a journal changed (or the daemon just started): the open questions are looked at again
         self.polled = False
-        self.stored = store.load(state)         # reference -> `store.Entry`: what the last daemon read, shown until this one reads it again
-        self.written = dict(self.stored)        # what facts.json holds
+        self.stored = store.load(state, log)    # `store.Stored`: what the last daemon read, shown until this one reads it again
+        self.written = self.stored              # what facts.json holds
+        self.epic_snap = dict(self.stored.epics)    # reference of an epic -> `store.EpicEntry`: the snapshot lists and reports read
+        self.epic_where = {}            # reference of an epic -> (repository, the tracker's id of the epic)
+        self.epic_marks = {}            # reference of an epic -> the mark of its list entry at the last poll
+        self.epic_due = set()
+        self.epic_failed = {}           # reference of an epic -> when its last read failed           # references of the epics to read in full at the next pass
 
     # settings
 
@@ -368,7 +375,7 @@ class Daemon:
         reference = ref.text()
         if reference not in self.known:
             self.known[reference] = Known(ref)
-            if (before := self.stored.get(reference)) is not None and before.facts is not None:    # a restart: the lists keep what was read before it
+            if (before := self.stored.references.get(reference)) is not None and before.facts is not None:    # a restart: the lists keep what was read before it
                 self.known[reference].facts, self.known[reference].pr, self.known[reference].read_at = before.facts, before.pr, before.read_at
                 self.known[reference].held = before.facts.blocked
             self.sequence[reference] = next(self.discovered)
@@ -497,13 +504,21 @@ class Daemon:
         """`{reference: store.Entry}` of what is known of each reference: this daemon's reads over the file's. Nothing is read."""
         found = {}
         for reference, known in sorted(list(self.known.items()), key=lambda one: self.sequence.get(one[0], 0)):
-            before = self.stored.get(reference)
+            before = self.stored.references.get(reference)
             found[reference] = before if known.facts is None and before is not None else store.Entry(known.facts, known.pr, known.read_at)
-        return {**found, **{reference: entry for reference, entry in self.stored.items() if reference not in found}}
+        return {**found, **{reference: entry for reference, entry in self.stored.references.items() if reference not in found}}
+
+    def epics_stored(self):
+        """`{reference of an epic: store.EpicEntry}`: the snapshots of the epics read so far. Nothing is read."""
+        return dict(self.epic_snap)
+
+    def listed(self):
+        """`{reference: Listed}`: empty until a later task writes it. Nothing is read."""
+        return dict(self.stored.tasks)
 
     def save_facts(self):
         """The file `<state>/daemon/facts.json`, after each poll (atomically): a restart or a CLI without a daemon lists from it."""
-        found = self.facts()
+        found = store.Stored(self.facts(), self.epics_stored(), self.listed())
         if found == self.written:
             return
         try:
@@ -524,6 +539,7 @@ class Daemon:
         reference -> whether its version changed, and the references that have a version."""
         found = find(engine, create=True)
         self.epics.update(found.groups)
+        self.note_epics(repository, found.marks)
         news, marked = {}, set()
         for ref, version in found:
             known = self.known.get(ref.text())
@@ -548,6 +564,67 @@ class Daemon:
                     and refs.idle(self.loaded_of(repository), repository, ref, Journal(repository, journal_name, self.state).read()) is None:
                 self.add_begun(engine, ref)         # a journal of a workflow that is not enabled starts nothing: the inbox shows it
         return news, marked
+
+    # the epic snapshot
+
+    def note_epics(self, repository, marks):
+        """The epics the poll found: one first seen, or whose list mark changed, is read in full at the next pass."""
+        for reference, (id, mark) in marks.items():
+            self.epic_where[reference] = (repository, id)
+            if reference not in self.epic_snap or (reference in self.epic_marks and self.epic_marks[reference] != mark):
+                self.epic_due.add(reference)
+            self.epic_marks[reference] = mark
+
+    def member_settled(self, reference, outcome):
+        """A step of a member that closes or delivers it was journalled ok: its epic is read at the next pass."""
+        decision = outcome.decision
+        spec = run.STEPS.get(getattr(decision, "name", None))
+        if outcome.result != "ok" or spec is None or not (spec.closes_task or spec.delivers):
+            return
+        repository, _, name = reference.partition("#")
+        for epic, (where, _) in self.epic_where.items():
+            entry = self.epic_snap.get(epic)
+            if where == repository and entry is not None and name.isdigit() and int(name) in entry.members:
+                self.epic_due.add(epic)
+
+    def read_epics(self):
+        """Read in full the epics that are due: asked for, or not read for `daemon.epic_refresh` seconds. A read that fails keeps the
+        snapshot and is tried again at the next poll's time."""
+        if self.paused_until is not None:
+            return
+        now, changed = self.clock(), False
+        for reference, (repository, id) in list(self.epic_where.items()):
+            before = self.epic_snap.get(reference)
+            failed = self.epic_failed.get(reference)
+            if failed is not None and now < failed + self.value("daemon.poll_interval"):
+                continue
+            if reference not in self.epic_due and before is not None and now < before.read_at + self.value("daemon.epic_refresh"):
+                continue
+            engine = self.engine(repository)
+            if engine is None:
+                continue
+            try:
+                self.epic_snap[reference] = self.read_epic(engine, id, before, now)
+            except Exception as error:      # a tracker may fail in any way: the snapshot stays
+                self.epic_failed[reference] = now
+                self.log(f"engine: {reference}: the epic was not read: {error}")
+                continue
+            self.epic_failed.pop(reference, None)
+            self.epic_due.discard(reference)
+            changed = True
+        if changed:
+            self.save_facts()
+
+    def read_epic(self, engine, id, before, now):
+        tracker, stamp = engine.tracker, self.now().isoformat(timespec="seconds")
+        epic = tracker.epic(id)
+        numbers = tracker.epic_tasks(id)
+        tasks = {number: tracker.task(number) for number in numbers}
+        seen = before.members if before is not None else {}
+        members = {number: store.Member(task.state, task.title, seen[number].first_seen if number in seen else stamp)
+                   for number, task in sorted(tasks.items())}
+        return store.EpicEntry(id, epic.title, members, tuple(works_on.dependency_order(tracker, numbers)), now,
+                               before.first_read if before is not None else stamp)
 
     def read_known(self, repository, engine, news, marked):
         for reference, known in list(self.known.items()):
@@ -830,6 +907,7 @@ class Daemon:
         engine = self.engine(known.repository)
         decision = outcome.decision
         self.log(f"{reference}: {run.render(outcome)}")
+        self.member_settled(reference, outcome)
         if isinstance(decision, End):
             known.ended = True
             return
@@ -902,6 +980,7 @@ class Daemon:
             self.harvest()
             if not self.dispatch():
                 break
+        self.read_epics()
         self.update_code()
         self.notify_owner()
 

@@ -96,14 +96,14 @@ def test_the_store_round_trips_the_facts_and_the_pr(tmp_path):
                   blocked=(2, "why"), threads=(Thread("c", None, None, False, (Comment("1", "a", "x", "now", False),)),),
                   needs_work=(("t", "c", "u"),), mention=Mention("i", "issue", 1, "a", "b", "u", "now"), members_open=(1, 2))
     entry = store.Entry(facts, Pr(3, "open", "h", "main", "br", "https://pr"), 12.5)
-    store.save(tmp_path, {"a#1": entry, "a#2": store.Entry(None, None, 0)})
-    assert store.load(tmp_path) == {"a#1": entry, "a#2": store.Entry(None, None, 0)}
+    store.save(tmp_path, store.Stored({"a#1": entry, "a#2": store.Entry(None, None, 0)}))
+    assert store.load(tmp_path).references == {"a#1": entry, "a#2": store.Entry(None, None, 0)}
 
 
 def test_an_unreadable_store_is_empty(tmp_path):
     (tmp_path / "daemon").mkdir()
     (tmp_path / "daemon" / "facts.json").write_text("{not json")
-    assert store.load(tmp_path) == {}
+    assert store.load(tmp_path) == store.Stored()
 
 
 def args_of(machine, action):
@@ -120,6 +120,26 @@ def test_the_cli_without_a_daemon_prints_from_journals_and_facts_json(machine, m
     out = capsys.readouterr().out
     assert calls == []
     assert "task 1" in out and "last read" in out and "owner yes on merge" in out
+
+
+def test_the_cli_tasks_output_is_the_same_before_and_after_the_store_upgrade(machine, monkeypatch, capsys):
+    found, calls = seeded(machine)
+    path = machine.state / "daemon" / "facts.json"
+    flat = {reference: store.encode(entry) for reference, entry in store.load(machine.state).references.items()}
+    path.write_text(json.dumps(flat))                           # the file as the first engine wrote it
+    monkeypatch.setattr(run, "connect", machine.connect)
+
+    def tasks_out():
+        fresh = machine.daemon()
+        real = daemon.Daemon
+        monkeypatch.setattr(daemon, "Daemon", lambda config, log=None: fresh)
+        assert cli.run_engine_lists(args_of(machine, "tasks")) == 0
+        monkeypatch.setattr(daemon, "Daemon", real)
+        return capsys.readouterr().out
+    before = tasks_out()
+    store.save(machine.state, store.load(machine.state))        # the upgrade: version 2
+    assert "version" in json.loads(path.read_text())
+    assert tasks_out() == before and "task 1" in before
 
 
 def test_the_cli_asks_the_running_daemon(machine, monkeypatch, capsys):
