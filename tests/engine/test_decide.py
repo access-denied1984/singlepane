@@ -545,3 +545,10 @@ def test_the_owners_answer_to_a_round_limit_after_an_aborted_base_merge_is_no_co
     assert decide(WORKFLOW, facts(conflict=True), ABORTED_LIMIT) == Ask("worker: round limit", WORKER_LIMIT)
     journal = ABORTED_LIMIT + [e("worker", "round limit", None, "owner", answer=answer)]
     assert decide(WORKFLOW, facts(conflict=True), journal) == expected
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_decide_ignores_waiting(name):
+    given, journal, expected = CASES[name]
+    noted = [x for entry in journal for x in (entry, {"waiting": "worker", "reason": "no model is open: x", "source": "engine"})]
+    assert decide(WORKFLOW, given, noted) == expected
