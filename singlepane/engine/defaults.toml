@@ -65,7 +65,7 @@ quiet_poll_interval = 300        # a task whose facts did not change at the last
 http_cache_entries = 2000        # GitHub answers kept with their ETag: a repeated read is conditional and a 304 costs no rate limit
 rate_reserve = 500               # GitHub requests left under which the poll reads nothing until the reset time GitHub gave; steps that write still run
 token_lifetime = 300             # the code host login (`gh auth token`, a process each time) is asked for again after this many seconds
-webhook_poll_interval = 1800     # a repository whose webhook is on (`webhooks.github`) is polled this often instead of `poll_interval`: the events wake what they concern, the poll is the safety pass
+webhook_poll_interval = 1800     # a repository whose webhook is on (`webhooks.<provider>`) is polled this often instead of `poll_interval`: the events wake what they concern, the poll is the safety pass
 epic_refresh = 1800              # an epic of the queue is read in full again this often (sooner when its list mark changes or a member is closed or delivered by the engine)
 safety_interval = 3600           # the rare pass that wakes every task, whatever changed
 watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at
@@ -120,7 +120,7 @@ fonts = ["Inter", "Roboto", "Golos Text", "IBM Plex Sans", "Manrope"]   # the fo
 language = ""                                       # "" = the client's language when a strings table exists, else en
 mode = "auto"                                       # auto | ios | md: Ionic's look; a change reloads the page
 
-# GitHub webhooks (`singlepane engine webhook on <repository>`): deliveries arrive at `POST /api/hooks/github` of the public listener.
+# Webhooks (`singlepane engine webhook on <repository>`): deliveries arrive at `POST /api/hooks/<provider>` (`github`, `forgejo`) of the public listener.
 [webhooks]
 secret_file = "~/.local/state/singlepane/webhook.secret"   # signs the deliveries (HMAC-SHA256); created (mode 0600) the first time it is needed. Machine layer only.
 
@@ -501,6 +501,7 @@ branch = "feat/sp-{number}/{slug}"   # the task's branch: {number} and {slug} (o
 folder = "sp-{number}"               # the task's worktree folder under the worktrees directory
 forgejo.parent_line = "Part of #{number}"   # Forgejo: the whole body line that names a task's epic; {number} is the epic's
 webhooks.github = false              # true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it at `daemon.webhook_poll_interval`
+webhooks.forgejo = false             # the same for a repository on Forgejo
 remote = "origin"                    # the git remote the base is read from and branches are pushed to
 base_order = [["name version", "commit date"]]   # how a glob `base` (e.g. "release-*") picks one branch: the first alternative that applies to every match sorts them, the highest wins
 base_date_pattern = ""               # the regex for the key `name date` (named groups day, month, year); e.g. "release-(?P<day>\\d{1,2})-(?P<month>\\d{1,2})"

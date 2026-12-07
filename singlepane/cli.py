@@ -2143,35 +2143,41 @@ def run_engine_adapter(args):
 
 
 def run_engine_webhook(args):
-    """`engine webhook on|off|status <repository>`: the repository's GitHub webhook (the owner's command; the daemon never runs it).
-    `on` also sets `repositories.<name>.webhooks.github` in the machine's engine.toml, `off` resets it."""
+    """`engine webhook on|off|status <repository>`: the repository's webhook on its code host (the owner's command; the daemon never runs it).
+    `on` also sets `repositories.<name>.webhooks.<provider>` in the machine's engine.toml, `off` resets it."""
     from .engine import machine_file, settings, webhooks
     from .engine.adapters import github
     try:
         loaded = settings.load(args.repository, args.config)
-        url = webhooks.url_of(loaded)
-        if url is None:
-            print("engine: web.api_url (the Funnel URL, machine layer) is not set: GitHub has nowhere to deliver", file=sys.stderr)
+        provider = webhooks.provider_of(loaded, args.repository)
+        if provider is None:
+            print(f"engine: repositories.{args.repository}.code_host is {loaded.repository_value(args.repository, 'code_host')!r}, which has no webhooks",
+                  file=sys.stderr)
             return 1
-        http, slug = webhooks.connect(loaded, args.repository), github.slug_of(loaded, args.repository)
+        url = webhooks.url_of(loaded, provider)
+        if url is None:
+            print("engine: web.api_url (the Funnel URL, machine layer) is not set: the host has nowhere to deliver", file=sys.stderr)
+            return 1
+        http, slug = webhooks.connect(loaded, args.repository), webhooks.PROVIDERS[provider].slug_of(loaded, args.repository)
+        key = f"webhooks.{provider}"
         if args.webhook_action == "status":
-            found = webhooks.status(http, slug, url)
+            found = webhooks.status(http, slug, url, provider)
             print(f"{slug}: " + ("no webhook to " + url if found is None else
                                 f"webhook {found['id']} to {url}, {'active' if found['active'] else 'inactive'}, "
                                 f"{'events as shipped' if found['current'] else 'events or settings differ: run `on`'} ({', '.join(found['events'])})"))
-            print(f"repositories.{args.repository}.webhooks.github = {str(loaded.repository_value(args.repository, 'webhooks.github')).lower()}")
+            print(f"repositories.{args.repository}.{key} = {str(loaded.repository_value(args.repository, key)).lower()}")
             return 0
         if args.webhook_action == "on":
-            print(f"{slug}: webhook {webhooks.on(http, slug, url, webhooks.secret(loaded))} ({url})")
+            print(f"{slug}: webhook {webhooks.on(http, slug, url, webhooks.secret(loaded), provider)} ({url})")
         else:
-            print(f"{slug}: webhook {webhooks.off(http, slug, url)} ({url})")
+            print(f"{slug}: webhook {webhooks.off(http, slug, url, provider)} ({url})")
         wanted = args.webhook_action == "on"
-        if loaded.repository_value(args.repository, "webhooks.github") != wanted:
+        if loaded.repository_value(args.repository, key) != wanted:
             file = settings.engine_file(loaded.files[settings.MACHINE])
-            keys = ("repositories", args.repository, "webhooks", "github")
+            keys = ("repositories", args.repository, "webhooks", provider)
             machine_file.transaction(file, machine_file.read(file)[1], lambda text: machine_file.apply(text, [machine_file.Change(keys, wanted)]))
-            print(f"set repositories.{args.repository}.webhooks.github = {str(wanted).lower()} in {file}")
-    except (settings.SettingsError, machine_file.Stale, machine_file.Unsupported, OSError, github.GitHubError) as error:
+            print(f"set repositories.{args.repository}.{key} = {str(wanted).lower()} in {file}")
+    except (settings.SettingsError, machine_file.Stale, machine_file.Unsupported, OSError, github.GitHubError, tracker.TrackerError) as error:
         print(f"engine: {error}", file=sys.stderr)
         return 1
     return 0
@@ -2520,7 +2526,7 @@ def run(argv=None):
     eng_adapter.add_argument("--task", type=int, default=None, help="the task the reads use (default: the first of the queue)")
     eng_adapter.add_argument("--pr", type=int, default=None, help="the pull request the reads use (default: the first open one)")
     eng_adapter.add_argument("--write", action="store_true", help="in a sandbox repository: split the task, set the child's status, close it")
-    eng_webhook = eng_actions.add_parser("webhook", help="the repository's GitHub webhook that wakes the daemon: on, off or status")
+    eng_webhook = eng_actions.add_parser("webhook", help="the repository's webhook on its code host that wakes the daemon: on, off or status")
     eng_webhook.add_argument("webhook_action", choices=["on", "off", "status"])
     eng_webhook.add_argument("repository")
     eng_setup = eng_actions.add_parser("setup", help="set up the engine for the agent host that runs it: telegram.via in the machine's engine.toml, only when it is not set there")
