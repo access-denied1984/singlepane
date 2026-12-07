@@ -36,6 +36,7 @@ yes the step `split task` creates them as sub-tasks through the tracker and the 
 When the task ends (any `End`), the engine's own work on it is cleaned up once (`cleanup`, a git action).
 """
 import fcntl
+import hashlib
 import json
 import uuid
 from contextlib import contextmanager
@@ -166,7 +167,9 @@ class Ctx:
     def per(self, head):
         """`{fact: value}` of the facts the workflow's `per` names except `head`, as an entry made now records them."""
         now = replace(self.facts, head=head, commit=self.git.commit(self.branch))
-        return {fact: recorded_value(fact, now, self.round) for fact in self.flow.per_facts() if fact != "head"}
+        if SETUP in self.flow.per_facts() and not now.no_setup:
+            now = replace(now, setup_mark=setup_mark(self.engine, self.works, now))       # read again: the step wrote its marker after the facts were read
+        return {fact: recorded_value(fact, now, self.round) for fact in self.flow.per_facts() if fact != "head" and PER[fact].applies(now)}
 
 
 # ---- tracker actions
@@ -942,7 +945,7 @@ def approved_commit(flow, engine, facts, step):
 def question(ctx, step, options, source="engine", **more):
     """Record a question for the owner once: not again while nothing has happened since the same one."""
     entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": approved_commit(ctx.flow, ctx.engine, ctx.facts, step), **more}
-    if per := {fact: PER[fact](ctx.facts, ctx.round) for fact in ctx.flow.per_facts() if fact != "head"}:
+    if per := {fact: PER[fact](ctx.facts, ctx.round) for fact in ctx.flow.per_facts() if fact != "head" and PER[fact].applies(ctx.facts)}:
         entry["per"] = per
     asked = [i for i, e in enumerate(ctx.entries) if "asked" in e]
     if asked:
@@ -1113,7 +1116,56 @@ def role_recover(ctx, step, started):
     return Done(verdict, data, head, "role", found.get("session"), found.get("usage"), info.get("model"))
 
 
+SETUP, MARKER_DIR = "setup", ".singlepane"      # the step, and the folder of the worktree whose file `setup` holds the digest of the command that ran
+
+
+def setup_run(ctx, step):
+    """The repository's `setup` command, run in the worktree as a process of its own (journalled by its handle before it starts, as the `check` command)."""
+    command = repository_value(ctx, "setup")
+    folder = workspace(ctx)
+    keep_result_out_of_git(folder)
+    handle = uuid.uuid4().hex
+    ctx.journal.append({"started": step, "handle": handle, "runs": "command", "folder": folder, "head": ctx.facts.head, "branch": ctx.branch,
+                        "digest": setup_digest(command), "source": "engine"})
+    command_check(ctx).start(handle, folder, command)
+    return Pending(f"command {handle}", started=True)
+
+
+def setup_recover(ctx, step, started):
+    """The run a started entry names: going (waited for; killed after `daemon.setup_timeout`) or ended: exit 0 writes the marker and is `ok`, else `failed` with the tail of its output."""
+    begun = [e for e in started if e.get("handle")]
+    if not begun:
+        return None
+    if stopping_of(ctx.entries):
+        return Pending("stopping")          # the owner stopped the round: no result is recorded for a run being stopped
+    info, runner = begun[-1], command_check(ctx)
+    state = runner.poll(info["handle"])
+    if state == "unknown":
+        return None             # the engine died before the process was started: nothing runs under this handle
+    timeout = ctx.loaded.value("daemon.setup_timeout")
+    if state != "finished":
+        if runner.age(info["handle"]) > timeout:
+            runner.kill(info["handle"])
+        return Pending(f"command {info['handle']} is running")
+    found = runner.result(info["handle"])
+    if found.get("timeout") and runner.kill(info["handle"]) != "gone":
+        return Pending(f"command {info['handle']} is being killed")      # no result while a process of its group runs
+    if found["exit"] == 0:
+        marker = Path(info["folder"]) / MARKER_DIR / SETUP
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(info.get("digest") or setup_digest(repository_value(ctx, "setup")))
+        return Done("ok", head=info.get("head"))
+    lines = ctx.loaded.value("daemon.output_tail_lines")
+    data = {"tail": "\n".join(found["tail"].splitlines()[-lines:])}
+    if found.get("timeout"):
+        data["reason"] = f"timeout: the command ran longer than daemon.setup_timeout ({timeout} s) and was killed"
+    elif found["exit"] is None:
+        data["reason"] = "the command was killed or lost"
+    return Done("failed", data, info.get("head"))
+
+
 KINDS = {
+    "command": Kind(setup_run, setup_recover),
     "role": Kind(role_run, role_recover, role_ready),
     "git": Kind(git_run, git_recover),
     "codehost": Kind(host_run, host_recover),
@@ -1123,6 +1175,7 @@ KINDS = {
 STEPS = {      # the only place step names live in code; a role is no entry (its kind is `role`)
     "take task": StepSpec("tracker", takes=True),
     "branch": StepSpec("git"),
+    SETUP: StepSpec("command", skip_if="no_setup", before_conflict=True, retries_failed=True),
     REVIEW_CHECKOUT: StepSpec("git"),
     "owner yes on review": StepSpec("ask", consumes="draft"),
     "post review": StepSpec("codehost", approved_by="owner yes on review", consumes="draft", needs_host=("post_review",)),
@@ -1332,7 +1385,33 @@ def recover(ctx):
 
 def read(engine, ref, entries=None):
     """The facts of reference `ref` now, read as the registry entry its workflow works on says (`entries`: its journal, when it has been read)."""
-    return works_on_of(engine, ref).facts(engine, ref, entries or [])
+    works = works_on_of(engine, ref)
+    facts = works.facts(engine, ref, entries or [])
+    if SETUP not in workflow_of(engine, ref).steps or not setup_command(engine):
+        return facts
+    return replace(facts, no_setup=False, setup_mark=setup_mark(engine, works, facts))
+
+
+def setup_command(engine):
+    return engine.loaded.repository_value(engine.repository, "setup") or ""
+
+
+def setup_digest(command):
+    return hashlib.sha256(command.encode()).hexdigest()
+
+
+def setup_folder(engine, works, facts):
+    return works.folder(engine, facts) if works.folder else engine.git.folder(facts.task)
+
+
+def setup_mark(engine, works, facts):
+    """The sha256 of the current `setup` command when the worktree's marker holds exactly that, else "" (no marker, or another command's)."""
+    marker = Path(setup_folder(engine, works, facts)) / MARKER_DIR / SETUP
+    try:
+        held = marker.read_text()
+    except OSError:
+        return ""
+    return held if held == setup_digest(setup_command(engine)) else ""
 
 
 def wait_for_chat(engine, ref):

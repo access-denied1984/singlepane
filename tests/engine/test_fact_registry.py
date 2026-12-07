@@ -1,4 +1,5 @@
 import dataclasses
+from dataclasses import replace
 
 from singlepane.engine import per, ports, settings_view
 from singlepane.engine.fact_registry import FACTS, UNEXPOSED, Cost, Fact, PerKind, fact, register
@@ -54,12 +55,13 @@ def test_live_facts_read_the_attribute():
 def test_the_per_kinds_equal_the_old_ones():
     sample = facts(commit="c1", needs_work=(("t", "c", "u"), ("t2", "c2", "u2")))
     journals = ([], [{"snapshot": {"t": {"c": "u"}}}])
-    assert {k for k, v in FACTS.items() if v.per} == {"head", "commit", "threads"}
-    for kind in ("head", "commit", "threads"):
+    assert {k for k, v in FACTS.items() if v.per} == {"head", "commit", "threads", "setup"}
+    sample = replace(sample, no_setup=False, setup_mark="m")
+    for kind in ("head", "commit", "threads", "setup"):
         declared = FACTS[kind].per
         for journal in journals:
             assert declared.now(sample, journal) == per.PER[kind](sample, journal)
-            assert declared.recorded(sample, journal) == per.RECORDED.get(kind, per.PER[kind])(sample, journal)
+            assert declared.recorded(sample, journal) == per.PER[kind].recorded_value(sample, journal)
 
 
 def test_no_fact_is_secret_or_named_like_one():
