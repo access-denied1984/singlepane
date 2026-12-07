@@ -98,7 +98,7 @@ def task_of(row, number, prefix):
     names = [label["name"] for label in row["labels"] if label["name"].startswith(prefix)]
     status = names[0][len(prefix):] if len(names) == 1 and row["state"] == "open" else None
     return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "", row.get("body") or "",
-                row.get("updated_at") or "")
+                row.get("updated_at") or "", tuple(label["name"] for label in row["labels"]), row.get("created_at") or "")
 
 
 def is_bot(row):

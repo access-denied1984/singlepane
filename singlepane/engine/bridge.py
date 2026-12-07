@@ -468,7 +468,8 @@ def stop_all():
 # ---- the tracker port
 
 def _task(found):
-    return Task(found["number"], found["title"], found["state"], found["status"], found.get("url", ""), found.get("body", ""), found.get("updated", ""))
+    return Task(found["number"], found["title"], found["state"], found["status"], found.get("url", ""), found.get("body", ""), found.get("updated", ""),
+                tuple(found.get("labels", ())), found.get("created", ""))
 
 
 def _epic(found):

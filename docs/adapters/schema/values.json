@@ -33,6 +33,15 @@
    },
    "updated": {
     "type": "string"
+   },
+   "labels": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "created": {
+    "type": "string"
    }
   }
  },

@@ -39,6 +39,8 @@ class Task:
     url: str = ""
     body: str = ""              # the task's text
     updated: str = ""           # the tracker's last-change mark of the task, as the list of the queue gives it ("" when it has none)
+    labels: tuple = ()          # all the label names of the task
+    created: str = ""           # ISO time the task was created ("" when the tracker does not say)
 
 
 @dataclass(frozen=True)
