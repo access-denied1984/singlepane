@@ -35,3 +35,23 @@ def test_begun_ignores_the_given_on_end_entries():
     assert begun([{"step": "c"}], on_end="c") is False
     assert begun([{"step": "c"}]) is True
     assert begun([{"step": own(CLEANUP)}]) is False
+
+
+MOVED = {"Step", "Wait", "Ask", "End", "Decision", "PER", "RECORDED", "work_digest", "new_work", "entry_value",
+         "recorded_value", "NOTHING", "last_ended", "begun", "blocked_reason"}
+
+
+def test_no_engine_module_but_decide_imports_the_moved_names_from_decide():
+    import ast
+    import pathlib
+
+    import singlepane.engine as engine
+
+    found = []
+    for path in sorted(pathlib.Path(engine.__file__).parent.glob("*.py")):
+        if path.name == "decide.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == "decide":
+                found += [f"{path.name}: {a.name}" for a in node.names if a.name in MOVED]
+    assert found == []
