@@ -236,6 +236,9 @@ removed only when the last reference that keeps it ends its round.
 | `merge_message` | `Merge #{number}: {title}` | the message of a local merge commit, and of a merge the engine pushes |
 | `merge_via` | `host` | `host`: the code host merges and the target is checked after it (`merge: unchecked` when it moved meanwhile); `push`: the engine pushes the merge commit over the exact target head (`merge: refused` on a protected target) |
 | `daemon.lock_wait` | 600 | seconds a merge into a target waits for the integration lock another merge holds; then the step is `locked` and tried at the next poll |
+| `daemon.stop_grace` | 10 | seconds a Stop of the owner waits after SIGTERM before it sends SIGKILL to the task's processes that still run |
+| `daemon.launch_wait` | 30 | seconds a started agent or check waits for the engine to record its process (the `go` file); after that it exits 125 without running the command |
+| `daemon.launch_grace` | 5 | seconds after `launch_wait` that a run whose process was never recorded still counts as running (a Stop waits them out); then it is finished and a retry is safe, the command never ran |
 | `review_authors` | `everyone` | whose PRs `pr review` takes, or a list of logins; a PR requesting my review is always taken |
 | `review_skip_drafts` | true | draft PRs are not reviewed |
 | `review_reviewed_by_owner_counts` | true | a head I reviewed by hand counts as reviewed |

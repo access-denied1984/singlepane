@@ -560,6 +560,13 @@ def test_stop_after_pgid_reused(runner):
         stranger.wait()
 
 
+@pytest.fixture(autouse=True)
+def no_real_cgroup(tmp_path, monkeypatch):
+    """No test reads the engine's real service cgroup (where other runs live): by default there is none; `fake_cgroup` makes one."""
+    monkeypatch.setattr(processes, "SELF_CGROUP", tmp_path / "no-self-cgroup")
+    monkeypatch.setattr(processes, "CGROUP_ROOT", tmp_path / "no-cgroup-root")
+
+
 def fake_cgroup(tmp_path, monkeypatch, pids):
     own = tmp_path / "self-cgroup"
     own.write_text("0::/user.slice/user@1000.service/app.slice/singlepane-engine.service\n")
@@ -581,7 +588,8 @@ def old_handle(agent, name, pid):
 def test_old_handle_drained(runner, monkeypatch):                # and `test_old_handle_setsid_child`
     agent = runner("agent")
     env = {k: v for k, v in os.environ.items() if k != processes.TOKEN_ENV}
-    leader = subprocess.Popen(["sh", "-c", "sleep 0.8 & setsid sleep 60 & wait"], env=env, start_new_session=True)
+    survivor = runner.tmp / "survivor"
+    leader = subprocess.Popen(["sh", "-c", f"sleep 0.8 & setsid sh -c 'echo $$ > {survivor}; exec sleep 60' & wait"], env=env, start_new_session=True)
     old_handle(agent, "o", leader.pid)
     time.sleep(0.3)
     stray = subprocess.Popen(["sleep", "60"], env=env, start_new_session=True)       # an old child in another session
@@ -596,7 +604,6 @@ def test_old_handle_drained(runner, monkeypatch):                # and `test_old
         stray.wait()
         cgroup.write_text(f"{os.getpid()}\n")
         assert agent.stop("o") == "gone"                     # only the daemon in the cgroup: every old process is gone
-        cgroup.write_text(f"{os.getpid()}\n{subprocess.getoutput('echo $$')}\n")
         token_child = subprocess.Popen(["sleep", "5"], env={**env, processes.TOKEN_ENV: "x"})
         cgroup.write_text(f"{os.getpid()}\n{token_child.pid}\n")
         assert agent.stop("o") == "gone"                     # a token process is a launch of the new kind: not an old one
@@ -608,7 +615,11 @@ def test_old_handle_drained(runner, monkeypatch):                # and `test_old
         for process in (leader, stray):
             process.kill()
             process.wait()
-        subprocess.run(["pkill", "-f", "sleep 60"], check=False)
+        if survivor.exists() and survivor.read_text().strip():
+            try:
+                os.kill(int(survivor.read_text()), signal.SIGKILL)       # the one process this test started itself
+            except ProcessLookupError:
+                pass
 
 
 def test_old_handle_of_a_check_is_the_same(runner, monkeypatch):

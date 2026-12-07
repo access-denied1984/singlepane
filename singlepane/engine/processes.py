@@ -28,6 +28,7 @@ LOG = logging.getLogger("singlepane.processes")
 STATE = Path.home() / ".local" / "state" / "singlepane" / "agents"
 TOKEN_ENV = "SINGLEPANE_RUN"        # the environment key that marks every process of one launch (`run_token`)
 LAUNCH_WAIT, LAUNCH_GRACE = 30, 5   # shipped `daemon.launch_wait` and `daemon.launch_grace`
+SCAN_TRIES, SCAN_PAUSE = 6, 0.02     # reads of an unreadable environ before a process is called unreadable
 NOT_STARTED = 125                   # the exit code of a wrapper that saw no `go` file: the command never ran
 
 
@@ -123,7 +124,7 @@ class Owned:
 
 def owned(token, since=None):
     """The processes of the user whose environ holds `token`, as pidfds (the pidfd refers to that very process, whatever happens to
-    its number). A pid that cannot be opened is gone; one whose environ cannot be read (twice) makes the scan uncertain, unless it
+    its number). A pid that cannot be opened is gone; one whose environ cannot be read (after a few tries) makes the scan uncertain, unless it
     started before `since` (the leader's start time): no descendant is older than its ancestor, so `ssh-agent` or `systemd --user`
     (whose environ no process may read) are not in doubt."""
     found, uid = Owned(), os.getuid()
@@ -139,7 +140,7 @@ def owned(token, since=None):
             continue
         keep = False
         try:
-            for attempt in range(2):
+            for attempt in range(SCAN_TRIES):
                 try:
                     keep = has_token(environ_of(pid), token)
                     break
@@ -147,8 +148,10 @@ def owned(token, since=None):
                     started = process_start(pid)
                     if started is None or (since is not None and started < since):      # gone, a zombie, or older than the launch
                         break
-                    if attempt:
+                    if attempt == SCAN_TRIES - 1:
                         found.certain = False
+                    else:
+                        time.sleep(SCAN_PAUSE)      # a process in the middle of exec has no readable environ for a moment
         finally:
             if keep:
                 found.fds.append(fd)

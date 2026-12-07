@@ -189,3 +189,52 @@ def test_choices_order():
 def test_an_engine_option_is_recommended_by_the_settings_ask():
     asked = Item("a/b#5", "5", "t", "reviewer: round limit", ["one more round", "stop"], None, "", "abc", recommended="one more round")
     assert [(c["key"], c["recommended"]) for c in api_json.item(asked, "a/b#5@3")["choices"]] == [("e:one more round", True), ("e:stop", False)]
+
+
+# ---- POST /api/task/stop
+
+def stop_server(tmp_path, entries):
+    engine = SimpleNamespace(repository="a/b", state=tmp_path, loaded=LOADED)
+    journal = Journal("a/b", "3", tmp_path)
+    for entry in entries:
+        journal.append(entry)
+    kicked = []
+    server = SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"a/b": engine}, state=tmp_path, facts=dict,
+                                                    kick=SimpleNamespace(set=lambda: kicked.append(1))), loaded=LOADED)
+    return server, journal
+
+
+def post_stop(server, ref="a/b#3"):
+    return api.ROUTES[("POST", "/api/task/stop")](server, {}, {}, json.dumps({"ref": ref}).encode())
+
+
+RUNNING_ROUND = [{"started": "worker", "handle": "h1", "runs": "agent", "source": "engine"}]
+
+
+def test_stop_records_one_stopping_entry_and_wakes_the_daemon(tmp_path):
+    server, journal = stop_server(tmp_path, RUNNING_ROUND)
+    assert post_stop(server) == (200, {"ok": True})
+    assert journal.read()[-1]["stopping"] == [{"step": "worker", "handle": "h1"}] and journal.read()[-1]["source"] == "owner"
+
+
+def test_stop_twice_is_409(tmp_path):
+    server, _ = stop_server(tmp_path, RUNNING_ROUND)
+    assert post_stop(server)[0] == 200
+    assert post_stop(server)[0] == 409
+
+
+def test_stop_ended_is_409(tmp_path):
+    server, _ = stop_server(tmp_path, [*RUNNING_ROUND, {"step": "worker", "result": "done"}, {"ended": "done", "again": ""}])
+    assert post_stop(server)[0] == 409
+
+
+def test_stop_without_running_agent(tmp_path):
+    server, journal = stop_server(tmp_path, [{"step": "worker", "result": "done"}])
+    assert post_stop(server)[0] == 200
+    assert journal.read()[-1]["action"] == "stop" and journal.read()[-1]["aborted"] == []
+
+
+def test_stop_bad_body_is_400_and_unknown_repository_404(tmp_path):
+    server, _ = stop_server(tmp_path, RUNNING_ROUND)
+    assert api.ROUTES[("POST", "/api/task/stop")](server, {}, {}, b"{}")[0] == 400
+    assert post_stop(server, "nope#3")[0] == 404
