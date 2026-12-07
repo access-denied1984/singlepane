@@ -273,11 +273,12 @@ def test_the_closing_reference_is_githubs_keyword():
     assert tracker.closing_reference(162) == "Closes #162"
 
 
-def test_queue_candidates_are_the_open_tasks_in_the_queue_status():
+def test_the_queue_is_the_open_tasks_in_the_queue_status_as_task_entries():
     tracker, _, _ = make({("GET", url("/issues?state=open&labels=status%2Fready&per_page=100")):
-                          (200, [issue(7, ["status/ready"]), {**issue(8, ["status/ready"]), "pull_request": {}}])},
+                          (200, [issue(7, ["status/ready"]), {**issue(8, ["status/ready"]), "pull_request": {}}]),
+                          ("GET", url("/issues/7/sub_issues?per_page=100")): (200, [])},
                          STATUSES)
-    assert [task.number for task in tracker.queue_candidates()] == [7]
+    assert [(entry.kind, entry.task.number) for entry in tracker.queue()] == [("task", 7)]
 
 
 # ---- settings: statuses as data
@@ -406,7 +407,7 @@ def test_retarget_moves_the_pr_to_the_new_base_and_writes_nothing_when_it_is_the
 
 def test_epic_tasks_are_the_sub_issues():
     tracker, _, _ = make({("GET", url("/issues/9/sub_issues?per_page=100")): (200, [issue(1, []), issue(2, [])])})
-    assert tracker.epic_tasks(9) == [1, 2]
+    assert tracker.epic_tasks("9") == [1, 2]
 
 
 def test_split_creates_the_missing_sub_issues_and_not_those_already_there():
@@ -876,7 +877,7 @@ def recorded_parent(variables):
 
 def test_epic_of_a_sub_task_is_its_parents_number():
     tracker, replay = sandbox_tracker(recorded_parent)
-    assert tracker.epic_of(23) == 22
+    assert tracker.epic_of(23) == "22"
 
 
 def test_epic_of_a_plain_task_is_none():

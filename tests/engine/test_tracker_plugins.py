@@ -13,7 +13,7 @@ from singlepane.engine import ports, settings, trackers
 from singlepane.engine.adapters import github
 
 PLUGIN = '''
-from singlepane.engine.ports import Task
+from singlepane.engine.ports import Epic, QueueEntry, Task
 
 CALLS = []
 
@@ -26,9 +26,9 @@ class FakeTracker:
         CALLS.append(("task", number))
         return Task(number, f"fake {number}", "open", "ready", f"fake://{number}", "body")
 
-    def queue_candidates(self):
-        CALLS.append(("queue_candidates",))
-        return [Task(1, "one", "open", "ready"), Task(2, "two", "open", "ready")]
+    def queue(self):
+        CALLS.append(("queue",))
+        return [QueueEntry("task", task=Task(1, "one", "open", "ready")), QueueEntry("task", task=Task(2, "two", "open", "ready"))]
 
     def set_status(self, number, event):
         CALLS.append(("set_status", number, event))
@@ -45,11 +45,22 @@ class FakeTracker:
     def closing_reference(self, number):
         return ""
 
-    def epic_tasks(self, number):
+    def epic(self, id):
+        return Epic(id, "epic", "open", "ready")
+
+    def epic_tasks(self, id):
         return []
 
     def epic_of(self, number):
         return None
+
+    def set_epic_status(self, id, event):
+        CALLS.append(("set_epic_status", id, event))
+        return True
+
+    def close_epic(self, id, reason):
+        CALLS.append(("close_epic", id, reason))
+        return True
 
     def split(self, number, tasks):
         CALLS.append(("split", number))
@@ -97,7 +108,7 @@ def test_a_plugin_registered_through_the_entry_point_is_found_and_used(home, plu
     tracker = trackers.connect_tracker(loaded, "outside")
     assert type(tracker).__name__ == "FakeTracker" and tracker.repository == "outside"
     assert tracker.task(5) == ports.Task(5, "fake 5", "open", "ready", "fake://5", "body")
-    assert [task.number for task in tracker.queue_candidates()] == [1, 2]
+    assert [entry.task.number for entry in tracker.queue()] == [1, 2]
 
 
 def test_the_plugin_is_found_by_the_name_before_the_colon(home, plugin):
@@ -130,7 +141,7 @@ def test_a_plugin_that_does_not_load_is_a_plugin_error(home, tmp_path, monkeypat
 
 def test_a_plugin_that_returns_no_tracker_is_refused(home, tmp_path, monkeypatch):
     install(tmp_path, monkeypatch, module="def connect(settings, repository):\n    return object()\n")
-    with pytest.raises(trackers.TrackerPluginError, match=r"fakeplug.*task, queue_candidates, set_status, blockers, close, closing_reference, epic_tasks, epic_of, split"):
+    with pytest.raises(trackers.TrackerPluginError, match=r"fakeplug.*task, queue, set_status, blockers, close, closing_reference, epic, epic_tasks, epic_of, set_epic_status, close_epic, split"):
         trackers.connect_tracker(settings.load("outside", home), "outside")
 
 
@@ -146,9 +157,9 @@ def test_two_plugins_with_one_name_are_refused(home, plugin, tmp_path, monkeypat
 
 def test_the_probe_reads_the_list_one_task_and_blockers_and_writes_nothing(home, plugin):
     result = trackers.probe(settings.load("outside", home), "outside", 7)
-    assert [task.number for task in result.queue] == [1, 2]
+    assert [entry.task.number for entry in result.queue] == [1, 2]
     assert result.task.title == "fake 7" and result.blockers == [9]
-    assert plugin.CALLS == [("queue_candidates",), ("task", 7), ("blockers", 7)]
+    assert plugin.CALLS == [("queue",), ("task", 7), ("blockers", 7)]
 
 
 def test_the_probe_hands_the_plugin_no_way_to_write(home, plugin):

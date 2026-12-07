@@ -251,3 +251,24 @@ def test_a_codex_provider_without_credits_is_a_settings_error(tmp_path):
 def test_nothing_is_banned_by_a_shipped_setting_and_an_empty_ban_list_is_valid(tmp_path):
     assert load(tmp_path).value("models.banned") == []
     assert load(tmp_path, "[models]\nbanned = []\n").value("models.banned") == []
+
+
+def test_provider_status_reads_one_provider_whatever_the_roles(tmp_path):
+    loaded = load(tmp_path)
+    verdict = providers.provider_status(loaded, "claude", NOW, readers(claude=windows(90, 10)))
+    assert not verdict.open and verdict.reopens == NOW + timedelta(hours=2)
+    assert providers.provider_status(loaded, "codex", NOW, readers(codex=windows(0, 0))).open
+
+
+def test_provider_status_closes_a_provider_with_a_missing_field(tmp_path):
+    loaded = load(tmp_path, '[providers.mine]\nkind = "local"\n')
+    verdict = providers.provider_status(loaded, "mine", NOW, readers())
+    assert not verdict.open and verdict.reason.startswith("incomplete: ")
+    assert providers.choose("worker", loaded, NOW, readers(claude=windows(10, 10), codex=windows(0, 0))).model == "claude:sonnet"
+
+
+def test_provider_status_closes_an_unreadable_provider(tmp_path):
+    def broken(*args, **kwargs):
+        raise UsageError("no usage file")
+    verdict = providers.provider_status(load(tmp_path), "claude", NOW, readers(claude=broken))
+    assert not verdict.open and verdict.reason.startswith("unreadable: ")

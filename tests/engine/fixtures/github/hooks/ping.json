@@ -1,0 +1,13 @@
+{
+ "headers": {
+  "X-GitHub-Event": "ping",
+  "X-GitHub-Delivery": "00000000-0000-4000-8000-000000000013"
+ },
+ "payload": {
+  "zen": "Keep it logically awesome.",
+  "hook_id": 1,
+  "repository": {
+   "full_name": "acme/demo"
+  }
+ }
+}

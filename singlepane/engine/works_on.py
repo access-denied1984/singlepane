@@ -29,6 +29,9 @@ class WorksOn:
     sync: Callable | None = None        # (ctx, folder) -> Done | None: run by `merge base` first, brings the worktree to what the branch is where it is kept
     recheck: Callable | None = None     # (ctx) -> (result, reason) | None: under the delivery lock, right before the reference's own delivery
     exact_head: bool = False            # command checks run only on a worktree that is exactly at the head the facts read
+    subject: Callable | None = None     # (engine, facts) -> the Task or Epic the reference works on, as the facts read it
+    set_status: Callable | None = None  # (engine, facts, event) -> bool: the tracker status of the subject
+    close: Callable | None = None       # (engine, facts, reason) -> bool: close the subject; False when it is closed already
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,20 @@ def task_fingerprint(facts):
         + ((facts.epic, facts.in_epic_branch, facts.earlier_members_pending) if facts.epic is not None else ())
 
 
+def subject_of(engine, facts):
+    return facts.subject
+
+
+def task_status(engine, facts, event):
+    return engine.tracker.set_status(facts.task.number, event)
+
+
+def task_close(engine, facts, reason):
+    if engine.tracker.task(facts.task.number).state == "closed":      # the code host closed it with the merge
+        return False
+    return engine.tracker.close(facts.task.number, reason)
+
+
 def task_before(ctx):
     from .run import sync_pr_body       # run imports this module
     return sync_pr_body(ctx)
@@ -127,20 +144,20 @@ def dependency_order(tracker, members):
         ordered.append(ready[0])
 
 
-def queued_tasks(tracker):
-    """`(numbers, epics)`: the tasks of the tracker's queue, an epic replaced by its open tasks in dependency order, and
-    `{epic: [its tasks]}`."""
+def queued_tasks(tracker, entries=None):
+    """`(numbers, epics)`: the tasks of the tracker's queue (`entries`: its list as read already), an epic replaced by its open
+    tasks in dependency order, and `{epic id: [its tasks]}`. A plain task keeps its slot; the slots are filled by the plain tasks in
+    dependency order."""
     numbers, epics, plain, slots = [], {}, [], []
-    for task in tracker.queue_candidates():
-        members = tracker.epic_tasks(task.number)
-        if not members:
-            plain.append(task.number)
+    for entry in tracker.queue() if entries is None else entries:
+        if entry.kind == "task":
+            plain.append(entry.task.number)
             slots.append(len(numbers))
             numbers.append(None)        # a plain task keeps its place; the plain ones fill the places by dependency
             continue
-        open_members = [n for n in members if tracker.task(n).state == "open"]
-        epics[task.number] = dependency_order(tracker, open_members)
-        numbers += [n for n in epics[task.number] if n not in numbers]
+        open_members = [n for n in tracker.epic_tasks(entry.epic.id) if tracker.task(n).state == "open"]
+        epics[entry.epic.id] = dependency_order(tracker, open_members)
+        numbers += [n for n in epics[entry.epic.id] if n not in numbers]
     ordered = dependency_order(tracker, plain)
     ordered += [n for n in plain if n not in ordered]       # a cycle is no reason to leave a task out
     for slot, number in zip(slots, ordered):
@@ -150,11 +167,13 @@ def queued_tasks(tracker):
 
 
 def tracker_queue(engine, workflow, since):
-    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue, and its epics as groups; the tracker has no cheap mark of a change."""
+    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue, and its epics as groups; the version of a task is the mark of its entry in the list (its update time, state and status)."""
     prefix = engine.loaded.workflow_value(engine.repository, workflow, "prefix") or ""
-    text = lambda number: Ref(engine.repository, workflow, str(number), prefix).text()
-    numbers, epics = queued_tasks(engine.tracker)
-    return Found([(Ref(engine.repository, workflow, str(number), prefix), "") for number in numbers],
+    text = lambda id: Ref(engine.repository, workflow, str(id), prefix).text()
+    entries = engine.tracker.queue()
+    marks = {entry.task.number: f"{entry.task.updated}|{entry.task.state}|{entry.task.status}" for entry in entries if entry.kind == "task"}
+    numbers, epics = queued_tasks(engine.tracker, entries)
+    return Found([(Ref(engine.repository, workflow, str(number), prefix), marks.get(number, "")) for number in numbers],
                  {text(epic): [text(n) for n in members] for epic, members in epics.items()})
 
 
@@ -212,20 +231,20 @@ def epic_facts(engine, ref, entries):
     the open ones from the tracker (a failed read raises: nothing is decided on it) and the ones in its branch from their journals."""
     from .run import STEPS, checks_from, workflow_of        # run imports this module
     loaded, repository = engine.loaded, engine.repository
-    number = int(ref.id)
+    number = ref.id
     base_from = loaded.workflow_value(repository, ref.workflow, "base_from", "remote")
     fetch, local = loaded.workflow_value(repository, ref.workflow, "fetch", True), base_from == "local"
     chosen = epics.pair(engine, number)
     branch = chosen[1] if chosen else None
-    task = engine.tracker.task(number)
+    epic = engine.tracker.epic(number)
     opened = epics.open_members(engine, number)
     if fetch and not local and chosen:
         engine.git.fetch()          # the tasks delivered by others since are read from their commits
     found = read_facts(engine.tracker, engine.host, number, branch, None, engine.git, False, checks_from(loaded, repository, ref.workflow) != "command", False,
-                       target=chosen[0] if chosen else "", base_from=base_from, fetch=fetch)
+                       target=chosen[0] if chosen else "", base_from=base_from, fetch=fetch, subject=epic)
     inside = epics.members_in(engine, branch, found.head, local) if branch and found.head else ()
     pending = tuple(n for n in opened if n not in inside)
-    found = replace(found, title=task.title, url=task.url, members_open=opened, members_in=inside,
+    found = replace(found, title=epic.title, url=epic.url, members_open=opened, members_in=inside,
                     epic_branch_ready=bool(branch) and engine.git.branch_head(branch, "local" if local else "remote") is not None,
                     wait_note=epics.waiting_for(pending, inside))
     delivered_to = found.wanted or found.target
@@ -235,21 +254,31 @@ def epic_facts(engine, ref, entries):
 
 
 def epic_describe(engine, facts):
-    return f"Epic #{facts.task.number}: {facts.task.title}\n{facts.task.url}\n{facts.task.body}"
+    return f"Epic {facts.subject.id}: {facts.subject.title}\n{facts.subject.url}\n{facts.subject.body}"
 
 
 def epic_fingerprint(facts):
-    return (facts.task.state, facts.head, facts.pr, facts.checks, facts.base_ahead, facts.conflict, facts.base, facts.members_open, facts.members_in,
+    return (facts.subject.state, facts.head, facts.pr, facts.checks, facts.base_ahead, facts.conflict, facts.base, facts.members_open, facts.members_in,
             facts.checkout_busy)
 
 
 def epic_branch_of(engine, facts):
-    chosen = epics.pair(engine, facts.task.number)
+    chosen = epics.pair(engine, facts.subject.id)
     return chosen[1] if chosen else None
 
 
 def epic_folder(engine, facts):
-    return engine.loaded.repository_value(engine.repository, "epic_folder").format(number=facts.task.number)
+    return engine.loaded.repository_value(engine.repository, "epic_folder").format(number=facts.subject.id)
+
+
+def epic_status(engine, facts, event):
+    return engine.tracker.set_epic_status(facts.subject.id, event)
+
+
+def epic_close(engine, facts, reason):
+    if engine.tracker.epic(facts.subject.id).state == "closed":
+        return False
+    return engine.tracker.close_epic(facts.subject.id, reason)
 
 
 def epic_sync(ctx, folder):
@@ -275,8 +304,8 @@ def epics_in_queue(engine, workflow, since):
     local = loaded.workflow_value(repository, workflow, "base_from", "remote") == "local"
     if not epics.enabled(engine):
         return Found()
-    return Found([(Ref(repository, workflow, str(task.number), prefix), "") for task in engine.tracker.queue_candidates()
-                  if engine.tracker.epic_tasks(task.number) and not epics.epic_delivered(engine, task.number, epics.pair(engine, task.number), local)])
+    return Found([(Ref(repository, workflow, entry.epic.id, prefix), "") for entry in engine.tracker.queue()
+                  if entry.kind == "epic" and not epics.epic_delivered(engine, entry.epic.id, epics.pair(engine, entry.epic.id), local)])
 
 
 def pr_facts(engine, ref, entries):
@@ -343,7 +372,7 @@ def task_branches(engine):
 
 def our_prs(engine, workflow, since):
     """The open PRs of this repository's own branches that `pr_comments_on` says to look after, as references of `workflow`;
-    the version of one is the code host's mark of its last change. One listing, whatever the number of PRs."""
+    the version of one is the code host's mark of its last change with its head. One listing, whatever the number of PRs."""
     loaded, repository = engine.loaded, engine.repository
     prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
     prs = [pr for pr in engine.host.open_prs() if pr.state == "open" and pr.head_repo == repository]
@@ -353,11 +382,11 @@ def our_prs(engine, workflow, since):
     elif prs:
         branches = task_branches(engine)
         prs = [pr for pr in prs if pr.branch in branches]
-    return Found([(Ref(repository, workflow, str(pr.number), prefix), pr.updated) for pr in prs])
+    return Found([(Ref(repository, workflow, str(pr.number), prefix), f"{pr.updated}|{pr.head}") for pr in prs])
 
 
 def prs_to_review(engine, workflow, since):
-    """The open PRs of others the settings take for review, as references of `workflow`; the version is the head."""
+    """The open PRs of others the settings take for review, as references of `workflow`; the version is the update time with the head."""
     loaded, repository = engine.loaded, engine.repository
     prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
     authors = loaded.repository_value(repository, "review_authors")
@@ -365,7 +394,7 @@ def prs_to_review(engine, workflow, since):
     me = engine.host.me()
     wanted = lambda pull: pull.author != me and not (skip_drafts and pull.draft) and (
         authors == EVERYONE or pull.author in authors or me in pull.requested)
-    return Found([(Ref(repository, workflow, str(pull.number), prefix), pull.head) for pull in engine.host.open_prs() if wanted(pull)])
+    return Found([(Ref(repository, workflow, str(pull.number), prefix), f"{pull.updated}|{pull.head}") for pull in engine.host.open_prs() if wanted(pull)])
 
 
 # ---- a mention
@@ -404,8 +433,10 @@ def pr_branch(engine, facts):
 
 
 
-WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before),
-            "epic": WorksOn(epic_facts, epic_describe, epic_branch_of, epic_fingerprint, folder=epic_folder, sync=epic_sync, recheck=epics.recheck_own, exact_head=True),
+WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before,
+                            subject=subject_of, set_status=task_status, close=task_close),
+            "epic": WorksOn(epic_facts, epic_describe, epic_branch_of, epic_fingerprint, folder=epic_folder, sync=epic_sync, recheck=epics.recheck_own, exact_head=True,
+                            subject=subject_of, set_status=epic_status, close=epic_close),
             "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint),
             "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
 SOURCES = {"tracker queue": Source("task", tracker_queue), "epics": Source("epic", epics_in_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),

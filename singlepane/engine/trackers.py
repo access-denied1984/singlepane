@@ -6,11 +6,13 @@ from dataclasses import dataclass
 from importlib import metadata
 
 from ..ports.tracker import TrackerError
-from .adapters import github
+from .adapters import forgejo, github
 
 GROUP = "singlepane.engine.trackers"
 BUILT_IN = "github"
-METHODS = ("task", "queue_candidates", "set_status", "blockers", "close", "closing_reference", "epic_tasks", "epic_of", "split")      # the `ports.Tracker` port
+TRACKERS = {"github": lambda settings, repository: github.connect(settings, repository)[0],
+            "forgejo": forgejo.connect_tracker}      # the trackers the engine ships, by the name before the colon of `tracker`
+METHODS = ("task", "queue", "set_status", "blockers", "close", "closing_reference", "epic", "epic_tasks", "epic_of", "set_epic_status", "close_epic", "split")      # the `ports.Tracker` port
 
 
 class TrackerPluginError(TrackerError):
@@ -29,10 +31,10 @@ def tracker_name(settings, repository):
 
 
 def connect_tracker(settings, repository):
-    """The `Tracker` of `repository`: GitHub's, or the plugin registered under its tracker name."""
+    """The `Tracker` of `repository`: one the engine ships (`TRACKERS`), or the plugin registered under its tracker name."""
     name = tracker_name(settings, repository)
-    if name == BUILT_IN:
-        return github.connect(settings, repository)[0]
+    if name in TRACKERS:
+        return TRACKERS[name](settings, repository)
     found = [entry for entry in entry_points_of() if entry.name == name]
     if not found:
         known = ", ".join(sorted({entry.name for entry in entry_points_of()})) or "none registered"
@@ -72,8 +74,11 @@ class ReadOnly:
     def task(self, number):
         return self.tracker.task(number)
 
-    def queue_candidates(self):
-        return self.tracker.queue_candidates()
+    def queue(self):
+        return self.tracker.queue()
+
+    def epic(self, id):
+        return self.tracker.epic(id)
 
     def blockers(self, number):
         return self.tracker.blockers(number)
@@ -81,8 +86,8 @@ class ReadOnly:
     def closing_reference(self, number):
         return self.tracker.closing_reference(number)
 
-    def epic_tasks(self, number):
-        return self.tracker.epic_tasks(number)
+    def epic_tasks(self, id):
+        return self.tracker.epic_tasks(id)
 
     def epic_of(self, number):
         return self.tracker.epic_of(number)
@@ -102,6 +107,12 @@ class ReadOnly:
     def close(self, number, reason):
         raise TrackerPluginError("engine: the tracker probe is read-only; a task is not closed")
 
+    def set_epic_status(self, id, event):
+        raise TrackerPluginError("engine: the tracker probe is read-only; a status is not set")
+
+    def close_epic(self, id, reason):
+        raise TrackerPluginError("engine: the tracker probe is read-only; an epic is not closed")
+
 
 @dataclass(frozen=True)
 class Probe:
@@ -113,4 +124,4 @@ class Probe:
 def probe(settings, repository, number):
     """The task list, one task and its blockers, read from the repository's tracker; nothing is written."""
     tracker = ReadOnly(connect_tracker(settings, repository))
-    return Probe(tracker.queue_candidates(), tracker.task(number), tracker.blockers(number))
+    return Probe(tracker.queue(), tracker.task(number), tracker.blockers(number))

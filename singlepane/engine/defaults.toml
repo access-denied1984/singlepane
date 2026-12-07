@@ -55,7 +55,10 @@ workflow_order = ["pr comments", "task", "pr review"]   # the workflows in the o
 [daemon]
 poll_interval = 60               # the trackers and code hosts are read; a task whose facts changed is woken
 quiet_poll_interval = 300        # a task whose facts did not change at the last read is read again only this often (a change is followed at `poll_interval`)
+http_cache_entries = 2000        # GitHub answers kept with their ETag: a repeated read is conditional and a 304 costs no rate limit
+rate_reserve = 500               # GitHub requests left under which the poll reads nothing until the reset time GitHub gave; steps that write still run
 token_lifetime = 300             # the code host login (`gh auth token`, a process each time) is asked for again after this many seconds
+webhook_poll_interval = 1800     # a repository whose webhook is on (`webhooks.github`) is polled this often instead of `poll_interval`: the events wake what they concern, the poll is the safety pass
 safety_interval = 3600           # the rare pass that wakes every task, whatever changed
 watch_interval = 2               # the agents' exits, the owner's answers and the settings files are looked at
 failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries
@@ -70,6 +73,7 @@ token_file = "~/.local/state/singlepane/api.token"  # created (mode 0600) the fi
 keepalive = 15                                      # seconds: an open event stream gets a `: keepalive` comment this often
 watch_interval = 1                                  # seconds: the journals of every process are looked at for new lines (event log)
 edit_retries = 5                                     # PUT /api/queue edits engine.toml; it is read again this many times when the file changed meanwhile, then 409
+list_refresh = 10                                   # seconds: the page re-reads its lists (tasks, inbox, queue, report) at most this often, whatever the events
 events_keep = 100000                                # lines kept in the event log; an older Last-Event-ID gets `reset`
 session_ttl = 3600                                  # seconds: a public-listener session lives this long; the page then posts its initData again
 
@@ -86,16 +90,23 @@ target = "TELEGRAM_BOT_TOKEN"                       # with `hermes`: the variabl
 [web]
 origin = "https://access-denied1984.github.io"      # the page's origin: the public listener answers CORS for it and for no other
 page = "https://access-denied1984.github.io/singlepane/"   # the Mini App page a notification opens; `api_url` (machine layer, the Funnel URL) is unset: no notifications
+settings_edit = ["local", "public"]                 # the listeners that accept settings writes (machine layer only)
+public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "workflows.*.steps", "workflows.*.on", "repositories.*.workflows.*.steps", "repositories.*.workflows.*.on", "repositories.*.check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
 
 # The Tailscale Funnel that carries the public listener to the internet (`singlepane engine funnel on|off|status`). Machine layer only.
 [funnel]
 enabled = false                                     # the daemon turns the Funnel on at start; false: it turns it off
 port = 8443                                         # the https port of the Funnel
 
+# GitHub webhooks (`singlepane engine webhook on <repository>`): deliveries arrive at `POST /api/hooks/github` of the public listener.
+[webhooks]
+secret_file = "~/.local/state/singlepane/webhook.secret"   # signs the deliveries (HMAC-SHA256); created (mode 0600) the first time it is needed. Machine layer only.
+
 [providers.claude]
 kind = "subscription"            # subscription | api_key | local
 client = "claude"               # whose limit windows are read
 config_dir = "~/.claude"        # the account's CLAUDE_CONFIG_DIR
+models = ["sonnet"]             # the models the settings page offers for this provider
 
 [providers.claude.limits]       # a provider is closed at a window's max (percent used); the buffer is points ahead of an even pace
 five_hour_max = 85
@@ -107,6 +118,7 @@ kind = "subscription"
 client = "codex"
 agent = "codex"                 # the adapter that runs this provider's models (default: [agent] adapter); a Hermes owner sets "hermes"
 credits = "deny"                # allow: go on drawing paid credits past the plan's windows
+models = ["terra"]
 
 [providers.codex.limits]
 five_hour_max = 85
@@ -456,6 +468,8 @@ steps = ["inbox entry"]
 workflows = ["task", "pr comments", "pr review", "mention"]   # the workflows the daemon runs for a repository
 branch = "feat/sp-{number}/{slug}"   # the task's branch: {number} and {slug} (of the title)
 folder = "sp-{number}"               # the task's worktree folder under the worktrees directory
+forgejo.parent_line = "Part of #{number}"   # Forgejo: the whole body line that names a task's epic; {number} is the epic's
+webhooks.github = false              # true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it at `daemon.webhook_poll_interval`
 remote = "origin"                    # the git remote the base is read from and branches are pushed to
 base_order = [["name version", "commit date"]]   # how a glob `base` (e.g. "release-*") picks one branch: the first alternative that applies to every match sorts them, the highest wins
 base_date_pattern = ""               # the regex for the key `name date` (named groups day, month, year); e.g. "release-(?P<day>\\d{1,2})-(?P<month>\\d{1,2})"

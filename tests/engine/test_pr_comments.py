@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.engine.numbered import Numbered
 from singlepane.engine import refs, run, settings, works_on
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Comment, Facts, IncompleteRead, Pr, Task, Thread
@@ -49,7 +50,7 @@ class Host:
         return self.thread_list[pr]
 
 
-class Tracker:
+class Tracker(Numbered):
     def task(self, number): return Task(number, f"task {number}", "open", "ready", f"https://t/{number}", "")
 
 
@@ -114,7 +115,7 @@ def test_a_task_workflow_whose_pr_step_is_renamed_still_has_its_pr_found(world):
 def test_the_version_of_a_found_pr_is_its_update_mark(world):
     world.start_task(7)
     world.host.add(12, updated="2026-12-02T00:00:00Z")
-    assert [version for _, version in world.found()] == ["2026-12-02T00:00:00Z"]
+    assert [version for _, version in world.found()] == ["2026-12-02T00:00:00Z|h12"]      # the update mark with the head
 
 
 def test_a_pr_of_a_branch_no_task_journal_has_is_not_found_in_engine_mode(world):

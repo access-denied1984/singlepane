@@ -7,11 +7,12 @@ a failure is a `GitHubError` carrying its `reason` and whether it may have writt
 import re
 import time
 import urllib.parse
+from contextlib import contextmanager
 from pathlib import Path
 
 from ...adapters.github.issues_client import gh_token, repo_slug
-from ...adapters.github.issues_transport import GitHubError, Transport
-from ..ports import Comment, IncompleteRead, Mention, Pr, StaleHead, Task, Thread
+from ...adapters.github.issues_transport import GitHubError, Stats, Transport
+from ..ports import Comment, Epic, IncompleteRead, Mention, Pr, QueueEntry, StaleHead, Task, Thread
 
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
 PASSED = {"success", "neutral", "skipped"}
@@ -27,6 +28,7 @@ def fetch_of():
     return None
 
 
+STATS = Stats()            # what every transport of this process asked: `GET /health` and the daemon's rate reserve read it
 clock = time.monotonic     # tests replace this
 
 
@@ -75,7 +77,7 @@ def transport_of(settings, repository):
     token_file = settings.value(f"repositories.{repository}.token_file")
     token = (lambda: Path(token_file).expanduser().read_text().strip()) if token_file else kept(
         lambda: token_of(path), settings.value("daemon.token_lifetime", 300))
-    return Transport(token, fetch_of())
+    return Transport(token, fetch_of(), cache_entries=settings.value("daemon.http_cache_entries", 2000), stats=STATS)
 
 
 def kept(ask, lifetime):
@@ -95,7 +97,8 @@ def task_of(row, number, prefix):
         raise GitHubError(f"GitHub: #{number} is not an issue with the fields a task needs", 404, "missing")
     names = [label["name"] for label in row["labels"] if label["name"].startswith(prefix)]
     status = names[0][len(prefix):] if len(names) == 1 and row["state"] == "open" else None
-    return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "", row.get("body") or "")
+    return Task(number, row.get("title") or "", row["state"], status, row.get("html_url") or "", row.get("body") or "",
+                row.get("updated_at") or "")
 
 
 def is_bot(row):
@@ -118,20 +121,51 @@ def mention_of(where, row):
                    row.get("html_url") or "", row.get("updated_at") or "")
 
 
+def epic_of_task(task):
+    """The epic an issue with sub-issues is: its id is the number as text."""
+    return Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated)
+
+
+class Listed:
+    """What the last list read of a port showed, `{key: value}`; `from_lists()` is the window in which the port answers a single read from it
+    (a poll's reads of the facts: the lists were read a moment before), and clears it at the end of the window."""
+
+    def __init__(self):
+        self.rows, self.serving = {}, False
+
+    @contextmanager
+    def window(self):
+        self.serving = True
+        try:
+            yield
+        finally:
+            self.serving = False
+            self.rows = {}
+
+    def get(self, key):
+        return self.rows.get(key) if self.serving else None
+
+
 class GitHubTracker:
     def __init__(self, repo, http, statuses, prefix):
         self.repo, self.http, self.statuses, self.prefix = repo, http, statuses, prefix
+        self.listed = Listed()
+
+    def from_lists(self):
+        return self.listed.window()
 
     def _issue(self, number):
         return self.http.get(f"/repos/{self.repo}/issues/{number}")
 
     def task(self, number):
-        return task_of(self._issue(number), number, self.prefix)
+        return self.listed.get(number) or task_of(self._issue(number), number, self.prefix)
 
-    def queue_candidates(self):
+    def queue(self):
         status = self._status("queue")
         rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open", "labels": self.prefix + status})
-        return [task_of(row, row["number"], self.prefix) for row in rows if "pull_request" not in row]
+        found = [task_of(row, row["number"], self.prefix) for row in rows if "pull_request" not in row]
+        self.listed.rows = {task.number: task for task in found}
+        return [QueueEntry("epic", epic=epic_of_task(task)) if self.epic_tasks(str(task.number)) else QueueEntry("task", task=task) for task in found]
 
     def blockers(self, number):
         rows = self.http.get(f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by")
@@ -154,8 +188,18 @@ class GitHubTracker:
     def _members(self, number):
         return self.http.pages(f"/repos/{self.repo}/issues/{number}/sub_issues")
 
-    def epic_tasks(self, number):
-        return [row["number"] for row in self._members(number)]
+    def epic(self, id):
+        number = int(id)
+        return epic_of_task(self.task(number))
+
+    def set_epic_status(self, id, event):
+        return self.set_status(int(id), event)
+
+    def close_epic(self, id, reason):
+        return self.close(int(id), reason)
+
+    def epic_tasks(self, id):
+        return [row["number"] for row in self._members(int(id))]
 
     def epic_of(self, number):
         owner, name = self.repo.split("/", 1)
@@ -164,7 +208,7 @@ class GitHubTracker:
         if not isinstance(issue, dict):
             raise GitHubError(f"GitHub: #{number} is not readable; its epic is unknown", reason="invalid")
         parent = issue.get("parent")
-        return parent["number"] if parent else None
+        return str(parent["number"]) if parent else None
 
     def split(self, number, tasks):
         """The tasks as sub-issues of `number`; a sub-issue with the title of one is taken as made already."""
@@ -281,9 +325,16 @@ def checked(draft):
 class GitHubCodeHost:
     def __init__(self, repo, http, merge_method):
         self.repo, self.http, self.merge_method = repo, http, merge_method
+        self.listed = Listed()
+
+    def from_lists(self):
+        return self.listed.window()
 
     def pr_for_branch(self, branch):
-        """The PR of `branch`: the open one, else a merged one, else the latest closed one; None when there is none."""
+        """The PR of `branch`: the open one, else a merged one, else the latest closed one; None when there is none.
+        In a poll's window (`from_lists`) the open one the list of open PRs showed is taken from it; a branch it does not show is asked."""
+        if (listed := self.listed.get(branch)) is not None:
+            return listed
         owner = self.repo.split("/", 1)[0]
         rows = self.http.pages(f"/repos/{self.repo}/pulls", {"head": f"{owner}:{branch}", "state": "all"})
         found = sorted((pr_of(row) for row in rows), key=lambda pr: pr.number, reverse=True)
@@ -306,7 +357,9 @@ class GitHubCodeHost:
         return self._pr(number)
 
     def open_prs(self):
-        return [pr_of(row) for row in self.http.pages(f"/repos/{self.repo}/pulls", {"state": "open"})]
+        found = [pr_of(row) for row in self.http.pages(f"/repos/{self.repo}/pulls", {"state": "open"})]
+        self.listed.rows = {pr.branch: pr for pr in sorted(found, key=lambda pr: pr.number, reverse=True) if pr.state == "open" and pr.head_repo == self.repo}
+        return found
 
     def threads(self, pr):
         """Every review thread of the PR with all its comments, plus the PR's general comments as the thread

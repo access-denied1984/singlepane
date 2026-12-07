@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api, report, run
+from singlepane.engine import api, report, run, store
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Pr
 
@@ -118,29 +118,27 @@ def test_gave_up_field():
 
 # ---- through the API
 
-def api_server(tmp_path, pr):
-    engine = SimpleNamespace(repository="a/b", state=tmp_path,
-                             tracker=SimpleNamespace(task=lambda n: SimpleNamespace(number=n)),
-                             git=SimpleNamespace(branch=lambda t: f"br-{t.number}"),
-                             host=SimpleNamespace(pr_for_branch=pr))
-    return SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"a/b": engine}, state=tmp_path), loaded=LOADED)
+def api_server(tmp_path, stored=None):
+    """A server whose daemon knows what it read (`stored`: {reference: Entry}); a host that fails is never asked."""
+    def asked(*args):
+        raise AssertionError("the report asked the host")
+    engine = SimpleNamespace(repository="a/b", state=tmp_path, tracker=SimpleNamespace(task=asked), git=SimpleNamespace(branch=asked),
+                             host=SimpleNamespace(pr_for_branch=asked))
+    return SimpleNamespace(daemon=SimpleNamespace(engines=lambda: {"a/b": engine}, state=tmp_path, facts=lambda: stored or {}), loaded=LOADED)
 
 
-def test_old_journal_pr_from_host(tmp_path):
+def test_old_journal_pr_from_the_store(tmp_path):
     Journal("a/b", 167, tmp_path).append({"step": "merge", "result": "ok", "head": "c"})
-    server = api_server(tmp_path, lambda branch: Pr(9, "merged", "c", "main", branch, f"https://gh/{branch}"))
+    server = api_server(tmp_path, {"a/b#167": store.Entry(None, Pr(9, "merged", "c", "main", "br-167", "https://gh/br-167"), 1.0)})
     status, found = api.ROUTES[("GET", "/api/report")](server, {}, {}, b"")
     assert status == 200 and found["merged"][0]["ref"] == "a/b#167" and found["merged"][0]["pr"] == "https://gh/br-167"
 
 
-def test_api_unresolvable_pr_is_null(tmp_path):
+def test_api_unread_pr_is_null_and_the_host_is_not_asked(tmp_path):
     Journal("a/b", 167, tmp_path).append({"step": "merge", "result": "ok", "head": "c"})
-
-    def broken(branch):
-        raise RuntimeError("host down")
-    status, found = api.ROUTES[("GET", "/api/report")](api_server(tmp_path, broken), {}, {}, b"")
+    status, found = api.ROUTES[("GET", "/api/report")](api_server(tmp_path), {}, {}, b"")
     assert status == 200 and found["merged"][0]["pr"] is None
 
 
 def test_api_bad_week(tmp_path):
-    assert api.ROUTES[("GET", "/api/report")](api_server(tmp_path, lambda b: None), {"week": "nope"}, {}, b"")[0] == 400
+    assert api.ROUTES[("GET", "/api/report")](api_server(tmp_path), {"week": "nope"}, {}, b"")[0] == 400

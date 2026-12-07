@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.engine.numbered import Numbered
 from singlepane import cli
 from singlepane.engine import daemon, inbox, run, settings, works_on
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
@@ -80,7 +81,7 @@ class FakeAgent:
         return self.state.get(handle, UNKNOWN)
 
 
-class FakeTracker:
+class FakeTracker(Numbered):
     def __init__(self):
         self.tasks = {}                 # number -> Task
         self.blocks = {}                # number -> the numbers that block it
@@ -534,7 +535,7 @@ def test_tasks_show_the_step_since_when_the_last_agent_output_and_the_pr(machine
     found.tick()                                    # parallel 1: task 1 runs, task 2 waits in the queue
     journal = machine.journal(1)
     journal.append({"step": "reviewer", "result": "no_go", "data": {"findings": ["a"]}, "head": "h1", "source": "role"})
-    rows = daemon.task_rows(found.loaded, found.engines(), machine.state)
+    rows = daemon.task_rows(found.loaded, found.engines(), machine.state, found.facts())
     by_ref = {row.reference: row for row in rows}
     one, two = by_ref[f"{REPOSITORY}#1"], by_ref[f"{REPOSITORY}#2"]
     assert one.last_output.startswith("reviewer: no_go") and "findings" in one.last_output
@@ -549,7 +550,7 @@ def test_the_queue_lists_tasks_in_order_with_the_mode_and_parallel(machine):
         machine.tracker.add(number)
     found = machine.daemon()
     found.tick()
-    lines = daemon.render_queue(found.loaded, daemon.task_rows(found.loaded, found.engines(), machine.state))
+    lines = daemon.render_queue(found.loaded, daemon.task_rows(found.loaded, found.engines(), machine.state, found.facts()))
     assert lines[0] == "mode: always  parallel: 1  running: 1"
     assert lines[1].split()[:2] == ["1.", "demo#2"] and lines[2].split()[:2] == ["2.", "demo#1"]
     assert "running" in lines[1]
@@ -1003,6 +1004,7 @@ def test_tasks_show_the_workflow_of_each_reference(machine, prs):
     prs.found = [(3, "v1")]
     machine.tracker.add(1)
     found = machine.daemon()
-    rows = daemon.task_rows(found.loaded, found.engines(), machine.state)
+    found.poll()
+    rows = daemon.task_rows(found.loaded, found.engines(), machine.state, found.facts())
     assert {row.reference: row.workflow for row in rows} == {f"{REPOSITORY}#1": "task", f"{REPOSITORY}#pr-3": "pr comments"}
     assert "workflow: pr" in "\n".join(daemon.render_tasks(rows))

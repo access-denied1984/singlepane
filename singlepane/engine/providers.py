@@ -99,19 +99,49 @@ def _api_key(loaded, provider):
     return True, f"spend {spent} of {budget}", None
 
 
-def status(role, loaded, now_, readers=None):
-    """A `Verdict` for each model of `role`, in the order of its settings. Each provider is read once."""
-    if role not in loaded.names("roles"):
-        raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
+def _reader(readers):
+    """`read(provider, client, *args)`: the reading of a provider through `readers`, once per provider."""
     readers = READERS if readers is None else readers
-    banned = loaded.value("models.banned")
     cache = {}
 
     def read(provider, client, *args):
         if provider not in cache:
             cache[provider] = readers[client](*args)
         return cache[provider]
+    return read
 
+
+def _verdict(model, loaded, provider, kind, now_, read):
+    try:
+        if kind == "subscription":
+            is_open, reason, reopens = _subscription(loaded, provider, now_, read)
+        elif kind == "local":
+            is_open, reason, reopens = _local(loaded, provider, read)
+        else:
+            is_open, reason, reopens = _api_key(loaded, provider)
+    except (usage.UsageError, OSError, ValueError) as error:
+        is_open, reason, reopens = False, f"unreadable: {error}", None
+    return Verdict(model, is_open, reason, reopens)
+
+
+def provider_status(loaded, name, now_, readers=None):
+    """The `Verdict` of provider `name` alone (its `model` is the name): a missing field closes it as `incomplete: ...`, a reader
+    that fails as `unreadable: ...`."""
+    kind = loaded.value(f"providers.{name}.kind")
+    if kind is None:
+        return Verdict(name, False, f"incomplete: providers.{name}.kind is not set")
+    try:
+        return _verdict(name, loaded, name, kind, now_, _reader(readers))
+    except SettingsError as error:
+        return Verdict(name, False, f"incomplete: {error}")
+
+
+def status(role, loaded, now_, readers=None):
+    """A `Verdict` for each model of `role`, in the order of its settings. Each provider is read once."""
+    if role not in loaded.names("roles"):
+        raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
+    read = _reader(readers)
+    banned = loaded.value("models.banned")
     found = []
     for model in loaded.value(f"roles.{role}.models", []):
         provider = model.partition(":")[0]
@@ -121,16 +151,7 @@ def status(role, loaded, now_, readers=None):
         kind = loaded.value(f"providers.{provider}.kind")
         if kind is None:
             raise SettingsError(f"no provider {provider!r} in the settings (known: {', '.join(loaded.names('providers'))})")
-        try:
-            if kind == "subscription":
-                is_open, reason, reopens = _subscription(loaded, provider, now_, read)
-            elif kind == "local":
-                is_open, reason, reopens = _local(loaded, provider, read)
-            else:
-                is_open, reason, reopens = _api_key(loaded, provider)
-        except (usage.UsageError, OSError, ValueError) as error:
-            is_open, reason, reopens = False, f"unreadable: {error}", None
-        found.append(Verdict(model, is_open, reason, reopens))
+        found.append(_verdict(model, loaded, provider, kind, now_, read))
     return found
 
 

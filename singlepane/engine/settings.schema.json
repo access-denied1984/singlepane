@@ -273,6 +273,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "list_refresh": {
+          "type": "integer",
+          "minimum": 1
+        },
         "events_keep": {
           "type": "integer",
           "minimum": 100
@@ -348,6 +352,35 @@
           "minLength": 1
         },
         "api_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "settings_edit": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "local",
+              "public"
+            ]
+          },
+          "description": "The listeners that accept settings writes."
+        },
+        "public_readonly": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."
+        }
+      }
+    },
+    "webhooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secret_file": {
           "type": "string",
           "minLength": 1
         }
@@ -613,6 +646,14 @@
               "codex"
             ]
           },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The models the settings page offers for this provider; not checked against the roles."
+          },
           "token_file": {
             "type": "string",
             "minLength": 1
@@ -761,11 +802,23 @@
           "type": "integer",
           "minimum": 1
         },
+        "http_cache_entries": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rate_reserve": {
+          "type": "integer",
+          "minimum": 0
+        },
         "token_lifetime": {
           "type": "integer",
           "minimum": 1
         },
         "safety_interval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "webhook_poll_interval": {
           "type": "integer",
           "minimum": 1
         },
@@ -795,6 +848,27 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "forgejo": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "parent_line": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`)."
+            }
+          }
+        },
+        "webhooks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "github": {
+              "type": "boolean",
+              "description": "true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`."
+            }
+          }
+        },
         "workflows": {
           "type": "array",
           "minItems": 1,
@@ -958,6 +1032,22 @@
             "type": "string",
             "minLength": 1
           },
+          "host_url": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The Forgejo server (`https://host[:port]`) of a repository whose tracker is `forgejo:owner/name`."
+          },
+          "forgejo": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "parent_line": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`)."
+              }
+            }
+          },
           "engine": {
             "type": "string",
             "minLength": 1,
@@ -965,6 +1055,16 @@
               "new"
             ],
             "description": "`new`: the engine serves this repository and the old code starts no work for it."
+          },
+          "webhooks": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "github": {
+                "type": "boolean",
+                "description": "true: the repository's GitHub webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`."
+              }
+            }
           },
           "public": {
             "type": "boolean",

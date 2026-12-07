@@ -28,11 +28,14 @@ plugin holds none. The code host stays GitHub's, resolved from the repository's 
 
 ## The port
 
-The returned object has these methods (`ports.Task` is the value they exchange):
+The returned object has these methods (`ports.Task`, `ports.Epic` and `ports.QueueEntry` are the values they exchange). A plugin written for the earlier port (`queue_candidates`, number-only epics) has to be updated: the method list below is the port as it now is:
 
 - `task(number) -> Task`: one task read now; `state` is `open` or `closed`, `status` the tracker status of an open task
   (None when it has none).
-- `queue_candidates() -> list[Task]`: the open tasks in the status the settings map the event `queue` to.
+- `queue() -> list[QueueEntry]`: the tracker's queue in its own order, the open items in the status the settings map the event `queue`
+  to. A `QueueEntry` has a `kind`, `"task"` (its `task`) or `"epic"` (its `epic`, a `ports.Epic`), so a task's number and an epic's
+  id never collide: an epic `"12"` and a task 12 are two entries. GitHub: an issue with sub-issues is an `epic` entry (`id` = its
+  number as text), any other a `task` entry.
 - `blockers(number) -> list[int]`: the numbers of the tasks that still block this one; raise when the answer is
   incomplete rather than return a partial list.
 - `set_status(number, event) -> bool`: set the status the settings map `event` to; False when it is already there.
@@ -43,10 +46,19 @@ The returned object has these methods (`ports.Task` is the value they exchange):
 - `closing_reference(number) -> str`: the words the engine adds to a PR body so that the tracker itself closes the task when the
   PR merges (GitHub: `Closes #<number>`); `""` when the tracker has no such words.
 
-- `epic_tasks(number) -> list[int]`: the numbers of the tasks an epic groups (GitHub: its sub-issues), open or closed; `[]` for a task
-  that is not an epic. The engine queues an epic as its open tasks in the order `blockers` gives.
-- `epic_of(number) -> int | None`: the number of the epic the task is a sub-task of (GitHub: GraphQL `issue.parent`), `None` for a
+- `epic(id) -> Epic`: one epic read now (`id`, `title`, `state`, `status`, `url`, `body`, `updated`); `TrackerError` when it cannot be read.
+- `epic_tasks(id) -> list[int]`: the numbers of the tasks an epic groups (GitHub: its sub-issues), open or closed; `[]` for an id that is no
+  epic. The engine queues an epic as its open tasks in the order `blockers` gives; the plain tasks keep their slots and fill them in
+  dependency order.
+- `epic_of(number) -> str | None`: the id of the epic the task is a sub-task of (GitHub: GraphQL `issue.parent`, as text), `None` for a
   task in no epic; `TrackerError` when the read fails (never `None` for "unknown").
+- `set_epic_status(id, event) -> bool` and `close_epic(id, reason) -> bool`: `set_status` and `close` for an epic. The shipped steps
+  `task status: done` and `close task` call them (or the task methods) by what the reference's workflow works on; no step names epics.
+
+An epic's id is the id of a reference (`<repository>#epic-<id>`) and names journals and locks, so the setting `id_pattern` of the
+`epic` and `epic local` workflows (shipped `[1-9][0-9]*`) is what a tracker with other ids changes, e.g. `[A-Za-z0-9][A-Za-z0-9_-]*`.
+The settings check refuses an `id_pattern` that can match `/`, start with `.` or be `..`. An epic's branch and folder are named by the id
+(`{number}` of `epic_branch_name` and `epic_folder`); its PR and its prompt carry its title and body.
 - `split(number, tasks) -> list[int]`: create `tasks` (`{title, body}`) as sub-tasks of `number` and return their numbers; a sub-task
   with the same title is not made again. Look before writing.
 
@@ -68,6 +80,15 @@ waits with that reason.
 
 A failure is raised as a subclass of `singlepane.ports.tracker.TrackerError`, so the commands report it instead of
 failing with a traceback.
+
+## Forgejo
+
+The engine ships a Forgejo tracker next to GitHub's: `[repositories.<name>] tracker = "forgejo:owner/name"`, with `host_url`
+(`https://host[:port]`) and `token_file` in the machine layer. A status is one `<status_prefix><name>` label. An epic is an issue
+that other issues name as their parent by a whole body line, `forgejo.parent_line` (shipped `Part of #{number}`), kept next to the edge
+"parent depends on child"; `blockers` leaves the children out, `epic_of` follows the body line, and `split` makes each child, its line and
+its edge so that a call cut off at any point is completed by the next. A list read follows every page or raises `IncompleteRead`.
+`mentions` reads the notifications, so the token needs the `read:notification` scope.
 
 ## Check a plugin without writing
 
@@ -208,7 +229,37 @@ removed only when the last reference that keeps it ends its round.
 | `review_skip_drafts` | true | draft PRs are not reviewed |
 | `review_reviewed_by_owner_counts` | true | a head I reviewed by hand counts as reviewed |
 | `daemon.quiet_poll_interval` | 300 | threads of a PR are read again this often when its `updated_at` did not change |
+| `daemon.http_cache_entries` | 2000 | GitHub answers kept with their ETag (per URL, a list per page); every GET sends `If-None-Match` and a `304` (free of the rate limit) is answered from the cache; the least recently used is dropped |
+| `daemon.rate_reserve` | 500 | GitHub requests left under which the poll reads nothing until the reset time GitHub gave (one inbox notice names it); steps that write still run |
+| `daemon.webhook_poll_interval` | 1800 | a repository whose `webhooks.github` is true is polled this often instead of `daemon.poll_interval`: the poll is the safety pass of the webhook, and the catch-up after the machine slept (the clock jumped more than twice this) |
+| `webhooks.github` (per repository) | false | the repository's GitHub webhook is on; set by `singlepane engine webhook on <repository>` |
+| `webhooks.secret_file` | `~/.local/state/singlepane/webhook.secret` | machine layer; the secret deliveries are signed with, created (0600) at first use |
 | `queue.workflow_order` | `pr comments`, `task`, `pr review` | the order woken references are stepped (machine-wide) |
+
+Each source reads one list per repository (issues by the queue label, open PRs, mentions); a reference whose entry in it did not change
+(`updated_at`, state, status, head) is not read further until `daemon.quiet_poll_interval` has passed, unless it waits for checks or blockers.
+`GET /health` has `github: {requests_last_hour, not_modified_last_hour, remaining}`.
+A reference whose entry did change takes its task and open PR from those lists (no request of its own); checks, blockers and git are read as before.
+
+### Webhooks
+
+`singlepane engine webhook on|off|status <repository>` creates, removes or shows the repository's GitHub webhook (the owner's command, never run by the
+daemon): URL `web.api_url` + `/api/hooks/github`, the secret of `webhooks.secret_file`, the events below; `on` twice changes nothing and also sets
+`repositories.<name>.webhooks.github`. Deliveries come to the public listener, need no session and are accepted only with a valid
+`X-Hub-Signature-256` (else 401, nothing done); the answer is 204 at once, the daemon handles the delivery at its next pass. A delivery id
+(`X-GitHub-Delivery`) is handled once (`<state>/daemon/deliveries`). Each wake is a `webhook` line of the event log.
+
+| Event | Wakes |
+|---|---|
+| `issues`, `sub_issues` | the references of the task (and of its sub-issue); the sources are asked for new tasks |
+| `issue_comment` | the task's references, the PR's when it is a PR's comment; the sources are asked (a new mention) |
+| `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | the references whose PR number or PR branch it is |
+| `check_run`, `check_suite`, `status` | the references whose head is the SHA |
+| `push` | the references whose target is the branch |
+| any other | one poll of that repository |
+
+With the webhook on, the daemon polls the repository only every `daemon.webhook_poll_interval`; at its start, and when the clock jumped
+more than twice that interval since the last poll, every repository is polled at once (cheap with the ETag cache).
 
 Per workflow: `starts_from_now` (only what is newer than the first poll; `mention`) and `takes_slot` (false: takes no
 `queue.parallel` slot; `mention`).

@@ -38,10 +38,32 @@
     refresh();
   }
 
+  const renderers = { tasks, inbox, queue, history, report, chat };
+  let listAt = 0, listTimer = null, listSeconds = 10;   // when the lists were last read, the pending re-read, `api.list_refresh` (from /health)
+  let flight = null, again = false;                     // the screen's read in flight, and an event that came while it ran
+
   async function refresh() {
-    const renderers = { tasks, inbox, queue, history, report, chat };
+    listAt = Date.now();
     await guard(() => renderers[screen]());
     if (screen !== "inbox") guard(counts);
+  }
+
+  // The lists (tasks, inbox, queue, report, the inbox count) are re-read on an event at most once per `api.list_refresh` seconds.
+  async function refreshLists() {
+    listAt = Date.now();
+    if (["tasks", "inbox", "queue", "report"].includes(screen)) await guard(() => renderers[screen]());
+    if (screen !== "inbox") guard(counts);
+  }
+  function lists() {
+    const wait = listAt + listSeconds * 1000 - Date.now();
+    if (wait <= 0) { clearTimeout(listTimer); listTimer = null; refreshLists(); return; }
+    if (!listTimer) listTimer = setTimeout(() => { listTimer = null; refreshLists(); }, wait);
+  }
+
+  // A journal or chat event of the reference shown (history, chat) re-reads that screen alone; events during a read make one more.
+  function shown() {
+    if (flight) { again = true; return; }
+    flight = guard(() => renderers[screen]()).finally(() => { flight = null; if (again) { again = false; shown(); } });
   }
   async function counts() {
     const items = await SP.get("/api/inbox");
@@ -191,7 +213,9 @@
       const index = list.findIndex((m) => m.id === event.chat.id);
       if (index >= 0) list[index] = event.chat;
     }
-    refresh();
+    const ref = event && (event.ref || (event.chat && event.chat.ref));
+    if (ref && ref === current && (screen === "history" || screen === "chat")) shown();
+    lists();
   };
   for (const tab of document.querySelectorAll("#nav button")) tab.addEventListener("click", () => show(tab.dataset.screen));
 
@@ -200,5 +224,6 @@
   if (params.get("qid") && params.get("option")) pending = { qid: params.get("qid"), option: params.get("option") };
   offlineCheck();
   setInterval(offlineCheck, 5000);
+  SP.health().then((found) => { if (found && found.list_refresh > 0) listSeconds = found.list_refresh; });
   SP.start().then(() => show(pending ? "inbox" : params.get("ref") ? "history" : "tasks"), (error) => { notice(error.message); show("tasks"); });
 })();

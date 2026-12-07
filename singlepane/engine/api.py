@@ -7,21 +7,25 @@ the table. Local requests need `Authorization: Bearer <token>` (or `?auth=<token
 the public listener refuses every bearer token and takes a session instead: `POST /api/session` trades the Mini App's
 signed initData (telegram_auth.py) for one, and every other public request carries it. CORS is answered there for `web.origin` only.
 """
+import hashlib
 import hmac
 import json
 import mimetypes
 import os
+import re
 import secrets
 import threading
 import logging
 import time
+import tomllib
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, telegram_auth
+from . import api_json, chat, events, inbox, machine_file, notify, report, run, settings, settings_view, telegram_auth, webhooks
+from .adapters import github
 from .journal import Journal
 
 LOCAL, PUBLIC = "local", "public"
@@ -29,6 +33,7 @@ WEB = Path(__file__).resolve().parent.parent / "web"
 ROUTES = {}             # (method, path) -> handler(server, query, headers, body) -> (status, json-able)
 HOST = "127.0.0.1"
 ACTIVE = None           # the running Server, set by Server.start and cleared by Server.stop
+CREATED = ".created"    # `<machine folder>/roles/.created`: one line `<file name> <sha256>` per copy of an instruction this feature wrote
 METHODS = ("GET", "POST", "PUT", "DELETE", "OPTIONS")
 
 
@@ -89,7 +94,7 @@ def health(server):
     loaded = server.loaded
     telegram = notify.status(loaded)
     return reply(200, {"ok": True, "version": version(), "at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                       "telegram": telegram})
+                       "telegram": telegram, "github": (getattr(server.daemon, "stats", None) or github.STATS).report(), "list_refresh": loaded.value("api.list_refresh")})
 
 
 class UnknownRepository(LookupError):
@@ -112,7 +117,7 @@ def locate(server, text):
 def get_tasks(server, query, headers, body):
     from . import daemon        # the daemon imports this module
     daemon_ = server.daemon
-    rows = daemon.task_rows(server.loaded, daemon_.engines(), daemon_.state)
+    rows = daemon.task_rows(server.loaded, daemon_.engines(), daemon_.state, daemon_.facts())
     return 200, [api_json.task(row) for row in rows]
 
 
@@ -136,12 +141,12 @@ def get_task(server, query, headers, body):
 
 
 def get_inbox(server, query, headers, body):
-    return 200, api_json.items(server.daemon.state, server.daemon.engines().get)
+    return 200, api_json.items(server.daemon.state, server.daemon.engines().get, server.daemon.facts().get)
 
 
 def get_queue(server, query, headers, body):
     from . import daemon
-    rows = daemon.task_rows(server.loaded, server.daemon.engines(), server.daemon.state)
+    rows = daemon.task_rows(server.loaded, server.daemon.engines(), server.daemon.state, server.daemon.facts())
     return 200, api_json.queue(server.loaded, rows)
 
 
@@ -180,7 +185,7 @@ def post_answer_tap(server, query, headers, body):
         return 200, {"text": "not allowed"}
     daemon = server.daemon
     qid = daemon.sent.qid(short)
-    item = next((one for one in api_json.items(daemon.state, daemon.engines().get) if one["qid"] == qid), None)
+    item = next((one for one in api_json.items(daemon.state, daemon.engines().get, daemon.facts().get) if one["qid"] == qid), None)
     if item is None or not 0 <= k < len(item["options"]):
         return 200, {"text": "already answered"}
     try:
@@ -225,29 +230,41 @@ def get_chat(server, query, headers, body):
         return 404, {"error": "no such message"}
 
 
-def get_report(server, query, headers, body):
-    """`GET /api/report?week=YYYY-Www`: the week's merges, ends, rounds and owner answers from the journals (default: this week)."""
+def weekly(loaded, state, facts, week=None):
+    """`(status, ReportJson)` of ISO week `week` (default: this one) from the journals under `state`; the PR of a merge that did not
+    journal its URL is the one in `facts` (`{reference: store.Entry}`), never asked of the code host."""
     tz = datetime.now().astimezone().tzinfo
-    name = query.get("week") or report.week_of(datetime.now(tz))
-    engines = server.daemon.engines()
-    state = server.daemon.state
+    name = week or report.week_of(datetime.now(tz))
     by_ref = {f"{repository}#{name}": Journal(repository, name, state).read() for repository, name in Journal.all(state)}
 
     def pr_of(reference):
-        """The URL of the task's PR from the code host; None (logged) when the task, branch or PR cannot be read."""
-        try:
-            ref = api_json.parse_ref(server.loaded, reference)
-            engine = engines[ref.repository]
-            pull = run.pr_of(engine, ref, engine.git.branch(engine.tracker.task(inbox.task_number(ref))), server.loaded)
-            return pull.url if pull is not None and pull.url else None
-        except Exception as error:
-            logging.getLogger(__name__).warning("report: no PR for %s: %s", reference, error)
-            return None
+        """The URL of the task's PR as the daemon last read it; None when it has none or was not read."""
+        entry = facts.get(reference)
+        return entry.pr.url if entry is not None and entry.pr is not None and entry.pr.url else None
 
     try:
-        return 200, report.week(by_ref, name, tz, pr_of, roles=list(server.loaded.names("roles")))
+        return 200, report.week(by_ref, name, tz, pr_of, roles=list(loaded.names("roles")))
     except ValueError as error:
         return 400, {"error": str(error)}
+
+
+def get_report(server, query, headers, body):
+    """`GET /api/report?week=YYYY-Www`: the week's merges, ends, rounds and owner answers from the journals (default: this week)."""
+    return weekly(server.loaded, server.daemon.state, server.daemon.facts(), query.get("week"))
+
+
+def ask_local(loaded, path):
+    """The JSON the running daemon's local listener answers to `GET path` (the bearer token of this machine); OSError when it does not."""
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(f"http://{HOST}:{loaded.value('api.port')}{path}", headers={"Authorization": f"Bearer {token(loaded)}"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        raise OSError(f"the daemon answered {error.code} to {path}") from None
+    except ValueError as error:
+        raise OSError(f"the daemon's answer to {path} is not JSON: {error}") from None
 
 
 def put_queue(server, query, headers, body):
@@ -281,7 +298,322 @@ def put_queue(server, query, headers, body):
     return status, found
 
 
-ROUTES.update({("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+def get_settings(server, query, headers, body):
+    """`GET /api/settings?repository=` (C4): the settings with their layers, the provider and role state; no secret in it. The
+    listener the request came in by is `headers[":listener"]`, set by `route`."""
+    hidden = settings_view.secrets([server.loaded])
+    try:
+        found = settings_view.view(server.daemon.machine_file, query.get("repository") or None,
+                                   headers.get(":listener", LOCAL))
+    except settings_view.UnknownRepository as error:
+        return 404, {"error": str(error)}
+    except settings.SettingsError as error:
+        return 400, settings_view.redact({"path": error.path, "error": str(error), "repository": error.repository}, hidden)
+    except Exception as error:      # nothing of it is echoed: its text may quote a value
+        logging.getLogger(__name__).error("settings: %s: %s", type(error).__name__, settings_view.redact(str(error), hidden))
+        return 500, {"error": "internal error"}
+    return 200, found
+
+
+def hidden_of(server, submitted=()):
+    """Every string of a secret key in the merges the machine's settings give (without a repository and for each one they list),
+    and the strings `submitted` gives for a secret key: what no answer of the settings endpoints may quote."""
+    machine = server.daemon.machine_file
+    try:
+        text = machine_file.read(settings.engine_file(machine))[0]
+        base = settings.load(None, machine, text)
+        merges = [base, *(settings.load(name, machine, text) for name in base.names("repositories"))]
+    except settings.SettingsError:      # a file that does not load: the daemon's own merge is what is left
+        merges = [server.loaded]
+    return settings_view.secrets(merges, submitted)
+
+
+def refusal(error, version_of):
+    """`(status, body)` of an error a settings write raises, or None for one that is not of this kind."""
+    if isinstance(error, settings_view.Refused):
+        return error.status, {"path": error.path, "error": str(error)}
+    if isinstance(error, settings_view.UnknownRepository):
+        return 404, {"error": str(error)}
+    if isinstance(error, machine_file.Stale):
+        return 409, {"error": "settings changed", "version": version_of(error.current)}
+    if isinstance(error, machine_file.Unsupported):
+        return 409, {"error": str(error), "path": error.key}
+    if isinstance(error, settings.SettingsError):
+        return 400, {"path": error.key or error.path, "error": str(error), "repository": error.repository}
+    return None
+
+
+def guarded(server, submitted, work, version_of=lambda current: current):
+    """`work()` as `(status, body)`; every error of a settings write becomes its answer, none of which quotes a secret. An error
+    nobody expected is `500 {"error": "internal error"}` and the log gets its type and redacted text."""
+    try:
+        return work()
+    except Exception as error:
+        hidden = hidden_of(server, submitted)
+        found = refusal(error, version_of)
+        if found is not None:
+            return found[0], settings_view.redact(found[1], hidden)
+        logging.getLogger(__name__).error("settings: %s: %s", type(error).__name__, settings_view.redact(str(error), hidden))
+        return 500, {"error": "internal error"}
+
+
+def asked(body, shape):
+    """The JSON object of a request body, 400 (`Refused`) when it is none."""
+    try:
+        given = json.loads(body or b"{}")
+    except ValueError:
+        given = None
+    if not isinstance(given, dict):
+        raise settings_view.Refused(400, None, f"expected {shape}")
+    return given
+
+
+def check_repository(server, repository):
+    """404 (`LookupError` as `settings_view.UnknownRepository`) when the machine's settings list no such repository."""
+    if repository is not None:
+        machine = server.daemon.machine_file
+        text = machine_file.read(settings.engine_file(machine))[0]
+        if repository not in settings.load(None, machine, text).names("repositories"):
+            raise settings_view.UnknownRepository(f"unknown repository {repository!r}")
+
+
+def commit(server, headers, expected, set_, reset, build, after=None):
+    """The write both settings routes make: `check_edit` for the listener, then `build(text) -> text` inside the transaction on
+    engine.toml, then the daemon reads its settings again and the `settings` event is appended. The new sha256 of the file."""
+    machine = server.daemon.machine_file
+    path = settings.engine_file(machine)
+    context = settings_view.Context(headers.get(":listener", LOCAL), settings.load(None, machine, machine_file.read(path)[0]))
+    settings_view.check_edit(context, set_, reset)
+    new = machine_file.transaction(path, expected, build, after)
+    server.daemon.reload(force=True)
+    server.events.append("settings", {"version": new})
+    return new
+
+
+def apply_changes(text, changes):
+    try:
+        return machine_file.apply(text, changes)
+    except (TypeError, ValueError) as error:       # a value no TOML text can hold
+        raise settings.SettingsError(str(error)) from None
+
+
+def put_settings(server, query, headers, body):
+    """`PUT /api/settings {version, repository?, set?, reset?}` (C5): the keys go into the machine's engine.toml when the edited
+    layer passes every check `settings.load` runs; the answer is the `GET` one."""
+    submitted = {}
+
+    def work():
+        given = asked(body, "{version, repository?, set?: {key: value}, reset?: [key]}")
+        version, repository = given.get("version"), given.get("repository")
+        set_, reset = given.get("set") or {}, given.get("reset") or []
+        if not (isinstance(version, str) and (repository is None or isinstance(repository, str)) and isinstance(set_, dict)
+                and isinstance(reset, list) and all(isinstance(key, str) for key in [*set_, *reset])):
+            raise settings_view.Refused(400, None, "expected {version, repository?, set?: {key: value}, reset?: [key]}")
+        submitted.update(set_)
+        check_repository(server, repository)
+
+        def build(text):
+            changes = [machine_file.Change(settings.parse_key(key), value) for key, value in set_.items()]
+            changes += [machine_file.Change(settings.parse_key(key), remove=True) for key in reset]
+            new = apply_changes(text, changes)
+            settings.validate(server.daemon.machine_file, new)
+            return new
+        commit(server, headers, version, set_, reset, build)
+        return 200, settings_view.view(server.daemon.machine_file, repository, headers.get(":listener", LOCAL))
+    return guarded(server, submitted, work)
+
+
+def sha(data):
+    return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
+
+
+def roles_folder(machine):
+    return Path(machine).parent / "roles"
+
+
+def instruction_of(machine, loaded, name):
+    """`(instruction, layer, bytes)` of a role: the `instruction` setting, the layer that set it and the file's bytes (None when the
+    file is absent or lies outside the shipped roles folder, the settings repository and `<machine folder>/roles/`)."""
+    path = f"roles.{name}.instruction"
+    if path not in loaded.values:
+        return None, None, None
+    instruction, layer = loaded.values[path]
+    file = settings.instruction_path(instruction, loaded.repo).resolve()
+    roots = [settings.SHIPPED_ROLES / "roles", loaded.repo, roles_folder(machine)]
+    try:
+        inside = any(root is not None and file.is_relative_to(Path(root).resolve()) for root in roots)
+        return instruction, layer, file.read_bytes() if inside and file.is_file() else None
+    except OSError:
+        return instruction, layer, None
+
+
+def read_instruction(server, name, repository, strict=True):
+    """The `GET /api/roles/<name>/instruction` answer for the files as they are now; a role with no `instruction` is an unknown
+    role, unless `strict` is off (the answer to a delete that left the role none)."""
+    machine = server.daemon.machine_file
+    text, engine = machine_file.read(settings.engine_file(machine))
+    check_repository(server, repository)
+    instruction, layer, data = instruction_of(machine, settings.load(repository, machine, text), name)
+    if instruction is None and strict:
+        raise settings_view.UnknownRepository(f"unknown role {name!r}")
+    return {"role": name, "instruction": instruction, "layer": layer, "text": None if data is None else data.decode(errors="replace"),
+            "version": f"{engine}.{sha(data or b'')}"}
+
+
+def get_instruction(server, query, headers, body):
+    name, repository = headers[":name"], query.get("repository") or None
+
+    def work():
+        found = read_instruction(server, name, repository)
+        return 200, settings_view.redact(found, hidden_of(server))
+    return guarded(server, (), work)
+
+
+def place_copy(folder, stem, text):
+    """`(file, created)`: the copy of `text` named by its hash. An existing file with other bytes (edited by hand) is never touched:
+    the next free `-2`, `-3`, … name is used. A new file is recorded in `.created` before it is returned."""
+    data = text.encode()
+    folder.mkdir(parents=True, exist_ok=True)
+    base, number = f"{stem}-{sha(data)[:12]}", 1
+    while True:
+        file = folder / (f"{base}.md" if number == 1 else f"{base}-{number}.md")
+        if not file.exists():
+            break
+        if file.read_bytes() == data:
+            return file, False
+        number += 1
+    with open(file, "xb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        with open(folder / CREATED, "a") as handle:
+            handle.write(f"{file.name} {sha(data)}\n")
+    except BaseException:
+        file.unlink(missing_ok=True)
+        raise
+    return file, True
+
+
+def forget(folder, name):
+    """Delete the copy `name` this request created and its line of `.created`."""
+    (folder / name).unlink(missing_ok=True)
+    listing = folder / CREATED
+    kept = [line for line in listing.read_text().splitlines() if line.partition(" ")[0] != name] if listing.is_file() else []
+    listing.write_text("".join(f"{line}\n" for line in kept))
+
+
+def referenced(machine, text):
+    """The absolute instruction paths the committed machine layer `text` and every settings-repository file of a served repository
+    name."""
+    found = set()
+
+    def collect(table):
+        for role in (table.get("roles") or {}).values():
+            value = role.get("instruction") if isinstance(role, dict) else None
+            if isinstance(value, str) and Path(value).expanduser().is_absolute():
+                found.add(Path(value).expanduser().resolve())
+    collect(tomllib.loads(text))
+    repo = settings.settings_repo(machine)
+    if repo is not None:
+        for name in settings.load(None, machine, text).names("repositories"):
+            file = repo / settings.REPOSITORY_FOLDER / f"{name}.toml"
+            if file.is_file():
+                collect(tomllib.loads(file.read_text()))
+    return found
+
+
+def clean_copies(machine, text):
+    """After a committed write: remove the copies of `.created` nothing names any more and that still hold the bytes written;
+    a copy the owner edited leaves the list and stays."""
+    folder = roles_folder(machine)
+    listing = folder / CREATED
+    if not listing.is_file():
+        return
+    named = referenced(machine, text)
+    kept = []
+    for line in listing.read_text().splitlines():
+        name, _, recorded = line.partition(" ")
+        file = folder / name
+        if not file.is_file() or sha(file.read_bytes()) != recorded:
+            continue
+        if file.resolve() in named:
+            kept.append(line)
+        else:
+            file.unlink()
+    listing.write_text("".join(f"{line}\n" for line in kept))
+
+
+def write_instruction(server, query, headers, body, remove):
+    """`PUT` (a new copy of the text, its path as `roles.<name>.instruction`) or `DELETE` (the key reset) of a role's instruction,
+    inside one transaction on engine.toml; the answer is the `GET` one with the new version."""
+    name, machine = headers[":name"], server.daemon.machine_file
+
+    def work():
+        if remove:
+            given, text = {"version": query.get("version"), "repository": query.get("repository") or None}, None
+        else:
+            given = asked(body, "{version, text, repository?}")
+            text = given.get("text")
+        version, repository = given.get("version"), given.get("repository")
+        engine, _, current_file = version.partition(".") if isinstance(version, str) else ("", "", "")
+        if not (engine and current_file and (repository is None or isinstance(repository, str)) and (remove or isinstance(text, str))):
+            raise settings_view.Refused(400, None, "expected {version, text, repository?}" if not remove else "expected ?version=")
+        check_repository(server, repository)
+        key = ("roles", name, "instruction")
+        shown = settings.toml_key(key)
+
+        def build(current):
+            loaded = settings.load(repository, machine, current)
+            if sha(instruction_of(machine, loaded, name)[2] or b"") != current_file:
+                raise machine_file.Stale(sha(current))
+            created = None
+            try:
+                if remove:
+                    change = machine_file.Change(key, remove=True)
+                else:
+                    file, new = place_copy(roles_folder(machine), re.sub(r"[^A-Za-z0-9_-]", "-", name), text)
+                    created = file.name if new else None
+                    change = machine_file.Change(key, str(file.absolute()))
+                new_text = apply_changes(current, [change])
+                settings.validate(machine, new_text)
+                return new_text
+            except BaseException:
+                if created is not None:
+                    forget(roles_folder(machine), created)
+                raise
+        commit(server, headers, engine, {} if remove else {shown: str(roles_folder(machine) / "x.md")}, [shown] if remove else [],
+               build, lambda new_text: clean_copies(machine, new_text))
+        return 200, settings_view.redact(read_instruction(server, name, repository, strict=False), hidden_of(server))
+
+    def version_of(current):
+        try:
+            return read_instruction(server, name, given_repository(query, body))["version"]
+        except Exception:
+            return current
+    return guarded(server, (), work, version_of)
+
+
+def given_repository(query, body):
+    try:
+        return query.get("repository") or json.loads(body or b"{}").get("repository")
+    except (ValueError, AttributeError):
+        return None
+
+
+def put_instruction(server, query, headers, body):
+    return write_instruction(server, query, headers, body, remove=False)
+
+
+def delete_instruction(server, query, headers, body):
+    return write_instruction(server, query, headers, body, remove=True)
+
+
+ROUTES.update({("GET", "/api/roles/{name}/instruction"): get_instruction, ("PUT", "/api/roles/{name}/instruction"): put_instruction,
+               ("DELETE", "/api/roles/{name}/instruction"): delete_instruction})
+
+
+ROUTES.update({("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue})
 
 
@@ -294,7 +626,7 @@ def queue_task(server, query, headers, body):
         return 404, {"error": str(error)}
     except (ValueError, KeyError, TypeError, AttributeError):
         return 400, {"error": "expected {ref: <repository>#<reference>}"}
-    return set_queue_status(server, query, headers, ref.repository, inbox.task_number(ref), "queue")
+    return set_queue_status(server, query, headers, ref, "queue")
 
 
 def unqueue_task(server, query, headers, body):
@@ -305,15 +637,18 @@ def unqueue_task(server, query, headers, body):
         return 404, {"error": str(error)}
     except ValueError as error:
         return 400, {"error": str(error)}
-    return set_queue_status(server, query, headers, ref.repository, inbox.task_number(ref), "backlog")
+    return set_queue_status(server, query, headers, ref, "backlog")
 
 
-def set_queue_status(server, query, headers, repository, number, event):
-    engine = server.daemon.engines().get(repository)
+def set_queue_status(server, query, headers, ref, event):
+    engine = server.daemon.engines().get(ref.repository)
     if engine is None:
-        return 404, {"error": f"unknown repository {repository!r}"}
+        return 404, {"error": f"unknown repository {ref.repository!r}"}
     try:
-        engine.tracker.set_status(number, event)
+        if engine.loaded.workflow_value(ref.repository, ref.workflow, "works_on") == "epic":      # the reference names an epic by its id
+            engine.tracker.set_epic_status(ref.id, event)
+        else:
+            engine.tracker.set_status(inbox.task_number(ref), event)
     except Exception as error:
         if getattr(error, "reason", None) == "invalid":      # no status for the event: the message names the setting
             return 409, {"error": str(error)}
@@ -351,6 +686,7 @@ def route(listener, method, path, query, headers, body):
     server = ACTIVE
     if server is None:
         return reply(503, {"error": "api server not running"})
+    headers = {**headers, ":listener": listener}        # whatever a client sent under this name is overwritten
     if listener == LOCAL:
         port = server.local_port
         if headers.get("host") not in (f"{HOST}:{port}", f"localhost:{port}"):
@@ -372,8 +708,15 @@ def route(listener, method, path, query, headers, body):
     return dispatch(server, method, path, query, headers, body)
 
 
+NAMED = re.compile(r"/api/roles/([^/]+)/instruction")      # the routes with a name in the path: ROUTES holds them under `{name}`
+
+
 def dispatch(server, method, path, query, headers, body):
     handler = ROUTES.get((method, path))
+    named = NAMED.fullmatch(path) if method in ("PUT", "GET", "DELETE") else None
+    if handler is None and named:
+        handler = ROUTES.get((method, "/api/roles/{name}/instruction"))
+        headers = {**headers, ":name": unquote(named.group(1))}
     if handler is None:
         return reply(404, {"error": "not found"})
     status, found = handler(server, query, headers, body)
@@ -391,6 +734,8 @@ def public(server, method, path, query, headers, body):
         return health(server)
     if method == "POST" and path == "/api/session":
         return open_session(server, headers)
+    if method == "POST" and path == "/api/hooks/github":
+        return github_hook(server, headers, body)
     if not path.startswith("/api/") or path == "/api/answer-tap":      # the tap forwarder is local only
         return reply(404, {"error": "not found"})
     authorization = headers.get("authorization", "")
@@ -404,6 +749,24 @@ def public(server, method, path, query, headers, body):
     if server.sessions.user(given) is None:
         return reply(401, {"error": "unauthorized"})
     return dispatch(server, method, path, query, headers, body)
+
+
+def github_hook(server, headers, body):
+    """`POST /api/hooks/github`: a GitHub delivery. No session: the `X-Hub-Signature-256` of the body under `webhooks.secret_file`
+    decides (401 and nothing done otherwise). Answered 204 at once; the daemon handles it at its next pass."""
+    if not webhooks.valid(webhooks.secret(server.loaded), body, headers.get(webhooks.SIGNATURE)):
+        return reply(401, {"error": "unauthorized"})
+    event = headers.get("x-github-event", "")
+    if event in webhooks.QUIET:
+        return 204, {}, b""
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        payload = None
+    if not event or not isinstance(payload, dict):
+        return reply(400, {"error": "expected a GitHub delivery: X-GitHub-Event and a JSON object"})
+    server.daemon.receive(event, headers.get("x-github-delivery"), payload)
+    return 204, {}, b""
 
 
 def open_session(server, headers):
