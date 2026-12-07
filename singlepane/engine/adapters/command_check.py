@@ -7,32 +7,41 @@ memory, so a new engine reads a run an old one started, and a run that is still 
 import json
 import os
 import subprocess
-import tempfile
+import time
 from pathlib import Path
 
-from ..processes import process_start, write_json
+from .. import processes
+from ..processes import LAUNCH_GRACE, LAUNCH_WAIT, TOKEN_ENV, alive, launching, new_launch, stop_run, wrapper, write_json
 
 FINISHED, RUNNING, UNKNOWN = "finished", "running", "unknown"
 STATE = Path.home() / ".local" / "state" / "singlepane" / "checks"
-WRAPPER = 'rc=0; sh -c "$1" || rc=$?; printf %s "$rc" > "$RUN_DIR/exit.tmp" && mv "$RUN_DIR/exit.tmp" "$RUN_DIR/exit"'
+
+
+def command_for(launch_wait):
+    return wrapper("RUN_DIR", 'sh -c "$1"', launch_wait)
+
+
+WRAPPER = command_for(LAUNCH_WAIT)
 HEAD, TAIL = 500, 3000         # characters of the output a result keeps: the start (of a long output), and the end
 
 
 class CommandCheck:
-    def __init__(self, state=None):
+    def __init__(self, state=None, launch_wait=LAUNCH_WAIT, launch_grace=LAUNCH_GRACE, clock=time.time):
         self.state = Path(state) if state else STATE
+        self.launch_wait, self.launch_grace, self.clock = launch_wait, launch_grace, clock
         self.children = {}      # the processes this engine started: reaped on poll, so a finished one is no zombie
 
     def start(self, handle, folder, command):
         home = self.state / handle
         home.mkdir(parents=True)                # FileExistsError: the handle is used
-        info = {"pid": None, "started": None, "folder": str(folder), "command": command}
+        info = {"pid": None, "started": None, "folder": str(folder), "command": command,
+                **new_launch(self.launch_wait, self.launch_grace, self.clock)}
         write_json(home / "run.json", info)
         with (home / "out.txt").open("wb") as out:
-            process = subprocess.Popen(["sh", "-c", WRAPPER, "sh", command], cwd=folder, stdin=subprocess.DEVNULL,
+            process = subprocess.Popen(["sh", "-c", command_for(self.launch_wait), "sh", command], cwd=folder, stdin=subprocess.DEVNULL,
                                        stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
-                                       env={**os.environ, "RUN_DIR": str(home)})
-        write_json(home / "run.json", {**info, "pid": process.pid, "started": process_start(process.pid)})
+                                       env={**os.environ, "RUN_DIR": str(home), TOKEN_ENV: info["run_token"]})
+        processes.record_started(home, info, process, "run.json")
         self.children[handle] = process
         return handle
 
@@ -46,8 +55,17 @@ class CommandCheck:
         child = self.children.get(handle)
         if child is not None:
             child.poll()
-        alive = info["started"] is not None and process_start(info["pid"]) == info["started"]
-        return RUNNING if alive else FINISHED
+        if info.get("pid") is None:        # the engine was cut off between the process and its record
+            return RUNNING if launching(info, self.clock()) else FINISHED
+        return RUNNING if alive(info) else FINISHED
+
+    def stop(self, handle, force=False):
+        """`gone`, `signalled` or `unknown`, as `Agent.stop` (singlepane/engine/agent.py)."""
+        try:
+            info = json.loads((self.state / handle / "run.json").read_text())
+        except (OSError, ValueError):
+            return "gone"
+        return stop_run(info, force, self.clock())
 
     def result(self, handle):
         """`{exit, head, tail}` of a finished run: `exit` is None when the process was lost before it wrote its code."""

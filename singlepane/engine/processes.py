@@ -11,17 +11,41 @@ CLI's name of it), `{effort}` `{folder}` `{prompt}` `{role}` `{provider}` and th
 or `read_args` as one word, and the argument `{sandbox_args}` is replaced by those arguments, one word each.
 """
 import json
+import logging
 import os
 import shlex
+import signal
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
 from .agent import FAILED, FINISHED, RESULT_FILE, RUNNING, UNKNOWN, AgentResult
 
+SELF_CGROUP, CGROUP_ROOT = Path("/proc/self/cgroup"), Path("/sys/fs/cgroup")
+LOG = logging.getLogger("singlepane.processes")
 STATE = Path.home() / ".local" / "state" / "singlepane" / "agents"
-WRAPPER = 'rc=0; "$@" || rc=$?; printf %s "$rc" > "$AGENT_DIR/exit.tmp" && mv "$AGENT_DIR/exit.tmp" "$AGENT_DIR/exit"'
+TOKEN_ENV = "SINGLEPANE_RUN"        # the environment key that marks every process of one launch (`run_token`)
+LAUNCH_WAIT, LAUNCH_GRACE = 30, 5   # shipped `daemon.launch_wait` and `daemon.launch_grace`
+SCAN_TRIES, SCAN_PAUSE = 6, 0.02     # reads of an unreadable environ before a process is called unreadable
+NOT_STARTED = 125                   # the exit code of a wrapper that saw no `go` file: the command never ran
+
+
+def wrapper(directory, command, launch_wait=LAUNCH_WAIT):
+    """The script of a wrapper: it waits for `$<directory>/go` (the engine creates it once pid and token are recorded), at most
+    `launch_wait` seconds, then exits 125 without running anything; else it runs `command` and writes its exit code to `exit`."""
+    wait = (f't=$(($(date +%s)+{int(launch_wait)})); until [ -e "${directory}/go" ]; do '
+            f'[ "$(date +%s)" -lt "$t" ] || exit {NOT_STARTED}; sleep 0.05; done; ')
+    return (wait + f'rc=0; {command} || rc=$?; printf %s "$rc" > "${directory}/exit.tmp" && '
+            f'mv "${directory}/exit.tmp" "${directory}/exit"')
+
+
+def command_for(launch_wait):
+    return wrapper("AGENT_DIR", '"$@"', launch_wait)
+
+
+WRAPPER = command_for(LAUNCH_WAIT)
 
 
 def write_json(path, value):
@@ -38,6 +62,170 @@ def process_start(pid):
         return None
     fields = stat[stat.rindex(")") + 2:].split()    # after the command name, which may hold spaces
     return None if fields[0] == "Z" else int(fields[19])
+
+
+def boot_ticks(epoch):
+    """The clock ticks since boot at the wall-clock time `epoch` (start times in /proc are counted from boot)."""
+    booted = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime"))
+    return int((epoch - booted) * os.sysconf("SC_CLK_TCK"))
+
+
+def launch_start(info):
+    """When a run's processes began, in boot ticks: its leader's start, else (no pid recorded) the time its run dir was made, less a second."""
+    if info.get("started") is not None:
+        return info["started"]
+    return boot_ticks(info["created"]) - os.sysconf("SC_CLK_TCK") if info.get("created") else None
+
+
+def new_launch(wait, grace, clock=time.time):
+    """The launch record every run keeps in its json: the token that marks its processes and the time the run dir was made."""
+    return {"run_token": uuid.uuid4().hex, "created": clock(), "launch_wait": wait, "launch_grace": grace}
+
+
+def launching(info, now):
+    """Whether the run's wrapper may still come to be recorded: no pid yet, and less than `launch_wait` + `launch_grace` seconds since
+    the run dir was made (the wrapper exits 125 by then on its own, having seen no `go`)."""
+    return info.get("pid") is None and now - info.get("created", 0) < info.get("launch_wait", 0) + info.get("launch_grace", 0)
+
+
+def alive(info):
+    """Whether the leader of a run (pid and start time as recorded) is still running."""
+    return info.get("started") is not None and process_start(info.get("pid")) == info["started"]
+
+
+def record_started(home, info, process, name):
+    """Write the pid, pgid and start time of the wrapper, then let it go: `go` is created only after the record exists."""
+    write_json(home / name, {**info, "pid": process.pid, "pgid": process.pid, "started": process_start(process.pid)})
+    (home / "go").touch()
+
+
+def environ_of(pid):
+    """The environment a process started with, as bytes (OSError when it is gone or cannot be read)."""
+    return Path(f"/proc/{pid}/environ").read_bytes()
+
+
+def has_token(environ, token=None):
+    """Whether an environ holds `SINGLEPANE_RUN=<token>` (any token when `token` is None)."""
+    key = f"{TOKEN_ENV}=".encode()
+    return any(item == key + token.encode() if token else item.startswith(key) for item in environ.split(b"\0"))
+
+
+class Owned:
+    """The pidfds of the processes of a launch, and whether the scan could tell every process of the user's apart."""
+
+    def __init__(self):
+        self.fds, self.certain = [], True
+
+    def close(self):
+        for fd in self.fds:
+            os.close(fd)
+        self.fds = []
+
+
+def owned(token, since=None):
+    """The processes of the user whose environ holds `token`, as pidfds (the pidfd refers to that very process, whatever happens to
+    its number). A pid that cannot be opened is gone; one whose environ cannot be read (after a few tries) makes the scan uncertain, unless it
+    started before `since` (the leader's start time): no descendant is older than its ancestor, so `ssh-agent` or `systemd --user`
+    (whose environ no process may read) are not in doubt."""
+    found, uid = Owned(), os.getuid()
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        pid = int(name)
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            fd = os.pidfd_open(pid)
+        except OSError:
+            continue
+        keep = False
+        try:
+            for attempt in range(SCAN_TRIES):
+                try:
+                    keep = has_token(environ_of(pid), token)
+                    break
+                except OSError:
+                    started = process_start(pid)
+                    if started is None or (since is not None and started < since):      # gone, a zombie, or older than the launch
+                        break
+                    if attempt == SCAN_TRIES - 1:
+                        found.certain = False
+                    else:
+                        time.sleep(SCAN_PAUSE)      # a process in the middle of exec has no readable environ for a moment
+        finally:
+            if keep:
+                found.fds.append(fd)
+            else:
+                os.close(fd)
+    return found
+
+
+def service_procs():
+    """The pids of the daemon's systemd service cgroup, or None when it is not a service or its `cgroup.procs` cannot be read."""
+    try:
+        line = next(l for l in SELF_CGROUP.read_text().splitlines() if l.startswith("0::"))
+        path = line[3:]
+        if not path.endswith(".service"):
+            return None
+        return [int(pid) for pid in (CGROUP_ROOT / path.lstrip("/") / "cgroup.procs").read_text().split()]
+    except (OSError, StopIteration, ValueError):
+        return None
+
+
+def old_processes_alive():
+    """Whether a process started before run tokens may still run: the service cgroup holds one that is neither the daemon nor
+    marked with a token. None when the cgroup cannot be read."""
+    procs = service_procs()
+    if procs is None:
+        return None
+    for pid in procs:
+        if pid == os.getpid() or process_start(pid) is None:
+            continue
+        try:
+            if has_token(environ_of(pid)):
+                continue
+        except OSError:
+            if process_start(pid) is None:
+                continue
+        return True
+    return False
+
+
+def stop_old(info):
+    """A handle made before run tokens: nothing is signalled; `gone` once its leader and every process the service ever started are gone."""
+    if info.get("pid") is None:
+        return "gone"
+    if alive(info):
+        return "signalled"          # drained: the stop stays open until the leader ends
+    if old_processes_alive() is False:
+        return "gone"
+    LOG.warning("stop: processes of handle (pid %s) started before the update may still run; none is signalled", info["pid"])
+    return "unknown"
+
+
+def stop_run(info, force, now):
+    """`Stopped` of one run: `gone` when no owned process lives; else every owned pid gets SIGTERM (SIGKILL with `force`), through its
+    pidfd, never the group, and `signalled`; `unknown` (nothing signalled) when ownership cannot be told."""
+    token = info.get("run_token")
+    if token is None:
+        return stop_old(info)
+    if launching(info, now):
+        return "signalled"          # the wrapper runs nothing without `go` and ends by itself: the stop waits it out
+    found = owned(token, launch_start(info))
+    try:
+        if not found.certain:
+            LOG.warning("stop: cannot read the environment of every process: ownership of run %s (pid %s) is unknown", token, info.get("pid"))
+            return "unknown"
+        if not found.fds:
+            return "gone"
+        for fd in found.fds:
+            try:
+                signal.pidfd_send_signal(fd, signal.SIGKILL if force else signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        return "signalled"
+    finally:
+        found.close()
 
 
 def json_events(lines):
@@ -84,7 +272,8 @@ def command_words(command, words, args=""):
 
 class ProcessAgent:
     def __init__(self, command, session_of, usage_of=lambda lines: None, state=None, models=None, env=None, write_args="", read_args="",
-                 writes_code=lambda role: False, context=lambda provider: {}):
+                 writes_code=lambda role: False, context=lambda provider: {}, launch_wait=LAUNCH_WAIT, launch_grace=LAUNCH_GRACE,
+                 clock=time.time):
         """`command`: the command line as settings data. `session_of(lines)`: the session id of the agent's output lines, or
         None. `usage_of(lines)`: the token usage of those lines (the five counts), or None. `models`: the settings' model name -> the CLI's name. `env`: variables (templates) added to the environment.
         `writes_code(role)` picks `write_args` or `read_args`; `context(provider)`: the words the provider's settings add."""
@@ -93,6 +282,7 @@ class ProcessAgent:
         self.write_args, self.read_args = write_args, read_args
         self.writes_code, self.context = writes_code, context
         self.state = Path(state) if state else STATE
+        self.launch_wait, self.launch_grace, self.clock = launch_wait, launch_grace, clock
         self.children = {}      # the processes this engine started: reaped on poll, so a finished one is no zombie
 
     def start(self, role, model, folder, prompt, effort="medium", handle=None):
@@ -107,13 +297,15 @@ class ProcessAgent:
         handle = handle or uuid.uuid4().hex
         home = self.state / handle
         home.mkdir(parents=True)               # FileExistsError: the handle is used
-        info = {"pid": None, "started": None, "folder": folder, "role": role, "model": model}
+        info = {"pid": None, "started": None, "folder": folder, "role": role, "model": model,
+                **new_launch(self.launch_wait, self.launch_grace, self.clock)}
         write_json(home / "agent.json", info)     # before the process: a start cut off here is a lost agent, not a second one
         with (home / "out.jsonl").open("wb") as out, (home / "err.txt").open("wb") as err:
-            process = subprocess.Popen(["sh", "-c", WRAPPER, "sh", *argv], cwd=folder, stdin=subprocess.DEVNULL,
+            process = subprocess.Popen(["sh", "-c", command_for(self.launch_wait), "sh", *argv], cwd=folder, stdin=subprocess.DEVNULL,
                                        stdout=out, stderr=err, start_new_session=True,
-                                       env={**os.environ, **{k: v for k, v in env.items() if v}, "AGENT_DIR": str(home)})
-        write_json(home / "agent.json", {**info, "pid": process.pid, "started": process_start(process.pid)})
+                                       env={**os.environ, **{k: v for k, v in env.items() if v}, "AGENT_DIR": str(home),
+                                            TOKEN_ENV: info["run_token"]})
+        record_started(home, info, process, "agent.json")
         self.children[handle] = process
         return handle
 
@@ -127,8 +319,17 @@ class ProcessAgent:
         child = self.children.get(handle)
         if child is not None:
             child.poll()
-        alive = process_start(info["pid"]) == info["started"] and info["started"] is not None
-        return RUNNING if alive else FINISHED
+        if info.get("pid") is None:        # the engine was cut off between the process and its record: see `launching`
+            return RUNNING if launching(info, self.clock()) else FINISHED
+        return RUNNING if alive(info) else FINISHED
+
+    def stop(self, handle, force=False):
+        """`gone`, `signalled` or `unknown` (the port, singlepane/engine/agent.py); a handle never started has nothing to stop."""
+        try:
+            info = json.loads((self.state / handle / "agent.json").read_text())
+        except (OSError, ValueError):
+            return "gone"
+        return stop_run(info, force, self.clock())
 
     def result(self, handle) -> AgentResult:
         home = self.state / handle
@@ -166,4 +367,5 @@ def from_settings(loaded, name, session_of, usage_of=lambda lines: None, state=N
                         env=loaded.table(f"{base}.env"), write_args=loaded.value(f"{base}.write_args", ""),
                         read_args=loaded.value(f"{base}.read_args", ""),
                         writes_code=lambda role: bool(loaded.value(f"roles.{role}.writes_code", False)),
-                        context=provider_words)
+                        context=provider_words, launch_wait=loaded.value("daemon.launch_wait", LAUNCH_WAIT),
+                        launch_grace=loaded.value("daemon.launch_grace", LAUNCH_GRACE))

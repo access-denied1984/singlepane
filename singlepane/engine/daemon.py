@@ -788,8 +788,8 @@ class Daemon:
                 self.woken[reference] = f"adapter {process.name}"
         return polled
 
-    def handles_in(self, engine, reference, ref):
-        """The handles of the reference's unfinished steps; its journal is read only when the file changed since the last look."""
+    def looked_at(self, engine, reference, ref):
+        """`(the handles of the reference's unfinished steps, its open `stopping` entry or None)`; its journal is read only when the file changed since the last look."""
         path = self.journal(engine, ref).path
         try:
             stat = path.stat()
@@ -797,11 +797,17 @@ class Daemon:
         except FileNotFoundError:
             stamp = None
         if reference not in self.handles or self.handles[reference][0] != stamp:
-            self.handles[reference] = (stamp, handles_of(self.journal(engine, ref).read()) if stamp else [])
-        return self.handles[reference][1]
+            entries = self.journal(engine, ref).read() if stamp else []
+            self.handles[reference] = (stamp, handles_of(entries), run.stopping_of(entries))
+        return self.handles[reference][1:]
+
+    def handles_in(self, engine, reference, ref):
+        """The handles of the reference's unfinished steps."""
+        return self.looked_at(engine, reference, ref)[0]
 
     def watch_agents(self):
-        """A task whose agent was running and is not any more is woken: the agent's exit."""
+        """A task whose agent was running and is not any more is woken: the agent's exit. A Stop of the owner is carried on first."""
+        self.finish_stops()
         now = set()
         for reference, known in self.known.items():
             engine = self.engine(known.repository)
@@ -812,6 +818,37 @@ class Daemon:
         for reference in sorted(self.flying - now - set(self.busy)):
             self.wake(reference, "agent finished")
         self.flying = now | (self.flying & set(self.busy))
+
+    def finish_stops(self):
+        """Every round with a `stopping` entry and no stop after it: its processes are signalled (SIGKILL after `daemon.stop_grace` from the
+        entry's time); when every one is gone, the one stop entry is written, and the round ends."""
+        for reference, known in list(self.known.items()):
+            engine = self.engine(known.repository)
+            if engine is None or reference in self.busy or self.looked_at(engine, reference, known.ref)[1] is None:
+                continue
+            try:
+                self.stop_round(engine, reference, known.ref)
+            except Exception as error:      # one task's stop must not stop the others
+                self.log(f"engine: stopping {reference}: {error}")
+
+    def stop_round(self, engine, reference, ref):
+        journal = self.journal(engine, ref)
+        entries = journal.read()
+        stopping = run.stopping_of(entries)
+        if stopping is None:
+            return
+        force = self.clock() - datetime.fromisoformat(stopping["at"]).timestamp() > self.value("daemon.stop_grace")
+        found = run.stop_handles(engine, entries, stopping, force)
+        if any(state != "gone" for state in found):
+            if "unknown" in found:
+                self.log(f"engine: {reference}: cannot confirm that its processes stopped")
+            return
+        with run.locked(journal.path.with_suffix(".lock")) as free:
+            if not free or run.stopping_of(journal.read()) is None:
+                return
+            journal.append({"action": "stop", "aborted": [item["step"] for item in stopping["stopping"]],
+                            "reason": "stopped by the owner", "source": "owner"})
+        self.wake(reference, "stopped by the owner")
 
     # the steps
 

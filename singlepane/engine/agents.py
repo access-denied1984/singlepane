@@ -69,6 +69,10 @@ class RoutedAgent:
             raise RuntimeError(f"agent {handle} was never started")
         return agent.result(handle)
 
+    def stop(self, handle, force=False):
+        agent = self.of(handle)
+        return "gone" if agent is None else agent.stop(handle, force)
+
 
 def connect(loaded, state=None) -> Agent:
     """The agent the settings choose: each provider's models run on its adapter (`[agent] adapter` unless it names one)."""

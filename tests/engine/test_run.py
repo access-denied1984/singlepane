@@ -4,6 +4,7 @@ Everything outside is a fake: tracker, code host, git and agent. The journal is 
 """
 import fcntl
 import json
+from types import SimpleNamespace
 import subprocess
 import sys
 import tempfile
@@ -200,6 +201,11 @@ class Agent:
         return FINISHED
 
     def result(self, handle): return self.done[handle]
+
+    def stop(self, handle, force=False):
+        self.stopped = getattr(self, "stopped", []) + [(handle, force)]
+        self.waiting[handle] = 0
+        return "gone"
 
 
 PICK = lambda role, loaded, now: providers.Pick("claude:sonnet")
@@ -1007,3 +1013,120 @@ def test_role_entry_records_usage_and_model(tmp_path):
     worker = [e for e in journal(tmp_path).read() if e.get("step") == "worker"][0]
     assert worker["usage"] == USAGE and worker["model"] == agent.started[0]["model"]
     assert all("usage" not in e for e in journal(tmp_path).read() if e.get("step") != "worker" and e.get("source") != "role")
+
+
+# ---- stopping: what the journal records (the processes' side is tests/engine/test_agents.py, the daemon's in test_daemon.py)
+
+def test_started_records_runs(tmp_path):
+    world, agent, engine = command_engine(tmp_path, "sleep 5")
+    to_checks(engine)
+    engine_step(engine)
+    started = [e for e in journal(tmp_path).read() if "started" in e and e.get("handle")]       # the ones that launch a process
+    assert [(e["started"], e["runs"]) for e in started][-3:] == [("worker", "agent"), ("reviewer", "agent"), ("checks", "command")]
+    engine.command.stop(started[-1]["handle"], force=True)
+
+
+def test_old_started_without_runs():
+    assert run.runs_of([{"started": "worker", "handle": "h"}], "worker", "h") == "agent"
+    assert run.runs_of([{"started": "checks", "handle": "c"}], "checks", "c") == "command"
+    assert run.runs_of([{"started": "checks", "handle": "c", "runs": "agent"}], "checks", "c") == "agent"
+
+
+def test_no_step_while_stopping(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT, running=5)
+    drive(engine, 4)
+    journal(tmp_path).append({"stopping": [{"step": "worker", "handle": journal(tmp_path).read()[-1]["handle"]}], "source": "owner"})
+    assert engine_step(engine).decision == Wait("stopping")
+    assert len(agent.started) == 1
+
+
+def test_result_while_stopping_not_recorded(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 4)                                         # the worker is started; it has finished, but the owner pressed Stop
+    handle = [e for e in journal(tmp_path).read() if "started" in e][-1]["handle"]
+    journal(tmp_path).append({"stopping": [{"step": "worker", "handle": handle}], "source": "owner"})
+    assert engine_step(engine).decision == Wait("stopping")
+    assert not [e for e in journal(tmp_path).read() if e.get("step") == "worker"]       # no result for it
+
+
+def test_stop_entry_ends_the_round_and_aborts_its_steps(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT, running=5)
+    drive(engine, 4)
+    handle = [e for e in journal(tmp_path).read() if "started" in e][-1]["handle"]
+    journal(tmp_path).append({"stopping": [{"step": "worker", "handle": handle}], "source": "owner"})
+    assert "worker" in run.unfinished(journal(tmp_path).read())
+    journal(tmp_path).append({"action": "stop", "aborted": ["worker"], "reason": "stopped by the owner", "source": "owner"})
+    assert run.unfinished(journal(tmp_path).read()) == {}
+    assert run.stopping_of(journal(tmp_path).read()) is None
+    assert isinstance(engine_step(engine).decision, End) or label(engine_step(engine))[0] in ("stop", "cleanup", "stopped by the owner")
+
+
+def test_stop_handles_picks_the_stopper_by_the_handle(tmp_path):
+    world, agent, engine = command_engine(tmp_path, "sleep 5")
+    seen = []
+    engine.agent.stop = lambda handle, force=False: seen.append(("agent", handle)) or "gone"
+    engine.command = SimpleNamespace(stop=lambda handle, force=False: seen.append(("command", handle)) or "signalled")
+    entries = [{"started": "worker", "handle": "a", "runs": "agent"}, {"started": "checks", "handle": "c", "runs": "command"}]
+    stopping = {"stopping": [{"step": "worker", "handle": "a"}, {"step": "checks", "handle": "c"}]}
+    assert run.stop_handles(engine, entries, stopping, False) == ["gone", "signalled"] and seen == [("agent", "a"), ("command", "c")]
+
+
+def test_no_cleanup_while_alive(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT, running=50)
+    drive(engine, 4)
+    handle = [e for e in journal(tmp_path).read() if e.get("handle")][-1]["handle"]
+    journal(tmp_path).append({"stopping": [{"step": "worker", "handle": handle}], "source": "owner"})
+    drive(engine, 3)
+    assert world.cleanups == 0                                     # the process may still run: its worktree stays
+    journal(tmp_path).append({"action": "stop", "aborted": ["worker"], "reason": "stopped by the owner", "source": "owner"})
+    drive(engine, 4)
+    assert world.cleanups == 1
+
+
+def stop_command(engine, handle, force=False):
+    entries = journal_entries = Journal(REPOSITORY, NUMBER, engine.state).read()
+    stopping = {"stopping": [{"step": "checks", "handle": handle}]}
+    return run.stop_handles(engine, entries, stopping, force), stopping
+
+
+def test_stop_during_command_checks(tmp_path):
+    world, agent, engine = command_engine(tmp_path, "trap '' TERM; sleep 30 & wait")
+    to_checks(engine)
+    assert label(engine_step(engine)) == ("checks", "started")
+    handle = [e for e in journal(tmp_path).read() if e.get("handle")][-1]["handle"]
+    import time
+    time.sleep(0.4)
+    found, stopping = stop_command(engine, handle)
+    assert found == ["signalled"]
+    journal(tmp_path).append({**stopping, "source": "owner"})
+    assert engine_step(engine).decision == Wait("stopping")
+    assert not [e for e in journal(tmp_path).read() if e.get("step") == "checks"]      # no result of the killed run
+    found, _ = stop_command(engine, handle, force=True)
+    assert found == ["signalled"]
+    for _ in range(100):
+        if stop_command(engine, handle)[0] == ["gone"]:
+            break
+        time.sleep(0.05)
+    assert stop_command(engine, handle)[0] == ["gone"]
+    journal(tmp_path).append({"action": "stop", "aborted": ["checks"], "reason": "stopped by the owner", "source": "owner"})
+    assert not [e for e in journal(tmp_path).read() if e.get("step") == "checks"]
+
+
+def test_stop_during_both_mode_command(tmp_path):
+    world, agent, engine = command_engine(tmp_path, "trap '' TERM; sleep 30 & wait", checks_from="both")
+    world.checks_result = "passed"                                 # the host passed: the command runs
+    to_checks(engine)
+    assert label(engine_step(engine)) == ("checks", "started")
+    started = [e for e in journal(tmp_path).read() if e.get("handle")][-1]
+    assert started["runs"] == "command"
+    import time
+    time.sleep(0.4)
+    found, stopping = stop_command(engine, started["handle"])
+    assert found == ["signalled"]
+    journal(tmp_path).append({**stopping, "source": "owner"})
+    assert engine_step(engine).decision == Wait("stopping")
+    for _ in range(100):
+        if stop_command(engine, started["handle"], force=True)[0] == ["gone"]:
+            break
+        time.sleep(0.05)
+    assert stop_command(engine, started["handle"])[0] == ["gone"]

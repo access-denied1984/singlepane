@@ -3,11 +3,14 @@
 The role writes `.singlepane/result.json` in its folder: `{"verdict": "...", "data": {...}}`. An agent that left no
 such file, an invalid one, or ended badly has the verdict `failed`, with the reason in `data["reason"]`.
 """
-from typing import Protocol, TypedDict
+from typing import Literal, Protocol, TypedDict
 
 RESULT_FILE = ".singlepane/result.json"
 FAILED = "failed"
 RUNNING, FINISHED, UNKNOWN = "running", "finished", "unknown"
+
+
+Stopped = Literal["gone", "signalled", "unknown"]
 
 
 class AgentResult(TypedDict):
@@ -30,4 +33,9 @@ class Agent(Protocol):
 
     def result(self, handle: str) -> AgentResult:
         """The result of a finished agent; the same answer on every call."""
+        ...
+
+    def stop(self, handle: str, force: bool = False) -> Stopped:
+        """`gone` when no process of the handle is alive; else each one is signalled (SIGTERM, SIGKILL with `force`) and the answer
+        is `signalled`; `unknown` when it cannot be told which processes are the handle's (nothing is signalled)."""
         ...
