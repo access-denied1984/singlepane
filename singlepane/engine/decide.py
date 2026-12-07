@@ -34,46 +34,15 @@ Replay rules:
   apart, and `conflict_rounds` of them in a row ask the owner with the options of `"base conflict: round limit"`; a
   `merge base: ok` that needed no agent restarts the count.
 """
-import hashlib
 from dataclasses import dataclass, field
 
-from .ports import Facts
+from .decisions import Ask, End, Step, Wait
+from .per import PER, RECORDED, entry_value, new_work, recorded_value, work_digest
+from .ports import Facts, blocked_reason
+from .rounds import NOTHING, begun, last_ended
 from .settings import END
 from .agent import FAILED
-from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, fact_list, own
-
-NOTHING = "nothing to do"       # the end of a workflow whose `starts_when` does not hold at its first round
-
-
-def work_digest(triples):
-    """A short digest of the (thread id, comment id, updated) triples, order-free; "" when there are none."""
-    if not triples:
-        return ""
-    return hashlib.sha256("\n".join("\0".join(map(str, t)) for t in sorted(triples)).encode()).hexdigest()[:16]
-
-
-def new_work(needs_work, journal):
-    """The triples of `needs_work` the snapshot of the round's last entry that has one does not hold (all when none has)."""
-    snapshot = next((e["snapshot"] for e in reversed(journal) if "snapshot" in e), {})
-    return tuple(t for t in needs_work if (snapshot.get(t[0]) or {}).get(t[1]) != t[2])
-
-
-PER = {      # fact -> its value now, from the facts and the round's entries
-    "head": lambda facts, journal: facts.head,
-    "commit": lambda facts, journal: facts.commit,
-    "threads": lambda facts, journal: work_digest(new_work(facts.needs_work, journal)),
-}
-RECORDED = {"threads": lambda facts, journal: ""}      # what an entry records instead: its generation's work is its snapshot
-
-
-def entry_value(entry, fact):
-    """The value of `fact` an entry recorded (`head` has its own key)."""
-    return entry.get("head") if fact == "head" else (entry.get("per") or {}).get(fact)
-
-
-def recorded_value(fact, facts, journal):
-    return RECORDED.get(fact, PER[fact])(facts, journal)
-
+from .vocabulary import CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, fact_list, own
 
 def waits_of(found, repository, name):
     """The `waits` of a workflow: the settings' table, without the entries that wait for comment threads when the repository's
@@ -121,27 +90,6 @@ class Workflow:
         kept = {**ENGINE_OWN, **{step: specs[step] for step in steps if step in specs}}
         return cls(name, steps, on, per, value("again_when", ""), value("starts_when", ""), waits_of(found, repository, name), rounds, passes,
                    value("conflict_rounds", 5), kept)
-
-
-@dataclass(frozen=True)
-class Step:
-    name: str
-
-
-@dataclass(frozen=True)
-class Wait:
-    step: str
-
-
-@dataclass(frozen=True)
-class Ask:
-    step: str                 # the question: a step, or "<role>: round limit"
-    options: dict             # option -> step to go to (empty: the owner answers in the step's own entry)
-
-
-@dataclass(frozen=True)
-class End:
-    reason: str
 
 
 class _Replay:
@@ -263,24 +211,6 @@ def _replay(workflow, journal):
             else:
                 state.question = _asked(f"{step}: {LIMIT}", at)
     return state
-
-
-def blocked_reason(blocked):
-    """The wait of a task held back: `blocked by #1, #2` for blockers, the text itself for a read that failed."""
-    numbers = ", ".join(f"#{b}" for b in blocked if isinstance(b, int))
-    return "; ".join(([f"blocked by {numbers}"] if numbers else []) + [b for b in blocked if isinstance(b, str)])
-
-
-def last_ended(journal):
-    """The index of the last `ended` entry, -1 when there is none."""
-    return max((i for i, e in enumerate(journal) if "ended" in e), default=-1)
-
-
-def begun(entries):
-    """Whether a round has begun in `entries`: one of its own steps ran or asked (the engine's own `cleanup` after an `ended` is no round)."""
-    cleanup = own(CLEANUP)
-    return any((e.get("step") or e.get("started") or e.get("asked") or e.get("aborted")) not in (None, cleanup)
-               for e in entries if "ended" not in e)
 
 
 def current_round(workflow, facts, journal):
