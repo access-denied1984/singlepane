@@ -341,6 +341,10 @@ def test_now_groups_by_epic_with_the_asking_rows_first(tasks_screen):
     assert tasks_screen["tap_opens"] == ["task", "o/r#3"]
 
 
+def test_a_row_without_a_step_leaves_no_empty_part(tasks_screen):
+    assert tasks_screen["no_step_line"].startswith("o/r#3 · ") and "·  ·" not in tasks_screen["no_step_line"]
+
+
 def test_done_lists_the_delivered(tasks_screen):
     assert tasks_screen["done_titles"] == ["task 7"]
 
