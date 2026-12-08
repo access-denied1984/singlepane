@@ -8,7 +8,7 @@ import sys
 
 from tests.engine.golden import corpus, scenarios, scenarios_epic, scenarios_local, scenarios_pr, scenarios_task
 
-WORKFLOWS = {"task": scenarios_task, "task local": scenarios_local, "epic local": scenarios_epic, "pr review": scenarios_pr, "pr comments": scenarios_pr, "mention": scenarios_pr}
+WORKFLOWS = {"task": scenarios_task, "task local": scenarios_local, "epic local": scenarios_epic, "epic": scenarios_epic, "pr review": scenarios_pr, "pr comments": scenarios_pr, "mention": scenarios_pr}
 
 
 def write(workflow):
@@ -21,7 +21,7 @@ def write(workflow):
         (folder / f"{scenario.name}.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries), encoding="utf-8")
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=corpus.JOURNALS, capture_output=True, text=True, check=True).stdout.strip()
     source = corpus.JOURNALS / "SOURCE"
-    kept = [line for line in (source.read_text().splitlines() if source.exists() else []) if not line.startswith(f"{workflow} ")]
+    kept = [line for line in (source.read_text().splitlines() if source.exists() else []) if line.rsplit(" ", 1)[0] != workflow]
     source.write_text("\n".join(sorted(kept + [f"{workflow} {head}"])) + "\n")
 
 

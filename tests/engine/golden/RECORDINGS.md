@@ -21,6 +21,7 @@ command) or the existing fake it is taken from. The classes are those of `world.
 - `Git.conflict` — existing fake of tests/engine/test_run.py
 - `Git.contains` — existing fake of tests/engine/test_run.py
 - `Git.ensure_branch` — the real answer is asserted in tests/engine/test_epic_branch.py (a real git repository: the branch is made at the start when missing)
+- `Git.fetch` — the adapter reads the remote (no test of the real answer exists yet); the fake reads nothing, the world holds the remote's head
 - `Git.folder` — existing fake of tests/engine/test_run.py
 - `Git.integration_lock` — the real answer is asserted in tests/engine/test_local_merge.py (a real file lock; the fake holds none, a scenario has one engine)
 - `Git.main_checkout` — the real answer is asserted in tests/engine/test_local_merge.py (the repository's own checkout); the fake gives a folder of the scenario
@@ -30,6 +31,7 @@ command) or the existing fake it is taken from. The classes are those of `world.
 - `Git.push` — existing fake of tests/engine/test_run.py (`RemoteMoved` over a remote that moved)
 - `Git.recover_merge` — the real answer is asserted in tests/engine/test_local_merge.py (a merge that began is settled: `applied` | `not applied`); no scenario kills the engine inside a merge, the fake says `applied`
 - `Git.remove` — existing fake of tests/engine/test_pr_comments.py and tests/engine/test_mentions.py (the worktree of a branch or a review is removed; none for a mention)
+- `Git.sync_branch` — `missing` | `diverged` | `current` | `synced` (no test of the real answer exists yet); the fake says `current`: the worktree is at the remote head
 - `Git.worktree_of` — existing fake of tests/engine/test_epic_branch.py (the worktree of an epic's branch, None without one); the real answer is asserted in tests/engine/test_git_adapter.py
 - `Git.worktree` — existing fake of tests/engine/test_pr_comments.py (a folder per branch; the real answer is asserted in tests/engine/test_git_adapter.py `test_worktree_makes_one_folder_per_branch_and_reuses_it`)
 

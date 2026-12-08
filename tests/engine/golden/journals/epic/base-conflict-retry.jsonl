@@ -1,0 +1,23 @@
+{"workflow": "epic", "source": "engine", "at": "<at>"}
+{"started": "epic branch", "head": null, "branch": null, "source": "engine", "at": "<at>"}
+{"target": "master", "epic_branch": "epic/9-the-epic", "source": "engine", "at": "<at>"}
+{"step": "epic branch", "result": "ok", "head": null, "source": "engine", "per": {"commit": "c0"}, "data": {"target": "master", "epic_branch": "epic/9-the-epic"}, "at": "<at>"}
+{"branch": "epic/9-the-epic", "run": "taken", "source": "engine", "at": "<at>"}
+{"started": "merge base", "head": null, "branch": "epic/9-the-epic", "source": "engine", "at": "<at>"}
+{"aborted": "merge base", "reason": "the base conflicts: the merge is left unfinished in the worktree", "source": "engine", "at": "<at>"}
+{"asked": "base conflict", "options": {"retry": "merge base", "stop": "end"}, "head": null, "commit": "e0", "per": {"commit": "e0"}, "source": "engine", "at": "<at>"}
+{"branch": "epic/9-the-epic", "run": "released", "source": "engine", "at": "<at>"}
+{"step": "base conflict", "answer": "retry", "head": null, "source": "owner", "commit": "e0", "per": {"commit": "e0"}, "at": "<at>"}
+{"branch": "epic/9-the-epic", "run": "taken", "source": "engine", "at": "<at>"}
+{"started": "merge base", "head": null, "branch": "epic/9-the-epic", "source": "engine", "at": "<at>"}
+{"step": "merge base", "result": "ok", "head": null, "source": "engine", "per": {"commit": "e0"}, "data": {"commit": "e0", "remote": null, "folder": "<folder>/epic"}, "at": "<at>"}
+{"started": "push", "head": null, "branch": "epic/9-the-epic", "source": "engine", "at": "<at>"}
+{"step": "push", "result": "ok", "head": "e2", "source": "engine", "per": {"commit": "e2"}, "data": {"commit": "e2"}, "at": "<at>"}
+{"started": "checks", "head": "e2", "branch": "epic/9-the-epic", "source": "engine", "at": "<at>"}
+{"started": "checks", "handle": "<handle 1>", "runs": "command", "folder": "<folder>/epic", "head": "e2", "commit": "e2", "branch": "epic/9-the-epic", "source": "engine", "at": "<at>"}
+{"step": "checks", "result": "passed", "head": "e2", "source": "engine", "per": {"commit": "e2"}, "data": {"command": "true", "exit": 0, "head": "", "tail": ""}, "at": "<at>"}
+{"started": "open PR", "head": "e2", "branch": "epic/9-the-epic", "source": "engine", "at": "<at>"}
+{"pr_body": "7894bc33da5030bfba69eba073ad1c9ffc7e8acaef2f6987f93b9d54d02b9ae4", "head": "e2", "source": "engine", "at": "<at>"}
+{"step": "open PR", "result": "ok", "head": "e2", "source": "engine", "per": {"commit": "e2"}, "at": "<at>"}
+{"asked": "owner yes on merge", "options": {}, "head": "e2", "commit": "e2", "per": {"commit": "e2"}, "source": "engine", "at": "<at>"}
+{"branch": "epic/9-the-epic", "run": "released", "source": "engine", "at": "<at>"}
