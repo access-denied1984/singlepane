@@ -256,6 +256,8 @@ SPEC = Table({
         "stop_grace": Leaf("int", minimum=0, description="Seconds a Stop waits after SIGTERM before it sends SIGKILL to the processes of the task that still run."),
         "launch_wait": Leaf("int", minimum=1, description="Seconds a started agent or check waits for the engine to record its process before it exits 125 without running the command."),
         "launch_grace": Leaf("int", minimum=0, description="Seconds after `daemon.launch_wait` that a run whose process was never recorded still counts as running."),
+        "setup_timeout": Leaf("int", minimum=1, description="Seconds the step `setup` may run; after that its process group is killed and the step fails."),
+        "output_tail_lines": Leaf("int", minimum=1, description="Lines of a failed command's output kept in its journal entry."),
         "restart_on_update": Leaf("bool"),              # restart (exit 75) between steps when the base of `code_repository` moved
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
@@ -281,6 +283,7 @@ SPEC = Table({
         "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
         "checks_from": _text(enum=CHECKS_FROM),     # where the step `checks` reads its result: codehost | command | both
+        "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
         "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
@@ -321,6 +324,7 @@ SPEC = Table({
         "stack_on_blockers": Leaf("bool"),
         "wait_for_blockers": Leaf("bool"),
         "checks_from": _text(enum=CHECKS_FROM),
+        "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
         "pr_body": _text(),
         "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
         "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),

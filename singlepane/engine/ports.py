@@ -144,6 +144,8 @@ class Facts:
     members_open: tuple = ()        # an epic: the numbers of its open tasks
     members_in: tuple = ()          # an epic: the numbers of the tasks delivered into its branch (read from their journals), open or not
     wait_note: str = ""             # why a wait on a fact of `waits` is held, for the row that shows it (an epic: the tasks it waits for)
+    no_setup: bool = True           # the repository has no `setup` command (or the workflow lists no step `setup`): the step counts done
+    setup_mark: str = ""            # the sha256 of the current `setup` command when the worktree's marker holds exactly that, else ""
     subject: "Task | Epic | None" = None    # what the reference works on: its task or its epic (the task when not given); what the shared consumers read
 
     def __post_init__(self):
