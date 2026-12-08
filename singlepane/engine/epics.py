@@ -74,7 +74,7 @@ def choose(engine, ref, epic):
 
 
 def flow_of(engine):
-    """A `Flow` of the repository's settings, to ask what a step delivers: the answer is the registry's, the same for every workflow (task 25c replaces it by a tag)."""
+    """A `Flow` of the repository's settings, to ask the tags of a step."""
     from . import run, refs      # run imports this module
     name = engine.workflow.name if engine.workflow is not None else next(iter(refs.enabled(engine.loaded, engine.repository)))
     return run.workflow_of(engine, refs.Ref(engine.repository, name, ""))
@@ -82,7 +82,7 @@ def flow_of(engine):
 
 def delivering(flow, entry):
     """Whether `entry` is the finished delivery of a delivering step of `flow`."""
-    return bool(flow.delivering(entry.get("step")) and entry.get("result") == "ok")
+    return bool("delivers" in flow.tags(entry.get("step")) and entry.get("result") == "ok")
 
 
 def delivered_into(engine, entries, branch, local):
@@ -105,7 +105,7 @@ def epic_delivered(engine, epic, chosen, local):
         return False
     base_from = "local" if local else "remote"
     ref = targets.ref_of(engine.loaded.repository_value(engine.repository, "remote"), chosen[0], base_from)
-    return any(flow.delivering(e.get("started")) and e.get("head") and engine.git.contains(e["head"], ref, False) for e in entries)
+    return any("delivers" in flow.tags(e.get("started")) and e.get("head") and engine.git.contains(e["head"], ref, False) for e in entries)
 
 
 class Route:

@@ -133,9 +133,6 @@ class Workflow:
         found += [key[len(prefix):] for key in self.on if key.startswith(prefix) and not key.endswith(LIMIT) and not isinstance(self.on[key], dict)]   # an ask is a question of its own, not an answer
         return list(dict.fromkeys(found))
 
-    def delivering(self, node):
-        return bool(getattr(self._known(node), "delivers", False))
-
     def retryable(self, node):
         return node in self.steps
 
