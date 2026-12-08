@@ -39,6 +39,13 @@ environment that ran the install does not break the unit or the hooks. A value w
 unit also sets `Environment=PYTHONPATH=<clone>`: the engine needs no third-party package, so any Python of the supported
 version imports it. `singlepane doctor` (check `interpreters`) names a launcher or unit file whose interpreter does not exist.
 
+## `daemon.queue_refresh`
+
+Seconds between two full rebuilds of the queue tree from the tracker (shipped 1800; machine and settings layers). It replaces
+`daemon.epic_refresh`: the old key is refused with a message naming the new one. The snapshot of an epic (members, their
+states, dependency order) is derived from the tree, so this is the only timed read of an epic; a member the engine closes
+shows at once.
+
 ## Hand edits and `409`
 
 `version` is the sha256 of `engine.toml` as the page read it. The file is still the owner's: editing it by hand is

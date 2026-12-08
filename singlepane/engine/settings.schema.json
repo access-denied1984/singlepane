@@ -1039,7 +1039,7 @@
           "type": "integer",
           "minimum": 1
         },
-        "epic_refresh": {
+        "queue_refresh": {
           "type": "integer",
           "minimum": 1
         },

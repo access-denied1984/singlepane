@@ -252,7 +252,7 @@ SPEC = Table({
         "http_cache_entries": Leaf("int", minimum=1),   # GitHub answers kept with their ETag for conditional reads (the least recently used one is dropped)
         "rate_reserve": Leaf("int", minimum=0),         # GitHub requests left under which the poll stops reading until the reset time (writes go on)
         "token_lifetime": Leaf("int", minimum=1),       # seconds the code host login token is kept before `gh auth token` is asked again
-        "epic_refresh": Leaf("int", minimum=1),         # seconds between two full reads of an epic of the queue (its snapshot: members, states, order)
+        "queue_refresh": Leaf("int", minimum=1),        # seconds between two full rebuilds of the queue tree (the epics' snapshots come from it)
         "safety_interval": Leaf("int", minimum=1),      # seconds between two passes over every task, the rare safety net
         "webhook_poll_interval": Leaf("int", minimum=1),    # seconds between two polls of a repository whose webhook is on (`webhooks.<provider>`): the safety pass of the events
         "watch_interval": Leaf("int", minimum=1),       # seconds between two looks at what the machine itself shows (agents, answers, settings files)
@@ -394,6 +394,8 @@ def moved(path):
         return f"agents.hermes.{parts[1]}"
     if parts[-1] == "per_head" and "workflows" in parts:
         return ".".join(parts[:-1] + ["per.head"])
+    if parts == ["daemon", "epic_refresh"]:
+        return "daemon.queue_refresh"
     if parts[0] == "providers" and len(parts) == 3 and parts[2] == "profile":
         return f"agents.hermes.profiles.{parts[1]}"
     return None

@@ -327,11 +327,8 @@ class Daemon:
         self.listed_tasks = dict(self.stored.tasks)     # reference -> `store.Listed`: every task a queue list or an epic read showed
         self.queue_rows = {}            # repository -> the entries of its last queue read, None when that read failed
         self.trees = dict(self.stored.queues)       # repository -> `store.QueueTree`: the queue as last read, kept across restarts
-        self.epic_snap = dict(self.stored.epics)    # reference of an epic -> `store.EpicEntry`: the snapshot lists and reports read
-        self.epic_where = {}            # reference of an epic -> (repository, the tracker's id of the epic)
-        self.epic_marks = {}            # reference of an epic -> the mark of its list entry at the last poll
-        self.epic_due = set()
-        self.epic_failed = {}           # reference of an epic -> when its last read failed           # references of the epics to read in full at the next pass
+        self.epic_snap = dict(self.stored.epics)    # reference of an epic -> `store.EpicEntry` as last shown: kept for `first_read` and `first_seen`, and until the tree holds the epic
+        self.epic_where = {}            # reference of an epic -> (repository, the tracker's id of the epic), from the poll's queue read
 
     # settings
 
@@ -533,8 +530,24 @@ class Daemon:
         return {**found, **{reference: entry for reference, entry in self.stored.references.items() if reference not in found}}
 
     def epics_stored(self):
-        """`{reference of an epic: store.EpicEntry}`: the snapshots of the epics read so far. Nothing is read."""
+        """`{reference of an epic: store.EpicEntry}`: the snapshots of the epics, derived from the queue trees; an epic the tree does not hold
+        (yet) keeps the entry the file had. Nothing is read."""
+        for reference, (repository, id) in self.epic_where.items():
+            tree = self.trees.get(repository)
+            node = tree.nodes.get(queue_tree.key(id)) if tree is not None else None
+            if node is not None and node.epic:
+                self.epic_snap[reference] = self.epic_entry(tree, node, id, self.epic_snap.get(reference))
         return dict(self.epic_snap)
+
+    def epic_entry(self, tree, node, id, before):
+        """The `store.EpicEntry` of the epic `node` of `tree`: its members as the tree holds them (a member the tree lacks is left out),
+        `first_read` and each `first_seen` kept from `before`, the time the tree's read."""
+        stamp = self.now().isoformat(timespec="seconds")
+        seen = before.members if before is not None else {}
+        numbers = [n for n in node.members if n in tree.nodes]
+        members = {n: store.Member(tree.nodes[n].state, tree.nodes[n].title, seen[n].first_seen if n in seen else stamp) for n in sorted(numbers)}
+        return store.EpicEntry(id, node.title, members, tuple(queue_tree.dependency_order(tree, numbers)), tree.read_at,
+                               before.first_read if before is not None else stamp)
 
     def listed(self):
         """`{reference: store.Listed}`: the tasks the lists and the epics showed, kept after they leave. Nothing is read."""
@@ -570,7 +583,8 @@ class Daemon:
         reference -> whether its version changed, and the references that have a version."""
         found = find(engine, create=True, queue=self.read_poll_queue(engine, repository))
         self.epics.update(found.groups)
-        self.note_epics(repository, found.marks)
+        for reference, (id, _) in found.marks.items():
+            self.epic_where[reference] = (repository, id)
         for reference, task in found.tasks.items():
             self.note_listed(reference, task)
         news, marked = {}, set()
@@ -600,27 +614,14 @@ class Daemon:
 
     # the epic snapshot
 
-    def note_epics(self, repository, marks):
-        """The epics the poll found: one first seen, or whose list mark changed, is read in full at the next pass."""
-        for reference, (id, mark) in marks.items():
-            self.epic_where[reference] = (repository, id)
-            if reference not in self.epic_snap or (reference in self.epic_marks and self.epic_marks[reference] != mark):
-                self.epic_due.add(reference)
-            self.epic_marks[reference] = mark
-
     def member_settled(self, reference, outcome):
-        """A step of a member that closes or delivers it was journalled ok: its epic is read at the next pass."""
+        """A step of a member that closes it was journalled ok: it closes in the tree, which its epic's snapshot follows."""
         decision = outcome.decision
         spec = run.STEPS.get(getattr(decision, "name", None))
-        if outcome.result != "ok" or spec is None or not (spec.closes_task or spec.delivers):
+        if outcome.result != "ok" or spec is None or not spec.closes_task:
             return
         repository, _, name = reference.partition("#")
-        if spec.closes_task:
-            self.close_in_tree(repository, name)
-        for epic, (where, _) in self.epic_where.items():
-            entry = self.epic_snap.get(epic)
-            if where == repository and entry is not None and name.isdigit() and int(name) in entry.members:
-                self.epic_due.add(epic)
+        self.close_in_tree(repository, name)
 
     def close_in_tree(self, repository, name):
         """The engine closed task `name`: its node closes in the tree of `repository`, and the tasks that became free are woken, with no read."""
@@ -639,48 +640,6 @@ class Daemon:
             return False
         node = tree.nodes.get(int(name))
         return node is not None and node.state == "open" and not node.epic and not node.outside and not queue_tree.free(tree, node.number)
-
-    def read_epics(self):
-        """Read in full the epics that are due: asked for, or not read for `daemon.epic_refresh` seconds. A read that fails keeps the
-        snapshot and is tried again at the next poll's time."""
-        if self.paused_until is not None:
-            return
-        now, changed = self.clock(), False
-        for reference, (repository, id) in list(self.epic_where.items()):
-            before = self.epic_snap.get(reference)
-            failed = self.epic_failed.get(reference)
-            if failed is not None and now < failed + self.value("daemon.poll_interval"):
-                continue
-            if reference not in self.epic_due and before is not None and now < before.read_at + self.value("daemon.epic_refresh"):
-                continue
-            engine = self.engine(repository)
-            if engine is None:
-                continue
-            try:
-                self.epic_snap[reference] = self.read_epic(engine, id, before, now)
-            except Exception as error:      # a tracker may fail in any way: the snapshot stays
-                self.epic_failed[reference] = now
-                self.log(f"engine: {reference}: the epic was not read: {error}")
-                continue
-            self.epic_failed.pop(reference, None)
-            self.epic_due.discard(reference)
-            changed = True
-        if changed:
-            self.save_facts()
-
-    def read_epic(self, engine, id, before, now):
-        tracker, stamp = engine.tracker, self.now().isoformat(timespec="seconds")
-        epic = tracker.epic(id)
-        numbers = tracker.epic_tasks(id)
-        tasks = {number: tracker.task(number) for number in numbers}
-        for number, task in tasks.items():
-            if (reference := works_on.member_text(engine, number)) is not None:
-                self.note_listed(reference, task)
-        seen = before.members if before is not None else {}
-        members = {number: store.Member(task.state, task.title, seen[number].first_seen if number in seen else stamp)
-                   for number, task in sorted(tasks.items())}
-        return store.EpicEntry(id, epic.title, members, tuple(works_on.dependency_order(tracker, numbers)), now,
-                               before.first_read if before is not None else stamp)
 
     # the queue tree
 
@@ -1149,7 +1108,6 @@ class Daemon:
             self.harvest()
             if not self.dispatch():
                 break
-        self.read_epics()
         self.update_code()
         self.notify_owner()
 

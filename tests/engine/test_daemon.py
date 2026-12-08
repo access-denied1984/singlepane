@@ -1112,6 +1112,30 @@ def test_epic_snapshot_counts(machine):
     assert entry.members[11].state == "closed" and entry.members[13].state == "open" and entry.order == tuple(range(11, 18))
 
 
+def test_epic_entry_from_tree(machine):
+    found = with_epic(machine)
+    found.tick()
+    first = snapshot(found)
+    closed, _ = queue_tree.closed(found.trees[REPOSITORY], 13)
+    found.trees[REPOSITORY] = closed                        # the tree moved: nothing is read, the entry follows it
+    entry = snapshot(found)
+    assert entry.progress() == "done 3, all 7" and entry.members[13].state == "closed"
+    assert entry.order == tuple(range(11, 18)) and entry.read_at == found.trees[REPOSITORY].read_at
+    assert entry.first_read == first.first_read and entry.members[13].first_seen == first.members[13].first_seen
+
+
+def test_no_epic_reads_outside_the_tree(machine):
+    found = with_epic(machine)
+    asked = []
+    original = machine.tracker.epic_members
+    machine.tracker.epic_members = lambda id: asked.append(("epic_members", id)) or original(id)
+    found.tick()
+    machine.time += 1800
+    found.tick()
+    assert [call for call in asked if call[0] == "epic_members"]
+    assert not hasattr(found, "read_epics") and not hasattr(found, "epic_due")
+
+
 def close_by(machine, found, number, step):
     """The engine's step `step` of member `number` closes it (or delivers it) and is journalled ok."""
     def behave(engine, ref):
@@ -1131,13 +1155,12 @@ def test_member_closing_after_first_poll(machine):
     machine.tracker.add(15, "ready", "closed")              # closed by hand
     machine.time += 120
     found.tick()
-    assert snapshot(found).progress() == "done 2, all 7"    # not looked at before the next epic_refresh
-    machine.time += 1800
-    found.tick()
-    assert snapshot(found).progress() == "done 3, all 7"
+    assert snapshot(found).progress() == "done 3, all 7"    # the poll's members read shows it
     close_by(machine, found, 16, "close task")              # the engine's own step: seen at once
     assert snapshot(found).progress() == "done 4, all 7"
-    close_by(machine, found, 17, "merge locally")           # delivered: seen at once
+    close_by(machine, found, 17, "merge locally")           # delivered: the tracker closes it, the next poll shows it
+    machine.time += 120
+    found.tick()
     assert snapshot(found).progress() == "done 5, all 7"
 
 
@@ -1217,8 +1240,8 @@ def snapshot_of_nothing():
     return daemon.store.EpicEntry("1", "t", {}, (), 1.0, "2026-12-04T12:00:00")
 
 
-def test_the_shipped_epic_refresh_is_half_an_hour(machine):
-    assert machine.daemon().value("daemon.epic_refresh") == 1800
+def test_the_shipped_queue_refresh_is_half_an_hour(machine):
+    assert machine.daemon().value("daemon.queue_refresh") == 1800
 
 
 # ---- the listed tasks (store.Listed)
