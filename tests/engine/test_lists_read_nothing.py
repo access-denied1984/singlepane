@@ -82,6 +82,34 @@ def test_a_reference_with_no_stored_read_shows_not_read_yet(machine):
     assert [(row.reference, row.step) for row in rows] == [(f"{REPOSITORY}#7", "not read yet")]
 
 
+def titled_rows(machine, listed=None, node=None):
+    """The rows of a begun task 7 with no stored facts, the store holding the title `listed` in the task list and `node` in the queue tree."""
+    machine.journal(7).append({"started": "worker", "handle": "a", "source": "engine"})
+    tasks = {} if listed is None else {f"{REPOSITORY}#7": store.Listed(listed, (), "", "", "")}
+    queues = {} if node is None else {REPOSITORY: store.QueueTree((7,), {7: store.Node(7, node, "open", (), "", 0, 0, ())}, 0)}
+    store.save(machine.state, store.Stored(tasks=tasks, queues=queues))
+    found = machine.daemon()
+    return daemon.task_rows(found.loaded, found.engines(), machine.state, found.facts())
+
+
+def test_title_from_listed(machine):
+    (row,) = titled_rows(machine, listed="from the list", node="from the tree")
+    assert (row.title, row.step) == ("from the list", "")
+    assert "  step: -" in daemon.render_tasks([row])
+
+
+@pytest.mark.parametrize("listed", [None, ""])
+def test_title_from_tree(machine, listed):
+    (row,) = titled_rows(machine, listed=listed, node="from the tree")
+    assert (row.title, row.step) == ("from the tree", "")
+
+
+@pytest.mark.parametrize("listed, node", [(None, None), ("", "")])
+def test_not_read_only_without_any_title(machine, listed, node):
+    (row,) = titled_rows(machine, listed=listed, node=node)
+    assert (row.title, row.step) == ("7", store.NOT_READ)
+
+
 def test_a_closed_task_is_dropped_from_the_store_alone(machine):
     found, calls = seeded(machine)
     known = found.known[f"{REPOSITORY}#1"]
