@@ -783,6 +783,16 @@ class Author(LocalCase):
         self.assertEqual(git(self.repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", self.merges()[0]),
                          "bot <bot@localhost>|bot <bot@localhost>")
 
+    def test_the_commit_author_wins_over_the_git_identity_of_the_environment(self):
+        import dataclasses
+        self.project = dataclasses.replace(self.project, commit_author="bot <bot@localhost>")
+        self.finish_work()
+        names = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+        with mock.patch.dict(os.environ, {name: "other@localhost" for name in names}):
+            self.assertEqual(self.deliver(), "MERGED")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", self.merges()[0]),
+                         "bot <bot@localhost>|bot <bot@localhost>")
+
     def test_the_remote_of_the_project_is_empty_by_default_and_a_local_delivery_never_touches_one(self):
         self.assertEqual(self.project.remote, "")
         self.finish_work()

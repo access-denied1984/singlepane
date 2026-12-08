@@ -417,7 +417,8 @@ def merge_locked(project, s, head, title, reference):
     if branch != target:
         return "wait", say("ld_wrong_branch", branch=branch or say("ld_detached"), target=target)
     before = git(repo, "rev-parse", target)
-    env = {**os.environ, **({"TZ": "UTC"} if project.utc else {})}
+    from . import group_delivery
+    env = group_delivery.env_of(author_of(project), project.utc)     # GIT_AUTHOR_* in the environment beat `-c user.*`
     merge = subprocess.run(["git", "-C", str(repo), *identity_args(project), "merge", "--no-ff", "-m",
                             f"Merge {reference}: {title}", head], capture_output=True, text=True, env=env)
     if merge.returncode == 0:
