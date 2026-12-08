@@ -1904,3 +1904,50 @@ def test_slow_poll_logged(machine):
     machine.time += 1000
     found.tick()
     assert len([text for text in logged if "poll took" in text]) == 1     # a quick poll says nothing
+
+
+# ---- a restart keeps the facts of the tasks whose list row did not change
+
+def restarted_world(machine, count=3):
+    """A daemon that read `count` queued tasks and saved its facts, and a new one over that file with an empty tracker call list."""
+    machine.tracker = tracker = TreeTracker()
+    for number in range(1, count + 1):
+        tracker.add(number)
+    tracker.queued = list(range(1, count + 1))
+    machine.set("[queue]\nparallel = 5\n[daemon]\npoll_interval = 60\nquiet_poll_interval = 300\n")
+    first = machine.daemon()
+    first.tick()
+    machine.time += 61
+    first.tick()
+    assert all(first.known[f"{REPOSITORY}#{n}"].facts is not None for n in tracker.queued)
+    first.save_facts()
+    tracker.calls.clear()
+    machine.time += 1000                                    # long after every read: the quiet interval is over
+    return tracker, machine.daemon()
+
+
+def task_reads(tracker):
+    return [call for call in tracker.calls if call[0] in ("task", "blockers")]
+
+
+def test_restart_reads_no_unchanged_task(machine):
+    tracker, again = restarted_world(machine)
+    again.tick()
+    assert task_reads(tracker) == []
+    assert all(again.known[f"{REPOSITORY}#{n}"].facts is not None for n in (1, 2, 3))
+
+
+def test_restart_reads_a_changed_row(machine):
+    tracker, again = restarted_world(machine)
+    tracker.add(2, updated="later")
+    again.tick()
+    assert {call[1] for call in task_reads(tracker)} == {2}
+
+
+def test_restart_reads_tasks_waiting_on_checks(machine):
+    tracker, again = restarted_world(machine)
+    reference = f"{REPOSITORY}#2"
+    stored = again.stored.references[reference]
+    again.stored.references[reference] = replace(stored, facts=replace(stored.facts, checks="pending"))
+    again.tick()
+    assert {call[1] for call in task_reads(tracker)} == {2}
