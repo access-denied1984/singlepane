@@ -5,7 +5,7 @@ import re
 import pytest
 
 from singlepane.engine import run
-from tests.engine.golden import corpus, oracle, scenarios, scenarios_pr, scenarios_task, world
+from tests.engine.golden import corpus, oracle, scenarios, scenarios_local, scenarios_pr, scenarios_task, world
 from tests.engine.golden.project import project
 from tests.engine.golden.scenarios import Move, Scenario, normalise, play
 
@@ -16,6 +16,8 @@ NAMES = [
     "conflict-limit-more", "conflict-limit-stop", "conflict-worker-limit", "retarget-after-blocker-merged", "redo-base-moved",
     "split-yes", "split-no", "blocked-then-free", "closed-by-hand", "owner-no", "owner-stop", "owner-retry",
     "crash-after-role-start", "crash-merge-started", "epic-member-skips-statuses", "threads-hold-merge"]
+
+LOCAL_NAMES = ["usual", "checks-changed", "merge-behind", "merge-changed", "checkout-busy-then-free", "owner-no", "reviewer-limit-more", "base-conflict"]
 
 
 PR_NAMES = {
@@ -88,6 +90,45 @@ def test_every_started_has_a_result_or_a_crash_scenario():
         assert name.startswith("crash") or all(step in done for step in started), name
 
 
+def test_the_scenarios_of_task_local_are_the_ones_the_card_names():
+    assert [s.name for s in scenarios_local.SCENARIOS] == LOCAL_NAMES
+    assert all(s.workflow == "task local" and 8 <= len(s.moves) <= 24 for s in scenarios_local.SCENARIOS)
+
+
+@pytest.mark.parametrize("name", LOCAL_NAMES)
+def test_every_task_local_scenario_replays_to_its_committed_journal(name):
+    scenario = next(s for s in scenarios_local.SCENARIOS if s.name == name)
+    assert committed(name, "task local"), f"{name}: no committed journal"
+    assert project(play(scenario)) == project(committed(name, "task local"))
+
+
+def test_every_route_of_the_frozen_task_local_workflow_occurs():
+    """The routes, not every option of an ask: eight scenarios name what `task local` adds (the answers to the limits are those of `task`)."""
+    entries = [e for name in LOCAL_NAMES for e in committed(name, "task local")]
+    for key in oracle.workflow("task local").on:
+        if key.startswith("base conflict"):
+            continue
+        step, _, result = key.partition(": ")
+        assert any(e.get("asked") == key or (e.get("step") == step and e.get("result") == result) for e in entries), key
+
+
+def test_every_started_of_task_local_has_a_result():
+    for name in LOCAL_NAMES:
+        entries = committed(name, "task local")
+        started = [e["started"] for e in entries if "started" in e]
+        done = {e["step"] for e in entries if "step" in e} | {e["aborted"] for e in entries if "aborted" in e}
+        assert all(step in done for step in started), name
+
+
+def test_every_fake_method_a_task_local_scenario_calls_has_a_line_in_recordings():
+    text = (HERE / "RECORDINGS.md").read_text()
+    called = set()
+    for scenario in scenarios_local.SCENARIOS:
+        called |= world.calls_of(scenario)
+    assert {"Git.prepare_merge", "Git.apply_merge", "Git.main_checkout", "Git.checkout_busy", "Command.start"} <= called
+    assert [name for name in sorted(called) if f"`{name}`" not in text] == []
+
+
 def test_the_scenarios_of_the_pr_workflows_and_mention_are_the_ones_the_card_names():
     found = {}
     for scenario in scenarios_pr.SCENARIOS:
@@ -143,7 +184,7 @@ def test_every_fake_method_a_scenario_calls_has_a_line_in_recordings():
 
 def test_the_source_of_the_journals_is_a_commit_per_workflow():
     lines = (corpus.JOURNALS / "SOURCE").read_text().splitlines()
-    for workflow in ("task", "pr review", "pr comments", "mention"):
+    for workflow in ("task", "task local", "pr review", "pr comments", "mention"):
         assert any(re.fullmatch(workflow + r" [0-9a-f]{40}", line) for line in lines), workflow
 
 
