@@ -258,6 +258,17 @@ class GitHubTracker:
             made.append(have[task["title"]])
         return made
 
+    def _me(self):
+        login = (self.http.get("/user") or {}).get("login")
+        if not login:
+            raise GitHubError("GitHub: /user has no login", reason="invalid")
+        return login
+
+    def find_marked(self, marker):
+        """The numbers of the issues (open or closed, no PR) created by the engine's account whose body holds `marker`."""
+        rows = self.http.pages(f"/repos/{self.repo}/issues", {"creator": self._me(), "state": "all"})
+        return [row["number"] for row in rows if "pull_request" not in row and marker in (row.get("body") or "")]
+
     def mentions(self, me, since):
         """The comments (of issues and PRs, then of PR diffs) changed since `since` that name `@me`, not mine and not a bot's."""
         found = []

@@ -1047,3 +1047,58 @@ def test_github_blocking():
     rows = [{"number": 170, "state": "open", "repository_url": f"{API}/repos/{REPO}"}, {"number": 171, "state": "closed"}]
     tracker, _, _ = make({("GET", url("/issues/162/dependencies/blocking?per_page=100")): (200, rows)})
     assert tracker.blocking(162) == [170]
+
+
+# ---- find_marked: recorded in access-denied1984/harness-sandbox (fixtures/github/issues_by_creator.json)
+
+LISTED = json.loads((FIXTURES / "issues_by_creator.json").read_text())
+LIST_URL = f"{API}/repos/{SANDBOX}/issues?creator={LISTED['calls'][0]['url'].split('creator=')[1]}"
+FIRST, SECOND = (c["url"] for c in LISTED["calls"])
+
+
+def marked_tracker(routes):
+    """A tracker whose fetch answers `routes` (url -> (status, body, link header or None)); `/user` is the recorded one."""
+    seen = []
+
+    def fetch(method, url, headers, body):
+        seen.append(url)
+        status, payload, link = routes.get(url, (404, {"message": f"not recorded: {url}"}, None)) if url != f"{API}/user" else (200, fixture("user"), None)
+        return status, ({"link": link} if link else {}), json.dumps(payload).encode()
+
+    return github.GitHubTracker(SANDBOX, Transport(lambda: "t0ken", fetch), {}, "status/"), seen
+
+
+def listed_routes():
+    first, second = LISTED["calls"]
+    return {first["url"]: (200, first["body"], first["headers"]["link"]), second["url"]: (200, second["body"], None)}
+
+
+def test_find_marked_matches_body():
+    tracker, seen = marked_tracker(listed_routes())
+    assert tracker.find_marked(LISTED["marker"]) == [LISTED["marker_issue"]]
+    assert FIRST in seen and "creator=access-denied1984&state=all&per_page=100" in FIRST
+
+
+def test_find_marked_skips_pull_requests():
+    pull = next(row for row in LISTED["calls"][1]["body"] if "pull_request" in row)
+    routes = listed_routes()
+    routes[SECOND] = (200, [{**pull, "body": f"holds {LISTED['marker']}"}], None)
+    tracker, _ = marked_tracker(routes)
+    assert tracker.find_marked(LISTED["marker"]) == [LISTED["marker_issue"]]
+
+
+def test_all_pages_read():
+    routes = listed_routes()
+    other = next(row for row in LISTED["calls"][1]["body"] if "pull_request" not in row)
+    routes[SECOND] = (200, [{**other, "body": f"also {LISTED['marker']}"}], None)
+    tracker, seen = marked_tracker(routes)
+    assert tracker.find_marked(LISTED["marker"]) == [LISTED["marker_issue"], other["number"]] and SECOND in seen
+
+
+def test_failed_page_raises():
+    from singlepane.ports.tracker import TrackerError
+    routes = listed_routes()
+    routes[SECOND] = (502, {"message": "Bad Gateway"}, None)
+    tracker, _ = marked_tracker(routes)
+    with pytest.raises(TrackerError):
+        tracker.find_marked(LISTED["marker"])
