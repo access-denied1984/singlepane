@@ -45,7 +45,6 @@ UNEXPOSED = {
     "subject": "an object (the task or the epic the reference works on)",
     "mention": "an object (the comment a mention reference is about)",
     "threads": "a tuple of thread objects; the fact `threads` is its digest",
-    "members_open": "a tuple of numbers of an epic's open tasks; no list<int> type",
     "members_in": "a tuple of numbers of the tasks delivered into an epic's branch; no list<int> type",
     "members_pending": "a tuple of numbers; the fact `members_not_ready` is its scalar projection",
     "wait_note": "free text that explains a wait on the row, not a value a condition decides on",
@@ -63,6 +62,17 @@ def fact(name: str) -> Fact | None:
 
 def _live(name, type, reads=None, **fields):
     register(Fact(name=name, type=type, read=reads or (lambda facts: getattr(facts, name)), **fields))
+
+
+def _sections(body):
+    """The `## ` headings of a body in order, the text after `## ` stripped; a fenced code block holds none."""
+    found, fenced = [], False
+    for line in (body or "").splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and line.startswith("## "):
+            found.append(line[3:].strip())
+    return found
 
 
 _POLL, _DECISION = "per_poll", "per_decision"
@@ -90,6 +100,9 @@ _live("epic", "string", nullable=True, ports=("tracker.epic_of",), cost=Cost(1, 
 _live("in_epic_branch", "bool")                                                                                 # works_on.py:92: wanted == the epic branch
 _live("epic_branch_ready", "bool", ports=("git.branch_head",), cost=Cost(1, _POLL))                             # works_on.py:92
 _live("earlier_members_pending", "bool", ports=("tracker.epic_tasks", "tracker.blockers"), cost=Cost(2, _POLL)) # works_on.py:92
+_live("labels", "list<string>", lambda facts: list(facts.subject.labels) if facts.subject is not None else [])      # the subject's labels: no request
+_live("sections", "list<string>", lambda facts: _sections(facts.subject.body if facts.subject is not None else ""))
+_live("members_open", "int", lambda facts: len(facts.members_open))
 _live("members_not_ready", "bool", lambda facts: facts.members_not_ready)
 _live("checks_pending", "bool", lambda facts: facts.checks_pending)
 _live("needs_work", "bool", lambda facts: bool(facts.needs_work), ports=("host.threads",), cost=Cost(1, _DECISION))   # works_on.py:97,236

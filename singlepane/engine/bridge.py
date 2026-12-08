@@ -474,7 +474,8 @@ def _task(found):
 
 
 def _epic(found):
-    return Epic(found["id"], found["title"], found["state"], found["status"], found.get("url", ""), found.get("body", ""), found.get("updated", ""))
+    return Epic(found["id"], found["title"], found["state"], found["status"], found.get("url", ""), found.get("body", ""), found.get("updated", ""),
+                tuple(found.get("labels", ())))
 
 
 def _entry(found):

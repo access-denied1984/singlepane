@@ -473,3 +473,12 @@ def test_bridge_epic_members_round_trip(setup):
     tracker.close(2, "completed")
     assert [(one.number, one.state) for one in tracker.epic_members("E1")] == [(1, "open"), (2, "closed")]     # closed members are kept
     assert tracker.epic_members("nope") == []
+
+
+def test_bridge_epic_keeps_labels(setup):
+    data = json.loads(setup.data.read_text())
+    data["epics"][0]["labels"] = ["qa", "status/queue"]
+    setup.data.write_text(json.dumps(data))
+    tracker = tracker_of(setup)
+    assert tracker.epic("E1").labels == ("qa", "status/queue")
+    assert [entry.epic.labels for entry in tracker.queue() if entry.kind == "epic"] == [("qa", "status/queue")]

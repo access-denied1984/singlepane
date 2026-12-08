@@ -39,7 +39,7 @@ function epic(data, id) {
 
 const view = (one, keys) => Object.fromEntries(keys.filter((key) => key in one).map((key) => [key, one[key]]));
 const TASK = ["number", "title", "state", "status", "url", "body", "updated", "labels", "created", "open_blockers", "blockers_total", "subtasks"];
-const EPIC = ["id", "title", "state", "status", "url", "body", "updated"];
+const EPIC = ["id", "title", "state", "status", "url", "body", "updated", "labels"];
 const statusOf = (event) => (config.repository_settings.statuses || {})[event];
 
 function setStatus(one, status) {

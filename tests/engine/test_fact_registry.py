@@ -1,9 +1,9 @@
 import dataclasses
 from dataclasses import replace
 
-from singlepane.engine import per, ports, settings_view
+from singlepane.engine import cel, interpret, per, ports, settings_view
 from singlepane.engine.fact_registry import FACTS, UNEXPOSED, Cost, Fact, PerKind, fact, register
-from singlepane.engine.ports import Facts, Task
+from singlepane.engine.ports import Epic, Facts, Task
 
 SOURCES = ("tracker", "host", "git")
 PORTS = {"tracker": ports.Tracker, "host": ports.CodeHost, "git": ports.Git}
@@ -22,7 +22,7 @@ def test_every_facts_attribute_is_registered_or_unexposed():
     assert not missing
     assert not set(FACTS) & (set(UNEXPOSED) - {"threads"})
     assert all(reason for reason in UNEXPOSED.values())
-    assert set(UNEXPOSED) == {"task", "subject", "mention", "threads", "members_open", "members_in", "members_pending",
+    assert set(UNEXPOSED) == {"task", "subject", "mention", "threads", "members_in", "members_pending",
                               "wait_note", "blocked"}
     assert FACTS["threads"].type == "string"
 
@@ -87,3 +87,33 @@ def test_register_and_lookup():
         assert fact("zz_probe") is probe
     finally:
         del FACTS["zz_probe"]
+
+
+def test_labels_of_task():
+    task = Task(number=1, title="t", state="open", status=None, labels=("bug", "qa"))
+    assert FACTS["labels"].type == "list<string>" and FACTS["labels"].read(facts(task=task, subject=task)) == ["bug", "qa"]
+
+
+def test_labels_of_epic_from_row():
+    epic = Epic("E1", "e", "open", None, labels=("qa",))
+    assert FACTS["labels"].read(facts(task=None, subject=epic)) == ["qa"]
+
+
+def test_sections_in_order_ignoring_code_fences():
+    task = Task(number=1, title="t", state="open", status=None, body="## Why\n```\n## not\n```\n##  QA \n### sub\n")
+    assert FACTS["sections"].type == "list<string>" and FACTS["sections"].read(facts(task=task, subject=task)) == ["Why", "QA"]
+    epic = Epic("E1", "e", "open", None, body="## Plan\n")
+    assert FACTS["sections"].read(facts(task=None, subject=epic)) == ["Plan"]
+
+
+def test_members_open_counts():
+    assert FACTS["members_open"].type == "int" and FACTS["members_open"].read(facts(members_open=(4, 5, 6))) == 3
+
+
+def test_condition_reads_labels():
+    task = Task(number=1, title="t", state="open", status=None, labels=("qa",))
+    assert cel.evaluate(cel.parse("'qa' in labels"), interpret.Env(facts(task=task, subject=task))) is True
+
+
+def test_unexposed_has_no_members_open():
+    assert "members_open" not in UNEXPOSED and "members_open" in FACTS

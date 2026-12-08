@@ -1047,3 +1047,8 @@ def test_github_blocking():
     rows = [{"number": 170, "state": "open", "repository_url": f"{API}/repos/{REPO}"}, {"number": 171, "state": "closed"}]
     tracker, _, _ = make({("GET", url("/issues/162/dependencies/blocking?per_page=100")): (200, rows)})
     assert tracker.blocking(162) == [170]
+
+
+def test_epic_of_task_keeps_the_labels():
+    task = github.task_of(issue(9, ["qa", "status/ready"]), 9, "status/")
+    assert github.epic_of_task(task).labels == ("qa", "status/ready")
