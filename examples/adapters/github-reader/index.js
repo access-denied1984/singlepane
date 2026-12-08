@@ -55,7 +55,7 @@ const tracker = {
   epic_of: async () => null,
   mentions: async () => [],
   mention: async () => null,
-  set_status: refuse, add_blocker: refuse, close: refuse, set_epic_status: refuse, close_epic: refuse, split: refuse,
+  set_status: refuse, add_blocker: refuse, close: refuse, set_epic_status: refuse, close_epic: refuse, split: refuse, create_task: refuse, attach: refuse,
 };
 
 const host = {

@@ -214,7 +214,6 @@ class ForgejoTracker:
         """The tasks as children of `number`: each has the parent line in its body and the edge "`number` depends on it". A
         child with the title of a task (among `number`'s dependencies, or an issue whose line names `number`) is taken as made;
         what it lacks (the line, the edge) is added, and each write is read back, so a cut-off call is completed by the next."""
-        owner, name = self.repo.split("/", 1)
         line = self._line_for(number)
         made = []
         for task in tasks:
@@ -226,19 +225,47 @@ class ForgejoTracker:
                 child = found[0]
             else:
                 body = task.get("body", "")
-                child, _ = self.http.send("POST", self._path("/issues"), {"title": title, "body": f"{line}\n\n{body}" if body else line})
-            child_number = child["number"]
-            if self._parent(child) != number:
-                body = child.get("body") or ""
-                self.http.send("PATCH", self._path(f"/issues/{child_number}"), {"body": f"{line}\n\n{body}" if body else line})
-                if self._parent(self._issue(child_number)) != number:
-                    raise TrackerError(f"Forgejo: #{child_number} was edited but does not name #{number} as its parent")
-            if child_number not in {row["number"] for row in deps}:
-                self.http.send("POST", self._path(f"/issues/{number}/dependencies"), {"owner": owner, "repo": name, "index": child_number})
-                if child_number not in {row["number"] for row in self._list(f"/issues/{number}/dependencies")}:
-                    raise TrackerError(f"Forgejo: the dependency of #{number} on #{child_number} was accepted but is not there")
-            made.append(child_number)
+                child = self._create(title, f"{line}\n\n{body}" if body else line)
+            self._link(number, child, deps)
+            made.append(child["number"])
         return made
+
+    def _create(self, title, body):
+        row, _ = self.http.send("POST", self._path("/issues"), {"title": title, "body": body})
+        return row
+
+    def create_task(self, title, body):
+        return self._create(title, body)["number"]
+
+    def attach(self, parent, child):
+        """The parent line and the edge `split` writes, for an issue that exists; False when it has both. An issue is not
+        taken from another parent."""
+        if parent == child:
+            raise TrackerError(f"Forgejo: #{child} cannot be its own sub-task")
+        self._issue(parent)         # a parent that cannot be read is written nowhere
+        deps = self._list(f"/issues/{parent}/dependencies")
+        row = self._issue(child)
+        if self._parent(row) not in (None, parent):
+            raise TrackerError(f"Forgejo: #{child} is a sub-task of #{self._parent(row)} already")
+        return self._link(parent, row, deps)
+
+    def _link(self, number, child, deps):
+        """Add what `child` (an issue row) lacks to be a child of `number`, whose dependencies are `deps`: the parent line, the
+        edge. Each write is read back. Whether anything was written."""
+        owner, name = self.repo.split("/", 1)
+        child_number, wrote = child["number"], False
+        if self._parent(child) != number:
+            line, body = self._line_for(number), child.get("body") or ""
+            self.http.send("PATCH", self._path(f"/issues/{child_number}"), {"body": f"{line}\n\n{body}" if body else line})
+            if self._parent(self._issue(child_number)) != number:
+                raise TrackerError(f"Forgejo: #{child_number} was edited but does not name #{number} as its parent")
+            wrote = True
+        if child_number not in {row["number"] for row in deps}:
+            self.http.send("POST", self._path(f"/issues/{number}/dependencies"), {"owner": owner, "repo": name, "index": child_number})
+            if child_number not in {row["number"] for row in self._list(f"/issues/{number}/dependencies")}:
+                raise TrackerError(f"Forgejo: the dependency of #{number} on #{child_number} was accepted but is not there")
+            wrote = True
+        return wrote
 
     def find_marked(self, marker):
         """The numbers of the issues (open or closed, no PR) created by the engine's account whose body holds `marker` (the server leaves PRs out: `type=issues`)."""
