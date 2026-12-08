@@ -66,3 +66,35 @@ def test_a_bad_listed_entry_is_dropped_alone(tmp_path):
     lines = []
     stored = store.load(tmp_path, log=lines.append)
     assert list(stored.tasks) == ["a#1"] and len(lines) == 1
+
+
+def tree(**more):
+    nodes = {1: store.Node(1, "epic", "open", ("queue",), "2026-12-01T00:00:00Z", 0, 0, (), (2, 3)),
+             2: store.Node(2, "first", "open", (), "2026-12-02T00:00:00Z", 1, 1, (4,)),
+             3: store.Node(3, "second", "closed", ("bug",), "2026-12-03T00:00:00Z", None, None, None),
+             4: store.Node(4, "elsewhere", "open", (), "2026-12-04T00:00:00Z", 0, 0, (), (), True)}
+    return store.QueueTree(**{"entries": (1,), "nodes": nodes, "read_at": 7.5, **more})
+
+
+def test_tree_round_trip(tmp_path):
+    queues = {"acme/app": tree(), "acme/other": store.QueueTree((), {}, 0)}
+    store.save(tmp_path, store.Stored(queues=queues))
+    assert "queues" in json.loads(store.path_of(tmp_path).read_text())
+    assert store.load(tmp_path).queues == queues
+    assert store.decode_tree(store.encode_tree(tree())) == tree()
+
+
+def test_file_without_queues_loads_empty(tmp_path):
+    put(tmp_path, json.dumps({"version": 2, "references": {}, "epics": {}, "tasks": {}}))
+    assert store.load(tmp_path).queues == {}
+
+
+def test_bad_tree_drops_only_its_repository(tmp_path):
+    bad = store.encode_tree(tree())
+    del bad["nodes"]["2"]["title"]
+    put(tmp_path, json.dumps({"version": 2, "references": {"a#1": {"facts": None, "pr": None, "read_at": 3}},
+                              "queues": {"acme/app": store.encode_tree(tree()), "acme/bad": bad}}))
+    lines = []
+    stored = store.load(tmp_path, log=lines.append)
+    assert list(stored.queues) == ["acme/app"] and list(stored.references) == ["a#1"]
+    assert len(lines) == 1 and "acme/bad" in lines[0]
