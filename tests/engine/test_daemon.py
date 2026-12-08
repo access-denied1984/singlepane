@@ -12,6 +12,7 @@ import sys
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,7 +23,7 @@ from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decisions import End, Wait, Step
 from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
-from singlepane.engine.ports import Facts, Task
+from singlepane.engine.ports import Facts, QueueEntry, Task
 from singlepane.engine.run import Outcome
 
 REPOSITORY = "demo"
@@ -1119,6 +1120,14 @@ def test_epic_snapshot_counts(machine):
     entry = snapshot(found)
     assert entry.progress() == "done 2, all 7" and entry.id == "10" and entry.title == "task 10"
     assert entry.members[11].state == "closed" and entry.members[13].state == "open" and entry.order == tuple(range(11, 18))
+
+
+def test_a_task_row_taken_as_an_epic_keeps_the_labels(machine):
+    found = with_epic(machine)
+    task = Task(10, "task 10", "open", "queue", labels=("qa",), subtasks=1)
+    engine = SimpleNamespace(tracker=SimpleNamespace(epic_members=lambda id: []))
+    entries, _ = found.queue_entries(engine, [QueueEntry("task", task=task)], None)
+    assert entries[0].epic.labels == ("qa",)
 
 
 def test_epic_entry_from_tree(machine):

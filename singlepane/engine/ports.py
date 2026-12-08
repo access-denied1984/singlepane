@@ -55,6 +55,7 @@ class Epic:
     url: str = ""
     body: str = ""              # the epic's text
     updated: str = ""           # the tracker's last-change mark of the epic, as the list of the queue gives it ("" when it has none)
+    labels: tuple = ()          # all the label names of the epic
 
 
 @dataclass(frozen=True)
