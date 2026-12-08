@@ -202,9 +202,9 @@ def load(tmp_path, text, workflow="task"):
 
 def build(tmp_path, workflow="task"):
     """The fakes of a scenario of `workflow`: the world of `task` and `task local` here, the worlds of the other workflows in `world_pr.py`."""
-    if workflow == "epic local":
+    if workflow in ("epic local", "epic"):
         from tests.engine.golden import world_epic
-        return world_epic.Fakes(tmp_path)
+        return world_epic.Fakes(tmp_path, workflow)
     if workflow in ("task", "task local"):
         return Fakes(tmp_path, workflow)
     from tests.engine.golden import world_pr
