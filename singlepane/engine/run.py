@@ -1151,7 +1151,12 @@ def feature_files(folder, patterns):
         if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
             errors.append(f"{pattern}: a feature path stays inside the worktree")
             continue
-        for file in sorted(Path(folder).glob(pattern)):
+        try:
+            matches = sorted(Path(folder).glob(pattern))
+        except ValueError as error:
+            errors.append(f"{pattern}: not a usable pattern: {error}")
+            continue
+        for file in matches:
             name = file.relative_to(folder).as_posix()
             if not file.is_file():
                 continue

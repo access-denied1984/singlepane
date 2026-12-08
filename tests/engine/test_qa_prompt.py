@@ -172,3 +172,10 @@ def test_the_listed_role_is_started_with_the_part(tmp_path):
     worker, reviewer = agent.started
     assert "Scenarios to walk:" in reviewer["prompt"] and "# from body\nScenario: body walk" in reviewer["prompt"]
     assert "Scenarios to walk:" not in worker["prompt"] and "Preview:" not in worker["prompt"]
+
+
+def test_a_feature_path_that_glob_refuses_is_an_error(tmp_path):
+    (tmp_path / "work").mkdir()
+    selection = run.qa_selection(context(tmp_path, LISTED + 'feature_paths = ["."]\n'), "reviewer", tmp_path / "work")
+    assert any(error.startswith(".: ") for error in selection.errors)
+    assert [s.name for s in selection.scenarios] == ["body walk"]
