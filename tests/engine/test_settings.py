@@ -283,6 +283,15 @@ def test_the_old_per_head_is_refused_with_the_key_that_replaces_it(home):
         home.load()
 
 
+def test_epic_refresh_key_moved(home):
+    home.machine_layer("[daemon]\nepic_refresh = 600\n")
+    with pytest.raises(settings.SettingsError, match=r"epic_refresh moved to daemon\.queue_refresh"):
+        home.load()
+    assert settings.moved("daemon.epic_refresh") == "daemon.queue_refresh"
+    home.machine_layer("[daemon]\nqueue_refresh = 600\n")
+    assert home.load().value("daemon.queue_refresh") == 600
+
+
 def test_per_names_a_fact_of_per_and_a_role_first_under_threads(home):
     home.repository_layer('[workflows.task.per]\nbogus = ["worker"]\n')
     with pytest.raises(settings.SettingsError, match="per.bogus is not a fact"):

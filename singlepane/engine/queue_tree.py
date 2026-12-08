@@ -110,7 +110,7 @@ def closed(tree, number):
     return after, sorted(n for n in nodes if free(after, n) and not free(tree, n))
 
 
-def _dependency_order(tree, members):
+def dependency_order(tree, members):
     """`members` with each after the members that block it, ties by number; a cycle's tasks are left out."""
     blocking = {n: {b for b in tree.nodes[n].blockers or () if b in members} for n in members}
     ordered = []
@@ -133,9 +133,9 @@ def ordered(tree):
             numbers.append(None)
             continue
         open_members = [m for m in node.members if m in tree.nodes and tree.nodes[m].state == "open"]
-        epics[str(number)] = _dependency_order(tree, open_members)
+        epics[str(number)] = dependency_order(tree, open_members)
         numbers += [n for n in epics[str(number)] if n not in numbers]
-    done = _dependency_order(tree, plain)
+    done = dependency_order(tree, plain)
     done += [n for n in plain if n not in done]
     for slot, number in zip(slots, done):
         numbers[slot] = number

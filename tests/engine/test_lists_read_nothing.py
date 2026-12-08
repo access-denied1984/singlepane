@@ -270,7 +270,8 @@ def test_row_epic_not_read(machine):
     from tests.engine.test_daemon import with_epic
     found = with_epic(machine)
     found.tick()
-    found.epic_snap.clear()                                 # the epic is known, its first snapshot is not read yet
+    found.epic_snap.clear()
+    found.epic_where.clear()                                # the epic is known, its first snapshot is not read yet
     row = epic_rows(found, machine)[f"{REPOSITORY}#13"]
     assert row["epic"] == {"ref": f"{REPOSITORY}#10", "read": False} and row["position"] is None
 
