@@ -270,6 +270,13 @@ def command_words(command, words, args=""):
     return argv
 
 
+def task_tmpdir(folder):
+    """`{"TMPDIR": <folder>/.singlepane/tmp}`, the folder made: a task's temporary files live in its worktree and go with it."""
+    tmp = Path(folder).resolve() / ".singlepane" / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    return {"TMPDIR": str(tmp)}
+
+
 class ProcessAgent:
     def __init__(self, command, session_of, usage_of=lambda lines: None, state=None, models=None, env=None, write_args="", read_args="",
                  writes_code=lambda role: False, context=lambda provider: {}, launch_wait=LAUNCH_WAIT, launch_grace=LAUNCH_GRACE,
@@ -303,7 +310,7 @@ class ProcessAgent:
         with (home / "out.jsonl").open("wb") as out, (home / "err.txt").open("wb") as err:
             process = subprocess.Popen(["sh", "-c", command_for(self.launch_wait), "sh", *argv], cwd=folder, stdin=subprocess.DEVNULL,
                                        stdout=out, stderr=err, start_new_session=True,
-                                       env={**os.environ, **{k: v for k, v in added.items() if v}, **(env or {}), "AGENT_DIR": str(home),
+                                       env={**os.environ, **task_tmpdir(folder), **{k: v for k, v in added.items() if v}, **(env or {}), "AGENT_DIR": str(home),
                                             TOKEN_ENV: info["run_token"]})
         record_started(home, info, process, "agent.json")
         self.children[handle] = process
