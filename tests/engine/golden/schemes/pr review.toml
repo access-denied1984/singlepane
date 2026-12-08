@@ -54,6 +54,19 @@ legacy = "base conflict"
 kind = "ask"
 options = ["stop"]
 
+[workflows."pr review".edges."base conflict: owner"]
+from = "base conflict"
+to = "@owner"
+
+[workflows."pr review".edges."pr reviewer: round limit: stop"]
+from = "pr reviewer: round limit"
+to = "stopped"
+when = "result == 'stop'"
+
+[workflows."pr review".edges."pr reviewer: round limit: owner"]
+from = "pr reviewer: round limit"
+to = "@owner"
+
 [workflows."pr review".edges."pr reviewer: skip"]
 from = "pr reviewer"
 to = "stopped"
