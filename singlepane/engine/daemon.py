@@ -262,6 +262,7 @@ class Known:
     retry: bool = False             # try again at the next poll (a failure, or a wait that nothing outside will end)
     facts: object = None            # the facts of that read (`ports.Facts`): what the lists and reports show; None before the first read
     pr: object = None               # the open PR of the reference's branch at that read (`ports.Pr`), None when it has none
+    rested: bool = False            # the queue tree held it waiting at the last poll: no facts were read
 
     @property
     def repository(self):
@@ -614,10 +615,30 @@ class Daemon:
         if outcome.result != "ok" or spec is None or not (spec.closes_task or spec.delivers):
             return
         repository, _, name = reference.partition("#")
+        if spec.closes_task:
+            self.close_in_tree(repository, name)
         for epic, (where, _) in self.epic_where.items():
             entry = self.epic_snap.get(epic)
             if where == repository and entry is not None and name.isdigit() and int(name) in entry.members:
                 self.epic_due.add(epic)
+
+    def close_in_tree(self, repository, name):
+        """The engine closed task `name`: its node closes in the tree of `repository`, and the tasks that became free are woken, with no read."""
+        tree, engine = self.trees.get(repository), self.engine(repository)
+        if tree is None or engine is None or not name.isdigit() or int(name) not in tree.nodes:
+            return
+        self.trees[repository], freed = queue_tree.closed(tree, int(name))
+        for number in freed:
+            if (reference := works_on.member_text(engine, number)) is not None:
+                self.wake(reference, "unblocked in the queue")
+
+    def waits_in_tree(self, repository, engine, known):
+        """Whether the tree of `repository` holds the task of `known` as an open task that is not free: it rests, nothing of it is read."""
+        tree, name = self.trees.get(repository), known.ref.name()
+        if tree is None or not name.isdigit() or works_on.member_text(engine, int(name)) != known.ref.text():
+            return False
+        node = tree.nodes.get(int(name))
+        return node is not None and node.state == "open" and not node.epic and not node.outside and not queue_tree.free(tree, node.number)
 
     def read_epics(self):
         """Read in full the epics that are due: asked for, or not read for `daemon.epic_refresh` seconds. A read that fails keeps the
@@ -738,7 +759,11 @@ class Daemon:
             unchanged = not news.get(reference) and self.clock() - known.read_at < self.value("daemon.quiet_poll_interval")
             # a listed entry that did not change is not read further (while it waits for no checks and no blocker, which the list does not show)
             listed = reference in marked and known.facts is not None and known.facts.checks != "pending" and not known.held
-            resting = unchanged and (known.quiet or listed)
+            waits = self.waits_in_tree(repository, engine, known)
+            resting = unchanged and (known.quiet or listed) or waits
+            if known.rested and not waits:
+                self.wake(reference, "unblocked in the queue")      # freed by a close the engine did not make: the first read of its facts shows nothing changed
+            known.rested = waits
             if not resting and self.changed(engine, known):
                 self.wake(reference, "changed on the host")
             elif known.retry and not gave_up(self.journal(engine, known.ref).read()):

@@ -1467,6 +1467,9 @@ class TreeTracker:
         self.call("task", number)
         return self.rows[number]
 
+    def mentions(self, me, since):
+        return []
+
 
 def tree_world(machine):
     """Tasks 1 (free), 2 (blocked by 3, outside the queue) and the epic 10 with the members 11 (free) and 12 (blocked by 11)."""
@@ -1598,3 +1601,58 @@ def test_epic_answer_kept_until_row_updated(machine):
     tracker.members[4] = [11]
     tree = found.read_queue(engine, REPOSITORY)
     assert tracker.count("epic_tasks") == 2 and tree.nodes[4].epic and tree.nodes[4].members == (11,)
+
+
+# ---- waiting tasks rest; an engine close frees and wakes
+
+def watch_changed(found):
+    """The references `changed` is called for."""
+    asked, real = [], found.changed
+    found.changed = lambda engine, known: (asked.append(known.ref.text()), real(engine, known))[1]
+    return asked
+
+
+def test_waiting_task_rests_without_reads(machine):
+    tracker, found, engine = tree_world(machine)
+    asked = watch_changed(found)
+    found.tick()
+    assert f"{REPOSITORY}#2" not in asked and f"{REPOSITORY}#12" not in asked      # blocked in the tree: no read of its facts
+    assert f"{REPOSITORY}#1" in asked and f"{REPOSITORY}#11" in asked                # a free one is read as before
+
+
+def test_engine_close_frees_and_wakes_without_read(machine):
+    tracker, found, engine = tree_world(machine)
+    tracker.blocked[2] = [1]                                # task 2 waits for task 1, which is in the queue
+    found.tick()
+    asked, woken = watch_changed(found), []
+    found.wake = lambda reference, why: woken.append((reference, why))
+    tracker.calls.clear()
+    machine.by_ref = lambda engine, ref: Outcome(Step("close task"), "ok") if ref.id == "1" else Outcome(Wait("owner yes on merge"))
+    found.known[f"{REPOSITORY}#1"].ended = False
+    found.settle(f"{REPOSITORY}#1", Outcome(Step("close task"), "ok"))
+    assert (f"{REPOSITORY}#2", "unblocked in the queue") in woken
+    assert asked == [] and tracker.calls == []              # nothing was read
+    assert found.trees[REPOSITORY].nodes[1].state == "closed" and queue_tree.free(found.trees[REPOSITORY], 2)
+
+
+def test_live_blockers_read_before_first_step(machine):
+    machine.set("[queue]\nparallel = 3\n")
+    tracker, found, engine = tree_world(machine)
+    tracker.add(5)
+    tracker.queued.append(5)
+    tracker.blocked[5] = [3]                                # the live blockers say open; the row's counts (stale) say none
+    found.tick()
+    assert queue_tree.free(found.trees[REPOSITORY], 5)
+    assert 5 not in machine.calls                           # the task waits, it does not start
+
+
+def test_a_blocker_closed_by_hand_wakes_the_freed_task_at_the_poll(machine):
+    tracker, found, engine = tree_world(machine)
+    found.tick()
+    woken = []
+    found.wake = lambda reference, why: woken.append((reference, why))
+    tracker.add(2)                                          # its blocker closed outside the engine: the row counts none
+    tracker.blocked[2] = []
+    machine.time += 120
+    found.tick()
+    assert (f"{REPOSITORY}#2", "unblocked in the queue") in woken
