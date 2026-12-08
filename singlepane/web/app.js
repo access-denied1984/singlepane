@@ -1,5 +1,5 @@
-// The page frame: the router (`show`, `PAGES`), the notice, the offline banner and the event hooks. The screens are modules
-// in screens/, each registering its pages. Text is set with textContent on plain elements only, never on an ion-* one.
+// The page frame: the router (`show`, `PAGES`), the offline banner and the event hooks; its helpers are in frame.js. The screens
+// are modules in screens/, each registering its pages. Text is set with textContent on plain elements only, never on an ion-* one.
 import { t, language, loadStrings } from "./strings.js";
 import * as look from "./look.js";
 import { el, button, guard, notice, footer, makePages, show_ } from "./frame.js";
@@ -53,10 +53,7 @@ function draw() {
   for (const node of document.querySelectorAll("ion-tab-button")) {
     if (node.dataset.tab === tab) node.setAttribute("selected", ""); else node.removeAttribute("selected");
   }
-  const footer = $("#footer");
-  const content = page.footer ? page.footer(arg) : null;
-  footer.replaceChildren(...(content ? [content] : []));
-  show_(footer, !!content);
+  footer(page.footer ? page.footer(arg) : null);
 }
 
 let listAt = 0, listTimer = null, listSeconds = 10;   // when the lists were last read, the pending re-read, `api.list_refresh` (from /health)
