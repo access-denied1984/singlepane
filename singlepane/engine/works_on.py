@@ -7,9 +7,9 @@
 The engine knows no workflow by name: a workflow's settings pick one of each.
 """
 from dataclasses import dataclass, replace
-from typing import Callable
+from typing import Callable, NamedTuple
 
-from . import epics
+from . import epics, queue_tree
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
@@ -39,6 +39,13 @@ class WorksOn:
 class Source:
     yields: str                 # the WORKS_ON key of what it finds
     find: Callable              # (engine, workflow, since) -> [(Ref, version)]; version: a cheap mark of a change ("" when there is none)
+    reads_queue: bool = False   # `find` takes the poll's `QueueRead` as a fourth argument
+
+
+class QueueRead(NamedTuple):
+    """The queue as the daemon read it this poll: the tree kept for the repository and the entries of that read (an epic row typed as an epic)."""
+    tree: object
+    entries: list
 
 
 class Found(list):
@@ -147,38 +154,20 @@ def dependency_order(tracker, members):
         ordered.append(ready[0])
 
 
-def queued_tasks(tracker, entries=None):
-    """`(numbers, epics)`: the tasks of the tracker's queue (`entries`: its list as read already), an epic replaced by its open
-    tasks in dependency order, and `{epic id: [its tasks]}`. A plain task keeps its slot; the slots are filled by the plain tasks in
-    dependency order."""
-    numbers, epics, plain, slots = [], {}, [], []
-    for entry in tracker.queue() if entries is None else entries:
-        if entry.kind == "task":
-            plain.append(entry.task.number)
-            slots.append(len(numbers))
-            numbers.append(None)        # a plain task keeps its place; the plain ones fill the places by dependency
-            continue
-        open_members = [n for n in tracker.epic_tasks(entry.epic.id) if tracker.task(n).state == "open"]
-        epics[entry.epic.id] = dependency_order(tracker, open_members)
-        numbers += [n for n in epics[entry.epic.id] if n not in numbers]
-    ordered = dependency_order(tracker, plain)
-    ordered += [n for n in plain if n not in ordered]       # a cycle is no reason to leave a task out
-    for slot, number in zip(slots, ordered):
-        numbers[slot] = number
-    numbers = [n for i, n in enumerate(numbers) if n not in numbers[:i]]
-    return numbers, epics
-
-
-def tracker_queue(engine, workflow, since):
-    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue, and its epics as groups; the version of a task is the mark of its entry in the list (its update time, state and status)."""
+def tracker_queue(engine, workflow, since, queue):
+    """The tasks of the tracker's queue as references of `workflow`, in the order of the queue, and its epics as groups; the version of a task is the mark of its entry in the list (its update time, state and status).
+    `queue` is what the daemon read this poll (`QueueRead`): the order comes from its tree, no read is made here; None (the read failed) finds nothing."""
+    if queue is None:
+        return Found()
     prefix = engine.loaded.workflow_value(engine.repository, workflow, "prefix") or ""
     text = lambda id: Ref(engine.repository, workflow, str(id), prefix).text()
-    entries = engine.tracker.queue()
+    entries = queue.entries
     marks = {entry.task.number: f"{entry.task.updated}|{entry.task.state}|{entry.task.status}" for entry in entries if entry.kind == "task"}
-    numbers, epics = queued_tasks(engine.tracker, entries)
+    numbers, epics = queue_tree.ordered(queue.tree)
+    ids = {str(queue_tree.key(entry.epic.id)): entry.epic.id for entry in entries if entry.kind == "epic"}
     epic_marks = {text(entry.epic.id): (entry.epic.id, entry.epic.updated) for entry in entries if entry.kind == "epic"}
     return Found([(Ref(engine.repository, workflow, str(number), prefix), marks.get(number, "")) for number in numbers],
-                 {text(epic): [text(n) for n in members] for epic, members in epics.items()}, epic_marks,
+                 {text(ids[epic]): [text(n) for n in members] for epic, members in epics.items() if epic in ids}, epic_marks,
                  {text(entry.task.number): entry.task for entry in entries if entry.kind == "task"})
 
 
@@ -312,14 +301,17 @@ def epic_sync(ctx, folder):
     return None
 
 
-def epics_in_queue(engine, workflow, since):
-    """Every epic of the tracker's queue while `epic_branch` is on and the epic is not delivered, ready or not: an unready one has a reference and a row."""
+def epics_in_queue(engine, workflow, since, queue):
+    """Every epic of the tracker's queue while `epic_branch` is on and the epic is not delivered, ready or not: an unready one has a reference and a row.
+    The epics are those of the poll's read of the queue (`QueueRead`); None (the read failed) finds nothing."""
     loaded, repository = engine.loaded, engine.repository
+    if queue is None:
+        return Found()
     prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
     local = loaded.workflow_value(repository, workflow, "base_from", "remote") == "local"
     if not epics.enabled(engine):
         return Found()
-    return Found([(Ref(repository, workflow, entry.epic.id, prefix), "") for entry in engine.tracker.queue()
+    return Found([(Ref(repository, workflow, entry.epic.id, prefix), "") for entry in queue.entries
                   if entry.kind == "epic" and not epics.epic_delivered(engine, entry.epic.id, epics.pair(engine, entry.epic.id), local)])
 
 
@@ -454,5 +446,5 @@ WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: eng
                             subject=subject_of, set_status=epic_status, close=epic_close),
             "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint, needs_host=("threads", "reviews_by")),
             "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
-SOURCES = {"tracker queue": Source("task", tracker_queue), "epics": Source("epic", epics_in_queue), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
+SOURCES = {"tracker queue": Source("task", tracker_queue, True), "epics": Source("epic", epics_in_queue, True), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
            "mentions": Source("mention", mentions_of_me)}
