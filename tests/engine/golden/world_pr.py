@@ -148,6 +148,7 @@ class MentionTracker(Recorded, base.Tracker):
         return self.w.found.get(id)
 
     def mentions(self, me, since): return [m for m in self.w.found.values() if m.updated > since]
+    def find_marked(self, marker): return []
 
 
 class MentionHost(Recorded, base.Host): kind = "Host"
