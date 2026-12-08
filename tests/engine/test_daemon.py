@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.engine.numbered import Numbered
+from tests.engine.numbered import Numbered, read_queue
 from singlepane import cli
-from singlepane.engine import daemon, inbox, run, settings, store, works_on
+from singlepane.engine import daemon, inbox, queue_tree, run, settings, store, works_on
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decisions import End, Wait, Step
 from singlepane.engine.journal import Journal
@@ -603,7 +603,7 @@ def test_plain_queued_tasks_are_ordered_by_their_blockers(machine):
     for number in (1, 2, 3):
         machine.tracker.add(number)
     machine.tracker.blocks[1] = [3]
-    assert works_on.queued_tasks(machine.tracker)[0] == [2, 3, 1]
+    assert queue_tree.ordered(read_queue(machine.tracker).tree)[0] == [2, 3, 1]
 
 
 def test_a_task_held_by_a_blocker_without_a_pr_takes_no_slot(machine):
@@ -1490,6 +1490,16 @@ def test_read_queue_counts(machine):
     assert sorted(c[1] for c in tracker.calls if c[0] == "blockers") == [2, 12]     # no read for a node with no open blocker
     assert [c[1] for c in tracker.calls if c[0] == "task"] == [3]                   # the blocker outside the queue
     assert found.trees[REPOSITORY] == tree and tree.nodes[2].blockers == (3,) and tree.nodes[10].members == (11, 12)
+
+
+def test_quiet_poll_reads_only_list_and_epics(machine):
+    tracker, found, engine = tree_world(machine)
+    found.tick()                                            # the first poll reads the whole tree
+    tracker.calls.clear()
+    machine.time += 120                                     # the next poll, well inside `daemon.queue_refresh`
+    found.tick()
+    assert tracker.count("queue") == 1 and tracker.count("epic_members") == 1      # one list and one members read per epic
+    assert tracker.count("blockers") == 0 and tracker.count("epic_tasks") == 0 and tracker.count("task") == 0
 
 
 def test_blockers_read_only_when_totals_change(machine):

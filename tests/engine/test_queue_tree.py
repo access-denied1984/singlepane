@@ -2,7 +2,6 @@
 import pytest
 
 from singlepane.engine import queue_tree as qt
-from singlepane.engine import works_on
 from singlepane.engine.ports import Epic, QueueEntry, Task
 from singlepane.engine.store import Node, QueueTree
 
@@ -24,7 +23,7 @@ def tree(*nodes, entries=None):
 
 
 class World:
-    """One world seen two ways: the tracker `queued_tasks` reads today and the rows the tree is built from."""
+    """One world as the rows the tree is built from."""
 
     def __init__(self, queue, blocked=None, members=None, closed=()):
         self.queue, self.blocked, self.members, self.closed = queue, blocked or {}, members or {}, set(closed)
@@ -51,15 +50,6 @@ class World:
             built = qt.with_blockers(built, number, blockers)
         return built
 
-    def queue_tracker(self):
-        world = self
-        class Tracker:
-            queue = lambda self: world.entries()
-            task = lambda self, n: world.task(n)
-            blockers = lambda self, n: world.blockers(n)
-            epic_tasks = lambda self, i: world.epic_tasks(i)
-        return Tracker()
-
 
 def members(*numbers):
     return [row(n) for n in numbers]
@@ -77,10 +67,21 @@ CASES = {
 }
 
 
+ORDERED = {      # what the daemon's old per-poll walk of the tracker (`queued_tasks`) gave for each world
+    "mixed": ([5, 11, 13, 12], {"20": [11, 13]}),
+    "member already placed": ([5, 11, 12], {"20": [5, 11]}),
+    "plain by blockers": ([2, 3, 1], {}),
+    "epic with a closed member": ([2], {"9": [2]}),
+    "epic in dependency order": ([2, 3, 1], {"9": [2, 3, 1]}),
+    "outside blocker": ([3, 5, 7], {"9": [3, 5, 7]}),
+    "plain cycle": ([3, 1, 2], {}),
+    "epic cycle": ([3], {"9": [3]}),
+}
+
+
 @pytest.mark.parametrize("name", CASES)
-def test_ordered_matches_queued_tasks(name):
-    world = CASES[name]
-    assert qt.ordered(world.tree()) == works_on.queued_tasks(world.queue_tracker())
+def test_ordered_is_the_order_the_queue_always_had(name):
+    assert qt.ordered(CASES[name].tree()) == ORDERED[name]
 
 
 def test_cycle_members_kept_at_end():
@@ -210,6 +211,6 @@ def test_closed_node_blockers_are_not_outside_due():
     assert qt.outside_due(tree(node(1, "closed", blockers=(9,)))) == []
 
 
-def test_ordered_matches_queued_tasks_for_an_epic_without_members():
+def test_ordered_for_an_epic_without_members():
     world = World([("epic", 9), ("task", 4)], {}, {"9": []})
-    assert qt.ordered(world.tree()) == works_on.queued_tasks(world.queue_tracker())
+    assert qt.ordered(world.tree()) == ([4], {"9": []})
