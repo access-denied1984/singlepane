@@ -1484,10 +1484,31 @@ def round_ended(entries, on_end=own(CLEANUP)):
     return last >= 0 and cleaned and not begun(after)
 
 
+def work_ended(ref, entries, on_end, known, stored):
+    """Whether the journal of `ref` holds no work: its last round ended and was cleaned up; or it was cleaned up and the stored facts say the task is
+    closed, or (no facts) its queue tree node says closed, or no queue lists it at all. Nothing is read."""
+    kind = journal_class(entries, on_end)
+    if kind == "open":
+        return False
+    cleaned = max(i for i, e in enumerate(entries) if e.get("step") == on_end and e.get("result") in ("ok", run.KEPT))
+    if begun(entries[cleaned + 1:], on_end):      # a round began after the cleanup: the work is open again
+        return False
+    if kind == "ended":
+        return True
+    if known is not None:
+        return bool(known.closed)
+    tree = stored.queues.get(ref.repository)
+    node = tree.nodes.get(int(ref.id)) if tree is not None and ref.id.isdigit() else None
+    if node is not None:
+        return node.state == "closed"
+    return ref.text() not in stored.tasks
+
+
 def task_rows(loaded, engines, state, facts):
-    """A row for each task of `facts` (`{reference: store.Entry}`, the daemon's) and of the journals that is not closed and whose round has not ended, in the owner's
-    order. Nothing is read from the tracker or the code host: a reference with no stored read shows `not read yet`."""
+    """A row for each task of `facts` (`{reference: store.Entry}`, the daemon's) and of the journals that is not closed and whose work has not ended
+    (`work_ended`), in the owner's order. Nothing is read from the tracker or the code host: a reference with no stored read shows `not read yet`."""
     found = {}
+    stored = store.load(state)
     for repository, engine in engines.items():
         wanted = []
         for reference in facts:
@@ -1508,7 +1529,7 @@ def task_rows(loaded, engines, state, facts):
             entries = Journal(repository, ref.name(), engine.state).read()
             entry = facts.get(ref.text())
             known = entry.facts if entry is not None else None
-            if known is not None and known.closed or round_ended(entries, run.workflow_of(engine, ref).on_end()):
+            if known is not None and known.closed or work_ended(ref, entries, run.workflow_of(engine, ref).on_end(), known, stored):
                 continue
             asked = inbox.open_ask(entries)
             state_name = ("running" if agent_running(engine, entries) else "asks the owner" if inbox.held(asked)
