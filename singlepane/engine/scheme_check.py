@@ -228,14 +228,14 @@ class _Scope:
         if found is None or len(parts) != 1:
             return None
         if found.kind == "live":
-            return cel.Sig(found.type, found.nullable, found.enum)
+            return None if found.args else cel.Sig(found.type, found.nullable, found.enum)      # a live fact with args is only called
         if not found.args or (head == "passed" and self.in_edge):
             return cel.Sig(found.type)
         return None
 
     def call(self, name, args):
         found = FACTS.get(name)
-        if found is None or found.kind != "journal":
+        if found is None or (found.kind != "journal" and not (found.kind == "live" and found.args)):
             return None
         if name == "passed" and not args and self.in_edge:
             return cel.Sig("bool")

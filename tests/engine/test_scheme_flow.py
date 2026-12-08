@@ -171,3 +171,9 @@ def test_the_daemon_wakes_when_a_live_fact_a_condition_names_changes(tmp_path, m
         monkeypatch.setattr(run, "works_on_of", lambda e, r: SimpleNamespace(fingerprint=lambda f: ()))
         daemon.Daemon.changed(poll, engine, known)
         assert daemon.Daemon.changed(poll, engine, known) is expected
+
+
+def test_fingerprint_changes_when_changed_paths_change():
+    flow = SchemeFlow(scheme(nodes={**TABLE["nodes"], "hold": {"kind": "wait", "until": "touched('a/**')", "next": "tell"}}), None, False)
+    assert flow.wakes(facts(changed_paths=("b",))) != flow.wakes(facts(changed_paths=("b", "a/new")))
+    assert flow.wakes(facts(changed_paths=("b",))) == flow.wakes(facts(changed_paths=("b",)))
