@@ -563,6 +563,17 @@ def test_loading_state_shown_while_reading(frame):
     assert "Notifications" in frame["reread"]["page"] and "Loading" not in frame["reread"]["page"] and frame["reread"]["busy"]
 
 
+def test_page_shows_buttons_for_unreadable_ask(inbox_screen):
+    assert "the data holds no `question`" in inbox_screen["u_text"] and "in this branch" in inbox_screen["u_text"]
+    assert [r["value"] for r in inbox_screen["u_radios"]] == ["c:0", "e:retry", "e:stop"]
+    assert inbox_screen["u_custom_post"] == [["/api/answer", {"qid": "o/r#3@2", "option": "retry", "text": "Fix Here: Fix it here"}]]
+
+
+def test_raw_text_only_under_fold(inbox_screen):
+    assert "raw-marker" not in inbox_screen["u_outside_fold"]
+    assert any("raw-marker" in part for part in inbox_screen["u_raw_in_fold"]) and inbox_screen["u_fold_open"] == [None]
+
+
 def test_page_reads_section_on_open(settings_screen):
     assert settings_screen["reads_root"] == ["/api/settings?section=look"]
     assert settings_screen["reads_list"] == ["/api/settings"] and settings_screen["listed"]

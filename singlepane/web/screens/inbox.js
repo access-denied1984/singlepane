@@ -58,7 +58,9 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
     picked = { qid, key: found ? found.key : null, text: "" };
   }
 
-  const requestOf = (qid, key, text) => key === OWN ? { qid, choice: { text: text.trim() } }
+  // `chosen` is the choice of `key`: one of an ask that is no question (`c:`) carries the action and the text to send.
+  const requestOf = (qid, key, text, chosen) => key === OWN ? { qid, choice: { text: text.trim() } }
+    : key.startsWith("c:") ? { qid, option: chosen.action, text: chosen.text }
     : key.startsWith("a:") ? { qid, choice: { option: key.slice(2) } } : { qid, option: key.slice(2) };
 
   PAGES.question = {
@@ -86,7 +88,7 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
         if (!ready()) return;
         let conflict = false;
         await guard(async () => {
-          try { await SP.post("/api/answer", requestOf(qid, picked.key, picked.text)); } catch (error) { if (error.status !== 409) throw error; conflict = true; }
+          try { await SP.post("/api/answer", requestOf(qid, picked.key, picked.text, choices.find((choice) => choice.key === picked.key))); } catch (error) { if (error.status !== 409) throw error; conflict = true; }
           picked = { qid: null, key: null, text: "" };
           back();
           await refresh();
@@ -94,7 +96,7 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
         });
       }
 
-      const detailOf = (choice) => { const own = asked && asked.options.find((option) => "a:" + option.id === choice.key); return own ? own.detail : ""; };
+      const detailOf = (choice) => { const own = asked && asked.options.find((option) => "a:" + option.id === choice.key); return own ? own.detail : choice.detail || ""; };
       const radio = (key, name, detail, recommended) => el("ion-item", {},
         el("ion-radio", { value: key, justify: "start", "label-placement": "end" },
           el("div", {}, el("span", {}, name),
@@ -121,6 +123,7 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
           asked ? asked.done.map((line) => el("ion-item", {}, el("ion-label", { class: "ok" }, el("span", {}, t("inbox.done", { line }))))) : null,
           asked ? asked.not_done.map((line) => el("ion-item", {}, el("ion-label", { class: "warn" }, el("span", {}, t("inbox.not_done", { line }))))) : null),
         item.pr ? el("a", { href: item.pr, target: "_blank", rel: "noopener" }, t("button.pr")) : null,
+        item.reason ? el("p", { class: "warn" }, t("inbox.unreadable", { reason: item.reason })) : null,
         seen ? null : el("ion-list", { inset: "true" },
           asked ? el("ion-list-header", {}, el("ion-label", {}, el("span", {}, asked.text))) : null, group,
           asked ? box : null),
